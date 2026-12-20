@@ -79,7 +79,7 @@ describe("Agent Run pane preference", () => {
   });
 
   // #1376: an agent in a pane keeps starting Runs after the app quits.
-  it.each(["client_request_failed", "unauthorized"])("starts a pane's Run as a background one when the app is gone (%s)", async (code) => {
+  it.each(["client_request_failed", "unauthorized", "frontend_timeout"])("starts a pane's Run as a background one when the app does not answer (%s)", async (code) => {
     const closed = { ...descriptor, capabilities: ["agent.launch_preference_v1", "agent.run_background_v1"] };
     const gone = async () => { throw new AppControlClientError(code, "gone"); };
     const resolve = (client) => resolveAgentRunInterface({ descriptor: closed, presenting: true, ...client }, gone);

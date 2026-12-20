@@ -11,8 +11,10 @@ const serviceNames = [
 	"provider-conversation-metadata",
 	"conversation-continuation",
 	"manager-link-sync",
+	"unlisted-managers",
 	"discovery-state-gc",
 	"low-disk-worktrees",
+	"remote-repository-keys",
 	"registry",
 ] as const;
 
@@ -57,10 +59,12 @@ function lifecycleFixture(failedStart?: ServiceName) {
 				install("provider-conversation-metadata"),
 			installConversationContinuation: () => install("conversation-continuation"),
 			installManagerLinkSync: () => install("manager-link-sync"),
+			installUnlistedManagers: () => install("unlisted-managers"),
 			installDiscoveryStateGc: () => install("discovery-state-gc"),
 			installLowDiskWorktrees: () => install("low-disk-worktrees"),
 			reconcileCanonicalStops: vi.fn(async () => undefined),
 			reconcileProjects: vi.fn(async () => undefined),
+			installRemoteRepositoryKeys: () => install("remote-repository-keys"),
 			startRegistry: () => install("registry"),
 		},
 	};
@@ -187,10 +191,12 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		installProviderConversationMetadata: start("provider-conversation-metadata"),
 		installConversationContinuation: start("conversation-continuation"),
 		installManagerLinkSync: start("manager-link-sync"),
+		installUnlistedManagers: start("unlisted-managers"),
 		installDiscoveryStateGc: start("discovery-state-gc"),
 		installLowDiskWorktrees: start("low-disk-worktrees"),
 		reconcileCanonicalStops,
 		reconcileProjects,
+		installRemoteRepositoryKeys: start("remote-repository-keys"),
 		startRegistry: start("registry"),
 	});
 
@@ -202,9 +208,11 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		"start:provider-conversation-metadata",
 		"start:conversation-continuation",
 		"start:manager-link-sync",
+		"start:unlisted-managers",
 		"start:discovery-state-gc",
 		"start:low-disk-worktrees",
 		"start:project-reconciliation",
+		"start:remote-repository-keys",
 		"start:registry",
 		"start:canonical-stop-reconciliation",
 	]);
@@ -221,8 +229,10 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 	stop();
 	expect(calls.slice(started)).toEqual([
 		"stop:registry",
+		"stop:remote-repository-keys",
 		"stop:low-disk-worktrees",
 		"stop:discovery-state-gc",
+		"stop:unlisted-managers",
 		"stop:manager-link-sync",
 		"stop:conversation-continuation",
 		"stop:provider-conversation-metadata",

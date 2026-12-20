@@ -1,13 +1,13 @@
 import { Pin, RefreshCw, Server } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
 	BackendMessages,
+	type ClientLinkConsentsRead,
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
-import { CopyableCommand } from "@/components/common/CopyableCommand";
-import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendRelays } from "@/components/settings/BackendRelays";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
@@ -15,7 +15,9 @@ import {
 	SettingRow,
 	SettingsSection,
 } from "@/components/settings/SettingsSection";
+import { ThisComputerRow } from "@/components/settings/ThisComputerRow";
 import { useBackendsPageState } from "@/components/settings/useBackendsPageState";
+import { useClockValue } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { currentLang, t } from "@/lib/i18n";
@@ -46,14 +48,15 @@ import {
 	MINIMUM_BACKEND_RELEASE,
 } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import {
 	type PublicDocsSection,
 	publicDocsSectionUrl,
 } from "@/lib/platform/publicDocs";
-import { messagesOnThroughOther } from "@/lib/settings/backendRelays";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
+import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 
 /** Settings → Backends: every SSH backend this app reaches and how it stands
  * against this app (#1751), named after the SSH Host it is the backend of,
@@ -68,7 +71,8 @@ import type { SshHostConfig } from "@/types";
  * whether its agents may message this computer's agents, and turns that on
  * or off, and which other backend's agents they may message through this
  * computer (#1799). Each also has its own launch features, such as Code
- * Mode (#2263). */
+ * Mode (#2263). This computer comes first while an older backend keeps this
+ * app's own from taking over (#1995). */
 export function BackendsPage({
 	onClose,
 	shown,
@@ -90,7 +94,17 @@ export function BackendsPage({
 		// So the keyboard goes on from there.
 		row?.focus({ preventScroll: true });
 	}, [sentTo, shown]);
-	const { read, reload } = useClientLinkConsents();
+	const consents = useClientLinkConsents();
+	const { reload } = consents;
+	// While an older backend is in this computer's way, nothing here can read
+	// what its own backend holds. Its row says why; the others don't repeat it.
+	const inTheWay = usePreviousBackendStore(
+		(state) => state.shown.backend !== null,
+	);
+	const read: ClientLinkConsentsRead =
+		inTheWay && consents.read.kind === "unreadable"
+			? { kind: "reading" }
+			: consents.read;
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
 		readonly profileId: string;
@@ -107,18 +121,11 @@ export function BackendsPage({
 			setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		useBackendSetupRequestStore.setState({ hostId: null });
 	}, [asked, rows, settled]);
-	/** The name of the other Host whose row has this backend's messages on. */
-	const messagesOnFor = ({ profileId }: BackendStatus) => {
-		const other =
-			read.kind === "read"
-				? messagesOnThroughOther(profileId, read.consents, backends)
-				: undefined;
-		const row = rows.find(
-			(candidate) =>
-				candidate.kind === "backend" && candidate.backend.profileId === other,
-		);
-		return row?.host?.name ?? other;
-	};
+	/** The title of a backend's row. */
+	const nameOf = (profileId: string) =>
+		rows.find(
+			(row) => row.kind === "backend" && row.backend.profileId === profileId,
+		)?.host?.name ?? profileId;
 	return (
 		<>
 			<PageTitle
@@ -126,6 +133,7 @@ export function BackendsPage({
 				desc={t("settings.backends.description")}
 			/>
 			<SettingsSection first>
+				<ThisComputerRow />
 				{rows.length === 0 ? (
 					<p className="font-mono text-xs text-muted-foreground">
 						{t("settings.backends.empty")}
@@ -135,7 +143,7 @@ export function BackendsPage({
 						row.kind === "backend" ? (
 							<BackendRow
 								key={row.backend.profileId}
-								title={row.host?.name ?? row.backend.profileId}
+								title={nameOf(row.backend.profileId)}
 								backend={row.backend}
 								host={row.host}
 								appVersion={appVersion}
@@ -149,7 +157,7 @@ export function BackendsPage({
 										<BackendMessages
 											backend={row.backend}
 											read={read}
-											onFor={messagesOnFor(row.backend)}
+											nameOf={nameOf}
 											onChanged={reload}
 										/>
 										<BackendRelays
@@ -162,7 +170,7 @@ export function BackendsPage({
 								)}
 								<BackendLaunchFeatures
 									backend={row.backend}
-									name={row.host?.name ?? row.backend.profileId}
+									name={nameOf(row.backend.profileId)}
 								/>
 							</BackendRow>
 						) : (
@@ -318,8 +326,11 @@ function actionLine(
 			};
 		case "failed":
 			return {
-				text: t(`settings.backends.${run.action}.failed.${run.failure}`, { user }),
-				link: FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
+				text: t(`settings.backends.${run.action}.failed.${run.failure}`, {
+					user,
+				}),
+				link:
+					FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
 				command: FAILURE_COMMANDS[run.failure],
 				// What the host is, said plainly: nothing failed that a retry fixes.
 				tone: backendActionFailureIsFact(run.failure)
@@ -398,6 +409,70 @@ function nextStep(
 	}
 }
 
+/** How long, in whole minutes, or hours from the second one on. */
+function waitLabel(minutes: number): string {
+	const [value, unit] =
+		minutes < 120 ? [minutes, "minute"] : [Math.floor(minutes / 60), "hour"];
+	return new Intl.NumberFormat(currentLang(), {
+		style: "unit",
+		unit,
+		unitDisplay: "short",
+	}).format(value);
+}
+
+/** That a backend waits for the older one to end, with what shows why. */
+function WaitingLine({
+	backend,
+	server,
+}: {
+	backend: Extract<BackendStatus, { kind: "waiting" }>;
+	server: string;
+}) {
+	const waited = waitLabel(
+		useClockValue((now) =>
+			Math.max(1, Math.floor((now - backend.sinceMs) / 60_000)),
+		),
+	);
+	const { previousRelease: release } = backend;
+	return (
+		<>
+			<StepLine
+				step={{
+					text: t("settings.backends.next.waiting", { waited }),
+					tone: "waiting",
+				}}
+			/>
+			<details className="text-xs text-muted-foreground">
+				<summary className="cursor-pointer">{t("common.details")}</summary>
+				<span className="mt-1.5 flex flex-col items-start gap-1.5">
+					<span>
+						<KeepWhole
+							text={
+								release
+									? t("settings.backends.next.waitingWhy", {
+											server,
+											waited,
+											release,
+										})
+									: t("settings.backends.next.waitingWhyUnnamed", {
+											server,
+											waited,
+										})
+							}
+							name={server}
+						/>
+					</span>
+					<CopyableCommand
+						command="dure backend previous"
+						wrap
+						className="self-stretch"
+					/>
+				</span>
+			</details>
+		</>
+	);
+}
+
 /** A row's line, under its title, status and button at the row's full width:
  * what it says, the docs it links to, and
  * the command it says to run. */
@@ -427,7 +502,8 @@ function StepLine({ step }: { step: RowLine }) {
 				text={step.text}
 				name={step.code ?? step.host}
 				className={
-					step.code && "rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+					step.code &&
+					"rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
 				}
 			/>
 			{docs && !command && <> {docs}</>}
@@ -594,7 +670,10 @@ function BackendRow({
 				}
 			>
 				<RowControls
-					status={t(`settings.backends.status.${kind}`)}
+					// Its line says it all, with how long.
+					status={
+						kind === "waiting" ? null : t(`settings.backends.status.${kind}`)
+					}
 					warns={warns}
 					action={action}
 					running={run?.phase === "running"}
@@ -608,6 +687,9 @@ function BackendRow({
 				/>
 			</SettingRow>
 			{step && <StepLine step={step} />}
+			{!step && backend.kind === "waiting" && kind === "waiting" && (
+				<WaitingLine backend={backend} server={title} />
+			)}
 			<RunDetails run={run} />
 			{children}
 		</div>
@@ -653,7 +735,10 @@ function HostRow({
 	const stopsAtLogout = useBackendActionStore(
 		(state) => state.stopsAtLogout[host.id] === true,
 	);
-	const note: HostSetupNote | Extract<HostSetup, { kind: "blocked" }> | undefined =
+	const note:
+		| HostSetupNote
+		| Extract<HostSetup, { kind: "blocked" }>
+		| undefined =
 		setup.kind === "blocked"
 			? setup
 			: setup.kind === "offer"
@@ -692,7 +777,9 @@ function HostRow({
 				<RowControls
 					status={status && t(status)}
 					warns={false}
-					action={setup.kind === "offer" ? offeredBackendAction(undefined, run) : null}
+					action={
+						setup.kind === "offer" ? offeredBackendAction(undefined, run) : null
+					}
 					running={run?.phase === "running"}
 					onAct={() => {
 						if (setup.kind === "offer") onSetUp(setup.profileId);

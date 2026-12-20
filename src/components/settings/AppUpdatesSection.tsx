@@ -1,4 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+	AgentUpdateAutomaticRow,
+	AgentUpdateSettingRow,
+} from "@/components/agents/AgentUpdateSettingRow";
 import { UpdateNoticeCard } from "@/components/common/UpdateNoticeCard";
 import {
 	SettingRow,
@@ -15,6 +19,7 @@ import {
 } from "@/lib/platform/updater";
 import { worktreeReleaseProfile } from "@/lib/platform/worktreeReleaseProfile";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
+import { isMainWindow } from "@/lib/workspace/window/windows";
 
 export function AppUpdatesSection() {
 	const worktreeRelease = worktreeReleaseProfile();
@@ -85,6 +90,14 @@ export function AppUpdatesSection() {
 				</p>
 			) : null}
 			{notice && <UpdateNoticeCard notice={notice} />}
+			{isMainWindow() ? (
+				// Rows of their own, at the page's row gap: the section keeps its
+				// update lines close to the version.
+				<div className="mt-3 flex flex-col gap-6">
+					<AgentUpdateSettingRow />
+					<AgentUpdateAutomaticRow />
+				</div>
+			) : null}
 		</SettingsSection>
 	);
 }

@@ -10,6 +10,8 @@ use tempfile::TempDir;
 
 mod colocation;
 mod exited_attach;
+#[cfg(all(unix, feature = "terminal-state-stream"))]
+mod terminal_view_fit;
 use colocation::colocated_for;
 
 fn fence() -> SessionFence {
@@ -945,6 +947,7 @@ fn viewport_seed_record() -> terminal_state_protocol::TerminalStateRecord {
                 rows_from_tail: Some(0),
                 input_output_timing: None,
                 find: None,
+                content_reduced: false,
             },
         ))),
     }
@@ -4144,10 +4147,13 @@ fn targeted_agent_prompts_never_fall_back_to_the_legacy_capability() {
 
 /// The person's own prompt and another agent's message, such as an inbox
 /// wake, both carry the exact conversation and declare that its provider
-/// takes input while a turn runs only to a Host that negotiated it.
+/// takes input while a turn runs only to a Host that negotiated it. Neither
+/// asks the Host to wait for admission; only the person's prompt waits for
+/// their own last Enter in the terminal, within its time and the receipt's
+/// margin, and a message from elsewhere is refused at once.
 #[cfg(feature = "terminal-state-stream")]
 #[test]
-fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
+fn existing_conversation_agent_prompt_carries_exact_identity_and_its_senders_wait() {
     use hmux_session_protocol::transport::FrameReader;
     use std::thread;
     use terminal_state_protocol::{
@@ -4166,8 +4172,8 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
         bool,
     )
         -> Result<crate::TerminalAgentPromptReceipt, crate::TerminalAgentPromptError>;
-    let senders: [(&str, Send); 2] = [
-        ("the person's prompt", |surface, expected, asked| {
+    let senders: [(&str, u32, Send); 2] = [
+        ("the person's prompt", 500, |surface, expected, asked| {
             surface.send_existing_agent_prompt_confirmed(
                 "continue".into(),
                 expected,
@@ -4175,7 +4181,7 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
                 Duration::from_secs(1),
             )
         }),
-        ("an agent message", |surface, expected, asked| {
+        ("an agent message", 0, |surface, expected, asked| {
             surface.send_existing_agent_message_confirmed(
                 "continue".into(),
                 expected,
@@ -4187,7 +4193,7 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
         }),
     ];
     // The declaration reaches the Host only when the Host negotiated it.
-    for ((sender, send), (asked, negotiated)) in senders
+    for ((sender, own_enter_wait_ms, send), (asked, negotiated)) in senders
         .into_iter()
         .flat_map(|sender| [(false, true), (true, true), (true, false)].map(|case| (sender, case)))
     {
@@ -4229,6 +4235,7 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
                 target.limit_hold_until_unix_ms, 0,
                 "{sender} without a known reset is never held"
             );
+            assert_eq!(target.own_enter_wait_ms, own_enter_wait_ms, "{sender}");
             write_opaque_payload(
                 &mut host,
                 &encode_record(

@@ -150,6 +150,17 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// there is one ([`dm_parties`](crate::conversation::dm_parties)).
     fn dm_between(&self, parties: &[PrincipalId; 2]) -> Option<ResourceId>;
 
+    /// The direct conversations `party` is one of the two parties to, by
+    /// the time of their newest message, newest first, each with that time:
+    /// those before `before` (a time and an id) when it names one, at most
+    /// `limit`. One with no message yet is not among them.
+    fn direct_newest(
+        &self,
+        party: &PrincipalId,
+        before: Option<(i64, &ResourceId)>,
+        limit: usize,
+    ) -> Vec<(Conversation, i64)>;
+
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message>;
 
     /// The message its author sent under `client_id`, if it arrived before.
@@ -178,13 +189,10 @@ pub trait HostFacts: PolicyFacts + Membership {
         limit: usize,
     ) -> Vec<Message>;
 
-    /// The principal an owner's agent already has here.
-    fn agent_principal(
-        &self,
-        owner: &PrincipalId,
-        home: &HomeId,
-        agent: &AgentRef,
-    ) -> Option<PrincipalId>;
+    /// The principal the agent a backend calls `agent` already has here,
+    /// whoever owns it: one agent stands once in an organization, so one
+    /// mention never wakes it twice.
+    fn agent_principal(&self, home: &HomeId, agent: &AgentRef) -> Option<PrincipalId>;
 
     /// Where an agent principal runs, and what that backend calls it.
     fn agent_home(&self, principal: &PrincipalId) -> Option<(HomeId, AgentRef)>;
@@ -195,9 +203,15 @@ pub trait HostFacts: PolicyFacts + Membership {
 
     fn delivery(&self, id: &DeliveryId) -> Option<Delivery>;
 
-    /// The oldest deliveries still waiting to be sent to `home`, at most
-    /// `limit`.
-    fn pending_deliveries(&self, home: &HomeId, limit: usize) -> Vec<Delivery>;
+    /// The oldest deliveries still waiting to be sent to `home`, made after
+    /// `after` when it names one, at most `limit`: a reader that can't take
+    /// up some of them now goes on past them.
+    fn pending_deliveries(
+        &self,
+        home: &HomeId,
+        after: Option<&DeliveryId>,
+        limit: usize,
+    ) -> Vec<Delivery>;
 
     /// How many deliveries wait to be sent to `agent`, counted up to
     /// `limit`.

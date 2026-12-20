@@ -33,6 +33,11 @@ import { t } from "@/lib/i18n";
 import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import type { AgentSessionChatPaneResult } from "./agentSessionWindowChatPane";
+import {
+	AgentSessionWindowCommandError,
+	type AgentSessionWindowCommandRefusal,
+	agentSessionWindowCommandRefusal,
+} from "./agentSessionWindowCommandRefusal";
 import type { AgentSessionLaunchSelectionResult } from "./agentSessionWindowLaunchSelection";
 import {
 	type AgentSessionPaneChannelStep,
@@ -58,7 +63,12 @@ const RESULT_EVENT = "dure://agent-session/source-command-result";
 const COMMAND_TIMEOUT_MS = 120_000;
 
 type AgentSessionCredentialCommand =
-	| { action: "switch"; targetCredentialId: string | null }
+	| {
+			action: "switch";
+			targetCredentialId: string | null;
+			/** The person agreed that the accounts share conversations. */
+			shareConversations?: true;
+	  }
 	| { action: "apply_pending" }
 	| { action: "cancel_pending" };
 
@@ -170,15 +180,6 @@ type CommandPayload = AgentSessionWindowCommand & {
 	expiresAtMs: number;
 };
 
-/** The typed part of a source-window refusal. A refusal keeps its code across
- * the bridge, so the requesting surface decides from it exactly as the source
- * pane's own surface does. `submitted: false` says the refused step started
- * nothing. */
-interface AgentSessionWindowCommandRefusal {
-	code?: string;
-	submitted?: false;
-}
-
 type ResultPayload =
 	| {
 			generation: string;
@@ -187,25 +188,6 @@ type ResultPayload =
 	  }
 	| ({ generation: string; ok: false; error: string } &
 			AgentSessionWindowCommandRefusal);
-
-class AgentSessionWindowCommandError extends Error {
-	readonly code?: string;
-	readonly submitted?: false;
-	constructor(message: string, refusal: AgentSessionWindowCommandRefusal) {
-		super(message);
-		if (refusal.code !== undefined) this.code = refusal.code;
-		if (refusal.submitted === false) this.submitted = false;
-	}
-}
-
-function commandRefusal(value: unknown): AgentSessionWindowCommandRefusal {
-	if (!value || typeof value !== "object") return {};
-	const { code, submitted } = value as Record<string, unknown>;
-	return {
-		...(boundedNonEmptyString(code, 256) ? { code } : {}),
-		...(submitted === false ? { submitted } : {}),
-	};
-}
 
 export interface AgentSessionWindowCommandBackend {
 	currentWindowLabel(): string;
@@ -338,8 +320,10 @@ function parseCommand(value: unknown): CommandPayload | undefined {
 	}
 	if (payload.action === "switch") {
 		if (
-			payload.targetCredentialId !== null &&
-			!commandId(payload.targetCredentialId)
+			(payload.targetCredentialId !== null &&
+				!commandId(payload.targetCredentialId)) ||
+			(payload.shareConversations !== undefined &&
+				payload.shareConversations !== true)
 		) {
 			return undefined;
 		}
@@ -409,7 +393,7 @@ function parseResult(value: unknown): ResultPayload | undefined {
 		error: boundedNonEmptyString(payload.error, 4_096)
 			? payload.error
 			: "source window command failed",
-		...commandRefusal(payload),
+		...agentSessionWindowCommandRefusal(payload),
 	};
 }
 
@@ -550,8 +534,10 @@ export function agentSessionWindowCredentialPort(
 			transport,
 		);
 	return {
-		switch: (targetCredentialId: string | null) =>
-			send({ action: "switch", targetCredentialId }),
+		switch: (
+			targetCredentialId: string | null,
+			options?: { shareConversations?: true },
+		) => send({ action: "switch", targetCredentialId, ...options }),
 		applyPending: () => send({ action: "apply_pending" }),
 		cancelPending: () => send({ action: "cancel_pending" }),
 	};
@@ -812,6 +798,7 @@ function commandExecution(
 				action: "switch",
 				...target,
 				targetCredentialId: payload.targetCredentialId,
+				...(payload.shareConversations ? { shareConversations: true } : {}),
 			};
 		case "apply_pending":
 		case "cancel_pending":
@@ -849,7 +836,7 @@ export function subscribeAgentSessionWindowCommands(
 							generation: payload.generation,
 							ok: false,
 							error: String(error),
-							...commandRefusal(error),
+							...agentSessionWindowCommandRefusal(error),
 						}),
 				)
 				.catch(() => {});

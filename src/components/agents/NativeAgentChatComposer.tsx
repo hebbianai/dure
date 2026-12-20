@@ -9,13 +9,18 @@ import {
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
+import { AgentLaunchInPaneControl } from "@/components/agents/AgentLaunchSelectionControls";
+import { NativeAgentLaunchControls } from "@/components/agents/NativeAgentLaunchControls";
 import { NativeAgentRehostNotice } from "@/components/agents/NativeAgentRehostNotice";
+import { StartCurrentBackend } from "@/components/agents/StartCurrentBackend";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
+import { useStartCurrentBackend } from "@/components/agents/useStartCurrentBackend";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { approvalUnshown, pendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
@@ -55,10 +60,7 @@ import {
 	nativeAgentInputMayHaveBeenWritten,
 	presentNativeAgentInputFailure,
 } from "@/lib/agents/chat/nativeAgentInputFailure";
-import {
-	describeExternalFileDropError,
-	preparedFilePaths,
-} from "@/lib/files/externalFileDrop";
+import { describeExternalFileDropError } from "@/lib/files/externalFileDrop";
 import { saveTerminalSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
 import {
@@ -70,6 +72,7 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { managedAgentBuildRehostSource } from "@/lib/sessions/managed/managedBuildRehostAuthority";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
+import { isFullWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
 /** The shared composer of a native terminal Agent's conversation, on the
@@ -82,11 +85,14 @@ import type { Agent } from "@/types";
  * terminal. Everything else waits with its reason
  * and the way to the terminal, and a turn that only a Host on the current
  * build would take a message during offers that rehost through the agent's
- * pane. Images pasted
- * and files dropped in attach as in every chat composer
+ * pane. Files pasted
+ * or dropped in attach as in every chat composer
  * (usePromptAttachments); a send saves them where the session's program
  * reads them, as a paste into its terminal does, and the prompt references
- * them (nativeAgentPromptText). The caller
+ * them (nativeAgentPromptText). The launch pills of the pane that owns the
+ * agent's launch selection sit in its control row, as in every chat
+ * composer; where they don't reach, their place says they are in the
+ * agent's pane and opens it. The caller
  * owns the runtime-owned state (`chat`), so a sent prompt outlives this
  * composer; the draft lives in the shared chat draft store. */
 export function NativeAgentChatComposer({
@@ -96,6 +102,8 @@ export function NativeAgentChatComposer({
 	chat,
 	notices,
 	paneId,
+	launchSelection,
+	onOpenLaunchPane,
 	onContinueInTerminal,
 }: {
 	agent: Agent;
@@ -108,6 +116,15 @@ export function NativeAgentChatComposer({
 	/** The pane that presents this agent in this window, through which the
 	 * composer can rehost it; absent where it has none. */
 	paneId?: string;
+	/** The launch selection of the pane that owns the agent's runtime, which
+	 * runs its commands; absent where none is offered. The view gives way to
+	 * the terminal while a runtime transition it knows of runs, so the pills
+	 * here lock only for a pending account switch. A busy owner refuses a pick
+	 * it can't run, as it does from the toolbar. */
+	launchSelection?: AgentLaunchSelectionSurface;
+	/** Where no launch selection reaches this composer, opens the agent's
+	 * pane, which has it: the pills' place says they are there. */
+	onOpenLaunchPane?: () => void;
 	/** Shows the terminal itself, for what the conversation cannot answer;
 	 * absent where no terminal can be shown from here. */
 	onContinueInTerminal?: () => void;
@@ -143,8 +160,6 @@ export function NativeAgentChatComposer({
 			sessionBinding && !sending && !chatDraft.moving
 				? `${agent.id}:${terminalEpoch}:${chatDraft.epoch}`
 				: null,
-		imageName: (ext) => `pasted-image.${ext}`,
-		onText: (text) => chatDraft.setText((current) => current + text),
 		onError: setAttachmentError,
 		onAttach: () => setAttachmentError(undefined),
 		onReadyToSubmit: () => void submit(),
@@ -200,12 +215,12 @@ export function NativeAgentChatComposer({
 		requestAnswersHere: answersHere,
 	});
 	const reason = nativeAgentChatComposerReason(composer);
-	const rehostSource = managedAgentBuildRehostSource(agent);
+	const updateAgentId = managedAgentBuildRehostSource(agent);
 	// The reason heads the box with its remedy where the remedy can be
 	// asked for here; otherwise it is the control row's one quiet line.
-	const rehostOffer =
-		reason?.remedy === "rehost" && rehostSource && paneId
-			? { source: rehostSource, paneId }
+	const rehostStrip =
+		reason?.remedy === "rehost" && updateAgentId && paneId
+			? { agentId: updateAgentId, paneId }
 			: undefined;
 	const backendProfileId = nativeAgentPromptBackendProfileId(agent);
 	const backend = useBackendFailureContext(backendProfileId, sendError?.atMs);
@@ -217,8 +232,9 @@ export function NativeAgentChatComposer({
 	}, [sendErrorOver, setSendError]);
 	const error =
 		sendError && !sendErrorOver
-			? presentNativeAgentInputFailure(sendError, backend.older)
+			? presentNativeAgentInputFailure(sendError, backend, isFullWindow())
 			: undefined;
+	const current = useStartCurrentBackend(error?.startCurrent);
 	const sendable =
 		composer.kind === "ready" &&
 		!chatDraft.moving &&
@@ -230,11 +246,10 @@ export function NativeAgentChatComposer({
 	const promptFor = async (sent: AgentChatDraft) => {
 		if (sent.attachments.length === 0) return sent.text;
 		if (!sessionBinding) throw new Error("session_file_session_unavailable");
-		const paths = preparedFilePaths(
-			await saveTerminalSessionAttachments(sessionBinding, terminalEpoch, [
-				...sent.attachments,
-			]),
-			sent.attachments.length,
+		const paths = await saveTerminalSessionAttachments(
+			sessionBinding,
+			terminalEpoch,
+			[...sent.attachments],
 		);
 		return nativeAgentPromptText(sent.text, paths);
 	};
@@ -255,6 +270,7 @@ export function NativeAgentChatComposer({
 			return;
 		}
 		setSendError(undefined);
+		current.reset();
 		setAttachmentError(undefined);
 		setSending(true);
 		let text: string;
@@ -429,9 +445,18 @@ export function NativeAgentChatComposer({
 					{error && (
 						<ChatAlert
 							className="mb-2 items-center"
+							tone={current.started || error.over ? "neutral" : "destructive"}
 							role="alert"
 							action={
-								error.retry && (
+								error.retry &&
+								(current.app ? (
+									<StartCurrentBackend
+										app={current.app}
+										starting={current.starting}
+										inTheWay={current.inTheWay}
+										onStart={current.start}
+									/>
+								) : (
 									<Button
 										type="button"
 										size="xs"
@@ -441,21 +466,21 @@ export function NativeAgentChatComposer({
 									>
 										{t("common.retry")}
 									</Button>
-								)
+								))
 							}
 						>
-							<ActionErrorText presentation={error} />
+							<ActionErrorText presentation={current.notice ?? error} />
 						</ChatAlert>
 					)}
 				</>
 			}
 			header={
 				<>
-					{reason && rehostOffer && (
+					{reason && rehostStrip && (
 						<NativeAgentRehostNotice
 							id={reasonId}
 							message={reason.text}
-							{...rehostOffer}
+							{...rehostStrip}
 						/>
 					)}
 					<ChatComposerAttachments
@@ -481,6 +506,16 @@ export function NativeAgentChatComposer({
 			}}
 			controls={
 				<>
+					{launchSelection ? (
+						<NativeAgentLaunchControls
+							agent={agent}
+							surface={launchSelection}
+						/>
+					) : (
+						onOpenLaunchPane && (
+							<AgentLaunchInPaneControl onOpen={onOpenLaunchPane} />
+						)
+					)}
 					{onContinueInTerminal && !answersInTerminal && (
 						<ToolbarControl
 							label={t("agents.finalResponse.continueInTerminal")}
@@ -488,7 +523,7 @@ export function NativeAgentChatComposer({
 							onClick={onContinueInTerminal}
 						/>
 					)}
-					{reason && !rehostOffer && !answersInTerminal && (
+					{reason && !rehostStrip && !answersInTerminal && (
 						<TextShimmer
 							id={reasonId}
 							role="status"
@@ -498,7 +533,10 @@ export function NativeAgentChatComposer({
 								composer.kind === "disabled" &&
 								composer.reason === "sending"
 							}
-							className="min-w-0 flex-1 truncate pl-1 text-[0.85em] text-muted-foreground"
+							// A state is read whole: it keeps its one-line width, so
+							// where the pills leave too little room for all of it,
+							// it takes the next line and wraps only there.
+							className="min-w-0 flex-auto break-words pl-1 text-[0.85em] text-muted-foreground"
 						>
 							{reason.text}
 						</TextShimmer>

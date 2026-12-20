@@ -11,6 +11,7 @@ import {
 	type ManagedAgentRuntimeProjectionRefresh,
 } from "@/lib/agents/managedAgentSemanticObserverRuntime";
 import { installProviderConversationMetadataRuntime } from "@/lib/agents/providerConversationMetadataRuntime";
+import { installUnlistedManagerListing } from "@/lib/agents/unlistedManagerListing";
 import { hmux, volumeSpace } from "@/lib/ipc";
 import {
 	type DiscoveryStateGcReport,
@@ -31,6 +32,7 @@ import {
 } from "@/lib/scm/worktrees/worktreeReclaimStore";
 import { installConversationContinuationRuntime } from "@/lib/sessions/recovery/conversationContinuationRuntime";
 import { reconcilePersistedLocalProjects } from "@/lib/spaces/localProjectReconciliation";
+import { installRemoteRepositoryKeys } from "@/lib/spaces/remoteRepositoryKeys";
 import { startWindowServices } from "@/lib/workspace/windowServices";
 import { useStore } from "@/store";
 
@@ -46,10 +48,12 @@ interface MainWindowGlobalServices {
 	installProviderConversationMetadata(): () => void;
 	installConversationContinuation(): () => void;
 	installManagerLinkSync(): () => void;
+	installUnlistedManagers(): () => void;
 	installDiscoveryStateGc(): () => void;
 	installLowDiskWorktrees(): () => void;
 	reconcileCanonicalStops(): Promise<unknown>;
 	reconcileProjects(): Promise<void>;
+	installRemoteRepositoryKeys(): () => void;
 	startRegistry(): () => void;
 }
 
@@ -68,6 +72,7 @@ const defaultServices: MainWindowGlobalServices = {
 	installConversationContinuation: () =>
 		installConversationContinuationRuntime(),
 	installManagerLinkSync: () => installAgentManagerLinkSync(),
+	installUnlistedManagers: () => installUnlistedManagerListing(),
 	installDiscoveryStateGc: () =>
 		installDiscoveryStateGcService({
 			runGc: (mode) => hmux.localStateGc<DiscoveryStateGcReport>(mode),
@@ -86,6 +91,7 @@ const defaultServices: MainWindowGlobalServices = {
 		}),
 	reconcileCanonicalStops: reconcileCanonicalAgentStopsOnceV1,
 	reconcileProjects: reconcilePersistedLocalProjects,
+	installRemoteRepositoryKeys,
 	startRegistry: startRegistrySync,
 };
 
@@ -111,9 +117,11 @@ export function startMainWindowGlobalServices(
 		own(services.installProviderConversationMetadata());
 		own(services.installConversationContinuation());
 		own(services.installManagerLinkSync());
+		own(services.installUnlistedManagers());
 		own(services.installDiscoveryStateGc());
 		own(services.installLowDiskWorktrees());
 		void services.reconcileProjects();
+		own(services.installRemoteRepositoryKeys());
 		own(services.startRegistry());
 		void services.reconcileCanonicalStops();
 

@@ -1,6 +1,8 @@
 export const work: Record<string, string> = {
 	"work.title": "作業",
 	"work.list.empty": "まだエージェントがありません。どのプロジェクトで開始したエージェントもここに表示されます。",
+	"work.list.starting": "エージェントを起動しています。準備ができるとここに表示されます。",
+	"work.list.startingOn": "{host} でエージェントを起動しています。準備ができるとここに表示されます。",
 	"work.list.noProject": "プロジェクトなし",
 	"work.list.resultsToday": "今日の結果あり",
 	"work.list.idle": "待機中",
@@ -36,4 +38,12 @@ export const work: Record<string, string> = {
 	"work.backgroundWork.failedAgo": "失敗 {age}",
 	"work.backgroundWork.stoppedAgo": "停止 {age}",
 	"work.backgroundWork.readOnly": "読み取り専用です。見守りや指示ができる並列作業は、dure run で始めるようエージェントに依頼してください。",
+	"work.preview.on": "新しい作業画面をオンにしました。",
+	"work.preview.off": "新しい作業画面をオフにしました。",
+	"work.conversations.showAll": "すべて表示 · {count}",
+	"work.conversations.yours": "あなた: {text}",
+	"work.conversations.files": "ファイルあり",
+	"work.conversation.showWork": "作業を表示",
+	"work.conversation.nothingYet": "まだ何もありません。このエージェントからのメッセージはここに表示されます。",
+	"work.conversation.reading": "読み込み中…",
 };

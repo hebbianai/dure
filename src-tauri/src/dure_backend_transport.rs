@@ -10,6 +10,7 @@
 mod one_machine;
 mod operation_capability;
 mod profile_fit;
+mod proven_servers;
 pub(crate) mod subscription;
 
 pub(crate) use one_machine::OneMachine;
@@ -18,6 +19,7 @@ pub(crate) use operation_capability::operation_capability;
 use operation_capability::{
     declared_form, operation_body_capability, window_may_send, WindowRefusal,
 };
+pub(crate) use proven_servers::ProvenServer;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -27,6 +29,7 @@ use crate::ssh::route::remove_left_route_folders;
 use dure_app::{
     is_durable_agent_observation, AgentInputOriginV1, AGENT_PERSON_INPUT_CAPABILITY_V1,
 };
+use dure_backend_client::pinned_keys::PinnedKey;
 // The app's transport, its subscriptions and its tests use the client's
 // profile, wire and connection items as their own.
 pub(crate) use dure_backend_client::*;
@@ -62,13 +65,38 @@ const MAX_QUEUE_KIB: usize = 2 * 1024;
 struct CachedConnection {
     selected: SelectedProfile,
     connection: PersistentConnection,
+    /// The one key it is held to, if it is.
+    only_key: Option<PinnedKey>,
 }
+
+/// Which of a profile's kept connections a request goes over. Each serves one request
+/// at a time, and a watch waits at the backend for something to happen: it has one of its
+/// own, so that no other request has to connect anew beside it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Line {
+    Requests,
+    Watch,
+}
+
+impl Line {
+    const ALL: [Self; 2] = [Self::Requests, Self::Watch];
+
+    fn of(operation: &str) -> Self {
+        match operation {
+            "team.personal_watch" => Self::Watch,
+            _ => Self::Requests,
+        }
+    }
+}
+
+type ConnectionCell = Arc<Mutex<Option<CachedConnection>>>;
 
 pub struct DureBackendTransportState {
     queue_slots: Arc<Semaphore>,
     queue_bytes: Arc<Semaphore>,
-    connections: StdMutex<BTreeMap<String, Arc<Mutex<Option<CachedConnection>>>>>,
+    connections: StdMutex<BTreeMap<(String, Line), ConnectionCell>>,
     subscriptions: Arc<subscription::ActiveSubscriptions>,
+    proven: proven_servers::ProvenServers,
     config: RuntimeConfig,
     recovery: crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle,
 }
@@ -80,6 +108,7 @@ impl Default for DureBackendTransportState {
             queue_bytes: Arc::new(Semaphore::new(MAX_QUEUE_KIB)),
             connections: StdMutex::new(BTreeMap::new()),
             subscriptions: Arc::new(subscription::ActiveSubscriptions::default()),
+            proven: proven_servers::ProvenServers::default(),
             config: RuntimeConfig::default(),
             recovery: crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle::disabled(),
         }
@@ -123,6 +152,28 @@ struct SupportedOperation<'a> {
     durable_observation: bool,
     /// The person's mark on the turn input it carries, if any.
     input_origin: Option<AgentInputOriginV1>,
+    /// Asked right before each time the backend gets it. None: it always is wanted.
+    wanted: Option<&'a Wanted>,
+}
+
+/// Whether whoever asked for a request still wants it: a phone's ends with its pairing.
+pub(crate) type Wanted = dyn Fn() -> bool + Send + Sync;
+
+/// How often it is asked while a connection is made for the request.
+const WANTED_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Answers once the request is not wanted any more.
+async fn given_up(wanted: &Wanted) {
+    while wanted() {
+        tokio::time::sleep(WANTED_INTERVAL).await;
+    }
+}
+
+fn not_wanted() -> DureBackendTransportError {
+    DureBackendTransportError::new(
+        "backend_transport_not_wanted",
+        "whoever asked for the backend request gave it up",
+    )
 }
 
 impl<'a> SupportedOperation<'a> {
@@ -138,6 +189,7 @@ impl<'a> SupportedOperation<'a> {
             capability,
             durable_observation: is_durable_agent_observation(name),
             input_origin: None,
+            wanted: None,
         })
     }
 }
@@ -183,12 +235,21 @@ impl DureBackendTransportState {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             profile_ids
                 .iter()
-                .filter_map(|profile_id| connections.remove(profile_id))
+                .flat_map(|profile_id| Line::ALL.map(|line| (profile_id.clone(), line)))
+                .filter_map(|kept| connections.remove(&kept))
                 .collect::<Vec<_>>()
         };
         for cell in cells {
             retire_connection(&mut *cell.lock().await).await;
         }
+    }
+
+    /// The host key each server proved to this app, by its profile, as that
+    /// changes.
+    pub(crate) fn proven_servers(
+        &self,
+    ) -> tokio::sync::watch::Receiver<BTreeMap<String, ProvenServer>> {
+        self.proven.follow()
     }
 
     fn prune_connection_cells(
@@ -201,31 +262,33 @@ impl DureBackendTransportState {
                 "the backend transport state is unavailable",
             )
         })?;
-        connections.retain(|profile_id, _| retained_profile_ids.contains(profile_id));
+        connections.retain(|(profile_id, _), _| retained_profile_ids.contains(profile_id));
         Ok(())
     }
 
     fn connection_cell(
         &self,
         profile_id: &str,
-    ) -> Result<Arc<Mutex<Option<CachedConnection>>>, DureBackendTransportError> {
+        line: Line,
+    ) -> Result<ConnectionCell, DureBackendTransportError> {
         let mut connections = self.connections.lock().map_err(|_| {
             DureBackendTransportError::new(
                 "backend_transport_state_unavailable",
                 "the backend transport state is unavailable",
             )
         })?;
-        if let Some(connection) = connections.get(profile_id) {
+        let kept = (profile_id.to_owned(), line);
+        if let Some(connection) = connections.get(&kept) {
             return Ok(Arc::clone(connection));
         }
-        if connections.len() >= MAX_PROFILES {
+        if connections.len() >= MAX_PROFILES * Line::ALL.len() {
             return Err(DureBackendTransportError::new(
                 "backend_transport_profile_capacity",
                 "the backend connection profile capacity is exhausted",
             ));
         }
         let connection = Arc::new(Mutex::new(None));
-        connections.insert(profile_id.into(), Arc::clone(&connection));
+        connections.insert(kept, Arc::clone(&connection));
         Ok(connection)
     }
 
@@ -241,10 +304,24 @@ impl DureBackendTransportState {
         body: Value,
         input_origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, DureBackendTransportError> {
+        self.request_result_while(profile_id, operation, body, input_origin, None)
+            .await
+    }
+
+    /// [`Self::request_result`] for as long as `wanted` says so: waiting for the
+    /// backend, or for a connection to it, takes a while.
+    pub(crate) async fn request_result_while(
+        &self,
+        profile_id: &str,
+        operation: &str,
+        body: Value,
+        input_origin: Option<AgentInputOriginV1>,
+        wanted: Option<&Wanted>,
+    ) -> Result<Value, DureBackendTransportError> {
         let route = DureBackendRouteV1::Selected {
             profile_id: Some(profile_id.to_string()),
         };
-        self.request(&app_root()?, &route, operation, body, input_origin)
+        self.request_while(&app_root()?, &route, operation, body, input_origin, wanted)
             .await
             .map(|response| response.result)
     }
@@ -272,7 +349,7 @@ impl DureBackendTransportState {
 
     /// One request on `route`. `input_origin` marks turn input as the
     /// person's own, which reaches a backend that reads the mark.
-    async fn request(
+    pub(crate) async fn request(
         &self,
         root: &Path,
         route: &DureBackendRouteV1,
@@ -280,8 +357,22 @@ impl DureBackendTransportState {
         body: Value,
         input_origin: Option<AgentInputOriginV1>,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
+        self.request_while(root, route, operation, body, input_origin, None)
+            .await
+    }
+
+    async fn request_while(
+        &self,
+        root: &Path,
+        route: &DureBackendRouteV1,
+        operation: &str,
+        body: Value,
+        input_origin: Option<AgentInputOriginV1>,
+        wanted: Option<&Wanted>,
+    ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
         let operation = SupportedOperation {
             input_origin,
+            wanted,
             ..SupportedOperation::parse(operation, &body)?
         };
         if !body.is_object() {
@@ -361,9 +452,10 @@ impl DureBackendTransportState {
             input_origin,
         )?;
         let request_kib = request_source.len().div_ceil(1024) as u32;
-        let profile_key = selected.profile.id.clone();
         self.prune_connection_cells(&selected.catalog_profile_ids)?;
-        let connection = self.connection_cell(&profile_key)?;
+        self.proven
+            .keep_only(selected, &selected.catalog_profile_ids);
+        let connection = self.connection_cell(&selected.profile.id, Line::of(operation.name))?;
         let deadline = Instant::now() + selected.profile.deadline();
         let queue_slot = timeout_at(deadline, Arc::clone(&self.queue_slots).acquire_owned())
             .await
@@ -377,8 +469,8 @@ impl DureBackendTransportState {
         .map_err(|_| queue_timeout("the backend request byte queue exceeded its deadline"))?
         .map_err(|_| queue_unavailable())?;
         // persistent_v1 serves one request at a time on each connection. Keep
-        // one reusable connection per profile, but give an overlapping caller
-        // its own exchange under the same global count and byte permits.
+        // one reusable connection per profile and `Line`, but give an overlapping
+        // caller its own exchange under the same global count and byte permits.
         let (mut cached, reusable) = match connection.try_lock_owned() {
             Ok(cached) => (cached, true),
             Err(_) => (Arc::new(Mutex::new(None)).lock_owned().await, false),
@@ -390,29 +482,78 @@ impl DureBackendTransportState {
             retire_connection(&mut cached).await;
         }
         let mut last_error = None;
-        for attempt in 0..=1 {
-            if cached.is_none() {
-                let connection =
-                    PersistentConnection::connect(selected, &self.config, deadline).await?;
+        let mut connected_before = false;
+        let mut not_proved = false;
+        for attempt in 0..=2 {
+            // One over SSH is there before it has signed in, and what it is handed
+            // waits in it until then.
+            let fresh = cached.is_none();
+            if fresh {
+                // Only the first new connection is held to one key
+                // (`proven_servers`).
+                let only_key = match std::mem::replace(&mut connected_before, true) {
+                    false => self.proven.key_to_try(selected),
+                    true => None,
+                };
+                let connection = match &only_key {
+                    Some(key) => {
+                        PersistentConnection::connect_pinned_to(
+                            selected,
+                            &self.config,
+                            deadline,
+                            key,
+                        )
+                        .await?
+                    }
+                    None => PersistentConnection::connect(selected, &self.config, deadline).await?,
+                };
                 *cached = Some(CachedConnection {
                     selected: selected.clone(),
                     connection,
+                    only_key,
                 });
             }
-            let response = cached
+            if operation.wanted.is_some_and(|wanted| !wanted()) {
+                if fresh {
+                    // The next one would find it there and take it for signed in.
+                    retire_connection(&mut cached).await;
+                }
+                return Err(not_wanted());
+            }
+            let exchange = cached
                 .as_mut()
                 .expect("connection was initialized")
                 .connection
-                .exchange(&request_source, deadline)
-                .await;
+                .exchange(&request_source, deadline);
+            let response = match operation.wanted.filter(|_| fresh) {
+                None => Some(exchange.await),
+                Some(wanted) => tokio::select! {
+                    biased;
+                    () = given_up(wanted) => None,
+                    response = exchange => Some(response),
+                },
+            };
+            let Some(response) = response else {
+                // What still waits in it goes with it.
+                retire_connection(&mut cached).await;
+                return Err(not_wanted());
+            };
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
+                    // `ssh` ended: the server holds another key, or there is no
+                    // way to it. A try with all the keys says which.
+                    let missed = fresh
+                        && error.code == "backend_transport_ssh_failed"
+                        && cached
+                            .as_ref()
+                            .is_some_and(|cached| cached.only_key.is_some());
+                    not_proved |= missed;
                     retire_connection(&mut cached).await;
                     // A replaced backend answers a new connection the same way,
                     // and a route that failed fails again: its reason would
                     // only be lost to the deadline.
-                    let retry = attempt == 0
+                    let retry = (attempt == 0 || missed)
                         && Instant::now() < deadline
                         && error.code != BACKEND_REPLACED_CODE
                         && !error.of_route();
@@ -463,6 +604,14 @@ impl DureBackendTransportState {
                     "the selected backend changed while the request was in flight",
                 ));
             }
+            if !handshake_failed {
+                let held_to = cached.as_ref().and_then(|cached| cached.only_key.as_ref());
+                if let Some(key) = held_to {
+                    self.proven.proved(selected, key);
+                } else if not_proved {
+                    self.proven.did_not_prove(selected);
+                }
+            }
             if !reusable {
                 retire_connection(&mut cached).await;
             }
@@ -499,7 +648,11 @@ impl DureBackendTransportState {
             .connections
             .lock()
             .ok()
-            .and_then(|connections| connections.get(profile_id).cloned());
+            .and_then(|connections| {
+                connections
+                    .get(&(profile_id.to_owned(), Line::Requests))
+                    .cloned()
+            });
         match connection {
             Some(connection) => connection.lock().await.is_some(),
             None => false,
@@ -1111,7 +1264,7 @@ mod tests {
             );
 
         let ticket = recovery.begin_recovery(&current.profile).unwrap();
-        assert_eq!(requests.recv().await.unwrap(), ticket);
+        assert_eq!(requests.recv().await.unwrap().ticket, ticket);
         recovery.complete_for_test(&ticket, next.profile);
 
         assert!(recovery.wait_for_recovery(&ticket).await.is_ok());
@@ -1175,6 +1328,19 @@ mod tests {
                 None,
             )
             .await;
+        // One that nobody wants any more reaches no backend, and leaves the connection
+        // as it is for the next.
+        let unwanted = state
+            .request_while(
+                root,
+                &first_route,
+                "client_view.authority.read",
+                request_body(),
+                None,
+                Some(&|| false),
+            )
+            .await;
+        assert_eq!(unwanted.unwrap_err().code, "backend_transport_not_wanted");
         let second = state
             .request(
                 root,

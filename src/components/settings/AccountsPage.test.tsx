@@ -8,18 +8,39 @@ import type { UsageRecentReport } from "@/lib/ipc";
 const {
 	addPanel,
 	checkWhenBehindMock,
+	forgetAccountNameMock,
 	openCommandTerminalOn,
+	recoveryGet,
+	recoveryPut,
+	renameAccountMock,
+	useBackendLoginRegistriesMock,
 	useRecentUsageMock,
 	useRegisteredAccountSyncMock,
 } = vi.hoisted(() => {
 	const addPanel = vi.fn();
 	return {
 		addPanel,
+		recoveryGet: vi.fn(),
+		recoveryPut: vi.fn(),
+		forgetAccountNameMock: vi.fn(
+			async (_account: { id: string; provider: string }, _snapshots?: unknown) => {},
+		),
+		renameAccountMock: vi.fn(
+			async (_id: string, _name: string): Promise<"renamed" | "taken" | "failed"> =>
+				"renamed",
+		),
 		checkWhenBehindMock: vi.fn(async (_providers: readonly string[]) => {}),
 		useRegisteredAccountSyncMock: vi.fn(
 			():
 				| { providerId: string; agentRan: unknown[] | null; profiles?: unknown[] }[]
 				| undefined => undefined,
+		),
+		useBackendLoginRegistriesMock: vi.fn(
+			(
+				_profileId: string,
+				_providers: readonly string[],
+				_options: { open: boolean; observe: boolean },
+			): ReadonlyMap<string, unknown> => new Map(),
 		),
 		useRecentUsageMock: vi.fn(() => ({
 			u5: null as UsageRecentReport | null,
@@ -59,6 +80,19 @@ vi.mock("@/components/usage/useRecentUsage", () => ({
 }));
 vi.mock("@/lib/agents/registeredAccountSync", () => ({
 	useRegisteredAccountSync: useRegisteredAccountSyncMock,
+}));
+vi.mock("@/lib/agents/accountRename", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/agents/accountRename")>()),
+	renameAccount: renameAccountMock,
+	forgetAccountName: forgetAccountNameMock,
+}));
+vi.mock("@/lib/agents/backendLoginRegistry", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/agents/backendLoginRegistry")>()),
+	useBackendLoginRegistries: useBackendLoginRegistriesMock,
+}));
+vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureAccountRecovery")>()),
+	createAccountRecoveryClient: () => ({ get: recoveryGet, put: recoveryPut }),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => false) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -132,12 +166,17 @@ afterEach(() => {
 	useStore.setState({ accounts: [], activeAccounts: {}, installedAgents: [] });
 	addPanel.mockReset();
 	openCommandTerminalOn.mockClear();
+	forgetAccountNameMock.mockClear();
+	recoveryGet.mockReset();
+	recoveryPut.mockReset();
 	preflightAccountProfileCreationMock.mockReset();
 	preflightAccountProfileCreationMock.mockResolvedValue();
 	createAccountDirMock.mockReset();
 	createAccountDirMock.mockResolvedValue("/tmp/claude-work");
 	useRegisteredAccountSyncMock.mockReset();
 	useRegisteredAccountSyncMock.mockReturnValue(undefined);
+	useBackendLoginRegistriesMock.mockReset();
+	useBackendLoginRegistriesMock.mockReturnValue(new Map());
 	useRecentUsageMock.mockReset();
 	useRecentUsageMock.mockReturnValue({
 		u5: null,
@@ -621,6 +660,70 @@ describe("AccountsPage sign-in state", () => {
 		expect(useStore.getState().activeAccounts.claude).toBeUndefined();
 	});
 
+	// #2658: the provider refused a login whose file is still there.
+	it("reads a login its backend found signed out as signed out, though its file is there", async () => {
+		const refused: AccountProfile = {
+			id: "acc-refused",
+			provider: "codex",
+			name: "refused",
+			dir: "/tmp/codex-refused",
+		};
+		useStore.setState({
+			accounts: [
+				refused,
+				{ id: "acc-unchecked", provider: "codex", name: "unchecked", dir: "/tmp/codex-unchecked" },
+			],
+			activeAccounts: { codex: refused.id },
+		});
+		accountLoginIdentityMock.mockResolvedValue({
+			status: "authenticated",
+			email: "me@example.com",
+			plan: "pro",
+		});
+		const registered = (referenceId: string) => ({
+			schemaVersion: 1,
+			providerId: "codex",
+			referenceId,
+			credentialGeneration: `generation-${referenceId}`,
+		});
+		useBackendLoginRegistriesMock.mockReturnValue(
+			new Map([
+				[
+					"codex",
+					{
+						policy: null,
+						profiles: [registered(refused.id), registered("acc-unchecked")],
+						// Nobody could check the other login: it says nothing either way.
+						logins: new Map([
+							[`generation-${refused.id}`, { signedIn: false, usage: null }],
+							["generation-acc-unchecked", { signedIn: null, usage: null }],
+						]),
+					},
+				],
+			]),
+		);
+		render(<AccountsPage onClose={() => {}} />);
+		// This computer's backend observes every account provider's logins.
+		expect(useBackendLoginRegistriesMock).toHaveBeenCalledWith(
+			"local",
+			accountProviders(),
+			{ open: true, observe: true },
+		);
+		const signIn = await screen.findByRole("button", {
+			name: t("common.loginWithName", { name: "refused" }),
+		});
+		expect(signIn).toBeTruthy();
+		// It is the active login, so the row says what that costs.
+		expect(screen.getByText(t("settings.accounts.activeSignedOut"))).toBeTruthy();
+		const unchecked = screen.getByText("unchecked").closest('[role="radio"]') as HTMLElement;
+		expect(await within(unchecked).findByText("me@example.com · pro")).toBeTruthy();
+		expect(
+			screen.queryByRole("button", {
+				name: t("common.loginWithName", { name: "unchecked" }),
+			}),
+		).toBeNull();
+	});
+
 	it("warns that new agents use the active login when it is signed out", async () => {
 		signOut("codex|");
 		render(<AccountsPage onClose={() => {}} />);
@@ -660,6 +763,161 @@ describe("AccountsPage account rows", () => {
 		expect(await screen.findByText(dir)).toBeTruthy();
 		fireEvent.click(screen.getByRole("menuitem", { name: t("settings.storage.revealInFolder") }));
 		expect(revealItemInDir).toHaveBeenCalledWith(dir);
+	});
+
+	it("renames through the account owner and says why a name was refused (#2659)", async () => {
+		useStore.setState({
+			accounts: [
+				{ id: "acc-work", provider: "claude", name: "Work", dir: "/tmp/claude-work" },
+				{ id: "acc-home", provider: "claude", name: "Home", dir: "/tmp/claude-home" },
+			],
+		});
+		renameAccountMock.mockResolvedValueOnce("taken");
+		render(<AccountsPage onClose={() => {}} />);
+		const [workMenu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		fireEvent.pointerDown(workMenu, { button: 0, ctrlKey: false });
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: t("settings.accounts.rename") }),
+		);
+		const input = await screen.findByDisplayValue("Work");
+		fireEvent.change(input, { target: { value: "home" } });
+		fireEvent.keyDown(input, { key: "Enter" });
+		expect(renameAccountMock).toHaveBeenCalledWith("acc-work", "home");
+		expect(
+			await screen.findByText(
+				t("settings.accounts.nameTaken", {
+					provider: PROVIDERS.claude.label,
+					name: "home",
+				}),
+			),
+		).toBeTruthy();
+	});
+
+	// An account in this computer's automatic recovery, as the registry read it.
+	const inRecovery = () => {
+		const profile = {
+			schemaVersion: 1 as const,
+			providerId: "claude",
+			referenceId: "acc-work",
+			credentialGeneration: "credential-v1-work",
+		};
+		const policy = {
+			schemaVersion: 1 as const,
+			providerId: "claude",
+			revision: 3,
+			enabled: true,
+			accounts: [{ profile, name: "Office" }],
+			continueAfterReset: false,
+			groups: [],
+			activatedAtMs: 1,
+			updatedAtMs: 1,
+		};
+		const registry = [{ providerId: "claude", agentRan: null, profiles: [profile], policy }];
+		useRegisteredAccountSyncMock.mockReturnValue(registry);
+		recoveryGet.mockResolvedValue({ ...registry[0], routeAuthority: "route" });
+		return registry;
+	};
+	const confirmRemoval = async () => {
+		const [menu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: t("settings.accounts.removeFromApp") }),
+		);
+		const question = `${t("settings.accounts.removeConfirm", { name: "Office" })} ${t("settings.accounts.removeLeavesRecovery")}`;
+		// With the added sentence the question no longer fits two lines, so it shows whole.
+		expect((await screen.findByText(question)).className).not.toContain("line-clamp");
+		expect(forgetAccountNameMock).not.toHaveBeenCalled();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("settings.accounts.removeConfirmLabel") }),
+		);
+	};
+
+	it("removes an account from the app with its place in automatic recovery and its name (#2659)", async () => {
+		useStore.setState({
+			accounts: [{ id: "acc-work", provider: "claude", name: "Office", dir: "/tmp/claude-work" }],
+		});
+		const registry = inRecovery();
+		let written: (policy: unknown) => void = () => {};
+		recoveryPut.mockReturnValue(new Promise((resolve) => (written = resolve)));
+		render(<AccountsPage onClose={() => {}} />);
+		await confirmRemoval();
+		// The row waits for the backend and says so: neither confirmed twice nor dismissed.
+		const remove = screen.getByRole("button", {
+			name: t("common.removing"),
+		}) as HTMLButtonElement;
+		expect(remove.disabled).toBe(true);
+		fireEvent.keyDown(remove, { key: "Escape" });
+		await waitFor(() => expect(recoveryPut).toHaveBeenCalled());
+		expect(screen.getByRole("alertdialog")).toBeTruthy();
+		expect(useStore.getState().accounts).toHaveLength(1);
+		written({});
+		await waitFor(() => expect(useStore.getState().accounts).toEqual([]));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(recoveryPut).toHaveBeenCalledWith(
+			expect.objectContaining({ providerId: "claude", expectedRevision: 3, enabled: true, accounts: [] }),
+			"route",
+		);
+		expect(forgetAccountNameMock).toHaveBeenCalledWith(
+			expect.objectContaining({ id: "acc-work", provider: "claude" }),
+			registry,
+		);
+	});
+
+	it("asks to remove an account outside automatic recovery without a word about it (#2659)", async () => {
+		useStore.setState({
+			accounts: [{ id: "acc-work", provider: "claude", name: "Office", dir: "/tmp/claude-work" }],
+		});
+		useRegisteredAccountSyncMock.mockReturnValue([
+			{ providerId: "claude", agentRan: null, profiles: [] },
+		]);
+		render(<AccountsPage onClose={() => {}} />);
+		const [menu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: t("settings.accounts.removeFromApp") }),
+		);
+		expect(
+			(await screen.findByText(t("settings.accounts.removeConfirm", { name: "Office" })))
+				.className,
+		).toContain("line-clamp-2");
+	});
+
+	it("keeps an account whose place in automatic recovery couldn't be given up, and says why (#2659)", async () => {
+		useStore.setState({
+			accounts: [{ id: "acc-work", provider: "claude", name: "Office", dir: "/tmp/claude-work" }],
+		});
+		inRecovery();
+		recoveryPut.mockRejectedValue(new Error("revision changed"));
+		render(<AccountsPage onClose={() => {}} />);
+		await confirmRemoval();
+		const kept = t("settings.accounts.removeKeptInRecovery", { name: "Office" });
+		expect(await screen.findByText(kept)).toBeTruthy();
+		expect(useStore.getState().accounts).toHaveLength(1);
+		expect(forgetAccountNameMock).not.toHaveBeenCalled();
+		// Tried again and given up this time, the account leaves and the message with it.
+		recoveryPut.mockResolvedValue({});
+		await confirmRemoval();
+		await waitFor(() => expect(useStore.getState().accounts).toEqual([]));
+		expect(screen.queryByText(kept)).toBeNull();
+	});
+
+	it("never adds a second account of a provider under a name one has, in any case (#2659)", async () => {
+		const [provider] = accountProviders();
+		useStore.setState({
+			accounts: [{ id: "acc-work", provider, name: "Work", dir: `/tmp/${provider}-work` }],
+		});
+		render(<AccountsPage onClose={() => {}} />);
+		submitFirstProvider("work");
+		expect(
+			await screen.findByText(
+				t("settings.accounts.nameTaken", {
+					provider: PROVIDERS[provider].label,
+					name: "work",
+				}),
+			),
+		).toBeTruthy();
+		expect(createAccountDirMock).not.toHaveBeenCalled();
+		expect(useStore.getState().accounts).toHaveLength(1);
 	});
 
 	it("lists a login registered from the CLI without offering to remove it", async () => {

@@ -1,0 +1,587 @@
+//! The personal workspace over this backend's local operations (#2651),
+//! where its person and this backend's agents talk, and nobody else.
+
+use dure_team::conversation::{Range, Visibility};
+use dure_team::home::{HomeChange, Origin, TeamOrigin, Turn};
+use dure_team::host::{Command, Query, Refusal};
+use dure_team::id::{AgentRef, ClientId, DeliveryId, PrincipalId, ResourceId, TurnId};
+use std::sync::Weak;
+
+use super::native_session_lookup_tests::seed_native_owner;
+use super::*;
+
+const TEAM: &str = "team.v1";
+
+/// One request over the backend wire, as a client sends it.
+async fn request(
+    state: &ServiceState,
+    operation: &str,
+    body: Value,
+) -> Result<Value, BackendDispatchError> {
+    let mut wire = orchestration_backend_request(state, operation, "", Value::Null);
+    wire.operation = operation.into();
+    wire.expected.required_capabilities = vec![TEAM.into()];
+    wire.body = body;
+    dispatch(state, &wire).await
+}
+
+fn refused(result: Result<Value, BackendDispatchError>) -> String {
+    backend_error_body(result.unwrap_err())["code"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn status(state: &ServiceState) -> Value {
+    let body = json!({ "schemaVersion": 1 });
+    request(state, "team.status", body).await.unwrap()
+}
+
+pub(super) async fn switch(state: &ServiceState, on: bool) -> Value {
+    let body = json!({ "schemaVersion": 1, "on": on });
+    request(state, "team.personal_switch", body).await.unwrap()
+}
+
+/// A command, as the person's, or as the agent `agent`'s process says it
+/// runs as.
+pub(super) async fn command(
+    state: &ServiceState,
+    agent: Option<&str>,
+    command: &Command,
+) -> Result<Value, BackendDispatchError> {
+    let mut body = json!({ "schemaVersion": 1, "command": command });
+    if let Some(agent) = agent {
+        body["agent"] = json!({ "agentId": agent });
+    }
+    request(state, "team.personal_command", body).await
+}
+
+pub(super) async fn query(
+    state: &ServiceState,
+    agent: Option<&str>,
+    query: &Query,
+) -> Result<Value, BackendDispatchError> {
+    let mut body = json!({ "schemaVersion": 1, "query": query });
+    if let Some(agent) = agent {
+        body["agent"] = json!({ "agentId": agent });
+    }
+    request(state, "team.personal_query", body).await
+}
+
+/// The backend, hosting, with its person's workspace on.
+async fn turned_on() -> (TempDir, ServiceState) {
+    let (root, state, _, _) = fixture(Vec::new()).await;
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    assert_eq!(switch(&state, true).await["personal"]["on"], true);
+    (root, state)
+}
+
+pub(super) fn client(id: &str) -> ClientId {
+    ClientId::new(id).unwrap()
+}
+
+/// Makes `notes`, open, as the person.
+pub(super) async fn notes(state: &ServiceState) -> ResourceId {
+    let create = Command::CreateChannel {
+        name: "notes".to_string(),
+        visibility: Visibility::Open,
+        client_id: client("c-notes"),
+    };
+    let made = command(state, None, &create).await.unwrap();
+    serde_json::from_value(made["reply"]["id"].clone()).unwrap()
+}
+
+fn register(agent: &str) -> Command {
+    Command::RegisterAgent {
+        agent: AgentRef::new(agent).unwrap(),
+        managers: Vec::new(),
+    }
+}
+
+/// Registers an agent of this backend and seats it in `conversation`, as
+/// the person: its principal there.
+pub(super) async fn add(
+    state: &ServiceState,
+    agent: &str,
+    conversation: &ResourceId,
+) -> PrincipalId {
+    let registered = command(state, None, &register(agent)).await.unwrap();
+    let principal: PrincipalId =
+        serde_json::from_value(registered["reply"]["principal"].clone()).unwrap();
+    let seat = Command::SeatAgent {
+        conversation: conversation.clone(),
+        agent: principal.clone(),
+        with_managers: false,
+    };
+    let seated = command(state, None, &seat).await.unwrap();
+    assert_eq!(seated["reply"], json!({ "reply": "done" }));
+    principal
+}
+
+pub(super) fn post(conversation: &ResourceId, body: &str, id: &str) -> Command {
+    Command::Post {
+        conversation: conversation.clone(),
+        thread: None,
+        body: body.to_string(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: client(id),
+        signed: None,
+    }
+}
+
+pub(super) fn latest(conversation: &ResourceId) -> Query {
+    Query::Timeline {
+        conversation: conversation.clone(),
+        range: Range::Latest,
+        limit: 10,
+    }
+}
+
+fn feature_missing(feature: &str) -> Value {
+    json!({ "refused": "feature_missing", "why": { "feature": feature } })
+}
+
+/// Its switch says only whether the old Channels tab shows (#2651): off,
+/// nothing is written until the workspace is used, and turned off, what it
+/// holds can still be read and written. On, it is founded, and kept so for
+/// the next backend.
+#[tokio::test]
+async fn the_switch_says_only_whether_the_channels_tab_shows() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let unhosted = request(&state, "team.status", json!({ "schemaVersion": 1 })).await;
+    assert_eq!(refused(unhosted), "team_not_hosted");
+    // A request nobody can read is told apart, also by a backend that doesn't host.
+    let unread = request(&state, "team.personal_query", json!({ "schemaVersion": 2 })).await;
+    assert_eq!(refused(unread), "team_request_invalid");
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    let off = status(&state).await;
+    assert_eq!(off["personal"]["on"], false, "{off}");
+    assert_eq!(off["personal"].get("organizationId"), None, "{off}");
+    assert_eq!(off["unsaved"], false);
+    // It says what it offers, on or off: its agents, the list, kept
+    // notices, and no join.
+    let features = off["personal"]["features"].as_array().unwrap();
+    for offered in ["agents.v1", "conversations.recent.v1", "kept_notices.v1"] {
+        assert!(features.contains(&json!(offered)), "{off}");
+    }
+    assert!(!features.contains(&json!("join.v1")), "{off}");
+    // Nothing of it is written while nothing is kept.
+    let place = state.home.join("team").join("personal");
+    assert!(!place.exists(), "{}", place.display());
+
+    let on = switch(&state, true).await;
+    let organization = on["personal"]["organizationId"].clone();
+    assert!(organization.is_string(), "{on}");
+    assert!(on["personal"]["person"].is_string(), "{on}");
+    let conversation = notes(&state).await;
+
+    state.phone_hub.shutdown().await;
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    let kept = status(&state).await;
+    assert_eq!(kept["personal"], on["personal"], "the same workspace, on");
+
+    let off = switch(&state, false).await;
+    assert_eq!(off["personal"]["on"], false, "{off}");
+    assert_eq!(off["personal"]["organizationId"], organization, "{off}");
+    let posted = command(&state, None, &post(&conversation, "hi", "c-1"))
+        .await
+        .unwrap();
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    let read = Query::Conversations {
+        after: None,
+        limit: 10,
+    };
+    let listed = query(&state, None, &read).await.unwrap();
+    let items = &listed["answer"]["with"]["items"];
+    assert_eq!(
+        items[0]["conversation"]["id"],
+        json!(conversation),
+        "{listed}"
+    );
+}
+
+/// The person makes a channel and adds an agent this backend runs. The
+/// agent posts as itself, the person reads it, and nothing is signed.
+#[tokio::test]
+async fn an_agent_of_this_backend_posts_and_its_person_reads_it() {
+    let (_root, state) = turned_on().await;
+    known_agent(&state, "agent-lead", "project-one").await;
+    let conversation = notes(&state).await;
+    let lead = add(&state, "agent-lead", &conversation).await;
+    // Registered again, it is the same principal.
+    let again = command(&state, None, &register("agent-lead"))
+        .await
+        .unwrap();
+    assert_eq!(again["reply"]["principal"], json!(lead));
+
+    let posted = command(
+        &state,
+        Some("agent-lead"),
+        &post(&conversation, "the tests pass", "c-lead-1"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    let thanked = command(&state, None, &post(&conversation, "thanks", "c-mina-1"))
+        .await
+        .unwrap();
+    assert_eq!(thanked["reply"]["reply"], "posted", "{thanked}");
+
+    let person = status(&state).await["personal"]["person"].clone();
+    let read = query(&state, None, &latest(&conversation)).await.unwrap();
+    let messages = read["answer"]["with"]["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let authors: Vec<&Value> = messages.iter().map(|message| &message["author"]).collect();
+    assert_eq!(authors, [&json!(lead), &person]);
+    let unsigned = |message: &Value| message.get("signed").is_none_or(Value::is_null);
+    assert!(messages.iter().all(unsigned), "{read}");
+    // The agent reads its channel too, as itself.
+    let read = query(&state, Some("agent-lead"), &latest(&conversation)).await;
+    assert_eq!(read.unwrap()["answer"]["with"]["messages"], json!(messages));
+}
+
+/// What an agent works for comes from this backend's own record of its
+/// turn, as the home of its agents. With no record it posts. Once its home
+/// says its turn is for a delivery the host never gave it, it is refused:
+/// no turn started with that delivery, so nothing is done in a sender's
+/// name. With the home's records unread, the second post would go through.
+#[tokio::test]
+async fn an_agent_works_for_what_its_home_records_its_turn_is_for() {
+    let (_root, state) = turned_on().await;
+    known_agent(&state, "agent-lead", "project-one").await;
+    let conversation = notes(&state).await;
+    add(&state, "agent-lead", &conversation).await;
+    let first = post(&conversation, "the tests pass", "c-lead-1");
+    let posted = command(&state, Some("agent-lead"), &first).await.unwrap();
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+
+    let opened = crate::phone_hub::personal_ops::opened_at_home(&state).await;
+    let origin = TeamOrigin {
+        organization: opened.organization.clone(),
+        requester: opened.person.clone(),
+        through: Vec::new(),
+        by_owner: true,
+        conversation: conversation.clone(),
+        thread: 1,
+        delivery: DeliveryId::new("dlv-never").unwrap(),
+    };
+    let turn = Turn::Running {
+        origin: Origin::Team(origin),
+        turn: TurnId::new("turn-1").unwrap(),
+    };
+    let agent = AgentRef::new("agent-lead").unwrap();
+    opened
+        .keep_at_home(vec![HomeChange::SetTurn { agent, turn }])
+        .await;
+    let second = post(&conversation, "and the build", "c-lead-2");
+    let refused = command(&state, Some("agent-lead"), &second).await.unwrap();
+    let unknown = serde_json::to_value(Refusal::UnknownDelivery).unwrap();
+    assert_eq!(refused["refused"], unknown, "{refused}");
+}
+
+/// Only an agent this backend runs comes in, and only once its person adds
+/// it. One of another backend, or none at all, is refused: as the agent a
+/// request names, and as the agent its person registers.
+#[tokio::test]
+async fn only_an_agent_this_backend_runs_comes_into_the_workspace() {
+    let (_root, state) = turned_on().await;
+    known_agent(&state, "agent-lead", "project-one").await;
+    let conversation = notes(&state).await;
+
+    let elsewhere = command(&state, None, &register("agent-elsewhere")).await;
+    assert_eq!(
+        elsewhere.unwrap(),
+        json!({ "schemaVersion": 1, "refusedAtHome": "unknown_agent" })
+    );
+    let invalid = command(&state, None, &register("Agent:With:Colons")).await;
+    assert_eq!(invalid.unwrap()["refusedAtHome"], "unknown_agent");
+
+    let hello = post(&conversation, "hello", "c-1");
+    assert_eq!(
+        refused(command(&state, Some("agent-elsewhere"), &hello).await),
+        "team_agent_unknown"
+    );
+    assert_eq!(
+        refused(query(&state, Some("agent-elsewhere"), &latest(&conversation)).await),
+        "team_agent_unknown"
+    );
+    // Of this backend, and not added yet.
+    let unadded = command(&state, Some("agent-lead"), &hello).await.unwrap();
+    assert_eq!(unadded["refusedAtHome"], "not_registered");
+
+    add(&state, "agent-lead", &conversation).await;
+    let posted = command(&state, Some("agent-lead"), &hello).await.unwrap();
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+}
+
+/// A terminal speaks as the agent bound to its Session. One no agent ever
+/// ran in, the person's own shell, speaks and reads as the person, as a
+/// request that names nobody does. Refused, never taken as the person's: a
+/// Session its agent left for another (a process left there still names
+/// it), one two agents are bound to, and an agent this backend doesn't run
+/// whatever Session comes with it.
+#[tokio::test]
+async fn a_terminal_speaks_as_its_agent_and_the_persons_own_shell_as_the_person() {
+    let (_root, state) = turned_on().await;
+    seed_native_owner(&state, "agent-lead", "lead-session", "lead-workspace").await;
+    let conversation = notes(&state).await;
+    let lead = add(&state, "agent-lead", &conversation).await;
+    let session = |session: &str| json!({ "sessionId": session, "workspaceId": "lead-workspace" });
+    let from = |claim: Value, id: &str| {
+        json!({
+            "schemaVersion": 1,
+            "command": post(&conversation, "hello", id),
+            "agent": claim,
+        })
+    };
+    let post_from = |claim: Value, id: &'static str| {
+        let body = from(claim, id);
+        let state = &state;
+        async move { request(state, "team.personal_command", body).await }
+    };
+    for (claim, id) in [
+        (session("lead-session"), "c-lead"),
+        (session("shell-session"), "c-shell"),
+    ] {
+        let posted = post_from(json!({ "session": claim }), id).await.unwrap();
+        assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    }
+    let person = status(&state).await["personal"]["person"].clone();
+    let read = request(
+        &state,
+        "team.personal_query",
+        json!({
+            "schemaVersion": 1,
+            "query": latest(&conversation),
+            "agent": { "session": session("shell-session") },
+        }),
+    )
+    .await
+    .unwrap();
+    let authors: Vec<Value> = read["answer"]["with"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["author"].clone())
+        .collect();
+    assert_eq!(authors, [json!(lead), person]);
+    let elsewhere = json!({ "agentId": "agent-elsewhere", "session": session("shell-session") });
+    assert_eq!(
+        refused(post_from(elsewhere, "c-elsewhere").await),
+        "team_agent_unknown"
+    );
+
+    // The lead moves to another Session: the one it left names nobody now.
+    let agent_id = AgentIdV1::new("agent-lead").unwrap();
+    let mut authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    authority.binding.session_id = "lead-session-2".into();
+    authority.binding.binding_generation += 1;
+    authority.binding.bound_at_ms += 1;
+    authority.terminal_epoch = "terminal-lead-session-2".into();
+    authority.updated_at_ms += 1;
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&authority)
+        .await
+        .unwrap();
+    let left = json!({ "session": session("lead-session") });
+    assert_eq!(
+        refused(post_from(left, "c-left").await),
+        "team_agent_unknown"
+    );
+    let moved = post_from(json!({ "session": session("lead-session-2") }), "c-moved");
+    assert_eq!(moved.await.unwrap()["reply"]["reply"], "posted");
+
+    seed_native_owner(&state, "agent-other", "lead-session-2", "lead-workspace").await;
+    let both = json!({ "session": session("lead-session-2") });
+    assert_eq!(
+        refused(post_from(both, "c-both").await),
+        "team_agent_unknown"
+    );
+}
+
+/// What only a backend says on its own, who manages an agent and what
+/// became of a delivery, comes from no request: neither its person's nor an
+/// agent's.
+#[tokio::test]
+async fn what_only_a_backend_says_is_taken_from_no_request() {
+    let (_root, state) = turned_on().await;
+    known_agent(&state, "agent-lead", "project-one").await;
+    let conversation = notes(&state).await;
+    let lead = add(&state, "agent-lead", &conversation).await;
+    let managers = Command::SetManagers {
+        agent: lead.clone(),
+        managers: vec![lead],
+    };
+    let settle: Command = serde_json::from_value(json!({
+        "do": "settle",
+        "delivery": "dlv-1",
+        "settlement": "taken",
+    }))
+    .unwrap();
+    for backend_only in [managers, settle] {
+        for agent in [None, Some("agent-lead")] {
+            let refused = command(&state, agent, &backend_only).await.unwrap();
+            assert_eq!(refused["refusedAtHome"], "backend_only", "{agent:?}");
+        }
+    }
+}
+
+/// Nobody else comes in: no invite, no join, no membership log, and nobody
+/// put in a channel who is not its person. What would let a second person
+/// in is not offered there.
+#[tokio::test]
+async fn nobody_else_comes_into_the_personal_workspace() {
+    let (_root, state) = turned_on().await;
+    let conversation = notes(&state).await;
+    let theo = PrincipalId::new("prn-theo").unwrap();
+
+    let members = Query::Members {
+        after: 0,
+        superseded_after: 0,
+        limit: 10,
+    };
+    let pending = Query::PendingJoins {
+        after: None,
+        limit: 10,
+    };
+    for (asked, feature) in [(members, "members.v1"), (pending, "join.v1")] {
+        let answer = query(&state, None, &asked).await.unwrap();
+        assert_eq!(answer["refused"], feature_missing(feature));
+    }
+    let refuse = Command::RefuseJoin {
+        principal: theo.clone(),
+    };
+    let answer = command(&state, None, &refuse).await.unwrap();
+    assert_eq!(answer["refused"], feature_missing("join.v1"));
+    // Putting anybody else in a channel finds nobody to put there.
+    let add_member = Command::AddMember {
+        conversation,
+        person: theo,
+    };
+    let answer = command(&state, None, &add_member).await.unwrap();
+    assert_eq!(answer["refused"], json!({ "refused": "unknown_principal" }));
+}
+
+/// The team link's operations reach none of it: the hosted list never shows
+/// it, and freezing or deleting it by its id finds nothing hosted.
+#[tokio::test]
+async fn the_hosted_organizations_operations_never_reach_the_personal_workspace() {
+    let (_root, state) = turned_on().await;
+    let organization = status(&state).await["personal"]["organizationId"].clone();
+    let list = json!({ "schemaVersion": 1 });
+    let listed = state.phone_hub.dispatch("phone_hub.team_list", &list).await;
+    assert_eq!(listed.unwrap()["organizations"], json!([]));
+    for operation in ["phone_hub.team_freeze", "phone_hub.team_delete"] {
+        let body = json!({ "schemaVersion": 1, "organizationId": organization });
+        let refused = state
+            .phone_hub
+            .dispatch(operation, &body)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "team_organization_unknown", "{operation}");
+    }
+    assert_eq!(
+        status(&state).await["personal"]["organizationId"],
+        organization
+    );
+}
+
+async fn watch(state: &ServiceState, cursor: Option<&Value>) -> Value {
+    let mut body = json!({ "schemaVersion": 1, "limit": 50 });
+    if let Some(cursor) = cursor {
+        body["cursor"] = cursor.clone();
+    }
+    let watched = request(state, "team.personal_watch", body).await.unwrap();
+    assert_eq!(watched["answer"]["answer"], "watched", "{watched}");
+    watched["answer"]["with"].clone()
+}
+
+/// A window's watch starts with a gap, hears of what is logged as soon as it
+/// is, and with nothing to tell answers so after a few seconds with a cursor
+/// to go on from.
+#[tokio::test]
+async fn a_window_hears_at_once_of_what_is_logged() {
+    let (_root, state) = turned_on().await;
+    let conversation = notes(&state).await;
+    let first = watch(&state, None).await;
+    assert_eq!(first["gap"], true, "{first}");
+
+    let quiet = watch(&state, Some(&first["cursor"])).await;
+    assert_eq!(quiet["gap"], false, "{quiet}");
+    assert_eq!(quiet["events"], json!([]), "{quiet}");
+
+    let watching = watch(&state, Some(&quiet["cursor"]));
+    let posting = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        command(&state, None, &post(&conversation, "hello", "c-hello"))
+            .await
+            .unwrap()
+    };
+    // Well before the watch's own wait is over: what was logged woke it.
+    let (heard, posted) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(watching, posting)
+    })
+    .await
+    .expect("the post wakes the watch");
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    let events = heard["events"].as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event"] == "posted" && event["body"] == "hello"),
+        "{heard}"
+    );
+}
+
+/// Which of this backend's agents are in the workspace, asked by their ids
+/// here or by their principals there: each once, and nobody else. Only the
+/// person's windows ask, and only so much at once.
+#[tokio::test]
+async fn the_workspace_says_which_of_this_backends_agents_are_in() {
+    let (_root, state) = turned_on().await;
+    known_agent(&state, "agent-lead", "project-one").await;
+    known_agent(&state, "agent-docs", "project-one").await;
+    let conversation = notes(&state).await;
+    let lead = add(&state, "agent-lead", &conversation).await;
+    let person = status(&state).await["personal"]["person"].clone();
+
+    let asked = json!({
+        "schemaVersion": 1,
+        "agents": ["agent-lead", "agent-docs", "agent-gone"],
+        "principals": [lead, person],
+    });
+    let found = request(&state, "team.personal_agents", asked)
+        .await
+        .unwrap();
+    assert_eq!(
+        found["agents"],
+        json!([{ "agentId": "agent-lead", "principal": lead }])
+    );
+
+    let many: Vec<String> = (0..513).map(|index| format!("agent-{index}")).collect();
+    let too_many = json!({ "schemaVersion": 1, "agents": many });
+    let refused_many = request(&state, "team.personal_agents", too_many).await;
+    assert_eq!(refused(refused_many), "team_request_invalid");
+    for (operation, body) in [
+        (
+            "team.personal_agents",
+            json!({ "schemaVersion": 1, "agent": { "agentId": "agent-lead" } }),
+        ),
+        (
+            "team.personal_watch",
+            json!({ "schemaVersion": 1, "limit": 1, "agent": { "agentId": "agent-lead" } }),
+        ),
+    ] {
+        let answer = request(&state, operation, body).await;
+        assert_eq!(refused(answer), "team_request_invalid", "{operation}");
+    }
+}

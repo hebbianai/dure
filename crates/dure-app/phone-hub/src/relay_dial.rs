@@ -283,20 +283,20 @@ impl RelayLink {
     ///
     /// 세대도 함께 올린다. 늦게 깨어난 옛 루프가 그때부터 아무것도 못 쓴다.
     pub fn stop(&self) {
-        if let Ok(mut stop) = self.stop.lock() {
-            if let Some(signal) = stop.take() {
-                signal.raise();
-            }
+        if let Ok(mut stop) = self.stop.lock()
+            && let Some(signal) = stop.take()
+        {
+            signal.raise();
         }
-        if let Ok(mut control) = self.control.lock() {
-            if let Some(control) = control.take() {
-                let _ = control.shutdown(std::net::Shutdown::Both);
-            }
+        if let Ok(mut control) = self.control.lock()
+            && let Some(control) = control.take()
+        {
+            let _ = control.shutdown(std::net::Shutdown::Both);
         }
-        if let Ok(mut connections) = self.connections.lock() {
-            if let Some(connections) = connections.take() {
-                connections.close_all();
-            }
+        if let Ok(mut connections) = self.connections.lock()
+            && let Some(connections) = connections.take()
+        {
+            connections.close_all();
         }
         self.open_generation();
         self.set(RelayStatus::default());
@@ -352,19 +352,30 @@ impl RelayLink {
     /// Remove the device first. For any thread, also from a call of the gate's: it takes
     /// a few short locks, waits for nothing and never calls the gate.
     pub fn close_team_device(&self, organization_id: &str, device_id: &str) {
-        if let Ok(connections) = self.connections.lock() {
-            if let Some(connections) = connections.as_ref() {
-                connections.end_team_device(organization_id, device_id, LAST_WORDS);
-            }
+        if let Ok(connections) = self.connections.lock()
+            && let Some(connections) = connections.as_ref()
+        {
+            connections.end_team_device(organization_id, device_id, LAST_WORDS);
         }
+    }
+
+    /// For tests of a hub's host: whether a phone's permission to write ends as its
+    /// request comes ([`crate::permission`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn permit_nothing(&self, nothing: bool) {
+        let connections = self.connections.lock().unwrap();
+        connections
+            .as_ref()
+            .expect("a link")
+            .permit_nothing(nothing);
     }
 
     /// Cut the connections of a paired phone.
     pub fn disconnect_device(&self, device_id: &str) {
-        if let Ok(connections) = self.connections.lock() {
-            if let Some(connections) = connections.as_ref() {
-                connections.close_device(device_id);
-            }
+        if let Ok(connections) = self.connections.lock()
+            && let Some(connections) = connections.as_ref()
+        {
+            connections.close_device(device_id);
         }
     }
 }
@@ -441,7 +452,7 @@ fn start_inner(
             paired,
             Arc::clone(&tls),
             &registry,
-            services.served(),
+            services.served(&connection),
             &connection,
         );
     };
@@ -807,6 +818,7 @@ mod tests {
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                personal: None,
             }
         }
     }
@@ -1296,6 +1308,7 @@ mod tests {
                 }],
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                personal: None,
             }
         }
     }

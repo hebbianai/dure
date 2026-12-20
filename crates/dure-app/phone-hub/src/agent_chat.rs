@@ -22,15 +22,17 @@
 //!   projection above stays the only thing that crosses.
 
 use super::agent_chat_delivery::{InputIds, Outcome, PressIds, recorded, settle};
-use super::agent_chat_request::takes_phone_allow;
+use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes_phone_allow};
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
+use super::permission::{Asks, PhonePermission};
+use super::server::{self, ConnectionRegistration};
 use super::shown_text::{shown_provider_words, shown_token};
 use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
     AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1, AgentNoticeKindV1,
     AgentNoticeV1, AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1,
-    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentTimelineItemBodyV1,
+    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentSkippedHooksV1, AgentTimelineItemBodyV1,
     AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
     AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
     AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, waiting_prompts,
@@ -39,19 +41,20 @@ use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatItemNotice, AgentChatLatestFailure,
     AgentChatNoticePart, AgentChatNoticeRemote, AgentChatNoticeSender, AgentChatOption,
     AgentChatPending, AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal,
-    AgentChatRefusalReason, AgentChatRole, AgentChatStatus, AgentChatTimeline, AgentChatToolState,
-    AgentChatTurn, HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
-    MAX_AGENT_CHAT_ITEMS, encode_action, encode_timeline, encode_watch_event, valid_action_id,
+    AgentChatRefusalReason, AgentChatRole, AgentChatSkippedHook, AgentChatStatus,
+    AgentChatTimeline, AgentChatToolState, AgentChatTurn, HubAgentChatActionResult,
+    HubAgentChatTimelineResult, HubAgentChatWatchEvent, MAX_AGENT_CHAT_ITEMS, encode_action,
+    encode_timeline, encode_watch_event, valid_action_id,
 };
 use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::HubRequest;
-use dure_hub_protocol::watch::{self, Change, Changes, WatchPace};
+use dure_hub_protocol::watch::{self, Change, Changes, Ender, WatchPace};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A failed backend request, by the backend's or the transport's code.
@@ -92,7 +95,8 @@ const SCREEN_UNREACHABLE: &str = "screen_unreachable";
 /// answers must not hold it. A write that was started may still be done.
 pub trait ChatBackend: Send + Sync {
     /// `origin` marks turn input as the person's own message (#2239): the
-    /// writes of a phone's send carry it, and nothing else the hub asks.
+    /// writes of a phone's send carry it, and nothing else the hub asks. What `asks`
+    /// writes is asked again right before the backend gets it.
     fn request(
         &self,
         profile_id: &str,
@@ -100,6 +104,7 @@ pub trait ChatBackend: Send + Sync {
         body: Value,
         within: Duration,
         origin: Option<AgentInputOriginV1>,
+        asks: Asks<'_>,
     ) -> Result<Value, BackendFailure>;
     /// Subscribe to one conversation (`agent_conversation.subscribe`), the
     /// way the desktop's chat subscribes.
@@ -114,23 +119,24 @@ pub trait ChatBackend: Send + Sync {
 /// One open subscription to an agent's conversation. Each message is one the
 /// backend transport delivers to the desktop's chat: an `event` (the
 /// conversation changed, or must be read afresh) or the `error` that ends it.
-/// Dropping it ends the subscription.
+/// Dropping it ends the subscription, and letting go of the subscription ends
+/// the messages.
 pub struct ChatChanges {
     events: Receiver<Value>,
-    _subscription: Box<dyn Send>,
+    subscription: Arc<Mutex<Option<Box<dyn Send>>>>,
 }
 
 impl ChatChanges {
-    /// `subscription` is held until this is dropped.
+    /// `subscription` is held until this is dropped or ended.
     pub fn new(events: Receiver<Value>, subscription: impl Send + 'static) -> Self {
         Self {
             events,
-            _subscription: Box::new(subscription),
+            subscription: Arc::new(Mutex::new(Some(Box::new(subscription)))),
         }
     }
 
     /// Changes told by what `follow` starts. What it returns is held until
-    /// this is dropped.
+    /// this is dropped or ended.
     pub fn told<S: Send + 'static>(follow: impl FnOnce(ChangeTeller) -> S) -> Self {
         let (changed, changes) = sync_channel(1);
         Self::new(changes, follow(ChangeTeller(changed)))
@@ -160,6 +166,19 @@ impl Changes for ChatChanges {
             Ok(_) | Err(RecvTimeoutError::Disconnected) => Change::Ended,
             Err(RecvTimeoutError::Timeout) => Change::Silent,
         }
+    }
+
+    /// It doesn't hold the subscription: that goes with the watch, also while
+    /// the watch's connection is still there.
+    fn ender(&self) -> Ender {
+        let subscription = Arc::downgrade(&self.subscription);
+        Box::new(move || {
+            let held = subscription.upgrade().and_then(|subscription| {
+                let mut held = subscription.lock().unwrap_or_else(PoisonError::into_inner);
+                held.take()
+            });
+            drop(held);
+        })
     }
 }
 
@@ -192,6 +211,7 @@ pub trait AgentChatSink: Send + Sync {
         agent_id: &str,
         action_id: &str,
         action: ChatAction<'_>,
+        permission: &PhonePermission,
     ) -> HubAgentChatActionResult;
     /// Subscribe to the agent's conversation for a watch.
     fn watch(&self, agent_id: &str) -> Result<ChatChanges, (AgentChatRefusal, String)>;
@@ -229,6 +249,7 @@ pub fn answer_request(
     sink: Option<&dyn AgentChatSink>,
     route: impl Fn(&str) -> BoxRoute,
     request: &HubRequest,
+    permission: &PhonePermission,
 ) -> Option<Result<Vec<u8>, FrameError>> {
     let admit = |box_id: &str| admitted(sink, route(box_id));
     let act = |box_id: &str, agent_id: &str, action_id: &str, action: ChatAction<'_>| {
@@ -237,7 +258,7 @@ pub fn answer_request(
                 AgentChatRefusal::InvalidRequest,
                 "The press has no valid name",
             ),
-            Ok(sink) => sink.act(agent_id, action_id, action),
+            Ok(sink) => sink.act(agent_id, action_id, action, permission),
             Err((code, detail)) => HubAgentChatActionResult::refused(code, detail),
         };
         encode_action(&result)
@@ -310,15 +331,16 @@ pub const WATCH_PACE: WatchPace = WatchPace {
 
 /// Serve one `AgentChatWatchV1` stream until the subscription ends or the
 /// phone goes away. `route` names the request's box the way `Attach` does.
-pub fn serve_watch(
+pub(crate) fn serve_watch(
     out: &mut impl Write,
+    connection: Option<&ConnectionRegistration>,
     sink: Option<&dyn AgentChatSink>,
     route: BoxRoute,
     agent_id: &str,
     pace: WatchPace,
 ) {
     match admitted(sink, route).and_then(|sink| sink.watch(agent_id)) {
-        Ok(changes) => watch::serve(&changes, pace, |signal| {
+        Ok(changes) => server::serve_watch(connection, &changes, pace, |signal| {
             watch::tell(
                 out,
                 encode_watch_event(&HubAgentChatWatchEvent::signal(signal)),
@@ -350,6 +372,7 @@ impl BackendAgentChats {
         Asked {
             chats: self,
             until: Instant::now() + self.deadline,
+            permission: None,
         }
     }
 }
@@ -359,12 +382,21 @@ impl BackendAgentChats {
 struct Asked<'a> {
     chats: &'a BackendAgentChats,
     until: Instant,
+    /// What its writes need ([`Asked::write_call`]). None where it only reads.
+    permission: Option<&'a PhonePermission>,
 }
 
 /// The agent's binding and the profile its conversation lives on.
 struct Bound {
     profile_id: String,
     binding: AgentInteractionBindingV1,
+}
+
+/// The only operations a chat can ask for without write permission.
+enum ChatRead {
+    Inspect,
+    Timeline,
+    InspectInput,
 }
 
 impl Asked<'_> {
@@ -376,27 +408,37 @@ impl Asked<'_> {
         }
     }
 
-    /// A read or an action that is no message of the person's.
-    fn call(
-        &self,
-        profile_id: &str,
-        operation: &str,
-        body: Value,
-    ) -> Result<Value, BackendFailure> {
-        self.call_from(profile_id, operation, body, None)
-    }
-
-    fn call_from(
+    /// Every write of the request goes through here, and asks whether it may right
+    /// before it does.
+    fn write_call(
         &self,
         profile_id: &str,
         operation: &str,
         body: Value,
         origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure> {
+        let ended = || BackendFailure {
+            code: "phone_not_paired".into(),
+            message: crate::permission::ENDED.into(),
+        };
+        let permission = self.permission.filter(|permission| permission.holds());
+        let asks = Asks::Writes(permission.ok_or_else(ended)?);
+        self.chats
+            .backend
+            .request(profile_id, operation, body, self.within()?, origin, asks)
+    }
+
+    /// A read.
+    fn call(&self, profile_id: &str, read: ChatRead, body: Value) -> Result<Value, BackendFailure> {
+        let operation = match read {
+            ChatRead::Inspect => "agent_conversation.inspect",
+            ChatRead::Timeline => "agent_conversation.read",
+            ChatRead::InspectInput => "agent_conversation.inspect_input",
+        };
         let within = self.within()?;
         self.chats
             .backend
-            .request(profile_id, operation, body, within, origin)
+            .request(profile_id, operation, body, within, None, Asks::Reads)
     }
 
     fn bound(&self, agent_id: &str) -> Result<Bound, Refusal> {
@@ -415,7 +457,7 @@ impl Asked<'_> {
         let result = self
             .call(
                 &agent.backend_profile_id,
-                "agent_conversation.inspect",
+                ChatRead::Inspect,
                 json!({ "schemaVersion": 1, "agentId": agent.agent_id }),
             )
             .map_err(read_refusal)?;
@@ -450,7 +492,7 @@ impl Asked<'_> {
         let result = self
             .call(
                 &bound.profile_id,
-                "agent_conversation.read",
+                ChatRead::Timeline,
                 json!({
                     "schemaVersion": 1,
                     "interactionSessionId": bound.binding.interaction_session_id,
@@ -482,7 +524,7 @@ impl Asked<'_> {
     fn kept(&self, bound: &Bound, sent: &InputIds) -> Result<Option<Outcome>, BackendFailure> {
         let result = self.call(
             &bound.profile_id,
-            "agent_conversation.inspect_input",
+            ChatRead::InspectInput,
             json!({
                 "schemaVersion": 1,
                 "interactionSessionId": bound.binding.interaction_session_id,
@@ -518,7 +560,7 @@ impl Asked<'_> {
             "requestedAtMs": (self.chats.now_ms)(),
         });
         let person = Some(AgentInputOriginV1::Person);
-        match self.call_from(&bound.profile_id, write.operation(), intent, person) {
+        match self.write_call(&bound.profile_id, write.operation(), intent, person) {
             Ok(result) => serde_json::from_value::<AgentInputReceiptV1>(
                 json!({ "kind": write.record_kind(), "receipt": result.get("receipt") }),
             )
@@ -590,7 +632,7 @@ impl Asked<'_> {
                 "Another turn is running now. Read the conversation again",
             );
         }
-        self.call(
+        self.write_call(
             &bound.profile_id,
             "agent_conversation.interrupt_turn",
             json!({
@@ -602,6 +644,7 @@ impl Asked<'_> {
                 "interruptRequestId": format!("phone-interrupt-{action_id}"),
                 "requestedAtMs": (self.chats.now_ms)(),
             }),
+            None,
         )
         .map_or_else(
             |failure| write_failure(&failure),
@@ -641,7 +684,12 @@ impl Asked<'_> {
             "answer": answer,
             "requestedAtMs": (self.chats.now_ms)(),
         });
-        match self.call(&bound.profile_id, "agent_conversation.answer_pending", body) {
+        match self.write_call(
+            &bound.profile_id,
+            "agent_conversation.answer_pending",
+            body,
+            None,
+        ) {
             Ok(result) => {
                 let receipt = field::<AgentPendingAnswerReceiptV1>(&result, "receipt");
                 let effect = receipt
@@ -701,8 +749,10 @@ impl AgentChatSink for BackendAgentChats {
         agent_id: &str,
         action_id: &str,
         action: ChatAction<'_>,
+        permission: &PhonePermission,
     ) -> HubAgentChatActionResult {
-        let asked = self.asked();
+        let mut asked = self.asked();
+        asked.permission = Some(permission);
         let (bound, page) = match asked.current(agent_id) {
             Ok(current) => current,
             Err((code, detail)) => return HubAgentChatActionResult::refused(code, detail),
@@ -783,6 +833,11 @@ fn provider_answer(
             }
             Ok(json!({ "answers": answers }))
         }
+        (AgentPendingRequestKindV1::Question, AgentChatAnswer::Reconnect { reconnected })
+            if reconnect_for_phone(&pending.request.payload).is_some() =>
+        {
+            Ok(json!({ "decision": if *reconnected { "allow" } else { "deny" } }))
+        }
         _ => invalid("The answer does not fit the request"),
     }
 }
@@ -830,6 +885,24 @@ fn project(
                 at_ms: u64::try_from(row.item.created_at_ms)
                     .ok()
                     .filter(|at_ms| *at_ms > 0),
+            });
+            continue;
+        }
+        // The newest of these says what is true now, so one that names no hook
+        // crosses as well: it takes the row before it away.
+        if let Some(skipped) = AgentSkippedHooksV1::read(&row.item.body) {
+            items.push(AgentChatItem::SkippedHooks {
+                sequence: at,
+                count: u64::try_from(skipped.count).unwrap_or(u64::MAX),
+                hooks: skipped
+                    .hooks
+                    .into_iter()
+                    .map(|hook| AgentChatSkippedHook {
+                        event: hook.event,
+                        source: hook.source.as_str().to_owned(),
+                        reason: hook.reason.as_str().to_owned(),
+                    })
+                    .collect(),
             });
             continue;
         }
@@ -1009,12 +1082,10 @@ pub(super) fn text_field(value: Option<&Value>) -> Option<String> {
 fn pending_for_phone(provider_id: &str, pending: &AgentPendingRequestV1) -> AgentChatPending {
     let payload = &pending.request.payload;
     let kind = match pending.request.kind {
-        AgentPendingRequestKindV1::Permission => {
-            super::agent_chat_request::permission_for_phone(provider_id, payload)
-        }
+        AgentPendingRequestKindV1::Permission => permission_for_phone(provider_id, payload),
         AgentPendingRequestKindV1::Question => match questions(payload) {
             Some(questions) => AgentChatPendingKind::Question { questions },
-            None => AgentChatPendingKind::Unknown,
+            None => reconnect_for_phone(payload).unwrap_or(AgentChatPendingKind::Unknown),
         },
     };
     AgentChatPending {

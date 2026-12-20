@@ -1,13 +1,20 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
+import { ReducedTerminalNote } from "@/components/terminal/ReducedTerminalNote";
 import { useSessionDockTaken } from "@/components/terminal/SessionRegion";
 import { StructuredTerminalView } from "@/components/terminal/structured/StructuredTerminalView";
 import type { StructuredTerminalViewProps } from "@/components/terminal/structured/structuredTerminalViewContract";
 import type { TerminalViewProps } from "@/components/terminal/TerminalViewProps";
+import { TerminalContentNote } from "@/components/terminal/TerminalContentNote";
 import { useDockedTerminalLift } from "@/components/terminal/useDockedTerminalLift";
 import {
 	useWorkspaceRuntimeActive,
 	useWorkspaceTerminalPresentationHover,
 } from "@/components/workspace/WorkspaceRuntimeContext";
+import {
+	REDUCED_TERMINAL_NOTE_HEIGHT_PX,
+	useReducedTerminalNote,
+} from "@/lib/terminal/geometry/terminalCellLimit";
+import { useTerminalContentNote } from "@/lib/terminal/presentation/terminalContentNote";
 import { cloneTerminalPresentationSnapshot } from "@/lib/terminal/presentation/terminalPresentationSnapshot";
 import { cn } from "@/lib/utils";
 
@@ -74,10 +81,16 @@ export function VisibilityRetainedStructuredTerminal({
 		props.onFirstPaint?.();
 	}, [clearSnapshot, props.onFirstPaint]);
 
-	const docked = useSessionDockTaken();
+	const surfaceId = props.surfaceId ?? props.sessionId;
+	// A message about the session takes the same edge as the notes about its
+	// picture, and says what matters more.
+	const message = useSessionDockTaken();
+	const contentNote = useTerminalContentNote(surfaceId) && !message;
+	const docked = message || contentNote;
+	const reducedNote = useReducedTerminalNote(surfaceId) && !docked;
 	const surfaceRef = useRef<HTMLDivElement>(null);
 	const gridRef = useRef<HTMLDivElement>(null);
-	useDockedTerminalLift(surfaceRef, gridRef, docked);
+	useDockedTerminalLift(surfaceRef, gridRef, docked, message);
 
 	return (
 		<div
@@ -101,7 +114,17 @@ export function VisibilityRetainedStructuredTerminal({
 					className="pointer-events-none absolute inset-0 z-[1] size-full select-none overflow-hidden"
 				/>
 				{documentVisible || !workspaceActive ? (
-					<div ref={liveHostRef} className="absolute inset-0 size-full">
+					<div
+						ref={liveHostRef}
+						className="absolute inset-0 size-full"
+						style={
+							reducedNote
+								? {
+										["--terminal-under-dock" as string]: `${REDUCED_TERMINAL_NOTE_HEIGHT_PX}px`,
+									}
+								: undefined
+						}
+					>
 						<StructuredTerminalView
 							{...props}
 							binding={binding}
@@ -109,6 +132,8 @@ export function VisibilityRetainedStructuredTerminal({
 						/>
 					</div>
 				) : null}
+				{reducedNote && <ReducedTerminalNote surfaceId={surfaceId} />}
+				{contentNote && <TerminalContentNote surfaceId={surfaceId} />}
 			</div>
 		</div>
 	);

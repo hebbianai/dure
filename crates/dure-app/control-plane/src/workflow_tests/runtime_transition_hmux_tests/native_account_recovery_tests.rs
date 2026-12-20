@@ -616,7 +616,7 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
              account \"account-a\" (organization \"workspace-account-a\") to account \
              \"account-b\" (organization \"workspace-account-b\"); continue where you left \
              off. {}",
-            agent_recovery::NATIVE_MOVE_ENDED
+            agent_recovery::ACCOUNT_MOVE_ENDED
         )
     );
 
@@ -908,7 +908,7 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
              this conversation from account \"account-a\" (organization \
              \"workspace-account-a\") to account \"account-b\" (organization \
              \"workspace-account-b\"); continue where you left off. {}",
-            agent_recovery::NATIVE_MOVE_ENDED
+            agent_recovery::ACCOUNT_MOVE_ENDED
         )
     );
     agent_runtime_close_apply::apply(
@@ -946,6 +946,7 @@ async fn native_account_switch_moves_a_signed_out_agent_uses_real_hmux() {
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: Some(accounts[1].execution_profile()),
         target_launch_selection: None,
     };
@@ -1801,6 +1802,7 @@ async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
@@ -1899,6 +1901,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("claude-sonnet-5-5").unwrap()),
@@ -1951,6 +1954,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("claude-opus-5-5").unwrap()),

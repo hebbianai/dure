@@ -8,6 +8,7 @@ import {
 	type DureBackendRouteAuthorityV1,
 	sameDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackendRoute";
+import { ownLoginFailure } from "../../../cli/lib/contracts/agent-login-failures.mjs";
 
 /** Which runtime change did not start the Agent, from the backend's intent
  * for it. `restart` restarted it as it was, as a Resume does. */
@@ -129,13 +130,12 @@ export function agentRuntimeRepairChange(
 		: "restart";
 }
 
-/** Codes a Resume fails with when the sign-in of the account it restarts on
- * cannot be prepared, before the backend takes it. */
-const SIGN_IN_FAILURE_CODES = new Set([
-	"credential_reference_unavailable",
-	"provider_credential_profile_unavailable",
-	"provider_credential_profile_stale_generation",
-]);
+/** Whether a Resume failed because the sign-in of the account it restarts on
+ * cannot be prepared, before the backend takes it: its reference is gone, or
+ * the account registry refused that login (`OWN_LOGIN_REFUSALS`, #2662). */
+const signInFailed = (code: string): boolean =>
+	code === "credential_reference_unavailable" ||
+	ownLoginFailure(code) !== undefined;
 
 /** Why a change or its last Resume did not start the Agent: the Resume's
  * reason once one failed, since that is what the next step must answer. */
@@ -143,9 +143,15 @@ function repairCause(
 	repair: Pick<AgentRuntimeRepair, "failureKind">,
 	resumeFailure: AgentRuntimeRepairResumeFailure | undefined,
 ): AgentRuntimeRepairCause | null {
-	if (resumeFailure)
-		return SIGN_IN_FAILURE_CODES.has(resumeFailure.code) ? "sign_in" : null;
-	return CAUSES[repair.failureKind] ?? null;
+	if (resumeFailure) return signInFailed(resumeFailure.code) ? "sign_in" : null;
+	return agentRuntimeFailureCause(repair.failureKind);
+}
+
+/** Why a target did not start, from the backend's failure kind alone. */
+export function agentRuntimeFailureCause(
+	failureKind: DureAgentRuntimeTargetFailureKindV1,
+): AgentRuntimeRepairCause | null {
+	return CAUSES[failureKind] ?? null;
 }
 
 /** The ways on from a parked change. A change that failed on the sign-in of
@@ -172,7 +178,7 @@ export function agentRuntimeRepairSteps(
 ): AgentRuntimeRepairStep[] {
 	const signInLasts = resumeFailure
 		? repairCause(repair, resumeFailure) === "sign_in"
-		: CAUSES[repair.failureKind] === "sign_in" &&
+		: agentRuntimeFailureCause(repair.failureKind) === "sign_in" &&
 			repair.change !== undefined &&
 			repair.change !== "unknown" &&
 			repair.change !== "account";

@@ -85,7 +85,9 @@ fn outcomes(
         }
         Stage::Superseded => match activation {
             AgentRuntimeDeferredTargetV1::Requested { .. } => "completed",
-            AgentRuntimeDeferredTargetV1::Waiting => "unconfirmed",
+            AgentRuntimeDeferredTargetV1::Waiting | AgentRuntimeDeferredTargetV1::WakeAfterStop => {
+                "unconfirmed"
+            }
         },
     };
     let wake_state = match (stage, activation) {
@@ -136,12 +138,15 @@ mod tests {
     fn reclamation_outcomes_do_not_confuse_source_stop_with_wake() {
         use AgentRuntimeTransitionStateV1 as Stage;
         let waiting = AgentRuntimeDeferredTargetV1::Waiting;
+        // Asked for with the stop, and granted once it is recorded.
+        let after_stop = AgentRuntimeDeferredTargetV1::WakeAfterStop;
         let requested = AgentRuntimeDeferredTargetV1::Requested {
             operation_id: OperationIdV1::new("wake-1").unwrap(),
             requested_at_ms: 100,
         };
         for (stage, activation, expected) in [
             (Stage::Admitted, &waiting, ("unconfirmed", "not_requested")),
+            (Stage::Admitted, &after_stop, ("unconfirmed", "requested")),
             (
                 Stage::SourceRetained,
                 &waiting,

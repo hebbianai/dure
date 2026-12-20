@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runEnterCommand, runSendCommand } from "../cli/lib/send-command.mjs";
 import { hmuxSessionUnavailable, sessionExitedError, sessionUnavailableFailure } from "../cli/lib/send-target-session.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { runtimeOf } from "./fixtures/send-backend.mjs";
 import {
   hmuxSession,
   installRemoteBackendFixture,
@@ -40,8 +41,8 @@ const HOST_REFUSED = "connect to Hmux Host failed: Connection refused (os error 
 /** A registry Agent `lead` on `conversation-1`, beside `others`, whose
  * registered Session answers input as `predecessor` says, an hmux stub that
  * knows the live successor, and an SSH backend stub whose Agent projection
- * names `current`. */
-function fixture({ predecessor = "exited", current = SUCCESSOR, backendDown = false, others = [] } = {}) {
+ * names `current`, or is `runtime(agentId)` (runtimeOf) when given. */
+function fixture({ predecessor = "exited", current = SUCCESSOR, backendDown = false, others = [], runtime } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-send-successor-"));
   roots.push(root);
   const receipt = succeededNativeReceipt();
@@ -93,7 +94,7 @@ if (args.includes("capabilities")) {
   const remote = installRemoteBackendFixture(root, [], {
     fail: backendDown,
     capabilities: ["sessions.list", "sessions.show", "agent_runtime.projection.inspect"],
-    results: { "agent_runtime.projection.inspect": agentRuntime(plan, session, current) },
+    results: { "agent_runtime.projection.inspect": runtime ? runtime(plan.agentId) : agentRuntime(plan, session, current) },
   });
   const environment = {
     PATH: `${remote.bin}:${process.env.PATH}`,
@@ -148,24 +149,65 @@ describe.each(["exited", "unreachable"])("dure send <name> when the registered S
     },
   );
 
-  it("names the registration when the backend names no other Session", () => {
+  it.each([
+    ["still binds the Agent to it", { current: "registered" }],
+    ["has closed the Agent", { runtime: (agentId) => runtimeOf(agentId, { state: "closed" }) }],
+    ["runs no such Agent", { runtime: (agentId) => runtimeOf(agentId) }],
+  ])("names the registration, and what can be selected next, when the backend %s", (_case, backend) => {
     const f = fixture({ predecessor });
-    const unmoved = fixture({ predecessor, current: f.sessionId });
-    for (const [scenario, run] of [["unmoved", unmoved], ["backend down", fixture({ predecessor, backendDown: true })]]) {
-      const result = run.send(["hello"]);
-      expect(result.status, scenario).not.toBe(0);
-      expect(result.stderr, scenario).toBe(
-        `${refusedSession[predecessor](run.sessionId)}\n` +
-        "Find a live Agent with: dure ls --alive\n");
-      expect(run.inputs(), scenario).toHaveLength(1);
-    }
-    expect(unmoved.backendRequests()).toHaveLength(1);
+    const run = fixture({ predecessor, ...backend, current: backend.current ? f.sessionId : SUCCESSOR });
+    const result = run.send(["hello", "--json"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toBe(`${refusedSession[predecessor](run.sessionId)}\n` +
+      "Find a live Agent with: dure ls --alive\n");
+    expect(JSON.parse(result.stdout).error).toMatchObject({ code: `dure_send_session_${predecessor}`,
+      deliveryState: "not_sent" });
+    expect(run.inputs()).toHaveLength(1);
+    expect(run.backendRequests()).toEqual([expect.objectContaining({ operation: "agent_runtime.projection.inspect" })]);
+  });
+
+  it("says its backend could not be read, not that the Agent is gone, when the backend is offline", () => {
+    const run = fixture({ predecessor, backendDown: true });
+    const result = run.send(["hello", "--json"]);
+    expect(result.status).not.toBe(0);
+    const [matched, why, ...rest] = result.stderr.trimEnd().split("\n");
+    expect(matched).toBe(refusedSession[predecessor](run.sessionId));
+    expect(why).toMatch(/^Dure could not ask its backend where it runs now \([a-z_]+\)\. Send again once the backend answers\.$/);
+    expect(rest).toEqual([]);
+    expect(JSON.parse(result.stdout).error).toMatchObject({ code: "dure_send_target_unreadable", deliveryState: "not_sent",
+      cause: { code: why.match(/\(([a-z_]+)\)/)[1] } });
+    expect(run.inputs()).toHaveLength(1);
+  });
+
+  it.each([
+    ["dormant, naming its wake", { interactionProfile: "native_cli", state: "dormant" },
+      (agentId) => "Its backend has it dormant. Wake it with dure runtime wake " +
+        `${agentId} --operation-id sleep-1 --expected-revision 2 --backend remote-build, then send again.`],
+    ["restarting, saying it goes on by itself", { interactionProfile: "native_cli", state: "restarting" },
+      (agentId) => "Its backend has it transitioning:source_stopped. This Agent is restarting (operation sleep-1) " +
+        `and goes on by itself. Try again in a few seconds; dure runtime get ${agentId} shows when it runs.`],
+    ["in a chat, which the list does not show yet", { interactionProfile: "structured_protocol" },
+      (agentId) => "Its backend runs it in a chat now, which the app's list does not show yet. Send to that " +
+        `conversation with dure send ${agentId} --backend remote-build.`],
+    // A send to its conversation wakes it there; a terminal wake would not reach it.
+    ["dormant in a chat, naming the send that wakes it there", { interactionProfile: "structured_protocol", state: "dormant" },
+      (agentId) => "Its backend runs it in a chat now, which the app's list does not show yet. Send to that " +
+        `conversation with dure send ${agentId} --backend remote-build.`],
+  ])("sends nothing and says so when the backend has the Agent %s", (_case, state, line) => {
+    const run = fixture({ predecessor, runtime: (agentId) => runtimeOf(agentId, state) });
+    const result = run.send(["hello", "--json"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toBe(`${refusedSession[predecessor](run.sessionId)}\n${line(run.plan.agentId)}\n`);
+    expect(JSON.parse(result.stdout).error).toMatchObject({ code: "dure_send_target_unavailable", deliveryState: "not_sent" });
+    expect(run.inputs()).toHaveLength(1);
+    expect(run.backendRequests().map((request) => request.operation)).toEqual(["agent_runtime.projection.inspect"]);
   });
 
   it("names an Agent the app's list records on the same conversation, before similar names", () => {
     const agent = (id, name, conversationId) => ({ id: `agent-${id}`, name, displayName: name, project: "fixture",
       sessionId: `session-${id}`, kind: "pty", ...(conversationId ? { conversationId } : {}) });
-    const f = fixture({ predecessor, backendDown: true, others: [
+    // The backend confirms that no other Session runs the Agent.
+    const f = fixture({ predecessor, runtime: (agentId) => runtimeOf(agentId, { state: "closed" }), others: [
       agent("continued", "claude-1", "conversation-1"), agent("named", "lead-2"), agent("other", "docs", "conversation-2")] });
     const result = f.send(["hello", "--json"]);
     expect(result.status).not.toBe(0);
@@ -246,7 +288,8 @@ describe("sessionUnavailableFailure", () => {
 });
 
 /** Collaborators for runSendCommand that record what reached them. */
-function collaborators({ agent, sendTracked, send, findSuccessor = vi.fn(async () => ({ sessionId: SUCCESSOR, workspaceId: "workspace-2" })),
+function collaborators({ agent, sendTracked, send,
+  findSuccessor = vi.fn(async () => ({ current: { sessionId: SUCCESSOR, workspaceId: "workspace-2" } })),
   // No backend is configured, so an unregistered target stays an exact Session.
   targetBackend = async () => ({ error: { code: "backend_profiles_config_missing" } }) }) {
   const failures = [];
@@ -317,6 +360,25 @@ describe("runSendCommand after the registered Session exited", () => {
     const c = collaborators({ agent: registryAgent, sendTracked, findSuccessor: vi.fn(async () => null) });
     await runSendCommand(["lead", "hello", "--track"], c);
     expect(c.failures).toEqual(["fixture/lead matched Session session-1, which has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive"]);
+    expect(c.findSuccessor).toHaveBeenCalledTimes(1);
+    expect(sendTracked).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["could not be read", { error: { code: "backend_transport_unavailable", message: "the backend is unavailable" } },
+      "dure_send_target_unreadable", "Dure could not ask its backend where it runs now (backend_transport_unavailable). " +
+      "Send again once the backend answers."],
+    ["has it dormant", { observation: runtimeOf("agent-1", { interactionProfile: "native_cli", state: "dormant" }),
+      backendProfileId: "local" }, "dure_send_target_unavailable", "Its backend has it dormant. Wake it with dure " +
+      "runtime wake agent-1 --operation-id sleep-1 --expected-revision 2 --backend local, then send again."],
+  ])("sends the durable message nowhere else when the backend %s", async (_case, lookup, code, line) => {
+    const output = quiet();
+    const sendTracked = vi.fn(async () => { throw exited("session-1"); });
+    const c = collaborators({ agent: registryAgent, sendTracked, findSuccessor: vi.fn(async () => lookup) });
+    await runSendCommand(["lead", "hello", "--track", "--json"], c);
+    expect(c.failures).toEqual([`fixture/lead matched Session session-1, which has exited. Nothing was sent.\n${line}`]);
+    expect(JSON.parse(output.stdout()).error).toMatchObject({ code, deliveryState: "not_sent",
+      ...(lookup.error ? { cause: lookup.error } : {}) });
     expect(c.findSuccessor).toHaveBeenCalledTimes(1);
     expect(sendTracked).toHaveBeenCalledTimes(1);
   });

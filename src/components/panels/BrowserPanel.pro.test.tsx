@@ -126,7 +126,9 @@ it.each([
 				).toHaveProperty("disabled", false);
 			expect(screen.queryByText("Untrusted backend diagnostic")).toBeNull();
 			expect(requests).toEqual(
-				kind === "create" ? ["list", "create"] : ["list"],
+				kind === "create"
+					? ["list", "runtime_status", "create"]
+					: ["list", "runtime_status"],
 			);
 			if (kind === "list") {
 				unavailable = false;
@@ -139,7 +141,12 @@ it.each([
 					).toHaveProperty("disabled", false),
 				);
 				expect(screen.queryByRole("alert")).toBeNull();
-				expect(requests).toEqual(["list", "list"]);
+				expect(requests).toEqual([
+					"list",
+					"runtime_status",
+					"list",
+					"runtime_status",
+				]);
 				expect(api.updateParameters).not.toHaveBeenCalled();
 			}
 		} finally {

@@ -75,7 +75,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for DeterministicCod
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 }
@@ -345,6 +345,7 @@ async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effe
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -562,7 +563,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 }
@@ -1025,6 +1026,99 @@ async fn a_chat_with_a_turn_running_stays_on_the_older_host() {
     assert!(runtime.move_marks.lock().unwrap().is_empty());
 }
 
+/// A turn is running when its provider ends: the provider's commands leave
+/// the registry and the conversation is told, as when a Codex provider's
+/// connection ends and the backend stops it. `turn` is false for a provider
+/// that ends between turns.
+async fn provider_ends(state: &ServiceState, binding: &AgentInteractionBindingV1, turn: bool) {
+    if turn {
+        state
+            .store
+            .record_agent_turn_intent(
+                &dure_app::AgentStartTurnIntentV1 {
+                    schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                    interaction_session_id: binding.interaction_session_id.clone(),
+                    runtime: binding.runtime.clone(),
+                    turn_id: dure_app::AgentTurnIdV1::new("turn-cut-off").unwrap(),
+                    client_message_id: dure_app::AgentClientMessageIdV1::new("message-cut-off")
+                        .unwrap(),
+                    input: "a long answer".into(),
+                    requested_at_ms: binding.updated_at_ms + 1,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    state
+        .agent_conversation_runtimes
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    state
+        .agent_conversations
+        .service()
+        .invalidate_runtime(binding)
+        .await
+        .unwrap();
+}
+
+/// A provider that ends in the middle of a turn takes no ending with it
+/// (#2583). With nothing queued, the conversation loop asks runtime recovery
+/// for a relaunch all the same: the relaunch closes the turn as cut off, and
+/// the next message finds a provider. Before, the turn read as running until
+/// the person wrote again.
+#[tokio::test]
+async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+
+    provider_ends(&state, &binding, true).await;
+
+    // The attempt counts before the store names the provider it launched, and
+    // only the store says that the relaunch is done.
+    let stored = async || {
+        state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    eventually(async || stored().await.runtime != binding.runtime)
+        .await
+        .expect("the turn its provider left was never relaunched");
+    let current = stored().await;
+    assert_eq!(current.runtime.runtime_generation, "runtime-relaunched-1");
+    let page = crate::timeline_bridge_test_support::newest_page(
+        state.agent_conversations.service(),
+        &current,
+    )
+    .await;
+    assert_eq!(
+        crate::timeline_bridge_test_support::turn_ends(&page),
+        ["TurnFailed runtime_replaced"]
+    );
+    assert!(page.active_turn.is_none());
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A provider that ends between turns is relaunched when input comes, as
+/// before: nothing is cut off.
+#[tokio::test]
+async fn a_provider_that_ends_between_turns_waits_for_the_next_message() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+
+    provider_ends(&state, &binding, false).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+    for task in loops {
+        task.abort();
+    }
+}
+
 /// Queued input asks for a relaunch that is refused. Each refused relaunch
 /// wakes the conversation loop, which finds the input still waiting; the
 /// same refusal is not asked for again for each wake.
@@ -1120,6 +1214,8 @@ pub(super) async fn hibernate_and_stay_asleep(
                 schema_version: 1,
                 agent_id: binding.agent_id.clone(),
                 expected_source_revision: 1,
+                wake_after_stop: false,
+                scheduled_work_holds: false,
                 expected_idle: None,
             },
         )
@@ -1373,6 +1469,7 @@ async fn stop_terminal_for_chat(
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();

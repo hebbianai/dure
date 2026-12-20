@@ -56,6 +56,11 @@ const INPUT_ERROR_COPY: Record<string, string> = {
 	),
 	agent_runtime_native_changed: "agents.nativeChat.error.changed",
 	hmux_agent_prompt_runtime_changed: "agents.nativeChat.error.changed",
+	// What the backend's second look after a Host refusal found: a question
+	// or an approval of the agent's waits for the person, or neither.
+	agent_runtime_native_attention_pending:
+		"agents.nativeChat.error.attentionPending",
+	agent_runtime_native_not_idle: "agents.nativeChat.error.notIdle",
 	// The Host inspection the send reads its conversation from: nothing was
 	// written in either case.
 	agent_runtime_native_authority_stale: "agents.nativeChat.error.changed",
@@ -90,43 +95,68 @@ interface NativeAgentInputNotice extends ActionErrorPresentation {
 	/** The backend kept it from being sent, so sending it again is the
 	 * remedy. */
 	readonly retry: boolean;
+	/** The release this window can start in place of this computer's older
+	 * backend (#1995). */
+	readonly startCurrent?: string;
+	/** What failed it is over: sending it again gets through. */
+	readonly over?: true;
 }
 
 const ACTIVATE_COMMAND = "dure backend activate";
 
-/** A backend on an older release, and the command that starts the current
- * one instead (#1724). */
-function olderBackendSentence(older: OlderBackend | undefined): string {
-	return older?.version
+/** A backend on an older release, and, unless a button starts the current one
+ * instead, the command that does (#1724). */
+function olderBackendSentence(
+	older: OlderBackend | undefined,
+	button: boolean,
+): string {
+	const sentence = older?.version
 		? t("agents.nativeChat.error.backendOlder", {
 				version: older.version,
 				app: older.appVersion,
-				command: ACTIVATE_COMMAND,
 			})
-		: t("agents.nativeChat.error.backendOlderRelease", {
+		: t("agents.nativeChat.error.backendOlderRelease");
+	return button
+		? sentence
+		: `${sentence} ${t("agents.nativeChat.error.backendOlderCommand", {
 				command: ACTIVATE_COMMAND,
-			});
+			})}`;
+}
+
+/** This app's own backend, or a newer one, runs now. */
+export function currentBackendNotice(release: string): ActionErrorPresentation {
+	return {
+		message: t("agents.nativeChat.error.currentStarted", { app: release }),
+	};
 }
 
 /** A catalogued token reads as its translated sentence, one the backend
  * explains as the backend's state, any other token as the message its error
  * carried, and a bare unknown token verbatim. The token stays as the
- * diagnostic detail whenever it is not already the message. */
+ * diagnostic detail whenever it is not already the message. `mayStart` says
+ * that this window may start this computer's backend: a full one. */
 export function presentNativeAgentInputFailure(
 	failure: NativeAgentInputFailure,
-	older?: OlderBackend,
+	{ older, current }: Pick<BackendFailureContext, "older" | "current"> = {},
+	mayStart = false,
 ): NativeAgentInputNotice {
 	const { code, message, atMs } = failure;
 	const cause = backendFailureCause(code);
+	// It was too old for the send, and a current one runs in its place now.
+	if (cause === "older" && current)
+		return { ...currentBackendNotice(current), atMs, retry: true, over: true };
 	if (cause) {
+		// Known to be older only where it is this computer's own.
+		const startCurrent = mayStart ? older?.appVersion : undefined;
 		return {
 			message:
 				cause === "older" || older
-					? olderBackendSentence(older)
+					? olderBackendSentence(older, startCurrent !== undefined)
 					: t("agents.nativeChat.error.backendUnreachable"),
 			detail: code,
 			atMs,
 			retry: true,
+			...(startCurrent && { startCurrent }),
 		};
 	}
 	const key = INPUT_ERROR_COPY[code];

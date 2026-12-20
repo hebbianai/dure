@@ -1,6 +1,7 @@
 // The window-local store for the Work view's presentation state. The main
 // window keeps it across restarts in its own Web Storage entry; other windows
 // start from the defaults and keep nothing.
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { create } from "zustand";
 import {
 	browserLocalStorage,
@@ -176,3 +177,7 @@ export const useWorkViewStore = createWorkViewStore(
 				)
 		: undefined,
 );
+
+useWorkViewStore.subscribe(() => {
+	pageWork.counts["write.workView"]++;
+});

@@ -3,6 +3,7 @@
 // ipc.ts 도메인 분할 1단계(2026-08-01): 내용은 구 src/lib/ipc.ts에서 그대로
 // 옮겨졌고, 소비자는 barrel(src/lib/ipc.ts)을 통해 기존 경로를 유지한다.
 // invoke 래퍼는 이 디렉토리에만 둔다(architecture fitness 게이트가 강제).
+import { invokePageRead } from "./invokePageRead";
 import { invoke } from "@tauri-apps/api/core";
 import { HmuxSessionFailureError } from "@/lib/hmux/failure/sessionFailure";
 import { hmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
@@ -43,7 +44,6 @@ import type {
 	HmuxManagedCreateAdvanceResolution,
 	HmuxManagedCreateChainStopReceipt,
 	HmuxManagedCreateReceipt,
-	HmuxManagedIdleReplacementGuardV1,
 	HmuxManagedRecoveryLaunch,
 	HmuxManagedRehostResolution,
 	HmuxManagedSessionRetirementObservation,
@@ -79,6 +79,9 @@ export interface HmuxStructuredTerminalAttachReceipt {
 	selectedCapabilities: string[];
 	/** Tauri adapter command-entry through response construction, in microseconds. */
 	backendCommandUs?: number;
+	/** How many cells the terminal may have for its Host to show it. Absent
+	 * when the Host shows it at any size. */
+	maxCells?: number;
 	session?: HmuxSessionSummary;
 }
 
@@ -136,7 +139,7 @@ async function invokeAttachWithTerminalFailure<T>(
 		return await invoke<T>(command, arguments_);
 	} catch (cause) {
 		try {
-			const [inspection] = await invoke<HmuxExactSessionInspectionResult[]>(
+			const [inspection] = await invokePageRead<HmuxExactSessionInspectionResult[]>(
 				"hmux_inspect_sessions_exact",
 				{ targets: [target] },
 			);
@@ -276,7 +279,7 @@ export const hmux = {
 		);
 	},
 	nextStructuredTerminalRecord: (observerId: string) =>
-		invoke<ArrayBuffer>("hmux_structured_terminal_next", {
+		invokePageRead<ArrayBuffer>("hmux_structured_terminal_next", {
 			observerId,
 			webviewInstanceId: currentWebviewInstanceIdentity().instanceId,
 		}),
@@ -303,7 +306,7 @@ export const hmux = {
 	/** 전역 catalog를 열거하지 않고 workspace/session identity만 유계 조회한다.
 	 * 부재, 조회 실패, 예산 미판정을 서로 다른 결과로 보존한다. */
 	inspectSessionsExact: (targets: HmuxExactSessionTarget[]) =>
-		invoke<HmuxExactSessionInspectionResult[]>("hmux_inspect_sessions_exact", {
+		invokePageRead<HmuxExactSessionInspectionResult[]>("hmux_inspect_sessions_exact", {
 			targets,
 		}),
 	resolveManagedRehost: (sessionId: string, workspaceId: string) =>
@@ -359,7 +362,7 @@ export const hmux = {
 		};
 	},
 	controlPlaneCensus: () =>
-		invoke<HmuxControlPlaneCensus>("hmux_control_plane_census"),
+		invokePageRead<HmuxControlPlaneCensus>("hmux_control_plane_census"),
 	/** exited 세션의 discovery 포인터 은퇴(hn2t). confirmed=false는 순수 preview.
 	 *  apply authority는 preview가 반환한 complete generation이다. */
 	retireExitedSessions: (items: HmuxRetireExitedItem[], confirmed: boolean) =>
@@ -402,8 +405,6 @@ export const hmux = {
 		workspaceId: string;
 		expectedSourceFence?: HmuxManagedStopFenceV1;
 		requireSocketOwnerAbsent?: true;
-		idleReplacementGuard?: HmuxManagedIdleReplacementGuardV1;
-		sourceOwnerId?: string;
 		expectedTargetBuildId?: string;
 		conversationId?: string;
 		adapterSupportsExplicitResume: boolean;
@@ -414,8 +415,6 @@ export const hmux = {
 			request: {
 				...request,
 				expectedSourceFence: request.expectedSourceFence ?? null,
-				idleReplacementGuard: request.idleReplacementGuard ?? null,
-				sourceOwnerId: request.sourceOwnerId ?? null,
 				expectedTargetBuildId: request.expectedTargetBuildId ?? null,
 				conversationId: request.conversationId ?? null,
 				managedLaunch: request.managedLaunch

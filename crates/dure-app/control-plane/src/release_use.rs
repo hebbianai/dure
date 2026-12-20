@@ -67,6 +67,9 @@ pub fn release_use(input: impl Read) -> Result<ReleaseUse, String> {
 }
 
 fn read(request: Request, catalog: &LocalSessionCatalog) -> Result<ReleaseUse, String> {
+    // Before the sessions: a process that starts one and ends is then seen in
+    // one of the two.
+    let processes = processes_naming(&request.releases).map_err(|error| error.to_string())?;
     let mut sessions = needed_builds(catalog)?;
     let known: BTreeSet<PathBuf> = catalog
         .discovery_paths()
@@ -81,7 +84,7 @@ fn read(request: Request, catalog: &LocalSessionCatalog) -> Result<ReleaseUse, S
     }
     Ok(ReleaseUse {
         schema_version: 1,
-        processes: processes_naming(&request.releases).map_err(|error| error.to_string())?,
+        processes,
         sessions,
     })
 }
@@ -118,15 +121,20 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_processes_that_name_a_release_are_answered_by_release() {
         let roots = tempfile::tempdir().unwrap();
         let [own, recorded] = ["own", "recorded"].map(|name| roots.path().join(name));
         let named = format!("0.2.1+{}", std::process::id());
-        let mut running = std::process::Command::new("sleep")
-            .arg("60")
-            .env("ZZ_PATH", format!("/install/versions/{named}/commands"))
+        // By an argument, as macOS hides the environment of its own programs.
+        let mut running = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "read _",
+                &format!("/install/versions/{named}/commands"),
+            ])
+            .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
 

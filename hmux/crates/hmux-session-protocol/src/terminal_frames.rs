@@ -91,8 +91,11 @@ pub enum AgentInputReason {
     /// `blocked`), until it stops reporting `blocked`, or the confirmation a
     /// provider shows once it signed in (Claude Code's "Login successful.
     /// Press Enter to continue"), whose program status reads idle under it,
-    /// until the person's Enter or Escape closing it settles. The person
-    /// answers it in the terminal.
+    /// until the person's Enter or Escape closing it settles. Or what the
+    /// person's Enter opened there, such as a `/status` panel, has held agent
+    /// prompts back (`held_prompts.opened_by_enter`) as long, or as many of
+    /// them, as makes `HeldPrompts` of unsent text. The person answers or
+    /// closes it in the terminal.
     TerminalDialog,
     /// The person's unsent text at the prompt has held agent prompts back
     /// (`held_prompts`) long enough, or held enough of them, that the
@@ -617,10 +620,10 @@ pub struct AgentRuntimeStateProjection {
     /// send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_request: Option<Box<super::AgentQuestionRequest>>,
-    /// Agent prompts the person's unsent input holds back: prompts to the
-    /// running conversation, such as inbox messages, that the Host refused
-    /// because that input still stands at the prompt. Present only while it
-    /// stands and beside a running agent. Additive and presentation-only, so
+    /// Agent prompts the person's input holds back: prompts to the running
+    /// conversation, such as inbox messages, that the Host refused because
+    /// unsent text, or what their Enter opened, stands at the prompt. Present
+    /// only while it stands and beside a running agent. Additive and presentation-only, so
     /// older decoders ignore it and older Hosts never send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_prompts: Option<HeldAgentPromptsProjection>,
@@ -644,7 +647,7 @@ pub struct AgentRuntimeStateProjection {
     pub input_reason: Option<AgentInputReason>,
 }
 
-/// How many messages unsent input holds back, from whom, and since when.
+/// How many messages the person's input holds back, from whom, and since when.
 /// The Host counts each prompt once however often its sender retries it,
 /// and an inbox wake's sender counts the distinct messages behind it: a
 /// repeat or replacement of a held message counts once.
@@ -655,6 +658,12 @@ pub struct HeldAgentPromptsProjection {
     /// When the first of them was refused, in Unix milliseconds.
     #[serde(with = "super::json_u64")]
     pub since_unix_ms: u64,
+    /// Whether what the person's Enter opened in the terminal, such as a
+    /// `/status` panel, holds them, rather than unsent text: the person
+    /// closes it there. Additive, so older decoders ignore it and older Hosts
+    /// never send it: they count only what unsent text holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opened_by_enter: bool,
     /// The unsent text that holds them, for the person to send or clear:
     /// present only while the Host counts every character of it and could
     /// resolve it (`DraftResolutionInputIntent`), absent otherwise, when the
@@ -726,11 +735,13 @@ impl HeldMessageSender {
 }
 
 impl HeldAgentPromptsProjection {
-    /// A count of at least one, a valid draft if any, and at most
-    /// [`MAX_HELD_MESSAGE_SENDERS`] valid senders within the count.
+    /// A count of at least one, a valid draft if any and only where unsent
+    /// text holds them, and at most [`MAX_HELD_MESSAGE_SENDERS`] valid senders
+    /// within the count.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.count != 0
+            && !(self.opened_by_enter && self.draft.is_some())
             && self
                 .draft
                 .as_ref()
@@ -1381,9 +1392,18 @@ pub struct AgentStateReport {
     pub activity: AgentRuntimeActivity,
     pub attention: AgentRuntimeAttention,
     pub turn_completed: bool,
-    /// Stable source-issued identity for this completed turn. It is scoped
-    /// by the connection's exact terminal epoch and never interpreted by the
-    /// Host; it only makes delivery retry/reload idempotent.
+    /// Stable source-issued identity for this completed turn, scoped by the
+    /// connection's exact terminal epoch. It makes delivery retry/reload
+    /// idempotent. The Host never reads anything from its text, but that a
+    /// turn is named frees a review its program left open
+    /// (`hmux_host::terminal_replay`, `open_review`), so a reporter of such a
+    /// program names only a turn it knows to ask for nothing.
+    ///
+    /// Without `turn_completed` it names the turn that a resumed conversation
+    /// had ended with before this session: only on a waiting report with no
+    /// attention that says nothing else (`names_resumed_turn`). The Host
+    /// counts no turn for it and never passes it on. Hosts up to 0.2.149
+    /// refuse such a report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_completion_id: Option<String>,
     /// Source-captured order and work identity, scoped to this terminal epoch.

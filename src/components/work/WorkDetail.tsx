@@ -1,6 +1,7 @@
 import {
 	ChevronLeft,
 	ChevronRight,
+	CircleArrowUp,
 	Expand,
 	LayoutGrid,
 	type LucideIcon,
@@ -27,6 +28,7 @@ import {
 } from "@/components/agents/useAgentIndex";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useAgentRowFacts } from "@/components/agents/useAgentRowFacts";
+import { useOlderAgents } from "@/components/agents/useAgentUpdate";
 import {
 	useAgentAttentionPlacement,
 	useAgentRevealSpaceNames,
@@ -45,6 +47,7 @@ import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkAlsoManagedBy, WorkBreadcrumb } from "@/components/work/WorkBreadcrumb";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkManagedList } from "@/components/work/WorkManagedList";
+import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
 import {
 	useWorkShell,
 	workShellRowFacts,
@@ -52,6 +55,7 @@ import {
 } from "@/components/work/useWorkView";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
+import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
@@ -66,7 +70,10 @@ import {
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
-import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
+import {
+	isMainWindow,
+	openAgentSessionWindow,
+} from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
 /** One detail column: an agent with the agents above it, the other agents
@@ -219,9 +226,17 @@ function WorkAgentDetail({
 	const relations = useAgentRelations();
 	const agentIds = useMemo(() => [agent.id], [agent.id]);
 	const target = useAgentRevealTargets(agentIds).get(agent.id);
+	const launchPaneId = useAgentLaunchPaneId(
+		agent.id,
+		target?.kind === "pane" ? target.panelId : undefined,
+	);
 	const spaceName = useAgentRevealSpaceNames(agentIds, "pane").get(agent.id);
 	const placement = useAgentAttentionPlacement(agent.id, dayStart);
 	const { state } = useAgentDisplayState(agent);
+	// "Update agents" runs in the main window, and opens its list there.
+	const older = useOlderAgents();
+	const updatable =
+		isMainWindow() && older.some((entry) => entry.agentId === agent.id);
 	const manager = relations.managerOf(agent.id);
 	// The breadcrumb names the agents above, so the row itself names none.
 	const facts = useAgentRowFacts(agent.id, {
@@ -273,6 +288,15 @@ function WorkAgentDetail({
 									labelKey: "work.detail.showInSpace",
 									run: () => revealAgent(agent.id),
 								},
+								...(updatable
+									? [
+											{
+												icon: CircleArrowUp,
+												labelKey: "agents.update.open",
+												run: openAgentUpdate,
+											},
+										]
+									: []),
 							]}
 						/>
 					}
@@ -290,6 +314,7 @@ function WorkAgentDetail({
 				<WorkConversation
 					agent={agent}
 					paneId={pane?.panelId}
+					launchPaneId={launchPaneId}
 					onOpenLargeWindow={openLargeWindow}
 				/>
 			</WorkDetailBody>

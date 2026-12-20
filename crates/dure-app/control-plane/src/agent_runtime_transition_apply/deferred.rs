@@ -16,7 +16,54 @@ pub(crate) struct HibernateBodyV1 {
     pub(crate) expected_source_revision: i64,
     #[serde(default)]
     pub(crate) expected_idle: Option<ObservedIdleV1>,
+    /// Wake the same conversation once its stop is recorded, as a restart
+    /// someone asked for, such as an update to the installed Host
+    /// (`agent_runtime.hibernate.wake_after_stop.v1`). Never with
+    /// `expected_idle`: an idle runtime nobody asked about stays asleep.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) wake_after_stop: bool,
+    /// That restart waits for the prompts the provider scheduled to run
+    /// later, as for running work: an Agent that holds them waits for its
+    /// person (`agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1`).
+    /// Only with `wake_after_stop`. Left out when false, so that the bodies
+    /// an idle attempt's identity hashes stay as they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) scheduled_work_holds: bool,
 }
+
+impl HibernateBodyV1 {
+    fn activation(&self) -> admission::TargetActivation {
+        if self.wake_after_stop {
+            admission::TargetActivation::WakeAfterStop {
+                scheduled_work_holds: self.scheduled_work_holds,
+            }
+        } else {
+            admission::TargetActivation::Deferred
+        }
+    }
+}
+
+/// Each way a hibernation can be asked for, with the domain of its attempt's
+/// identity. The way is part of the request's identity: the same attempt sent
+/// another way is a conflict, never a replay of what it did not ask for.
+const HIBERNATION_WAYS: [(admission::TargetActivation, &[u8]); 3] = [
+    (
+        admission::TargetActivation::Deferred,
+        b"dure-agent-runtime-hibernate-attempt/v1\0",
+    ),
+    (
+        admission::TargetActivation::WakeAfterStop {
+            scheduled_work_holds: false,
+        },
+        b"dure-agent-runtime-hibernate-wake-after-stop-attempt/v1\0",
+    ),
+    (
+        admission::TargetActivation::WakeAfterStop {
+            scheduled_work_holds: true,
+        },
+        b"dure-agent-runtime-hibernate-wake-after-stop-scheduled-holds-attempt/v1\0",
+    ),
+];
 
 /// The idle observer supplies its original source, not a request to find a new
 /// idle generation. The existing transition journal retains the admitted fence.
@@ -55,6 +102,8 @@ pub(crate) async fn hibernate(
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body.expected_source_revision < 1
+        || (body.wake_after_stop && body.expected_idle.is_some())
+        || (body.scheduled_work_holds && !body.wake_after_stop)
         || body.expected_idle.as_ref().is_some_and(|idle| {
             idle.runtime_revision == 0
                 || idle.source_authority.provider_conversation_ref().is_none()
@@ -84,10 +133,25 @@ pub(crate) async fn hibernate_locked(
         AgentRuntimeSourceStopPolicyV1::Preserve,
         ObservedIdleV1::policy,
     );
-    let (operation_id, idempotency_key) = runtime_operation_identity(
-        b"dure-agent-runtime-hibernate-attempt/v1\0",
-        &[attempt_id.as_bytes()],
-    )?;
+    let activation = body.activation();
+    let mut asked = None;
+    for (way, domain) in HIBERNATION_WAYS {
+        let identity = runtime_operation_identity(domain, &[attempt_id.as_bytes()])?;
+        if way == activation {
+            asked = Some(identity);
+        } else if state
+            .store
+            .agent_runtime_transition_by_idempotency_key(&identity.1)
+            .await
+            .map_err(store_error)?
+            .is_some()
+        {
+            return Err("agent_runtime_transition_idempotency_conflict".into());
+        }
+    }
+    let Some((operation_id, idempotency_key)) = asked else {
+        return Err("agent_runtime_hibernate_request_invalid".into());
+    };
     if let Some(existing) = state
         .store
         .agent_runtime_transition_by_idempotency_key(&idempotency_key)
@@ -106,6 +170,11 @@ pub(crate) async fn hibernate_locked(
             return Err("agent_runtime_transition_idempotency_conflict".into());
         }
         // Response loss never authorizes another stop, including after wake.
+        // The replay answers as the request's own drive did, read back from
+        // its journal; one in flight or committed answers with the projection.
+        if let Some(outcome) = replayed_outcome(&existing, body.wake_after_stop) {
+            hibernate_answer(body.wake_after_stop, outcome)?;
+        }
         return inspect_projection_locked(state, body.agent_id)
             .await
             .map_err(Into::into);
@@ -155,6 +224,7 @@ pub(crate) async fn hibernate_locked(
         expected_operation_id: None,
         source_stop_policy,
         only_if_ended: false,
+        share_conversations: false,
         target_interaction_profile: source.interaction_profile,
         target_execution_profile,
         target_launch_selection: None,
@@ -165,22 +235,59 @@ pub(crate) async fn hibernate_locked(
         operation_id,
         idempotency_key,
         &request_replay::fingerprint(&transition_body)?,
-        admission::TargetActivation::Deferred,
+        activation,
     )
     .await?;
-    let AdmissionOutcome::Transition(transition) = admission else {
+    let AdmissionOutcome::Transition(transition, prepared) = admission else {
         return Err("agent_runtime_transition_conflict".into());
     };
     state.agent_runtime_recovery_wake.notify_one();
-    // A retained source is a refusal, not a successful hibernation. Only the
-    // deferred stop boundary is projected as sleeping.
-    let outcome = drive_locked(state, *transition).await?;
-    if !matches!(outcome, TransitionDriveOutcome::Deferred) {
-        drive_outcome(outcome)?;
-    }
+    // A stop that woke its runtime goes on to start it here, as recovery
+    // would after a restart.
+    let outcome = drive_prepared(state, *transition, prepared.map(|prepared| *prepared)).await?;
+    hibernate_answer(body.wake_after_stop, outcome)?;
     inspect_projection_locked(state, body.agent_id)
         .await
         .map_err(Into::into)
+}
+
+/// What a hibernation answers for the outcome of its drive, the first time
+/// and on a replay. A retained source is a refusal, not a successful
+/// hibernation; only the deferred stop boundary is projected as sleeping. A
+/// restart whose wake the store refused sleeps as any hibernation does, and
+/// the request that asked for the restart is told so.
+fn hibernate_answer(
+    wake_after_stop: bool,
+    outcome: TransitionDriveOutcome,
+) -> Result<(), crate::BackendDispatchError> {
+    if wake_after_stop || !matches!(outcome, TransitionDriveOutcome::Deferred) {
+        drive_outcome(outcome)?;
+    }
+    Ok(())
+}
+
+/// The outcome a hibernation's own drive ended at, read back from its journal
+/// as the driver reads it, without effects. A plain hibernation's drive ends
+/// at the stop, so what a later wake did is not its outcome.
+fn replayed_outcome(
+    journal: &AgentRuntimeTransitionRecordV1,
+    wake_after_stop: bool,
+) -> Option<TransitionDriveOutcome> {
+    match journal.state {
+        AgentRuntimeTransitionStateV1::SourceRetained => {
+            Some(TransitionDriveOutcome::SourceRetained(None))
+        }
+        AgentRuntimeTransitionStateV1::SourceStopped if journal.is_dormant() => {
+            Some(TransitionDriveOutcome::Deferred)
+        }
+        AgentRuntimeTransitionStateV1::RepairRequired if wake_after_stop => {
+            Some(TransitionDriveOutcome::RepairRequired)
+        }
+        AgentRuntimeTransitionStateV1::Superseded if wake_after_stop => {
+            Some(TransitionDriveOutcome::Superseded)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) async fn wake(
@@ -260,7 +367,7 @@ pub(crate) async fn wake_locked(
 pub(crate) async fn wake_for_queued_input(
     state: &ServiceState,
     transition: AgentRuntimeTransitionRecordV1,
-) -> Result<AgentRuntimeTransitionRecordV1, String> {
+) -> Result<AgentRuntimeTransitionRecordV1, crate::BackendDispatchError> {
     let Some(conversation) = transition.dormant_conversation() else {
         return Ok(transition);
     };
@@ -293,13 +400,21 @@ pub(crate) async fn wake_for_queued_input(
 
 /// Records in `current`'s journal, at `expected_journal_revision`, that
 /// `wake_operation_id` wakes its dormant runtime. The journal refuses a
-/// runtime that is no longer that dormant one.
+/// runtime that is no longer that dormant one. A Chat whose provider this host
+/// does not have now stays asleep: once woken, it could not be stopped until
+/// its provider started.
 async fn authorize_wake_locked(
     state: &ServiceState,
     current: &AgentRuntimeTransitionRecordV1,
     expected_journal_revision: i64,
     wake_operation_id: OperationIdV1,
-) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, String> {
+) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, crate::BackendDispatchError> {
+    if current.dormant_conversation().is_some() {
+        state
+            .structured_runtimes
+            .new_session_availability(&current.intent.source.provider_id)
+            .map_err(crate::structured_provider_runtime_error)?;
+    }
     state
         .store
         .authorize_agent_runtime_transition_wake(&AgentRuntimeTransitionWakeRequestV1 {
@@ -310,5 +425,5 @@ async fn authorize_wake_locked(
             woken_at_ms: clock_at_least(current.updated_at_ms)?,
         })
         .await
-        .map_err(store_error)
+        .map_err(|error| store_error(error).into())
 }

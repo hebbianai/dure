@@ -3,7 +3,6 @@
 // drawn from the shared ProviderUsageView (useProviderUsageState).
 
 import { Check } from "lucide-react";
-import type { ReactNode } from "react";
 import { Titled } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,7 +12,7 @@ import {
 	UsageDivider,
 } from "@/components/usage/ProviderUsageReadout";
 import { t } from "@/lib/i18n";
-import type { ClaudeCollectorState, UsageRecentReport } from "@/lib/ipc";
+import type { UsageRecentReport } from "@/lib/ipc";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { activeAccount, agentAccount } from "@/lib/agents/providers";
@@ -22,14 +21,14 @@ import {
 	accountSnapshotFreshness,
 	applyCodexSnapshot,
 } from "@/lib/usage/accountUsageSnapshots";
-import type { ProviderUsageView } from "@/lib/usage/providerUsageView";
+import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import { codexAccountUsage } from "@/lib/usage/usageAccounts";
 import { fmtAgo, fmtReset } from "@/lib/usage/usageMeter";
 import { cn } from "@/lib/utils";
 import {
-	useClaudeUsageView,
-	useCodexUsageView,
+	type ProviderUsageReports,
 	useProviderCredentialListState,
+	useProviderUsageView,
 	useUsageAccountPaneAgent,
 } from "@/components/usage/useProviderUsageState";
 import { PROVIDERS, type AccountProfile, type Provider } from "@/types";
@@ -54,11 +53,9 @@ interface CredentialSummary {
 function ProviderCredentialList({
 	provider,
 	summaryFor,
-	dataSlot,
 }: {
 	provider: Provider;
 	summaryFor?: (profile: CredentialProfile) => CredentialSummary;
-	dataSlot?: string;
 }) {
 	const { accounts, activeId, setActiveAccount } =
 		useProviderCredentialListState(provider);
@@ -88,7 +85,6 @@ function ProviderCredentialList({
 					name={profile.name}
 					active={activeId === profile.id}
 					summary={summaryFor?.(profile)}
-					dataSlot={dataSlot}
 					onSelect={() => setActiveAccount(provider, profile.id)}
 					onLogin={() =>
 						openProviderSignIn(provider, profile.name, profile.account)
@@ -105,7 +101,6 @@ function CredentialRow({
 	name,
 	active,
 	summary,
-	dataSlot,
 	onSelect,
 	onLogin,
 }: {
@@ -114,7 +109,6 @@ function CredentialRow({
 	name: string;
 	active: boolean;
 	summary?: CredentialSummary;
-	dataSlot?: string;
 	onSelect: () => void;
 	onLogin: () => void;
 }) {
@@ -128,7 +122,7 @@ function CredentialRow({
 					onClick={onSelect}
 					disabled={active}
 					aria-pressed={active}
-					data-slot={dataSlot}
+					data-slot={summary && `${provider}-subscription-usage`}
 					aria-label={`${PROVIDERS[provider].label} ${name}`}
 					className={cn(
 						"flex min-w-0 flex-1 flex-col rounded text-left transition-colors",
@@ -207,27 +201,6 @@ function CredentialRow({
 	);
 }
 
-/** 등록된 Codex subscription을 한 화면에서 비교한다. 사용하지 않은 계정도
- * App Server snapshot을 쓰며, 새 probe 실패 시 마지막 성공값과 수집 시각을
- * 그대로 보여준다. */
-function CodexCredentialUsageList({
-	u5,
-	nowSec,
-}: {
-	u5: UsageRecentReport;
-	nowSec: number;
-}) {
-	return (
-		<ProviderCredentialList
-			provider="codex"
-			dataSlot="codex-subscription-usage"
-			summaryFor={(profile) =>
-				codexCredentialUsageSummary(profile.id, u5, nowSec)
-			}
-		/>
-	);
-}
-
 function codexCredentialUsageSummary(
 	id: string | undefined,
 	u5: UsageRecentReport,
@@ -276,6 +249,12 @@ function codexCredentialUsageSummary(
 	return { limits, source, warning: Boolean(snapshot?.error) };
 }
 
+/** A line of use under each credential, for a provider whose check reads the
+ *  ones not in use too, so that its subscriptions compare in one list. */
+const CREDENTIAL_SUMMARIES: Partial<
+	Record<UsageRefreshProvider, typeof codexCredentialUsageSummary>
+> = { codex: codexCredentialUsageSummary };
+
 /** Which account credential the usage shown belongs to: the selected pane's
  *  agent account first, else the provider's active account. It uses the
  *  same canonical resolver as spawning (agentAccount: credentialId >
@@ -314,17 +293,19 @@ function UsageRow({ label, value }: { label: string; value: string }) {
 	);
 }
 
-function UsageDetail({
+/** One provider's active account, its registered credentials and the same
+ *  usage readout as the badge popover. */
+export function ProviderUsageDetail({
 	provider,
-	view,
-	credentials,
+	reports,
 	install,
 }: {
-	provider: Provider;
-	view: ProviderUsageView;
-	credentials: ReactNode;
-	install?: CollectorInstall;
+	provider: UsageRefreshProvider;
+	reports: ProviderUsageReports;
+	install: CollectorInstall;
 }) {
+	const view = useProviderUsageView(provider, reports);
+	const summary = CREDENTIAL_SUMMARIES[provider];
 	return (
 		<div
 			data-slot="provider-usage-detail"
@@ -333,61 +314,22 @@ function UsageDetail({
 		>
 			<div className="flex flex-col gap-0.5 px-2 pb-1">
 				<UsageAccountRow provider={provider} />
-				{credentials}
+				<ProviderCredentialList
+					provider={provider}
+					summaryFor={
+						summary &&
+						((profile) => summary(profile.id, reports.u5, reports.nowSec))
+					}
+				/>
 			</div>
 			<UsageDivider />
 			<ProviderUsageReadout provider={provider} view={view} />
-			{view.offerCollectorInstall && install && (
+			{view.offerCollectorInstall && (
 				<>
 					<UsageDivider />
 					<CollectorInstallAction {...install} />
 				</>
 			)}
 		</div>
-	);
-}
-
-export function ClaudeUsageDetail({
-	u5,
-	u24,
-	nowSec,
-	collector,
-	installing,
-	onInstall,
-}: {
-	u5: UsageRecentReport;
-	u24: UsageRecentReport | null;
-	nowSec: number;
-	collector: ClaudeCollectorState | null;
-	installing: boolean;
-	onInstall: () => void;
-}) {
-	const view = useClaudeUsageView(u5, u24, nowSec, collector);
-	return (
-		<UsageDetail
-			provider="claude"
-			view={view}
-			credentials={<ProviderCredentialList provider="claude" />}
-			install={{ installing, onInstall }}
-		/>
-	);
-}
-
-export function CodexUsageDetail({
-	u5,
-	u24,
-	nowSec,
-}: {
-	u5: UsageRecentReport;
-	u24: UsageRecentReport | null;
-	nowSec: number;
-}) {
-	const view = useCodexUsageView(u5, u24, nowSec);
-	return (
-		<UsageDetail
-			provider="codex"
-			view={view}
-			credentials={<CodexCredentialUsageList u5={u5} nowSec={nowSec} />}
-		/>
 	);
 }

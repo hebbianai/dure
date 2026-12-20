@@ -12,6 +12,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
@@ -20,7 +21,10 @@ import type { BackgroundWorkList } from "@/lib/ipc/conversations";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
+import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
+import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { useStore } from "@/store";
 import {
@@ -31,6 +35,8 @@ import {
 	stopFenceFixture,
 } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+import { chooseSelectValue } from "@/test/select";
+import { pastedFile, webkitClipboard } from "@/test/webkitPaste";
 import type { Agent, Project, Space } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -288,6 +294,8 @@ function columnKeys(): string[] {
 
 beforeEach(() => {
 	// jsdom has no layout; expose a visible viewport to the virtualizer.
+	// The old Work screen, until 0.3.1 removes it with these tests.
+	if (workPreviewOn()) turnWorkPreview();
 	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
 		function (this: HTMLElement) {
 			return this.hasAttribute("data-index") ? 32 : 600;
@@ -341,7 +349,7 @@ beforeEach(() => {
 	mocks.send.mockResolvedValue({ terminalEpoch: "epoch-d", recordId: "1" });
 	mocks.saveFiles.mockReset();
 	mocks.saveFiles.mockResolvedValue([
-		"/tmp/dure-drop/0-pasted-image.png",
+		"/tmp/dure-drop/0-image.png",
 		"/tmp/dure-drop/1-build.log",
 	]);
 	mocks.answer.mockReset();
@@ -808,6 +816,197 @@ describe("Work detail", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
+	/** Agent d's pane in Space space-a, and the launch pills it publishes. */
+	const launchPaneFixture = () => {
+		useStore.setState({
+			layouts: {
+				"space-a": {
+					panels: {
+						"pane-d": {
+							contentComponent: "agent",
+							params: { agentRef: { agentId: "d" } },
+						},
+					},
+				},
+			},
+		});
+		return {
+			presentation: {
+				loaded: true,
+				hydrationError: false,
+				model: "gpt-5.5",
+				effort: "high",
+				permissionMode: "default",
+				switching: false,
+				error: null,
+				observedModel: null,
+				catalog: { offered: true, status: "idle" },
+				modelOptions: [
+					{ value: "gpt-5.5", label: "GPT-5.5" },
+					{ value: "gpt-5.5-mini", label: "GPT-5.5 mini" },
+				],
+				effortOptions: [{ value: "high", label: "High" }],
+				permissionOptions: [{ value: "default", label: "Default" }],
+			} satisfies AgentLaunchSelectionPresentationV1,
+			run: vi.fn(async () => {}),
+		};
+	};
+
+	it("offers its pane's model, effort and permissions in a terminal agent's composer, run on the pane (#2718)", async () => {
+		// Its pane sits in a Space of this window and publishes its pills.
+		const pane = launchPaneFixture();
+		const publication = publishAgentSessionLaunchSelection("pane-d", pane);
+		let disposed = false;
+		try {
+			useWorkViewStore.getState().select("d");
+			render(<WorkMain />);
+			const conversation = screen.getByRole("region", {
+				name: t("work.conversation.label"),
+			});
+			await within(conversation).findByText("Fix the flaky test");
+			const model = () =>
+				within(conversation).queryByRole("combobox", {
+					name: t("agents.chat.modelLabel"),
+				}) as HTMLButtonElement | null;
+			expect(model()?.closest("form")).toBe(
+				composerOf(conversation).closest("form"),
+			);
+			expect(model()?.textContent).toContain("GPT-5.5");
+
+			chooseSelectValue(model() as HTMLElement, "gpt-5.5-mini");
+			expect(pane.run).toHaveBeenCalledWith({
+				kind: "select",
+				field: "model",
+				value: "gpt-5.5-mini",
+			});
+
+			// A launch switch the pane runs locks them here too.
+			act(() =>
+				publication.update({
+					...pane,
+					presentation: { ...pane.presentation, switching: true },
+				}),
+			);
+			expect(model()?.disabled).toBe(true);
+			// So does anything else that makes the pane refuse picks, such as a
+			// resume or a move to Chat.
+			act(() =>
+				publication.update({
+					...pane,
+					presentation: { ...pane.presentation, busy: true },
+				}),
+			);
+			expect(model()?.disabled).toBe(true);
+			act(() => publication.update(pane));
+			expect(model()?.disabled).toBe(false);
+
+			// Without its pane in this window, their place offers that pane.
+			act(() => {
+				disposed = true;
+				publication.dispose();
+			});
+			expect(model()).toBeNull();
+			expect(
+				within(conversation).queryByRole("button", {
+					name: t("agents.chat.launchInPane"),
+				}),
+			).toBeTruthy();
+		} finally {
+			if (!disposed) publication.dispose();
+		}
+	});
+
+	it("says a terminal agent's model and effort are in its pane while that pane publishes none here, and opens it (#2718)", async () => {
+		// Its pane's Space is not mounted, so nothing publishes the pills yet.
+		const pane = launchPaneFixture();
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		await within(conversation).findByText("Fix the flaky test");
+		const model = () =>
+			within(conversation).queryByRole("combobox", {
+				name: t("agents.chat.modelLabel"),
+			});
+		// Its name is the words it shows.
+		const way = () =>
+			within(conversation).queryByRole("button", {
+				name: t("agents.chat.launchInPane"),
+			});
+		expect(model()).toBeNull();
+		expect(way()?.closest("form")).toBe(
+			composerOf(conversation).closest("form"),
+		);
+		expect(way()?.textContent).toContain(t("agents.chat.launchInPane"));
+		fireEvent.click(way() as HTMLElement);
+		expect(mocks.revealAgent).toHaveBeenCalledWith("d");
+
+		// Once its pane is mounted and publishes, the pills take that place.
+		const publication = publishAgentSessionLaunchSelection("pane-d", pane);
+		try {
+			await waitFor(() => expect(model()?.textContent).toContain("GPT-5.5"));
+			expect(way()).toBeNull();
+		} finally {
+			act(() => publication.dispose());
+		}
+	});
+
+	it("offers a hidden pane's model, effort and permissions, since a hidden pane stays mounted (#2718)", async () => {
+		const pane = launchPaneFixture();
+		// Hidden, the pane is no pane to reveal, yet it still publishes.
+		useHiddenPanes.setState({
+			hidden: { d: { paneId: "pane-d", desktopId: "space-a", at: 1 } },
+		});
+		const publication = publishAgentSessionLaunchSelection("pane-d", pane);
+		try {
+			useWorkViewStore.getState().select("d");
+			render(<WorkMain />);
+			const conversation = screen.getByRole("region", {
+				name: t("work.conversation.label"),
+			});
+			await within(conversation).findByText("Fix the flaky test");
+			const model = () =>
+				within(conversation).queryByRole("combobox", {
+					name: t("agents.chat.modelLabel"),
+				});
+			const way = () =>
+				within(conversation).queryByRole("button", {
+					name: t("agents.chat.launchInPane"),
+				});
+			expect(model()?.textContent).toContain("GPT-5.5");
+			expect(way()).toBeNull();
+			chooseSelectValue(model() as HTMLElement, "gpt-5.5-mini");
+			expect(pane.run).toHaveBeenCalledWith({
+				kind: "select",
+				field: "model",
+				value: "gpt-5.5-mini",
+			});
+
+			// Given to another agent, the pane its record names is not this
+			// agent's: its pills are not offered here, the way to its pane is.
+			act(() =>
+				useStore.setState({
+					layouts: {
+						"space-a": {
+							panels: {
+								"pane-d": {
+									contentComponent: "agent",
+									params: { agentRef: { agentId: "a" } },
+								},
+							},
+						},
+					},
+				}),
+			);
+			expect(model()).toBeNull();
+			expect(way()).toBeTruthy();
+		} finally {
+			act(() => publication.dispose());
+			useHiddenPanes.setState({ hidden: {} });
+		}
+	});
+
 	it("sends to a terminal agent at its idle prompt through the Host", async () => {
 		useWorkViewStore.getState().select("d");
 		render(<WorkMain />);
@@ -866,16 +1065,9 @@ describe("Work detail", () => {
 				?.textContent ?? "";
 		// A screenshot pasted, then a log dropped in from Finder.
 		const paste = createEvent.paste(composer, {
-			clipboardData: {
-				items: [
-					{
-						type: "image/png",
-						getAsFile: () => ({
-							arrayBuffer: async () => new Uint8Array([1, 2]).buffer,
-						}),
-					},
-				],
-			},
+			clipboardData: webkitClipboard({
+				files: [pastedFile("image.png", "image/png", [1, 2])],
+			}),
 		});
 		await act(async () => {
 			fireEvent(composer, paste);
@@ -891,7 +1083,7 @@ describe("Work detail", () => {
 				dataTransfer: { types: ["Files"], files: [log] },
 			});
 		});
-		expect(chips()).toContain("pasted-image.png");
+		expect(chips()).toContain("image.png");
 		expect(chips()).toContain("build.log");
 		// Files alone could be sent; this one says what to look for too.
 		expect(sendOf(conversation).disabled).toBe(false);
@@ -903,7 +1095,7 @@ describe("Work detail", () => {
 			expect.objectContaining({ source: "local", sessionId: "s-d" }),
 			"epoch-d",
 			[
-				{ fileName: "pasted-image.png", dataB64: "AQI=" },
+				{ fileName: "image.png", dataB64: "AQI=" },
 				{ fileName: "build.log", dataB64: "Aw==" },
 			],
 		);
@@ -916,7 +1108,7 @@ describe("Work detail", () => {
 			[
 				"Why does this fail?",
 				"",
-				"Read the attached image 1 before starting: /tmp/dure-drop/0-pasted-image.png",
+				"Read the attached image 1 before starting: /tmp/dure-drop/0-image.png",
 				"Read the attached image 2 before starting: /tmp/dure-drop/1-build.log",
 			].join("\n"),
 		);
@@ -933,7 +1125,7 @@ describe("Work detail", () => {
 			within(conversation)
 				.getAllByRole("img")
 				.map((image) => image.getAttribute("aria-label")),
-		).toContain("0-pasted-image.png");
+		).toContain("0-image.png");
 		const files = conversation.querySelector('[data-slot="message-files"]');
 		expect(files?.textContent).toBe("1-build.log");
 		vi.unstubAllGlobals();
@@ -1662,6 +1854,73 @@ describe("Work detail", () => {
 		fireEvent.keyDown(composerOf(conversation), { key: "Enter" });
 		expect(running.send).toHaveBeenCalledWith("Also check the docs", expect.any(Function));
 		expect(mocks.terminal).not.toHaveBeenCalled();
+	});
+
+	it("offers a Chat agent's pane's model, effort and permissions in its composer, run on the pane (#2718)", () => {
+		mocks.chatSession.mockReturnValue(chattySession());
+		const pane = launchPaneFixture();
+		const { presentation, run } = pane;
+		// Its pane in Space space-a, in place of agent d's.
+		useStore.setState({
+			layouts: {
+				"space-a": {
+					panels: {
+						"pane-chatty": {
+							contentComponent: "agent",
+							params: { agentRef: { agentId: "chatty" } },
+						},
+					},
+				},
+			},
+		});
+		const publication = publishAgentSessionLaunchSelection("pane-chatty", pane);
+		let disposed = false;
+		try {
+			useWorkViewStore.getState().select("chatty");
+			render(<WorkMain />);
+			const conversation = screen.getByRole("region", {
+				name: t("work.conversation.label"),
+			});
+			const model = () =>
+				within(conversation).queryByRole("combobox", {
+					name: t("agents.chat.modelLabel"),
+				}) as HTMLButtonElement | null;
+			expect(model()?.closest("form")).toBe(
+				composerOf(conversation).closest("form"),
+			);
+			expect(model()?.textContent).toContain("GPT-5.5");
+
+			chooseSelectValue(model() as HTMLElement, "gpt-5.5-mini");
+			expect(run).toHaveBeenCalledWith({
+				kind: "select",
+				field: "model",
+				value: "gpt-5.5-mini",
+			});
+
+			// What makes the pane refuse picks locks them here too.
+			act(() =>
+				publication.update({
+					...pane,
+					presentation: { ...presentation, busy: true },
+				}),
+			);
+			expect(model()?.disabled).toBe(true);
+
+			// Without its pane in this window, their place offers that pane.
+			act(() => {
+				disposed = true;
+				publication.dispose();
+			});
+			expect(model()).toBeNull();
+			fireEvent.click(
+				within(conversation).getByRole("button", {
+					name: t("agents.chat.launchInPane"),
+				}),
+			);
+			expect(mocks.revealAgent).toHaveBeenCalledWith("chatty");
+		} finally {
+			if (!disposed) publication.dispose();
+		}
 	});
 
 	it("answers a Chat agent's pending request in the column, without a team line", async () => {

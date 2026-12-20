@@ -53,8 +53,9 @@ export interface TeamClient {
 	command(organization: OrganizationId, command: TeamCommand): Promise<TeamReply | TeamRefused>;
 	/** Watches the organization from where the device client left off: the
 	 * cursor stays with it. Hands over each batch as it comes; `gap` means
-	 * read again what is shown. Returns the way to stop. */
-	watch(organization: OrganizationId, onWatched: (watched: TeamWatched) => void): () => void;
+	 * read again what is shown. A personal workspace is watched on only once
+	 * what `onWatched` returned is done. Returns the way to stop. */
+	watch(organization: OrganizationId, onWatched: (watched: TeamWatched) => unknown): () => void;
 	/** Resets this app's record of what it checked in the organization, while
 	 * it does not hold, once the person confirmed it. */
 	resetMemory(organization: OrganizationId): Promise<TeamReply | TeamRefused>;

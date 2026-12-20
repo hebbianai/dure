@@ -41,7 +41,9 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
 
 Showing the person a result needs no identifier: present the file you made
 with `dure client pane open file PATH --window` (MCP: `app_file_present`). It
-opens one large window in front of them instead of leaving a path to find.
+opens one large window in front of them instead of leaving a path to find. On a
+server without the app (`client_unavailable`), link the file in your answer:
+`[/path/report.csv](/path/report.csv)` opens from Chat.
 
 ```sh
 dure ls   # SESSION WORKSPACE PROVIDER PID LIVE CWD AGENTS ACCOUNT FAILURE
@@ -50,6 +52,10 @@ dure projects list             # project ids; dure spaces list gives desk ids
 ```
 
 `FAILURE`, not `LIVE`, is the column that explains a broken session.
+`HOST` is the Dure release a session's Host runs, marked `(older)` when the
+Host started before the installed update: it keeps the bugs fixed since until
+it moves to a new Host. `dure hmux rehost --name PROJECT/AGENT` previews that
+move.
 
 Plain `dure ls` lists every live session first, then fills its page of 128
 rows with sessions that are not alive. Do not conclude that an unlisted
@@ -68,7 +74,9 @@ pagination support return an explicit capability error.
 
 To see every configured backend at once, use `dure ls --all-backends [--json]`.
 The table gains a `BACKEND` column; JSON rows carry `backendProfileId`, and
-`backends[]` gives each backend's `status` and `error`. Exit status is 2 only
+`backends[]` gives each backend's `status` and `error`. Two profiles of one
+backend list its sessions once: the second profile's entry has `sameBackendAs`,
+the `backendProfileId` most of those rows carry. Exit status is 2 only
 when no backend answered, so check `backends[]` or `complete`: an unreachable
 backend's sessions are unobserved, not gone. Page one backend with
 `--backend ID --cursor`.
@@ -104,7 +112,8 @@ With `--json` the receipt starts with `summary` — `agentId`, `sessionId`,
 next command needs are the first keys in the output; a value the receipt cannot
 vouch for is `null`. `startupGate` names the first-run gate an unfinished
 Run is stopped at (`login` or `workspace_trust`, below). A Run that stopped
-short says why in `error` (`stage`, `code`, `detail`). A `--branch` that
+short says why in `error` (`stage`, `code`, `detail`, and what to do in
+`message`, if known). A `--branch` that
 already exists is refused before anything starts
 (`agent_spawn_worktree_branch_exists`); pick a new branch or worktree name. The full
 `receipt`, `presentation` and `registration` follow unchanged. `source.backend`
@@ -138,6 +147,12 @@ shows `signed_out`. Someone
 has to sign the account in, in that session or before the next Run; once
 signed in Codex submits the carried prompt itself, so never send it again.
 
+With a hook that is new or changed Codex asks about it first ("Hooks need
+review"), and the receipt ends the same way with
+`agent_spawn_prompt_behind_hook_review` (`summary.startupGate: "hook_review"`).
+`dure ls` shows `input_required`. The person answers in that session; Codex
+then submits the prompt, so never send it again and never answer for them.
+
 A Claude Run on such an account ends the same way, but Claude has already read
 the prompt and failed that turn at sign-in (`Not logged in`, `Login reached its
 time limit`). Claude does not retry it: after someone signs in with `/login` in
@@ -155,6 +170,11 @@ to it again once a newer usage reading shows that.
 Without another account, or when `dure runs recovery NAME` says recovery keeps
 the agent on its account, someone signs it in with `/login` in the session.
 
+A Codex Chat Run has no sign-in screen. When its login is missing or expired the
+receipt ends `retry_required` with `codex_app_server_credential_unavailable`,
+nothing was sent, and the output says how to start on another account or keep
+the Run.
+
 ## Choose a Run account
 
 Without `--account` a Run, headless or not, uses the provider account selected in
@@ -162,13 +182,18 @@ the app. While the app is closed it uses the account the app last selected, or t
 provider's default login when the app selected none or never ran on this computer.
 A last-selected account that is signed out or no longer on the backend is refused
 by name before anything starts; the Run never moves to another login.
+A child Run does not take its parent's account. On a server without the app, an
+agent on a registered account that starts a Run of the same provider passes its own
+account (the ACCOUNT column of `dure ls`) with `--account`; otherwise the child
+uses the provider's default login there.
 Use `dure run --account ACCOUNT_ID ...` to pin an exact app account or one
 registered on the backend (`dure recovery get PROVIDER` lists them), also while the
 app is closed, or `--account default` for the provider's default login. An explicit
 unavailable account fails before launch.
 The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
-shows the account from a current client projection, or `unknown` when unavailable.
+shows the account an agent runs on (`provider_default` for the provider's default
+login), or `unknown`.
 Automatic account recovery moves an agent only within its account's organization,
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
@@ -201,10 +226,10 @@ name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
 An unregistered account needs preparation through Dure's account settings first.
-On a headless backend, sign in on that host with the provider's own CLI pointed
-at a directory like `~/.dure/accounts/codex-work`, then run
-`dure accounts register codex --dir codex-work --backend ID`. The directory name
-is the account ID, and running the command again keeps it. `dure accounts list
+On a headless backend, `dure accounts add codex --name work --backend ID` signs
+one in on that host and registers it as `codex-work`. It prints a page for the
+person to open and waits; stopping it cancels the sign-in. A backend too old for
+it prints the commands that do it by hand. `dure accounts list
 --backend ID` then shows whether each login is signed in on that host, how
 much of its limits it has used, and whether no agent has run on it through
 Dure yet: a Terminal session switched there may open on a one-time provider
@@ -218,7 +243,15 @@ commands. The apply/retry command pins the Agent, current mode, source revision,
 account generation and request key. After response loss, inspect status before
 retrying that command; do not repeat the name-based command with a new key.
 The backend protects busy turns and unsubmitted input. A switch does not resend
-failed work or enable automatic switching. A busy refusal is `refused`: nothing
+failed work or enable automatic switching. When the Agent stopped on a failure, for
+example at a usage limit, the preview and the result say so and print the `dure send`
+that continues its work (`accountSwitch.lastTurnFailure`: `reason` and `continueWith`).
+An Agent whose account's limit or sign-in stopped its turn is told to continue by its
+new session's first prompt, or in Chat by Dure's next message, and the result says so
+(`continued: true`); send the command only if it does not go on. Any other Agent stays
+idle until you send it.
+Codex in a terminal reports
+only a stop at its sign-in, so after any other failure read it with `dure read`. A busy refusal is `refused`: nothing
 changed, and `error.reasonCode` says why (`agent_working`, `agent_background_work`,
 `agent_attention_required`, `controller_input_pending`). For Claude,
 `error.backgroundWork` lists the background shells, monitors, subagents and
@@ -266,9 +299,13 @@ When recovery will continue an agent by itself after its usage limit resets,
 over and ends the wait.
 An agent whose last turn stopped at its provider's limit shows `error:usage_limit`
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
-`--json`; Claude reports its 5-hour, weekly and per-model limits as
-`rate_limit`). Do not send it work before the limit resets: that message starts
-a turn that stops the same way. On current Hosts a `--track` message waits
+`--json`, `chatRuntime.turnFailure` for a chat agent; Claude reports its 5-hour,
+weekly and per-model limits as `rate_limit`). For a chat agent that recovery does
+not continue, `CONTINUES` also says when that limit resets (`no, limit resets in
+2d 3h`, `chatRuntime.limitResetsAtMs`), when its provider or this machine's usage
+readings say. Do not send it work before the limit resets, unless it moved to
+another account since: that message starts a turn that stops the same way. On
+current Hosts a `--track` message waits
 instead while this machine's usage readings show the limit has not reset; its
 wake is held until then and delivered within minutes after the reset, which
 wakes the agent. Without such a message the reset alone does not wake it, so it
@@ -279,7 +316,8 @@ stays at the limit until recovery or someone sends it input after the reset.
 `dure ls` observes Sessions. `dure runs list --json` reads durable Run records,
 including headless Runs after an app restart. Follow `nextCursor` with `--cursor`
 until null, keeping the same backend. `launchState` records the original launch;
-it does not prove that a process is still running.
+it does not prove that a process is still running. For a Run that did not launch,
+`dure runs show` names the stage and the error (`launch` in `--json`).
 
 ```sh
 dure runs show worker --json
@@ -292,7 +330,12 @@ A name selects an Agent in the app's list before earlier Runs of that name. Use
 `project/name`, or the exact Agent or operation ID, when names are ambiguous. `open` places the
 current existing runtime without launching another provider. `resume` preserves
 the conversation: a confirmed stopped source with a waiting deferred target, such
-as a hibernated terminal or Chat Agent, uses backend wake; an existing native source uses the local recovery broker. A Chat
+as a hibernated terminal or Chat Agent, uses backend wake. With `--confirm-restart`, a running
+terminal Agent restarts between turns and keeps its conversation. While it works, the backend refuses:
+nothing is restarted, nothing waits to try again, and the command exits non-zero with the reason and the
+`Restart now` commands that stop its current step (in `--json`, `continuation.restartNow.start`, then
+`.publish`, under `recovery` for `dure runs resume`). A backend that can't restart between turns restarts it at once, stopping its current step. An
+ended native source uses the local recovery broker. A Chat
 Agent whose provider process ended relaunches on the same conversation through
 the backend's recover; a running one is left as it is, so the restart is safe to
 repeat. An Agent whose runtime change, such as an account switch, did not start
@@ -423,7 +466,8 @@ shell, and `[dure send · unregistered]` anywhere else. AGENT is the name the ap
 Agent list shows; for an Agent the list does not have, it is the name of the Run
 that started it, when this computer's backend has one. It cannot be turned off;
 `--from NAME` only adds a self-chosen ` · label NAME` inside it. A `--track` message
-carries the header as its title and keeps its body exact. A provider command
+carries the header as its title and keeps its body exact; to an agent on a remote
+backend, its body ends with the send that answers the sender. A provider command
 such as `/compact`, input whose first word is `/name`, is sent exactly as
 written, without the header, and refuses `--from`. Terminal and chat input stay within 64 KiB including the
 header.
@@ -452,19 +496,22 @@ used in `target`. Without one, the error lists Agents on the same conversation.
 
 Terminal `send` never merges into text a person has typed but not submitted, and
 never answers a question, approval prompt or other dialog the target agent shows
-its person. It waits up to `--draft-wait` seconds (default 30) for them to submit
-or for the agent to move past its prompt; otherwise it fails with `hmux_input_draft_pending`
-and nothing written. Only their Enter clears the draft; erased text does not.
+its person, and waits while what their Enter opened, such as a `/model` list, may
+be on screen. It waits up to `--draft-wait` seconds (default 30) for them to
+submit, for the agent to move past its prompt, or, after their Enter, for the agent
+to start new work or show its prompt again; otherwise it fails with
+`hmux_input_draft_pending` and nothing written. Only their Enter clears the draft; erased text does not.
 Retry later or send a `--track` message instead. `--ignore-draft` writes over
 the person's draft, and its Enter sends that draft with your text: use it only
 when the user asks for it. A current local session still holds it for a
-question, approval prompt, dialog or brief; through the Dure app (SSH agents,
-`--idempotency-key`, `--window-label`) or to a session started before guarded
-writes over a draft it goes as typed, with a stderr warning, and answers what
-is open. A session
+question, approval prompt, dialog, the person's Enter or a brief; through the
+Dure app (SSH agents, `--idempotency-key`, `--window-label`) or to a session
+started before guarded writes over a draft it goes as typed, with a stderr
+warning, and answers what is open. A session
 started before the guard gets ordinary input and a stderr
 warning; restarting it enables the guard. A session started before the guard covered
-program dialogs still writes into one; restart it after updating Dure.
+program dialogs, or the person's Enter, doesn't wait for them; restart it after
+updating Dure.
 
 A program stopped while it reports a dialog can leave that report standing in a
 shell without prompt marks, until a program reports again or the terminal

@@ -37,9 +37,10 @@ function contentBottom(grid: HTMLElement): number {
 /** Keeps a terminal readable while a message is docked below it, without
  * touching its session.
  *
- * `grid` is the box its rows and columns were measured for. It keeps at least
- * that height: docking a message resizes no session, and one that ended can't
- * reflow when its pane gets smaller. `surface` is what is left to see of it.
+ * `grid` is the box its rows and columns were measured for. With `keepsGrid` it
+ * keeps at least that height: a session that ended can't reflow when its pane
+ * gets smaller. Below a note about a running terminal it follows the pane, so
+ * the program learns the new size. `surface` is what is left to see of it.
  * The text layer is raised inside the box (`--terminal-raised`, a `translate`:
  * a resize holds the layer by its other properties), so what the terminal draws
  * at its own top, such as find or a refused input, stays where it is.
@@ -48,13 +49,15 @@ export function useDockedTerminalLift(
 	surfaceRef: RefObject<HTMLElement | null>,
 	gridRef: RefObject<HTMLElement | null>,
 	docked: boolean,
+	keepsGrid: boolean,
 ): void {
 	useLayoutEffect(() => {
 		const surface = surfaceRef.current;
 		const grid = gridRef.current;
 		if (!docked || !surface || !grid) return;
 		// Exact, not offsetHeight: half a pixel can be one row more.
-		grid.style.minHeight = `${grid.getBoundingClientRect().height}px`;
+		if (keepsGrid)
+			grid.style.minHeight = `${grid.getBoundingClientRect().height}px`;
 		let state: DockedTerminalLift = { lift: 0, following: true };
 		let followedTail = true;
 		/** Where the content would end if it were not raised. */
@@ -154,5 +157,5 @@ export function useDockedTerminalLift(
 			surface.style.removeProperty("--terminal-raised");
 			surface.style.removeProperty("--terminal-under-dock");
 		};
-	}, [surfaceRef, gridRef, docked]);
+	}, [surfaceRef, gridRef, docked, keepsGrid]);
 }

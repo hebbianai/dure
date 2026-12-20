@@ -13,6 +13,9 @@ use super::wire::{self, RemoteAttachAnswer, RemoteAttachRequest, RemotePasteRequ
 use crate::attach::copy_gateway;
 use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
+use crate::own_boxes::{KnownBoxes, OwnBoxes, OwnReach, PersonsSsh};
+use crate::permission::{Asks, PhonePermission};
+use crate::remote_rows::RemoteRows;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::session_file::PasteTarget;
 use dure_hub_protocol::frame;
@@ -85,10 +88,12 @@ impl RemoteBoxes for ScreenBoxes {
         image: &PromptImageHeader,
         picture: &[u8],
         until: Instant,
+        permission: &PhonePermission,
     ) -> SessionFileResult {
         let asked = self.link.ask::<SessionFileResult>(
             wire::REMOTE_PASTE,
             until,
+            Asks::Writes(permission),
             |within_ms| {
                 let mut framed = frame::encode(
                     &RemotePasteRequest {
@@ -125,12 +130,18 @@ impl RemoteBoxes for ScreenBoxes {
         }
     }
 
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        permission: &PhonePermission,
+    ) -> Result<RemoteGateway, String> {
         let (answer, stream) = self
             .link
             .ask(
                 wire::REMOTE_ATTACH,
                 Instant::now() + ROUND_TRIP_DEADLINE,
+                Asks::Writes(permission),
                 |within_ms| {
                     let request = RemoteAttachRequest {
                         host_id: host.id.clone(),
@@ -152,17 +163,125 @@ impl RemoteBoxes for ScreenBoxes {
     }
 }
 
+/// The remote boxes of a hub the backend hosts. The screen is asked for them while
+/// one is attached, and the hub reaches them itself while none is (#1246). What the
+/// hub opened before a screen came goes on until it ends.
+pub struct HubBoxes {
+    screen: ScreenBoxes,
+    known: Arc<dyn KnownBoxes>,
+    /// The hub's own way to them, with what each last answered.
+    own: Arc<RemoteRows>,
+    reach: Arc<OwnReach>,
+}
+
+const STOPPING: &str = "The computer's phone connection is stopping";
+
+impl HubBoxes {
+    /// The hub goes by what `known` says of a box at the moment it is asked, and
+    /// by the person's own SSH files.
+    #[must_use]
+    pub fn new(
+        screen: ScreenBoxes,
+        known: Arc<dyn KnownBoxes>,
+        ssh: PersonsSsh,
+        reach: Arc<OwnReach>,
+    ) -> Self {
+        let own = OwnBoxes::new(Arc::clone(&known), ssh, Arc::clone(&reach));
+        Self::reaching(screen, known, Arc::new(own), reach)
+    }
+
+    pub(crate) fn reaching(
+        screen: ScreenBoxes,
+        known: Arc<dyn KnownBoxes>,
+        own: Arc<dyn RemoteBoxes>,
+        reach: Arc<OwnReach>,
+    ) -> Self {
+        Self {
+            screen,
+            known,
+            own: Arc::new(RemoteRows::new(own)),
+            reach,
+        }
+    }
+
+    /// `host` with the way to it, so that a box that moved is a new one.
+    fn told(&self, host: &RemoteHost) -> RemoteHost {
+        RemoteHost {
+            ssh: self.known.access(&host.id).and_then(|box_| box_.as_ssh()),
+            ..host.clone()
+        }
+    }
+}
+
+impl RemoteBoxes for HubBoxes {
+    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String> {
+        if self.screen.link.attached() {
+            self.own.forget();
+            return self.screen.catalog(host, within);
+        }
+        let (own, host) = (Arc::clone(&self.own), self.told(host));
+        self.reach
+            .wait_for(move || own.catalog(&host, within))
+            .unwrap_or_else(|| Err(STOPPING.to_string()))
+    }
+
+    /// Only the screen takes them.
+    fn takes_pastes(&self) -> bool {
+        self.screen.takes_pastes()
+    }
+
+    fn paste(
+        &self,
+        host: &RemoteHost,
+        target: &PasteTarget,
+        image: &PromptImageHeader,
+        picture: &[u8],
+        until: Instant,
+        permission: &PhonePermission,
+    ) -> SessionFileResult {
+        self.screen
+            .paste(host, target, image, picture, until, permission)
+    }
+
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        asked: &PhonePermission,
+    ) -> Result<RemoteGateway, String> {
+        if self.screen.link.attached() {
+            return self.screen.gateway(host, writable, asked);
+        }
+        let (own, host, asked) = (Arc::clone(&self.own), self.told(host), asked.clone());
+        self.reach
+            .wait_for(move || own.gateway(&host, writable, &asked))
+            .unwrap_or_else(|| Err(STOPPING.to_string()))
+            .and_then(|gateway| {
+                let opened = self.reach.opened(gateway);
+                opened.ok_or_else(|| STOPPING.to_string())
+            })
+    }
+}
+
 /// Answer one remote paste: read the question and the picture after it, check
 /// the picture again, and `paste` it on the box within the time the hub
 /// gives. `paste` is given the host's id and the session as the hub sent
 /// them, to re-check against the screen's own Hosts and rows.
 pub fn answer_paste(
     stream: UnixStream,
-    paste: impl FnOnce(&str, &PasteTarget, &PromptImageHeader, &[u8], Duration) -> SessionFileResult,
+    paste: impl FnOnce(
+        &str,
+        &PasteTarget,
+        &PromptImageHeader,
+        &[u8],
+        Duration,
+        &PhonePermission,
+    ) -> SessionFileResult,
 ) {
     let Some((request, mut stream)) = read_question::<RemotePasteRequest>(stream) else {
         return;
     };
+    let permission = stream.permission();
     let headers = std::slice::from_ref(&request.image);
     let read = prompt_image::check_headers(headers)
         .and_then(|kinds| prompt_image::read_image(&mut stream, &request.image, kinds[0]));
@@ -173,6 +292,7 @@ pub fn answer_paste(
             &request.image,
             &picture,
             Duration::from_millis(request.within_ms),
+            &permission,
         ),
         Err(error) => SessionFileResult::refused(error.to_string()),
     };
@@ -185,13 +305,14 @@ pub fn answer_paste(
 /// gives, then copy its frames until either side ends.
 pub fn answer_attach(
     stream: UnixStream,
-    open: impl FnOnce(&str, bool, Duration) -> Result<RemoteGateway, String>,
+    open: impl FnOnce(&str, bool, Duration, &PhonePermission) -> Result<RemoteGateway, String>,
 ) {
     let Some((request, mut stream)) = read_question::<RemoteAttachRequest>(stream) else {
         return;
     };
     let within = Duration::from_millis(request.within_ms);
-    let (answer, gateway) = match open(&request.host_id, request.writable, within) {
+    let permission = stream.permission();
+    let (answer, gateway) = match open(&request.host_id, request.writable, within, &permission) {
         Ok(gateway) => (RemoteAttachAnswer::Opened, Some(gateway)),
         Err(detail) => (RemoteAttachAnswer::Refused { detail }, None),
     };

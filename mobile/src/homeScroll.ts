@@ -15,7 +15,7 @@ function placesIn(body: Element): Place[] {
 	const view = body.getBoundingClientRect();
 	return [
 		...body.querySelectorAll<HTMLElement>(
-			"[data-request], .finished, .home__list",
+			"[data-request], .talks, .finished, .home__list",
 		),
 	].map((element) => {
 		const { top, bottom } = element.getBoundingClientRect();

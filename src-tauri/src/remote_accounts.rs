@@ -124,6 +124,7 @@ append_names=$9
 sync_names=${10}
 upload_name=${11}
 fail_after=${12}
+settings_names=${13}
 
 typed_fail() {
   code=$1
@@ -228,9 +229,18 @@ reserve_canonical_append_file() {
 
 acquire_lock() {
   attempts=0
+  unmade=0
   while ! mkdir "$lock" 2>/dev/null; do
-    require_real_directory "$lock" "profile lock"
+    if ! exists "$lock"; then
+      # Nobody has it. A few times in a row means that none can be made.
+      unmade=$((unmade + 1))
+      if [ "$unmade" -lt 4 ]; then continue; fi
+      start_as_it_is "create the profile lock"
+      return 0
+    fi
+    unmade=0
     attempts=$((attempts + 1))
+    require_real_directory "$lock" "profile lock"
     lock_pid=
     if [ -f "$lock/owner" ] && [ ! -L "$lock/owner" ]; then
       lock_pid=$(sed -n '1p' "$lock/owner" 2>/dev/null || true)
@@ -254,20 +264,29 @@ acquire_lock() {
     fi
     sleep 1
   done
-  printf '%s\n' "$$" > "$lock/owner"
+  if ! printf '%s\n' "$$" 2>/dev/null > "$lock/owner"; then
+    rm -f "$lock/owner" 2>/dev/null || true
+    rmdir "$lock" 2>/dev/null || true
+    start_as_it_is "create the profile lock"
+    return 0
+  fi
+  holds_lock=1
   chmod 600 "$lock/owner"
 }
 
 release_lock() {
+  if [ "$holds_lock" = 0 ]; then return 0; fi
   rm -f "$lock/owner" 2>/dev/null || true
   rmdir "$lock" 2>/dev/null || true
 }
 
 record_created() {
+  if [ -z "$journal" ]; then return 0; fi
   printf 'C\t%s\t-\n' "$1" >> "$journal"
 }
 
 record_created_directory() {
+  if [ -z "$journal" ]; then return 0; fi
   printf 'D\t%s\t-\n' "$1" >> "$journal"
 }
 
@@ -295,6 +314,233 @@ rollback() {
           ;;
       esac
     done
+}
+
+# The account's settings files follow the provider's own here. Before one is
+# replaced that has something a person set, it is linked under a second name.
+# A host with a Dure backend merges the two instead (kept_settings.rs).
+record_name=.dure-kept-settings-v1
+kept_copies=5
+as_it_is=0
+holds_lock=0
+
+# The SHA-256 digest of the input.
+if command -v sha256sum >/dev/null 2>&1; then
+  digest() { sha256sum | cut -c1-64; }
+elif command -v shasum >/dev/null 2>&1; then
+  digest() { shasum -a 256 | cut -c1-64; }
+elif command -v openssl >/dev/null 2>&1; then
+  digest() { openssl dgst -sha256 | sed 's/^.*= *//'; }
+else
+  # Nothing is known of the last launch then, so more is kept.
+  digest() { cat >/dev/null; }
+fi
+
+is_settings_file() {
+  case " $settings_names " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
+# The settings in a file, a line each, with their place. What differs only in
+# its layout may count as another setting: that costs a copy, and no setting.
+# What Codex saves by itself is left out, unless "$3" is "all".
+list_settings() {
+  if [ ! -r "$2" ]; then return 1; fi
+  case "$1" in
+    *.toml)
+      LC_ALL=C awk -v all="${3:-}" '
+        function out(line) { print line, ++seen[line] }
+        function quotes(line) { return gsub(/"""/, "", line) + gsub(/\047\047\047/, "", line) }
+        function is_codexs(line) {
+          if (all != "") return 0
+          if (line ~ /^\[(tui|notice|tui\.model_availability_nux)\]$/) return 1
+          if (line ~ /^\[(notice\.external_config_migration_prompts|projects\.)[^]]*\]$/) return 1
+          if (line == table) return 0
+          if (table == "[tui]") return line ~ /^screen_reader_detection_done *= *(true|false)$/
+          if (table == "[tui.model_availability_nux]") return line ~ /= *[0-9]+$/
+          if (table ~ /^\[notice\.external/) return line ~ /= *([0-9]+|true|false)$/
+          if (table ~ /^\[projects\./) return line ~ /^trust_level *= *"trusted"$/
+          return 0
+        }
+        {
+          sub(/\r$/, "")
+          closes = quotes($0) % 2
+          if (in_text) { at++; out(place key at " " $0); if (closes) in_text = 0; next }
+          gsub(/^[ \t]+|[ \t]+$/, "")
+          if ($0 == "") next
+          in_text = closes
+          if (/^#/) { out($0); next }
+          if (/^\[/) {
+            if (/^\[\[/) { elements++; element = $0 " " elements " " }
+            table = $0; entered = 0
+            if (is_codexs($0)) next
+          } else if (is_codexs($0)) next
+          # A table of Codex counts only once something else is in it, so that
+          # one more of them moves no other setting.
+          if (!entered) { entered = 1; place = element table " "; key = ""; at = 0 }
+          if ($0 == table) out(place)
+          else if (match($0, /^("[^"]*"|\047[^\047]*\047|[A-Za-z0-9_.-]+)([ \t.]+("[^"]*"|\047[^\047]*\047|[A-Za-z0-9_.-]+))*[ \t]*=/)) {
+            key = substr($0, 1, RLENGTH) " "; at = 0
+            out(place $0)
+          } else {
+            at++
+            out(place key at " " $0)
+          }
+        }' "$2"
+      ;;
+    *.json)
+      LC_ALL=C awk '
+        function out(line) { print line, ++seen[line] }
+        function place(  level, names) {
+          for (level = 1; level <= depth; level++)
+            names = names (kind[level] == "{" ? key[level] : at[level]) " "
+          return names
+        }
+        {
+          line = $0
+          while (1) {
+            sub(/^[ \t\r]+/, "", line)
+            if (line == "") break
+            if (!match(line, /^("([^"\\]|\\.)*"|[][{},:]|[^][{},: \t\r"]+)/)) { out(place() line); break }
+            token = substr(line, 1, RLENGTH); line = substr(line, RLENGTH + 1)
+            if (token == ":") names_next[depth] = 0
+            else if (token == ",") { if (kind[depth] == "{") names_next[depth] = 1; else at[depth]++ }
+            else if (token == "}" || token == "]") { if (depth > 0) depth-- }
+            else if (names_next[depth] && token ~ /^"/) key[depth] = token
+            else {
+              out(place() token)
+              if (token != "{" && token != "[") continue
+              kind[++depth] = token; key[depth] = ""; at[depth] = 0; names_next[depth] = token == "{"
+            }
+          }
+        }' "$2"
+      ;;
+    # One text, so one setting.
+    *) LC_ALL=C awk '{ text = text $0 "\001" } END { if (NR) print text }' "$2" ;;
+  esac
+}
+
+# The lines of "$1" that are not in "$2". Settings go through pipes only, never
+# into a command's arguments, which other users of the host can read.
+missing_from() {
+  { printf '%s\n' "$2"; printf '\002\n'; printf '%s\n' "$1"; } | LC_ALL=C awk '
+    $0 == "\002" { rest = 1; next }
+    !rest { has[$0] = 1; next }
+    $0 != "" && !($0 in has)'
+}
+
+# Whether an account's file is as the last launch wrote it, which the record
+# tells by a digest. It holds no setting.
+is_as_written() {
+  if ! exists "$profile/$record_name"; then return 1; fi
+  grep -qxF "$1 $(printf '%s' "$2" | digest)" "$profile/$record_name"
+}
+
+# The time for a copy's name: now, or a second after the newest copy, so that a
+# clock set back never makes the newest the oldest.
+copy_time() {
+  LC_ALL=C awk -v newest="$1" -v now="$(date -u +%Y-%m-%dT%H%M%SZ)" '
+    BEGIN {
+      if (newest "" < now "") { print now; exit }
+      year = substr(newest, 1, 4) + 0; month = substr(newest, 6, 2) + 0; day = substr(newest, 9, 2) + 0
+      hour = substr(newest, 12, 2) + 0; minute = substr(newest, 14, 2) + 0; second = substr(newest, 16, 2) + 1
+      split("31 28 31 30 31 30 31 31 30 31 30 31", days, " ")
+      if ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) days[2] = 29
+      if (second > 59) { second = 0; minute++ }
+      if (minute > 59) { minute = 0; hour++ }
+      if (hour > 23) { hour = 0; day++ }
+      if (day > days[month]) { day = 1; month++ }
+      if (month > 12) { month = 1; year++ }
+      printf "%04d-%02d-%02dT%02d%02d%02dZ\n", year, month, day, hour, minute, second
+    }'
+}
+
+# Keeps the account's file when somebody has changed it since the last launch
+# and something in it is not in the next one. Returns 1 when it can't. A launch
+# that fails later leaves the copy: it has cost nothing then, and lost nothing.
+keep_before_replacing() {
+  own=$(list_settings "$1" "$2") && next=$(list_settings "$1" "$3") || return 1
+  if is_as_written "$1" "$own"; then return 0; fi
+  lost=$(missing_from "$own" "$next") || return 1
+  if [ -z "$lost" ]; then return 0; fi
+
+  newest=
+  holder=
+  for copy in "$2".kept-????-??-??T??????Z; do
+    if ! exists "$copy"; then continue; fi
+    newest=$copy
+    held=$(list_settings "$1" "$copy") && missing=$(missing_from "$lost" "$held") || continue
+    if [ -z "$missing" ]; then holder=$copy; fi
+  done
+  if [ -n "$holder" ] && [ "$holder" = "$newest" ]; then return 0; fi
+  kept_at=$(copy_time "${newest##*.kept-}") && [ -n "$kept_at" ] || return 1
+  if [ -n "$holder" ]; then
+    # Lost again: the copy that has it becomes the newest.
+    mv "$holder" "$2.kept-$kept_at" 2>/dev/null || return 1
+  else
+    ln "$2" "$2.kept-$kept_at" 2>/dev/null || return 1
+  fi
+}
+
+# Removes the oldest copies of a file beyond the last few.
+prune_copies() {
+  copies=0
+  for copy in "$1".kept-????-??-??T??????Z; do
+    if exists "$copy"; then copies=$((copies + 1)); fi
+  done
+  for copy in "$1".kept-????-??-??T??????Z; do
+    if [ "$copies" -le "$kept_copies" ]; then return 0; fi
+    rm -f "$copy" 2>/dev/null || true
+    copies=$((copies - 1))
+  done
+}
+
+# The digest of what this launch writes, for the next one.
+stage_record() {
+  staged="$stage/sync-$record_name"
+  last="$profile/$record_name"
+  printf '' > "$staged" && chmod 600 "$staged" || return 1
+  for name in $settings_names; do
+    if [ -f "$stage/sync-$name" ]; then
+      written=$(list_settings "$name" "$stage/sync-$name") || return 1
+      written=$(printf '%s' "$written" | digest)
+      if [ -n "$written" ]; then printf '%s %s\n' "$name" "$written" >> "$staged" || return 1; fi
+    elif exists "$last"; then
+      # The provider's own is gone, and the account's stays as it was written.
+      grep -F "$name " "$last" >> "$staged" || true
+    fi
+  done
+  if ! exists "$last"; then return 0; fi
+  ln "$last" "$stage/backup-$record_name" 2>/dev/null
+}
+
+# Whether an account's file says the same as the provider's own.
+says_the_same() {
+  if [ ! -f "$2" ] || [ ! -r "$2" ] || [ ! -f "$3" ] || [ -L "$3" ] || [ ! -r "$3" ]; then return 1; fi
+  if [ "$(owner_of "$3")" != "$uid" ]; then return 1; fi
+  # Codex adds to its file by itself. Any other has to be the same to the byte:
+  # with a mistake in it, Claude would leave out every rule.
+  case "$1" in *.toml) ;; *) cmp -s "$2" "$3"; return ;; esac
+  homes=$(list_settings "$1" "$2") || return 1
+  which=
+  # Then a folder the account trusts may be one the provider's own does not.
+  case "$homes" in *untrusted*) which=all; homes=$(list_settings "$1" "$2" all) || return 1 ;; esac
+  accounts=$(list_settings "$1" "$3" "$which") || return 1
+  [ "$accounts" = "$homes" ]
+}
+
+# Nothing can be written. The launch goes on when there is nothing to write:
+# every settings file says the same as the provider's own. This script doesn't
+# know which settings are limits, so it starts no account on others.
+start_as_it_is() {
+  if [ "$operation" != prepare ]; then typed_fail remote_credential_overlay_io "$1"; fi
+  for name in $settings_names; do
+    if ! exists "$canonical/$name"; then continue; fi
+    if ! says_the_same "$name" "$canonical/$name" "$profile/$name"; then
+      typed_fail remote_credential_overlay_io "$1. The account's files can't be written on this host, and $name there differs from the provider's own"
+    fi
+  done
+  as_it_is=1
 }
 
 cleanup_stage() {
@@ -368,18 +614,24 @@ create_private_directory "$account_root" "account root"
 create_private_directory "$profile" "profile directory"
 create_private_directory "$canonical" "canonical provider state"
 
-acquire_lock
 stage=
 journal=
+acquire_lock
 committed=0
 mutations=0
 trap finish EXIT HUP INT TERM
-stage="$profile/.overlay-stage-$$-$(date +%s)"
-mkdir "$stage" || typed_fail remote_credential_overlay_io "create transaction stage"
-chmod 700 "$stage"
-journal="$stage/journal"
-: > "$journal"
-chmod 600 "$journal"
+if [ "$as_it_is" = 0 ]; then
+  stage="$profile/.overlay-stage-$$-$(date +%s)"
+  if mkdir "$stage" 2>/dev/null; then
+    chmod 700 "$stage"
+    journal="$stage/journal"
+    : > "$journal"
+    chmod 600 "$journal"
+  else
+    stage=
+    start_as_it_is "create transaction stage"
+  fi
+fi
 
 credential="$profile/$credential_name"
 
@@ -571,37 +823,78 @@ for name in $append_names; do
   fi
 done
 
-for name in $sync_names; do
-  source="$canonical/$name"
-  destination="$profile/$name"
-  if ! exists "$source"; then continue; fi
+stage_file() {
+  source="$canonical/$1"
+  destination="$profile/$1"
+  if ! exists "$source"; then return 0; fi
   require_real_file "$source" "canonical spawn state"
-  temporary="$stage/sync-$name"
-  cp "$source" "$temporary" ||
-    typed_fail remote_credential_overlay_io "stage spawn state"
-  chmod 600 "$temporary"
-  if exists "$destination"; then
-    require_real_file "$destination" "spawn-synced entry"
-    backup="$stage/backup-$name"
-    ln "$destination" "$backup" ||
-      typed_fail remote_credential_overlay_io "backup spawn state"
-    mv "$temporary" "$destination" ||
-      typed_fail remote_credential_overlay_io "publish spawn state"
-    record_replaced "$destination" "$backup"
-  else
-    ln "$temporary" "$destination" ||
-      typed_fail remote_credential_overlay_io "publish spawn state"
-    rm -f "$temporary" ||
-      typed_fail remote_credential_overlay_io "finish spawn state publish"
-    record_created "$destination"
+  temporary="$stage/sync-$1"
+  cp "$source" "$temporary" 2>/dev/null && chmod 600 "$temporary" || return 1
+  if ! exists "$destination"; then return 0; fi
+  require_real_file "$destination" "spawn-synced entry"
+  ln "$destination" "$stage/backup-$1" 2>/dev/null || return 1
+  if is_settings_file "$1"; then keep_before_replacing "$1" "$destination" "$temporary"; fi
+}
+
+# Everything that takes room comes first, so that none of the account's files
+# has changed when it fails.
+stage_spawn_state() {
+  if exists "$profile/$record_name"; then
+    require_real_file "$profile/$record_name" "record of the last launch"
   fi
-  after_mutation
-done
+  for spawn_name in $sync_names; do stage_file "$spawn_name" || return 1; done
+  stage_record
+}
+
+# Whether a file is still the one that was staged to be replaced.
+is_as_staged() {
+  if exists "$2"; then [ "$1" -ef "$2" ]; else ! exists "$1"; fi
+}
+
+if [ "$as_it_is" = 0 ] && ! stage_spawn_state; then
+  start_as_it_is "stage spawn state"
+fi
+
+if [ "$as_it_is" = 0 ]; then
+  # The record goes first: a launch that is killed leaves one that knows less of
+  # the account's files, never one that takes a person's setting for another's.
+  for spawn_name in $record_name $sync_names; do
+    destination="$profile/$spawn_name"
+    temporary="$stage/sync-$spawn_name"
+    backup="$stage/backup-$spawn_name"
+    if ! exists "$temporary"; then continue; fi
+    attempts=0
+    while ! is_as_staged "$destination" "$backup"; do
+      # A session that still runs has saved the file meanwhile.
+      attempts=$((attempts + 1))
+      if [ "$attempts" -gt 3 ]; then
+        typed_fail remote_credential_overlay_io "$spawn_name keeps changing"
+      fi
+      rm -f "$backup"
+      stage_file "$spawn_name" || typed_fail remote_credential_overlay_io "stage spawn state"
+    done
+    if exists "$backup"; then
+      mv "$temporary" "$destination" ||
+        typed_fail remote_credential_overlay_io "publish spawn state"
+      record_replaced "$destination" "$backup"
+    else
+      ln "$temporary" "$destination" ||
+        typed_fail remote_credential_overlay_io "publish spawn state"
+      rm -f "$temporary" ||
+        typed_fail remote_credential_overlay_io "finish spawn state publish"
+      record_created "$destination"
+    fi
+    after_mutation
+  done
+fi
 
 if [ "$require_credential" = "1" ] && [ "$credential_present" != "1" ]; then
   typed_fail remote_credential_unavailable "remote profile has no credential"
 fi
 
+if [ "$as_it_is" = 0 ]; then
+  for name in $settings_names; do prune_copies "$profile/$name"; done
+fi
 committed=1
 printf 'profile=%s\nhome=%s\nprofile_path=%s\ncredential_present=%s\n' "$remote_directory" "$home" "$profile" "$credential_present"
 "#;
@@ -643,6 +936,7 @@ fn overlay_command(
         fail_after
             .map(|value| value.to_string())
             .unwrap_or_default(),
+        policy.settings_file_names().join(" "),
     ]);
     Ok(format!(
         "/bin/sh -s -- {arguments} <<'HEBBIAN_REMOTE_OVERLAY_V1'\n{REMOTE_OVERLAY_SCRIPT}\nHEBBIAN_REMOTE_OVERLAY_V1"
@@ -785,6 +1079,7 @@ pub fn copy_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn remote_profile_name_has_a_hostile_input_bound() {
@@ -958,6 +1253,594 @@ mod tests {
                 & 0o777,
             0o600
         );
+    }
+
+    /// The SSH client sends a command as one packet and refuses one from about
+    /// 34.7 KB on, below the app's own bound for a command.
+    #[test]
+    fn the_script_fits_in_one_packet_of_the_ssh_client() {
+        for provider in ["codex", "claude"] {
+            let directory = format!(".dure/accounts/{provider}-{}", "x".repeat(200));
+            let upload = format!(".hebbian-upload-{}", "x".repeat(60));
+            let command = overlay_command("commit", provider, &directory, true, &upload, None);
+            let bytes = command.unwrap().len();
+            assert!(bytes < 32 * 1024, "{provider}: {bytes} bytes");
+        }
+    }
+
+    /// One launch on a Host, with the folder of its commands in front.
+    fn launch(home: &Path, provider: &str, commands: Option<&Path>) -> std::process::Output {
+        let directory = format!(".dure/accounts/{provider}-work");
+        let command = overlay_command("prepare", provider, &directory, false, "", None).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let path = commands.map_or(path.clone(), |commands| {
+            format!("{}:{path}", commands.display())
+        });
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg(command)
+            .env("HOME", home)
+            .env("PATH", path)
+            .output()
+            .unwrap()
+    }
+
+    fn launched(home: &Path, provider: &str) {
+        let output = launch(home, provider, None);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success() && errors.is_empty(), "{errors}");
+    }
+
+    /// The kept copies of one settings file, oldest first.
+    fn kept(home: &Path, provider: &str, name: &str) -> Vec<std::path::PathBuf> {
+        let folder = home.join(format!(".dure/accounts/{provider}-work"));
+        let mut copies: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let file = path.file_name().unwrap().to_str().unwrap();
+                file.starts_with(&format!("{name}.kept-"))
+            })
+            .collect();
+        copies.sort();
+        copies
+    }
+
+    const SERVER: &str =
+        "\n[mcp_servers.demo]\ncommand = \"true\"\n\n[mcp_servers.demo.env]\nTOKEN = \"qa-token\"\n";
+
+    #[test]
+    fn a_setting_changed_on_a_host_is_kept_when_its_file_is_replaced() {
+        for (provider, name, shared, next, own) in [
+            (
+                "codex",
+                "config.toml",
+                "model = \"a\"\n".to_string(),
+                "model = \"b\"\n".to_string(),
+                format!("model = \"a\"\n{SERVER}"),
+            ),
+            (
+                "claude",
+                "settings.json",
+                "{\n  \"theme\": \"dark\"\n}\n".into(),
+                "{\n  \"theme\": \"light\"\n}\n".into(),
+                "{\n  \"theme\": \"dark\",\n  \"enabledPlugins\": {\n    \"a@b\": true\n  }\n}"
+                    .into(),
+            ),
+            (
+                "claude",
+                "CLAUDE.md",
+                "Be brief.\n".into(),
+                "Be thorough.\n".into(),
+                "Mine.\n".into(),
+            ),
+        ] {
+            let (_temp, home) = fixture(provider);
+            let policy = accounts::reviewed_overlay_policy(provider).unwrap();
+            let canonical = home.join(policy.canonical_directory_name).join(name);
+            let path = home.join(format!(".dure/accounts/{provider}-work/{name}"));
+            std::fs::write(&canonical, &shared).unwrap();
+            launched(&home, provider);
+            launched(&home, provider);
+            std::fs::write(&canonical, &next).unwrap();
+            launched(&home, provider);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), next);
+            assert!(
+                kept(&home, provider, name).is_empty(),
+                "{name}: nothing of a person's"
+            );
+
+            std::fs::write(&path, &own).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+            let before = std::fs::metadata(&path).unwrap();
+            for _ in 0..2 {
+                launched(&home, provider);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), next);
+            }
+            let copies = kept(&home, provider, name);
+            assert_eq!(copies.len(), 1, "{name}");
+            let copy = std::fs::metadata(&copies[0]).unwrap();
+            assert_eq!((copy.ino(), copy.mode()), (before.ino(), before.mode()));
+            assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), own);
+        }
+    }
+
+    /// What Codex saves at a start by itself, and the trust it gives a folder.
+    #[test]
+    fn an_ordinary_launch_on_a_host_keeps_nothing() {
+        let (_temp, home) = fixture("codex");
+        let path = home.join(".dure/accounts/codex-work/config.toml");
+        std::fs::write(home.join(".codex/config.toml"), "model = \"a\"\n").unwrap();
+        launched(&home, "codex");
+        for launch in 0..3 {
+            let saved = format!(
+                "model = \"a\"\n\n[tui]\nscreen_reader_detection_done = true\n\n\
+                 [tui.model_availability_nux]\n\"gpt-{launch}\" = {launch}\n\n\
+                 [projects.\"/fixture/{launch}\"]\ntrust_level = \"trusted\"\n"
+            );
+            std::fs::write(&path, saved).unwrap();
+            launched(&home, "codex");
+        }
+        let shared =
+            "model = \"a\"\n[tui]\ntheme = \"x\"\n# servers\n[mcp_servers.a]\ncommand = \"x\"\n";
+        std::fs::write(home.join(".codex/config.toml"), shared).unwrap();
+        launched(&home, "codex");
+        let table = "[tui.model_availability_nux]\n\"gpt\" = 1\n# servers";
+        std::fs::write(&path, shared.replace("# servers", table)).unwrap();
+        launched(&home, "codex");
+        assert!(kept(&home, "codex", "config.toml").is_empty());
+        let refused = "[projects.\"/fixture\"]\ntrust_level = \"untrusted\"\n";
+        std::fs::write(&path, format!("model = \"a\"\n\n{refused}")).unwrap();
+        launched(&home, "codex");
+        assert_eq!(kept(&home, "codex", "config.toml").len(), 1);
+    }
+
+    #[test]
+    fn a_host_keeps_the_last_five_copies_and_the_same_loss_once() {
+        let (_temp, home) = fixture("codex");
+        let folder = home.join(".dure/accounts/codex-work");
+        std::fs::write(home.join(".codex/config.toml"), "model = \"a\"\n").unwrap();
+        launched(&home, "codex");
+        for day in 1..=7 {
+            let copy = folder.join(format!("config.toml.kept-2026-01-0{day}T000000Z"));
+            std::fs::write(copy, format!("model = \"own-{day}\"\n")).unwrap();
+        }
+        let mine = folder.join("config.toml.kept-mine");
+        std::fs::write(&mine, "").unwrap();
+        // Lost once more: the copy that has it becomes the newest.
+        std::fs::write(folder.join("config.toml"), "model = \"own-5\"\n").unwrap();
+        launched(&home, "codex");
+        let copies: Vec<_> = kept(&home, "codex", "config.toml")
+            .iter()
+            .filter(|path| **path != mine)
+            .map(|path| std::fs::read_to_string(path).unwrap())
+            .collect();
+        let expected = [3, 4, 6, 7, 5].map(|day| format!("model = \"own-{day}\"\n"));
+        assert_eq!(copies, expected);
+        assert!(mine.exists());
+    }
+
+    /// How many copies there are when a person makes `own` of the home's file
+    /// and it is replaced by the home's again.
+    fn copies_of(provider: &str, name: &str, home_has: &str, own: &str) -> usize {
+        let (_temp, home) = fixture(provider);
+        let canonical = home.join(format!(".{provider}")).join(name);
+        std::fs::write(&canonical, home_has).unwrap();
+        launched(&home, provider);
+        let path = home.join(format!(".dure/accounts/{provider}-work/{name}"));
+        std::fs::write(&path, own).unwrap();
+        launched(&home, provider);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), home_has);
+        let copies = kept(&home, provider, name);
+        for copy in &copies {
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), own);
+        }
+        copies.len()
+    }
+
+    #[test]
+    fn a_host_finds_a_changed_setting_wherever_it_stands() {
+        let skill = |path: &str, on: bool| {
+            format!("[[skills.config]]\npath = \"{path}\"\nenabled = {on}\n")
+        };
+        let hook =
+            |matcher: &str, commands: &[&str]| json!({"matcher": matcher, "hooks": commands});
+        let hooks = |entries: [serde_json::Value; 2]| {
+            serde_json::to_string_pretty(&json!({"hooks": {"PreToolUse": entries}})).unwrap()
+        };
+        for (what, name, home_has, own) in [
+            (
+                "a table with a remark, after what Codex saves",
+                "config.toml",
+                "model = \"a\"\n".to_string(),
+                "model = \"a\"\n[tui.model_availability_nux]\n\"gpt\" = 1\n\
+                 [mcp_servers.demo] # for team=ops\ncommand = \"x\"\n"
+                    .to_string(),
+            ),
+            (
+                "a line of a text that looks like a remark",
+                "config.toml",
+                "instructions = \"\"\"\nBe brief.\n\"\"\"\n".into(),
+                "instructions = \"\"\"\nBe brief.\n# Never push to main.\n\"\"\"\n".into(),
+            ),
+            (
+                "a line of a text that looks like what Codex saves",
+                "config.toml",
+                "model = \"a\"\n".into(),
+                "model = \"a\"\nx = '''\n[tui.model_availability_nux]\n\"a\" = 5\n'''\n".into(),
+            ),
+            (
+                "one of two elements with the same names",
+                "config.toml",
+                skill("/a", false) + &skill("/b", true),
+                skill("/a", true) + &skill("/b", true),
+            ),
+            (
+                "the order of a list",
+                "config.toml",
+                "args = [\n  \"a\",\n  \"b\",\n]\n".into(),
+                "args = [\n  \"b\",\n  \"a\",\n]\n".into(),
+            ),
+            (
+                "an entry moved to another list",
+                "config.toml",
+                "on = [\n  \"a\",\n]\noff = [\n]\n".into(),
+                "on = [\n]\noff = [\n  \"a\",\n]\n".into(),
+            ),
+            (
+                "a setting moved to another table",
+                "config.toml",
+                "[a]\nx = true\n[b]\ny = true\n".into(),
+                "[a]\ny = true\n[b]\nx = true\n".into(),
+            ),
+            (
+                "a backslash, a percent sign and no end of the line",
+                "config.toml",
+                "model = \"a\"\n".into(),
+                "model = \"-n \\\\c %s\"".into(),
+            ),
+            (
+                "a hook that another matcher has as well",
+                "hooks.json",
+                hooks([hook("Bash", &["one"]), hook("Edit", &["two"])]),
+                hooks([hook("Bash", &["one"]), hook("Edit", &["two", "one"])]),
+            ),
+        ] {
+            assert_eq!(copies_of("codex", name, &home_has, &own), 1, "{what}");
+        }
+        let home_has = "{\n  \"env\": {\n    \"A\": \"1\"\n  }\n}\n";
+        let own = "{\n  \"env\": {\n    \"A\": \"1\"\n  }, \"model\": \"opus\"\n}\n";
+        assert_eq!(copies_of("claude", "settings.json", home_has, own), 1);
+        let own = "{\"env\":{\"A\":\"1\",\"B\":\"\\\"}, \\\\\"}}";
+        assert_eq!(copies_of("claude", "settings.json", home_has, own), 1);
+        assert_eq!(
+            copies_of("claude", "CLAUDE.md", "One.\nTwo.\n", "One.\n"),
+            1
+        );
+
+        // Another layout is no other setting.
+        let own = "{\"env\":{\"A\":\"1\"}}";
+        assert_eq!(copies_of("claude", "settings.json", home_has, own), 0);
+        assert_eq!(
+            copies_of(
+                "codex",
+                "config.toml",
+                "a = 1\nb = 2\n",
+                "a = 1\r\n\r\n  b = 2"
+            ),
+            0
+        );
+    }
+
+    /// Whatever cannot be written, an account starts only when its files say
+    /// what the provider's own say: this script knows no limits.
+    #[test]
+    fn a_host_without_room_starts_an_account_only_on_the_homes_settings() {
+        let trusted = "\n[projects.\"/fixture\"]\ntrust_level = \"trusted\"\n";
+        let refused = "[projects.\"/fixture\"]\ntrust_level = \"untrusted\"\n";
+        let limited = "sandbox_mode = \"read-only\"\n";
+        let open = "sandbox_mode = \"danger-full-access\"\n";
+        for command in ["mkdir", "cp", "ln"] {
+            for (what, home_has, own, starts) in [
+                ("the same", limited, format!("{limited}{trusted}"), true),
+                ("a broken line", limited, format!("{limited}]\n"), false),
+                ("looser", limited, open.to_string(), false),
+                ("without the limit", limited, String::new(), false),
+                ("a server", limited, format!("{limited}{SERVER}"), false),
+                (
+                    "trust the home refuses",
+                    refused,
+                    trusted.to_string(),
+                    false,
+                ),
+            ] {
+                let (temp, home) = fixture("codex");
+                let folder = home.join(".dure/accounts/codex-work");
+                let path = folder.join("config.toml");
+                std::fs::write(home.join(".codex/config.toml"), home_has).unwrap();
+                launched(&home, "codex");
+                std::fs::write(&path, &own).unwrap();
+                let commands = temp.path().join("commands");
+                std::fs::create_dir(&commands).unwrap();
+                put_command(
+                    &commands,
+                    command,
+                    "echo 'No space left on device' >&2; exit 1",
+                );
+                let output = launch(&home, "codex", Some(&commands));
+                let errors = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(
+                    output.status.success(),
+                    starts,
+                    "{command} {what}: {errors}"
+                );
+                if !starts {
+                    assert!(
+                        errors.contains("remote_credential_overlay_io: "),
+                        "{errors}"
+                    );
+                    assert!(
+                        errors.contains("differs from the provider's own"),
+                        "{errors}"
+                    );
+                }
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    own,
+                    "{command} {what}"
+                );
+                let left: Vec<_> = std::fs::read_dir(&folder)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                    .filter(|name| name.contains(".kept-") || name.contains("stage"))
+                    .collect();
+                assert!(left.is_empty(), "{command} {what}: {left:?}");
+                launched(&home, "codex");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), home_has);
+            }
+        }
+    }
+
+    /// Claude leaves out every rule of a file with a mistake in it.
+    #[test]
+    fn a_host_without_room_starts_no_claude_on_a_broken_file() {
+        let rules = "{\"permissions\": {\"deny\": [\"Bash\"]}}";
+        for (own, starts) in [
+            (rules.to_string(), true),
+            (rules.replacen('}', "", 1), false),
+            (rules.replacen(':', "", 1), false),
+        ] {
+            let (temp, home) = fixture("claude");
+            std::fs::write(home.join(".claude/settings.json"), rules).unwrap();
+            launched(&home, "claude");
+            let path = home.join(".dure/accounts/claude-work/settings.json");
+            std::fs::write(&path, &own).unwrap();
+            let commands = temp.path().join("commands");
+            std::fs::create_dir(&commands).unwrap();
+            put_command(&commands, "cp", "exit 1");
+            let output = launch(&home, "claude", Some(&commands));
+            assert_eq!(output.status.success(), starts, "{own}");
+        }
+    }
+
+    /// A program of this name in front of the Host's own.
+    fn put_command(commands: &Path, name: &str, script: &str) {
+        let path = commands.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// The path of a program of this computer.
+    fn program(name: &str) -> String {
+        let path = std::env::var_os("PATH").unwrap();
+        let found = std::env::split_paths(&path).map(|folder| folder.join(name));
+        let found = found.into_iter().find(|program| program.exists()).unwrap();
+        found.display().to_string()
+    }
+
+    /// At every point a launch can fail, the person's file is the live one or a
+    /// copy, and the next launch has it once.
+    #[test]
+    fn a_failed_launch_on_a_host_loses_no_setting() {
+        for fail_after in 1.. {
+            let (_temp, home) = fixture("codex");
+            let directory = ".dure/accounts/codex-work";
+            let path = home.join(directory).join("config.toml");
+            let canonical = home.join(".codex/config.toml");
+            std::fs::write(&canonical, "model = \"a\"\n").unwrap();
+            std::fs::write(home.join(".codex/hooks.json"), "{}\n").unwrap();
+            launched(&home, "codex");
+            let own = format!("model = \"a\"\n{SERVER}");
+            std::fs::write(&path, &own).unwrap();
+            std::fs::write(&canonical, "model = \"b\"\n").unwrap();
+            let output = run(
+                &home,
+                "prepare",
+                "codex",
+                directory,
+                false,
+                "",
+                Some(fail_after),
+            );
+            if output.status.success() {
+                assert!(fail_after > 3, "the record and both files are published");
+                break;
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), own, "{fail_after}");
+            launched(&home, "codex");
+            let copies = kept(&home, "codex", "config.toml");
+            assert_eq!(copies.len(), 1, "{fail_after}");
+            assert_eq!(
+                std::fs::read_to_string(&copies[0]).unwrap(),
+                own,
+                "{fail_after}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_launch_refused_on_a_host_takes_nothing_of_the_homes_for_a_persons() {
+        let (_temp, home) = fixture("codex");
+        let canonical = home.join(".codex/config.toml");
+        std::fs::write(&canonical, "model = \"a\"\n").unwrap();
+        launched(&home, "codex");
+        std::fs::write(&canonical, "model = \"b\"\n").unwrap();
+        let directory = ".dure/accounts/codex-work";
+        let output = run(&home, "prepare", "codex", directory, true, "", None);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(errors.contains("remote_credential_unavailable"), "{errors}");
+        launched(&home, "codex");
+        assert!(kept(&home, "codex", "config.toml").is_empty());
+    }
+
+    #[test]
+    fn a_setting_saved_while_a_host_prepares_the_launch_is_kept() {
+        let (temp, home) = fixture("codex");
+        std::fs::write(home.join(".codex/config.toml"), "model = \"a\"\n").unwrap();
+        launched(&home, "codex");
+        let path = home.join(".dure/accounts/codex-work/config.toml");
+        let saved = temp.path().join("saved");
+        std::fs::write(&saved, format!("model = \"a\"\n{SERVER}")).unwrap();
+        let commands = temp.path().join("commands");
+        std::fs::create_dir(&commands).unwrap();
+        // A session saves as Codex does, by a new file in place of the old one.
+        let script = format!(
+            "'{ln}' \"$@\" && if [ -f '{saved}' ]; then '{mv}' '{saved}' '{path}'; fi",
+            saved = saved.display(),
+            path = path.display(),
+            mv = program("mv"),
+            ln = program("ln"),
+        );
+        put_command(&commands, "ln", &script);
+        let output = launch(&home, "codex", Some(&commands));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!saved.exists());
+        let copies = kept(&home, "codex", "config.toml");
+        assert_eq!(copies.len(), 1);
+        assert!(std::fs::read_to_string(&copies[0])
+            .unwrap()
+            .ends_with(SERVER));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "model = \"a\"\n");
+    }
+
+    #[test]
+    fn a_host_whose_clock_was_set_back_keeps_the_newest_copy() {
+        let (_temp, home) = fixture("codex");
+        let folder = home.join(".dure/accounts/codex-work");
+        std::fs::write(home.join(".codex/config.toml"), "model = \"a\"\n").unwrap();
+        launched(&home, "codex");
+        for minute in 55..60 {
+            let copy = folder.join(format!("config.toml.kept-2099-12-31T23{minute}59Z"));
+            std::fs::write(copy, format!("model = \"own-{minute}\"\n")).unwrap();
+        }
+        std::fs::write(folder.join("config.toml"), "model = \"newest\"\n").unwrap();
+        launched(&home, "codex");
+        let copies = kept(&home, "codex", "config.toml");
+        assert_eq!(copies.len(), 5);
+        assert!(
+            copies[4].ends_with("config.toml.kept-2100-01-01T000000Z"),
+            "{copies:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&copies[4]).unwrap(),
+            "model = \"newest\"\n"
+        );
+    }
+
+    /// Then Dure can't know what the home had, so it keeps more, not less.
+    #[test]
+    fn a_host_that_can_make_no_digest_keeps_every_changed_file() {
+        let (temp, home) = fixture("claude");
+        let commands = temp.path().join("commands");
+        std::fs::create_dir(&commands).unwrap();
+        for name in [
+            "awk", "cat", "chmod", "cmp", "cp", "cut", "date", "find", "grep", "id", "ln", "mkdir",
+            "mv", "readlink", "rm", "rmdir", "sed", "sleep", "sort", "stat",
+        ] {
+            std::os::unix::fs::symlink(program(name), commands.join(name)).unwrap();
+        }
+        let directory = ".dure/accounts/claude-work";
+        let command = overlay_command("prepare", "claude", directory, false, "", None).unwrap();
+        let launch = || {
+            let mut shell = Command::new("/bin/sh");
+            shell
+                .args(["-c", &command])
+                .env("HOME", &home)
+                .env("PATH", &commands);
+            let output = shell.output().unwrap();
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success() && errors.is_empty(), "{errors}");
+        };
+        std::fs::write(home.join(".claude/CLAUDE.md"), "One.\n").unwrap();
+        launch();
+        launch();
+        assert!(kept(&home, "claude", "CLAUDE.md").is_empty());
+        std::fs::write(home.join(directory).join("CLAUDE.md"), "Mine.\n").unwrap();
+        launch();
+        let copies = kept(&home, "claude", "CLAUDE.md");
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), "Mine.\n");
+    }
+
+    #[test]
+    fn a_record_that_links_to_a_folder_is_refused() {
+        let (temp, home) = fixture("codex");
+        std::fs::write(home.join(".codex/config.toml"), "model = \"a\"\n").unwrap();
+        launched(&home, "codex");
+        let (record, elsewhere) = (
+            home.join(".dure/accounts/codex-work/.dure-kept-settings-v1"),
+            temp.path().join("elsewhere"),
+        );
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+        let output = launch(&home, "codex", None);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(errors.contains("record of the last launch"), "{errors}");
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    /// A launch that could not take the lock leaves another one's alone.
+    #[test]
+    fn a_launch_without_the_lock_does_not_release_it() {
+        let (temp, home) = fixture("codex");
+        std::fs::write(home.join(".codex/config.toml"), "model = \"a\"\n").unwrap();
+        launched(&home, "codex");
+        let lock = home.join(".dure/accounts/.overlay-lock-codex-work");
+        let commands = temp.path().join("commands");
+        std::fs::create_dir(&commands).unwrap();
+        // No lock can be made, and another launch takes it meanwhile.
+        put_command(&commands, "mkdir", "exit 1");
+        let script = format!(
+            "'{}' -p '{}'; exec '{}' \"$@\"",
+            program("mkdir"),
+            lock.display(),
+            program("readlink"),
+        );
+        put_command(&commands, "readlink", &script);
+        let output = launch(&home, "codex", Some(&commands));
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{errors}");
+        assert!(lock.exists());
+    }
+
+    #[test]
+    fn the_record_on_a_host_holds_no_name_and_no_value() {
+        let (_temp, home) = fixture("codex");
+        std::fs::write(home.join(".codex/config.toml"), SERVER).unwrap();
+        launched(&home, "codex");
+        let record = home.join(".dure/accounts/codex-work/.dure-kept-settings-v1");
+        let content = std::fs::read_to_string(&record).unwrap();
+        for secret in ["qa-token", "TOKEN", "demo", "mcp_servers"] {
+            assert!(!content.contains(secret), "{content}");
+        }
+        let digest = content.strip_prefix("config.toml ").unwrap().trim_end();
+        assert!(digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(std::fs::metadata(&record).unwrap().mode() & 0o777, 0o600);
     }
 
     #[test]

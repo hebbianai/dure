@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	normalizePersistedState,
@@ -92,12 +93,14 @@ describe("durable chat submissions", () => {
 		).toEqual([]);
 	});
 	it("sees a message another window kept, without reading the state again for every event", async () => {
+		const before = pageWork.counts["read.chatSubmissions"];
 		const list = () => agentChatSubmissionStore.list("agent-1", "interaction-1");
 		const parse = vi.spyOn(JSON, "parse");
 		try {
 			expect(await list()).toEqual([]);
 			parse.mockClear();
 			for (let event = 0; event < 20; event += 1) expect(await list()).toEqual([]);
+			expect(pageWork.counts["read.chatSubmissions"]).toBe(before + 21);
 			expect(parse).not.toHaveBeenCalled();
 		} finally {
 			parse.mockRestore();

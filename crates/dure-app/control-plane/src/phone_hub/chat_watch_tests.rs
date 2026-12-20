@@ -13,6 +13,7 @@ pub(crate) fn activity(agent: &str, attention: Option<(&'static str, &str)>) -> 
         attention_id: attention.map(|(_, id)| id.to_owned()),
         timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
         turn_completed_sequence: "0".to_owned(),
+        background_work: None,
     }
 }
 
@@ -62,6 +63,7 @@ fn a_chat_event_is_named_as_the_desktop_names_it() {
             attention_id: shown["attentionId"].as_str().map(str::to_owned),
             timeline_epoch: AgentTimelineEpochV1::new(text("timelineEpoch")).unwrap(),
             turn_completed_sequence: text("turnCompletedSequence").to_owned(),
+            background_work: None,
         };
         let (reading, _) = reading(&state);
         let (due, _) = attention::due(&reading, None);

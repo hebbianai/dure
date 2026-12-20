@@ -20,13 +20,13 @@ export type RemovedAgentRecordsHost = Pick<
 	| "sessionTitle"
 	| "sessionActivity"
 > &
-	Pick<ScmReviewStoreSlice, "diffComments" | "gitStatuses" | "gitStatusErrors">;
+	Pick<ScmReviewStoreSlice, "diffComments">;
 
 /**
  * Shared cleanup for every agent-removal path (removeProject / removeSshHost /
  * removeAgent): drops the per-agent and per-session runtime records of the
  * removed agents. Callers keep their own leading list filters
- * (projects/agents/sshHosts/detected) and spread this into the state patch.
+ * (projects/agents/sshHosts) and spread this into the state patch.
  */
 export function omitRemovedAgentRecords(
 	s: RemovedAgentRecordsHost,
@@ -41,8 +41,6 @@ export function omitRemovedAgentRecords(
 		),
 		agentRuntimeRepair: omitRecordKeys(s.agentRuntimeRepair, agentIds),
 		diffComments: omitRecordKeys(s.diffComments, agentIds),
-		gitStatuses: omitRecordKeys(s.gitStatuses, agentIds),
-		gitStatusErrors: omitRecordKeys(s.gitStatusErrors, agentIds),
 		sessionAgentRuntimeState: omitRecordKeys(
 			s.sessionAgentRuntimeState,
 			sessionIds,

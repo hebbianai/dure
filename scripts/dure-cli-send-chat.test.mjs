@@ -71,17 +71,50 @@ describe("chat input through the backend's conversation", () => {
     ["a running turn that ended before the steer was written", { ...RUNNING, "agent_conversation.steer_turn": CONFLICT }],
     ["a running turn its provider had already ended", { ...RUNNING, "agent_conversation.steer_turn":
       recordedRefusal("agent_conversation_provider_failed", claudeFailure("turn_not_running")) }],
-  ])("queues the message for %s, under IDs of its own", async (_case, answers) => {
+  ])("queues the message for %s, changing IDs only after a recorded steer", async (_case, answers) => {
     const f = chatBackend(answers);
     const { receipt } = await send(f);
     expect(receipt.delivery).toBe("queued");
     const [first, queued] = f.writes();
     expect(receipt.inputId).toBe(queued.body.clientMessageId);
     expect(queued.operation).toBe("agent_conversation.enqueue_turn");
-    expect(queued.body.clientMessageId).toMatch(/^dure-send-queued-[0-9a-f]{32}$/);
-    expect(queued.body.turnId).toMatch(/^dure-send-queued-turn-[0-9a-f]{32}$/);
-    expect(queued.body.clientMessageId).not.toBe(first.body.clientMessageId);
+    if (answers[first.operation]?.recordedRefusal) {
+      expect(queued.body.clientMessageId).toMatch(/^dure-send-queued-[0-9a-f]{32}$/);
+      expect(queued.body.turnId).toMatch(/^dure-send-queued-turn-[0-9a-f]{32}$/);
+      expect(queued.body.clientMessageId).not.toBe(first.body.clientMessageId);
+    } else {
+      expect(queued.body.clientMessageId).toBe(first.body.clientMessageId);
+      expect(queued.body.turnId).toMatch(/^dure-send-turn-[0-9a-f]{32}$/);
+    }
     expect(f.writes()).toHaveLength(2);
+  });
+
+  it("cannot queue a second copy when a same-key send starts a turn during this send", async () => {
+    const f = chatBackend({ "agent_conversation.steer_turn": refusal("agent_conversation_steer_unsupported") });
+    let winner;
+    const requestBackend = async (profile, request) => {
+      if (request.operation === "agent_conversation.read") winner = await send(f);
+      return f.requestBackend(profile, request);
+    };
+    const overlapping = await send(f, { requestBackend });
+    expect(f.inputs.size).toBe(1);
+    expect(overlapping).toEqual(winner);
+  });
+
+  it("returns the winning receipt when another send lands just before enqueue", async () => {
+    const answers = { "agent_conversation.start_turn": CONFLICT };
+    const f = chatBackend(answers);
+    let winner;
+    const requestBackend = async (profile, request) => {
+      if (request.operation === "agent_conversation.enqueue_turn") {
+        delete answers["agent_conversation.start_turn"];
+        winner = await send(f);
+      }
+      return f.requestBackend(profile, request);
+    };
+    const overlapping = await send(f, { requestBackend });
+    expect(f.inputs.size).toBe(1);
+    expect(overlapping).toEqual(winner);
   });
 
   it("delivers a message once however often it is sent with the same key", async () => {
@@ -116,6 +149,10 @@ describe("chat input through the backend's conversation", () => {
       ({ receipt: { intent: request.body, state: "uncertain" } }) }],
     ["a transport that broke after the write", { "agent_conversation.start_turn":
       new BackendTransportError("backend_transport_timeout") }],
+    ["a receipt for another conversation", { "agent_conversation.start_turn": (request) =>
+      ({ receipt: { intent: { ...request.body, interactionSessionId: "other" }, state: "accepted" } }) }],
+    ["a receipt for different text", { "agent_conversation.start_turn": (request) =>
+      ({ receipt: { intent: { ...request.body, input: "other" }, state: "accepted" } }) }],
     ["a receipt for another message", { "agent_conversation.start_turn": (request) =>
       ({ receipt: { intent: { ...request.body, clientMessageId: "other" }, state: "accepted" } }) }],
   ])("never reports %s as sent", async (_case, answers) => {
@@ -132,6 +169,17 @@ describe("chat input through the backend's conversation", () => {
     const f = chatBackend({ "agent_conversation.start_turn": recordedRefusal("agent_conversation_conflict",
       { state: "prepared" }) });
     expect((await send(f).catch((error) => error)).code).toBe("chat_input_uncertain");
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it("reports nothing sent when a busy backend blocks the check after an unsupported steer", async () => {
+    let refused = false;
+    const f = chatBackend({ ...RUNNING,
+      "agent_conversation.steer_turn": () => { refused = true; return refusal("agent_conversation_steer_unsupported"); },
+      "agent_conversation.inspect_input": () => refused ? refusal("backend_busy") : { input: null },
+    });
+    await expect(send(f)).rejects.toMatchObject({ deliveryState: "not_sent", message: expect.stringContaining("busy") });
+    expect(f.inputs.size).toBe(0);
     expect(f.writes()).toHaveLength(1);
   });
 

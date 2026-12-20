@@ -95,6 +95,14 @@ const runtimeConfigurationFailures = new Set([
 	"browser_engine_installation_invalid",
 ]);
 
+/** The backend's computer can't run the Browser, whatever is installed. */
+export function isBrowserPlatformUnavailable(error: unknown): boolean {
+	return (
+		error instanceof DureBackendRequestError &&
+		error.code === "browser_engine_platform_unavailable"
+	);
+}
+
 export function canInstallBrowserRuntime(error: unknown): boolean {
 	return (
 		error instanceof DureBackendRequestError &&
@@ -111,7 +119,7 @@ export function isUnstartedBrowserCreation(error: unknown): boolean {
 		error.failure.kind === "operation" &&
 		error.failure.disposition === "terminal" &&
 		(runtimeConfigurationFailures.has(error.code) ||
-			error.code === "browser_engine_platform_unavailable" ||
+			isBrowserPlatformUnavailable(error) ||
 			error.code === "browser_pro_development_only")
 	);
 }

@@ -7,16 +7,17 @@
 //! the hosts were added with (`remote_hmux`), and chat agents through the
 //! app's backend transport.
 
-use dure_hub_protocol::catalog::SessionFailureSummary;
+use crate::dure_backend_transport::Wanted;
 use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
-use dure_phone_hub::catalog::{serialized_name, HubCatalogEntry};
+use dure_phone_hub::catalog::remote_entry_from;
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{
     ChatAgents, ListedBox, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway,
 };
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
+use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::remote_rows::RemoteRows;
 use dure_phone_hub::server::LocalSessions;
 use dure_phone_hub::session_file::{route_refusal, PasteTarget};
@@ -24,7 +25,7 @@ use hmux_client::SessionFence;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::session_paste::{stage_session_file_over_ssh, StageSessionFileRequest};
 use hmux_ssh_transport::{
-    CatalogError, RemoteCatalogSession, SshExecDialer, SshTransportError, SshTransportHalves,
+    CatalogError, SshExecConfig, SshExecDialer, SshTransportError, SshTransportHalves, StillWanted,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -71,8 +72,14 @@ impl RemoteBoxes for ThisDesktop {
         })
     }
 
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        asked: &PhonePermission,
+    ) -> Result<RemoteGateway, String> {
         let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
+        let config = wanted_while(config, asked);
         opened(SshExecDialer::open_halves(config))
     }
 
@@ -87,9 +94,10 @@ impl RemoteBoxes for ThisDesktop {
         image: &PromptImageHeader,
         picture: &[u8],
         until: Instant,
+        permission: &PhonePermission,
     ) -> SessionFileResult {
         let within = until.saturating_duration_since(Instant::now());
-        paste_listed(host, target, image, picture, within)
+        paste_listed(host, target, image, picture, within, permission)
     }
 }
 
@@ -103,9 +111,10 @@ pub(super) fn paste_listed(
     image: &PromptImageHeader,
     picture: &[u8],
     within: Duration,
+    permission: &PhonePermission,
 ) -> SessionFileResult {
     match remembered_boxes().listed_fence(&host.id, target) {
-        Some(fence) => paste_within(host, &fence, image, picture, within),
+        Some(fence) => paste_within(host, &fence, image, picture, within, permission),
         None => SessionFileResult::refused(
             "This computer does not list that session on the server now. Open it again",
         ),
@@ -124,10 +133,11 @@ fn paste_within(
     image: &PromptImageHeader,
     picture: &[u8],
     within: Duration,
+    permission: &PhonePermission,
 ) -> SessionFileResult {
     let until = Instant::now() + within;
     let config = match crate::remote_hmux::hub_remote_gateway_config(host, true) {
-        Ok(config) => config,
+        Ok(config) => wanted_while(config, permission),
         Err(detail) => return SessionFileResult::refused(detail),
     };
     let mut framed = Vec::with_capacity(picture.len() + 4);
@@ -140,7 +150,7 @@ fn paste_within(
     };
     settle(
         stage_session_file_over_ssh::<_, SessionFileResult>(config, &request, &framed, within),
-        || paste_by_upload(host, fence, image, picture, until),
+        || paste_by_upload(host, fence, image, picture, until, permission),
     )
 }
 
@@ -173,7 +183,7 @@ fn settle(
 }
 
 /// The paste for a box whose gateway predates pastes, answered by `until`.
-/// One that takes longer goes on by itself: the box may still keep the
+/// One that takes longer goes on only with the step it is in: the box may still keep the
 /// picture, unrouted, in its private temporary folder.
 fn paste_by_upload(
     host: &RemoteHost,
@@ -181,6 +191,7 @@ fn paste_by_upload(
     image: &PromptImageHeader,
     picture: &[u8],
     until: Instant,
+    permission: &PhonePermission,
 ) -> SessionFileResult {
     let Some(kind) = PromptImageType::from_media_type(&image.media_type) else {
         return SessionFileResult::refused("Pictures can be PNG, JPEG, GIF or WebP");
@@ -192,7 +203,7 @@ fn paste_by_upload(
         Err(detail) => return route_refusal(&detail),
     };
     let file_name = format!("pasted-image.{}", kind.extension());
-    let (picture, fence) = (picture.to_vec(), fence.clone());
+    let (picture, fence, permission) = (picture.to_vec(), fence.clone(), permission.clone());
     answered_by(until, move || {
         crate::dropped_files::paste_on_remote_box(
             opts,
@@ -201,12 +212,13 @@ fn paste_by_upload(
             &fence.session_id,
             &fence.workspace_id,
             &fence.terminal_epoch,
+            || permission.holds(),
         )
     })
 }
 
 /// The path `pasting` answers by `until`, or why not as a route refuses it.
-/// A paste that takes longer goes on by itself on its own thread.
+/// A paste that takes longer finishes the step it is in, on its own thread.
 fn answered_by(
     until: Instant,
     pasting: impl FnOnce() -> Result<String, String> + Send + 'static,
@@ -228,10 +240,20 @@ pub(super) fn gateway_within(
     host: &RemoteHost,
     writable: bool,
     within: Duration,
+    permission: &PhonePermission,
 ) -> Result<RemoteGateway, String> {
     let until = Instant::now() + within;
     let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
+    let config = wanted_while(config, permission);
     opened(SshExecDialer::open_halves_before(config, until))
+}
+
+/// `config`, given up once `permission` ended: before it signs in, and before its
+/// command starts.
+fn wanted_while(mut config: SshExecConfig, permission: &PhonePermission) -> SshExecConfig {
+    let permission = permission.clone();
+    config.still_wanted = StillWanted::new(move || permission.holds());
+    config
 }
 
 fn opened(ssh: Result<SshTransportHalves, SshTransportError>) -> Result<RemoteGateway, String> {
@@ -241,55 +263,6 @@ fn opened(ssh: Result<SshTransportHalves, SshTransportError>) -> Result<RemoteGa
         writer: Box::new(ssh.writer),
         interrupt: ssh.interrupt,
     })
-}
-
-/// A remote host's session. Its conversation is not served yet
-/// (`dure_phone_hub::conversation`), so the entry never offers one.
-fn remote_entry_from(
-    descriptor: &RemoteCatalogSession,
-    box_id: &str,
-    box_label: &str,
-) -> HubCatalogEntry {
-    HubCatalogEntry {
-        session_id: descriptor.session_id.clone(),
-        session_name: descriptor.session_name.clone(),
-        display_title: None,
-        presentation: None,
-        workspace_id: descriptor.workspace_id.clone(),
-        session_class: serialized_name(&descriptor.session_class),
-        lifecycle: serialized_name(&descriptor.lifecycle),
-        provider_id: descriptor.provider_id.clone(),
-        runner_principal: descriptor.runner_principal.clone(),
-        runner_instance: descriptor.runner_instance.clone(),
-        channel_epoch: descriptor.channel_epoch.clone(),
-        host_instance_id: descriptor.host_instance_id.clone(),
-        terminal_epoch: descriptor.terminal_epoch.clone(),
-        capabilities: descriptor.capabilities.clone(),
-        launch_program: descriptor.launch_program.clone(),
-        conversation: false,
-        background_work: false,
-        approval_answer: false,
-        conversation_watch: false,
-        prompt_while_working: false,
-        prompt_images: false,
-        // The hub offers pastes on these rows by its own host (`takes_pastes`).
-        paste_images: false,
-        mark_read: false,
-        last_conversation: false,
-        // The box's record of an unexpected exit, as `entry_from` copies this
-        // computer's. A box whose `hmux` predates the failure listing sends
-        // none, and the row is then what it was.
-        failure: descriptor
-            .failure
-            .as_ref()
-            .map(|failure| SessionFailureSummary {
-                code: failure.code.clone(),
-                terminal_epoch: failure.terminal_epoch.clone(),
-                occurred_unix_ms: failure.occurred_unix_ms.clone(),
-            }),
-        box_id: box_id.to_string(),
-        box_label: box_label.to_string(),
-    }
 }
 
 /// The remote boxes this desktop reaches, remembered per box ([`RemoteRows`]),
@@ -338,8 +311,8 @@ pub struct TransportBackend {
 
 impl TransportBackend {
     /// Wait for `work` on the desktop's transport for `within`. Past that it
-    /// goes on by itself: a request that is dropped leaves its answer unread on
-    /// the connection the desktop's own requests share.
+    /// goes on by itself, as long as it is wanted: a request that is dropped leaves its
+    /// answer unread on the connection the desktop's own requests share.
     fn wait<T, F>(
         &self,
         within: Duration,
@@ -373,12 +346,22 @@ impl ChatBackend for TransportBackend {
         body: Value,
         within: Duration,
         origin: Option<dure_app::AgentInputOriginV1>,
+        asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         let (profile_id, operation) = (profile_id.to_string(), operation.to_string());
+        let wanted = asks
+            .permission()
+            .map(|permission| move || permission.holds());
         self.wait(within, |app| async move {
             use tauri::Manager;
             app.state::<crate::dure_backend_transport::DureBackendTransportState>()
-                .request_result(&profile_id, &operation, body, origin)
+                .request_result_while(
+                    &profile_id,
+                    &operation,
+                    body,
+                    origin,
+                    wanted.as_ref().map(|wanted| wanted as &Wanted),
+                )
                 .await
         })
     }

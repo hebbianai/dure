@@ -42,6 +42,19 @@ describe("Run account selection on the backend registry", () => {
     expect(error.message).toContain("Usable accounts: Work.");
     expect(error.message).toContain("dure recovery get codex --backend local");
   });
+  // #2659: the backend keeps the name a person gave the login; the policy's older name no longer selects it.
+  it("selects a login by the name its backend keeps for it", async () => {
+    const named=vi.fn(async () => ({result:{schemaVersion:1,profiles:[registered],
+      policy:{accounts:[{profile:registered,name:"Work"}]},names:[{credentialGeneration:"generation-2",name:"Office"}]}}));
+    for (const account of ["Office","office"]) {
+      expect(await resolveAgentRunAccount({descriptor,providerId:"codex",account,backend,requestBackend:named,
+        requestClient:unknownToApp})).toEqual({kind:"credential_reference",reference_id:"recovery-ref",credential_generation:"generation-2"});
+    }
+    const error=await resolveAgentRunAccount({descriptor,providerId:"codex",account:"Work",backend,requestBackend:named,
+      requestClient:unknownToApp}).catch((caught) => caught);
+    expect(error).toMatchObject({code:"agent_launch_account_unavailable"});
+    expect(error.message).toContain("Usable accounts: Office.");
+  });
   // #908: an app that accepts and closes connections must not stop a Run whose account the backend holds.
   const unreachable=async () => { throw new AppControlClientError("client_request_failed","Dure client request failed: fetch failed"); };
   it("launches a registered account when the app cannot be reached", async () => {
@@ -83,6 +96,49 @@ describe("Run account while the app is closed", () => {
         backendProfileId:target.profile.id,backend:target,requestBackend,resolveAppBackend,requestClient:closed,...options})};
   };
   const work={kind:"credential_reference",reference_id:"acc-work",credential_generation:"generation-acc-work"};
+
+  const slow = async () => {
+    throw new AppControlClientError("frontend_timeout", "Dure did not claim the pane request");
+  };
+  it("observes the last selected account when the app times out", async () => {
+    const { resolved, reads } = resolve(backendWith("local", { selectedAccounts: [selected("acc-work")] }),
+      { requestClient: slow });
+    expect(await resolved).toEqual(work);
+    expect(reads()).toEqual([["local", {}], ["local", { observeLogin: "acc-work" }]]);
+  });
+  it.each([undefined, "app-only"])("explains a slow app when the backend cannot confirm account %s", async (account) => {
+    const { resolved } = resolve(backendWith("local"), { account, requestClient: slow });
+    await expect(resolved).rejects.toMatchObject({
+      code: "frontend_timeout", message: expect.stringContaining("app did not answer in time"),
+    });
+    await expect(resolved).rejects.not.toThrow(/pane request/);
+  });
+  it("keeps the reason a slow app's last selection cannot be used", async () => {
+    const target = backendWith("local", { selectedAccounts: [selected("acc-work")], signedIn: { "acc-work": false } });
+    await expect(resolve(target, { requestClient: slow }).resolved).rejects.toMatchObject({
+      code: "agent_launch_account_unavailable", message: expect.stringMatching(/app did not answer in time.*Work, is signed out/),
+    });
+  });
+  it("explains both the slow app and a failed target backend lookup", async () => {
+    const appBackend = backendWith("local", { selectedAccounts: [selected("acc-work")] });
+    const failure = Object.assign(new Error("Target unreachable"), { code: "backend_transport_unavailable" });
+    const target = { ...backendWith("vm"), result: failure };
+    await expect(resolve(target, { appBackend, requestClient: slow }).resolved).rejects.toMatchObject({
+      code: failure.code, message: expect.stringMatching(/app did not answer in time.*Target unreachable/),
+    });
+  });
+  it("explains both the slow app and an invalid registry reply", async () => {
+    const target = backendWith("local", { profiles: [registered("acc-work", "")] });
+    await expect(resolve(target, { account: "acc-work", requestClient: slow }).resolved).rejects.toMatchObject({
+      code: "agent_launch_account_profiles_invalid", message: expect.stringMatching(/app did not answer in time.*invalid/),
+    });
+  });
+  it("honors a refusal even when the backend has the named account", async () => {
+    const requestClient = async () => { throw new AppControlClientError("client_request_refused", "refused"); };
+    const { resolved, requestBackend } = resolve(backendWith("local"), { account: "acc-work", requestClient });
+    await expect(resolved).rejects.toMatchObject({ code: "client_request_refused" });
+    expect(requestBackend).not.toHaveBeenCalled();
+  });
 
   it("uses the account this app channel last selected, observing only its login", async () => {
     const {resolved,reads,resolveAppBackend}=resolve(backendWith("local",

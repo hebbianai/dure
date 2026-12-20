@@ -9,14 +9,21 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as rowFacts from "@/components/agents/useAgentRowFacts";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { IDLE_AFTER_MS } from "@/lib/agents/agentIdle";
 import {
 	installAgentRestWatch,
 	useAgentRests,
 } from "@/lib/agents/agentRestWatch";
-import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
+import {
+	beginQuickDispatchIntent,
+	completeQuickDispatchIntent,
+	pinQuickDispatchIntentResolution,
+} from "@/lib/agents/quickDispatch/quickDispatchIntent";
+import { publishConversationMetadata, publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { shellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
+import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -30,6 +37,7 @@ import {
 import { workListLevel } from "@/lib/work/workListFocus";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import {
 	resetWindowBootForTest,
 	WINDOW_CONTENT_PAINTED_EVENT,
@@ -151,6 +159,8 @@ function rowTitles(): string[] {
 let stopRestWatch: () => void = () => {};
 
 beforeEach(() => {
+	// The old Work screen, until 0.3.1 removes it with these tests.
+	if (workPreviewOn()) turnWorkPreview();
 	useStore.setState({
 		agents,
 		activeSpaceId: "space-a",
@@ -192,6 +202,29 @@ afterEach(() => {
 });
 
 describe("Work list", () => {
+	it("updates one prompt without redrawing the other agents", () => {
+		const facts = vi.spyOn(rowFacts, "useAgentRowFacts");
+		try {
+			const pane = render(<WorkPane />);
+			expect(rowTitles()).toContain("coordinator");
+			facts.mockClear();
+			act(() => {
+				useStore.setState({
+					sessionActivity: {
+						"s-solo": { text: "Check the response", at: Date.now() },
+					},
+				});
+			});
+			pane.rerender(<WorkPane />);
+			expect(rowWords("solo")).toContain(
+				t("agents.row.asked", { prompt: "Check the response" }),
+			);
+			expect(new Set(facts.mock.calls.map(([id]) => id))).toEqual(new Set(["solo"]));
+		} finally {
+			facts.mockRestore();
+		}
+	});
+
 	it("comes back where it was scrolled when it mounts again, though it had no rows at first", () => {
 		scrollMemory.clear();
 		const viewport = () =>
@@ -209,6 +242,36 @@ describe("Work list", () => {
 		first.unmount();
 		render(<WorkPane />);
 		expect(viewport().scrollTop).toBe(120);
+	});
+
+	it("says at its top which agents are starting, each until it has its row", async () => {
+		localStorage.clear();
+		// Still the old Work screen.
+		localStorage.setItem("dure-preview-work", "off");
+		const request = { promptText: "Say hello", attachmentPaths: [], projectId: "p-app", providerId: "codex" as const, accountId: null, model: null, effort: null, typedName: null, useWorktree: false };
+		const remoteTarget = { hostId: "h1", path: "/srv", host: "10.0.0.1", port: 22, user: "dev", registrationGeneration: null, sshConfigAlias: null };
+		useStore.setState({ sshHosts: [{ id: "h1", name: "build-box", host: "10.0.0.1", port: 22, user: "dev", auth: "auto" }] });
+		render(<WorkPane />);
+		const lines = () => [...document.querySelectorAll('[data-slot="work-list"] > p')].map((line) => line.textContent);
+		const here = t("work.list.starting");
+		const there = t("work.list.startingOn", { host: "build-box" });
+
+		const [local, remote] = await act(async () => [
+			await beginQuickDispatchIntent(request),
+			await beginQuickDispatchIntent({ ...request, remoteTarget }),
+		]);
+		expect(lines()).toEqual([here, there]);
+		// With other agents in the list too, whose rows stay.
+		expect(screen.getByRole("region", { name: "app" })).toBeTruthy();
+
+		const resolution = { resolvedName: "solo-run", resolvedBaseSha: null, resolvedSetupCommand: null };
+		await act(() => pinQuickDispatchIntentResolution(local.intentId, resolution));
+		const row = useStore.getState().agents[0];
+		act(() => useStore.setState({ agents: [...useStore.getState().agents, { ...row, id: "new", name: "solo-run", projectId: "p-app" }] }));
+		expect(lines()).toEqual([there]);
+
+		await act(() => completeQuickDispatchIntent(remote.intentId));
+		expect(lines()).toEqual([]);
 	});
 
 	it("lists each project's top level, each lead open to what it manages while that works, and what needs a person at any depth with its path", () => {
@@ -350,6 +413,32 @@ describe("Work list", () => {
 		expect(levelOf("helper", app)).toBe(2);
 	});
 
+	it("keeps a nested fold in sync when only the provider renames its manager", () => {
+		const manager = {
+			...agent("nested", "p-app"),
+			displayName: undefined,
+			nameSupplied: false,
+			managerChoice: { agentId: "worker" },
+		};
+		useStore.setState({
+			agents: [...agents, manager, agent("deep", "p-app", "s-nested")],
+		});
+		useAgentAttention.setState({
+			displayStates: {
+				...useAgentAttention.getState().displayStates,
+				nested: "working",
+				deep: "exited",
+			},
+		});
+		useWorkViewStore.setState({ managerRowsOpen: { nested: true } });
+		publishConversationTitle("nested", "First title");
+		render(<WorkPane />);
+		const label = (title: string) => `${title} · ${t("work.list.ended")} · 1`;
+		expect(foldOfRow("deep")).toBe(label("First title"));
+		act(() => publishConversationTitle("nested", "Updated title"));
+		expect(foldOfRow("deep")).toBe(label("Updated title"));
+	});
+
 	it("keeps a lead whose agents all rested or ended closed until the person opens it", () => {
 		useAgentAttention.setState({
 			...useAgentAttention.getInitialState(),
@@ -484,6 +573,63 @@ describe("Work list", () => {
 		);
 	});
 
+	it("groups a repository's agents from every computer, and names the server on its rows", () => {
+		const repositoryKey = "git.example.com/owner/app";
+		const [app, api] = useStore.getState().projects;
+		useStore.setState({
+			projects: [
+				{ ...app, repositoryKey },
+				// The same name is not the same repository.
+				{ ...api, name: "app" },
+				{
+					...app,
+					id: "p-server",
+					path: "/srv/app",
+					kind: "ssh",
+					sshHostId: "h1",
+					repositoryKey,
+				},
+			],
+			sshHosts: [
+				{
+					id: "h1",
+					name: "Build server",
+					host: "build.example.com",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
+			agents: [...agents, agent("on-server", "p-server", undefined, "ssh")],
+			sessionActivity: {
+				"s-solo": { text: "Check the API", at: Date.now() },
+				"s-on-server": { text: "Build it", at: Date.now() },
+			},
+		});
+		render(<WorkPane />);
+		// Two headings of one name say whose each is.
+		const shared = screen.getByRole("region", { name: "app · owner" });
+		const namesake = screen.getByRole("region", { name: /^app · (?!owner)/ });
+		const runsOn = t("agents.row.runsOn", { location: "Build server" });
+		expect(rowWords("on-server", shared)).toContain(runsOn);
+		expect(rowWords("coordinator", shared).join(" ")).not.toContain(
+			"Build server",
+		);
+		expect(rowWords("solo", namesake).join(" ")).not.toContain("Build server");
+		// Alone on its server, the repository needs no computer named.
+		act(() =>
+			useStore.setState((state) => ({
+				projects: state.projects.map((project) =>
+					project.id === "p-app"
+						? { ...project, repositoryKey: undefined }
+						: project,
+				),
+			})),
+		);
+		expect(rowWords("on-server")).not.toContain(runsOn);
+		act(() => useStore.setState({ sshHosts: [] }));
+	});
+
 	it("moves the selection with the arrow keys and selects only", () => {
 		render(<WorkPane />);
 		const before = useStore.getState();
@@ -577,6 +723,70 @@ describe("a person's manager choice", () => {
 			screen.getByRole("radio", { name: t("work.list.expandAll") }).click(),
 		);
 		expect(levelOf("imported")).toBe(1);
+	});
+
+	it("offers a server's agent this computer's in its repository too, and says what that changes", async () => {
+		const repositoryKey = "git.example.com/owner/app";
+		const [app, api] = useStore.getState().projects;
+		const onServer = (id: string): Agent => ({
+			...agent(id, "p-server"),
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "build-box",
+				interactionSessionId: `i-${id}`,
+			},
+		});
+		useStore.setState({
+			projects: [
+				{ ...app, repositoryKey },
+				api,
+				{
+					...app,
+					id: "p-server",
+					path: "/srv/app",
+					kind: "ssh",
+					sshHostId: "h1",
+					repositoryKey,
+				},
+			],
+			agents: [...agents, onServer("there"), onServer("there-too")],
+			sshHosts: [
+				{
+					id: "h1",
+					name: "Build server",
+					host: "10.0.0.1",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
+		});
+		render(<WorkPane />);
+		expect(await moveUnder("there")).toEqual([
+			"Agent there-too",
+			"Agent coordinator",
+			"Agent worker",
+			"Agent helper",
+		]);
+		// Each group is headed by its computer, while there are two.
+		expect(screen.getByText("Build server")).toBeTruthy();
+		expect(screen.getByText(t("agents.manager.listedOnly"))).toBeTruthy();
+		act(() => useStore.setState({ agents: [...agents, onServer("there")] }));
+		expect(screen.queryByText("Build server")).toBeNull();
+		expect(screen.getByText(t("agents.manager.listedOnly"))).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("menuitemradio", { name: "Agent coordinator" }),
+		);
+		expect(managerBackend.choose).toHaveBeenLastCalledWith(
+			"build-box",
+			["there"],
+			{ agentId: "coordinator" },
+			true,
+		);
+		expect(levelOf("there")).toBe(1);
+		act(() => useStore.setState({ sshHosts: [] }));
 	});
 
 	it("keeps the list's selection while keys move through a row's menu", async () => {
@@ -749,6 +959,7 @@ describe("picking agents to move together", () => {
 			"local",
 			["a1", "a3"],
 			{ agentId: "coordinator" },
+			false,
 		);
 		expect(managerChoiceOf("a1")).toEqual({ agentId: "coordinator" });
 		expect(managerChoiceOf("a3")).toEqual({ agentId: "coordinator" });
@@ -1209,6 +1420,61 @@ describe("providers in plain shell panes", () => {
 		);
 		// Going to its pane brings the Spaces deck forward.
 		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
+	});
+
+	it("names the server of a shell whose repository is on several computers", () => {
+		const repositoryKey = "git.example.com/owner/app";
+		const [app] = useStore.getState().projects;
+		useStore.setState({
+			projects: [
+				{ ...app, repositoryKey },
+				{
+					...app,
+					id: "p-server",
+					path: "/srv/app",
+					kind: "ssh",
+					sshHostId: "h1",
+					repositoryKey,
+				},
+			],
+			sshHosts: [
+				{
+					id: "h1",
+					name: "Build server",
+					host: "build.example.com",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
+			layouts: {
+				"space-a": {
+					grid: { width: 1200, height: 800 },
+					panels: {
+						"ssh:claude": {
+							contentComponent: "ssh",
+							params: {
+								hostId: "h1",
+								sessionId: "shell-server",
+								cwd: "/srv/app",
+								binding: remoteHmuxStandaloneBinding(
+									"hmux-server",
+									"workspace-1",
+									"h1",
+									"nonce",
+								),
+							},
+						},
+					},
+				},
+			},
+			sessionAgent: { "shell-server": "claude" },
+		});
+		render(<WorkPane />);
+		expect(rowOf(shellKeyOf("hmux-server"))?.textContent).toContain(
+			t("agents.row.runsOn", { location: "Build server" }),
+		);
+		act(() => useStore.setState({ sshHosts: [] }));
 	});
 });
 

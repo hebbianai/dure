@@ -359,6 +359,30 @@ describe("native Run background registration", () => {
     expect(result).toMatchObject({state:"registered",agentId:receipt.plan.agentId});
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
+  it("registers a chat Run in the background too, so the app lists it with no pane (#2905)", async () => {
+    const receipt = succeededStructuredReceipt();
+    const fetchImpl = vi.fn(async (url, init) => {
+      const body = JSON.parse(init.body);
+      expect(String(url)).toContain("/agent/present");
+      expect(body).toMatchObject({ presentation: "background", agentId: receipt.plan.agentId, windowLabel: "main" });
+      expect(body).not.toHaveProperty("spaceId");
+      return new Response(JSON.stringify({ ok: true,
+        agent: { agentId: body.agentId, interactionSessionId: body.interactionSessionId } }));
+    });
+    const result = await registerAgentRunInBackground({report:{kind:"dure.agent_spawn.apply",receipt},
+      profile:{id:"local",transport:{kind:"local"}},projectPath:"/repo",
+      descriptor:{port:42,token:"fixture",capabilities:["agent.run_background_v1"]},fetchImpl});
+    expect(result).toEqual({ state: "registered", agentId: receipt.plan.agentId,
+      interactionSessionId: expect.any(String) });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+  it("reports a chat Run the app did not list, and throws nothing", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ ok: true, agent: { agentId: "another-agent" } })));
+    const result = await registerAgentRunInBackground({report:{kind:"dure.agent_spawn.apply",receipt:succeededStructuredReceipt()},
+      profile:{id:"local",transport:{kind:"local"}},projectPath:"/repo",
+      descriptor:{port:42,token:"fixture",capabilities:["agent.run_background_v1"]},fetchImpl});
+    expect(result).toEqual({ state: "failed", error: { code: "client_response_invalid" } });
+  });
   it("keeps headless no-client and remote launches independent of local registration", async () => {
     const fetchImpl=vi.fn();
     expect(await registerAgentRunInBackground({profile:{transport:{kind:"ssh"}},descriptor:{capabilities:["agent.run_background_v1"]},fetchImpl})).toBeUndefined();
@@ -476,19 +500,19 @@ describe("Run receipt summary", () => {
       error: { stage: "worktree", code: "workspace_identity_conflict", detail: "branch agent/codex-1 already exists" },
     });
     delete report.receipt.recovery.error_detail;
-    expect(runReceiptSummary(report).error).toEqual({ stage: "worktree", code: "workspace_identity_conflict", detail: null });
+    expect(runReceiptSummary(report).error).toEqual({ stage: "worktree", code: "workspace_identity_conflict", detail: null, message: null });
 
     report.receipt.state = "prompt_delivery_uncertain";
     report.receipt.recovery = {
       kind: "do_not_replay_prompt", attempt: 1, error_code: "prompt_delivery_timeout",
       inputs: { stage: "prompt_delivery" },
     };
-    expect(runReceiptSummary(report).error).toEqual({ stage: "prompt_delivery", code: "prompt_delivery_timeout", detail: null });
+    expect(runReceiptSummary(report).error).toEqual({ stage: "prompt_delivery", code: "prompt_delivery_timeout", detail: null, message: null });
 
     report.receipt.state = "failed";
     report.receipt.recovery = { kind: "none" };
     report.receipt.terminalCode = "agent_spawn_runtime_launch_failed";
-    expect(runReceiptSummary(report).error).toEqual({ stage: null, code: "agent_spawn_runtime_launch_failed", detail: null });
+    expect(runReceiptSummary(report).error).toEqual({ stage: null, code: "agent_spawn_runtime_launch_failed", detail: null, message: null });
   });
 });
 

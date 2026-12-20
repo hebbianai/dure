@@ -9,8 +9,10 @@
 // the file is read again before anything is written.
 import { tomlStatements } from "./toml-statements.mjs";
 
-const CODEX_BLOCK_BEGIN = "# BEGIN DURE ORCHESTRATION MCP";
-const CODEX_BLOCK_END = "# END DURE ORCHESTRATION MCP";
+/** What both marks have in them. */
+export const CODEX_MARK = "DURE ORCHESTRATION MCP";
+const CODEX_BLOCK_BEGIN = `# BEGIN ${CODEX_MARK}`;
+const CODEX_BLOCK_END = `# END ${CODEX_MARK}`;
 const DIGEST = /^# digest: [0-9a-f]{64}$/;
 /** The keys Dure writes in its own table, and the one Codex writes in a table
  * below it for a tool the person allowed. */
@@ -83,6 +85,10 @@ function find(content, isDureEntry) {
     marks,
     server,
     below: named.filter((table) => table !== server),
+    // A person can also write a server as keys of a table above its own.
+    setAbove: tables
+      .filter(({ path }) => !isServerPath(path))
+      .flatMap(({ path, statements }) => statements.map((set) => [...path, ...set.path])),
     isDures:
       isMarked || (server !== undefined && isDureEntry({ type: "stdio", command: value("command"), args: value("args") })),
   };
@@ -103,12 +109,19 @@ function without(content, lines) {
   return rest;
 }
 
-/** Throws unless `after` still has every table, setting and comment of the
- * person's that `before` has, in the same order and as they were. */
+const asComment = (text) => text.replace(/^(?=.)/gm, "# ");
+
+/** Throws unless `after` still has what `before` has of the person's: their
+ * tables and settings in the same order, every comment, and what they set in a
+ * table of Dure's, there or as a comment. */
 export function assertPersonsKept(before, after) {
   const persons = (content) => {
     const { tables, comments } = tomlStatements(content);
     return {
+      inDures: tables
+        .filter(({ path }) => isServerPath(path))
+        .flatMap(({ path, statements }) => statements.filter((set) => !sets(path.length === 2 ? OWN_KEYS : ALLOWED_KEYS)(set)))
+        .map((statement) => textOf(content, [statement])),
       tables: tables
         .filter(({ path }) => !isServerPath(path))
         .map(({ header, statements }) => textOf(content, [header, ...statements])),
@@ -118,7 +131,12 @@ export function assertPersonsKept(before, after) {
   const [old, next] = [persons(before), persons(after)];
   const left = [...next.comments];
   const hasComment = (text) => left.includes(text) && left.splice(left.indexOf(text), 1).length === 1;
-  if (JSON.stringify(old.tables) !== JSON.stringify(next.tables) || !old.comments.every(hasComment)) {
+  const isThere = (text) => next.inDures.includes(text) || after.includes(asComment(text));
+  if (
+    JSON.stringify(old.tables) !== JSON.stringify(next.tables) ||
+    !old.comments.every(hasComment) ||
+    !old.inDures.every(isThere)
+  ) {
     throw new Error("Dure can't change its own server there without changing your other settings");
   }
   return after;
@@ -141,12 +159,9 @@ export function hasCodexBlock(content, block, isDureEntry) {
  * name is another server's.
  */
 export function withCodexBlock(content, block, isDureEntry) {
-  const { tables, server, below, marks, comments, isDures } = find(content, isDureEntry);
-  // A person can also write a server as keys of a table above its own, or every
-  // server as one value, which no table can add to.
-  const setAbove = tables.filter(({ path }) => !isServerPath(path)).flatMap(({ path, statements }) =>
-    statements.map((set) => [...path, ...set.path]));
+  const { server, below, marks, comments, isDures, setAbove } = find(content, isDureEntry);
   if ((server && !isDures) || setAbove.some(isServerPath)) return null;
+  // No table can add to every server written as one value.
   if (setAbove.some((path) => path.length === 1 && path[0] === "mcp_servers")) {
     throw new Error("mcp_servers is one value there; write each server as its own [mcp_servers.<name>] table first");
   }
@@ -170,20 +185,22 @@ export function withCodexBlock(content, block, isDureEntry) {
 
 /**
  * `content` without Dure's server, or `content` itself when it has none. Codex
- * refuses to start with a tool's table whose server is gone, so those go too. A
- * setting someone else put in one of these tables has no table any more and
- * stays as a comment.
+ * refuses to start with a tool's table whose server is gone, so those go too,
+ * also ones an earlier removal left. A setting someone else put in one of these
+ * tables has no table any more and stays as a comment.
  */
 export function withoutCodexBlock(content, isDureEntry) {
-  const { server, below, marks, isDures } = find(content, isDureEntry);
+  const { server, below, marks, isDures, setAbove } = find(content, isDureEntry);
   const lines = (table, keys) => [
     table.header,
     ...table.statements.map((statement) =>
-      sets(keys)(statement)
-        ? statement
-        : { ...statement, instead: endLine(content.slice(statement.start, statement.end)).replace(/^(?=.)/gm, "# ") }),
+      sets(keys)(statement) ? statement : { ...statement, instead: asComment(textOf(content, [statement])) }),
   ];
-  const old = isDures ? [...lines(server, OWN_KEYS), ...below.flatMap((table) => lines(table, ALLOWED_KEYS))] : [];
+  const isLeft = server === undefined && !setAbove.some(isServerPath);
+  const old = [
+    ...(isDures ? lines(server, OWN_KEYS) : []),
+    ...(isDures || isLeft ? below.flatMap((table) => lines(table, ALLOWED_KEYS)) : []),
+  ];
   if (old.length + marks.length === 0) return content;
   return assertPersonsKept(content, withoutLastBlanks(without(content, [...marks, ...old])));
 }

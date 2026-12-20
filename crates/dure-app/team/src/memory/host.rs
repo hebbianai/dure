@@ -16,10 +16,11 @@ use crate::conversation::{
 };
 use crate::file::Upload;
 use crate::host::{
-    Among, Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded, Founding,
-    Greeted, Host, HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query,
-    Refusal, Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found,
-    freeze, greeted, log_keeps, opened, serve_command, serve_join, serve_query, swept,
+    Among, Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded,
+    FoundedPersonal, Founding, Greeted, Host, HostFacts, HostFrame, IdSource, JoinerFrame,
+    LogEntry, Notice, Outcome, Query, Refusal, Reply, Route, SearchCursor, Served, announce,
+    decide, dispatch, forgotten, found, found_personal, freeze, greeted, log_keeps, opened,
+    serve_command, serve_join, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -254,6 +255,21 @@ impl MemoryHost {
         Ok(founded)
     }
 
+    /// Founds the personal organization of one person ([`found_personal`]),
+    /// as a backend founds its own.
+    pub fn found_personal(
+        &mut self,
+        policy: &Policy,
+        now_ms: i64,
+        name: &str,
+    ) -> Result<FoundedPersonal, Refusal> {
+        let mut ids = self.ids.clone();
+        let founded = found_personal(&self.hosting(policy), &mut ids, now_ms, name)?;
+        self.ids = ids;
+        self.apply(founded.changes.clone());
+        Ok(founded)
+    }
+
     /// Counts a connection opened with the key of `device`, and says how
     /// often one was.
     pub fn greeted(&mut self, policy: &Policy, device: &DeviceId) -> Result<u64, Refusal> {
@@ -386,7 +402,7 @@ impl MemoryHost {
     pub fn outgoing(&mut self, policy: &Policy, home: &HomeId, now_ms: i64) -> Vec<Deliver> {
         let mut sent = Vec::new();
         let mut closed = Vec::new();
-        for delivery in self.pending_deliveries(home, usize::MAX) {
+        for delivery in self.pending_deliveries(home, None, usize::MAX) {
             let host = self.hosting(policy);
             match dispatch(&host, &delivery, now_ms) {
                 Dispatch::Send(deliver) => sent.push(deliver),
@@ -445,6 +461,10 @@ impl MemoryHost {
                 Change::Found(charter) => {
                     self.policy
                         .add_organization(self.organization.clone(), charter.facts());
+                    let scope = Scope::Organization(self.organization.clone());
+                    if let Some((person, facts)) = charter.person(&scope) {
+                        self.policy.add_principal(person, facts);
+                    }
                     self.charter = Some(charter);
                 }
                 Change::Freeze { number } => {
@@ -575,6 +595,11 @@ impl MemoryHost {
                         }
                         message.empty(deleted_at_ms, signed);
                     }
+                    for delivery in &mut self.deliveries {
+                        if delivery.conversation == conversation && delivery.seq == seq {
+                            delivery.body.clear();
+                        }
+                    }
                 }
                 Change::PutUpload(upload) => {
                     let key = (upload.conversation.clone(), upload.file.id.clone());
@@ -597,7 +622,9 @@ impl MemoryHost {
                 Change::SettleDelivery { id, state } => {
                     let settled = self.deliveries.iter_mut().find(|it| it.id == id);
                     if let Some(delivery) = settled {
+                        // Sent no more: its copy of the text serves nobody.
                         delivery.state = state;
+                        delivery.body.clear();
                     }
                 }
                 Change::SetNotifications {
@@ -1060,6 +1087,40 @@ impl HostFacts for MemoryHost {
             .map(|conversation| conversation.id.clone())
     }
 
+    fn direct_newest(
+        &self,
+        party: &PrincipalId,
+        before: Option<(i64, &ResourceId)>,
+        limit: usize,
+    ) -> Vec<(Conversation, i64)> {
+        let mut found: Vec<(Conversation, i64)> = self
+            .conversations
+            .values()
+            .filter(|conversation| {
+                conversation
+                    .parties
+                    .as_ref()
+                    .is_some_and(|parties| parties.contains(party))
+            })
+            .filter_map(|conversation| {
+                let newest = self
+                    .messages
+                    .get(&(conversation.id.clone(), conversation.last_seq))?;
+                Some((conversation.clone(), newest.created_at_ms))
+            })
+            .filter(|(conversation, at_ms)| {
+                before.is_none_or(|(before_ms, before_id)| {
+                    (*at_ms, &conversation.id) < (before_ms, before_id)
+                })
+            })
+            .collect();
+        found.sort_by(|(one, one_ms), (other, other_ms)| {
+            (other_ms, &other.id).cmp(&(one_ms, &one.id))
+        });
+        found.truncate(limit);
+        found
+    }
+
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message> {
         self.messages.get(&(conversation.clone(), seq)).cloned()
     }
@@ -1132,22 +1193,10 @@ impl HostFacts for MemoryHost {
         found.into_iter().take(limit).cloned().collect()
     }
 
-    fn agent_principal(
-        &self,
-        owner: &PrincipalId,
-        home: &HomeId,
-        agent: &AgentRef,
-    ) -> Option<PrincipalId> {
+    fn agent_principal(&self, home: &HomeId, agent: &AgentRef) -> Option<PrincipalId> {
         self.agents
             .iter()
-            .find(|(principal, (at, named))| {
-                at == home
-                    && named == agent
-                    && self
-                        .policy
-                        .principal(principal)
-                        .is_some_and(|facts| facts.owner.as_ref() == Some(owner))
-            })
+            .find(|(_, (at, named))| at == home && named == agent)
             .map(|(principal, _)| principal.clone())
     }
 
@@ -1163,8 +1212,16 @@ impl HostFacts for MemoryHost {
         self.deliveries.iter().find(|it| &it.id == id).cloned()
     }
 
-    fn pending_deliveries(&self, home: &HomeId, limit: usize) -> Vec<Delivery> {
-        self.deliveries
+    fn pending_deliveries(
+        &self,
+        home: &HomeId,
+        after: Option<&DeliveryId>,
+        limit: usize,
+    ) -> Vec<Delivery> {
+        let made_after = after
+            .and_then(|after| self.deliveries.iter().position(|it| &it.id == after))
+            .map_or(0, |at| at + 1);
+        self.deliveries[made_after..]
             .iter()
             .filter(|delivery| &delivery.home == home && delivery.state == DeliveryState::Pending)
             .take(limit)

@@ -178,6 +178,9 @@ export interface Project {
   kind: "local" | "ssh";
   sshHostId?: string;
   isRepo: boolean;
+  /** Its repository's identity on every computer (`repositoryKeyFromOrigin`).
+   * Absent without a usable `origin`, or until its computer is read. */
+  repositoryKey?: string;
 }
 
 /** The observer presentation a native Terminal pane shows. Chat is not a view
@@ -219,6 +222,9 @@ export interface DeferredCredentialSwitchIntentV1 {
   sourceSelectionRevision?: number;
   /** Settings and account edits share the same durable replacement boundary. */
   targetLaunchSelection?: DureAgentRuntimeLaunchSelectionV1;
+  /** The person agreed that the accounts share their conversations when they
+   * asked for this switch. */
+  shareConversations?: true;
   sourceTerminalEpoch: string;
   baselineRuntimeRevision: string;
   baselineTurnCompletedCount: string;
@@ -262,6 +268,10 @@ export interface Agent {
   /** The person muted this agent's notifications on the desktop and paired
    * phones (`agentNotificationMute.ts`). Absent means not muted. */
   notificationsMuted?: true;
+  /** Whether the Agent's backend holds it as muted (#2247), as it last said.
+   * While that differs, the person's change is on its way there. Absent: the
+   * backend holds nothing of it that this app knows. */
+  muteHeld?: boolean;
   provider: Provider;
   /** SSH Agents: the provider launch features (Claude Code's experimental
    * Code Mode) this computer's launch defaults turned on when the Agent was

@@ -81,6 +81,14 @@ export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 				/** Null when it did not report its release. */
 				readonly version: string | null;
 		  }
+		| {
+				/** It can't change anything until the older one it replaced ends. */
+				readonly kind: "waiting";
+				readonly sinceMs: number;
+				/** The older one's release, when it is known. */
+				readonly previousRelease: string | null;
+				readonly version: string;
+		  }
 		| { readonly kind: "behind" | "current"; readonly version: string }
 	);
 
@@ -118,6 +126,14 @@ export function backendStatus(
 		const { jumpHost } = observation;
 		return { ...base, kind: "unreachable", ...(jumpHost && { jumpHost }) };
 	}
+	if (observation.state === "reported" && observation.waitsForPrevious?.long)
+		return {
+			...base,
+			kind: "waiting",
+			sinceMs: observation.waitsForPrevious.sinceMs,
+			previousRelease: observation.waitsForPrevious.release,
+			version: observation.version,
+		};
 	const version = observation.state === "reported" ? observation.version : null;
 	if (version !== null && !isNewerVersion(appVersion, version))
 		return { ...base, kind: "current", version };
@@ -137,9 +153,10 @@ const ATTENTION_ORDER: Record<BackendStatus["kind"], number> = {
 	notPinned: 2,
 	gone: 3,
 	unreachable: 4,
-	behind: 5,
-	current: 6,
-	checking: 7,
+	waiting: 5,
+	behind: 6,
+	current: 7,
+	checking: 8,
 };
 
 /** Whether Settings → Backends says the backend of profile `profileId` is gone:
@@ -272,6 +289,19 @@ function parseStatus(value: unknown): BackendStatus | undefined {
 						...base,
 						kind: "outdated",
 						reason: entry.reason,
+						version: entry.version,
+					}
+				: undefined;
+		case "waiting":
+			return isBackendReleaseVersion(entry.version) &&
+				Number.isSafeInteger(entry.sinceMs) &&
+				(entry.previousRelease === null ||
+					isBackendReleaseVersion(entry.previousRelease))
+				? {
+						...base,
+						kind: "waiting",
+						sinceMs: Number(entry.sinceMs),
+						previousRelease: entry.previousRelease,
 						version: entry.version,
 					}
 				: undefined;

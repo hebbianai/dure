@@ -1,4 +1,3 @@
-import { STARTUP_GATES } from "./run-startup-gate.mjs";
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
@@ -8,7 +7,7 @@ import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
-import { spawnUnavailableText } from "./spawn-credential-refusal.mjs";
+import { accountRefusal, spawnUnavailableText } from "./spawn-credential-refusal.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { spawnParentRequestFields, validRecordedSpawnParents, validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
@@ -73,7 +72,7 @@ const PERMISSION_OVERRIDES = [
   "bypass_approvals",
 ];
 
-function plannedStages(plan) {
+export function plannedStages(plan) {
   const launch = normalizedLaunch(plan);
   const stages = launch?.interactionProfile === "structured_protocol"
     ? STRUCTURED_STAGES
@@ -688,7 +687,8 @@ function validStageEvidence(value) {
 function validStartupGate(value) {
   return (
     exactKeys(value, ["kind", "launch_prompt_carried"]) &&
-    STARTUP_GATES.includes(value.kind) &&
+    // A gate a newer backend knows must not cost the whole receipt.
+    isDureDomainIdV1(value.kind) &&
     typeof value.launch_prompt_carried === "boolean"
   );
 }
@@ -1224,7 +1224,7 @@ function spawnFailureDetail(detail, request) {
       "then retry with the same idempotency key. Keep the same --backend selection for every command. " +
       "--path selects a containing registered project; it does not register one.";
   }
-  Object.assign(detail, projectRootRefusal(detail.remoteCode));
+  Object.assign(detail, projectRootRefusal(detail.remoteCode), accountRefusal(detail.remoteCode));
   if (detail.remoteCode === "agent_spawn_worktree_branch_exists") {
     detail.disposition = "terminal";
     detail.message =

@@ -11,7 +11,7 @@ use dure_app::{
     AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1, AgentPendingRequestDraftV1,
     AgentPendingRequestKindV1, AgentPendingRequestV1, AgentPendingSnapshotV1,
     AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentProviderMessageIdV1,
-    AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
+    AgentSkippedHooksV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
     AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
     AgentTimelineMutationV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
     AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore, AgentTimelineTextFragmentV1,
@@ -26,7 +26,8 @@ use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandErrorV1, AgentProviderCommandFuture,
     AgentProviderCommands,
 };
-use crate::codex_app_server_protocol::provider_catalog_from_model_list;
+use crate::codex_app_server_protocol::{provider_catalog_from_model_list, skipped_hooks};
+use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::json_rpc_socket_client::{
     ConnectionEnd, HandedOverIncoming, JsonRpcSocketClient, JsonRpcSocketClientError,
     JsonRpcSocketIncomingV1,
@@ -40,6 +41,7 @@ mod events;
 mod history;
 mod pending;
 mod projection;
+mod turn_settings;
 
 /// Why a Codex turn failed, by the app-server's own error enum; the native
 /// terminal driver reads it too.
@@ -48,8 +50,14 @@ pub(crate) use projection::turn_failure_reason;
 use edited_files::*;
 use pending::*;
 use projection::*;
+pub(crate) use turn_settings::CodexThreadSettings;
 
 const PENDING_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(4);
+/// Codex lists its hooks from its own files. 0.142.5 first asks the account's
+/// server for the settings of a workspace, for up to 10 s.
+const HOOKS_LIST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a launch waits for the models Codex offers.
+const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 struct ActiveTurn {
@@ -109,7 +117,14 @@ pub(crate) struct CodexTimelineBridge<S> {
     /// history from (`agent_conversation_history`), where a history window
     /// places its start.
     provider_home: Option<PathBuf>,
-    settings: ProviderTurnSettings,
+    /// What the next turn starts with: a pick of its model and effort
+    /// changes it in place (#2718).
+    settings: std::sync::Mutex<ProviderTurnSettings>,
+    /// What Codex last said its thread runs at, recorded as timeline
+    /// evidence when it changes.
+    thread_settings: std::sync::Mutex<Option<CodexThreadSettings>>,
+    /// What the newest `turn/start` sent, until its turn starts.
+    started_settings: std::sync::Mutex<Option<ProviderTurnSettings>>,
     service: Arc<AgentConversationService<S>>,
     sequence: Mutex<i64>,
     connection_generation: String,
@@ -153,7 +168,9 @@ where
             thread_id,
             workspace,
             provider_home,
-            settings,
+            settings: std::sync::Mutex::new(settings),
+            thread_settings: std::sync::Mutex::new(None),
+            started_settings: std::sync::Mutex::new(None),
             service,
             sequence: Mutex::new(sequence),
             connection_generation: connection_generation()?,
@@ -241,6 +258,8 @@ where
         self.client.detach();
         let mut finished = self.finished.subscribe();
         let _ = finished.wait_for(|finished| *finished).await;
+        // `record_skipped_hooks` writes beside the handler.
+        drop(self.sequence.lock().await);
     }
 
     /// Whether the connection ended because this backend let go of it.
@@ -277,7 +296,21 @@ where
 
     pub(crate) async fn begin_idle_drain(&self) -> bool {
         self.accepting_turns.store(false, Ordering::SeqCst);
-        self.active_turn.lock().await.is_none()
+        !self.activity().await.working
+    }
+
+    /// The turn [`Self::begin_idle_drain`] waits for, and whether it waits on
+    /// a request the app-server sent (an approval or a question). Only a
+    /// running turn makes it busy: a request names why. The drain refuses on
+    /// this and admission reads it, so the two agree (#2662).
+    pub(crate) async fn activity(&self) -> AgentActivityEvidence {
+        let working = self.active_turn.lock().await.is_some();
+        let waiting = !self.pending_routes.lock().await.is_empty();
+        AgentActivityEvidence {
+            working,
+            attention_required: working && waiting,
+            ..AgentActivityEvidence::default()
+        }
     }
 
     pub(crate) fn cancel_drain(&self) {
@@ -307,24 +340,30 @@ where
         Ok(())
     }
 
-    /// Records that Codex is up for this runtime ([`session_start`]), then
-    /// the models it offers.
-    pub(crate) async fn record_session_ready(&self) -> Result<(), AgentProviderCommandErrorV1> {
+    /// Records that Codex is up for this runtime ([`session_start`]) with
+    /// the model and effort its thread runs at, as its `thread/start` or
+    /// `thread/resume` answered, then the models it offers.
+    pub(crate) async fn record_session_ready(
+        &self,
+        thread_settings: Option<CodexThreadSettings>,
+    ) -> Result<(), AgentProviderCommandErrorV1> {
+        let mut ready = vec![session_start(&self.binding.runtime)?];
+        ready.extend(self.thread_settings_mutation(thread_settings, now_ms()?)?);
         self.commit(
             "thread/ready",
             &json!({ "threadId": self.thread_id }),
-            vec![session_start(&self.binding.runtime)?],
+            ready,
         )
         .await?;
 
         let provider_catalog = self
             .client
-            .request(
+            .request_if_answered(
                 "model/list",
                 json!({ "includeHidden": false, "limit": 100 }),
+                MODEL_LIST_TIMEOUT,
             )
             .await
-            .ok()
             .and_then(|response| provider_catalog_from_model_list(&response));
         let Some(catalog) = provider_catalog else {
             return Ok(());
@@ -342,6 +381,59 @@ where
             )
             .await;
         Ok(())
+    }
+
+    /// Records which hooks Codex skips in this conversation because nobody has
+    /// approved them, when that changed. Codex says nothing about them itself
+    /// (observed on 0.142.5 and 0.179.0). One that can't list its hooks, knows
+    /// no approval or doesn't answer leaves the timeline as it is.
+    ///
+    /// Codex decides it as the conversation starts and lists what its settings
+    /// say by now, so only a Codex that just started answers for this
+    /// conversation. Nothing waits for that: the answer may come during the
+    /// first turn.
+    pub(crate) async fn record_skipped_hooks(&self) {
+        let Some(hooks) = self
+            .client
+            .request_if_answered(
+                "hooks/list",
+                json!({ "cwds": [self.workspace] }),
+                HOOKS_LIST_TIMEOUT,
+            )
+            .await
+            .and_then(|response| skipped_hooks(&response))
+        else {
+            return;
+        };
+        let Ok(observed_at_ms) = now_ms() else {
+            return;
+        };
+        let source = json!({ "hooks": hooks, "observedAtMs": observed_at_ms });
+        let item = self.item(
+            "hooks-skipped",
+            hooks.into_body("provider.codex"),
+            None,
+            None,
+            None,
+            observed_at_ms,
+        );
+        let Ok(item) = item else {
+            return;
+        };
+        let unsaid = json!(AgentSkippedHooksV1::default());
+        let mut sequence = self.sequence.lock().await;
+        // Once this backend let go of Codex, the next one writes the timeline.
+        if !self.is_connected() {
+            return;
+        }
+        let _ = self
+            .commit_after(
+                &mut sequence,
+                "hooks/list",
+                &source,
+                vec![AgentTimelineMutationV1::RecordChange { item, unsaid }],
+            )
+            .await;
     }
 
     pub(crate) async fn establish_thread(
@@ -372,6 +464,17 @@ where
         mutations: Vec<AgentTimelineMutationV1>,
     ) -> Result<(), AgentProviderCommandErrorV1> {
         let mut sequence = self.sequence.lock().await;
+        self.commit_after(&mut sequence, method, source, mutations)
+            .await
+    }
+
+    async fn commit_after(
+        &self,
+        sequence: &mut i64,
+        method: &str,
+        source: &Value,
+        mutations: Vec<AgentTimelineMutationV1>,
+    ) -> Result<(), AgentProviderCommandErrorV1> {
         let next_sequence = sequence.checked_add(1).ok_or_else(|| {
             AgentProviderCommandErrorV1::new("codex_timeline_store", "provider sequence overflow")
         })?;
@@ -567,9 +670,13 @@ fn pending_response(
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => Ok(json!({
             "decision": if decision == Some("allow") { "accept" } else { "decline" },
         })),
-        "mcpServer/elicitation/request" if is_mcp_tool_approval(params) => Ok(json!({
-            "action": if decision == Some("allow") { "accept" } else { "decline" },
-        })),
+        "mcpServer/elicitation/request"
+            if is_mcp_tool_approval(params) || asks_to_reconnect(params) =>
+        {
+            Ok(json!({
+                "action": if decision == Some("allow") { "accept" } else { "decline" },
+            }))
+        }
         "item/permissions/requestApproval" => {
             let mut permissions = Map::new();
             if decision == Some("allow") {
@@ -672,6 +779,7 @@ mod tests {
     use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     use super::*;
+    use crate::hmux_session_inspection::AgentBusyReason;
     use crate::json_rpc_socket_client::JsonRpcSocketIncoming;
     use crate::timeline_bridge_test_support::{
         conversation_fixture, newest_page, replace_runtime_during_a_turn, session_starts,
@@ -690,6 +798,21 @@ mod tests {
         JsonRpcSocketIncoming,
         tokio::task::JoinHandle<()>,
     ) {
+        codex_listing_hooks(socket_path, service, binding, Vec::new()).await
+    }
+
+    /// As [`refusing_codex`], but each `hooks/list` gets the next of `lists`.
+    async fn codex_listing_hooks(
+        socket_path: &Path,
+        service: &Arc<AgentConversationService<crate::SqliteDomainStore>>,
+        binding: &AgentInteractionBindingV1,
+        lists: Vec<Value>,
+    ) -> (
+        CodexTimelineBridge<crate::SqliteDomainStore>,
+        JsonRpcSocketIncoming,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let mut lists = lists.into_iter();
         let listener = UnixListener::bind(socket_path).unwrap();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -702,10 +825,16 @@ mod tests {
                 let Some(id) = request.get("id") else {
                     continue;
                 };
-                let reply = json!({
-                    "id": id,
-                    "error": { "code": -32601, "message": "method unavailable" },
-                });
+                let listed = (request["method"] == "hooks/list")
+                    .then(|| lists.next())
+                    .flatten();
+                let reply = match listed {
+                    Some(result) => json!({ "id": id, "result": result }),
+                    None => json!({
+                        "id": id,
+                        "error": { "code": -32601, "message": "method unavailable" },
+                    }),
+                };
                 socket
                     .send(Message::Text(reply.to_string().into()))
                     .await
@@ -738,7 +867,7 @@ mod tests {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let (first, _first_incoming, _first_server) =
             refusing_codex(&temporary.path().join("first.sock"), &service, &binding).await;
-        first.record_session_ready().await.unwrap();
+        first.record_session_ready(None).await.unwrap();
         let replacement =
             replace_runtime_during_a_turn(&service, &binding, "codex-relaunched").await;
         let page = newest_page(&service, &replacement).await;
@@ -750,7 +879,7 @@ mod tests {
             &replacement,
         )
         .await;
-        relaunched.record_session_ready().await.unwrap();
+        relaunched.record_session_ready(None).await.unwrap();
 
         let page = newest_page(&service, &replacement).await;
         assert_eq!(
@@ -765,12 +894,104 @@ mod tests {
             &replacement,
         )
         .await;
-        reattached.record_session_ready().await.unwrap();
+        reattached.record_session_ready(None).await.unwrap();
         assert_eq!(
             session_starts(&newest_page(&service, &replacement).await),
             2,
             "the same runtime starts its session once"
         );
+    }
+
+    /// The Chat learns which hooks Codex skips each time Codex starts, and the
+    /// timeline keeps it only when it changed (#2614).
+    #[tokio::test]
+    async fn skipped_hooks_are_recorded_when_they_change_and_once_they_are_approved() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let hook = |event: &str, source: &str, trust: &str| {
+            json!({
+                "eventName": event, "source": source, "trustStatus": trust, "enabled": true,
+                "sourcePath": "/home/person/private/hooks.json", "command": "/secret/program",
+            })
+        };
+        let list = |hooks: Vec<Value>| json!({ "data": [{ "cwd": "/work", "hooks": hooks, "errors": [] }] });
+        let skipping = list(vec![
+            hook("stop", "project", "untrusted"),
+            hook("sessionStart", "user", "modified"),
+            hook("preToolUse", "user", "trusted"),
+        ]);
+        let approved = list(vec![hook("stop", "project", "trusted")]);
+        let recorded = |page: &dure_app::AgentTimelinePageV1| -> Vec<Value> {
+            page.rows
+                .iter()
+                .filter_map(|row| match &row.item.body {
+                    AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
+                        if kind == dure_app::AGENT_HOOKS_SKIPPED_EVIDENCE_KIND_V1 =>
+                    {
+                        Some(value.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let skipped = json!({ "count": 2, "hooks": [
+            { "event": "Stop", "source": "project", "reason": "new" },
+            { "event": "SessionStart", "source": "user", "reason": "changed" },
+        ]});
+        let none = json!({ "count": 0, "hooks": [] });
+
+        for (start, (listed, expected)) in [
+            // Nothing to say: no row for a conversation without such a hook.
+            (Some(approved.clone()), vec![]),
+            (Some(skipping.clone()), vec![skipped.clone()]),
+            (Some(skipping.clone()), vec![skipped.clone()]),
+            // A Codex that can't list them says nothing new.
+            (None, vec![skipped.clone()]),
+            (Some(approved), vec![skipped.clone(), none.clone()]),
+            (Some(skipping), vec![skipped.clone(), none, skipped]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (bridge, _incoming, _server) = codex_listing_hooks(
+                &temporary.path().join(format!("{start}.sock")),
+                &service,
+                &binding,
+                listed.into_iter().collect(),
+            )
+            .await;
+            // An attach asks nothing: Codex may run since an earlier backend.
+            let before = recorded(&newest_page(&service, &binding).await);
+            bridge.record_session_ready(None).await.unwrap();
+            assert_eq!(recorded(&newest_page(&service, &binding).await), before);
+            bridge.record_skipped_hooks().await;
+            assert_eq!(
+                recorded(&newest_page(&service, &binding).await),
+                expected,
+                "start {start}"
+            );
+            // Two rows of the same millisecond would be one to the store.
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// A backend that let go of Codex leaves the timeline to the next one,
+    /// also when the answer about the hooks comes late.
+    #[tokio::test]
+    async fn skipped_hooks_are_not_recorded_by_a_backend_that_let_go() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let skipping = json!({ "data": [{ "hooks": [
+            { "eventName": "stop", "source": "project", "trustStatus": "untrusted" },
+        ]}]});
+        let (bridge, _incoming, _server) = codex_listing_hooks(
+            &temporary.path().join("left.sock"),
+            &service,
+            &binding,
+            vec![skipping],
+        )
+        .await;
+        bridge.connected.store(false, Ordering::SeqCst);
+        bridge.record_skipped_hooks().await;
+        assert!(newest_page(&service, &binding).await.rows.is_empty());
     }
 
     #[tokio::test]
@@ -868,10 +1089,10 @@ mod tests {
             )
             .await
             .unwrap();
-        bridge.record_session_ready().await.unwrap();
+        bridge.record_session_ready(None).await.unwrap();
         // Catalog discovery is optional and stable: an older provider can
         // reject a later probe without disconnecting or duplicating rows.
-        bridge.record_session_ready().await.unwrap();
+        bridge.record_session_ready(None).await.unwrap();
 
         let read = service
             .read(&AgentTimelineReadRequestV1 {
@@ -1042,6 +1263,42 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Codex is busy only while a turn runs, as its idle drain says. A
+    /// request the turn waits on names why; one left after its turn holds
+    /// nothing back (#2662).
+    #[tokio::test]
+    async fn activity_is_busy_only_while_a_turn_runs() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _socket = accept_async(stream).await.unwrap();
+        });
+        let (bridge, _incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        let busy = || async { bridge.activity().await.busy_reason() };
+
+        assert_eq!(busy().await, None);
+        bridge.pending_routes.lock().await.insert(
+            "request-left".into(),
+            PendingRoute {
+                request_id: AgentInteractionRequestIdV1::new("request-left").unwrap(),
+                answer: None,
+            },
+        );
+        assert_eq!(busy().await, None, "a request left after its turn");
+        *bridge.active_turn.lock().await = Some(ActiveTurn {
+            turn_id: AgentTurnIdV1::new("chat-turn-1").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("chat-message-1").unwrap(),
+            provider_turn_id: Some("provider-turn-1".into()),
+            limit_resets_at_ms: None,
+        });
+        assert_eq!(busy().await, Some(AgentBusyReason::AttentionRequired));
+        bridge.pending_routes.lock().await.clear();
+        assert_eq!(busy().await, Some(AgentBusyReason::Working));
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -1885,6 +2142,94 @@ mod tests {
         }
     }
 
+    /// Codex 0.128.0 reports a running turn without the clientId of its user
+    /// message (#2583). A backend that attaches in the middle of a Chat's
+    /// turn resumes that turn, which its rows name by the provider turn, and
+    /// the answer streams on under the Chat's ids. Before, it took the turn
+    /// for one of Codex's own: the next delta conflicted with the text the
+    /// Chat had streamed, and the backend stopped Codex.
+    #[tokio::test]
+    async fn a_reattach_resumes_the_chat_turn_codex_reports_without_its_client_id() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let attach = |name: &str| {
+            let socket_path = temporary.path().join(name);
+            let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
+            (socket_path, server)
+        };
+        let delta = |text: &str| {
+            answer_event(
+                "item/agentMessage/delta",
+                json!({ "itemId": "history-answer-1", "delta": text }),
+            )
+        };
+        // The leaving backend runs the Chat's turn and streams part of it.
+        let (socket_path, earlier_server) = attach("earlier.sock");
+        let (earlier, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        *earlier.active_turn.lock().await = Some(ActiveTurn {
+            turn_id: AgentTurnIdV1::new("chat-turn-1").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("chat-message-1").unwrap(),
+            provider_turn_id: Some("provider-turn-1".into()),
+            limit_resets_at_ms: None,
+        });
+        earlier
+            .handle_incoming(JsonRpcSocketIncomingV1 {
+                sequence: 1,
+                method: "turn/started".into(),
+                id: None,
+                params: json!({ "threadId": "thread-history", "turn": {
+                    "id": "provider-turn-1", "status": "inProgress", "items": [] } }),
+            })
+            .await
+            .unwrap();
+        earlier.handle_incoming(delta("Answer ")).await.unwrap();
+        drop((earlier, incoming));
+
+        // The next backend attaches while it runs, as 0.128.0 reports it.
+        let (socket_path, running_server) = attach("running.sock");
+        let (running, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        let turn = answering_turn("inProgress", None);
+        running
+            .reconcile_history(
+                json!({ "thread": { "id": "thread-history", "turns": [turn.clone()] } }),
+                0,
+            )
+            .await
+            .unwrap();
+        running.hydrate_active_turn(Some(&turn)).await.unwrap();
+        running.handle_incoming(delta("1")).await.unwrap();
+
+        let page = newest_page(&service, &binding).await;
+        let turns = page
+            .rows
+            .iter()
+            .filter(|row| matches!(row.item.body, AgentTimelineItemBodyV1::Lifecycle { .. }))
+            .filter_map(|row| {
+                row.item
+                    .turn_id
+                    .as_ref()
+                    .map(|turn| turn.as_str().to_owned())
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            turns,
+            std::collections::BTreeSet::from(["chat-turn-1".to_owned()])
+        );
+        assert_eq!(
+            page.live_text
+                .iter()
+                .map(|live| (
+                    live.turn_id.as_ref().map(|turn| turn.as_str()),
+                    live.text.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [(Some("chat-turn-1"), "Answer 1")]
+        );
+        drop((running, incoming));
+        for server in [earlier_server, running_server] {
+            server.abort();
+        }
+    }
+
     /// A timeline whose newest turn was stored before a turn's rows kept its
     /// provider turn cannot say where its held turns end, so its gap stays
     /// at no place rather than paging over held turns.
@@ -2072,6 +2417,297 @@ mod tests {
         server.abort();
     }
 
+    /// A pick of a Codex Chat's model and effort starts its next turn, which
+    /// says so as it starts, and what Codex ran that turn at is recorded at
+    /// its end (#2718): from its rollout's `turn_context` when it should have
+    /// run a pick Codex hadn't confirmed, else again as last confirmed, so the
+    /// newest stays near the timeline's end.
+    #[tokio::test]
+    async fn a_pick_starts_the_next_turn_and_what_codex_runs_is_recorded() {
+        use std::io::Write as _;
+
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            let mut turns = 0;
+            while let Some(Ok(Message::Text(source))) = socket.next().await {
+                let request: Value = serde_json::from_str(&source).unwrap();
+                assert_eq!(request["method"], "turn/start");
+                turns += 1;
+                let response = json!({"id": request["id"].clone(),
+                    "result": {"turn": {"id": format!("provider-turn-{turns}")}}});
+                sent.send(request).unwrap();
+                socket
+                    .send(Message::Text(response.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        });
+        // Codex records what each turn runs at in its rollout, by the turn's end.
+        let home = temporary.path().join("codex-home");
+        let day = home.join("sessions/2026/12/20");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join("rollout-2026-12-20T00-00-00-thread-history.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({ "type": "session_meta", "payload": { "id": "thread-history" } }),
+                json!({ "type": "turn_context",
+                    "payload": { "model": "gpt-5.5", "effort": "low" } }),
+            ),
+        )
+        .unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let picked = |model: &str, effort: &str| {
+            ProviderTurnSettings::new(
+                ProviderPermissionModeV1::Default,
+                Some(dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
+                Some(dure_app::AgentSpawnEffortSelectionV1::parse(effort).unwrap()),
+            )
+        };
+        let bridge = CodexTimelineBridge::new(
+            binding.clone(),
+            client,
+            "thread-history".into(),
+            PathBuf::new(),
+            Some(home),
+            picked("gpt-5.5", "low"),
+            Arc::clone(&service),
+        )
+        .await
+        .unwrap();
+        let notify = |method: &'static str, params: Value| JsonRpcSocketIncomingV1 {
+            sequence: 1,
+            method: method.into(),
+            id: None,
+            params,
+        };
+        let completed = |turn: &str| {
+            json!({ "threadId": "thread-history",
+                "turn": { "id": turn, "status": "completed", "items": [] } })
+        };
+        let started = |turn: &str| json!({ "threadId": "thread-history", "turn": { "id": turn } });
+        let turn = |number: u32| AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: AgentTurnIdV1::new(format!("chat-turn-{number}")).unwrap(),
+            client_message_id: AgentClientMessageIdV1::new(format!("chat-message-{number}"))
+                .unwrap(),
+            input: "go on".into(),
+            requested_at_ms: 1,
+        };
+
+        bridge.start_turn(&binding, &turn(1)).await.unwrap();
+        let first = received.recv().await.unwrap();
+        assert_eq!(
+            (&first["params"]["model"], &first["params"]["effort"]),
+            (&json!("gpt-5.5"), &json!("low"))
+        );
+        bridge
+            .handle_incoming(notify("turn/completed", completed("provider-turn-1")))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+
+        bridge.set_turn_settings(&picked("gpt-5.4", "high"));
+        bridge.start_turn(&binding, &turn(2)).await.unwrap();
+        let second = received.recv().await.unwrap();
+        assert_eq!(
+            (&second["params"]["model"], &second["params"]["effort"]),
+            (&json!("gpt-5.4"), &json!("high"))
+        );
+        // The turn that carries the pick says so as it starts.
+        bridge
+            .handle_incoming(notify("turn/started", started("provider-turn-2")))
+            .await
+            .unwrap();
+        let mut rollout = std::fs::OpenOptions::new()
+            .append(true)
+            .open(day.join("rollout-2026-12-20T00-00-00-thread-history.jsonl"))
+            .unwrap();
+        writeln!(
+            rollout,
+            "{}",
+            json!({ "type": "turn_context",
+                "payload": { "model": "gpt-5.4", "effort": "high" } })
+        )
+        .unwrap();
+        bridge
+            .handle_incoming(notify("turn/completed", completed("provider-turn-2")))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        // A turn with no pick between: nothing waits as it starts, and at
+        // its end what Codex last ran, again.
+        bridge.start_turn(&binding, &turn(3)).await.unwrap();
+        received.recv().await.unwrap();
+        bridge
+            .handle_incoming(notify("turn/started", started("provider-turn-3")))
+            .await
+            .unwrap();
+        bridge
+            .handle_incoming(notify("turn/completed", completed("provider-turn-3")))
+            .await
+            .unwrap();
+
+        let recorded = timeline_rows(&service, &binding)
+            .await
+            .into_iter()
+            .filter_map(|row| match row.item.body {
+                AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
+                    if kind == "turn_settings" =>
+                {
+                    Some(value)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            recorded,
+            [
+                json!({ "phase": "ran", "model": "gpt-5.5", "effort": "low" }),
+                json!({ "phase": "started", "model": "gpt-5.4", "effort": "high" }),
+                json!({ "phase": "ran", "model": "gpt-5.4", "effort": "high" }),
+                json!({ "phase": "ran", "model": "gpt-5.4", "effort": "high" }),
+            ]
+        );
+        drop(bridge);
+        drop(incoming);
+        server.abort();
+    }
+
+    /// Codex asks for a connector that needs its person (#2712). The request
+    /// waits as a question, so the agent reads as needing input, and each
+    /// answer reaches Codex, so its turn goes on either way.
+    #[tokio::test]
+    async fn a_connector_to_reconnect_waits_for_the_person_and_either_answer_reaches_codex() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let (answered, mut answers) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            let ask = |id: u64| {
+                json!({ "id": id, "method": "mcpServer/elicitation/request", "params": {
+                    "threadId": "thread-history", "turnId": "provider-turn",
+                    "serverName": "codex_apps", "environmentId": null, "mode": "url",
+                    "message": "Reconnect GitHub on ChatGPT to restore access for this request.",
+                    "url": "https://chatgpt.com/apps/github/connector_1",
+                    "elicitationId": format!("codex_apps_auth_{id}"),
+                    "_meta": { "_codex_apps": { "connector_auth_failure": {
+                        "is_auth_failure": true, "connector_id": "connector_1",
+                        "connector_name": "GitHub", "auth_reason": "reauthentication_required",
+                    }}},
+                }})
+            };
+            while let Some(Ok(Message::Text(source))) = socket.next().await {
+                let said: Value = serde_json::from_str(&source).unwrap();
+                let replies = if said["method"] == "turn/start" {
+                    vec![
+                        json!({ "id": said["id"], "result": { "turn": { "id": "provider-turn" } } }),
+                        ask(1),
+                    ]
+                } else {
+                    answered.send(said.clone()).unwrap();
+                    let resolved = json!({ "method": "serverRequest/resolved", "params": {
+                        "threadId": "thread-history", "requestId": said["id"],
+                    }});
+                    if said["id"] == 1 {
+                        vec![resolved, ask(2)]
+                    } else {
+                        vec![resolved]
+                    }
+                };
+                for reply in replies {
+                    let reply = Message::Text(reply.to_string().into());
+                    socket.send(reply).await.unwrap();
+                }
+            }
+        });
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let bridge = Arc::new(
+            CodexTimelineBridge::new(
+                binding.clone(),
+                client,
+                "thread-history".into(),
+                PathBuf::new(),
+                None,
+                ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+                Arc::clone(&service),
+            )
+            .await
+            .unwrap(),
+        );
+        let handler = bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+            early: Vec::new(),
+            incoming,
+        });
+        let turn = AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: AgentTurnIdV1::new("common-turn").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("initial-message").unwrap(),
+            input: "open a pull request".into(),
+            requested_at_ms: 1,
+        };
+        service
+            .start_turn(bridge.as_ref(), &turn, None)
+            .await
+            .unwrap();
+
+        let mut asked_before = None;
+        for (decision, action) in [("allow", "accept"), ("deny", "decline")] {
+            let pending = timeout(Duration::from_secs(5), async {
+                loop {
+                    let page = newest_page(&service, &binding).await;
+                    let waiting = page.pending_requests.first().cloned();
+                    if let Some(pending) = waiting.filter(|pending| {
+                        Some(&pending.request.request_id) != asked_before.as_ref()
+                    }) {
+                        assert_eq!(
+                            told_activity(&page),
+                            json!({ "activity": "working", "attention": "input_required" })
+                        );
+                        break pending;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("Codex's request waits for the person");
+            assert_eq!(pending.request.kind, AgentPendingRequestKindV1::Question);
+            assert_eq!(pending.request.payload["reconnect"]["connector"], "GitHub");
+            asked_before = Some(pending.request.request_id.clone());
+            let answer = AgentPendingAnswerIntentV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                request_id: pending.request.request_id,
+                client_message_id: pending.request.client_message_id,
+                idempotency_key: format!("answer-{decision}"),
+                answer: json!({ "decision": decision }),
+                requested_at_ms: 2,
+            };
+            service
+                .answer_pending(bridge.as_ref(), &answer)
+                .await
+                .unwrap();
+            let said = answers.recv().await.unwrap();
+            assert_eq!(said["result"], json!({ "action": action }));
+        }
+        let page = newest_page(&service, &binding).await;
+        assert!(page.pending_requests.is_empty());
+        handler.abort();
+        server.abort();
+    }
+
     #[test]
     fn conversation_title_evidence_converges_to_the_newest_provider_title() {
         let mut projection = CodexTimelineProjection::default();
@@ -2104,6 +2740,58 @@ mod tests {
         });
         assert!(!resumed.adopt_conversation_title("Ship steer support"));
         assert!(resumed.adopt_conversation_title("A different title"));
+    }
+
+    /// A timeline can hold two rows for one provider turn: the Chat's own,
+    /// and the extra row under Codex's ids that a reattach of an earlier
+    /// version wrote (#2583). A running turn Codex reports without a clientId
+    /// resolves to the Chat's turn in either order, and one no row names
+    /// keeps Codex's own ids, as before.
+    #[test]
+    fn a_turn_without_a_client_id_resolves_to_the_chat_turn_its_rows_name() {
+        let row = |sequence, turn: &str, client: &str, provider: &str| AgentTimelineRowV1 {
+            cursor: AgentTimelineCursorV1 {
+                epoch: AgentTimelineEpochV1::new("epoch-1").unwrap(),
+                sequence,
+            },
+            item: AgentTimelineItemDraftV1 {
+                item_id: dure_app::AgentTimelineItemIdV1::new(format!("started-{sequence}"))
+                    .unwrap(),
+                turn_id: Some(AgentTurnIdV1::new(turn).unwrap()),
+                client_message_id: Some(AgentClientMessageIdV1::new(client).unwrap()),
+                provider_message_id: Some(AgentProviderMessageIdV1::new(provider).unwrap()),
+                body: AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnStarted,
+                    detail: None,
+                },
+                created_at_ms: 1,
+            },
+        };
+        let chat = row(5, "chat-turn-1", "chat-message-1", "provider-turn-1");
+        let extra = row(
+            6,
+            "codex-turn-0123456789abcdef01234567",
+            "codex-message-01",
+            "provider-turn-1",
+        );
+        let running = json!({ "id": "provider-turn-1", "status": "inProgress",
+            "items": [{ "type": "userMessage", "id": "user-1", "content": [{ "text": "Prompt 1" }] }] });
+        for order in [[&chat, &extra], [&extra, &chat]] {
+            let mut projection = CodexTimelineProjection::default();
+            for row in order {
+                projection.absorb_row(row);
+            }
+            let (client, turn) = projection.history_turn_identity(&running).unwrap();
+            assert_eq!(
+                (client.as_str(), turn.as_str()),
+                ("chat-message-1", "chat-turn-1")
+            );
+        }
+        let unnamed = json!({ "id": "provider-turn-2", "status": "inProgress", "items": [] });
+        let (_, turn) = CodexTimelineProjection::default()
+            .history_turn_identity(&unnamed)
+            .unwrap();
+        assert!(turn.as_str().starts_with("codex-turn-"));
     }
 
     #[test]

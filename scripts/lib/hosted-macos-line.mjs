@@ -1,9 +1,11 @@
 // Who may start jobs on the account's few hosted macOS runners next (#836, #1598).
 //
-// Main and release work never asks: the release, and the public checks on main,
-// on what its merge queue is about to put there and on a release tag. Every
-// other run stands in one line, oldest first, and the run at its front asks
-// decideTurn() until it may start. The next run then comes to the front.
+// Main and release work never stands in the line: the release, and the public
+// checks on main, on what its merge queue is about to put there and on a release
+// tag. Only an entry of the merge queue lets a release that still has to get its
+// runners go first (decideQueueTurn, #2866). Every other run stands in one line,
+// oldest first, and the run at its front asks decideTurn() until it may start.
+// The next run then comes to the front.
 //
 // It starts when neither a release, nor main or its merge queue, nor the run that
 // had its turn before still has to get a hosted macOS runner. That last part is
@@ -60,6 +62,49 @@ export function releaseNeed({ jobs }) {
   return builds.length > 0 && supplies.length > 0 ? null : "has not queued its builds yet";
 }
 
+// The longest a merge queue entry lets a release go first. A queue job that got
+// its runner before the release asked keeps it, and the longest of those, the
+// Desktop checks, takes about 17 minutes.
+export const RELEASE_FIRST_LIMIT_MS = 30 * 60_000;
+
+/**
+ * Why a merge queue entry lets the release go first, or null (#2866): a hosted
+ * macOS job of the release waits for a runner, or the release is about to queue
+ * its builds while none of its jobs holds a hosted macOS runner. GitHub gives a
+ * free runner to the job that has waited longest, so only entries that hold
+ * back before the build is queued leave runners free for it. Not while one of
+ * the release's jobs runs on a Mac (a full verification holds one for hours),
+ * and not while its build waits for a person's approval: no runner is needed
+ * for either, so holding back helps nobody.
+ */
+export function releaseAsksFirst({ jobs }) {
+  if (waitingMacosJobs(jobs).length > 0) return "has hosted macOS jobs waiting for a runner";
+  if (jobs.some((job) => job.name === RELEASE_BUILD_JOB)) return null;
+  if (jobs.some((job) => isHostedMacos(job) && reachedRunner(job) && job.status !== "completed")) return null;
+  return "is about to queue its builds";
+}
+
+/**
+ * Whether a merge queue entry starts its hosted macOS jobs now (#2866). A new
+ * version goes out as soon as it is built, so the release gets the runners
+ * first. With five entries building at once, their jobs took all five runners:
+ * v0.2.155 waited 14 minutes for a runner before its build. An entry waits only
+ * while releaseAsksFirst() names a reason, and at most RELEASE_FIRST_LIMIT_MS
+ * since it asked. A look that failed has found nothing, so the entry starts.
+ *
+ * `state` is { now, askedAt, switchedOff } with `release` (as for decideTurn) or
+ * `problem`. Answers like decideTurn; `because` is "turn", "release" (the limit),
+ * "unread" or "switched off".
+ */
+export function decideQueueTurn(state) {
+  if (state.switchedOff) return { start: true, because: "switched off" };
+  if (state.problem) return { start: true, because: "unread" };
+  const reason = state.release && releaseAsksFirst(state.release);
+  if (!reason) return { start: true, because: "turn" };
+  if (state.now - state.askedAt >= RELEASE_FIRST_LIMIT_MS) return { start: true, because: "release" };
+  return { start: false, run: state.release.run, reason };
+}
+
 /** Why an unfinished main or queue run still needs a hosted macOS runner, or null. */
 function needOf({ jobs }) {
   // Its plan selected no hosted macOS job.
@@ -98,16 +143,15 @@ export function lastMove({ runs, main }) {
  * - `switchedOff`, whether the rule is switched off, also next to a `problem`;
  * - `problem`, why GitHub could not be read, and `problemSince`, or else:
  * - `release`, the unfinished release with its jobs, or null;
- * - `urgent`, whether the run's pull request carries the urgent label;
  * - `main`, the unfinished main and queue runs with their jobs, and `movedAt`
  *   (see lastMove);
  * - `ahead`, the other runs that wait for a runner, with their jobs. Only runs
  *   that had their turn can: the ones behind in the line have no such job yet.
  *
  * Answers { start: true, because } or { start: false, run, reason }, with run
- * null when no run is to blame. `because` is "turn" or "urgent", or the limit that
- * ended the wait: "front", "stalled" (main and its queue), "stuck" (the run
- * before), "unreadable", or "switched off".
+ * null when no run is to blame. `because` is "turn", or the limit that ended the
+ * wait: "front", "stalled" (main and its queue), "stuck" (the run before),
+ * "unreadable", or "switched off".
  */
 export function decideTurn(state) {
   const { now } = state;
@@ -130,7 +174,6 @@ export function decideTurn(state) {
   }
   const needed = state.release && releaseNeed(state.release);
   if (needed) return { start: false, run: state.release.run, reason: needed };
-  if (state.urgent) return { start: true, because: "urgent" };
 
   let because = "turn";
   for (const entry of state.main) {

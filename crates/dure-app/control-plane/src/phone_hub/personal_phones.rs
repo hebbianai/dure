@@ -1,0 +1,88 @@
+//! What this backend's agents say to the person, as its phones read and answer
+//! it (`dure_phone_hub::personal`, #2824).
+//!
+//! A phone's request is served by the code that serves the desktop's
+//! ([`personal_ops::serve`]), admitted as its chat requests are. It is given the
+//! workspace its hub hosts, and never asks the hub for it: whoever turns a hub
+//! on or off holds the hub while its phones are let go, and would wait for a
+//! request that waits for them.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use dure_phone_hub::agent_chat::{BackendFailure, ChatChanges};
+use dure_phone_hub::permission::Asks;
+use dure_phone_hub::personal::PersonalBackend;
+use serde_json::Value;
+
+use super::chats::{BackendChats, failure};
+use super::personal_ops;
+use crate::team::PersonalWorkspace;
+
+/// What a backend offers that keeps what its agents say to the person, and
+/// lists it (#2651), by the names in `team.status`.
+const NEEDED: [&str; 2] = ["kept_notices.v1", "conversations.recent.v1"];
+
+/// How long one wait for a change lasts. It only bounds how long a thread stays
+/// after its phone has gone.
+const LOOKS_AGAIN: Duration = Duration::from_secs(6);
+
+/// Whether this backend has what a phone asks for.
+pub(super) fn kept() -> bool {
+    let offered = personal_ops::features();
+    NEEDED.iter().all(|name| offered.contains(name))
+}
+
+pub(crate) struct PersonalPhones {
+    phones: Arc<BackendChats>,
+    workspace: Arc<PersonalWorkspace>,
+}
+
+impl PersonalPhones {
+    pub(super) fn new(phones: Arc<BackendChats>, workspace: Arc<PersonalWorkspace>) -> Self {
+        Self { phones, workspace }
+    }
+}
+
+impl PersonalBackend for PersonalPhones {
+    fn has_any(&self) -> bool {
+        self.workspace.founded()
+    }
+
+    fn request(
+        &self,
+        operation: &str,
+        body: Value,
+        within: Duration,
+        asks: Asks<'_>,
+    ) -> Result<Value, BackendFailure> {
+        let (workspace, asked) = (Arc::clone(&self.workspace), operation.to_string());
+        self.phones
+            .run(operation, within, asks, |state| async move {
+                personal_ops::serve(&state, Some(&workspace), &asked, &body).await
+            })
+    }
+
+    /// It ends when the workspace closes: the phone asks the next backend.
+    fn changes(&self, within: Duration) -> Result<ChatChanges, BackendFailure> {
+        let opened = self
+            .phones
+            .wait(within, self.workspace.opened())
+            .ok_or_else(BackendFailure::deadline_exceeded)?
+            .map_err(|error| failure(personal_ops::personal_error(error)))?;
+        let workspace = Arc::clone(&self.workspace);
+        // Read before the phone is told that it is watching.
+        let mut seen = opened.changed();
+        Ok(self.phones.told(|tell| async move {
+            while opened.changed_past(seen, LOOKS_AGAIN).await.is_ok()
+                && workspace.opened().await.is_ok()
+            {
+                let now = opened.changed();
+                if now != seen && !tell.changed() {
+                    return;
+                }
+                seen = now;
+            }
+        }))
+    }
+}

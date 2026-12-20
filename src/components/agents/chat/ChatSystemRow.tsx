@@ -1,30 +1,40 @@
 import type { LucideIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
+import { NoChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { messageLang } from "@/lib/i18n";
 
-const LINE = "flex items-center gap-1";
+/** A line that wraps keeps its icon and chevron beside its first row: each is
+ * as tall as one row, and draws itself in the middle of that. */
+const alignLine = (wraps: boolean) =>
+	wraps
+		? "flex items-start gap-1 text-pretty [&>svg]:h-[1lh]"
+		: "flex items-center gap-1";
 
 /** A line that opens onto what is behind it, or just the line when nothing
  * is. */
 export function ChatSystemLine({
 	disclosureKey,
 	line,
+	wraps = false,
 	children,
 }: {
 	disclosureKey: string;
 	line: ReactNode;
+	/** The line is a sentence that may take several rows. */
+	wraps?: boolean;
 	children?: ReactNode;
 }) {
-	if (!children) return <p className={LINE}>{line}</p>;
+	const aligned = alignLine(wraps);
+	if (!children) return <p className={aligned}>{line}</p>;
 	return (
 		<ChatDisclosure disclosureKey={disclosureKey} className="w-full">
 			{(expanded) => (
 				<>
 					<summary
-						className={`${LINE} cursor-pointer select-none hover:text-foreground/75`}
+						className={`${aligned} cursor-pointer select-none hover:text-foreground/75`}
 					>
 						{line}
 						<DisclosureChevron className="[details[open]>summary>&]:rotate-90" />
@@ -42,6 +52,7 @@ export function ChatSystemRow({
 	icon: Icon,
 	line,
 	disclosureKey,
+	wraps,
 	attention = false,
 	children,
 	...props
@@ -56,6 +67,7 @@ export function ChatSystemRow({
 		<div {...props} className="w-full text-[0.92em] text-muted-foreground">
 			<ChatSystemLine
 				disclosureKey={disclosureKey}
+				wraps={wraps}
 				line={
 					<>
 						<Icon
@@ -99,7 +111,11 @@ export function ChatSystemText({
 					{command}
 				</p>
 			)}
-			{markdown.trim() && <ChatMarkdown markdown={markdown} />}
+			{markdown.trim() && (
+				<NoChatFileLinks>
+					<ChatMarkdown markdown={markdown} />
+				</NoChatFileLinks>
+			)}
 		</div>
 	);
 }

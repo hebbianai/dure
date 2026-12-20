@@ -34,17 +34,7 @@ import {
 } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { useStore } from "@/store";
-import type { Agent, Project } from "@/types";
-
-export function useAgentRepositoryUsable(
-	agentId: string,
-	project: Project | undefined,
-) {
-	return useStore((state) =>
-		!state.gitStatusErrors[agentId] &&
-		(state.gitStatuses[agentId]?.isRepo ?? project?.isRepo ?? false),
-	);
-}
+import type { Agent } from "@/types";
 
 type PanelRuntimeTransitionRequest = Omit<
 	AgentRuntimeTransitionRequest,
@@ -58,6 +48,8 @@ interface LaunchActionState {
 	readonly ownerKey: string | null;
 	readonly boundary?: AgentRuntimeLaunchPresentation;
 	readonly switching: boolean;
+	/** The switch is one the running runtime takes from its next turn. */
+	readonly inPlace?: boolean;
 	readonly error: AgentRuntimeLaunchFailure | null;
 }
 
@@ -159,6 +151,7 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 			requestedAgentId: string,
 			targetCredentialId: string | null,
 			sourcePanelId: string,
+			options?: { shareConversations?: true },
 		) => {
 			if (requestedAgentId !== agentId) {
 				throw new Error("client_agent_runtime_transition_conflict");
@@ -167,6 +160,7 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 				agentId,
 				targetCredentialId,
 				sourcePanelId,
+				...options,
 			});
 		},
 		[agentId],
@@ -179,6 +173,7 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 		(
 			update: AgentRuntimeLaunchSelectionUpdateV1,
 			expected?: AgentRuntimeLaunchExpectation,
+			options?: { readonly inPlace?: boolean },
 		) => {
 			const current = getAgentById(agentId);
 			const actionOwnerKey = current
@@ -196,6 +191,7 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 				ownerKey: actionOwnerKey,
 				...(boundary ? { boundary } : {}),
 				switching: true,
+				...(options?.inPlace ? { inPlace: true } : {}),
 				error: null,
 			};
 			activeLaunchAction.current = action;
@@ -312,6 +308,11 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 		effort: launchState.effort,
 		permissionMode: launchState.permissionMode,
 		switching: launchActionIsCurrent && launchActionState?.switching === true,
+		...(launchActionIsCurrent &&
+		launchActionState?.switching === true &&
+		launchActionState.inPlace
+			? { switchingInPlace: true }
+			: {}),
 		error: launchActionIsCurrent
 			? (launchActionState?.error?.detail ?? null)
 			: null,

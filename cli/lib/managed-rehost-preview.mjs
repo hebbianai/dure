@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { collectAgentRuntimeCommand, runtimeWakeArgs } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, restartsAfterStop, runtimeWakeArgs } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -131,9 +131,13 @@ function notEnded(state, agentId) {
 /** The client owns the name; the backend supplies the source. This does not admit an operation.
  * With `onlyIfEnded` a native source that is not shown to have ended is refused.
  * `conversationId` is the conversation the caller continues: an ended source's
- * restart is fenced to it, also when nobody recorded one. */
+ * restart is fenced to it, also when nobody recorded one. `runtime` is the
+ * runtime get report of the Agent (collectAgentRuntimeCommand's, with the
+ * answering backend) that the caller just read on the same backend, which
+ * this then does not read again. */
 export async function collectManagedRehostPreview({
   opts, registry, agentId: durableAgentId, resolveBackend, requestBackend, command, run, onlyIfEnded = false, conversationId,
+  runtime,
 }) {
   const name = (opts.name || opts.rest[1]).trim();
   const base = { schemaVersion: 1, name, nativeExecution: "not_requested" };
@@ -159,7 +163,7 @@ export async function collectManagedRehostPreview({
   }
   // Wake and restart are backend transitions, so they reach a remote backend
   // too; only a native rehost needs the execution host's own Hmux.
-  const report = await collectAgentRuntimeCommand({
+  const report = runtime ?? await collectAgentRuntimeCommand({
     args: ["get", agentId], resolveBackend: async () => backend, requestBackend,
   });
   if (!report.ok) return failure(report.error, { agentId });
@@ -281,6 +285,30 @@ export async function collectManagedRehostPreview({
   if (onlyIfEnded && ["running", "unobserved"].includes(sourceHost?.state)) {
     return failure(notEnded(sourceHost.state, agentId), { agentId, observation });
   }
+  const revision = observation.receipt?.selectionRevision;
+  if (sourceHost?.state === "running" && Number.isSafeInteger(revision) && revision > 0 &&
+      restartsAfterStop(backend.profile, report.backend)) {
+    // A running Agent restarts between turns: the guarded restart the app's
+    // Update agents sends. The backend refuses it while the Agent works;
+    // the native start restarts it now.
+    const start = ["runtime", "hibernate", agentId, "--expected-revision", String(revision), "--wake-after-stop",
+      "--backend", backend.profile.id, "--json"];
+    const now = [sourceSessionId, "--workspace", sourceWorkspaceId, "--operation-id", randomUUID()];
+    return {
+      ...base, ok: true, state: "preview", backendExecution: "not_requested",
+      agentId, backend: report.backend, observation,
+      continuation: {
+        kind: "runtime_update", expectedSourceRevision: revision, start, retry: [...start],
+        status: ["runtime", "get", agentId, "--backend", backend.profile.id, "--json"],
+        // Hmux's restart, and the publication that names its new session.
+        restartNow: {
+          start: ["hmux", "rehost", "start", ...now, "--confirm-restart", "--json"],
+          publish: ["hmux", "rehost", "publish", agentId, "--from-session", ...now,
+            "--backend", backend.profile.id, "--json"],
+        },
+      },
+    };
+  }
   const hostAbsent = sourceHost?.state === "absent" ? sourceHost : undefined;
   if (hostAbsent && !hostAbsent.conversationId) {
     return failure({ code: "rehost_conversation_unknown",
@@ -302,7 +330,8 @@ export async function collectManagedRehostPreview({
     continuation: {
       operationId, sourceSessionId, sourceWorkspaceId,
       ...(hostAbsent ? { sourceHost: "absent", expectedConversationId: hostAbsent.conversationId }
-        : conversationId && sourceHost?.state === "exited" ? { expectedConversationId: conversationId } : {}),
+        : conversationId && sourceHost?.state === "exited" ? { expectedConversationId: conversationId }
+          : sourceHost?.state === "running" ? { sourceHost: "running" } : {}),
       // Continuing a held operation never admits another one. The Host-absent
       // inputs are not hmux rehost start options; resume derives the same operation.
       start: held ? [...retry] : hostAbsent
@@ -336,6 +365,10 @@ export const BACKEND_RECOVERY = {
   runtime_repair: { subject: "unfinished runtime change", label: "Restart", transition: true,
     guidance: "A change to this Agent's runtime, such as an account switch, did not start its provider, so nothing is running and its queued input waits. The backend restarts it as it was before that change, with the same account, mode, folder and conversation, through the app's repair.",
     retain: "Retain this exact operation, revision and request key." },
+  runtime_update: { subject: "running runtime", label: "Restart between turns",
+    guidance: "This Agent is running. --confirm-restart restarts it between turns, once it rests, and keeps its " +
+      "conversation. While it works the backend refuses: nothing is stopped, and nothing waits to try again.",
+    retain: "Retain this exact revision." },
   runtime_recover: { subject: "Chat runtime", label: "Recover", repeatable: true,
     guidance: "This is a Chat Agent. If its provider process ended, the backend relaunches it on the same conversation, through the same recover the app uses. A provider that is still running is left as it is, so repeating this never restarts it." },
 };
@@ -358,22 +391,35 @@ export function recoveryGuidance(continuation) {
       ? `Hmux is still applying a restart of this Agent (operation ${held.operationId}). Finish waits for it and publishes it once; do not start another operation.`
       : `Hmux already restarted this Agent (operation ${held.operationId}), but its binding is not published yet. Finish publishes it once without restarting again.`;
   }
+  if (continuation.sourceHost === "running") {
+    return "This Agent is running, and its backend can't restart it between turns, so the restart stops its current step.";
+  }
   return continuation.sourceHost === "absent"
     ? `This Agent's Hmux Host is gone, for example after a reboot. The restart starts a replacement on conversation ${continuation.expectedConversationId} once Hmux proves the old Host is gone; it never contacts that Host.`
     : undefined;
 }
+
+/** What a restart between turns leaves for whoever means to restart the
+ * Agent now: Hmux's restart, then its publication. */
+export const restartNowLines = ({ restartNow }) => [
+  `Restart now, stopping its current step: ${dureCommandLine(restartNow.start)}`,
+  `Then publish its new session: ${dureCommandLine(restartNow.publish)}`,
+];
+
+const RETAIN_ATTEMPT = "Retain these exact commands for this attempt; another name request proposes a different operation.";
 
 export function formatManagedRecoveryCommands(continuation) {
   if (!continuation) return [];
   const backend = BACKEND_RECOVERY[continuation.kind];
   const held = continuation.retained;
   return [
-    [recoveryGuidance(continuation) ??
-      "Retain these exact commands for this attempt; another name request proposes a different operation.",
+    [recoveryGuidance(continuation) ?? RETAIN_ATTEMPT,
+    ...(continuation.sourceHost === "running" ? [RETAIN_ATTEMPT] : []),
     ...(backend?.retain ? [backend.retain] : [])].join(" "),
     ...(continuation.finish ? [`Finish: ${dureCommandLine(continuation.finish)}`] : []),
     // A held operation's start is its retry; print it once.
     ...(held ? [] : [`${backend?.label ?? "Start"}: ${dureCommandLine(continuation.start)}`]),
+    ...(continuation.restartNow ? restartNowLines(continuation) : []),
     `Status: ${dureCommandLine(continuation.status)}`,
     `Retry the original request after inspection: ${dureCommandLine(continuation.retry)}`,
     ...(continuation.publish ? [`Publish: ${dureCommandLine(continuation.publish)}`] : []),

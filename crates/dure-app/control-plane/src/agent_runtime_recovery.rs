@@ -575,7 +575,7 @@ async fn drive_observed(
                 return Ok(RecoveryStep::Complete);
             }
             match super::agent_runtime_close_apply::drive_locked(state, &close).await {
-                Ok(CloseDriveOutcome::Stopped) | Ok(CloseDriveOutcome::SourceRetained) => {
+                Ok(CloseDriveOutcome::Stopped) | Ok(CloseDriveOutcome::SourceRetained(_)) => {
                     Ok(RecoveryStep::Continue)
                 }
                 Err(_) => Err(()),
@@ -591,7 +591,7 @@ async fn drive_observed(
                 .map_err(|_| ())?;
             match super::agent_runtime_transition_apply::drive_locked(state, transition).await {
                 Ok(TransitionDriveOutcome::Committed(_)) => Ok(RecoveryStep::Continue),
-                Ok(TransitionDriveOutcome::SourceRetained) => Ok(RecoveryStep::Continue),
+                Ok(TransitionDriveOutcome::SourceRetained(_)) => Ok(RecoveryStep::Continue),
                 Ok(TransitionDriveOutcome::RepairRequired)
                 | Ok(TransitionDriveOutcome::Deferred)
                 | Ok(TransitionDriveOutcome::Superseded) => Ok(RecoveryStep::Complete),

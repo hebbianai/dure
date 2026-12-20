@@ -97,10 +97,13 @@
 
 use crate::CliError;
 use clap::Args;
+mod caller;
 mod conversation;
 mod downstream;
 mod fenced;
 mod session_paste;
+pub(crate) use caller::GatewayLogin;
+use caller::{Caller, Change};
 #[cfg(test)]
 use downstream::relay_downstream_body;
 use downstream::{GatewayDownstream, pump_downstream};
@@ -318,6 +321,17 @@ pub(crate) struct MobileGatewayArgs {
     #[arg(long)]
     pub(crate) allow_create: bool,
 
+    /// Who this gateway is opened for, as our own programs say it: `person`
+    /// for the desktop app or the CLI itself, `phone` for a phone a computer's
+    /// phone hub serves.
+    ///
+    /// The command line is the one fact a phone's key line fixes and its
+    /// phone can't change, so it says what a connection may start, end or
+    /// type into; see `mobile_gateway::caller`. A line without this option is
+    /// a phone's key line or an older Dure's.
+    #[arg(long, value_enum)]
+    pub(crate) login: Option<GatewayLogin>,
+
     /// Exact workspace id when the same session id exists in several workspaces.
     #[arg(long)]
     pub(crate) workspace: Option<String>,
@@ -327,7 +341,7 @@ pub(crate) struct MobileGatewayArgs {
     /// A hand-invocation convenience, and no longer the only route: a forced
     /// command cannot be talked into this flag, because sshd runs the pinned
     /// line verbatim and moves the client's request to `SSH_ORIGINAL_COMMAND`,
-    /// which this binary does not read. A relayed client asks for the same
+    /// which this binary never dispatches on. A relayed client asks for the same
     /// listing by sending a request document over the stream instead — see
     /// `mobile_gateway::list_stdio`. Both routes run the same code with the same
     /// scope, so `--session` narrows either one.
@@ -343,6 +357,11 @@ pub(crate) fn execute(
     args: MobileGatewayArgs,
     catalog: &LocalSessionCatalog,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let watch = if args.login.is_none() {
+        crate::key_removal::Watch::start()
+    } else {
+        crate::key_removal::Watch::default()
+    };
     if args.list {
         list_stdio(catalog, args.session.as_deref(), args.workspace.as_deref())?;
     } else {
@@ -351,11 +370,8 @@ pub(crate) fn execute(
             args.session.as_deref(),
             args.workspace.as_deref(),
             args.role,
-            if args.allow_create {
-                CreationAuthority::Granted
-            } else {
-                CreationAuthority::Withheld
-            },
+            Caller::of_this_gateway(args.login, args.allow_create),
+            watch,
         )?;
     }
     Ok(())
@@ -372,7 +388,8 @@ pub(crate) fn serve_stdio(
     session_identifier: Option<&str>,
     workspace_id: Option<&str>,
     role: GatewayRole,
-    creation: CreationAuthority,
+    caller: Caller,
+    watch: crate::key_removal::Watch,
 ) -> Result<(), CliError> {
     // A frame stream on a terminal is neither readable by a human nor safe: a
     // tty would apply ONLCR to the length prefixes. The relay opens its exec
@@ -389,8 +406,11 @@ pub(crate) fn serve_stdio(
         session_identifier,
         workspace_id,
         role,
-        creation,
-        io::stdin(),
+        caller,
+        GatewayInput {
+            source: io::stdin(),
+            watch,
+        },
         io::stdout(),
     )
 }
@@ -669,9 +689,9 @@ struct GatewayRequestDocument {
 enum GatewayRequest {
     /// What `--list` emits, asked for over the stream.
     ListSessions,
-    /// Create or reconcile one Dure-scoped remote shell. This is accepted only
-    /// over an ordinary SSH login; a forced-command pairing key stays read-only
-    /// with respect to process creation.
+    /// Create or reconcile one Dure-scoped remote shell. Accepted only where
+    /// the gateway's caller may start sessions (`caller::Caller`): the
+    /// person's own login, or a phone's key paired with `--allow-create`.
     CreateStandalone(StandaloneCreateRequestDocument),
     /// Retire a standalone Host that was created but never presented. The Host
     /// independently checks the launch proof and unchanged attach generation;
@@ -1035,25 +1055,6 @@ fn resolve_current_session(
     Ok(SessionResolution::Resolved { session })
 }
 
-fn session_mutation_refusal(forced_command: bool) -> Option<GatewayRefusal> {
-    forced_command.then(|| {
-        GatewayRefusal::new(
-            ErrorCode::AuthorizationDenied,
-            "a forced-command gateway cannot mutate remote session lifetime",
-        )
-    })
-}
-
-fn session_input_refusal(forced_command: bool, request_id: &str) -> Option<GatewayRefusal> {
-    forced_command.then(|| {
-        GatewayRefusal::new(
-            ErrorCode::AuthorizationDenied,
-            "a forced-command gateway cannot write remote session input",
-        )
-        .correlated_to(Some(request_id.to_string()))
-    })
-}
-
 fn validate_abandon_unpresented_creation_request(
     request: &AbandonUnpresentedCreationRequestDocument,
 ) -> Result<(), CliError> {
@@ -1122,11 +1123,11 @@ fn abandon_unpresented_creation(
 /// document. That is the whole security argument: a client names a session it
 /// was already listed, and the box decides which directory that is.
 ///
-/// There is deliberately no `session_input_refusal`-style forced-command gate
-/// on the two local wants. `Changes` and `Commits` are `git` on this box's own
-/// disk, inside the reader's hardened envelope, spending no credential and
-/// touching no network — a paired key may read, the same rule that lets it list
-/// sessions, and every gate on `forced_command` in this file guards a mutation.
+/// There is deliberately no [`Caller`] gate on the two local wants. `Changes`
+/// and `Commits` are `git` on this box's own disk, inside the reader's hardened
+/// envelope, spending no credential and touching no network — a paired key may
+/// read, the same rule that lets it list sessions, and every `Caller::may` in
+/// this file guards a change to this box's sessions.
 ///
 /// `PullRequest` is not that. It spends the box owner's stored code-host
 /// credentials on an outbound request, through a program the reader's
@@ -1211,7 +1212,7 @@ fn source_control_status(
 
 /// Read one file's patch for one session.
 ///
-/// No forced-command gate, for the same reason [`source_control_status`] has
+/// No [`Caller`] gate, for the same reason [`source_control_status`] has
 /// none: this is a read of a directory the box already agreed to describe. The
 /// difference is the path, and the paragraph on
 /// [`SourceControlFileDiffRequestDocument`] is where that is answered.
@@ -1773,7 +1774,16 @@ fn validate_session_input_request(
 }
 
 /// Whether sshd replaced this process's argv with an `authorized_keys` forced
-/// command.
+/// command, as the listing reports it.
+///
+/// # A report, never a decision
+///
+/// Only the listing reads this ([`CatalogDocument::new`]), and no decision may:
+/// what a connection may start, end or type into is decided by the gateway's
+/// own command line (`mobile_gateway::caller`), which reads the same variable
+/// on its own, beside the one rule that refuses by it and never grants. A
+/// phone controls the environment sshd leaves, never that line, so a phone
+/// that fakes this only misleads itself about the server it labels.
 ///
 /// # Why this is needed
 ///
@@ -1812,43 +1822,6 @@ fn validate_session_input_request(
 /// the same way.
 fn forced_command_applied() -> bool {
     std::env::var_os("SSH_ORIGINAL_COMMAND").is_some()
-}
-
-/// Whether this invocation may spawn a Host on this box.
-///
-/// # Why a forced command refuses by default
-///
-/// `hmux pair` installs `command="hmux mobile-gateway",restrict`, and that key
-/// lives on a phone. Attaching reaches what the account already started;
-/// creating starts something new, which is a strictly larger authority — a lost
-/// phone would otherwise start processes on every box it was paired with.
-///
-/// # Why the operator can widen it
-///
-/// A phone that can only attach cannot start work while the laptop is off, and
-/// the laptop being on is an availability property rather than a security one
-/// (owner, 2026-09-04). So the widening is a decision the operator makes per
-/// box, in the one place that already carries this key's authority: the
-/// `authorized_keys` line. `restrict` still holds, the forced command still
-/// pins this binary, and `hmux pair revoke` still takes it back in one action.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CreationAuthority {
-    /// The line says nothing about creation. A forced command refuses it.
-    Withheld,
-    /// The `authorized_keys` line carries `--allow-create`.
-    Granted,
-}
-
-fn standalone_creation_refusal(
-    forced_command: bool,
-    creation: CreationAuthority,
-) -> Option<GatewayRefusal> {
-    (forced_command && creation == CreationAuthority::Withheld).then(|| {
-        GatewayRefusal::new(
-            ErrorCode::AuthorizationDenied,
-            "a forced-command gateway cannot create remote processes without --allow-create",
-        )
-    })
 }
 
 #[derive(Debug, Serialize)]
@@ -2111,15 +2084,16 @@ fn write_gateway_document_within<W: Write>(
 fn create_standalone(
     catalog: &LocalSessionCatalog,
     request: &StandaloneCreateRequestDocument,
-    creation: CreationAuthority,
+    caller: Caller,
 ) -> Result<hmux_client::CreatedStandaloneSession, CliError> {
     validate_standalone_create_request(request)?;
     // The same rule read a second time, kept because this function is the one
     // that actually spawns: a future caller that forgets the check at the
     // request boundary must not be the thing that widens a phone key.
-    if forced_command_applied() && creation == CreationAuthority::Withheld {
+    if caller.may(Change::Start).is_err() {
         return Err(CliError(
-            "mobile-gateway refuses standalone creation through a forced-command key".into(),
+            "mobile-gateway refuses standalone creation to a caller its line doesn't let start one"
+                .into(),
         ));
     }
     let bridge_dir = prepare_command_bridge(catalog.discovery_root(), request)?;
@@ -2413,13 +2387,28 @@ fn set_private_script_permissions(_path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+struct GatewayInput<R> {
+    source: R,
+    watch: crate::key_removal::Watch,
+}
+
+impl<R: Read> GatewayInput<R> {
+    // Check after the blocking read, before dispatching either a control
+    // frame or terminal data. The opening document takes the same path.
+    fn payload(&mut self, codec: &FrameCodec) -> Result<Vec<u8>, FrameCodecError> {
+        let payload = codec.read_payload(&mut self.source)?;
+        self.watch.check();
+        Ok(payload)
+    }
+}
+
 fn serve<R, W>(
     catalog: &LocalSessionCatalog,
     session_identifier: Option<&str>,
     workspace_id: Option<&str>,
     role: GatewayRole,
-    creation: CreationAuthority,
-    mut input: R,
+    caller: Caller,
+    mut input: GatewayInput<R>,
     output: W,
 ) -> Result<(), CliError>
 where
@@ -2434,7 +2423,7 @@ where
     // pinned, which session it is about. Read as a payload rather than as a
     // frame: `classify_first_document` needs the bytes before they are committed
     // to the `WireFrame` shape.
-    let opening = match codec.read_payload(&mut input) {
+    let opening = match input.payload(&codec) {
         Ok(payload) => payload,
         Err(error) => {
             // The most likely single place for version skew to show up is the
@@ -2556,10 +2545,10 @@ where
             request: GatewayRequest::CreateStandalone(request),
             ..
         } => {
-            if let Some(refusal) = standalone_creation_refusal(forced_command_applied(), creation) {
+            if let Err(refusal) = caller.may(Change::Start) {
                 return Err(refuse(&sink, refusal));
             }
-            let created = create_standalone(catalog, &request, creation).inspect_err(|_| {
+            let created = create_standalone(catalog, &request, caller).inspect_err(|_| {
                 let _ = send_error_with_retry(
                     &sink,
                     &GatewayRefusal::new(
@@ -2581,7 +2570,7 @@ where
             request: GatewayRequest::AbandonUnpresentedCreation(request),
             ..
         } => {
-            if let Some(refusal) = session_mutation_refusal(forced_command_applied()) {
+            if let Err(refusal) = caller.may(Change::End) {
                 return Err(refuse(&sink, refusal));
             }
             if validate_abandon_unpresented_creation_request(&request).is_err() {
@@ -2604,10 +2593,11 @@ where
             request: GatewayRequest::WriteSessionInput(request),
             ..
         } => {
-            if let Some(refusal) =
-                session_input_refusal(forced_command_applied(), &request.request_id)
-            {
-                return Err(refuse(&sink, refusal));
+            if let Err(refusal) = caller.may(Change::Type) {
+                return Err(refuse(
+                    &sink,
+                    refusal.correlated_to(Some(request.request_id.clone())),
+                ));
             }
             let receipt = write_session_input(catalog, &request, session_identifier, workspace_id)
                 .map_err(|(refusal, retry)| refuse_with_retry(&sink, refusal, retry))?;
@@ -2619,8 +2609,8 @@ where
             request: GatewayRequest::SourceControlStatus(request),
             ..
         } => {
-            // No forced-command gate: this is a read, like the listing. Every
-            // `forced_command` check in this file guards a mutation.
+            // No `Caller` gate: this is a read, like the listing. Every
+            // `Caller::may` in this file guards a change to sessions.
             let outcome =
                 source_control_status(catalog, &request, session_identifier, workspace_id)
                     .map_err(|(refusal, retry)| refuse_with_retry(&sink, refusal, retry))?;
@@ -2632,7 +2622,7 @@ where
             request: GatewayRequest::SourceControlFileDiff(request),
             ..
         } => {
-            // No forced-command gate: a read, like the listing and the status.
+            // No `Caller` gate: a read, like the listing and the status.
             let outcome =
                 source_control_file_diff(catalog, &request, session_identifier, workspace_id)
                     .map_err(|(refusal, retry)| refuse_with_retry(&sink, refusal, retry))?;
@@ -2644,7 +2634,7 @@ where
             request: GatewayRequest::ConversationTranscript(request),
             ..
         } => {
-            // No forced-command gate: a read, like the listing and the status.
+            // No `Caller` gate: a read, like the listing and the status.
             let answer = conversation::conversation_transcript(
                 catalog,
                 &request,
@@ -2660,7 +2650,7 @@ where
             request: GatewayRequest::ConversationImages(request),
             ..
         } => {
-            // No forced-command gate: a read, like the transcript.
+            // No `Caller` gate: a read, like the transcript.
             let answer = conversation::conversation_images(
                 catalog,
                 &request,
@@ -2676,7 +2666,7 @@ where
             request: GatewayRequest::ConversationAttachments(request),
             ..
         } => {
-            // No forced-command gate: a read, like the images.
+            // No `Caller` gate: a read, like the images.
             let answer = conversation::conversation_attachments(
                 catalog,
                 &request,
@@ -2701,7 +2691,8 @@ where
                 role,
                 session_identifier,
                 workspace_id,
-                &mut input,
+                &mut input.source,
+                &input.watch,
             )
             .map_err(|(refusal, retry)| refuse_with_retry(&sink, refusal, retry))?;
             let mut guard = lock_sink(&sink)?;
@@ -2712,7 +2703,7 @@ where
             request: GatewayRequest::ConversationFollow(request),
             ..
         } => {
-            // No forced-command gate: a read, like the transcript. The stream
+            // No `Caller` gate: a read, like the transcript. The stream
             // holds the output until it ends; nothing else writes to it.
             let followed = conversation::conversation_follow(
                 catalog,
@@ -4103,7 +4094,7 @@ fn forward_terminal_upstream(
 }
 
 fn pump_upstream<R, W>(
-    mut input: R,
+    mut input: GatewayInput<R>,
     writer: LocalWriter,
     terminal_handles: TerminalUpstreamHandles,
     sink: &Mutex<FrameSink<W>>,
@@ -4126,7 +4117,7 @@ fn pump_upstream<R, W>(
         if let Ok(mut last) = last_upstream.lock() {
             *last = Instant::now();
         }
-        match codec.read_payload(&mut input) {
+        match input.payload(&codec) {
             Ok(payload) if payload.starts_with(&ENVELOPE_MAGIC) => {
                 if let Err((refusal, fatal)) =
                     forward_terminal_upstream(&terminal_handles, &payload)
@@ -4751,6 +4742,7 @@ mod tests {
                     rows_from_tail: Some(0),
                     input_output_timing: None,
                     find: None,
+                    content_reduced: false,
                 },
             ))),
         }
@@ -5579,7 +5571,10 @@ mod tests {
         let terminal_handles = connection.terminal_upstream_handles();
 
         pump_upstream(
-            Cursor::new(relayed),
+            GatewayInput {
+                source: Cursor::new(relayed),
+                watch: Default::default(),
+            },
             connection.writer(),
             terminal_handles,
             &sink,
@@ -6238,7 +6233,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_session_input_is_bounded_and_forced_command_keys_cannot_write() {
+    fn exact_session_input_is_bounded() {
         assert!(validate_session_input_request(&input_request(Vec::new())).is_err());
         assert!(
             validate_session_input_request(&input_request(vec![
@@ -6247,10 +6242,6 @@ mod tests {
             ]))
             .is_err()
         );
-        let refusal = session_input_refusal(true, "request-input-1")
-            .expect("forced command must refuse exact input");
-        assert_eq!(refusal.code, ErrorCode::AuthorizationDenied);
-        assert!(session_input_refusal(false, "request-input-1").is_none());
     }
 
     #[test]
@@ -6298,32 +6289,6 @@ mod tests {
             !value.to_string().contains("launch-proof-1"),
             "the launch proof is request-only authority and must not cross back"
         );
-    }
-
-    #[test]
-    fn a_forced_command_refuses_process_creation_before_mutation() {
-        let refusal = standalone_creation_refusal(true, CreationAuthority::Withheld)
-            .expect("forced command must refuse standalone creation");
-        assert_eq!(refusal.code, ErrorCode::AuthorizationDenied);
-        assert!(standalone_creation_refusal(false, CreationAuthority::Withheld).is_none());
-    }
-
-    /// The widening is the operator's, and it is the only thing that lifts the
-    /// refusal — a forced command without `--allow-create` still refuses, and a
-    /// hand invocation was never refused in the first place.
-    #[test]
-    fn a_forced_command_creates_only_when_the_line_grants_it() {
-        assert!(standalone_creation_refusal(true, CreationAuthority::Granted).is_none());
-        assert!(standalone_creation_refusal(false, CreationAuthority::Granted).is_none());
-        assert!(standalone_creation_refusal(true, CreationAuthority::Withheld).is_some());
-    }
-
-    #[test]
-    fn a_forced_command_refuses_session_lifetime_mutation_before_opening_the_catalog() {
-        let refusal =
-            session_mutation_refusal(true).expect("forced command must refuse abandonment");
-        assert_eq!(refusal.code, ErrorCode::AuthorizationDenied);
-        assert!(session_mutation_refusal(false).is_none());
     }
 
     #[test]

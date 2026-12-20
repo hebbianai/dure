@@ -19,15 +19,17 @@ import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { installAgentRestWatch } from "@/lib/agents/agentRestWatch";
 import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgentRuntimeWatch";
+import { installAccountServersLeft } from "@/lib/agents/accountServersLeft";
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
 import { installAgentRunNameRuntime } from "@/lib/agents/agentRunNameRuntime";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
-import { installAutomaticManagedRehostService } from "@/lib/sessions/managed/automaticManagedRehostService";
+import { installAutomaticManagedRebootRecoveryService } from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
 import { installAutomaticManagedShellService } from "@/lib/sessions/managed/automaticManagedShellService";
 import { startBackendCompatibilityWatch } from "@/lib/platform/backendCompatibilityStore";
-import { resumeInterruptedQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchRun";
+import { startPreviousBackendWatch } from "@/lib/platform/previousBackend";
+import { followQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchRun";
 import { resumeInterruptedSpawnSagas } from "@/lib/sessions/launch/spawnResume";
 import { resumeInterruptedDelegateOnceIntents } from "@/lib/workflows/delegateOnceRuntime";
 import { installDeferredCredentialSwitchWatch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
@@ -45,7 +47,6 @@ import { scheduleIdlePrefetch } from "@/lib/editor/editorChunkPrefetch";
 import { installPaneShortcuts } from "@/lib/workspace/pane/paneShortcuts";
 import { startFocusCtxBroadcast } from "@/lib/scm/focusCtxBroadcast";
 import { startSelectedAccountPublication } from "@/lib/agents/selectedAccountPublication";
-import { startGitStatusPoller } from "@/lib/scm/status/gitStatusPoller";
 import { returnPopoutPanels } from "@/lib/workspace/window/popout";
 import { installHmuxControlPlaneCensusRuntime } from "@/lib/hmux/identity/hmuxControlPlaneCensusRuntime";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
@@ -91,21 +92,24 @@ import {
 import { withdrawMainWindowFacts } from "@/lib/workspace/window/mainWindowMirror";
 import { useStore } from "@/store";
 import { useCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
-import { useHubFileDiff } from "@/components/hub/useHubFileDiff";
-import { useHubGitStatus } from "@/components/hub/useHubGitStatus";
+import { HubSessionBridge } from "@/components/hub/HubSessionBridge";
 import { useFleetHmuxCurrency } from "@/components/hub/useFleetHmuxCurrency";
 import { useHubResume } from "@/components/hub/useHubResume";
 import { useHubLaunchOffer } from "@/components/hub/useHubLaunchOffer";
-import { useHubSidebarLayout } from "@/components/hub/useHubSidebarLayout";
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
 import { useHubSessionAccount } from "@/components/hub/useHubSessionAccount";
 import { useHubAgentSetting } from "@/components/hub/useHubAgentSetting";
-import { hubPublishLaunchOffer, hubSetSidebarLayout } from "@/lib/ipc/system";
+import { hubPublishLaunchOffer } from "@/lib/ipc/system";
 
 function useBackendCompatibility() {
   // 일회성 검사가 아니라 주기 감시 — dev에선 프론트만 리로드되어 skew가
   // 나중에 생기고, 그 상태의 연결 오류는 원인 불명으로 보인다 (bd 5hc).
   useEffect(() => (isMainWindow() ? startBackendCompatibilityWatch() : undefined), []);
+}
+
+function usePreviousBackend() {
+  // Every full window shows its chip and its row in Settings → Backends.
+  useEffect(() => startPreviousBackendWatch(), []);
 }
 
 function useHmuxControlPlaneCensus() {
@@ -124,11 +128,6 @@ function useAgentTracker() {
 /** Runs started while this app is closed use the accounts selected here. */
 function useSelectedAccountPublication() {
   useEffect(() => (isMainWindow() ? startSelectedAccountPublication() : undefined), []);
-}
-
-/** Source-control hints run one worktree at a time, outside presentation work. */
-function useGitPoller() {
-  useEffect(() => (isMainWindow() ? startGitStatusPoller() : undefined), []);
 }
 
 /** Cmd/Ctrl+, → 설정 열기 (macOS 표준 관례). Sidebar가 settingsBus 요청을
@@ -177,21 +176,16 @@ export default function App() {
 
   useAgentTracker();
   useBackendCompatibility();
+  usePreviousBackend();
   useProviderLaunchDefaultsProjection();
   useSelectedAccountPublication();
-  // 사이드바 묶음을 허브에게 알린다. 사이드바 컴포넌트가 아니라 여기 거는 이유는
-  // 접어 둔 채로 세션을 옮긴 사람의 폰이 옛 묶음을 계속 보게 되기 때문이다.
-  useHubSidebarLayout(hubSetSidebarLayout);
   useHubLaunchOffer(hubPublishLaunchOffer);
   useHubStartAgent();
   useHubSessionAccount();
   useHubAgentSetting();
-  useHubGitStatus();
-  useHubFileDiff();
   useFleetHmuxCurrency();
   useHubResume();
   useHmuxControlPlaneCensus();
-  useGitPoller();
   useTerminalFontShortcut();
   useClosePaneShortcut();
   useDesignModeShortcut();
@@ -316,7 +310,7 @@ export default function App() {
     if (!isMainWindow()) return;
     void resumeInterruptedSpawnSagas();
     void resumeInterruptedDelegateOnceIntents();
-    void resumeInterruptedQuickDispatchIntents();
+    return followQuickDispatchIntents();
   }, []);
   // The main window projects app and agent-tooling updates without duplicating
   // installation authority in auxiliary windows.
@@ -337,6 +331,7 @@ export default function App() {
   // What each backend's account recovery does without a person feeds the
   // watcher too, so every window reads a sign-out recovery is moving alike.
   useEffect(() => installAgentRecoveryWaitRuntime(), []);
+  useEffect(() => installAccountServersLeft(), []);
   // How far the person has read each agent's results, shared with the phone
   // through each agent's backend (#2056): every window writes what it
   // acknowledges and reads what the others did.
@@ -359,11 +354,11 @@ export default function App() {
     if (!isMainWindow()) return;
     return installAgentRunNameRuntime();
   }, []);
-  // 구형 managed Host는 exact idle/off-screen generation만 메인 창 한 곳에서
-  // journal-first로 점진 교체한다. credential switch와 visible pane은 제외된다.
+  // Local Agents whose Host is gone (after a reboot) are restored in the
+  // visible Spaces from the one main window; the rest wait for Restore all.
   useEffect(() => {
     if (!isMainWindow()) return;
-    return installAutomaticManagedRehostService();
+    return installAutomaticManagedRebootRecoveryService();
   }, []);
   // Dure가 만든 구형 standalone 일반 shell은 off-screen + idle 상태에서만
   // managed local-shell로 승격한다. 외부/imported standalone은 건드리지 않는다.
@@ -392,7 +387,7 @@ export default function App() {
   // 살려 재전환을 즉시 처리하고, 아직 방문하지 않은 인접 화면만 idle에 준비한다.
   // 창 최상단 한 줄이 chrome 전용이다 — 워드마크·사이드바 토글에 이어 데스크탑
   // 탭까지 그 줄이 담고(2070:32171), 워크스페이스는 그 아래에서 시작한다.
-  return (
+  const shell = (
     <div
       key={lang}
       className={cn(
@@ -503,6 +498,9 @@ export default function App() {
               {mainView === "channels" && <TeamChannelsMainArea />}
               {/* Brief toasts centre on the workspace, not the window. */}
               <BriefToasts className="absolute inset-x-0 bottom-4" />
+              {/* Here for its line about starting agents, which stands over
+                  the content and never over the sidebar. */}
+              <LazyQuickDispatchOverlay />
             </main>
           </div>
         </div>
@@ -511,7 +509,6 @@ export default function App() {
       <TeamFlowsDialogsHost />
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />
-      <LazyQuickDispatchOverlay />
       <LazyFeedbackDialog />
       <Toaster brief={false} />
       {/* dev 게이트를 두지 않는다 — 내 앱을 열어 짚는 경로(B단계)는 프로덕션
@@ -519,5 +516,12 @@ export default function App() {
           useDesignModeShortcut에서 dev로 막는다. */}
       <DesignModeLayer />
     </div>
+  );
+
+  return (
+    <>
+      {shell}
+      <HubSessionBridge />
+    </>
   );
 }

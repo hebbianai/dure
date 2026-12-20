@@ -47,7 +47,7 @@
 use std::time::{Duration, Instant};
 
 use super::TerminalReplay;
-use super::agent_runtime::{PendingControllerInput, SubmittedInput};
+use super::agent_runtime::PendingControllerInput;
 use super::turnless_submit::{Standing, SubmitNote};
 use crate::local_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle};
 
@@ -101,6 +101,7 @@ impl TerminalReplay {
         let Some(SubmitNote {
             busy_reports: noted,
             standing: Standing::BeforeItsPrompt(brief),
+            ..
         }) = &mut self.submit_note
         else {
             return;
@@ -178,7 +179,14 @@ impl TerminalReplay {
                 Some(rested_since) if self.unread_brief().is_some() => rested_since,
                 Some(_) => return false,
             },
-            Some(Standing::Rested { brief_at: None, .. }) | None => return false,
+            Some(
+                Standing::Rested { brief_at: None, .. }
+                | Standing::InDialog { .. }
+                | Standing::BesideWork { .. },
+            )
+            | None => {
+                return false;
+            }
         };
         now.saturating_duration_since(since) < BRIEF_ENTER_HOLD
     }
@@ -214,8 +222,10 @@ impl TerminalReplay {
     fn unacknowledged_standing(&self) -> Option<&Standing> {
         let note = self.submit_note.as_ref()?;
         (note.busy_reports == self.program_status.busy_reports()
-            && self.pending_controller_input
-                == PendingControllerInput::Submitted(SubmittedInput::Prompt))
+            && matches!(
+                self.pending_controller_input,
+                PendingControllerInput::Submitted(submit) if submit.may_be_a_prompt()
+            ))
         .then_some(&note.standing)
     }
 }

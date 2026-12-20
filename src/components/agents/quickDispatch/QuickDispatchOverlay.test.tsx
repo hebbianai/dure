@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => {
 		newId: vi.fn(() => "qd_1"),
 		read: vi.fn(() => journal.intents),
 		run: vi.fn().mockResolvedValue(undefined),
+		retry: vi.fn().mockResolvedValue(undefined),
 		saveRemote: vi.fn().mockResolvedValue(["/tmp/remote/image.png"]),
 		saveAttachments: vi.fn().mockResolvedValue([]),
 		homeDir: vi.fn(),
@@ -43,13 +44,11 @@ const mocks = vi.hoisted(() => {
 		openFolder: vi.fn(),
 		catalog: vi.fn().mockResolvedValue({ models: [] }),
 		checkForUpdates: vi.fn(),
-		paste: vi.fn(),
 		repositoryStatus: vi.fn(),
 	};
 });
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.openFolder }));
 vi.mock("@/lib/files/sessionFileTransfer", () => ({ saveSessionFiles: mocks.saveRemote }));
-vi.mock("@/lib/platform/clipboardImagePaste", () => ({ resolvePaste: mocks.paste }));
 vi.mock("@/lib/ipc/providerCatalog", () => ({
 	readProviderCatalog: mocks.catalog,
 }));
@@ -62,10 +61,13 @@ vi.mock("@/lib/agents/quickDispatch/quickDispatchIntent", async (orig) => ({
 	beginQuickDispatchIntent: (input: never) => mocks.begin(input),
 	completeQuickDispatchIntent: (intentId: string) => mocks.complete(intentId),
 	newQuickDispatchIntentId: () => mocks.newId(),
-	readQuickDispatchIntents: () => mocks.read(),
+}));
+vi.mock("@/lib/agents/quickDispatch/useQuickDispatchIntents", () => ({
+	useQuickDispatchIntents: () => ({ intents: mocks.read(), nowMs: Date.now() }),
 }));
 vi.mock("@/lib/agents/quickDispatch/quickDispatchRun", () => ({
 	runQuickDispatch: (intent: never) => mocks.run(intent),
+	retryQuickDispatch: (intentId: string) => mocks.retry(intentId),
 }));
 vi.mock("@/lib/ipc/system", async (orig) => ({
 	...(await orig<object>()),
@@ -79,6 +81,7 @@ vi.mock("@/lib/ipc/git", async (orig) => ({
 
 import { QuickDispatchOverlay } from "@/components/agents/quickDispatch/QuickDispatchOverlay";
 import { useStore } from "@/store";
+import { pastedPicture, pastedPictureLater } from "@/test/webkitPaste";
 
 const repo: Project = {
 	id: "project-repo",
@@ -262,11 +265,10 @@ describe("QuickDispatchOverlay", () => {
 
 	it("accepts an image-only request before any project has been registered", async () => {
 		useStore.setState({ projects: [] });
-		mocks.paste.mockResolvedValueOnce({ kind: "image", dataB64: "QUJD", ext: "png" });
 		mocks.saveAttachments.mockResolvedValueOnce(["/saved/image.png"]);
 		render(<QuickDispatchOverlay open onClose={vi.fn()} />);
-		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
-		await screen.findByText(/pasted-.*\.png/);
+		fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+		await screen.findByText("image.png");
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		await waitFor(() => expect(mocks.run).toHaveBeenCalledOnce());
 		expect(mocks.begin).toHaveBeenCalledWith(expect.objectContaining({
@@ -332,24 +334,22 @@ describe("QuickDispatchOverlay", () => {
 	});
 
 	it("waits for an in-flight image paste before dispatching text", async () => {
-		let finish!: (value: { kind: string; dataB64: string; ext: string }) => void;
-		mocks.paste.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+		const later = pastedPictureLater();
 		mocks.saveAttachments.mockResolvedValueOnce(["/saved/image.png"]);
 		render(<QuickDispatchOverlay open onClose={vi.fn()} prefill={{ projectId: repo.id, promptText: "Describe this image", typedName: "" }} />);
-		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
+		fireEvent.paste(screen.getByRole("textbox"), later.paste);
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
-		await act(async () => { finish({ kind: "image", dataB64: "QUJD", ext: "png" }); });
+		await act(async () => { later.finish(); });
 		expect(mocks.begin).toHaveBeenCalledTimes(1);
 		expect(mocks.begin.mock.calls[0][0]).toMatchObject({ promptText: "Describe this image", attachmentPaths: ["/saved/image.png"] });
 	});
 
 	it("repeated Enter saves an attached submission only once", async () => {
-		mocks.paste.mockResolvedValueOnce({ kind: "image", dataB64: "QUJD", ext: "png" });
 		let finish!: (value: string[]) => void;
 		mocks.saveAttachments.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
 		render(<QuickDispatchOverlay open onClose={vi.fn()} />);
-		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
-		await screen.findByText(/pasted-.*\.png/);
+		fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+		await screen.findByText("image.png");
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		await act(async () => { finish(["/saved/image.png"]); });
@@ -358,19 +358,18 @@ describe("QuickDispatchOverlay", () => {
 	});
 
 	it.each(["paste", "save"])("cancels %s submission across close and reopen", async (stage) => {
-		let finishPaste!: (value: { kind: string; dataB64: string; ext: string }) => void;
+		const later = pastedPictureLater();
 		let finishSave!: (value: string[]) => void;
-		mocks.paste.mockReturnValueOnce(new Promise((resolve) => { finishPaste = resolve; }));
 		mocks.saveAttachments.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve; }));
 		const onClose = vi.fn();
 		const view = render(<QuickDispatchOverlay open onClose={onClose} prefill={{ promptText: "Describe", projectId: repo.id, typedName: "" }} />);
-		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
-		if (stage === "save") await act(async () => { finishPaste({ kind: "image", dataB64: "QUJD", ext: "png" }); });
+		fireEvent.paste(screen.getByRole("textbox"), later.paste);
+		if (stage === "save") await act(async () => { later.finish(); });
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		view.rerender(<QuickDispatchOverlay open={false} onClose={onClose} />);
 		view.rerender(<QuickDispatchOverlay open onClose={onClose} />);
 		await act(async () => {
-			if (stage === "paste") finishPaste({ kind: "image", dataB64: "QUJD", ext: "png" });
+			if (stage === "paste") later.finish();
 			else finishSave(["/saved/image.png"]);
 		});
 		expect(mocks.begin).not.toHaveBeenCalled();
@@ -394,11 +393,10 @@ describe("QuickDispatchOverlay", () => {
 	});
 
 	it("keeps a failed attachment save retryable without sending twice", async () => {
-		mocks.paste.mockResolvedValueOnce({ kind: "image", dataB64: "QUJD", ext: "png" });
 		mocks.saveAttachments.mockRejectedValueOnce(new Error("disk unavailable")).mockResolvedValueOnce(["/saved/image.png"]);
 		render(<QuickDispatchOverlay open onClose={vi.fn()} />);
-		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
-		await screen.findByText(/pasted-.*\.png/);
+		fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+		await screen.findByText("image.png");
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		await screen.findByText("Error: disk unavailable");
 		expect(mocks.begin).not.toHaveBeenCalled();
@@ -440,8 +438,7 @@ describe("QuickDispatchOverlay", () => {
 			saved = () => resolve({ schemaVersion: 1, intentId: "qd_1", createdAtMs: 0, state: "pending" });
 		}) as never);
 		const onClose = vi.fn();
-		const onDispatched = vi.fn();
-		const view = render(<QuickDispatchOverlay open onClose={onClose} onDispatched={onDispatched} prefill={{ projectId: repo.id, promptText: "Review this", typedName: "" }} />);
+		const view = render(<QuickDispatchOverlay open onClose={onClose} prefill={{ projectId: repo.id, promptText: "Review this", typedName: "" }} />);
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		await waitFor(() => expect(mocks.begin).toHaveBeenCalledOnce());
 		expect(mocks.run).not.toHaveBeenCalled();
@@ -449,7 +446,6 @@ describe("QuickDispatchOverlay", () => {
 		await act(async () => saved());
 
 		expect(mocks.run).toHaveBeenCalledOnce();
-		expect(onDispatched).toHaveBeenCalledOnce();
 		expect(onClose).not.toHaveBeenCalled();
 	});
 
@@ -484,22 +480,20 @@ describe("QuickDispatchOverlay", () => {
 	});
 
 	it.each([{ shiftKey: true }, { isComposing: true }])("does not queue modified Enter during image capture (%j)", async (modifiers) => {
-		let finish!: (value: { kind: string; dataB64: string; ext: string }) => void;
-		mocks.paste.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+		const later = pastedPictureLater();
 		render(<QuickDispatchOverlay open onClose={vi.fn()} prefill={{ promptText: "Describe", projectId: repo.id, typedName: "" }} />);
-		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
+		fireEvent.paste(screen.getByRole("textbox"), later.paste);
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", ...modifiers });
-		await act(async () => { finish({ kind: "image", dataB64: "QUJD", ext: "png" }); });
+		await act(async () => { later.finish(); });
 		expect(mocks.begin).not.toHaveBeenCalled();
 	});
 
 	it("keeps the draft when a queued image capture cannot be read", async () => {
-		let finish!: (value: null) => void;
-		mocks.paste.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+		const later = pastedPictureLater();
 		render(<QuickDispatchOverlay open onClose={vi.fn()} prefill={{ promptText: "Describe", projectId: repo.id, typedName: "" }} />);
-		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
+		fireEvent.paste(screen.getByRole("textbox"), later.paste);
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
-		await act(async () => { finish(null); });
+		await act(async () => { later.fail(); });
 		expect(screen.getByText(t("files.transfer.infoUnreadable"))).toBeTruthy();
 		expect(mocks.begin).not.toHaveBeenCalled();
 		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Describe");
@@ -581,26 +575,24 @@ describe("QuickDispatchOverlay", () => {
 	});
 
 	it("retires a pending paste when the overlay closes before reopening", async () => {
-		let finish!: (value: { kind: string; dataB64: string; ext: string }) => void;
-		mocks.paste.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+		const later = pastedPictureLater();
 		const onClose = vi.fn();
 		const view = render(<QuickDispatchOverlay open onClose={onClose} />);
-		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
+		fireEvent.paste(screen.getByRole("textbox"), later.paste);
 		view.rerender(<QuickDispatchOverlay open={false} onClose={onClose} />);
-		await act(async () => { finish({ kind: "image", dataB64: "QUJD", ext: "png" }); });
+		await act(async () => { later.finish(); });
 		view.rerender(<QuickDispatchOverlay open onClose={onClose} />);
-		expect(screen.queryByText(/pasted-.*\.png/)).toBeNull();
+		expect(screen.queryByText("image.png")).toBeNull();
 	});
 
 	it("retains a pasted attachment for the existing journaled submission", async () => {
-		mocks.paste.mockResolvedValueOnce({ kind: "image", dataB64: "QUJD", ext: "png" });
 		mocks.saveAttachments.mockResolvedValueOnce(["/saved/image.png"]);
 		render(<QuickDispatchOverlay open onClose={vi.fn()} />);
-		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
-		await screen.findByText(/pasted-.*\.png/);
+		fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+		await screen.findByText("image.png");
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		await waitFor(() => expect(mocks.begin).toHaveBeenCalledTimes(1));
-		expect(mocks.saveAttachments).toHaveBeenCalledWith("qd_1", [{ fileName: expect.stringMatching(/pasted-.*\.png/), dataB64: "QUJD" }]);
+		expect(mocks.saveAttachments).toHaveBeenCalledWith("qd_1", [{ fileName: "image.png", dataB64: "QUJD" }]);
 		expect(mocks.begin.mock.calls[0][0]).toMatchObject({ promptText: "", attachmentPaths: ["/saved/image.png"] });
 	});
 	it.each(["basic", "pro"] as const)("keeps advanced choices and the draft across collapse in %s mode", async (interfaceMode) => {
@@ -812,14 +804,7 @@ describe("QuickDispatchOverlay", () => {
 
 	it("Enter records the intent, closes, and starts the run", async () => {
 		const onClose = vi.fn();
-		const onDispatched = vi.fn();
-		render(
-			<QuickDispatchOverlay
-				open
-				onClose={onClose}
-				onDispatched={onDispatched}
-			/>,
-		);
+		render(<QuickDispatchOverlay open onClose={onClose} />);
 		fireEvent.change(screen.getByRole("textbox"), {
 			target: { value: "fix the flicker" },
 		});
@@ -829,10 +814,6 @@ describe("QuickDispatchOverlay", () => {
 			promptText: "fix the flicker",
 			accountId: null,
 		});
-		// The dispatched acknowledgment fires only once the intent is durable,
-		// so the launcher's confirmation pill can never announce a submit that
-		// was rejected before journaling.
-		expect(onDispatched).toHaveBeenCalled();
 		expect(onClose).toHaveBeenCalled();
 		expect(mocks.run).toHaveBeenCalled();
 	});
@@ -987,14 +968,14 @@ describe("QuickDispatchOverlay", () => {
 			state,
 		};
 		mocks.journal.intents = [pending];
-		mocks.run.mockImplementationOnce(async () => {
+		mocks.retry.mockImplementationOnce(async () => {
 			mocks.journal.intents = [];
 		});
 
 		render(<QuickDispatchOverlay open onClose={vi.fn()} />);
 		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
 
-		await waitFor(() => expect(mocks.run).toHaveBeenCalledWith(pending));
+		await waitFor(() => expect(mocks.retry).toHaveBeenCalledWith(pending.intentId));
 		expect(mocks.begin).not.toHaveBeenCalled();
 		expect(mocks.newId).not.toHaveBeenCalled();
 		await waitFor(() =>
@@ -1009,7 +990,7 @@ describe("QuickDispatchOverlay", () => {
 			uiPrefs: { ...state.uiPrefs, defaultProvider: "codex" as const },
 		}));
 		const { unmount } = render(
-			<QuickDispatchOverlay open onClose={vi.fn()} onDispatched={vi.fn()} />,
+			<QuickDispatchOverlay open onClose={vi.fn()} />,
 		);
 		// The picker trigger shows the selected provider's label; the dropdown
 		// items are not in the DOM until opened, so this text is the trigger.
@@ -1020,7 +1001,7 @@ describe("QuickDispatchOverlay", () => {
 			uiPrefs: { ...state.uiPrefs, defaultProvider: undefined },
 		}));
 		render(
-			<QuickDispatchOverlay open onClose={vi.fn()} onDispatched={vi.fn()} />,
+			<QuickDispatchOverlay open onClose={vi.fn()} />,
 		);
 		expect(screen.getByText("Claude Code")).toBeTruthy();
 	});
@@ -1083,11 +1064,10 @@ it("uploads SSH attachments and preserves explicit remote model and effort", asy
  const host = { id: "remote", name: "Build", host: "build.test", user: "dev", port: 22, auth: "auto" as const };
  const remote = { ...repo, id: "remote-project", kind: "ssh" as const, sshHostId: host.id };
  useStore.setState({ projects: [remote], sshHosts: [host], focusCtx: { source: "ssh", hostId: host.id, cwd: "/repo", label: "remote" } });
- mocks.paste.mockResolvedValueOnce({ kind: "image", dataB64: "QUJD", ext: "png" });
  render(<QuickDispatchOverlay open onClose={() => {}} />);
  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Remote task" } });
- fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
- await screen.findByText(/pasted-.*\.png/);
+ fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+ await screen.findByText("image.png");
  fireEvent.click(screen.getByRole("button", { name: t("common.advanced") }));
  for (const [key, value] of [["agents.quickDispatch.modelLabel", "provider/model"], ["agents.quickDispatch.effortLabel", "high"]] as const) {
   fireEvent.click(screen.getByRole("button", { name: new RegExp(t(key)) }));
@@ -1213,7 +1193,7 @@ it("omits Try again for a failed dispatch whose agent already started with an un
 			doNotReplay: true,
 		},
 	};
-	mocks.read.mockReturnValueOnce([baseFailed]);
+	mocks.journal.intents = [baseFailed];
 	const { unmount } = render(<QuickDispatchOverlay open onClose={vi.fn()} />);
 	expect(screen.getByRole("alert").textContent).toContain(
 		"agent_spawn_prompt_behind_workspace_trust",
@@ -1224,7 +1204,7 @@ it("omits Try again for a failed dispatch whose agent already started with an un
 	).toBeTruthy();
 	unmount();
 
-	mocks.read.mockReturnValueOnce([
+	mocks.journal.intents = [
 		{
 			...baseFailed,
 			intentId: "qd_22222222222222222222222222222222",
@@ -1234,7 +1214,7 @@ it("omits Try again for a failed dispatch whose agent already started with an un
 				atMs: 3,
 			},
 		},
-	]);
+	];
 	render(<QuickDispatchOverlay open onClose={vi.fn()} />);
 	expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
 });

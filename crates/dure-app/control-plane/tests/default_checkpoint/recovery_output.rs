@@ -120,3 +120,15 @@ process.exitCode = await runBackendReconcileFromCli({
         }
     }
 }
+
+/// Polls `read` until it answers `Some`, or fails after `limit`.
+pub(super) fn until<T>(limit: Duration, what: &str, mut read: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(value) = read() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(25));
+    }
+}

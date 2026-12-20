@@ -209,6 +209,40 @@ fn decoder_ignores_unknown_additive_protobuf_fields() {
     assert_eq!(decoded.record.state_revision, 47);
 }
 
+/// A Host and an app update on their own, so either may be the older one.
+#[test]
+fn a_reduced_frame_differs_only_by_a_field_an_older_app_ignores() {
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct FrameOfAnOlderApp {
+        #[prost(uint32, tag = "3")]
+        canonical_columns: u32,
+        #[prost(uint32, tag = "4")]
+        viewport_rows: u32,
+    }
+
+    let mut record = viewport_frame_record();
+    let whole = frame_mut(&mut record).encode_to_vec();
+    frame_mut(&mut record).content_reduced = true;
+    let reduced = frame_mut(&mut record).encode_to_vec();
+
+    let mut added = Vec::new();
+    encode_key(24, WireType::Varint, &mut added);
+    encode_varint(1, &mut added);
+    assert_eq!(reduced, [whole.as_slice(), &added].concat());
+    assert_eq!(
+        FrameOfAnOlderApp::decode(reduced.as_slice()).unwrap(),
+        FrameOfAnOlderApp::decode(whole.as_slice()).unwrap()
+    );
+
+    let decoded = decode_record(&encode_record(1, &record).unwrap()).unwrap();
+    assert_eq!(decoded.record, record);
+    let Some(terminal_state_record::Body::ViewportFrame(older_host)) = viewport_frame_record().body
+    else {
+        panic!("the record is a viewport frame");
+    };
+    assert!(!older_host.content_reduced);
+}
+
 #[test]
 fn semantic_caps_reject_oversized_epoch_after_bounded_decode() {
     let mut record = decode_record(VIEWPORT_PART_0).unwrap().record;

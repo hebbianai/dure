@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
-import { LOCAL_PROFILE_ID } from "../cli/lib/local-backend.mjs";
+import { LOCAL_PROFILE_ID } from "../cli/lib/local-backend-profile.mjs";
 
 // The app's sidebar names a chat agent's backend by the profile this CLI
 // recorded. The backend's phone hub answers for its own profile itself and asks

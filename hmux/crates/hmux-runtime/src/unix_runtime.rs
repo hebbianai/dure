@@ -502,6 +502,7 @@ fn run() -> Result<()> {
                         MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
                         MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
                         hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
+                        hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
                     ],
                 }),
             )?;
@@ -1387,44 +1388,27 @@ fn continue_reserved_managed_stop(
     let target_lifetime = found.manifest.common().lifetime.clone();
     let target_generation = found.manifest.generation();
     let catalog = LocalSessionCatalog::new(discovery_root);
-    let (requested_outcome, stop_error) = match &found.manifest {
+    let (outcome, stop_error) = match &found.manifest {
         DiscoveryManifest::Ready(ready) => {
             let session = LocalSession::from_manifest(found.manifest.clone())
                 .map_err(managed_stop_outcome_unknown)?;
-            let stop_error = match session.managed_attach_authorization_proof() {
-                Ok(proof) => match request.expected_conversation() {
-                    Some(expected_conversation) => session
-                        .stop_managed_fenced_with_proof(
-                            &catalog,
-                            proof,
-                            Duration::from_secs(5),
-                            expected_conversation,
-                            request.expected_quiescence(),
-                        )
-                        .err(),
-                    None => match request.expected_quiescence() {
-                        Some(expected) => session
-                            .stop_managed_quiescent_with_proof(
-                                &catalog,
-                                proof,
-                                Duration::from_secs(5),
-                                expected,
-                            )
-                            .err(),
-                        None => session
-                            .stop_managed_with_proof(&catalog, proof, Duration::from_secs(5))
-                            .err(),
-                    },
-                },
-                Err(error) => Some(error),
+            let stop = session
+                .managed_attach_authorization_proof()
+                .and_then(|proof| {
+                    session.stop_managed_request_with_proof(
+                        &catalog,
+                        proof,
+                        Duration::from_secs(5),
+                        request,
+                    )
+                });
+            let (outcome, stop_error) = match stop {
+                Ok(outcome) => (outcome, None),
+                Err(error) => (ManagedStopOutcome::AlreadyExited, Some(error)),
             };
-            if let Some(error) = stop_error
-                .as_ref()
-                .filter(|_| {
-                    request.expected_quiescence().is_some()
-                        || request.expected_conversation().is_some()
-                })
-            {
+            if let Some(error) = stop_error.as_ref().filter(|_| {
+                request.expected_quiescence().is_some() || request.expected_conversation().is_some()
+            }) {
                 if error.is_definitive_managed_stop_refusal() {
                     return Err(refuse_managed_stop_intent(&mut intent, request, error));
                 }
@@ -1439,7 +1423,7 @@ fn continue_reserved_managed_stop(
                     return Err(managed_stop_outcome_unknown(error));
                 }
             }
-            (ManagedStopOutcome::Stopped, stop_error)
+            (outcome, stop_error)
         }
         DiscoveryManifest::Exited(_) => (ManagedStopOutcome::AlreadyExited, None),
         DiscoveryManifest::Starting(_) => {
@@ -1476,7 +1460,7 @@ fn continue_reserved_managed_stop(
                 .map_err(managed_stop_outcome_unknown)?;
         }
     }
-    if requested_outcome == ManagedStopOutcome::Stopped {
+    if matches!(found.manifest, DiscoveryManifest::Ready(_)) {
         inject_managed_stop_fault("after_provider_stop");
     }
     let descriptor = catalog.find(&SessionSelector::new(
@@ -1519,14 +1503,6 @@ fn continue_reserved_managed_stop(
             "managed provider process-session cleanup is incomplete",
         ));
     }
-    let outcome = if stop_error.is_some() {
-        // The provider may cross Ready -> Exited between discovery and the
-        // stop frame. Exact generation equality above makes that race an
-        // idempotent already-exited success, never a different lifetime.
-        ManagedStopOutcome::AlreadyExited
-    } else {
-        requested_outcome
-    };
     let receipt = ManagedStopReceipt::from_request(request, outcome, exit_reason)
         .map_err(managed_stop_outcome_unknown)?;
     intent
@@ -2557,6 +2533,8 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     {
         session_host.observe_direct_agent_launch(&fence)?;
     }
+    session_host
+        .recognize_open_reviews(&fence, dure_provider_hooks::program_status::is_open_review)?;
     if first_run_prompt::unanswered(
         &packet.provider_id,
         &packet.first_run_prompts,
@@ -3263,7 +3241,11 @@ impl ServerState {
         // never through socket I/O. Taking it before the state transition makes
         // attach admission and termination one linearizable boundary.
         let _attach = lock_attach_gate(&self.attach_gate);
-        if self.termination_requested.load(Ordering::Acquire) {
+        // A standalone request may join an existing termination. A managed
+        // stop must win admission itself, even without a quiescence fence.
+        if request == ProviderTermination::StandaloneClientRequest
+            && self.termination_requested.load(Ordering::Acquire)
+        {
             drop(_attach);
             drop(_transition);
             let _barrier = self.termination_barrier.lock();
@@ -3297,17 +3279,9 @@ impl ServerState {
         }
         let attach = lock_attach_gate(&self.attach_gate);
         if self.termination_requested.load(Ordering::Acquire) {
-            drop(attach);
-            drop(transition);
-            let _barrier = self
-                .termination_barrier
-                .lock()
-                .map_err(|_| OperationReceiptReason::ResourceLimit)?;
-            return self
-                .termination_barrier_complete
-                .load(Ordering::Acquire)
-                .then_some(())
-                .ok_or(OperationReceiptReason::HostExiting);
+            // Another request owns termination. Its barrier says nothing
+            // about the fences on this request.
+            return Err(OperationReceiptReason::HostExiting);
         }
 
         // A pending compound input is not a quiescent boundary. Refuse the
@@ -5462,6 +5436,7 @@ fn client_read_loop(
                             record_id,
                             &record,
                             admission,
+                            &mut || reader.peer_closed(),
                         )?;
                         let release_resize_frame = matches!(
                             receipt.body.as_ref(),
@@ -5568,6 +5543,7 @@ fn client_read_loop(
                     permissions
                         .owns_control
                         .then_some(input.controller_generation),
+                    None,
                     None,
                 )?;
                 let (receipt_state, reason) =

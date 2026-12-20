@@ -25,6 +25,7 @@ import {
 	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { asRecord } from "@/lib/payloadGuards";
 import {
 	type RegisteredLoginReading,
 	registeredLoginReadings,
@@ -38,6 +39,37 @@ export const RECOVERY_BOUNDARY_CAPABILITY = "account_recovery.boundary.v1";
  * when asked. A backend without it refuses the request field. */
 const LOGIN_OBSERVATION_CAPABILITY = "account_recovery.login_observation.v1";
 
+/** An account whose folder has conversations of its own, and where those stay
+ * once a switch makes it share the person's. */
+export interface OwnConversations {
+	readonly profile: RecoveryProfile;
+	readonly keptFolder: string;
+	/** Files that will be in that folder only. */
+	readonly staysBehind: number;
+}
+
+function ownConversations(
+	value: unknown,
+	providerId: string,
+): OwnConversations[] | undefined {
+	if (!Array.isArray(value)) return;
+	const own: OwnConversations[] = [];
+	for (const entry of value) {
+		const { keptFolder, staysBehind = 0, ...rest } = asRecord(entry) ?? {};
+		const profile = parseRecoveryProfile(rest);
+		if (
+			profile?.providerId !== providerId ||
+			typeof keptFolder !== "string" ||
+			!keptFolder ||
+			!Number.isSafeInteger(staysBehind) ||
+			(staysBehind as number) < 0
+		)
+			return;
+		own.push({ profile, keptFolder, staysBehind: staysBehind as number });
+	}
+	return own;
+}
+
 export interface RecoverySettingsSnapshot {
 	providerId: string;
 	policy: RecoveryPolicy | null;
@@ -45,10 +77,36 @@ export interface RecoverySettingsSnapshot {
 	/** The registered logins Dure ran an Agent on; null from a backend that
 	 * predates the list, which says nothing either way. */
 	agentRan: RecoveryProfile[] | null;
+	/** The registered accounts that keep conversations of their own still;
+	 * null from a backend that predates sharing them. */
+	ownConversations: OwnConversations[] | null;
 	/** What the backend observed of each login on its host, by credential
 	 * generation; null unless asked for and served. */
 	logins: ReadonlyMap<string, RegisteredLoginReading> | null;
+	/** What people call each login, by credential generation (#2659); null
+	 * from a backend that keeps no names. The backend owns them: the app, the
+	 * CLI and the phone show these. */
+	names?: ReadonlyMap<string, string> | null;
 	routeAuthority: DureBackendRouteAuthorityV1;
+}
+
+/** The names a backend keeps, by credential generation: null when it keeps
+ * none, undefined when the list is malformed. */
+function loginNames(
+	value: unknown,
+): ReadonlyMap<string, string> | null | undefined {
+	if (value === undefined) return null;
+	if (!Array.isArray(value)) return;
+	const names = new Map<string, string>();
+	for (const entry of value) {
+		const named = asRecord(entry);
+		const generation = named?.credentialGeneration;
+		const name = named?.name;
+		if (typeof generation !== "string" || typeof name !== "string" || !name)
+			return;
+		names.set(generation, name);
+	}
+	return names;
 }
 
 /** A list of one provider's profiles, or undefined when any entry is not. */
@@ -121,11 +179,18 @@ export function createAccountRecoveryClient(
 				response.result.agentRan === undefined
 					? null
 					: providerProfiles(response.result.agentRan, providerId);
+			const own =
+				response.result.ownConversations === undefined
+					? null
+					: ownConversations(response.result.ownConversations, providerId);
+			const names = loginNames(response.result.names);
 			if (
 				policy === undefined ||
 				(policy && policy.providerId !== providerId) ||
 				!profiles ||
-				agentRan === undefined
+				agentRan === undefined ||
+				own === undefined ||
+				names === undefined
 			)
 				invalid();
 			return {
@@ -133,7 +198,9 @@ export function createAccountRecoveryClient(
 				policy,
 				profiles,
 				agentRan,
+				ownConversations: own,
 				logins: registeredLoginReadings(response.result),
+				names,
 				routeAuthority: response.routeAuthority,
 			};
 		},

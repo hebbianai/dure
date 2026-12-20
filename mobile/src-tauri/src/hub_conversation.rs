@@ -42,7 +42,7 @@ use dure_hub_protocol::agent_chat::{
 use dure_hub_protocol::allow::AllowShown;
 use dure_hub_protocol::background_work::{self, HubAgentBackgroundWorkResult};
 use dure_hub_protocol::conversation::{
-    self, ConversationCursor, ConversationError, ConversationRefusal, HubAgentPromptResult,
+    self, ConversationCursor, ConversationRefusal, HubAgentPromptResult,
     HubConversationImageResult, HubConversationTranscriptResult,
 };
 use dure_hub_protocol::frame::FrameError;
@@ -50,6 +50,7 @@ use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::prompt_image::{
     self, PromptImageError, PromptImageHeader, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
 };
+use dure_hub_protocol::versioned::DocumentError;
 use serde::Deserialize;
 use std::io::{Read, Write};
 
@@ -71,7 +72,7 @@ pub const DESKTOP_OUTDATED: &str = "agent_chat_desktop_outdated";
 /// its TLS stream sends no `close_notify`, so rustls reports the silent close
 /// as an unexpected end of file, which the frame reader names `Truncated` just
 /// as it names a connection lost half-way through a frame.
-struct Counted<'a, R> {
+pub(crate) struct Counted<'a, R> {
     inner: &'a mut R,
     read: usize,
 }
@@ -111,15 +112,15 @@ fn lost(error: impl std::fmt::Display) -> String {
     format!("The computer's answer was lost: {error}")
 }
 
-fn answer_error(error: &ConversationError) -> CommandError {
+fn answer_error(error: &DocumentError) -> CommandError {
     match error {
-        ConversationError::UnsupportedVersion { .. } => {
+        DocumentError::UnsupportedVersion { .. } => {
             command_error(VERSION_UNSUPPORTED, error.to_string())
         }
-        ConversationError::Frame(FrameError::TimedOut) => client_error(
-            &HubClientError::Unreachable("The computer did not answer in time".to_string()),
-        ),
-        ConversationError::Frame(_) => command_error("hub_protocol", error.to_string()),
+        DocumentError::Frame(FrameError::TimedOut) => client_error(&HubClientError::Unreachable(
+            "The computer did not answer in time".to_string(),
+        )),
+        DocumentError::Frame(_) => command_error("hub_protocol", error.to_string()),
     }
 }
 
@@ -129,17 +130,26 @@ fn ask_on_stream<'s, S: Read + Write, T>(
     stream: &'s mut S,
     token: &str,
     request: HubRequest,
-    read: impl FnOnce(&mut Counted<'s, S>) -> Result<T, ConversationError>,
-    error: impl FnOnce(&ConversationError) -> CommandError,
+    read: impl FnOnce(&mut Counted<'s, S>) -> Result<T, DocumentError>,
+    error: impl FnOnce(&DocumentError) -> CommandError,
 ) -> Result<T, CommandError> {
     hub_client::handshake_for(stream, token, request).map_err(|error| client_error(&error))?;
+    answer_on_stream(stream, read, error)
+}
+
+/// The answer to a question the computer already took. See [`ask_on_stream`].
+fn answer_on_stream<'s, S: Read, T>(
+    stream: &'s mut S,
+    read: impl FnOnce(&mut Counted<'s, S>) -> Result<T, DocumentError>,
+    error: impl FnOnce(&DocumentError) -> CommandError,
+) -> Result<T, CommandError> {
     let mut counted = Counted {
         inner: stream,
         read: 0,
     };
     match read(&mut counted) {
         Ok(result) => Ok(result),
-        Err(ConversationError::Frame(frame)) if closed_silently(&frame, counted.read) => {
+        Err(DocumentError::Frame(frame)) if closed_silently(&frame, counted.read) => {
             Err(no_answer())
         }
         Err(failure) => Err(error(&failure)),
@@ -156,7 +166,7 @@ fn write_on_stream<S: Read + Write, T>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
-    read: impl FnOnce(&mut S) -> Result<T, ConversationError>,
+    read: impl FnOnce(&mut S) -> Result<T, DocumentError>,
     unknown: impl FnOnce(String) -> T,
 ) -> Result<T, CommandError> {
     let framed = hello::encode_phone_hello_for(token, request)
@@ -169,6 +179,48 @@ fn write_on_stream<S: Read + Write, T>(
         return Ok(unknown(lost(error)));
     }
     Ok(read(stream).unwrap_or_else(|error| unknown(lost(error))))
+}
+
+/// One question on an open stream that says the rest of itself in a frame of
+/// its own after the greeting, as the greeting is small.
+pub(crate) fn framed_ask_on_stream<'s, S: Read + Write, T>(
+    stream: &'s mut S,
+    token: &str,
+    request: HubRequest,
+    framed: Result<Vec<u8>, FrameError>,
+    read: impl FnOnce(&mut Counted<'s, S>) -> Result<T, DocumentError>,
+) -> Result<T, CommandError> {
+    send_after_greeting(stream, token, request, framed)?;
+    answer_on_stream(stream, read, answer_error)
+}
+
+/// One write of that form. Until its frame is handed to the connection every
+/// failure is an error, as the computer does nothing on part of a frame. After
+/// it, a lost answer is `unknown`.
+pub(crate) fn framed_write_on_stream<S: Read + Write, T>(
+    stream: &mut S,
+    token: &str,
+    request: HubRequest,
+    framed: Result<Vec<u8>, FrameError>,
+    read: impl FnOnce(&mut S) -> Result<T, DocumentError>,
+    unknown: impl FnOnce(String) -> T,
+) -> Result<T, CommandError> {
+    send_after_greeting(stream, token, request, framed)?;
+    Ok(read(stream).unwrap_or_else(|error| unknown(lost(error))))
+}
+
+fn send_after_greeting<S: Read + Write>(
+    stream: &mut S,
+    token: &str,
+    request: HubRequest,
+    framed: Result<Vec<u8>, FrameError>,
+) -> Result<(), CommandError> {
+    let framed = framed.map_err(|error| command_error("hub_protocol", error.to_string()))?;
+    hub_client::handshake_for(stream, token, request).map_err(|error| client_error(&error))?;
+    stream
+        .write_all(&framed)
+        .and_then(|()| stream.flush())
+        .map_err(|error| client_error(&HubClientError::Unreachable(error.to_string())))
 }
 
 /// One transcript question on an open stream.
@@ -277,7 +329,7 @@ pub(crate) async fn with_stream<T: Send + 'static>(
 }
 
 /// Dial the computer behind `id` and run one exchange on the stream.
-async fn exchange<T: Send + 'static>(
+pub(crate) async fn exchange<T: Send + 'static>(
     app: &tauri::AppHandle,
     id: &str,
     run: impl FnOnce(&mut HubStream, &str) -> Result<T, CommandError> + Send + 'static,
@@ -588,7 +640,7 @@ fn agent_chat_timeline_on_stream<S: Read + Write>(
         request,
         agent_chat::read_timeline,
         |error| match error {
-            ConversationError::UnsupportedVersion { found }
+            DocumentError::UnsupportedVersion { found, .. }
                 if *found < agent_chat::HUB_AGENT_CHAT_VERSION =>
             {
                 command_error(
@@ -819,7 +871,7 @@ pub(crate) async fn answer_approval(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use dure_hub_protocol::conversation::{
         AgentPromptState, ConversationEntry, ConversationRole, TranscriptOutcome, TranscriptParts,
@@ -827,14 +879,14 @@ mod tests {
     use std::io::Cursor;
 
     /// What the desktop says, then what the stream does after it runs out.
-    struct Duplex {
+    pub(crate) struct Duplex {
         incoming: Cursor<Vec<u8>>,
         end: End,
-        written: Vec<u8>,
+        pub(crate) written: Vec<u8>,
     }
 
     #[derive(Clone, Copy)]
-    enum End {
+    pub(crate) enum End {
         /// A clean end of stream, as `close_notify` reads.
         Closed,
         /// The end rustls reports when the peer drops without `close_notify`.
@@ -844,7 +896,7 @@ mod tests {
     }
 
     impl Duplex {
-        fn new(incoming: Vec<u8>, end: End) -> Self {
+        pub(crate) fn new(incoming: Vec<u8>, end: End) -> Self {
             Self {
                 incoming: Cursor::new(incoming),
                 end,
@@ -877,7 +929,7 @@ mod tests {
         }
     }
 
-    fn ack() -> Vec<u8> {
+    pub(crate) fn ack() -> Vec<u8> {
         hello::encode_ack("device-1", "phone").expect("ack encodes")
     }
 

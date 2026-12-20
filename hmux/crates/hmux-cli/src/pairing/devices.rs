@@ -104,7 +104,12 @@ impl DeviceRegistry {
         let home = dirs::home_dir().ok_or_else(|| {
             CliError("pairing could not resolve a home directory for its device registry".into())
         })?;
-        Ok(home.join(".hmux").join("paired-devices.json"))
+        Ok(Self::path_in_home(&home))
+    }
+
+    /// Where an account whose home is `home` keeps the record.
+    pub(crate) fn path_in_home(home: &Path) -> PathBuf {
+        home.join(".hmux").join("paired-devices.json")
     }
 
     pub(crate) fn load(path: PathBuf) -> Result<Self, CliError> {

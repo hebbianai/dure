@@ -1,6 +1,6 @@
 use dure_app::{
     AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeNativeRehostCommitV1, AgentRuntimeSelectionV1,
+    AgentRuntimeDeferredTargetV1, AgentRuntimeNativeRehostCommitV1, AgentRuntimeSelectionV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
     AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionRepairRequestV1,
@@ -24,7 +24,7 @@ use crate::schema::{begin_immediate, finish_transaction};
 mod admission;
 pub(crate) mod request_replay;
 mod workspace_move;
-pub(crate) use admission::admit;
+pub(crate) use admission::{admit, commit_in_place};
 mod deferred;
 mod idle_candidates;
 pub(crate) use deferred::ensure_target_activation_on;
@@ -267,7 +267,40 @@ pub(crate) async fn advance_on(
         .await?;
     }
     update_transition(connection, &current, &next).await?;
+    if current.deferred_target == Some(AgentRuntimeDeferredTargetV1::WakeAfterStop)
+        && next.state == AgentRuntimeTransitionStateV1::SourceStopped
+    {
+        return grant_wake_after_stop(connection, next).await;
+    }
     Ok(next)
+}
+
+/// Every caller that records the stop of a hibernation admitted to wake
+/// after it gets the wake granted in the same transaction, through the one
+/// owner of wakes, a revision after the stop. A wake refused there leaves
+/// the stop recorded and the runtime asleep, where a person can still wake
+/// it; only a failed write undoes both.
+async fn grant_wake_after_stop(
+    connection: &mut SqliteConnection,
+    stopped: AgentRuntimeTransitionRecordV1,
+) -> Result<AgentRuntimeTransitionRecordV1, DomainStoreErrorV1> {
+    let granted = match stopped.wake_after_stop(stopped.updated_at_ms) {
+        Ok(request) => deferred::authorize_wake_on(connection, &stopped, &request).await,
+        Err(error) => Err(error),
+    };
+    match granted {
+        Ok(
+            AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken)
+            | AgentRuntimeTransitionEffectAuthorizationV1::Replayed(woken),
+        ) => Ok(woken),
+        Err(
+            DomainStoreErrorV1::InvalidRecord { .. }
+            | DomainStoreErrorV1::IdentityConflict { .. }
+            | DomainStoreErrorV1::RevisionConflict { .. }
+            | DomainStoreErrorV1::NotFound { .. },
+        ) => Ok(stopped),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn require_current_runtime_authority_on(
@@ -843,6 +876,50 @@ pub(crate) async fn transition_on(
     .await
     .map_err(|error| map_sqlx("read_agent_runtime_transition", error))?;
     row.map(transition_from_row).transpose()
+}
+
+/// The selection `selection` was reached from by changes of turn settings
+/// alone: back from it, each revision above `floor` that a change committed
+/// in place selected (#2718). Such a change keeps the runtime, its account
+/// and its conversation, so what held the earlier selection holds this one.
+/// Any other change, or a revision at `floor`, ends the walk. Each step goes
+/// one revision back, so it ends.
+pub(crate) async fn selection_before_in_place_on(
+    connection: &mut SqliteConnection,
+    mut selection: AgentRuntimeSelectionV1,
+    floor: i64,
+) -> Result<AgentRuntimeSelectionV1, DomainStoreErrorV1> {
+    while selection.revision > floor
+        && let Some(operation_id) = &selection.selected_by_operation_id
+        && let Some(transition) = transition_on(connection, operation_id).await?
+        && transition.is_committed_in_place()
+        && transition
+            .intent
+            .target_selection_at(transition.updated_at_ms)
+            .is_ok_and(|target| target == selection)
+    {
+        selection = transition.intent.source;
+    }
+    Ok(selection)
+}
+
+impl SqliteDomainStore {
+    /// [`selection_before_in_place_on`], read on its own.
+    pub async fn agent_runtime_selection_before_in_place(
+        &self,
+        selection: &AgentRuntimeSelectionV1,
+        floor: i64,
+    ) -> Result<AgentRuntimeSelectionV1, DomainStoreErrorV1> {
+        if selection.revision <= floor {
+            return Ok(selection.clone());
+        }
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_runtime_selection", error))?;
+        selection_before_in_place_on(&mut connection, selection.clone(), floor).await
+    }
 }
 
 async fn transition_by_key_on(

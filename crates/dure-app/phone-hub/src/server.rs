@@ -19,7 +19,9 @@
 //! 사람이 스위치를 누르는 시간에 묻힌다.
 
 use super::agent_setting;
-use super::catalog::{self, HUB_CATALOG_VERSION, HubCatalog, HubCatalogEntry, UnreachableBox};
+use super::catalog::{
+    self, HUB_CATALOG_VERSION, HubBox, HubCatalog, HubCatalogEntry, UnreachableBox,
+};
 use super::conversation;
 use super::devices::DeviceRegistry;
 use super::file_diff;
@@ -29,12 +31,14 @@ use super::identity::{self, DeviceToken, HubCertificate};
 use super::layout::{ChatAgent, SidebarLayout};
 use super::listener;
 use super::pairing_codes::{self, PairingCodes};
+use super::permission::PhonePermission;
 use super::places::{self, Budget, Holder};
 use super::seats::{self, SessionKey};
 use super::session_account;
 use super::start_agent;
 use super::terminal_width::TerminalWidths;
 use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::watch::{self, Changes, Ender, WatchPace, WatchSignal};
 use hmux_client::{SessionDescriptor, SessionLifecycle};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -113,6 +117,10 @@ impl GatewayProcess {
 /// 다시 읽어야 한다 — 게이트웨이는 없을 수 있고 답 받을 곳도 없을 수 있는데,
 /// 그 둘은 서로 무관하다. 한 묶음으로 두면 그 사실이 타입에 적힌다.
 pub(super) struct ServedHub<'a> {
+    /// The connection it is served over. None in tests without one.
+    pub connection: Option<&'a ConnectionRegistration>,
+    /// What anything needs to write for the phone on it.
+    pub permission: PhonePermission,
     pub source: &'a dyn CatalogSource,
     pub gateway: Option<&'a GatewayProcess>,
     /// 세션의 변경 목록을 읽어 줄 수 있는 쪽. 답과 무관하게 없을 수 있다.
@@ -136,10 +144,17 @@ pub(super) struct ServedHub<'a> {
     /// The side that keeps this box's agents' read marks: its backend. None:
     /// the hub offers no row a mark.
     pub agent_reads: Option<&'a dyn super::agent_read::AgentReads>,
+    /// The side that holds this box's agents' mutes. Without it only the
+    /// screen changes one.
+    pub agent_mutes: Option<&'a dyn super::agent_mute::AgentMutes>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
     /// The side that reads and drives a chat-owned agent's conversation.
     pub agent_chats: Option<&'a dyn super::agent_chat::AgentChatSink>,
+    /// The side that keeps what this box's agents say to the person: its
+    /// backend. None: it keeps nothing, and a phone's question reads as
+    /// unknown.
+    pub personal: Option<&'a dyn super::personal::PersonalBackend>,
     pub terminal_widths: Option<&'a Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in. None opens no folder.
     pub home: Option<&'a std::path::Path>,
@@ -196,10 +211,13 @@ pub struct HubServices {
     pub(crate) agent_settings: Option<Arc<agent_setting::AgentSettingSink>>,
     /// The side that keeps this box's agents' read marks.
     pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
+    pub(crate) agent_mutes: Option<Arc<dyn super::agent_mute::AgentMutes>>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The side that reads and drives a chat-owned agent's conversation.
     pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
+    /// The side that keeps what this box's agents say to the person.
+    pub(crate) personal: Option<Arc<dyn super::personal::PersonalBackend>>,
     pub(crate) terminal_widths: Option<Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in.
     pub(crate) home: Option<PathBuf>,
@@ -249,8 +267,10 @@ impl HubServices {
             accounts: None,
             agent_settings: None,
             agent_reads: None,
+            agent_mutes: None,
             conversations: None,
             agent_chats: None,
+            personal: None,
             terminal_widths: None,
             home: None,
             attachments: None,
@@ -270,8 +290,18 @@ impl HubServices {
     }
 
     /// What one connection reaches, borrowed for as long as it is served.
-    pub(super) fn served(&self) -> ServedHub<'_> {
+    pub(super) fn served<'a>(&'a self, connection: &'a ConnectionRegistration) -> ServedHub<'a> {
         ServedHub {
+            connection: Some(connection),
+            ..self.reaching(connection.permission())
+        }
+    }
+
+    /// What a request reaches that may write as `permission` says.
+    pub(super) fn reaching(&self, permission: PhonePermission) -> ServedHub<'_> {
+        ServedHub {
+            connection: None,
+            permission,
             source: self.source.as_ref(),
             gateway: self.gateway.as_ref(),
             statuses: self.statuses.as_deref(),
@@ -282,8 +312,10 @@ impl HubServices {
             accounts: self.accounts.as_deref(),
             agent_settings: self.agent_settings.as_deref(),
             agent_reads: self.agent_reads.as_deref(),
+            agent_mutes: self.agent_mutes.as_deref(),
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
+            personal: self.personal.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
             home: self.home.as_deref(),
             attachments: self.attachments.as_deref(),
@@ -395,6 +427,14 @@ impl HubServices {
         self
     }
 
+    /// Hold this box's agents' mutes with `mutes`, its backend, and say them
+    /// on their rows (#2247).
+    #[must_use]
+    pub fn holding_mutes(mut self, mutes: Arc<dyn super::agent_mute::AgentMutes>) -> Self {
+        self.agent_mutes = Some(mutes);
+        self
+    }
+
     /// Attach the side that changes a setting of the desktop's Agent.
     /// Without it, setting requests are refused `screen_unreachable`.
     #[must_use]
@@ -452,6 +492,14 @@ impl HubServices {
         agent_chats: Arc<dyn super::agent_chat::AgentChatSink>,
     ) -> Self {
         self.agent_chats = Some(agent_chats);
+        self
+    }
+
+    /// Let phones read and answer what this box's agents say to the person,
+    /// which `personal` keeps, and say so in the catalog (#2824).
+    #[must_use]
+    pub fn serving_personal(mut self, personal: Arc<dyn super::personal::PersonalBackend>) -> Self {
+        self.personal = Some(personal);
         self
     }
 
@@ -551,6 +599,8 @@ pub(super) struct LiveConnections {
     /// 버려지므로 이 등록부에 손을 뻗을 길이 사라진다 — 다음 `start` 는 새
     /// 등록부를 만든다. 그러면 그 연결은 앱을 종료해야 끊긴다.
     closed: AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    permits_nothing: AtomicBool,
 }
 
 struct RemovedDevice {
@@ -576,6 +626,11 @@ struct LiveConnection {
     let_go: bool,
     /// It is a member's watch, which has no end of its own.
     watch: bool,
+    /// Ends what it has open elsewhere, as a terminal on a server.
+    end: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Ends what its watch waits on. A watch with nothing to tell sleeps for
+    /// seconds and reads nothing meanwhile, so its socket doesn't wake it.
+    wake: Option<Arc<Ender>>,
 }
 
 /// One connection in the registry, for as long as this is held.
@@ -607,14 +662,38 @@ impl ConnectionRegistration {
 
     /// Whether the hub is ending it: it made room, or its device was removed.
     pub(super) fn is_ending(&self) -> bool {
-        let entries = self
-            .registry
-            .entries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        entries
-            .iter()
-            .any(|entry| entry.id == self.id && entry.let_go)
+        self.registry.is_ending(self.id)
+    }
+
+    /// Whether whoever is on it still may have what it asked for: no longer once the
+    /// hub ends the connection, or it has ended.
+    pub(super) fn permission(&self) -> PhonePermission {
+        let (registry, id) = (Arc::clone(&self.registry), self.id);
+        PhonePermission::given_while(move || registry.serves(id))
+    }
+
+    /// `end` ends what the connection has open elsewhere, once the hub ends the
+    /// connection: at once where it already does.
+    pub(super) fn ends_with(&self, end: impl Fn() + Send + Sync + 'static) {
+        let end: Arc<dyn Fn() + Send + Sync> = Arc::new(end);
+        let ours = Arc::clone(&end);
+        self.registry
+            .change(self.id, move |entry| entry.end = Some(ours));
+        if self.is_ending() {
+            end();
+        }
+    }
+
+    /// `wake` ends what the connection's watch waits on, once the hub ends the
+    /// connection or closes all of them: at once where it already did.
+    fn wakes_with(&self, wake: Ender) {
+        let wake = Arc::new(wake);
+        let ours = Arc::clone(&wake);
+        self.registry
+            .change(self.id, move |entry| entry.wake = Some(ours));
+        if self.is_ending() || self.registry.closed.load(Ordering::Acquire) {
+            wake();
+        }
     }
 
     /// The caller proved to be a paired phone. Give it a place of the phones' for as
@@ -647,6 +726,21 @@ impl ConnectionRegistration {
         self.registry
             .prove(self.id, holder, Some(budget), hosted, true)
     }
+}
+
+/// Serve a phone's watch until what it follows ends, a write finds the phone
+/// gone, or the hub ends its `connection`: whoever stops the hub waits for the
+/// thread that serves it.
+pub(super) fn serve_watch(
+    connection: Option<&ConnectionRegistration>,
+    changes: &dyn Changes,
+    pace: WatchPace,
+    say: impl FnMut(WatchSignal) -> std::io::Result<()>,
+) {
+    if let Some(connection) = connection {
+        connection.wakes_with(changes.ender());
+    }
+    watch::serve(changes, pace, say);
 }
 
 /// One of a fixed number of places, given back however the connection that took
@@ -687,6 +781,8 @@ impl LiveConnections {
             changed: std::sync::Condvar::new(),
             next_id: AtomicUsize::default(),
             closed: AtomicBool::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            permits_nothing: AtomicBool::default(),
         }
     }
 
@@ -714,11 +810,11 @@ impl LiveConnections {
         // 잠금 *안에서* 본다. 밖에서 보면 `close_all` 이 그 사이에 지나갈 수 있고,
         // 그것이 막으려는 경합 그 자체다.
         let unproved = |entry: &&mut LiveConnection| entry.holder.is_none() && !entry.let_go;
-        if entries.iter_mut().filter(unproved).count() >= self.budget.unproved {
-            if let Some(oldest) = entries.iter_mut().find(unproved) {
-                oldest.let_go = true;
-                let _ = oldest.handle.shutdown(std::net::Shutdown::Both);
-            }
+        if entries.iter_mut().filter(unproved).count() >= self.budget.unproved
+            && let Some(oldest) = entries.iter_mut().find(unproved)
+        {
+            oldest.let_go = true;
+            let _ = oldest.handle.shutdown(std::net::Shutdown::Both);
         }
         entries.push(LiveConnection {
             id,
@@ -727,6 +823,8 @@ impl LiveConnections {
             holder: None,
             let_go: false,
             watch: false,
+            end: None,
+            wake: None,
         });
         self.changed.notify_all();
         Some(ConnectionRegistration {
@@ -737,7 +835,7 @@ impl LiveConnections {
 
     /// 지금 등록된 연결 수. 시험이 "받아졌다" 를 고정 시간 대신 이것으로 기다린다.
     #[cfg(test)]
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.entries
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -812,6 +910,10 @@ impl LiveConnections {
         entry.holder = Some(holder);
         entry.watch = watch;
         entry.let_go = removed.is_some();
+        #[cfg(any(test, feature = "test-support"))]
+        if self.permits_nothing.load(Ordering::Acquire) {
+            entry.let_go = true;
+        }
         entry.deadline = removed.or_else(|| budget.map(|budget| now + budget));
         self.changed.notify_all();
         true
@@ -822,7 +924,12 @@ impl LiveConnections {
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        entries.retain(|entry| entry.id != id);
+        let gone = entries.iter().position(|entry| entry.id == id);
+        let gone = gone.map(|at| entries.remove(at));
+        // Not under the lock: letting go of a terminal on a server waits for the
+        // thread of its SSH connection, which may be asking [`Self::serves`].
+        drop(entries);
+        drop(gone);
     }
 
     /// 인증을 마치지 못한 채 마감을 넘긴 연결을 닫는다.
@@ -877,17 +984,24 @@ impl LiveConnections {
     /// 전부 닫는다. 인증 여부를 보지 않는다 — 끄기는 "지금 붙어 있는 것을
     /// 끊는다" 는 뜻이어야 한다.
     pub(super) fn close_all(&self) {
-        let entries = self
+        let mut entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         // 잠금을 쥔 채로 세운다. 그래야 이 뒤에 도착한 `register` 는 잠금을
         // 기다렸다가 깃발을 보고 물러난다.
         self.closed.store(true, Ordering::Release);
-        for entry in entries.iter() {
+        let mut wakes = Vec::new();
+        for entry in entries.iter_mut() {
             let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+            wakes.extend(entry.wake.take());
         }
         self.changed.notify_all();
+        // As in `forget`, not under the lock.
+        drop(entries);
+        for wake in wakes {
+            wake();
+        }
     }
 
     /// End what this member's device has open, within `grace`, and what it opens with a
@@ -928,18 +1042,69 @@ impl LiveConnections {
         self.changed.notify_all();
     }
 
-    /// A phone's connections. The phones' ids are no member device's.
+    /// Whether a phone's permission ends as it gets its place: it is answered then, as
+    /// one that is removed right after.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn permit_nothing(&self, nothing: bool) {
+        self.permits_nothing.store(nothing, Ordering::Release);
+    }
+
+    /// As a removal does, except that every socket stays: what still comes is read.
+    #[cfg(test)]
+    pub(super) fn let_go_of_all(&self) {
+        for entry in self.entries.lock().unwrap().iter_mut() {
+            entry.let_go = true;
+        }
+    }
+
+    /// A phone's connections, with what they have open elsewhere. The phones' ids
+    /// are no member device's.
     pub(super) fn close_device(&self, device_id: &str) {
         let phone = Holder::phone(device_id);
+        let (ends, wakes): (Vec<_>, Vec<_>) = {
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let of_phone = |entry: &&mut LiveConnection| entry.holder.as_ref() == Some(&phone);
+            entries
+                .iter_mut()
+                .filter(of_phone)
+                .map(|entry| {
+                    // First, so that nothing it still says is passed on.
+                    entry.let_go = true;
+                    let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+                    (entry.end.take(), entry.wake.take())
+                })
+                .unzip()
+        };
+        for end in ends.into_iter().flatten() {
+            end();
+        }
+        for wake in wakes.into_iter().flatten() {
+            wake();
+        }
+    }
+
+    /// Whether the connection has its phone's place and the hub is ending neither it nor
+    /// all.
+    fn serves(&self, id: usize) -> bool {
         let entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        for entry in entries.iter() {
-            if entry.holder.as_ref() == Some(&phone) {
-                let _ = entry.handle.shutdown(std::net::Shutdown::Both);
-            }
-        }
+        !self.closed.load(Ordering::Acquire)
+            && entries
+                .iter()
+                .any(|entry| entry.id == id && entry.holder.is_some() && !entry.let_go)
+    }
+
+    fn is_ending(&self, id: usize) -> bool {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        entries.iter().any(|entry| entry.id == id && entry.let_go)
     }
 }
 
@@ -980,6 +1145,7 @@ pub trait CatalogSource: Send + Sync + 'static {
         &self,
         _host: &super::layout::RemoteHost,
         _writable: bool,
+        _asked: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
         Err("this hub reaches no remote box".to_string())
     }
@@ -993,8 +1159,9 @@ pub trait CatalogSource: Send + Sync + 'static {
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
         until: std::time::Instant,
+        permission: &PhonePermission,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        let _ = (host, target, image, picture, until);
+        let _ = (host, target, image, picture, until, permission);
         dure_hub_protocol::session_file::SessionFileResult::refused(
             "This computer reaches no server's sessions",
         )
@@ -1147,6 +1314,7 @@ impl CatalogSource for LocalSessions {
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                personal: None,
             };
             let recovery = recovery
                 .map(|task| task.join().unwrap_or_default())
@@ -1200,9 +1368,11 @@ impl CatalogSource for LocalSessions {
                     box_label: self.box_label.clone(),
                     detail,
                 }));
+            let mut read = Vec::new();
             for (host, task) in remote {
                 match task.join() {
                     Ok(Ok(ListedBox { mut rows, account })) => {
+                        read.push(&host.id);
                         rows.iter_mut().for_each(|row| {
                             shown.present(row);
                             row.paste_images = takes_pastes;
@@ -1226,6 +1396,14 @@ impl CatalogSource for LocalSessions {
                     }),
                 }
             }
+            // A server whose rows weren't read, by the account its backend proved
+            // to the app: it may run chat agents alone, or none from here, and a
+            // phone that holds its hub says by this which server that is (#2247).
+            for HubBox { box_id, account } in &layout.box_accounts {
+                if !read.contains(&box_id) {
+                    catalog.name_box(box_id.clone(), account.clone());
+                }
+            }
             catalog
         })
     }
@@ -1238,8 +1416,9 @@ impl CatalogSource for LocalSessions {
         &self,
         host: &super::layout::RemoteHost,
         writable: bool,
+        asked: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
-        self.remotes.gateway(host, writable)
+        self.remotes.gateway(host, writable, asked)
     }
 
     fn remote_paste(
@@ -1249,8 +1428,10 @@ impl CatalogSource for LocalSessions {
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
         until: std::time::Instant,
+        permission: &PhonePermission,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        self.remotes.paste(host, target, image, picture, until)
+        self.remotes
+            .paste(host, target, image, picture, until, permission)
     }
 }
 
@@ -1496,7 +1677,7 @@ fn serve_loop(
                         stream,
                         config,
                         registry.as_ref(),
-                        services.served(),
+                        services.served(&registration),
                         &registration,
                     );
                 });
@@ -1677,6 +1858,7 @@ mod tests {
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         }))
     }
 
@@ -1720,7 +1902,12 @@ mod tests {
             unreachable!("the layout names no remote box")
         }
 
-        fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
+        fn gateway(
+            &self,
+            _: &RemoteHost,
+            _: bool,
+            _: &PhonePermission,
+        ) -> Result<RemoteGateway, String> {
             unreachable!("no phone attaches")
         }
     }
@@ -2580,6 +2767,115 @@ mod tests {
         drop(places);
 
         assert!(hello::read_ack(&mut phone).is_err(), "it was answered");
+    }
+
+    /// What a phone asked for is wanted while its connection is there: not once its
+    /// phone is removed, nor by work that outlives the connection.
+    #[test]
+    fn what_was_asked_is_wanted_as_long_as_its_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = |device: &str| {
+            let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let registration = connections
+                .register(&accepted, std::time::Duration::from_secs(60))
+                .unwrap();
+            assert!(registration.prove_phone(device));
+            (peer, registration)
+        };
+        let ((_one, removed), (_two, left)) = (dial("device-1"), dial("device-2"));
+        let (of_removed, of_left) = (removed.permission(), left.permission());
+        assert!(of_removed.holds() && of_left.holds());
+
+        connections.close_device("device-1");
+        assert!(!of_removed.holds());
+        // It never counts again, also once its thread has gone.
+        drop(removed);
+        assert!(!of_removed.holds() && of_left.holds());
+        drop(left);
+        assert!(!of_left.holds());
+
+        // Nor once the hub is turned off.
+        let (_three, stays) = dial("device-3");
+        let of_stays = stays.permission();
+        assert!(of_stays.holds());
+        connections.close_all();
+        assert!(!of_stays.holds());
+    }
+
+    /// What a connection has open elsewhere is let go without the list's lock: the
+    /// thread that ends it may be asking whether a connection is still there.
+    #[test]
+    fn a_connection_that_ends_lets_go_without_the_lists_lock() {
+        struct AsksAsItGoes(PhonePermission, std::sync::mpsc::Sender<bool>);
+        impl Drop for AsksAsItGoes {
+            fn drop(&mut self) {
+                let (asked, (answers, answer)) = (self.0.clone(), std::sync::mpsc::channel());
+                std::thread::spawn(move || answers.send(asked.holds()));
+                let answer = answer.recv_timeout(std::time::Duration::from_secs(5));
+                self.1.send(answer.is_ok()).unwrap();
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = || {
+            let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let minute = std::time::Duration::from_secs(60);
+            (peer, connections.register(&accepted, minute).unwrap())
+        };
+        let ((_one, ends), (_two, other)) = (dial(), dial());
+        let (answered, was_answered) = std::sync::mpsc::channel();
+        let held = AsksAsItGoes(other.permission(), answered);
+        ends.ends_with(move || {
+            let _ = &held;
+        });
+        drop(ends);
+        assert!(was_answered.recv().unwrap(), "it waited for the list");
+    }
+
+    /// A watch sleeps where its socket can't wake it. It is woken as its phone is
+    /// removed and as the hub closes all connections, also when it begins to
+    /// wait only then. Another phone's goes on.
+    #[test]
+    fn a_watch_is_woken_whenever_the_hub_ends_its_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = |device: &str| {
+            let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let minute = std::time::Duration::from_secs(60);
+            let registration = connections.register(&accepted, minute).unwrap();
+            assert!(registration.prove_phone(device));
+            (peer, registration)
+        };
+        let woken = || {
+            let times = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&times);
+            let wake: Ender = Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            });
+            (times, wake)
+        };
+        let ((_one, removed), (_two, left)) = (dial("device-1"), dial("device-2"));
+        let ((of_removed, wake), (of_left, wake_left)) = (woken(), woken());
+        removed.wakes_with(wake);
+        left.wakes_with(wake_left);
+
+        connections.close_device("device-1");
+        assert_eq!(of_removed.load(Ordering::SeqCst), 1);
+        assert_eq!(of_left.load(Ordering::SeqCst), 0);
+        let (again, wake) = woken();
+        removed.wakes_with(wake);
+        assert_eq!(again.load(Ordering::SeqCst), 1);
+
+        let (_three, late) = dial("device-3");
+        connections.close_all();
+        assert_eq!(of_left.load(Ordering::SeqCst), 1);
+        let (of_late, wake) = woken();
+        late.wakes_with(wake);
+        assert_eq!(of_late.load(Ordering::SeqCst), 1);
     }
 
     /// The connections of a team link, without the link.

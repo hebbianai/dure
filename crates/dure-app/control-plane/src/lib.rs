@@ -28,7 +28,6 @@ mod agent_runtime_native_rehost;
 mod agent_runtime_projection;
 mod agent_runtime_projection_context;
 mod agent_runtime_recovery;
-mod chat_host_move;
 mod agent_runtime_remove_apply;
 mod agent_runtime_session_lookup;
 mod agent_runtime_stake;
@@ -40,6 +39,7 @@ mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
+mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 mod agent_goal;
 mod agent_inbox;
@@ -72,12 +72,14 @@ mod dispatch_deadlines;
 #[cfg(test)]
 mod fixture_executable;
 mod generation_lock;
+mod hmux_build_info;
 mod hmux_session_inspection;
 mod host_pass;
 mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
+mod limit_stop;
 mod listed_sign_ins;
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
@@ -112,6 +114,7 @@ mod private_driver_socket;
 mod private_record;
 mod project_catalog;
 mod project_resolve;
+mod provider_account_name;
 mod provider_account_process;
 mod provider_commands;
 pub mod provider_credential_profile;
@@ -139,6 +142,7 @@ mod caller_agent_claim;
 mod capability_wire;
 mod client_link;
 mod client_outbox;
+mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
 mod start_gate;
@@ -500,7 +504,9 @@ struct LocalExecutableIdentity {
     executable_sha256: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+const REPLACEMENT_INTENT_KIND: &str = "dure.local_backend_replacement_intent";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PersistedReplacementIntent {
     schema_version: u16,
@@ -510,7 +516,7 @@ struct PersistedReplacementIntent {
     created_at_ms: i64,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PersistedReplacementSource {
     generation: String,
@@ -847,9 +853,12 @@ struct ServiceState {
     /// Serializes `agent_manager.choose`, so crossing moves can't store a loop.
     agent_manager_lock: Mutex<()>,
     request_slots: Arc<Semaphore>,
+    /// For requests to stop: work that never ends may hold every other slot.
+    stop_slots: Arc<Semaphore>,
     subscription_slots: Arc<Semaphore>,
     connection_slots: Arc<Semaphore>,
     storage_inspection: storage_api::InspectionWalk,
+    replacement: replacement::Replacement,
     shutdown: Notify,
 }
 
@@ -885,6 +894,8 @@ impl ServiceState {
     fn slots_for(&self, operation: &str) -> &Arc<Semaphore> {
         if operation == client_outbox::READ {
             self.client_outbox.read_slots()
+        } else if operation == "backend.shutdown" {
+            &self.stop_slots
         } else {
             &self.request_slots
         }
@@ -897,14 +908,11 @@ impl ServiceState {
     ) -> Result<OwnedSemaphorePermit, BackendDispatchError> {
         if !matches!(
             operation,
-            "backend.ping" | "backend.release" | "backend.shutdown"
+            "backend.ping" | "backend.release" | "backend.scope" | "backend.shutdown"
         ) && !dure_app::is_durable_agent_observation(operation)
             && !self.is_mutation_authority()
         {
-            return Err(BackendDispatchError::retry_same(
-                "recovering",
-                "backend authority is switching generations",
-            ));
+            return Err(self.waits_for_authority());
         }
         Arc::clone(slots).try_acquire_owned().map_err(|_| {
             BackendDispatchError::retry_same(
@@ -914,11 +922,38 @@ impl ServiceState {
         })
     }
 
+    /// Why a request that needs authority is refused. What passes within
+    /// seconds needs no reason; a longer wait for the one it replaced does.
+    fn waits_for_authority(&self) -> BackendDispatchError {
+        let Some(wait) = self.wait_for_previous().filter(|wait| wait.long) else {
+            return BackendDispatchError::retry_same(
+                "recovering",
+                "backend authority is switching generations",
+            );
+        };
+        BackendDispatchError {
+            details: Some(json!({ "waitsForPrevious": wait })),
+            ..BackendDispatchError::retry_same(
+                "recovering",
+                "this backend waits for the older one it replaced to end, and takes no changes until then",
+            )
+        }
+    }
+
+    /// Whether this backend still waits for the one it replaced, as it is now.
+    fn wait_for_previous(&self) -> Option<replacement::WaitsForPreviousV1> {
+        if self.is_mutation_authority() {
+            return None;
+        }
+        self.replacement
+            .wait(self.canonical_descriptor_path.parent()?)
+    }
+
     async fn wait_for_mutation_authority(&self) {
         // Staged activation is published by another process. Both persisted
         // Slack ingress and goal continuation wait for this same authority.
         while !self.is_mutation_authority() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(self.replacement.poll()).await;
         }
     }
 
@@ -933,20 +968,9 @@ impl ServiceState {
         if !self.is_canonical_authority() {
             return false;
         }
-        let Some(source_generation) = self.descriptor.activation_source_generation.as_deref()
-        else {
-            return true;
-        };
-        let Some(root) = self.canonical_descriptor_path.parent() else {
-            return false;
-        };
-        match fs::symlink_metadata(
-            root.join("replacement-intents")
-                .join(format!("{source_generation}.json")),
-        ) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-            Ok(_) | Err(_) => false,
-        }
+        self.canonical_descriptor_path
+            .parent()
+            .is_some_and(|root| self.replacement.is_finished(root, &self.descriptor))
     }
 }
 
@@ -1081,6 +1105,14 @@ fn now_ms() -> Result<i64, ControlPlaneError> {
         .map_err(|_| ControlPlaneError::Invalid("system clock is before the Unix epoch"))?
         .as_millis();
     i64::try_from(value).map_err(|_| ControlPlaneError::Invalid("system clock is out of range"))
+}
+
+/// A moment as the text Dure writes for an agent names it.
+fn utc_minute(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms).map_or_else(
+        || "an unknown time".to_owned(),
+        |time| time.format("%Y-%m-%d %H:%M UTC").to_string(),
+    )
 }
 
 fn valid_token(value: &str) -> bool {
@@ -1636,7 +1668,7 @@ fn read_replacement_intent(
     let intent: PersistedReplacementIntent = serde_json::from_slice(&source)
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_invalid"))?;
     if intent.schema_version != 1
-        || intent.kind != "dure.local_backend_replacement_intent"
+        || intent.kind != REPLACEMENT_INTENT_KIND
         || intent.created_at_ms < 0
         || intent.source.generation != source_generation
         || !valid_generation(&intent.target.generation)
@@ -2468,6 +2500,16 @@ async fn apply_agent_spawn(
     };
     if requires_external_context {
         validate_agent_spawn_source_authority(state, &receipt).await?;
+        // Both launch modes acquire the workspace first. Refuse a blocked
+        // account before that stage, without interfering with later replays.
+        if receipt.completed.is_empty() {
+            let request = &receipt.plan.request;
+            state
+                .credential_profiles
+                .check_launch_links(&request.provider_id, &request.execution_profile)
+                .await
+                .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
+        }
     }
     let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
@@ -4075,6 +4117,12 @@ async fn dispatch_authorized(
         return boxed_operation(|| state.phone_hub.dispatch(&request.operation, &request.body))
             .await;
     }
+    if phone_hub::personal_ops::OPERATIONS.contains(&request.operation.as_str()) {
+        return boxed_operation(|| {
+            phone_hub::personal_ops::dispatch(state, &request.operation, &request.body)
+        })
+        .await;
+    }
     if let Some(result) = boxed_operation(|| {
         child_result_notices::serve(
             state,
@@ -4131,7 +4179,6 @@ async fn dispatch_authorized(
         | client_link::RELAY_REMOVE
         | client_link::INTRODUCE
         | client_link::RECORD_RUN
-        | client_link::RUNS
         | client_link::CLIENT => {
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
@@ -4228,10 +4275,20 @@ async fn dispatch_authorized(
             Ok(json!({ "schemaVersion": 1, "status": "ready" }))
         }
         "backend.release" => {
-            if request.body != json!({ "schemaVersion": 1 }) {
-                return Err("backend_release_invalid".into());
+            let version = control_plane_release_version();
+            // Only who asks for the wait gets that field: the readers of the plain
+            // answer take exactly its two.
+            if request.body == json!({ "schemaVersion": 1 }) {
+                Ok(json!({ "schemaVersion": 1, "version": version }))
+            } else if request.body == json!({ "schemaVersion": 1, "waitsForPrevious": true }) {
+                Ok(json!({
+                    "schemaVersion": 1,
+                    "version": version,
+                    "waitsForPrevious": state.wait_for_previous(),
+                }))
+            } else {
+                Err("backend_release_invalid".into())
             }
-            Ok(json!({ "schemaVersion": 1, "version": control_plane_release_version() }))
         }
         "agent_spawn.preview" => {
             boxed_operation(|| preview_agent_spawn(state, &authority, &request.body))
@@ -4277,11 +4334,15 @@ async fn dispatch_authorized(
         | "provider_launch_defaults.put"
         | "provider_credential_profile.register"
         | "provider_credential_profile.select"
+        | provider_account_name::RENAME_OPERATION
+        | provider_account_name::CLEAR_NAME_OPERATION
         | provider_sign_in::START_OPERATION
         | provider_sign_in::READ_OPERATION
         | provider_sign_in::ANSWER_OPERATION
         | provider_sign_in::CANCEL_OPERATION
         | provider_sign_in::REMOVE_OPERATION
+        | provider_credential_profile::servers::LIST_OPERATION
+        | provider_credential_profile::servers::COPY_OPERATION
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }

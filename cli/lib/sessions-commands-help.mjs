@@ -99,22 +99,37 @@ held_prompts.`,
     },
     {
       about: ["list", "show"],
-      text: `A Chat runtime's provider runs in a Session whose Host is never told when a
-turn starts. On such a row, ACTIVITY is what the Agent's conversation says, as
-the backend that runs it reads it and the app shows it: working during a turn,
-otherwise waiting or the attention it needs. chatRuntime holds it
-({agentId, name, interactionSessionId, timelineEpoch, lifecycle, activity,
-attention, attentionId, turnCompletedSequence, accountReference}); it is null
-on every other row and from backends that predate it. name is the Agent's name
-as that backend records it, null from backends that predate it.`,
+      text: `A Chat runtime's provider runs in a Session whose Host is never told when a turn
+starts. On such a row, ACTIVITY is what the Agent's conversation says, as the
+backend that runs it reads it: working during a turn, otherwise waiting or the
+attention it needs. chatRuntime holds it ({agentId, name, interactionSessionId,
+timelineEpoch, lifecycle, activity, attention, attentionId, turnFailure,
+limitResetsAtMs, turnCompletedSequence, accountReference, backgroundWork}); it
+is null on every other row and from backends that predate it. name is the
+Agent's name as that backend records it, null from backends that predate it.
+After a turn, ACTIVITY shows waiting+background, activity working and
+backgroundWork true while work its provider started, such as a shell or a
+subagent, still runs, as on a terminal row. backgroundWork is false when the
+provider says none does, and absent during a turn, while the Agent needs
+attention, when its provider can't say within a second (Claude's can) and from
+backends that predate it. turnFailure is why its last turn failed, shown after
+error: in ACTIVITY: the reasons above, authentication_failed,
+context_window_exceeded or runtime_replaced. limitResetsAtMs is when the limit
+it stopped at resets, as its provider or that machine's usage readings say; it
+is null while recovery may still move the Agent and once the Agent runs on
+another account. Both are null while the Agent isn't in error, when nothing says
+and from backends that predate them.`,
     },
     {
       about: ["list", "show"],
       text: `HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
 wakes, the Host refused because unsent text stands at the agent's prompt, and
 since when. They wait until that text is sent or cleared in the terminal; Dure
-never sends it. HELD shows - and heldPrompts is null when none are held, and
-for Hosts that predate the fact.`,
+never sends it. With openedByEnter: true, what a person's Enter opened there,
+such as a /status panel, holds them instead, until it is closed. After 5
+minutes or 5 messages the row needs input, with inputReason held_prompts for
+text and terminal_dialog for what is open. HELD shows - and heldPrompts is null
+when none are held, and for Hosts that predate the fact.`,
     },
     {
       about: ["list", "show"],
@@ -124,7 +139,20 @@ that stopped them resets (see dure recovery --help), read from the backend
 that owns the row; plain dure ls asks this machine's backend only when it
 already runs. CONTINUES shows - and recoveryWaits is [] when none of them
 waits; CONTINUES shows unknown and recoveryWaits is null when that backend
-cannot say.`,
+cannot say. For a Chat agent stopped at a limit that recovery does not continue,
+CONTINUES says no and when that limit resets (chatRuntime.limitResetsAtMs): the
+reset alone starts nothing, so send the agent a message after it.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `HOST and hostBuild ({id, version, installedId, installedVersion, state}) name
+the Dure release the Session's Host runs. A Host keeps the release it started
+with, so after an update a Session that was already running keeps its bugs
+until it moves to a new Host. Against the Hmux this command lists through,
+state is current, older (HOST adds (older)) or other (HOST adds (not
+installed)); a line below the table counts the live Sessions that are not
+current. Rows a backend lists stay unknown: it does not say which release it
+installs. hostBuild is null when the Host names no build.`,
     },
     {
       about: ["list", "show"],
@@ -181,7 +209,10 @@ on stderr.`,
                             BACKEND column; --json adds backendProfileId to each row
                             and a backends array with each backend's status. A backend
                             that cannot be reached is reported with its error and does
-                            not hide the others. --deadline-ms applies to each backend.
+                            not hide the others. A backend that two profiles reach
+                            with the same host keys is listed once; the other
+                            profile is named, with --json as sameBackendAs.
+                            --deadline-ms applies to each backend.
                             Exits 2 only when no backend answered. To page one backend,
                             use --backend ID with --cursor. Not with --backend or --cursor.`,
     },

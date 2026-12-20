@@ -58,17 +58,12 @@ describe("settleDurableAppState", () => {
 			projects: [{ id: "project-1" }],
 			sshHosts: [],
 			layouts: {},
-			detected: {
-				"project-1": [{ path: "/repo" }],
-			},
 			agentActivity: { "agent-1": true },
 			chatDrafts: {},
 			chatDraftMoves: {},
 			agentRuntimeLaunchPresentation: { "agent-1": "working" },
 			agentRuntimeRepair: { "agent-1": { operationId: "switch-1" } },
 			diffComments: { "agent-1": [] },
-			gitStatuses: { "agent-1": [] },
-			gitStatusErrors: { "agent-1": "error" },
 			sessionAgentRuntimeState: { "session-old": "working" },
 			sessionAgentRuntimeObservers: { "session-old": { "view-1": "epoch-old" } },
 			sessionCwd: { "session-old": "/repo" },
@@ -88,6 +83,5 @@ describe("settleDurableAppState", () => {
 		expect(fixture.state.agentRuntimeRepair).toEqual({});
 		expect(fixture.state.sessionTitle).toEqual({});
 		expect(fixture.state.sessionAgentRuntimeObservers).toEqual({});
-		expect(fixture.state.detected).toEqual({});
 	});
 });

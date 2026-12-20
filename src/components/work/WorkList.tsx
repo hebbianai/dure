@@ -1,8 +1,10 @@
+import { useSurfaceCommit } from "@/components/common/usePageWork";
 import {
 	type CSSProperties,
 	type KeyboardEvent,
 	type MouseEvent,
 	type ReactNode,
+	memo,
 	useId,
 	useLayoutEffect,
 	useMemo,
@@ -34,12 +36,14 @@ import {
 import { Segmented } from "@/components/ui/segmented";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { Disclosure } from "@/components/ui/disclosure";
+import { useWorkStarts } from "@/components/work/useWorkStarts";
 import {
 	useWorkView,
 	type WorkShellEntry,
 	type WorkView,
 	workShellRowFacts,
 } from "@/components/work/useWorkView";
+import { WorkStarts } from "@/components/work/WorkStarts";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
 import { useHeldWhilePresent } from "@/lib/ui/heldWhilePresent";
@@ -121,6 +125,19 @@ const FOLD_LOOK: Readonly<
  * the person opens or closes shows at once. */
 export function WorkList({ className }: { className?: string }) {
 	const view = useWorkView();
+	return <WorkListContent view={view} className={className} />;
+}
+
+// The view describes the arrangement. Individual rows subscribe to their
+// own changing prompts, runtime and attention even when it stays the same.
+const WorkListContent = memo(function WorkListContent({
+	view,
+	className,
+}: {
+	view: WorkView;
+	className?: string;
+}) {
+	useSurfaceCommit("commit.workView");
 	const { value: list, region, presence } = useHeldWhilePresent(view.list);
 	const selected = useWorkViewStore((state) => state.selected);
 	const picks = useWorkViewStore((state) => state.picks);
@@ -135,6 +152,7 @@ export function WorkList({ className }: { className?: string }) {
 	const scroller = useRef<HTMLDivElement>(null);
 	const root = useRef<HTMLDivElement>(null);
 	const empty = list.groups.length === 0;
+	const starts = useWorkStarts();
 	// Closing the side panel closes the list, and opening it brings the list
 	// back where it was scrolled; a grouping is its own list, as in Spaces.
 	useSidebarScrollMemory(root, `work:${grouping}`, !empty);
@@ -238,10 +256,13 @@ export function WorkList({ className }: { className?: string }) {
 				label={t("work.title")}
 			/>
 			<WorkListOptions />
+			<WorkStarts starts={starts} />
 			{empty ? (
-				<p className="px-3 py-2 text-meta text-muted-foreground">
-					{t("work.list.empty")}
-				</p>
+				starts.length === 0 && (
+					<p className="px-3 py-2 text-meta text-muted-foreground">
+						{t("work.list.empty")}
+					</p>
+				)
 			) : (
 				<SidebarScrollArea
 					edgeFade
@@ -278,6 +299,7 @@ export function WorkList({ className }: { className?: string }) {
 											? undefined
 											: (group.projectName ?? t("work.list.noProject"))
 									}
+									hint={group.projectHint}
 								>
 									{lines(group, project)}
 								</WorkSection>
@@ -289,7 +311,7 @@ export function WorkList({ className }: { className?: string }) {
 			)}
 		</div>
 	);
-}
+});
 
 function WorkListOptions() {
 	const depth = useWorkViewStore((state) => state.depth);
@@ -332,10 +354,13 @@ function WorkListOptions() {
 
 function WorkSection({
 	heading,
+	hint,
 	children,
 }: {
 	/** Absent for the one list shown without grouping. */
 	heading: string | undefined;
+	/** What tells this heading from another of the same name. */
+	hint?: string;
 	children: ReactNode;
 }) {
 	const headingId = useId();
@@ -348,9 +373,14 @@ function WorkSection({
 			{labelled && (
 				<h3
 					id={headingId}
-					className="flex h-7 items-center px-2 text-meta font-medium text-muted-foreground"
+					className="flex h-7 items-center gap-1 px-2 text-meta font-medium text-muted-foreground"
 				>
-					{heading}
+					{heading}{" "}
+					{hint && (
+						<span className="min-w-0 truncate font-normal text-muted-foreground/70">
+							· {hint}
+						</span>
+					)}
 				</h3>
 			)}
 			{children}

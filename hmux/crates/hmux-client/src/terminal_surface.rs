@@ -37,6 +37,12 @@ const MAX_PENDING_SURFACE_EVENTS: usize = 64;
 const MAX_BUFFERED_SURFACE_STEPS_PER_PASS: usize = 64;
 const MAX_BUFFERED_SURFACE_PAYLOAD_BYTES_PER_PASS: usize =
     MAX_VIEWPORT_FRAME_BYTES + DEFAULT_MAX_FRAME_BYTES;
+/// How long a prompt the person sends from elsewhere waits for their own
+/// last Enter in the terminal to settle, at most. The Host settles an Enter
+/// that began no turn once its prompt shows again for three seconds, and an
+/// answer three seconds after its dialog closed; a turn the Enter began is
+/// reported within moments.
+const OWN_ENTER_WAIT: Duration = Duration::from_secs(6);
 /// Bounds of `agent_prompt_receipt_margin`.
 const AGENT_PROMPT_RECEIPT_MARGIN_MIN: Duration = Duration::from_millis(500);
 const AGENT_PROMPT_RECEIPT_MARGIN_MAX: Duration = Duration::from_secs(1);
@@ -1464,10 +1470,11 @@ impl TerminalSurfaceAttachment {
     /// person's unsubmitted draft (`dure send --ignore-draft`): its text joins
     /// that draft and its submit sends both. It still waits, up to
     /// `draft_wait`, while an open question or approval prompt, a dialog the
-    /// program reports, a first-run question or a brief on its way holds the
-    /// keys, and refuses with nothing written when that does not clear. A Host
-    /// or relay without writes over the draft receives ordinary input, as such
-    /// a send did before them; the receipt reports `draft_guarded() == false`.
+    /// program reports, a first-run question, what the person's last Enter may
+    /// have opened or a brief on its way holds the keys, and refuses with
+    /// nothing written when that does not clear. A Host or relay without writes
+    /// over the draft receives ordinary input, as such a send did before them;
+    /// the receipt reports `draft_guarded() == false`.
     pub fn send_over_draft_command_input_confirmed(
         &mut self,
         text: String,
@@ -1763,7 +1770,7 @@ impl TerminalSurfaceAttachment {
         timeout: Duration,
     ) -> Result<FreshAgentPromptDelivery, TerminalAgentPromptError> {
         let target = agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {});
-        let admission_wait_ms = fresh_agent_prompt_admission_wait_ms(timeout)?;
+        let admission_wait_ms = admission_wait_within(timeout, MAX_FRESH_ADMISSION_WAIT)?;
         let (terminal_epoch, input, selection) =
             self.send_agent_prompt_intent(prompt, target, admission_wait_ms, true, timeout)?;
         if let Some(input_receipt::Outcome::Refused(refused)) = input.outcome.as_ref() {
@@ -1784,7 +1791,7 @@ impl TerminalSurfaceAttachment {
         target: agent_prompt_input_intent::Target,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let admission_wait_ms = fresh_agent_prompt_admission_wait_ms(timeout)?;
+        let admission_wait_ms = admission_wait_within(timeout, MAX_FRESH_ADMISSION_WAIT)?;
         self.send_agent_prompt_target_confirmed(prompt, target, admission_wait_ms, timeout)
     }
 
@@ -1796,7 +1803,8 @@ impl TerminalSurfaceAttachment {
         expected: &crate::ProviderConversationIdentitySeed,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        self.send_existing_agent_prompt_confirmed(prompt, expected, false, timeout)
+        let target = self.existing_conversation_target(expected, false);
+        self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
     }
 
     /// A message from another agent or an automation, such as an inbox wake,
@@ -1826,12 +1834,16 @@ impl TerminalSurfaceAttachment {
         self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
     }
 
-    /// A prompt to the conversation the provider reported. When the
-    /// provider's adapter declares that its prompt takes typed input while a
-    /// turn runs (`accepts_input_while_working`) and the Host negotiated
+    /// A prompt the person sends to the conversation the provider reported
+    /// from elsewhere than its terminal. When the provider's adapter declares
+    /// that its prompt takes typed input while a turn runs
+    /// (`accepts_input_while_working`) and the Host negotiated
     /// `agent_prompt_while_working_v1`, the Host also admits it during the
     /// turn while the program reports itself working, as typing in the
-    /// terminal would; otherwise only at a ready prompt.
+    /// terminal would; otherwise only at a ready prompt. Where all that holds
+    /// it back is the person's own last Enter in the terminal, the Host keeps
+    /// it until that Enter settles, within `timeout` (`OWN_ENTER_WAIT`);
+    /// an older Host refuses it at once.
     pub fn send_existing_agent_prompt_confirmed(
         &mut self,
         prompt: String,
@@ -1839,7 +1851,10 @@ impl TerminalSurfaceAttachment {
         accepts_input_while_working: bool,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let target = self.existing_conversation_target(expected, accepts_input_while_working);
+        let target = ExistingConversationPromptTarget {
+            own_enter_wait_ms: admission_wait_within(timeout, OWN_ENTER_WAIT)?,
+            ..self.existing_conversation_target(expected, accepts_input_while_working)
+        };
         self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
     }
 
@@ -2576,9 +2591,10 @@ fn split_guarded_submit(keys: &[KeyInputIntent]) -> (&[KeyInputIntent], bool) {
 /// A draft refusal is a definite not-written outcome with its own stable
 /// code, so the sender can retry after the person submits. A Host also
 /// refuses this way while the provider shows an open question or approval
-/// prompt, or the program reports a dialog of its own open; the message
-/// names them all, since the wire reason cannot tell them apart and an older
-/// Host only knows the draft.
+/// prompt, the program reports a dialog of its own open, or what the person's
+/// last Enter opened may still be on screen; the message names them all,
+/// since the wire reason cannot tell them apart and an older Host only knows
+/// the draft.
 fn require_written_draft_guarded_input(receipt: InputReceipt) -> Result<InputReceipt, ClientError> {
     let draft_pending = matches!(
         receipt.outcome.as_ref(),
@@ -2588,8 +2604,9 @@ fn require_written_draft_guarded_input(receipt: InputReceipt) -> Result<InputRec
     if draft_pending {
         return Err(ClientError::transport(
             "hmux_input_draft_pending",
-            "the target terminal is waiting for its user: unsubmitted typed input, or an open \
-             question or approval prompt or other dialog; nothing was written",
+            "the target terminal is waiting for its user: unsubmitted typed input, an open \
+             question or approval prompt or other dialog, or what their last Enter may have \
+             opened; nothing was written",
         ));
     }
     require_written_input(receipt)
@@ -2642,20 +2659,23 @@ fn refuse_held_at_provider_limit(receipt: &InputReceipt) -> Result<(), ClientErr
     }
 }
 
-/// The Host's wait for a fresh prompt's start within the sender's
-/// `timeout`, leaving the receipt its margin.
-fn fresh_agent_prompt_admission_wait_ms(
+/// A fresh prompt's wait for its start: as long as the Host allows.
+const MAX_FRESH_ADMISSION_WAIT: Duration =
+    Duration::from_millis(MAX_AGENT_PROMPT_ADMISSION_WAIT_MS as u64);
+
+/// The Host's wait for a prompt's admission within the sender's `timeout`,
+/// leaving the receipt its margin, and at most `longest`.
+fn admission_wait_within(
     timeout: Duration,
+    longest: Duration,
 ) -> Result<u32, TerminalAgentPromptError> {
     let admission_wait = timeout
         .saturating_sub(agent_prompt_receipt_margin(timeout))
-        .min(Duration::from_millis(u64::from(
-            MAX_AGENT_PROMPT_ADMISSION_WAIT_MS,
-        )));
+        .min(longest);
     admission_wait.as_millis().try_into().map_err(|_| {
         TerminalAgentPromptError::not_written(ClientError::transport(
             "hmux_agent_prompt_deadline_invalid",
-            "fresh agent prompt admission wait overflowed",
+            "agent prompt admission wait overflowed",
         ))
     })
 }
@@ -3055,6 +3075,7 @@ mod tests {
                     rows_from_tail: Some(0),
                     input_output_timing: None,
                     find: None,
+                    content_reduced: false,
                 },
             ))),
         }

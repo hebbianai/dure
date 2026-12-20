@@ -1,0 +1,50 @@
+//! The turn a source's account stopped, which a restart that moves the
+//! conversation to another account continues (#2790).
+//!
+//! A turn that ends at its account's limit, or at a sign-in that expired,
+//! goes on only once the conversation gets another prompt. A person who moves
+//! the Agent to another account for that reason expects it to go on there,
+//! unasked, as automatic account recovery's own moves do. The restart records
+//! why its source's turn stopped, as the source's Host or its Chat
+//! conversation reported it, and its target, a terminal session or a Chat, is
+//! told to continue.
+
+use super::{
+    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionIntentV1, DomainStoreErrorV1, invalid,
+};
+use crate::AgentTurnFailureReasonV1;
+
+const FIELD: &str = "continuesTurnStoppedBy";
+
+impl AgentRuntimeTransitionIntentV1 {
+    /// This restart, continuing the turn its source stopped on for `stopped`
+    /// when it can: when moving to another account continues that turn, and
+    /// this is a requested restart in place that moves the conversation to
+    /// another account. Nothing for any other. The policy is applied here,
+    /// where the intent is made, never when a stored one is read.
+    #[must_use]
+    pub fn continuing_turn_stopped_by(mut self, stopped: Option<AgentTurnFailureReasonV1>) -> Self {
+        self.continues_turn_stopped_by = stopped.filter(|reason| {
+            reason.account_recovery_cause().is_some()
+                && self.moves_account()
+                && self.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve
+                && self.workspace_move.is_none()
+        });
+        self
+    }
+}
+
+/// Refuses only a wrong shape, so a stored change stays readable whatever
+/// later becomes of the policy that recorded it: a project move starts its
+/// conversation somewhere else than where its turn stopped.
+pub(super) fn validate_continued_turn(
+    intent: &AgentRuntimeTransitionIntentV1,
+) -> Result<(), DomainStoreErrorV1> {
+    if intent.continues_turn_stopped_by.is_some() && intent.workspace_move.is_some() {
+        return Err(invalid(
+            FIELD,
+            "a project move does not continue the turn its source stopped",
+        ));
+    }
+    Ok(())
+}

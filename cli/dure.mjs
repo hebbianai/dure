@@ -23,6 +23,7 @@ import { parseOpts } from "./lib/cli-options.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
+import { RUN_HEADLESS_HELP } from "./lib/run-headless-help.mjs";
 import { hasLaunchSelection, invalidLaunchSelection, RUN_LAUNCH_SELECTION_HELP } from "./lib/run-launch-selection.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
@@ -52,7 +53,6 @@ import { hmuxCommand } from "./lib/hmux-command.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
   inspectRuntimeIdentity,
-  permissionAttributionHint,
   readProcessTable,
   readResponsibleProcessId,
 } from "./lib/app-bundle-identity.mjs";
@@ -93,7 +93,9 @@ import { commandGroupHelp, commandUsage, formatGroupRows, hasCommand, unknownCom
 import { fileMailboxRefusal, ORCH_COMMANDS } from "./lib/orchestration-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-help.mjs";
 import { SESSIONS_COMMANDS, sessionsCommandHelp } from "./lib/sessions-commands-help.mjs";
+import { SKILLS_COMMANDS } from "./lib/skills-commands-help.mjs";
 import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
+import { BACKEND_MODULE_HELP } from "./lib/backend-module-commands.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
@@ -499,7 +501,7 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(opts) {
-  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
+  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", "remove-here": "runBackendRemoveHereCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
   const subcommand = groupSubcommand(BACKEND_COMMANDS, opts.rest, [...Object.keys(setup), "reconcile", "activate", "status", "health"]);
   if (subcommand === undefined) return;
   const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
@@ -507,7 +509,7 @@ async function cmdBackend(opts) {
   if (subcommand === "reconcile" || subcommand === "activate") {
     const { backendReconcileRequest, runBackendReconcileFromCli } = await import("./lib/backend-reconcile.mjs");
     const { selectBackendProfileForRequest } = await import("./lib/local-backend.mjs");
-    const { explicitId, activation } = backendReconcileRequest(subcommand, opts, () => fail(usage));
+    const { explicitId, ...asked } = backendReconcileRequest(subcommand, opts, () => fail(usage));
     process.exitCode = await runBackendReconcileFromCli({
       explicitId,
       json: Boolean(opts.json),
@@ -516,7 +518,7 @@ async function cmdBackend(opts) {
           cliScriptPath: CLI_SCRIPT_PATH,
           environment: process.env,
           explicitId,
-          activation,
+          ...asked,
         }),
     });
     return;
@@ -918,7 +920,7 @@ async function sendExactSession(sessionId, text, opts) {
   try {
     binding = await resolveLocalManagedInputBinding({
       hmuxCommand: hmuxCommand(), sessionId, workspaceId: opts.workspace,
-      channel: APP_CHANNEL,
+      channel: APP_CHANNEL, notAgent: opts.notAgent,
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
     });
   } catch (error) { throw sendTargetUnavailable(error.message); }
@@ -1866,12 +1868,7 @@ A branch that already exists is refused before anything starts.
 provider's title; --worktree NAME without --name names it the same. Without either, Dure makes a
 name up, and the title follows the provider's title, then the folder.
 When --space is omitted inside an exact Hmux pane, the new pane opens in the same Space.
-In a terminal or CI environment without a verified calling pane, the Run executes headlessly.
-A pane follows the connected app's Default agent pane setting. A headless Run uses the provider's
-chat runtime when the host has one (read it with dure transcript AGENT_ID) and a terminal session
-otherwise. A local Run the connected app adopts stays a terminal session. When that default is a
-terminal session but the execution host has no Dure-managed terminal integration for the provider,
-the Run starts in the provider's chat runtime instead and says so on stderr.
+${RUN_HEADLESS_HELP}
 --runtime chat|terminal chooses the interface wherever the command runs, overriding those defaults.
 chat stops before anything starts when the host has no chat runtime for the provider (it cannot
 be combined with --setup-command); terminal never falls back to chat.
@@ -1885,9 +1882,9 @@ The Run receipt executionProfile identifies the credential reference and generat
 ${RUN_LAUNCH_SELECTION_HELP}
 With --json the receipt starts with summary: agentId, sessionId, workspaceId, panelId,
 spaceId, state (the Run receipt state), presentation (the pane outcome),
-interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, workspace_trust or code_mode: the provider is
-stopped at sign-in, its folder-trust prompt or its one-time Code Mode question) and error (stage, code and detail of the
-failure when the Run stopped short); a value the receipt cannot vouch for is null. The full receipt,
+interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, workspace_trust, code_mode or hook_review: stopped at
+sign-in, its folder-trust prompt, its one-time Code Mode question or its question about new hooks) and error (stage, code and detail of the
+failure when the Run stopped short, and in message what to do, if known); a value the receipt cannot vouch for is null. The full receipt,
 presentation and registration follow unchanged. source.backend carries the backend
 identity, protocol and capabilityCount; --verbose adds its full capabilities list.
 Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or request failed
@@ -1910,7 +1907,7 @@ the app's Agent list; with --parent-workspace it takes an exact Session ID. The 
 records the parent Agent beside the Session its own records bind it to now, even when the
 app hasn't shown a rehost yet (an older backend records what the caller names). An explicit
 parent the backend can't record is refused before anything starts. The parent waits for
-its children with dure wait --children all|any|next. Each time a child finishes a turn, needs
+its children with dure wait --children next|any|all. Each time a child finishes a turn, needs
 input or approval, stops on an error, exits or is stopped, the backend also tells the parent
 in one short Message: what happened, the pull requests its answer names and the answer's
 first paragraph. dure runs response CHILD prints the whole answer. A terminal parent gets it
@@ -2631,7 +2628,7 @@ async function cmdHmux(sub, opts) {
     process.stdout.write(
       "dure hmux attach --name <exact-name> [--space-id ID] [--desktop-id ID (deprecated)] [--target-panel-id ID]\n" +
         "dure hmux upgrade --name <exact-name> --target-panel-id ID --confirm-restart\n" +
-        "dure hmux rehost --name <project/agent> [--backend ID] [--confirm-restart] [--json]  # local preview; confirmation wakes a dormant runtime or rehosts its native source and publishes the binding\n" +
+        "dure hmux rehost --name <project/agent> [--backend ID] [--confirm-restart] [--json]  # local preview; confirmation wakes a dormant runtime, restarts a running one between turns (refused while it works; at once on an older backend), or rehosts an ended native source and publishes the binding\n" +
         "dure hmux rehost --name <project/agent> [--target-panel-id ID] [--conversation-id ID | --fresh] [--permission-mode <default|skip_permissions>] [--existing-session ID | --operation-id ID] [--confirm-restart] [--json]  # legacy app-owned execution/recovery\n" +
         "dure hmux rehost status [<original-session-id> --workspace ID] --operation-id ID [--json]  # local, read-only; no app required\n" +
         "dure hmux rehost start <original-session-id> --workspace ID --operation-id ID --confirm-restart [--json]  # local, same conversation and settings\n" +
@@ -2865,10 +2862,6 @@ async function cmdTui(opts) {
 }
 
 // ---------- durable orchestration client ----------
-
-function nowMs() {
-  return Date.now();
-}
 
 /** `dure orchestration` (or `dure orch`) with the words after it. */
 async function cmdOrch(args) {
@@ -3221,7 +3214,11 @@ function formatSkillsStatusLines(inspection) {
   return lines.length ? lines.join("\n") : "  (none)";
 }
 
-function cmdSkills(sub, opts) {
+function cmdSkills(opts) {
+  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "remove"]);
+  if (!sub) return;
+  const usage = `Usage: ${commandUsage(SKILLS_COMMANDS, sub)}`;
+  if (opts.rest.length > (["list", "path", "status"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
   const src = skillSrcDir();
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
@@ -3229,7 +3226,7 @@ function cmdSkills(sub, opts) {
     const args = invocationArguments.slice(1).filter((arg) => arg !== "--json");
     const name = args[1];
     if (args.length !== 2 || args[0] !== "get" || !/^[a-z][a-z0-9-]*$/.test(name ?? "")) {
-      skillUsageError("Usage: dure skills get <name> [--json]");
+      skillUsageError(usage);
       return;
     }
     if (!shippedSkillNames(src).includes(name)) {
@@ -3252,7 +3249,7 @@ function cmdSkills(sub, opts) {
       : markdown);
     return;
   }
-  if (sub === "list" || !sub) {
+  if (sub === "list") {
     let names = [];
     try {
       names = readdirSync(src).filter((n) => existsSync(join(src, n, "SKILL.md")));
@@ -3260,8 +3257,8 @@ function cmdSkills(sub, opts) {
     process.stdout.write(
       "Bundled skills:\n" +
         (names.length ? names.map((n) => "  " + n).join("\n") : "  (none)") +
-        "\n\nRead this CLI's guide: dure skills get <name> [--json]\n" +
-        "Install: dure skills install [name] [--global] (omit the name with --global to install every bundled skill)\n" +
+        `\n\nRead this CLI's guide: ${commandUsage(SKILLS_COMMANDS, "get")}\n` +
+        `Install: ${commandUsage(SKILLS_COMMANDS, "install")} (omit the name with --global to install every bundled skill)\n` +
         EXTERNAL_SKILLS.map(
           (skill) =>
             `\nShipped separately:\n  ${skill.name}\n\nInstall: ${skill.install}\n`,
@@ -3370,8 +3367,8 @@ function cmdSkills(sub, opts) {
   }
   if (sub === "update") {
     const explicitName = opts.rest[1];
-    if (!opts.all && !explicitName) {
-      skillUsageError("Usage: dure skills update <name> | --all --global [--provider claude|codex|all]");
+    if (Boolean(opts.all) === Boolean(explicitName)) {
+      skillUsageError(usage);
       return;
     }
     if (!opts.global) {
@@ -3443,7 +3440,7 @@ function cmdSkills(sub, opts) {
   if (sub === "remove") {
     const name = opts.rest[1];
     if (!name) {
-      skillUsageError("Usage: dure skills remove <name> [--provider claude|codex|all]");
+      skillUsageError(usage);
       return;
     }
     // No bundle-membership check: a skill later dropped from the bundle must
@@ -3462,100 +3459,6 @@ function cmdSkills(sub, opts) {
       }
     }
     if (failed) process.exitCode = 1;
-    return;
-  }
-  process.stdout.write(
-    "dure skills <get <name> [--json]|status [--json]|list|path|" +
-      "install [name|--all] [--global] [--provider claude|codex|all]|" +
-      "update <name|--all> --global [--provider claude|codex|all]|" +
-      "remove <name> [--provider claude|codex|all]>\n",
-  );
-}
-
-// ---------- computer-use (macOS, osascript 기반 경량 데스크톱 제어) ----------
-// 접근성(손쉬운 사용) 권한 필요. 스크린샷은 화면 기록 권한 필요.
-
-// macOS checks a session's privacy access against the Dure copy that started
-// the session, which can differ from the app the user granted access to.
-function permissionAttribution() {
-  try {
-    const descriptor = loadAppControlDescriptor(APP_CONTROL_DIR);
-    const hint = permissionAttributionHint(inspectRuntimeIdentity({
-      home: homedir(),
-      appProcessId: Number.isSafeInteger(descriptor?.processId) ? descriptor.processId : null,
-      sessionProcessId: process.pid,
-      responsibleProcessId: readResponsibleProcessId(process.pid),
-      processes: readProcessTable(),
-    }));
-    return hint ? `\n${hint}` : "";
-  } catch {
-    return "";
-  }
-}
-
-function osa(script) {
-  const r = spawnSync("osascript", ["-e", script], { encoding: "utf8", timeout: 15000 });
-  if (r.status !== 0) fail((r.stderr || "osascript failed").trim() + "\n(Accessibility permission may be required: System Settings > Privacy & Security > Accessibility)" + permissionAttribution());
-  return r.stdout.trim();
-}
-
-function esc(s) {
-  return String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
-async function cmdComputer(opts) {
-  const { sub, app } = opts;
-  switch (sub) {
-    case "apps": {
-      const out = osa(
-        'tell application "System Events" to get name of (every process whose background only is false)',
-      );
-      process.stdout.write(out.split(", ").join("\n") + "\n");
-      return;
-    }
-    case "state": {
-      const front = osa('tell application "System Events" to get name of first process whose frontmost is true');
-      let wins = "";
-      try {
-        wins = osa(
-          `tell application "System Events" to tell process "${esc(app || front)}" to get name of every window`,
-        );
-      } catch (error) {
-        if (error instanceof CommandExit) throw error;
-      }
-      process.stdout.write(`frontmost: ${front}\n` + (wins ? `windows(${app || front}): ${wins}\n` : ""));
-      return;
-    }
-    case "activate":
-    case "type":
-    case "key": {
-      const { runMacComputerInput } = await import("./lib/macos-computer-input.mjs");
-      let receipt;
-      try {
-        receipt = runMacComputerInput(opts);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (!/permission/i.test(message)) throw error;
-        fail(message + permissionAttribution());
-      }
-      const action = sub === "activate" ? "Activated" : `Dispatched ${receipt.focusMode} input to`;
-      process.stdout.write(`${action} ${app ?? "app"} (PID ${receipt.pid})\n`);
-      return;
-    }
-    case "menu": {
-      const { menu, item } = opts;
-      (await import("./lib/macos-computer-input.mjs")).clickMacMenu({ app, menu, item }, osa, fail);
-      process.stdout.write(`\x1b[32m✓\x1b[0m ${app}: ${menu} > ${item}\n`);
-      return;
-    }
-    case "screenshot": {
-      const path = opts.path ?? join(APP_CONTROL_DIR, `screenshot-${nowMs()}.png`);
-      // A literal path after -- must not become a screencapture option.
-      const r = spawnSync("screencapture", ["-x", resolvePath(path)], { encoding: "utf8" });
-      if (r.status !== 0) fail("screencapture failed (Screen Recording permission may be required)." + permissionAttribution());
-      process.stdout.write(path + "\n");
-      return;
-    }
   }
 }
 
@@ -3727,15 +3630,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Install, inspect, update or remove the shared orchestration client
                                       Identifies the current agent automatically; use --agent <name> outside a pane
   dure whoami [--json]              Print this agent's latest display name/identity
-  dure claim [HOLDER] [--issue N] [--branch NAME] [--paths PATTERN...] [--check] [--json]
-                                      Declare advisory work and report overlapping claims (Beta)
-                                      --release drops a claim; see dure claim --help
-  dure claims [--repo PATH | --all] [--json]
-                                      List who claimed which issue, branch and paths
-  dure storage [--project ID] [--all] [--json]
-                                      Free space and build output per project and worktree (Beta)
-  dure storage reclaim [--project ID] [--yes] [--json]
-                                      List finished worktrees Dure created; --yes removes them, keeping branches
+${BACKEND_MODULE_HELP}
   dure resume --all [--dry-run] [--include-exited] [--backend ID] [--json]
                                       Restore every agent whose Host is gone, each into its own conversation
   dure hmux attach --name <name> [--space-id <id>]
@@ -3776,14 +3671,7 @@ ${formatGroupRows(ORCH_COMMANDS)}
                                    Move ~/.hebbian to ~/.dure (preview by default).
                                    Refuses while a lock owner is active; after migration,
                                    the old path remains available through a compatibility symlink.
-  dure skills get <name> [--json]  Read the guide bundled with this CLI; no running app required
-  dure skills status [--json]      Show every bundled skill's install state per provider; always the user's real home
-  dure skills install [name] [--global] [--provider claude|codex|all]
-                                      Install a bundled skill; --global widens to ~/.claude and ~/.codex; omit the name with --global to install every bundled skill
-  dure skills update <name|--all> --global [--provider claude|codex|all]
-                                      Re-install outdated/modified/unmanaged skills in the user's real home; leaves current ones alone; --global is required (receipts are per user)
-  dure skills remove <name> [--provider claude|codex|all]
-                                      Remove an installed skill and its receipt; always the user's real home
+${formatGroupRows(SKILLS_COMMANDS)}
   dure computer <sub> ...          Control the macOS desktop (osascript); see computer help
   dure github share <ssh-destination> --repo [HOST/]OWNER/REPO
                                       Share local gh issue reads with a Dure SSH terminal
@@ -3791,7 +3679,7 @@ ${formatGroupRows(ORCH_COMMANDS)}
                                       Manage saved prompts through the connected app; never executes them
 ${CLIENT_COMMANDS_HELP}
   dure perf report [--projection terminal-input] [--json]
-  dure perf summary [--json]       One-shot input latency and frame-wait summary
+  dure perf summary [--json]       One-shot input timing and page work summary
   dure projects list [--backend ID] [--json]
                                       List backend project identities without the app daemon
   dure projects show <id> [--backend ID] [--json]
@@ -4062,15 +3950,8 @@ async function main() {
     return;
   }
   if (cmd === "computer" || (cmd === "help" && rest[0] === "computer")) {
-    const { COMPUTER_HELP, parseComputerArgs } = await import("./lib/computer-options.mjs");
-    try {
-      const options = parseComputerArgs(cmd === "help" ? ["--help"] : rest);
-      if (options.sub === "help") process.stdout.write(`${COMPUTER_HELP}\n`);
-      else await cmdComputer(options);
-    } catch (error) {
-      if (error instanceof CommandExit) throw error;
-      fail(error.message);
-    }
+    const { runComputerCommand } = await import("./lib/computer-command.mjs");
+    runComputerCommand(cmd === "help" ? ["--help"] : rest, { controlDirectory: APP_CONTROL_DIR, fail });
     return;
   }
   if (cmd === "jev" || (cmd === "help" && rest[0] === "jev")) {
@@ -4110,7 +3991,7 @@ async function main() {
   const backendCommands = await import("./lib/backend-module-commands.mjs");
   const backendModule = backendCommands.backendModuleCommand(cmd, rest);
   if (backendModule) {
-    process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext });
+    process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection });
     return;
   }
   if (cmd === "slack" || (cmd === "help" && rest[0] === "slack")) {
@@ -4219,9 +4100,9 @@ async function main() {
       requestId: opts.idempotencyKey,
       operationId: opts.operationId,
       conversationId: opts.conversationId,
-      account: opts.account,
+      account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional,
       expectedOperationId: opts.expectedOperationId,
-      credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded,
+      credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
     });
@@ -4245,10 +4126,10 @@ async function main() {
         resolveContext: async (options) => {
           if (options.subject !== "response" && options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
           // Run records (children, an agent with no Session in the app's list)
-          // come from the selected backend or else the default one, resolved
-          // only when a wait reads them.
+          // come from the selected backend or else the default one, and a Chat
+          // agent's Session from that one or else the recorded local one.
           const context = await sessionQueryContext(options, loadSessionClientProjection);
-          return { ...context, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
+          return { ...context, localBackend: recordedLocalBackend, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
         },
       });
     } finally {
@@ -4273,7 +4154,7 @@ async function main() {
       sendTracked: async (agent, text, opts, backend) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
-        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
+        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender, notAgent: opts.notAgent });
       },
       sendDelivery: async (agent, backend) => (await import("./lib/send-delivery.mjs"))
         .sendTargetDelivery({ target: agent, backend }),
@@ -4359,7 +4240,7 @@ async function main() {
   if (cmd === "diagnostics") return await cmdDiagnostics(opts);
   if (cmd === "profiles") return await cmdProfiles(opts);
   if (cmd === "integration") return await cmdIntegration(opts.rest[0], opts);
-  if (cmd === "skills") return cmdSkills(opts.rest[0], opts);
+  if (cmd === "skills") return cmdSkills(opts);
   if (cmd === "hmux") return await cmdHmux(opts.rest[0], opts);
   if (cmd === "perf") return await cmdPerf(opts.rest[0], opts);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);

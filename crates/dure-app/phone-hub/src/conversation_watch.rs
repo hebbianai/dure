@@ -14,6 +14,7 @@
 //! chat is shown and the agent works.
 
 use super::conversation::{BoxRoute, ConversationSink, Refusal, SessionRequest, open_watch};
+use super::server::{self, ConnectionRegistration};
 use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::{ObservedAgent, follow_observed};
 use dure_hub_protocol::conversation::{HubConversationWatchEvent, encode_watch_event};
@@ -23,15 +24,16 @@ use std::io::Write;
 /// Serve one `ConversationWatchV1` stream until the transcript's follow ends
 /// or the phone goes away. `route` names the request's box the way `Attach`
 /// does.
-pub fn serve_watch(
+pub(crate) fn serve_watch(
     out: &mut impl Write,
+    connection: Option<&ConnectionRegistration>,
     sink: Option<&dyn ConversationSink>,
     route: BoxRoute,
     request: SessionRequest,
     pace: WatchPace,
 ) {
     match open_watch(sink, route, request) {
-        Ok(changes) => watch::serve(changes.as_ref(), pace, |signal| {
+        Ok(changes) => server::serve_watch(connection, changes.as_ref(), pace, |signal| {
             watch::tell(
                 out,
                 encode_watch_event(&HubConversationWatchEvent::signal(signal)),
@@ -68,7 +70,7 @@ mod tests {
         ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
         HubConversationTranscriptResult, read_watch_event,
     };
-    use dure_hub_protocol::watch::{Change, WatchSignal};
+    use dure_hub_protocol::watch::{Change, Ender, WatchSignal};
     use std::sync::Mutex;
     use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
     use std::time::Duration;
@@ -83,6 +85,10 @@ mod tests {
                 Err(RecvTimeoutError::Timeout) => Change::Silent,
                 Err(RecvTimeoutError::Disconnected) => Change::Ended,
             }
+        }
+
+        fn ender(&self) -> Ender {
+            Box::new(|| ())
         }
     }
 
@@ -106,13 +112,21 @@ mod tests {
         fn transcript(&self, _: TranscriptRequest) -> HubConversationTranscriptResult {
             unreachable!("a watch reads no transcript")
         }
-        fn prompt(&self, _: PromptRequest) -> HubAgentPromptResult {
+        fn prompt(
+            &self,
+            _: PromptRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             unreachable!("a watch writes nothing")
         }
         fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
             unreachable!("a watch reads no background work")
         }
-        fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
+        fn approval_answer(
+            &self,
+            _: ApprovalAnswerRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             unreachable!("a watch writes nothing")
         }
         fn image(&self, _: ImageRequest) -> HubConversationImageResult {
@@ -141,7 +155,7 @@ mod tests {
         route: BoxRoute,
     ) -> Vec<HubConversationWatchEvent> {
         let mut phone = Vec::new();
-        serve_watch(&mut phone, sink, route, request(), PACE);
+        serve_watch(&mut phone, None, sink, route, request(), PACE);
         let mut reader = phone.as_slice();
         let mut events = Vec::new();
         while !reader.is_empty() {
@@ -239,13 +253,21 @@ mod tests {
                 },
             )
         }
-        fn prompt(&self, _: PromptRequest) -> HubAgentPromptResult {
+        fn prompt(
+            &self,
+            _: PromptRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             unreachable!("the phone only reads")
         }
         fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
             unreachable!("the phone only reads the transcript")
         }
-        fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
+        fn approval_answer(
+            &self,
+            _: ApprovalAnswerRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             unreachable!("the phone only reads")
         }
         fn image(&self, _: ImageRequest) -> HubConversationImageResult {

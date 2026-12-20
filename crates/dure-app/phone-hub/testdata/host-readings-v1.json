@@ -893,6 +893,59 @@
       ]
     },
     {
+      "name": "messages behind what an Enter opened wait on a dialog",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "held_prompts": {
+              "count": "2",
+              "since_unix_ms": "1765000000000",
+              "opened_by_enter": true
+            }
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "opened-1",
+            "input_reason": "terminal_dialog",
+            "held_prompts": {
+              "count": "2",
+              "since_unix_ms": "1765000000000",
+              "opened_by_enter": true
+            }
+          },
+          "shows": {
+            "displayState": "input",
+            "terminalDialog": true,
+            "dated": false
+          },
+          "due": {
+            "kind": "question",
+            "id": "attention:opened-1"
+          }
+        }
+      ]
+    },
+    {
       "name": "held messages are counted",
       "steps": [
         {

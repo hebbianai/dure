@@ -386,7 +386,8 @@ export function RepositoryQuickStartQaRoot() {
 	return (
 		<div style={{ width: 1000, height: 700 }}>
 			<SpacesRepositoryActions
-				target={target}
+				targets={[target]}
+				sshHosts={[]}
 				onAddTerminal={(target) =>
 					handlers.onAddRepositoryTerminal(fixture.spaceId, target)
 				}

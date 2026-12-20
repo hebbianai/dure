@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
@@ -29,9 +30,9 @@ export const RUNTIME_HELP = `Usage:
   dure runtime get <agent-id> [--backend ID] [--json]
   dure runtime switch <agent-id> chat|terminal [--backend ID] [--json]
     [--idempotency-key KEY] [--deadline-ms MS] [--expected-revision N]
-    [--expected-operation-id ID] [--only-if-ended]
+    [--expected-operation-id ID] [--only-if-ended] [--share-conversations]
     [--account ACCOUNT_ID|default [--credential-generation ID]]
-  dure runtime hibernate <agent-id> --expected-revision N [--backend ID] [--json]
+  dure runtime hibernate <agent-id> --expected-revision N [--wake-after-stop] [--backend ID] [--json]
   dure runtime wake <agent-id> --operation-id ID --expected-revision N
     [--conversation-id ID] [--backend ID] [--json] [--idempotency-key KEY] [--deadline-ms MS]
 
@@ -66,6 +67,10 @@ both values to resume in the source folder, including after response loss.
 If an older backend refuses this fence, update that backend; do not drop the flag.
 With --only-if-ended, a source that still runs is refused and left running, also
 when it is idle.
+--share-conversations agrees that an Antigravity account shares its conversations
+with the others, which the first switch that keeps one needs. Without it such a
+switch is refused before anything stops; runs switch-account previews what changes.
+It is for a person to give: inside an agent's session it is refused.
 An explicit --account changes credentials through that same transition. A named
 account requires its exact --credential-generation; default requires none.
 Both account selections require --expected-revision. A local Terminal switch
@@ -78,6 +83,10 @@ with names and usage; --json adds IDs/generations. Claude and Codex use the same
 Hibernate stops only a quiescent, resumable runtime; wake retains its conversation.
 A runtime with no provider conversation, such as a Run whose first turn never
 started, cannot hibernate; retire it with dure remove AGENT --yes instead.
+Hibernate --wake-after-stop starts the same conversation again once its stop is
+recorded, on the Host the backend starts now, such as after an update. A
+terminal session whose only pending work is scheduled prompts (cron jobs) is
+taken too; its new session is told which carried over.
 Wake --conversation-id checks the saved conversation before launch; it never selects another.
 Use get to obtain the selection revision for hibernate, or the operation ID and
 journal revision for wake. These commands do not enable automatic cleanup.
@@ -86,6 +95,15 @@ After response loss, inspect with get before taking another action. Reusing
 
 /** The backend refuses a switch whose source still runs when asked to. */
 const ONLY_IF_ENDED_CAPABILITY = "agent_runtime.transition.only_if_ended.v1";
+/** The backend starts a hibernated runtime again once its stop is recorded. */
+const WAKE_AFTER_STOP_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.v1";
+
+/** Whether a hibernate may ask the backend to start the runtime again after
+ * its stop: the profile declares it, so the request may require it, and the
+ * backend that answered has it. */
+export const restartsAfterStop = (profile, observed) =>
+  [profile?.expected?.capabilities, observed?.capabilities]
+    .every((capabilities) => Array.isArray(capabilities) && capabilities.includes(WAKE_AFTER_STOP_CAPABILITY));
 
 const PROFILES = { chat: "structured_protocol", terminal: "native_cli" };
 
@@ -100,8 +118,31 @@ const UNRESUMABLE_HIBERNATE = {
     "The backend refused to record this hibernation. Older backends refuse a runtime with no provider conversation to resume this way, for example a Run whose first turn never started.",
 };
 
-function withHibernateGuidance(error, { agentId, backendProfileId }) {
-  const reason = UNRESUMABLE_HIBERNATE[error?.remoteCode ?? error?.code];
+/** A restart that wakes after its stop starts a terminal runtime never given
+ * a message fresh. The backend refuses one with no conversation it knows that
+ * something was said to, such as one that ran a turn its Host named no
+ * conversation for; backends before that refuse a runtime never given a
+ * message the same way. Both refusals come before anything is stopped. */
+const UNCLEAR_RESTART = {
+  agent_runtime_provider_conversation_unavailable:
+    "Dure knows no conversation to restart this runtime in, and a fresh start could lose what was said there. Older backends also refuse a runtime never given a message this way.",
+  agent_runtime_transition_request_invalid:
+    "The backend refused to record this restart. Older backends refuse a runtime with no provider conversation this way, for example a Run whose first turn never started.",
+};
+
+/** Whether a restart that wakes after its stop was refused for a reason
+ * `UNCLEAR_RESTART` names, before anything was stopped. */
+export function restartRefusedBeforeStop(error) {
+  return Object.hasOwn(UNCLEAR_RESTART, error?.remoteCode ?? error?.code ?? "");
+}
+
+function withHibernateGuidance(error, { agentId, backendProfileId, wakeAfterStop }) {
+  const code = error?.remoteCode ?? error?.code;
+  if (wakeAfterStop) {
+    const reason = UNCLEAR_RESTART[code];
+    return reason ? { ...error, message: `${reason} Nothing was stopped.` } : error;
+  }
+  const reason = UNRESUMABLE_HIBERNATE[code];
   if (!reason) return error;
   const backend = backendProfileId ? ` with DURE_BACKEND_PROFILE=${backendProfileId}` : "";
   return {
@@ -128,8 +169,12 @@ export async function collectAgentRuntimeCommand({
   operationId,
   conversationId,
   account,
+  shareConversations = false,
+  // Whether the caller asked `refuseSharingByAgent` already.
+  agreementChecked = false, environment, loadRegistry,
   credentialGeneration,
   onlyIfEnded = false,
+  wakeAfterStop = false,
   requestBackend = performBackendProfileRequest,
   observeNativeTarget,
 }) {
@@ -145,7 +190,7 @@ export async function collectAgentRuntimeCommand({
   const accountSwitch = action === "switch" && account !== undefined;
   const targetExecutionProfile = accountSwitch ? agentExecutionProfile(account, credentialGeneration) : undefined;
   const lifecycleBody = action === "hibernate"
-    ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision })
+    ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop })
     : action === "wake"
       ? agentRuntimeWakeBody({ agentId, operationId, expectedJournalRevision: expectedRevision,
           expectedProviderConversationRef: conversationId })
@@ -170,8 +215,10 @@ export async function collectAgentRuntimeCommand({
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) ||
     (account !== undefined && !accountSwitch) ||
     (onlyIfEnded && action !== "switch") ||
+    (wakeAfterStop && action !== "hibernate") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       (account === "default" ? credentialGeneration !== undefined : !isDureDomainIdV1(credentialGeneration)))) ||
+    (shareConversations && action !== "switch") ||
     (!accountSwitch && credentialGeneration !== undefined) ||
     (action !== "wake" && conversationId !== undefined) ||
     !Number.isSafeInteger(deadlineMs) ||
@@ -179,6 +226,9 @@ export async function collectAgentRuntimeCommand({
   ) {
     return failure({ code: "runtime_command_invalid", message: RUNTIME_HELP });
   }
+  const byAgent = shareConversations && !agreementChecked
+    ? await refuseSharingByAgent({ environment, loadRegistry }) : null;
+  if (byAgent) return failure(byAgent);
   const backend = await resolveBackend();
   if (!backend?.profile || backend.error) {
     return failure(backendRequestFailure(backend?.error, backend?.profile));
@@ -193,7 +243,8 @@ export async function collectAgentRuntimeCommand({
       {
         requestId,
         operation,
-        requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : [])],
+        requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : []),
+          ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : [])],
         body: action === "switch"
           ? agentRuntimeTransitionBody({
               agentId,
@@ -201,6 +252,7 @@ export async function collectAgentRuntimeCommand({
               expectedSourceRevision: expectedRevision,
               expectedOperationId,
               onlyIfEnded,
+              shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
             })
           : idleBody ?? lifecycleBody ?? (idle ? { schemaVersion: 1 } : { schemaVersion: 1, agentId }),
@@ -236,15 +288,27 @@ export async function collectAgentRuntimeCommand({
     return { ...base, ok: true, backend: response.backend, result };
   } catch (error) {
     const refusal = withSourceBusyGuidance(backendRequestFailure(error, backend.profile));
-    if (action === "hibernate") {
-      return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId }));
+    // A restart after the stop that the backend refused leaves the agent asleep.
+    if (action === "hibernate" && (refusal.remoteCode ?? refusal.code) === "agent_runtime_target_deferred") {
+      const asleep = await collectAgentRuntimeCommand({ args: ["get", agentId],
+        resolveBackend: async () => backend, requestBackend });
+      const wakeTarget = asleep.ok ? agentRuntimeWakeTarget(asleep.result) : undefined;
+      const backendOption = base.backendProfileId ? ` --backend ${base.backendProfileId}` : "";
+      return failure({ ...refusal, message: "The agent stopped, but the backend refused to start it again, " +
+        "so it sleeps until it is woken." + (wakeTarget
+        ? ` Wake it with: ${dureCommandLine(runtimeWakeArgs(agentId, wakeTarget))}${backendOption}` : "") });
     }
-    // A switch whose target did not start parks it; the runtime says why.
-    if (action === "switch" && refusal.remoteCode === "agent_runtime_repair_required") {
+    // A switch or a restart whose target did not start parks it; the runtime
+    // says why.
+    if ((action === "switch" || action === "hibernate") &&
+      refusal.remoteCode === "agent_runtime_repair_required") {
       const parked = await collectAgentRuntimeCommand({ args: ["get", agentId],
         resolveBackend: async () => backend, requestBackend });
       const targetFailure = parked.ok ? agentRuntimeTargetFailure(parked.result) : undefined;
       return failure(targetFailure ? { ...refusal, targetFailure } : refusal);
+    }
+    if (action === "hibernate") {
+      return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId, wakeAfterStop }));
     }
     return failure(refusal);
   }

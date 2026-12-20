@@ -21,7 +21,7 @@ use dure_app::{
     WorkflowSessionGenerationV1,
 };
 
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::{
@@ -34,11 +34,6 @@ use agent_orchestration::domain::InteractionSender;
 /// Session exited while the Agent lives on. It may receive again once its
 /// runtime changes, so the sender keeps what it has.
 const RECIPIENT_UNAVAILABLE: &str = "agent_inbox_unavailable";
-
-/// The refusal of a recipient whose runtime has to change first.
-pub(crate) fn recipient_unavailable() -> BackendDispatchError {
-    RECIPIENT_UNAVAILABLE.into()
-}
 
 /// The recipient's Host didn't answer in time. A busy Host or machine misses
 /// that too, so it says nothing of the Session: the sender tries again soon,
@@ -92,6 +87,10 @@ pub(crate) enum Hearing {
     /// approval waits for an answer. For text Dure didn't write, which must
     /// never answer one.
     OwnTurn,
+    /// As [`Self::OwnTurn`], and as the person's own input: text the person
+    /// wrote for this agent elsewhere, such as a channel message that
+    /// mentions it (#2651). It lifts a pause of theirs as their typing does.
+    PersonsTurn,
 }
 
 /// The IDs one Message takes in each kind of inbox.
@@ -115,7 +114,8 @@ impl AgentInbox {
     /// can't receive yet, except a Chat Agent that hibernated, whose
     /// conversation takes it and wakes. An Agent this backend doesn't manage
     /// is reached in the Session the Run recorded beside it, as a Session
-    /// recipient is.
+    /// recipient is. One that launches, or whose removal isn't finished, can't
+    /// receive yet.
     pub(crate) async fn of(
         state: &ServiceState,
         recipient: &ChildParent,
@@ -124,11 +124,9 @@ impl AgentInbox {
             ChildParent::Session(session) => return session_inbox(state, session).await,
             ChildParent::Agent { agent_id, session } => (agent_id, session),
         };
-        let observed = {
-            let _guard = state.agent_operations.acquire(agent_id).await;
-            read_locked(state, agent_id).await?
-        };
+        let (observed, busy) = read_unwaited(state, agent_id).await?;
         match observed {
+            removed if removed.is_removed() => Ok(None),
             AgentRuntimeObservedV1::Stable { authority, .. } => match *authority {
                 AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
                     Ok(Some(Self::Conversation(binding)))
@@ -148,10 +146,11 @@ impl AgentInbox {
             },
             AgentRuntimeObservedV1::Unmanaged => match recorded_session {
                 Some(session) => session_inbox(state, session).await,
-                // A removed Agent, or one this backend never ran, has no inbox.
+                // It may be launching.
+                None if busy => Err(RECIPIENT_UNAVAILABLE.into()),
+                // An Agent this backend never ran has no inbox.
                 None => Ok(None),
             },
-            AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => Ok(None),
             // A Chat Agent that hibernated takes it in its conversation's
             // queue, which wakes it (#2071).
             AgentRuntimeObservedV1::Transitioning { transition, .. } => transition
@@ -306,7 +305,15 @@ async fn give_input(
     let intent = input_intent(binding, id, input)?;
     let given = match hearing {
         Hearing::NextStep => state.agent_conversations.deliver_input(&intent).await,
-        Hearing::OwnTurn => state.agent_conversations.queue_input(&intent, from).await,
+        Hearing::OwnTurn => {
+            let queued = state.agent_conversations.queue_input(&intent, from, None);
+            queued.await
+        }
+        Hearing::PersonsTurn => {
+            let person = Some(dure_app::AgentInputOriginV1::Person);
+            let queued = state.agent_conversations.queue_input(&intent, from, person);
+            queued.await
+        }
     };
     given.map_err(|error| error.code().into())
 }

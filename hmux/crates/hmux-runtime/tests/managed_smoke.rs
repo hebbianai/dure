@@ -18,6 +18,9 @@ mod conversation_announcement;
 #[path = "managed_smoke/provider_exit_diagnostic.rs"]
 mod provider_exit_diagnostic;
 
+#[path = "managed_smoke/resumed_review.rs"]
+mod resumed_review;
+
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/background_work.rs"]
 mod background_work;
@@ -49,6 +52,14 @@ mod brief_submit;
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/held_fresh_prompt.rs"]
 mod held_fresh_prompt;
+
+#[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/person_enter.rs"]
+mod person_enter;
+
+#[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/own_enter_wait.rs"]
+mod own_enter_wait;
 
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/provider_limit.rs"]
@@ -4321,6 +4332,15 @@ fn managed_stop_is_exact_idempotent_and_leaves_sibling_session_running() {
             .capabilities
             .iter()
             .any(|capability| capability == "managed_provider_stop_v1")
+    );
+    assert!(
+        !target
+            .session()
+            .descriptor()
+            .capabilities
+            .iter()
+            .any(|name| { name == hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY }),
+        "stop acceptance belongs to the broker's build information"
     );
 
     let stopper = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)

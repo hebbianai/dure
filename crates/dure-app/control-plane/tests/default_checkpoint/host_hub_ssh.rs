@@ -12,7 +12,6 @@
 
 use super::client_link_ssh::{
     StopOnFailure, add_profile, backend_home, backend_home_with, capabilities, remote_machine,
-    until,
 };
 use super::*;
 
@@ -36,12 +35,27 @@ fn on_the_host(
     runtime: &tokio::runtime::Runtime,
     computer: &Path,
     operation: &str,
+    body: Value,
+) -> Result<Value, String> {
+    let via = (PROFILE, "phone_hub.v1");
+    over_ssh(runtime, computer, via, operation, body, None)
+}
+
+/// The computer: `operation` on the backend behind one of its profiles, asked
+/// for a capability, on a connection of its own. With `cut_once` the
+/// connection ends once that holds, and the answer is never read.
+pub(super) fn over_ssh(
+    runtime: &tokio::runtime::Runtime,
+    computer: &Path,
+    (profile, capability): (&str, &'static str),
+    operation: &str,
     mut body: Value,
+    cut_once: Option<&dyn Fn() -> bool>,
 ) -> Result<Value, String> {
     body["schemaVersion"] = json!(1);
     runtime.block_on(async {
         let config = RuntimeConfig::default();
-        let selected = selected_profile(computer, &config, Some(PROFILE))
+        let selected = selected_profile(computer, &config, Some(profile))
             .map_err(|error| error.code().to_owned())?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         let mut connection = PersistentConnection::connect(&selected, &config, deadline)
@@ -50,10 +64,25 @@ fn on_the_host(
         let id = request_id().map_err(|error| error.code().to_owned())?;
         // As the desktop's transport asks: with the persistent connection
         // and, for a socket over SSH, the gateway.
-        let required = required_capabilities(&selected, "phone_hub.v1")
+        let required = required_capabilities(&selected, capability)
             .map_err(|error| error.code().to_owned())?;
         let request = serialize_request(&selected, &id, operation, &body, &required, None)
             .map_err(|error| error.code().to_owned())?;
+        if let Some(cut_now) = cut_once {
+            connection
+                .write_request(&request)
+                .await
+                .map_err(|error| error.code().to_owned())?;
+            while !cut_now() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{operation} never arrived"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            connection.close().await;
+            return Err("the connection was cut".to_owned());
+        }
         let answer = connection.exchange(&request, deadline).await;
         connection.close().await;
         parse_response(
@@ -231,7 +260,7 @@ fn a_computer_turns_a_hosts_own_hub_on_over_ssh_and_a_phone_pairs_with_it() {
 
     // The computer tells the Host the person's alert choices, and before it
     // alerts the phone itself it asks whether the Host did.
-    let choices = json!({ "managedAgentDone": false, "agentMessages": true, "muted": ["agent-1"] });
+    let choices = json!({ "managedAgentDone": false, "agentMessages": true });
     ask("phone_hub.alert_rules", choices).unwrap();
     take_alerts(&code, &token);
     let event =

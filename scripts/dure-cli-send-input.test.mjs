@@ -37,7 +37,7 @@ async function fixture({ refused = false, refusal = { code: "stale_generation", 
         agentId: "agent-1", name: "worker", ...(omitPaneId ? {} : { panelId }),
         sessionId: wrongReceipt ? "wrong-interaction" : "interaction-1", enter: payload.enter,
         byteLength: Buffer.byteLength(payload.text, "utf8") + Number(payload.enter),
-        receipt: { kind: "structured_chat", delivery: payload.enter ? "sent" : "drafted" },
+        receipt: { kind: "structured_chat", delivery: "drafted" },
         ...inputPatch,
       } } : { ok: true, input: {
         sessionId: "session-1", workspaceId: "workspace-1",
@@ -90,19 +90,19 @@ function failedReport(result, deliveryState) {
 }
 
 describe("scriptable dure send input", () => {
-  it.each([true, false])("routes structured chat through the app broker with enter=%s", async (enter) => {
+  it("routes Chat drafts through the app broker", async () => {
     const { run, requests } = await fixture({ structured: true });
     const text = "  캡처 설명\n검토 후 수정해 주세요.\n";
-    const result = await run(["worker", "--stdin", "--json", "--idempotency-key", "chat-input-1", "--window-label", "win-100-2", ...(enter ? [] : ["--no-enter"])], text);
+    const result = await run(["worker", "--stdin", "--json", "--idempotency-key", "chat-input-1", "--window-label", "win-100-2", "--no-enter"], text);
     expect(result).toMatchObject({ code: 0, stderr: "" });
     expect(requests).toEqual([{ path: "/agent/input", authorization: "Bearer fixture-token", payload: {
       name: "agent-1", sessionId: "session-1",
-      expectedInteractionProfile: structuredProfile, text: HEADER + text, enter,
+      expectedInteractionProfile: structuredProfile, text: HEADER + text, enter: false,
       idempotencyKey: "chat-input-1", windowLabel: "win-100-2",
     } }]);
     expect(JSON.parse(result.stdout)).toEqual({ apiVersion: "dure.send/v1", ok: true,
       target: { agentId: "agent-1", sessionId: "interaction-1" },
-      receipt: { kind: "structured_chat", delivery: enter ? "sent" : "drafted" },
+      receipt: { kind: "structured_chat", delivery: "drafted" },
     });
     expect(result.stdout).not.toContain(text);
   });
@@ -116,34 +116,26 @@ describe("scriptable dure send input", () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, receipt: { delivery: "drafted" } });
   });
 
-  it.each(["sent", "steered", "queued"].flatMap(delivery =>
-    ["pane:stable-slot", "launcher:previous", "agent:previous", undefined].map(panelId => ({ delivery, panelId })),
-  ))("accepts $delivery for the selected conversation independently of pane metadata ($panelId)", async ({ delivery, panelId }) => {
-    const { run, requests } = await fixture({ structured: true, panelId, omitPaneId: panelId === undefined,
-      inputPatch: { receipt: { kind: "structured_chat", delivery } },
-    });
-    const result = await run(["worker", "hello", "--json", "--idempotency-key", "submit-1"]);
-    expect(result).toMatchObject({ code: 0, stderr: "" });
-    expect(requests).toHaveLength(1);
-    expect(requests[0].payload).not.toHaveProperty("targetPanelId");
-    expect(requests[0].payload).toMatchObject({ name: "agent-1", expectedInteractionProfile: structuredProfile, idempotencyKey: "submit-1", enter: true });
-    expect(JSON.parse(result.stdout)).toEqual({ apiVersion: "dure.send/v1", ok: true,
-      target: { agentId: "agent-1", sessionId: "interaction-1" },
-      receipt: { kind: "structured_chat", delivery },
-    });
+  it.each([["--window-label", "main"], []])("never submits Chat through the app when the backend is missing (%s)", async (...flags) => {
+    const { run, requests } = await fixture({ structured: true, refused: true,
+      refusal: { code: "hmux_input_failed", message: "agent_chat_page_unavailable" } });
+    const result = await run(["worker", "hello", "--json", "--idempotency-key", "submit-1", ...flags]);
+    expect(result.code).not.toBe(0);
+    expect(failedReport(result, "not_sent").message).toContain("Nothing was sent.");
+    expect(requests).toEqual([]);
   });
 
   it.each([
     { agentId: "other-agent" },
     { sessionId: "other-conversation" },
-    { enter: false },
+    { enter: true },
     { byteLength: 0 },
     { receipt: { kind: "terminal", delivery: "sent" } },
-    { receipt: { kind: "structured_chat", delivery: "drafted" } },
+    { receipt: { kind: "structured_chat", delivery: "sent" } },
     { receipt: { kind: "structured_chat", delivery: "unknown" } },
-  ])("does not accept a mismatched submitted receipt or retry it: %j", async (inputPatch) => {
+  ])("does not accept a mismatched draft receipt or retry it: %j", async (inputPatch) => {
     const { run, requests } = await fixture({ structured: true, inputPatch });
-    const result = await run(["worker", "hello", "--json", "--idempotency-key", "submit-conflict"]);
+    const result = await run(["worker", "hello", "--no-enter", "--json", "--idempotency-key", "submit-conflict"]);
     expect(result.code).not.toBe(0);
     expect(failedReport(result, "outcome_unknown").code).toBe("dure_send_receipt_invalid");
     expect(result.stderr).toContain("structured input receipt");
@@ -160,9 +152,9 @@ describe("scriptable dure send input", () => {
     expect(requests).toHaveLength(1);
   });
 
-  it.each([true, false])("does not retry uncertain structured input after the HTTP response is lost (enter=%s)", async (enter) => {
+  it("does not retry an uncertain draft after the HTTP response is lost", async () => {
     const { run, requests } = await fixture({ structured: true, lostResponse: true });
-    const result = await run(["worker", "message", ...(enter ? [] : ["--no-enter"]), "--json", "--idempotency-key", "lost-receipt"]);
+    const result = await run(["worker", "message", "--no-enter", "--json", "--idempotency-key", "lost-receipt"]);
     expect(result.code).not.toBe(0);
     failedReport(result, "outcome_unknown");
     expect(result.stderr).toContain("lost-receipt");
@@ -187,17 +179,12 @@ describe("scriptable dure send input", () => {
     expect(requests).toHaveLength(1);
   });
 
-  it("names the registration a chat Agent whose provider exited matched, and Agents with similar names", async () => {
-    const { run, requests } = await fixture({ structured: true, refused: true,
-      refusal: { code: "hmux_input_failed", message: "agent_chat_provider_exited" },
-      otherAgents: [{ id: "agent-2", name: "worker", project: "relay", sessionId: "session-2" },
-        { id: "agent-3", name: "docs", project: "fixture", sessionId: "session-3" }] });
-    const result = await run(["fixture/worker", "hello"]);
-    expect(result).toMatchObject({ code: 1, stdout: "", stderr:
-      "fixture/worker matched Session session-1, which has exited. Nothing was sent.\n" +
-      "Agents with similar names: relay/worker\n" +
-      "Find a live Agent with: dure ls --alive\n" });
-    expect(requests).toHaveLength(1);
+  it("leaves a Chat draft for the person to submit", async () => {
+    const { enter, requests } = await fixture({ structured: true });
+    const result = await enter(["worker"]);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("review it in the app and choose Send");
+    expect(requests).toEqual([]);
   });
 
   it.each(["file", "stdin"])("preserves exact %s text and emits a delivery receipt", async (source) => {
@@ -341,7 +328,7 @@ describe("scriptable dure send input", () => {
     expect(result.stderr).toContain("question or approval prompt");
     expect(result.stderr).toContain("--track");
     // The override is named with its cost, never offered as the routine retry.
-    expect(result.stderr).toContain("--ignore-draft writes over the user's draft; a current local session still holds it for a prompt or dialog, but through the Dure app");
+    expect(result.stderr).toContain("--ignore-draft writes over the user's draft; a current local session still holds it for a prompt, a dialog or what their Enter opened, but through the Dure app");
     expect(result.stderr).not.toContain("resend with --ignore-draft");
     expect(result.stderr).not.toContain("--no-enter");
     expect(requests).toHaveLength(1);
@@ -510,7 +497,10 @@ describe("dure enter", () => {
     expect(result.stderr).toContain("hmux_input_draft_pending");
     expect(result.stderr).toContain("after waiting 2s");
     expect(result.stderr).toContain("or another dialog, that only they should answer");
-    expect(result.stderr).toContain("--ignore-draft writes over the user's draft; a current local session still holds it for a prompt or dialog, but through the Dure app");
+    // No program reports a list the user's Enter opened, so the refusal says what may be there and what ends it.
+    expect(result.stderr).toContain("or they pressed Enter, and what that opened (such as a /model list) may still be on screen");
+    expect(result.stderr).toContain("what their Enter opened clears once the agent starts new work or Dure sees its prompt again");
+    expect(result.stderr).toContain("--ignore-draft writes over the user's draft; a current local session still holds it for a prompt, a dialog or what their Enter opened, but through the Dure app");
     // A caller's own --no-enter text never clears by waiting; the override is its way out.
     expect(result.stderr).toContain("or to submit text you sent with dure send --no-enter");
     expect(result.stderr).toContain("so no wait clears it");

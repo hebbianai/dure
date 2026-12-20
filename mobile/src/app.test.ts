@@ -5,12 +5,12 @@ import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalState
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
 import { HOLD_MS } from "./holdDrag";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
 import type { HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
 import type { RemoteSession } from "./sessions";
-import { HELP_URL } from "./openExternal";
+import { HELP_URL, privacyPolicyUrl } from "./openExternal";
 import { phoneUpdateSource } from "./appStore";
 import { HOLD_DELAY_MS } from "./pressHold";
 import { sshKeyStorageNotice } from "./sshKeyNotice";
@@ -1729,7 +1729,7 @@ describe("전체 세션 화면", () => {
   });
 
   /** 다른 기계의 같은 이름 세션을 구분할 수 있어야 한다. */
-  it("shows each session machine when Machine is enabled", async () => {
+  it("names the server of each session, whatever fields are shown", async () => {
     censusReports = [
       {
         server_id: "a",
@@ -1743,7 +1743,7 @@ describe("전체 세션 화면", () => {
       },
     ];
 
-    localStorage.setItem("dure.homeView.v1", JSON.stringify({ groupBy: "space", visibleFields: ["machine"] }));
+    localStorage.setItem("dure.homeView.v1", JSON.stringify({ groupBy: "space", visibleFields: [] }));
     const root = await openAllSessions();
 
     // 기계 이름은 줄 안의 글자 칸에 있다. 이 화면이 다른 두 목록 화면과 같은
@@ -1751,8 +1751,8 @@ describe("전체 세션 화면", () => {
     const labels = [...root.querySelectorAll(".list__open .session-row__text")].map(
       (node) => node.textContent,
     );
-    expect(labels.some((text) => text?.startsWith("가 서버"))).toBe(true);
-    expect(labels.some((text) => text?.startsWith("나 서버"))).toBe(true);
+    for (const location of ["가 서버", "나 서버"])
+      expect(labels).toContain(t("agents.row.runsOn", { location }));
   });
 
   // QA606: Home no longer duplicates connection failures as server cards.
@@ -2741,6 +2741,24 @@ describe("terminal unavailability", () => {
       window.dispatchEvent(new Event("online"));
       await settle();
       expectReconnected(root, previous);
+    });
+
+    it("keeps unconfirmed input visible without replaying it across an automatic reconnect", async () => {
+      const root = await openTerminal();
+      const previous = activeAttachmentId!;
+      type(root, "once");
+      pressReturn(root.querySelector<HTMLTextAreaElement>(".tray__box")!);
+      await settle();
+      const inputs = () => sentInputIntents().filter(i => i.case === "text" || i.case === "key");
+      const before = inputs();
+      expect(before).toContainEqual({ case: "text", text: "once" });
+      loseConnection(previous);
+      await settle();
+      expectReconnected(root, previous);
+      expect(inputs()).toEqual(before);
+      expect(root.querySelector(".toast__title")?.textContent).toBe(t("terminal.inputUnconfirmed"));
+      pick(root, ".tray__toggle--history").click();
+      expect(root.querySelector(".history-item__text")?.textContent).toBe("once");
     });
 
     it("reconnects at once when the loss lands with the app in front, but not in a loop", async () => {
@@ -4680,6 +4698,18 @@ describe("홈 화면", () => {
       true,
     );
     expect(openedUrls[0]).toContain(encodeURIComponent(packageMetadata.version));
+    expect(root.querySelector(".settings")).not.toBeNull();
+  });
+
+  it("the Privacy policy row opens the policy in the system browser, in the app's language", async () => {
+    const root = await launch();
+    pick(root, ".home__settings").click();
+    await settle();
+
+    settingsRow(root, "privacy-policy").click();
+    await settle();
+
+    expect(openedUrls).toEqual([privacyPolicyUrl(currentLanguage())]);
     expect(root.querySelector(".settings")).not.toBeNull();
   });
 

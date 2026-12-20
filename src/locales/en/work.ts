@@ -2,6 +2,8 @@
 export const workEnglishTranslations: Record<string, string> = {
 	"work.title": "Work",
 	"work.list.empty": "No agents yet. Agents you start in any project appear here.",
+	"work.list.starting": "An agent is starting. It appears here when it's ready.",
+	"work.list.startingOn": "An agent is starting on {host}. It appears here when it's ready.",
 	"work.list.noProject": "No project",
 	"work.list.resultsToday": "Has a result today",
 	"work.list.idle": "Idle",
@@ -37,4 +39,12 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.backgroundWork.failedAgo": "failed {age}",
 	"work.backgroundWork.stoppedAgo": "stopped {age}",
 	"work.backgroundWork.readOnly": "Read-only. For parallel work you can watch and steer, ask the agent to start it with dure run.",
+	"work.preview.on": "The new Work screen is on.",
+	"work.preview.off": "The new Work screen is off.",
+	"work.conversations.showAll": "Show all · {count}",
+	"work.conversations.yours": "You: {text}",
+	"work.conversations.files": "Has files",
+	"work.conversation.showWork": "Show its work",
+	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",
+	"work.conversation.reading": "Reading…",
 };

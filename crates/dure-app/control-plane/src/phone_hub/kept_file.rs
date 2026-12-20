@@ -258,7 +258,7 @@ impl<T: Kept> KeptFile<T> {
         self.record.settle_or_say();
     }
 
-    #[cfg(test)]
+    /// What is kept now, or nothing while it is off or not read yet.
     pub(super) fn value(&self) -> T {
         self.record.state().value.clone()
     }

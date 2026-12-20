@@ -413,6 +413,27 @@ async fn queue(
     }))
 }
 
+async fn expire_child_result(
+    connection: &mut SqliteConnection,
+    parent: &AgentSpawnParentClientV1,
+    operation_id: &dure_app::OperationIdV1,
+    now_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query(
+        "UPDATE client_outbox_entries SET state = 'expired', settled_at_ms = ?3, \
+            record_json = NULL WHERE client_id = ?1 AND state = 'queued' \
+            AND json_extract(record_json, '$.content.kind') = 'child_result' \
+            AND json_extract(record_json, '$.content.operationId') = ?2",
+    )
+    .bind(&parent.client_id)
+    .bind(operation_id.as_str())
+    .bind(now_ms)
+    .execute(connection)
+    .await
+    .map_err(|error| map_sqlx("expire_child_result", error))?;
+    Ok(())
+}
+
 impl SqliteDomainStore {
     /// Leaves one entry for a linked computer: the one the request names, or
     /// the only one linked. `entry_id` and `epoch_candidate` are fresh random
@@ -465,6 +486,21 @@ impl SqliteDomainStore {
         Ok(status)
     }
 
+    /// A quiet stop still supersedes any prompt left for this computer.
+    pub async fn client_outbox_withdraw_child_result(
+        &self,
+        parent: &AgentSpawnParentClientV1,
+        operation_id: &dure_app::OperationIdV1,
+        now_ms: i64,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("expire_child_result", error))?;
+        expire_child_result(&mut connection, parent, operation_id, now_ms).await
+    }
+
     /// Leaves the latest result of a Run an agent of `parent`'s computer
     /// started here, from its child `sender`, for that agent. Only this
     /// backend calls it; no agent sends a result. `entry_id` names the
@@ -513,18 +549,7 @@ impl SqliteDomainStore {
         if !is_linked(&mut transaction, &parent.client_id, now_ms).await? {
             return Ok(Err(ClientOutboxSendRefusalV1::ClientUnknown));
         }
-        sqlx::query(
-            "UPDATE client_outbox_entries SET state = 'expired', settled_at_ms = ?3, \
-            record_json = NULL WHERE client_id = ?1 AND state = 'queued' \
-            AND json_extract(record_json, '$.content.kind') = 'child_result' \
-            AND json_extract(record_json, '$.content.operationId') = ?2",
-        )
-        .bind(&parent.client_id)
-        .bind(operation_id.as_str())
-        .bind(now_ms)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|error| map_sqlx("client_outbox_put_child_result", error))?;
+        expire_child_result(&mut transaction, parent, operation_id, now_ms).await?;
         let entry = ClientOutboxEntryV1 {
             schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
             entry_id: entry_id.to_owned(),

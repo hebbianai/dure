@@ -5,8 +5,14 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { AgentUpdateRowState } from "@/lib/agents/agentUpdate";
+import {
+	resetAgentUpdateRunForTest,
+	startAgentUpdate,
+} from "@/lib/agents/agentUpdateRun";
 import { t } from "@/lib/i18n";
 import type { HmuxSessionSummary } from "@/lib/ipc";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import {
 	beginHmuxPaneRecovery,
 	clearHmuxPaneHealth,
@@ -19,11 +25,15 @@ import {
 	registerPaneActions,
 } from "@/lib/workspace/pane/paneActionRegistry";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
+import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
 import { useStore } from "@/store";
 import {
 	hmuxSessionMetadataFixture,
 	managedAgentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
 } from "@/test/agentFixtures";
+import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
 import type { AgentActivity, Project } from "@/types";
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -112,6 +122,7 @@ const covers = () =>
 
 let recovery: HmuxPaneRecovery | undefined;
 beforeEach(() => {
+	useAgentHostBuildStore.setState({ backends: {} });
 	useStore.setState({
 		agents: [agent],
 		projects: [{ id: "project-1", name: "repo", path: "/repo" }] as Project[],
@@ -128,7 +139,43 @@ afterEach(() => {
 	clearHmuxPaneHealth(healthId);
 	vi.clearAllMocks();
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
+	resetAgentUpdateRunForTest();
+	useBackendCompatibilityStore.setState({ localBackend: null });
 });
+
+/** Update agents restarting this card's agent on 0.2.150; the restart's
+ * answer comes when the test gives it. */
+async function updating() {
+	let answer!: (state: AgentUpdateRowState) => void;
+	startAgentUpdate(
+		[
+			{
+				agentId: agent.id,
+				sessionId: agent.sessionId,
+				name: "Fix the build",
+				fromVersion: "0.2.142",
+				toVersion: "0.2.150",
+			},
+		],
+		{
+			update: () => new Promise((resolve) => (answer = resolve)),
+			check: async () => ({ kind: "updated" }),
+			startAgain: async () => ({ kind: "updated" }),
+			host: () => ({ resting: { kind: "ready", scheduled: false } }),
+			focused: () => new Set(),
+			watchHosts: () => () => {},
+			tick: () => () => {},
+			now: () => 0,
+		},
+	);
+	await act(async () => {});
+	return (state: AgentUpdateRowState) =>
+		act(async () => {
+			answer(state);
+		});
+}
+const updateLine = () =>
+	screen.queryByText(t("agents.update.paneUpdating", { version: "0.2.150" }));
 
 describe("a status card whose agent is gone", () => {
 	it("says the agent's session is gone in place of its usual line, with Resume", async () => {
@@ -216,6 +263,76 @@ describe("a status card whose agent is gone", () => {
 		expect(usualHint()).toBeNull();
 		act(finish);
 		expect(button("terminal.recovery.resume")).toBeTruthy();
+	});
+
+	it("says that Update agents restarts it in its one line, until the restart is answered", async () => {
+		render(<Card />);
+		const answer = await updating();
+		expect(screen.getAllByRole("status").map((line) => line.textContent)).toEqual([
+			t("agents.update.paneUpdating", { version: "0.2.150" }),
+		]);
+		expect(button("terminal.recovery.resume")).toBeNull();
+
+		// A start that failed shows the card's own way back at once.
+		await answer({ kind: "start_failed", cause: "start" });
+		expect(updateLine()).toBeNull();
+		expect(button("terminal.recovery.resume")).toBeTruthy();
+	});
+
+	it("says that its pane moves it to a newer Dure until that request settles", () => {
+		useBackendCompatibilityStore.setState({
+			localBackend: {
+				profileId: "local",
+				remote: null,
+				kind: "current",
+				version: "0.2.150",
+			},
+		});
+		useStore.setState({
+			projects: [
+				{ id: "project-1", name: "repo", path: "/repo", kind: "local", isRepo: true },
+			] as Project[],
+			agentActivity: { [agent.id]: "waiting" },
+		});
+		// Its backend lists its Host on 0.2.142; the pane reads it as live.
+		metadata({ lifecycle: "ready", inputAllowed: true });
+		seedAgentHostBuild(agent, "0.2.142");
+		render(<Card activity="waiting" />);
+		expect(updateLine()).toBeNull();
+
+		// The pane's Update to 0.2.150, or its Refresh: the same request.
+		let finish!: () => void;
+		act(() => {
+			finish = beginPaneActionProgress(paneId, "rehost");
+		});
+		expect(screen.getAllByRole("status").map((line) => line.textContent)).toEqual([
+			t("agents.update.paneUpdating", { version: "0.2.150" }),
+		]);
+		// The new Host is recorded a moment before the request settles.
+		act(() =>
+			useStore.setState({
+				agents: [
+					{
+						...agent,
+						runtimeBinding: {
+							...managedBindingFixture(),
+							stopFence: stopFenceFixture({ terminalEpoch: "terminal-2" }),
+						},
+					},
+				],
+			}),
+		);
+		expect(updateLine()).toBeTruthy();
+		act(finish);
+		expect(updateLine()).toBeNull();
+		expect(screen.queryByRole("status")).toBeNull();
+	});
+
+	it("says nothing of the update while the agent still runs its old session", async () => {
+		useStore.setState({ agentActivity: { [agent.id]: "working" } });
+		render(<Card activity="working" />);
+		await updating();
+		expect(updateLine()).toBeNull();
 	});
 
 	it("says why when a Refresh asked for on the card failed", async () => {

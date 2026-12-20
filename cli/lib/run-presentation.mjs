@@ -7,6 +7,7 @@ import {
 import { backendHostLinksOrNone } from "./backend-host-links.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
 import { stoppedAtStartupGate } from "./run-startup-gate.mjs";
+import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 export { resolveClientSpaceTarget as resolveRunPresentationTarget } from "./space-selection.mjs";
 import { parseAgentRuntimeInspectionEnvelope, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
@@ -225,13 +226,12 @@ export function currentRunPresentationPlan(report, inspection) {
       !validProjectPath(context.project?.rootPath)) {
     fail("client_run_runtime_unavailable", "Inspect this Run's current runtime before opening it.");
   }
+  // It opens with the account and permission mode it has now (#2905).
   const selected = current.authority;
   const request = { ...projected.request, executionProfile: current.executionProfile,
     permissionMode: current.permissionMode };
-  if (selected?.interactionProfile !== projected.interactionProfile ||
-      !sameAgentExecutionProfile(current.executionProfile, projected.request.executionProfile) ||
-      current.permissionMode !== projected.request.permissionMode) {
-    fail("client_run_runtime_changed", "The Run's interaction or launch profile has changed; use its current runtime controls.");
+  if (selected?.interactionProfile !== projected.interactionProfile) {
+    fail("client_run_runtime_changed", "The Run's interaction profile has changed; use its current runtime controls.");
   }
   if (selected.interactionProfile === "structured_protocol") {
     const binding = selected.binding;
@@ -313,20 +313,22 @@ export function runReceiptSummary(report, presentation = null) {
     parentAgent: validSpawnParentAgent(plan?.request?.parentAgent) ? plan.request.parentAgent : null,
     sendDelivery: AGENT_SPAWN_SEND_DELIVERIES.includes(plan?.request?.sendDelivery) ? plan.request.sendDelivery : null,
     startupGate: stoppedAtStartupGate(receipt),
-    error: runReceiptError(receipt, token),
+    error: runReceiptError(report, token),
   };
 }
 
 /** Why a Run stopped short, from the receipt's recovery or terminal code:
- *  the stage that failed, its machine code and the bounded detail line. */
-function runReceiptError(receipt, token) {
+ *  the stage that failed, its machine code, the bounded detail line, and what
+ *  to do about it where the CLI knows (`message`). */
+function runReceiptError(report, token) {
+  const receipt = report?.receipt;
   const recovery = receipt?.recovery;
   const code = token(recovery?.error_code) ?? token(receipt?.terminalCode);
   if (code === null) return null;
   const detail = recovery?.error_code === code && typeof recovery.error_detail === "string"
     ? recovery.error_detail
     : null;
-  return { stage: token(recovery?.stage ?? recovery?.inputs?.stage), code, detail };
+  return { stage: token(recovery?.stage ?? recovery?.inputs?.stage), code, detail, message: runLoginGuidance(report) };
 }
 
 /** App capability: presentation requests may carry the Run's `parent`, the
@@ -640,14 +642,21 @@ export function appAdoptsBackgroundRuns(descriptor, profile) {
   return descriptor?.capabilities?.includes(RUN_BACKGROUND_CAPABILITY) === true && profile?.transport?.kind === "local";
 }
 
-/** Register a started local native Run for the existing durable Agent
- * recovery lifecycle, so the app lists it without a pane. The Run has started
- * either way: a registration the app refused is reported, never thrown. */
+/** Register a started local Run, terminal or chat, so the app lists it
+ * without a pane, also when no pane opens for it (#2905). A terminal Run
+ * joins the existing durable Agent recovery lifecycle; a chat Run is
+ * presented in the background, which every app that adopts background Runs
+ * accepts. The Run has started either way: a registration the app refused
+ * is reported, never thrown. */
 export async function registerAgentRunInBackground({report,profile,projectPath,descriptor,fetchImpl}) {
   if (!appAdoptsBackgroundRuns(descriptor, profile)) return undefined;
   try {
     const projected = presentableRunPlan(report);
-    if (projected.interactionProfile !== "native_cli") return undefined;
+    if (projected.interactionProfile === "structured_protocol") {
+      const { agent } = await presentAgentRunRuntime({ report, target: { state: "background", windowLabel: "main" },
+        profile, projectPath, descriptor, fetchImpl });
+      return { state: "registered", agentId: agent.agentId, interactionSessionId: agent.interactionSessionId };
+    }
     const body = managedRunPresentationRequestFromPlan(projected, {target:{state:"background"},profile,projectPath,descriptor});
     const payload = await requestAppControl({descriptor,path:"/agent/run-background",body,fetchImpl});
     if (payload?.agent?.agentId !== body.agentId || payload.agent.sessionId !== body.sessionId) {

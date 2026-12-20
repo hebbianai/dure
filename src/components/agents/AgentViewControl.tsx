@@ -44,6 +44,7 @@ import { cn } from "@/lib/utils";
 type ViewChoice = NativeAgentViewV1 | "chat";
 
 function failureText(failure: DureAgentRuntimeTransitionFailureV1): string {
+	if (failure.sentence) return failure.sentence;
 	return failure.code !== undefined && failure.reason !== undefined
 		? t("agents.runtime.switchToChatFailedReason", {
 				code: failure.code,

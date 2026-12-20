@@ -1,0 +1,234 @@
+// Why an account switch did not happen, in one sentence: the reason, what the
+// person can do, and whether the agent still runs (#2046). It is worded once,
+// where its facts are known, and travels as `<code>: <sentence>`, so the pane,
+// its large window, a waiting switch and the phone all say the same.
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
+import {
+	agentRuntimeRepair,
+	presentAgentRuntimeRepair,
+} from "@/lib/agents/agentRuntimeRepair";
+import { t } from "@/lib/i18n";
+import {
+	createDureAgentRuntimeClient,
+	type DureAgentRuntimeSourceActiveError,
+} from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
+import { formatBytes } from "@/lib/usage/systemResources";
+import { useStore } from "@/store";
+import type { Agent } from "@/types";
+import {
+	isSharingRefusal,
+	SHARING_NOT_AGREED,
+} from "../../../cli/lib/contracts/conversation-sharing-refusal.mjs";
+
+/** The agent stopped for the switch, which then could not be finished. */
+const PARKED = "agent_runtime_repair_required";
+/** The backend predates sharing; the code `dure` uses for it too. */
+const BACKEND_OUTDATED = "account_switch_backend_outdated";
+const WORDED = new RegExp(`\\b(account_[a-z_]+|${PARKED}): (.+)$`, "s");
+
+export class AccountSwitchFailure extends Error {
+	constructor(
+		readonly code: string,
+		readonly sentence: string,
+	) {
+		super(`${code}: ${sentence}`);
+		this.name = "AccountSwitchFailure";
+	}
+}
+
+/** A switch that would change an account nobody agreed to yet. */
+export const sharingNotAgreed = () =>
+	new AccountSwitchFailure(
+		SHARING_NOT_AGREED,
+		t("agents.accountSharing.notAgreed"),
+	);
+
+/** A switch by a backend that keeps each conversation on its account. */
+export const sharingUnsupported = () =>
+	new AccountSwitchFailure(
+		BACKEND_OUTDATED,
+		t("agents.accountSharing.unsupported"),
+	);
+
+function textOf(failure: unknown): string {
+	return failure instanceof Error ? failure.message : String(failure);
+}
+
+/** The sentence of a failure this module worded, from the error or from its
+ * text; a bare code, as a waiting switch may have kept, is worded as far as it
+ * goes. Undefined for any other failure. */
+export function accountSwitchFailureSentence(
+	failure: unknown,
+): string | undefined {
+	if (failure instanceof AccountSwitchFailure) return failure.sentence;
+	const text = textOf(failure);
+	const worded = WORDED.exec(text);
+	if (worded) return worded[2];
+	if (text === PARKED) return stopped(t("agents.accountSwitch.unfinished"));
+	return isSharingRefusal(text) ? unchanged(reason(text, {})) : undefined;
+}
+
+/** Whether a switch was refused because nobody agreed to share yet. */
+export function isSharingNotAgreed(failure: unknown): boolean {
+	const code =
+		failure && typeof failure === "object" && "code" in failure
+			? failure.code
+			: WORDED.exec(textOf(failure))?.[1];
+	return code === SHARING_NOT_AGREED;
+}
+
+/** Whether the agent stopped for a switch that then was not finished. */
+export function isParkedSwitch(failure: unknown): boolean {
+	return failure instanceof AccountSwitchFailure
+		? failure.code === PARKED
+		: WORDED.exec(textOf(failure))?.[1] === PARKED;
+}
+
+const unchanged = (why: string) =>
+	t("agents.accountSwitch.unchanged", { reason: why });
+const stopped = (why: string) =>
+	t("agents.accountSwitch.stopped", { reason: why });
+
+interface RefusalFacts {
+	readonly details?: Record<string, unknown>;
+	/** The account the agent was to move to, as the app names it. */
+	readonly account?: string;
+	/** Who has the conversation of that ID: the agent itself, or another. */
+	holderOf?(conversationId: string): "self" | string | undefined;
+}
+
+const bytes = (value: unknown) =>
+	typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+		? formatBytes(value)
+		: undefined;
+
+function reason(code: string, { details, account, holderOf }: RefusalFacts) {
+	switch (code) {
+		case SHARING_NOT_AGREED:
+			return t("agents.accountSharing.notAgreed");
+		case "account_conversations_no_space": {
+			const needed = bytes(details?.neededBytes);
+			const free = bytes(details?.freeBytes);
+			return needed && free
+				? t("agents.accountSharing.failed.noSpace", { needed, free })
+				: t("agents.accountSharing.failed.noSpaceUnmeasured");
+		}
+		case "account_conversations_conflict": {
+			const target = account ?? t("agents.accountSharing.thatAccount");
+			const id = details?.conversationId;
+			const holder = typeof id === "string" ? holderOf?.(id) : undefined;
+			if (holder === "self") {
+				return t("agents.accountSharing.failed.conflictThis", {
+					account: target,
+				});
+			}
+			return holder
+				? t("agents.accountSharing.failed.conflictNamed", {
+						name: holder,
+						account: target,
+					})
+				: t("agents.accountSharing.failed.conflictOther", { account: target });
+		}
+		case "account_conversations_in_use":
+		case "account_conversation_still_open":
+			return t("agents.accountSharing.failed.inUse");
+		case "account_conversations_other_disk":
+		case "account_conversations_unsupported":
+			return t("agents.accountSharing.failed.disk");
+		case "account_conversation_missing":
+			return t("agents.accountSharing.failed.missing");
+		default:
+			return t("agents.accountSharing.failed.other", { code });
+	}
+}
+
+/** Words a switch the agent's state refused, when waiting won't help: the
+ * agent reported nothing since it started, as Antigravity after a restart, so
+ * nothing would tell when it is idle; or its own account failed, so the stop
+ * the switch needed kept it on that account (#2662). Another refusal is
+ * returned as it is. */
+export function unqueuedSwitchFailure(
+	error: DureAgentRuntimeSourceActiveError,
+): Error {
+	if (error.requestError.details?.reasonCode === "agent_state_unavailable") {
+		return new AccountSwitchFailure(
+			"account_switch_state_unknown",
+			unchanged(t("agents.accountSwitch.stateUnknown")),
+		);
+	}
+	const login = error.loginFailure;
+	return login
+		? new AccountSwitchFailure("account_switch_current_login_failed", unchanged(login))
+		: error;
+}
+
+/** Who has a conversation, by the name the app shows for it. */
+function holderIn(agents: readonly Agent[], agent: Agent | undefined) {
+	const conversationOf = (one: Agent) =>
+		hmuxPaneConversationId(one.runtimeBinding) ?? one.conversationId;
+	return (conversationId: string): string | undefined => {
+		if (agent && conversationOf(agent) === conversationId) return "self";
+		const holder = agents.find(
+			(other) =>
+				other.provider === agent?.provider &&
+				conversationOf(other) === conversationId,
+		);
+		return holder && agentDisplayName(holder);
+	};
+}
+
+/** Words a switch the backend refused or could not finish. Whether the agent
+ * still runs comes from the backend itself: a switch asked again for an agent
+ * that already stopped is refused like any other, and it stays stopped. Every
+ * other failure is returned as it is. */
+export async function accountSwitchFailure(
+	agentId: string,
+	targetCredentialId: string | null,
+	error: unknown,
+	client: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
+): Promise<unknown> {
+	if (
+		!(error instanceof DureBackendRequestError) ||
+		!(error.code === PARKED || isSharingRefusal(error.code))
+	) {
+		return error;
+	}
+	const { agents, projects, accounts } = useStore.getState();
+	const agent = agents.find(({ id }) => id === agentId);
+	const profileId =
+		agent &&
+		agentRuntimeTransitionBackendProfileId(
+			agent,
+			projects.find(({ id }) => id === agent.projectId),
+		);
+	const repair = profileId
+		? await client({ profileId })
+				.inspect(agentId)
+				.then(agentRuntimeRepair, () => undefined)
+		: undefined;
+	const code = error.code === PARKED ? repair?.providerCode : error.code;
+	const why =
+		code && isSharingRefusal(code)
+			? reason(code, {
+					details: error.details,
+					account:
+						targetCredentialId === null
+							? t("agents.account.defaultCli")
+							: (accounts.find(({ id }) => id === targetCredentialId)?.name ??
+								targetCredentialId),
+					holderOf: holderIn(agents, agent),
+				})
+			: t(
+					repair &&
+						presentAgentRuntimeRepair(repair, { steps: [], resuming: false })
+							.cause === "sign_in"
+						? "agents.chat.runtimeRepair.signInCause"
+						: "agents.accountSwitch.unfinished",
+				);
+	return repair || error.code === PARKED
+		? new AccountSwitchFailure(PARKED, stopped(why))
+		: new AccountSwitchFailure(error.code, unchanged(why));
+}

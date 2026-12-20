@@ -5,7 +5,7 @@ description: "Choose the Basic or Beta interface and find font, language, accoun
 
 import { ProductFigure } from "/snippets/app-capture.jsx";
 
-Open the gear in the sidebar for **Settings**. Choose **Basic** or **Beta** under **General → Interface mode**. Basic keeps the essential controls. Beta shows everything, including the **Terminal**, **Mobile**, **Shortcuts**, **Data locations** and **macOS permissions** pages.
+Open the gear in the sidebar for **Settings**. Choose **Basic** or **Beta** under **General → Interface mode**. Basic keeps the essential controls. Beta shows everything, including the **Terminal**, **Shortcuts**, **Data locations** and **macOS permissions** pages.
 
 ## Find the setting you need
 
@@ -19,7 +19,7 @@ Open the gear in the sidebar for **Settings**. Choose **Basic** or **Beta** unde
 | CLI detection and provider setup | Agent CLI |
 | Dure CLI and integration setup | Agent tooling |
 | Theme, color schemes, terminal font and line height | Appearance |
-| Claude/Codex top-bar usage indicators | Appearance → Status bar |
+| Top-bar usage indicators of each provider | Appearance → Status bar |
 | Agent alerts and sound | Notifications |
 | Activity and token usage from local provider logs | Stats and usage |
 | Anonymous usage data switch, diagnostics and feedback facts ([details](/en/privacy-and-telemetry)) | Privacy and telemetry |
@@ -46,7 +46,9 @@ While Dure is closed, the phone still lists the agents on this computer, also on
 
 - changed files, commits and pull requests
 - starting an agent from the phone, switching its account or changing its settings
-- agents on SSH servers, apart from what the phone reaches over its own SSH connection (below)
+- agents on SSH servers, apart from their terminals and from what the phone reaches over its own SSH connection (below)
+
+On the SSH servers in your sidebar, the phone still lists the sessions and opens their terminals through this computer while Dure is closed. A server that signs in with a password, or that needs an RSA key, needs Dure open.
 
 The phone can list agents that your sidebar does not show, such as one started from a terminal while Dure was closed.
 

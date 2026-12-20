@@ -104,8 +104,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for TransientAttachR
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -175,7 +175,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for LostWakeBarrierR
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         let is_startup_agent = binding.agent_id == self.startup_agent_id;
         let is_wake_scan_agent = binding.agent_id == self.wake_scan_agent_id;
         let startup_entered = Arc::clone(&self.skipped_agent_stop_entered);
@@ -192,7 +192,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for LostWakeBarrierR
                 wake_scan_entered.wait().await;
                 wake_scan_release.wait().await;
             }
-            Ok(())
+            Ok(crate::structured_provider_runtime::StructuredStop::fixture())
         })
     }
 }
@@ -605,17 +605,12 @@ async fn transient_runtime_unavailability_still_retries_and_converges() {
 #[tokio::test]
 async fn a_staged_backend_attaches_a_chat_runtime_only_once_its_source_is_gone() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
-    let source = "local-v1-22222222222222222222222222222222";
-    state.descriptor.activation_source_generation = Some(source.into());
     make_fixture_mutation_authority(&mut state);
-    let intents = state
-        .canonical_descriptor_path
-        .parent()
-        .unwrap()
-        .join("replacement-intents");
-    std::fs::create_dir_all(&intents).unwrap();
-    let intent = intents.join(format!("{source}.json"));
-    std::fs::write(&intent, b"{}").unwrap();
+    let source = "local-v1-22222222222222222222222222222222";
+    let root = state.canonical_descriptor_path.parent().unwrap();
+    let source_runs = generation_lock::acquire(root, source).unwrap();
+    state.descriptor.activation_source_generation = Some(source.into());
+    write_descriptor(&state.canonical_descriptor_path, &state.descriptor).unwrap();
     assert!(!state.is_mutation_authority());
     let agent_id = AgentIdV1::new("staged-recovery").unwrap();
     let provider_id = ProviderIdV1::new("provider.staged").unwrap();
@@ -638,10 +633,10 @@ async fn a_staged_backend_attaches_a_chat_runtime_only_once_its_source_is_gone()
     assert_eq!(
         attach_count.load(Ordering::SeqCst),
         0,
-        "a staged backend must not attach while the replacement intent remains"
+        "a staged backend must not attach while the one it replaced runs"
     );
 
-    std::fs::remove_file(&intent).unwrap();
+    drop(source_runs);
     eventually(async || attach_count.load(Ordering::SeqCst) >= 1)
         .await
         .expect("once the replaced backend is gone, recovery attaches the runtime");

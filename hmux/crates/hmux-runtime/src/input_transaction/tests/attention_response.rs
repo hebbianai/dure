@@ -171,7 +171,7 @@ fn an_answer_lands_once_and_leaves_no_draft_behind() {
     );
     assert_eq!(writes, vec![b"1".to_vec()]);
     assert!(
-        !host.has_unsubmitted_controller_draft(&fence()).unwrap(),
+        !host.unsent_text_holds_prompts(&fence()).unwrap(),
         "choosing an option types nothing into the prompt"
     );
     // The same card pressed twice, or from a second device, answers nothing.

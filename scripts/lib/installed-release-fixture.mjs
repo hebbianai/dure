@@ -4,23 +4,25 @@
 
 import { createHash } from "node:crypto";
 import { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { artifactDigest } from "../../cli/lib/dure-cli-channel-launcher.mjs";
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 /** Writes release `version` and returns its id, `<version>+<digest>`.
- * `hmuxBuild` is the build id compiled into its Hmux, which its sessions name. */
+ * `hmuxBuild` is the build id compiled into its Hmux, which its sessions name,
+ * and `controlPlane` what its control plane does, in shell. */
 export function writeInstalledRelease(
   installRoot,
   version,
-  { channel = "stable", hmuxBuild = `${version}+c0ffee000000` } = {},
+  { channel = "stable", hmuxBuild = `${version}+c0ffee000000`, controlPlane = "" } = {},
 ) {
   const staging = join(installRoot, "versions", "staging");
   const bin = join(staging, "bin");
   mkdirSync(join(bin, "lib"), { recursive: true });
   const program = (name) => {
-    const contents = `#!/bin/sh\n# ${name} ${version}, Hmux ${hmuxBuild}\n`;
+    const does = name === "dure-control-plane" ? controlPlane : "";
+    const contents = `#!/bin/sh\n# ${name} ${version}, Hmux ${hmuxBuild}\n${does}`;
     writeFileSync(join(bin, name), contents, { mode: 0o755 });
     return sha256(contents);
   };
@@ -64,4 +66,17 @@ export function writeInstalledRelease(
   );
   renameSync(staging, join(installRoot, "versions", id));
   return id;
+}
+
+/** The MCP entry an install of the release in `bin` writes for `provider`. */
+export function relayEntry(provider, bin) {
+  return {
+    type: "stdio",
+    command: `${bin}/dure-control-plane`,
+    args: [
+      "mcp-stdio-relay", "--node", `${bin}/node`, "--worker", `${bin}/lib/orchestration-mcp-server.mjs`,
+      "--catalogue", `${bin}/orchestration-mcp-catalogue.json`,
+      "--receipt-json", JSON.stringify({ schemaVersion: 1, provider, version: basename(dirname(bin)) }),
+    ],
+  };
 }

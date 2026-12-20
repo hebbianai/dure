@@ -25,6 +25,7 @@ use dure_team::id::{Handle, InviteId};
 use dure_team::identity::{self, EntryHash, LogHead, LoggedPerson, Membership, PublicKey};
 use dure_team::member::{Charter, Device, Invite, Person};
 
+use crate::agent;
 use crate::disk::Floors;
 use crate::error::StoreError;
 use crate::member;
@@ -40,8 +41,8 @@ use crate::statement as sql;
 /// all away if a lookup had failed.
 ///
 /// What this store has no tables for was never stored, so a lookup for it
-/// truthfully finds nothing: agents, deliveries, files, notification
-/// choices and retention. [`apply`](crate::apply) refuses to write them.
+/// truthfully finds nothing: files, notification choices and retention.
+/// [`apply`](crate::apply) refuses to write them.
 pub(crate) struct Facts<'a> {
     connection: &'a Connection,
     organization: &'a OrgId,
@@ -240,7 +241,14 @@ impl PolicyFacts for Facts<'_> {
     }
 
     fn owner(&self, resource: &ResourceRef) -> Option<PrincipalId> {
-        self.message_of(resource).map(|message| message.author)
+        if !self.holds(&resource.scope) {
+            return None;
+        }
+        match resource.kind.as_str() {
+            kind::MESSAGE => self.message_of(resource).map(|message| message.author),
+            kind::AGENT => self.found(agent::owner(self.connection, &resource.id)),
+            _ => None,
+        }
     }
 
     fn made_for(&self, resource: &ResourceRef) -> Vec<PrincipalId> {
@@ -442,6 +450,21 @@ impl HostFacts for Facts<'_> {
         self.found(sql::DM_BETWEEN.one(self.connection, values, row::id))
     }
 
+    fn direct_newest(
+        &self,
+        party: &PrincipalId,
+        before: Option<(i64, &ResourceId)>,
+        limit: usize,
+    ) -> Vec<(Conversation, i64)> {
+        // No conversation is before the end of time with an empty id: every
+        // one with a message comes after it.
+        let (before_ms, before_id) =
+            before.map_or((i64::MAX, ""), |(at_ms, id)| (at_ms, id.as_str()));
+        let values = params![party.as_str(), before_ms, before_id, bound(limit)];
+        let read = |row: &rusqlite::Row<'_>| Ok((row::conversation(row)?, row.get("last_at_ms")?));
+        self.found(sql::DIRECT_NEWEST.many(self.connection, values, read))
+    }
+
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message> {
         let values = params![conversation.as_str(), bound(seq)];
         self.found(sql::MESSAGE.one(self.connection, values, row::message))
@@ -474,33 +497,34 @@ impl HostFacts for Facts<'_> {
         self.found(Err(StoreError::NotKept("search index")))
     }
 
-    fn agent_principal(
+    fn agent_principal(&self, home: &HomeId, agent: &AgentRef) -> Option<PrincipalId> {
+        self.found(agent::agent_principal(self.connection, home, agent))
+    }
+
+    fn agent_home(&self, principal: &PrincipalId) -> Option<(HomeId, AgentRef)> {
+        self.found(agent::agent_home(self.connection, principal))
+    }
+
+    fn managers(&self, agent: &PrincipalId) -> Vec<PrincipalId> {
+        self.found(agent::managers(self.connection, agent))
+    }
+
+    fn delivery(&self, id: &DeliveryId) -> Option<Delivery> {
+        self.found(agent::delivery(self.connection, id))
+    }
+
+    fn pending_deliveries(
         &self,
-        _owner: &PrincipalId,
-        _home: &HomeId,
-        _agent: &AgentRef,
-    ) -> Option<PrincipalId> {
-        None
+        home: &HomeId,
+        after: Option<&DeliveryId>,
+        limit: usize,
+    ) -> Vec<Delivery> {
+        let pending = agent::pending_deliveries(self.connection, home, after, limit);
+        self.found(pending)
     }
 
-    fn agent_home(&self, _principal: &PrincipalId) -> Option<(HomeId, AgentRef)> {
-        None
-    }
-
-    fn managers(&self, _agent: &PrincipalId) -> Vec<PrincipalId> {
-        Vec::new()
-    }
-
-    fn delivery(&self, _id: &DeliveryId) -> Option<Delivery> {
-        None
-    }
-
-    fn pending_deliveries(&self, _home: &HomeId, _limit: usize) -> Vec<Delivery> {
-        Vec::new()
-    }
-
-    fn queued(&self, _agent: &PrincipalId, _limit: usize) -> usize {
-        0
+    fn queued(&self, agent: &PrincipalId, limit: usize) -> usize {
+        self.found(agent::queued(self.connection, agent, limit))
     }
 
     fn upload(&self, _conversation: &ResourceId, _id: &AttachmentId) -> Option<Upload> {

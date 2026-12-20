@@ -10,28 +10,45 @@
 
 import { backendProfileAddErrorReport, withPinnedProfileHost } from "./backend-profile-add.mjs";
 import { hostText } from "./backend-install-host.mjs";
-import { HOST_REMOVE_FACTS_SCRIPT, parseRemoveFacts } from "./backend-remove-host.mjs";
+import {
+  HOST_RELEASES_SCRIPT,
+  HOST_REMOVE_FACTS_SCRIPT,
+  parseInstalledReleases,
+  parseRemoveFacts,
+} from "./backend-remove-host.mjs";
+import { runningAmong, shown, whatStops } from "./backend-stops.mjs";
+import { worktreesWithWork } from "./backend-remove-worktrees.mjs";
 import { loadBackendProfiles, reachesSshDestination } from "./backend-profiles.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
-import { collectScheduleCommand } from "./schedule-client.mjs";
-import { collectFilteredSessionQuery } from "./session-census.mjs";
 
 const API_VERSION = "dure.backend-remove/v1";
 // `du` over a large ~/.dure takes a while on a slow disk.
 const FACTS_DEADLINE_MS = 120_000;
 const MAX_FACTS_BYTES = 64 * 1024;
+// It reads every byte of every release there, and what runs on the server.
+const RELEASES_DEADLINE_MS = 120_000;
+const MAX_RELEASES_BYTES = 4 * 1024 * 1024;
 // As long as the session and schedule listings allow a request to take.
 const REQUEST_DEADLINE_MS = 10_000;
-const PHONE_HUB_CAPABILITY = "phone_hub.v1";
+const SESSION_AGENT_CAPABILITY = "agent_runtime.native_session.resolve.v1";
+const RUNS_CAPABILITY = "agent_spawn.list";
+/** Names are read for this many agents, and for this long: the plan is whole
+ * without them. */
+const MAX_NAMED_AGENTS = 16;
+const NAMES_AT_ONCE = 4;
+const NAMES_DEADLINE_MS = 10_000;
+/** The report in words names this many worktrees. */
+const MAX_LISTED_WORKTREES = 10;
 
 const MESSAGES = Object.freeze({
   backend_remove_ssh_failed:
-    "that server can't be reached, so nothing there can be removed. Its backend and agents keep running",
+    "that server can't be reached, so nothing there was removed or changed",
   backend_remove_host_unreadable:
     "what Dure has on that server couldn't be read whole, so nothing can be planned. Try again",
   backend_remove_host_unsupported: "only a Linux server's backend can be removed this way",
-  backend_remove_nothing_there: "there is no Dure backend on that server any more",
+  backend_remove_nothing_there:
+    "there is no Dure backend on that server any more. dure profiles remove <ID> forgets it on this computer",
   backend_remove_not_installed:
     "a backend answers there, but dure backend install didn't put it there, so this can't tell what belongs to it",
   backend_remove_app_installed:
@@ -41,16 +58,43 @@ const MESSAGES = Object.freeze({
     "the backend there isn't the one this profile pinned, or has changed since. Pin it again with dure backend " +
     "repin, then look again",
   backend_remove_backend_silent:
-    "its backend doesn't answer, so the agents it runs can't be listed",
+    "its backend doesn't answer, so agents may be running there that can't be listed. dure backend update <ID> starts one that " +
+    "stopped, and says so when it hangs; then look again",
+  backend_remove_hung:
+    "an earlier removal told its backend to stop, and it still runs without answering, so agents may be running. " +
+    "dure backend previous on that server shows it, and how to end it",
+  backend_remove_release_broken:
+    "an earlier removal stopped halfway, and the Dure release that has to go on with it is missing there or broken. " +
+    "dure backend update <ID> puts one there; then look again",
+  backend_remove_folder_linked:
+    "a folder on the way to Dure's files is a link there, and Dure deletes nothing behind one. Put the folder itself " +
+    "in the link's place, then look again",
+  backend_remove_refused: "the server refused, and nothing was removed",
   backend_remove_unknown: "some of what is there couldn't be read, so it can't be told what would stop or go",
+  backend_remove_token_invalid: "that isn't the token of a plan. Look at the plan first: dure backend remove <ID>",
+  backend_remove_token_expired: "that plan is older than ten minutes. Look at it again: dure backend remove <ID>",
+  backend_remove_token_spent: "that plan was carried out, or tried, already. Look at it again: dure backend remove <ID>",
+  backend_remove_plan_changed: "the server has changed since that plan, so nothing was removed. Look at it again",
+  backend_remove_host_busy: "Dure is being installed or removed on that server right now. Try again in a moment",
+  backend_remove_stopped:
+    "the removal stopped before it was through, and can be run again: it goes on from what is left",
   backend_remove_team_hosted: "that backend hosts a team, whose members would lose it",
-  backend_remove_agents_running: "agents are running there, or may be. Stop them first",
+  backend_remove_update_first:
+    "the Dure release there is too old to be removed safely. Update it with dure backend update, then look again",
+  // Those that the app runs there over SSH, without the backend, are counted
+  // too: they share one folder of sessions with the backend's.
+  backend_remove_agents_running:
+    "agents are running there, or may be. Stop them first, also those the app runs there over SSH",
 });
 
-class BackendRemoveError extends Error {
-  constructor(code, { detail, ...options } = {}) {
-    super(sentence(code, detail), options);
+export class BackendRemoveError extends Error {
+  /** `step` is the last one a removal began, `reason` the server's code, and
+   * `then` what a person can do besides, in sentences of its own. */
+  constructor(code, { detail, step, reason, then, ...options } = {}) {
+    super(then ? `${sentence(code, detail)}. ${then}` : sentence(code, detail), options);
     this.code = code;
+    this.step = step;
+    this.reason = reason;
     this.name = "BackendRemoveError";
   }
 }
@@ -81,6 +125,25 @@ async function readFacts(host) {
   return facts;
 }
 
+/** `facts` with the releases as the release in use there tells them, which is
+ * what a removal goes by. One from before it could leaves them as the script
+ * found them. */
+async function withReleases(facts, host) {
+  const none = { leftovers: [], keptReleases: [], listsReleases: true };
+  if (facts.system !== "Linux") return { ...facts, ...none };
+  if (facts.current !== "works") return { ...facts, ...none, listsReleases: false };
+  const exchange = await host.run(SSH_STDIN_SHELL, Buffer.from(HOST_RELEASES_SCRIPT, "utf8"), {
+    deadlineMs: RELEASES_DEADLINE_MS,
+    maxResponseBytes: MAX_RELEASES_BYTES,
+  });
+  const told =
+    exchange?.kind === "success"
+      ? parseInstalledReleases(exchange.stdout)
+      : { unread: `the installed releases: ${describeSshFailure(exchange)}` };
+  if (told?.unread) return { ...facts, ...none, unread: [...facts.unread, told.unread] };
+  return { ...facts, ...none, ...told, listsReleases: told !== null };
+}
+
 /** The code the backend refused with, or the transport's own. */
 const codeOf = (error) => error?.details?.code ?? error?.code;
 
@@ -109,90 +172,137 @@ async function askedBackend(host) {
   }
 }
 
-/** The agents running there, terminal and Chat, whichever computer started
- * them, over every page of the listing; null when one could be missing from
- * it. One whose state can't be told counts as running. */
-async function runningAgents({ profile, request: requestBackend }) {
-  const report = await collectFilteredSessionQuery(
-    {
-      backend: { profile },
-      requestBackend,
-      deadlineMs: REQUEST_DEADLINE_MS,
-    },
-    ({ liveness }) => liveness.state !== "exited",
-  );
-  if (report.kind !== "dure.sessions.list" || report.aliveComplete !== true) return null;
-  return report.sessions
-    .filter(({ provider }) => provider.id !== "local-shell")
-    .map((session) => ({
-      sessionId: shown(session.sessionId),
-      provider: shown(session.provider.id),
-      cwd: session.cwd ? shown(session.cwd) : null,
-      stateKnown: session.liveness.state === "alive",
-    }));
-}
 
-/** The schedules that would no longer run; null when they can't be read. */
-async function activeSchedules({ profile, request: requestBackend }) {
-  const report = await collectScheduleCommand({
-    action: "list",
-    backend: { profile },
-    requestBackend,
-    deadlineMs: REQUEST_DEADLINE_MS,
-  });
-  if (!Array.isArray(report.schedules) || report.complete !== true) return null;
-  return report.schedules.filter(({ enabled }) => enabled).map(({ scheduleId }) => shown(scheduleId));
-}
-
-/** `key`'s list from the phone hub's `operation`, as `pick` reads each entry:
- * empty where the backend has no hub, or one that was never set up, and null
- * when it can't be read. */
-async function hubList({ profile, request }, operation, key, pick) {
-  if (!profile.expected.capabilities.includes(PHONE_HUB_CAPABILITY)) return [];
+/** The name its Run gave the agent of `session`, or null where it has none or
+ * it can't be read: an agent the app started has no Run there. */
+async function agentName({ profile, request }, session, deadlineMs) {
+  const ask = async (operation, body) =>
+    (await request(profile, { operation, body: { schemaVersion: 1, ...body }, requiredCapabilities: [operation] }, { deadlineMs }))
+      .result;
   try {
-    const { result } = await request(
-      profile,
-      { operation, body: { schemaVersion: 1 }, requiredCapabilities: [PHONE_HUB_CAPABILITY] },
-      { deadlineMs: REQUEST_DEADLINE_MS },
-    );
-    const listed = result?.[key];
-    return Array.isArray(listed) ? listed.map(pick) : null;
-  } catch (error) {
-    return codeOf(error) === "phone_hub_identity_absent" ? [] : null;
+    const { sessionId, workspaceId } = session;
+    const bound = await ask(SESSION_AGENT_CAPABILITY, { sessionId, workspaceId });
+    const agents = bound?.complete === true && bound.sessionId === sessionId ? bound.agents : [];
+    // Two agents bound to one session: nobody can say whose it is.
+    if (agents?.length !== 1) return null;
+    const { agentId } = agents[0];
+    const listed = await ask(RUNS_CAPABILITY, { selector: agentId });
+    const run = listed?.runs?.find((entry) => entry?.agentId === agentId);
+    return run?.agentNameSupplied === true && typeof run.name === "string" ? shown(run.name) : null;
+  } catch {
+    return null;
   }
 }
 
-/** A name from the server as a terminal may print it: on one line, without
- * control characters. */
-const shown = (value) => hostText(value) || "unnamed";
+/** The agents' names, by session, as far as the time for them goes. */
+async function agentNames(backend, sessions) {
+  const names = new Map();
+  const { capabilities } = backend.profile.expected;
+  if (![SESSION_AGENT_CAPABILITY, RUNS_CAPABILITY].every((name) => capabilities.includes(name))) return names;
+  const end = Date.now() + NAMES_DEADLINE_MS;
+  const waiting = sessions.slice(0, MAX_NAMED_AGENTS);
+  const read = async () => {
+    for (let session = waiting.shift(); session; session = waiting.shift()) {
+      const left = end - Date.now();
+      if (left <= 0) return;
+      names.set(session.sessionId, await agentName(backend, session, Math.min(left, REQUEST_DEADLINE_MS)));
+    }
+  };
+  await Promise.all(Array.from({ length: NAMES_AT_ONCE }, read));
+  return names;
+}
 
-/** What stops with the backend, each list null when it can't be read. */
-async function whatStops(backend) {
-  const [agents, schedules, phones, teams] = await Promise.all([
-    runningAgents(backend),
-    activeSchedules(backend),
-    hubList(backend, "phone_hub.devices", "devices", (device) => shown(device?.label)),
-    hubList(backend, "phone_hub.team_list", "organizations", (team) => shown(team?.name)),
+const asAgent = (session, name) => ({
+  sessionId: shown(session.sessionId),
+  name: name ?? null,
+  provider: shown(session.provider.id),
+  cwd: session.cwd ? shown(session.cwd) : null,
+  stateKnown: session.liveness.state === "alive",
+});
+
+/** Whether the pinned backend answers, and what it says is there. */
+async function askBackend(host) {
+  const { state, profile } = await askedBackend(host);
+  if (state !== "answers") return { backend: state, ...UNASKED };
+  const backend = { profile, request: host.request };
+  const { sessions, schedules, phones, teams, hubOff } = await whatStops(backend);
+  const running = sessions && runningAmong(sessions);
+  const [names, worktrees] = await Promise.all([
+    agentNames(backend, running ?? []),
+    // An ended session has no folder any more; its project still has.
+    worktreesWithWork(host, backend, (running ?? []).flatMap(({ cwd }) => cwd ?? [])),
   ]);
-  return { agents, schedules, phones, teams };
+  return {
+    backend: state,
+    /** What stops with the backend, each list null when it can't be read. */
+    stops: {
+      agents: running && running.map((session) => asAgent(session, names.get(session.sessionId))),
+      schedules,
+      phones,
+      teams,
+    },
+    hubOff,
+    worktrees,
+  };
+}
+
+/** What stops with a backend that has stopped already. */
+const NOTHING_STOPS = Object.freeze({ agents: [], schedules: [], phones: [], teams: [] });
+
+/** A backend that doesn't answer, or isn't the pinned one, says nothing. */
+const UNASKED = Object.freeze({
+  stops: { agents: null, schedules: null, phones: null, teams: null },
+  hubOff: null,
+  worktrees: null,
+});
+
+/** How much is left of a removal that was cut off after its backend had
+ * stopped: the "rest", which the release in use goes on with, also when it has
+ * to be put back first, or only "files" to delete, when it is gone. "broken" is
+ * one that still had more to do when its release went missing. */
+function whatIsLeft({ current, aside, commands, service, settings, folders, chatRuntime }) {
+  if (current === "works" || aside.some(({ name }) => name === current)) return "rest";
+  // Only a release that works removes these, and by then they are gone.
+  return commands.length === 0 && !service && settings.length === 0 && folders.length === 0 && chatRuntime === null
+    ? "files"
+    : "broken";
+}
+
+/** The releases of a server whose own can't list them now, as its removal was
+ * cut off while it deleted them: what goes is marked, and of the others nobody
+ * can say what uses them until its release works again. */
+function unlistedReleases(facts, found, continues) {
+  const isOwn = ({ name }) => continues === "rest" && name === found.current;
+  const others = [...found.releases, ...found.aside.filter((release) => !isOwn(release)), ...found.leftovers];
+  return {
+    ...facts,
+    releases: found.aside.filter(isOwn).slice(0, 1).map((release) => ({ ...release, processes: 0 })),
+    leftovers: found.deleting,
+    keptReleases: others.map((release) => ({ ...release, uses: [{ use: "untold", by: [] }], changed: false })),
+  };
 }
 
 /** Why the backend can't be removed now, the first reason a person has to
  * deal with; null when it could be. */
-function refusalOf(facts, backend, stops) {
+function refusalOf(facts, backend, { stops, hubOff }, continues) {
   if (facts.system !== "Linux") {
     return refusal("backend_remove_host_unsupported", facts.system ?? "an unknown system");
   }
   if (facts.app) return refusal("backend_remove_app_installed", facts.app);
   if (facts.unread.length > 0) return refusal("backend_remove_unknown", facts.unread.join(", "));
-  if (facts.releases.length === 0 && facts.commands.length === 0 && !facts.service) {
+  if (facts.linked.length > 0) return refusal("backend_remove_folder_linked", facts.linked.join(", "));
+  if (continues === "broken") return refusal("backend_remove_release_broken");
+  if (continues !== null) return null;
+  if (!facts.current && facts.commands.length === 0 && !facts.service) {
     return refusal(backend === "silent" ? "backend_remove_nothing_there" : "backend_remove_not_installed");
   }
   if (backend === "replaced") return refusal("backend_remove_other_backend");
+  if (facts.waits) return refusal("backend_remove_hung");
   if (backend === "silent") return refusal("backend_remove_backend_silent");
   const unlisted = Object.keys(stops).filter((kind) => stops[kind] === null);
   if (unlisted.length > 0) return refusal("backend_remove_unknown", `not listed: ${unlisted.join(", ")}`);
   if (stops.teams.length > 0) return refusal("backend_remove_team_hosted", stops.teams.join(", "));
+  if (!facts.listsReleases || hubOff === false) return refusal("backend_remove_update_first");
   if (stops.agents.length > 0) return refusal("backend_remove_agents_running");
   return null;
 }
@@ -213,23 +323,41 @@ function profilesHere(profile, environment) {
  */
 export function planBackendRemoval({ profileId }, { environment = process.env, ...given } = {}) {
   return withPinnedProfileHost({ profileId }, { environment, ...given }, async (host) => {
-    const facts = await readFacts(host);
-    const { state: backend, profile } = await askedBackend(host);
-    const stops =
-      backend === "answers"
-        ? await whatStops({ profile, request: host.request })
-        : { agents: null, schedules: null, phones: null, teams: null };
+    const found = await readFacts(host);
+    const [listed, { backend, ...answered }] = await Promise.all([withReleases(found, host), askBackend(host)]);
+    // A removal that was cut off had told this backend to stop. That it did is
+    // proved there, by its lock, before anything else goes.
+    const removal = backend === "silent" && found.removal?.generation === host.profile.expected.generation ? found.removal : null;
+    const stopped = removal?.stopped === true;
+    const continues = stopped ? whatIsLeft(found) : null;
+    const facts = {
+      ...(continues === null || found.current === "works" ? listed : unlistedReleases(listed, found, continues)),
+      waits: removal !== null && !stopped,
+    };
+    const asked = stopped ? { ...answered, stops: NOTHING_STOPS } : answered;
+    const { stops, worktrees } = asked;
     return {
       schemaVersion: 1,
       apiVersion: API_VERSION,
       kind: "dure.backend.remove.plan",
       profileId,
       destination: host.destination,
+      generation: host.profile.expected.generation,
       backend,
-      refusal: refusalOf(facts, backend, stops),
+      refusal: refusalOf(facts, backend, asked, continues),
+      /** How much a removal that was cut off had left to do: "rest" where its
+       * backend has stopped, "files" where only deleting is left, or null. */
+      continues,
+      /** Where the Dure app keeps its data in that account, if it is there. */
+      app: facts.app && { dataFolder: facts.app.replace(/^~/, facts.home) },
       stops,
       removes: {
         releases: facts.releases,
+        /** False where the release there is from before it could tell whether
+         * something still uses one, or its files changed. */
+        releasesChecked: facts.listsReleases,
+        /** What an earlier cleanup of releases left there. */
+        leftovers: facts.leftovers,
         chatRuntime: facts.chatRuntime,
         commands: facts.commands,
         service: facts.service,
@@ -238,8 +366,12 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
         cache: facts.cache,
       },
       keeps: {
+        /** Null when Dure couldn't look through them. */
+        worktrees,
         data: facts.data && { path: `${facts.home}/.dure`, bytes: facts.data.bytes },
         otherCommands: facts.otherCommands,
+        /** With what keeps each: the uses that go on, or files that changed. */
+        releases: facts.keptReleases,
         unknownReleases: facts.unknownReleases,
         serviceDropIn: facts.serviceDropIn,
         skills: facts.skills,
@@ -259,7 +391,12 @@ export function backendRemoveErrorReport(error) {
     kind: "dure.backend.remove.error",
     error:
       error instanceof BackendRemoveError
-        ? { code: error.code, message: error.message }
+        ? {
+            code: error.code,
+            message: error.message,
+            ...(error.step ? { step: error.step } : {}),
+            ...(error.reason ? { reason: error.reason } : {}),
+          }
         : backendProfileAddErrorReport(error).error,
   };
 }
@@ -271,8 +408,23 @@ const counted = (list, one, many, label = (item) => item) =>
 
 /** An agent as a person knows it: a server's listing has no names, so by what
  * it runs and where, or by its session when the listing has no folder for it. */
-const agentLabel = ({ sessionId, provider, cwd, stateKnown }) =>
-  `${provider} ${cwd ? `in ${cwd}` : `session ${sessionId}`}${stateKnown ? "" : " (may have ended)"}`;
+const agentLabel = ({ sessionId, name, provider, cwd, stateKnown }) =>
+  `${name ? `${name} (${provider})` : provider} ${cwd ? `in ${cwd}` : `session ${sessionId}`}${stateKnown ? "" : " (may have ended)"}`;
+
+const GOES_ON = Object.freeze({
+  untold: "whether something there uses it can't be told now",
+  command: "your own link leads to it",
+  own_settings: "your own entries in Claude's or Codex's settings name it",
+  project_settings: "a project's settings name it",
+});
+
+/** What goes on using a release without the backend, for a person. */
+export const releaseUseText = ({ use, by }) =>
+  use === "session"
+    ? "a terminal there runs on it"
+    : use === "process"
+      ? `${by.length === 1 ? "a program there runs" : `${by.length} programs there run`} from it`
+      : `${GOES_ON[use] ?? "something there uses it"}${by.length > 0 ? ` (${by.join(", ")})` : ""}`;
 
 function stopLines({ agents, schedules, phones }) {
   return [
@@ -291,23 +443,50 @@ function stopLines({ agents, schedules, phones }) {
       : phones.length > 0
         ? [counted(phones, "paired phone", "paired phones")]
         : []),
-    "agents working there while this computer is off, and messages from them",
+    "agents working there while this computer is off, messages from them, and Slack connections through that server",
+  ];
+}
+
+/** The lines about uncommitted work, first among what stays: it is the
+ * person's to look after. */
+function worktreeLines({ worktrees, data }) {
+  if (worktrees === null) return ["uncommitted work in your worktrees, if there is any: this couldn't look for it"];
+  const home = data?.path.replace(/\/[^/]+$/, "");
+  const named = (folders) => {
+    const listed = folders.slice(0, MAX_LISTED_WORKTREES).map((folder) =>
+      home && folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder);
+    const more = folders.length - listed.length;
+    return listed.join(", ") + (more > 0 ? ` and ${more} more, which --json lists` : "");
+  };
+  return [
+    ...(worktrees.uncommitted.length > 0 ? [`uncommitted work in ${named(worktrees.uncommitted)}`] : []),
+    ...(worktrees.unread.length > 0
+      ? [`worktrees that couldn't be checked for uncommitted work: ${named(worktrees.unread)}`]
+      : []),
   ];
 }
 
 /** The plan in words: what stops, goes and stays. */
-export function formatBackendRemovalPlan({ profileId, destination, refusal, stops, removes, keeps, here }) {
+export function formatBackendRemovalPlan({ profileId, destination, refusal, continues, stops, removes, keeps, here, token }) {
   const section = (title, lines) => (lines.length === 0 ? [] : [title, ...lines.map((line) => `  ${line}`)]);
   return [
     `Removing the Dure backend from ${destination} (backend profile ${profileId})`,
-    "This only shows the plan: nothing was changed, and this release can't carry it out yet.",
+    "This only shows the plan: nothing was changed.",
+    ...(continues ? ["An earlier removal stopped halfway. This is what it left."] : []),
     ...(refusal ? ["", `It can't be removed now: ${refusal.message}.`] : []),
     "",
     ...section("What stops:", stopLines(stops)),
     ...section("Removed from the server:", [
       ...removes.releases.map(({ name, bytes }) => `Dure ${name} (${megabytes(bytes)})`),
+      ...removes.leftovers.map(({ name, bytes }) => `what an earlier cleanup left of Dure ${name} (${megabytes(bytes)})`),
+      ...(removes.releasesChecked
+        ? []
+        : ["  if nothing else there uses them: the Dure release there is too old to tell. dure backend update brings one that can"]),
+      ...(removes.releases.some(({ processes = 0 }) => processes > 0)
+        ? ["  a release that a program there still runs from by then stays, and is named"]
+        : []),
       ...(removes.chatRuntime
-        ? [`the Claude chat runtime (${megabytes(removes.chatRuntime.bytes)}); a later install downloads it again`]
+        ? [`the Claude chat runtime (${megabytes(removes.chatRuntime.bytes)}); the next Claude chat there downloads it again`]
         : []),
       ...(removes.commands.length > 0 ? [`the ${removes.commands.length === 1 ? "command" : "commands"} ${removes.commands.join(", ")}`] : []),
       ...(removes.service ? ["the dure-backend service, which starts it when the server starts"] : []),
@@ -320,17 +499,23 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
       ...(removes.cache ? ["Dure's own files in ~/.cache"] : []),
     ]),
     ...section("Stays on the server:", [
+      ...worktreeLines(keeps),
       ...(keeps.data
         ? [
             `${keeps.data.path} (${megabytes(keeps.data.bytes)}): sign-ins and history, with Slack and phone ` +
-              "credentials. Delete it yourself before you give the server to someone else",
+              "credentials and the key phones trust this server by. Delete it yourself before you give the server " +
+              "to someone else",
           ]
         : []),
       "your projects, worktrees and branches, and everything the agents wrote",
-      "Hmux, which this app still runs sessions there through",
+      "Hmux, and the terminals the app runs there through it over SSH, without the backend",
       ...(keeps.otherCommands.length > 0
         ? [`commands that aren't this install's: ${keeps.otherCommands.join(", ")}`]
         : []),
+      ...keeps.releases.map(
+        ({ name, bytes, uses, changed }) =>
+          `Dure ${name} (${megabytes(bytes)}): ${[...uses.map(releaseUseText), ...(changed ? ["its files changed since Dure installed it"] : [])].join(", and ")}`,
+      ),
       ...(keeps.unknownReleases.length > 0
         ? [`folders among the releases that Dure doesn't know: ${keeps.unknownReleases.join(", ")}`]
         : []),
@@ -351,5 +536,6 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
       `backend ${here.profiles.length === 1 ? "profile" : "profiles"} ${here.profiles.join(", ")}, with the ` +
         "host keys pinned for it; the SSH Host stays",
     ]),
+    ...(token ? ["", `To remove it, within ten minutes: dure backend remove ${profileId} --plan ${token}`] : []),
   ].join("\n");
 }

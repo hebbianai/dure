@@ -12,6 +12,7 @@
 
 use super::catalog::HubCatalogEntry;
 use super::layout::{ChatAgent, RemoteHost, SidebarLayout};
+use super::permission::PhonePermission;
 use super::seats::{SessionKey, UnplacedAgent};
 use crate::session_file::PasteTarget;
 use dure_hub_protocol::offer::HostMachine;
@@ -193,8 +194,14 @@ pub trait RemoteBoxes: Send + Sync {
     /// with the account they were read as. The layout places them afterwards.
     fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String>;
 
-    /// Open one remote box's `hmux mobile-gateway`.
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String>;
+    /// Open one remote box's `hmux mobile-gateway`, while `permission`
+    /// holds.
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        permission: &PhonePermission,
+    ) -> Result<RemoteGateway, String>;
 
     /// Whether [`Self::paste`] saves a picture pasted into a session's
     /// terminal on these boxes. The hub's catalog offers it on their rows
@@ -216,8 +223,9 @@ pub trait RemoteBoxes: Send + Sync {
         image: &PromptImageHeader,
         picture: &[u8],
         until: Instant,
+        permission: &PhonePermission,
     ) -> SessionFileResult {
-        let _ = (target, image, picture, until);
+        let _ = (target, image, picture, until, permission);
         SessionFileResult::refused(format!(
             "This computer cannot paste into the sessions of {}",
             host.name

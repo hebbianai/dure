@@ -76,6 +76,16 @@ const MANAGER_CHANGES_FEED: BackendFeed = BackendFeed {
     every_backend: true,
 };
 
+/// Which Agents' mute another client changed: another computer, or a phone
+/// (#2247).
+const MUTE_CHANGES_FEED: BackendFeed = BackendFeed {
+    operation: "agent_mute.changes.subscribe",
+    capability: "agent_mute.v1",
+    topic: "agent_mute.changes",
+    reconnect: FeedReconnect::Resync,
+    every_backend: true,
+};
+
 /// Which Agents' read mark another client raised, such as another window
 /// where the person looked at the Agent (#2056).
 const READ_CHANGES_FEED: BackendFeed = BackendFeed {
@@ -99,11 +109,12 @@ const NOTICES_FEED: BackendFeed = BackendFeed {
     every_backend: false,
 };
 
-const BACKEND_FEEDS: [BackendFeed; 5] = [
+const BACKEND_FEEDS: [BackendFeed; 6] = [
     ACTIVITY_FEED,
     RUNTIME_CHANGES_FEED,
     MANAGER_CHANGES_FEED,
     READ_CHANGES_FEED,
+    MUTE_CHANGES_FEED,
     NOTICES_FEED,
 ];
 
@@ -1308,6 +1319,15 @@ mod tests {
         assert_eq!(read_changes.capability(), "agent_read.v1");
         assert!(read_changes.accepts(Some("agent_read.changes")));
         assert!(!read_changes.accepts(Some("agent_manager.changes")));
+        let mute_changes = SubscriptionKind::of(
+            "agent_mute.changes.subscribe",
+            &json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        assert_eq!(mute_changes, SubscriptionKind::Feed(MUTE_CHANGES_FEED));
+        assert_eq!(mute_changes.capability(), "agent_mute.v1");
+        assert!(mute_changes.accepts(Some("agent_mute.changes")));
+        assert!(!mute_changes.accepts(Some("agent_read.changes")));
         // The notices of a backend that hosts a phone hub: not asked of every
         // backend a profile names.
         let notices = SubscriptionKind::of(
@@ -1772,7 +1792,8 @@ mod tests {
         let ticket = tokio::time::timeout(Duration::from_secs(1), incidents.recv())
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .ticket;
         assert_eq!(recovery.begin_recovery(&selected.profile).unwrap(), ticket);
         recovery.complete_for_test(&ticket, selected.profile.clone());
         let reset = tokio::time::timeout(Duration::from_secs(1), events.recv())
@@ -2035,7 +2056,8 @@ mod tests {
         let ticket = tokio::time::timeout(Duration::from_secs(1), incidents.recv())
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .ticket;
         let second_listener = tokio::net::UnixListener::bind(&second_socket).unwrap();
         let second_server = tokio::spawn(async move {
             let (stream, _) = second_listener.accept().await.unwrap();
@@ -2149,7 +2171,8 @@ mod tests {
         let ticket = tokio::time::timeout(Duration::from_secs(1), incidents.recv())
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .ticket;
         let next_catalog = root.join("backend-profiles.next.json");
         write_owner_file(
             &next_catalog,

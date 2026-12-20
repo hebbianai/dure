@@ -1538,33 +1538,21 @@ async fn the_recorded_runs_are_read_back_for_the_children_asked_about() {
         .await
         .unwrap();
     assert_ne!(consent.destination.backend_id, "backend-replaced-since");
-    let read = |agent_ids: Value| {
-        link_request(
-            &state,
-            "client_link.runs",
-            json!({ "schemaVersion": 1, "agentIds": agent_ids }),
-        )
-    };
-    assert_eq!(
-        read(json!([CHILD, "agent-child-old", "agent-not-a-child"]))
-            .await
-            .unwrap(),
-        json!({
-            "schemaVersion": 1,
-            "runs": [{
-                "profileId": "remote-a",
-                "childAgentId": CHILD,
-                "parentAgentId": "coordinator-1",
-            }],
-        })
-    );
-    for invalid in [
-        json!([]),
-        json!((0..129).map(|n| format!("agent-{n}")).collect::<Vec<_>>()),
+    for (profile, links) in [
+        (
+            "remote-a",
+            json!([{ "agentId": CHILD, "runParent": { "agentId": "coordinator-1" } }]),
+        ),
+        ("remote-b", json!([])),
     ] {
         assert_eq!(
-            backend_error_body(read(invalid).await.unwrap_err())["code"],
-            "client_link_request_invalid"
+            super::agent_manager_tests::server_links(
+                &state,
+                profile,
+                &[CHILD, "agent-child-old", "agent-not-a-child"],
+            )
+            .await,
+            links
         );
     }
 }

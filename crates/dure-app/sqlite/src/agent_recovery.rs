@@ -120,12 +120,17 @@ async fn reported_reset_on(
     Ok(reset.flatten())
 }
 
-/// When a same-account continuation is due: a reset reported after the
-/// failure, within the longest provider window, plus a jitter that the
-/// attempt's identity keeps stable. A reset already behind a late backend is
-/// due at once.
+/// Whether a reported reset can be one: after the failure, within the
+/// longest provider window.
+fn credible_reset(reset_ms: i64, failed_at_ms: i64) -> bool {
+    reset_ms > failed_at_ms && reset_ms - failed_at_ms <= MAX_RESET_AHEAD_MS
+}
+
+/// When a same-account continuation is due: a credible reset, plus a jitter
+/// that the attempt's identity keeps stable. A reset already behind a late
+/// backend is due at once.
 fn resume_after(reset_ms: i64, failed_at_ms: i64, digest: &[u8]) -> Option<i64> {
-    if reset_ms <= failed_at_ms || reset_ms - failed_at_ms > MAX_RESET_AHEAD_MS {
+    if !credible_reset(reset_ms, failed_at_ms) {
         return None;
     }
     let jitter = i64::from(u16::from_be_bytes([digest[0], digest[1]])) * RESET_JITTER_SPAN_MS
@@ -409,7 +414,7 @@ async fn kept_on(
 /// The accounts an attempt may first move an Agent on `source` to, by usage
 /// alone, and why the Agent stays on its account whatever is free, when it
 /// does. A kept Agent, a policy that does not switch accounts, or a provider
-/// whose conversation stays on its account gets none.
+/// recovery has no account pool for gets none.
 async fn first_targets_on<'a>(
     connection: &mut SqliteConnection,
     pools: &'a mut RecoveryPools,
@@ -418,7 +423,7 @@ async fn first_targets_on<'a>(
     pin: Option<&AgentRecoveryPinV1>,
 ) -> Result<(UsableAccounts<'a>, Option<AgentRecoveryHoldV1>), DomainStoreErrorV1> {
     let kept = AgentRecoveryHoldV1::kept(pin, Some(policy), source.profile());
-    let targets = if policy.enabled && kept.is_none() && moves_conversations(&policy.provider_id) {
+    let targets = if policy.enabled && kept.is_none() && pools_accounts(&policy.provider_id) {
         pools
             .open_accounts_on(connection, policy)
             .await?
@@ -429,12 +434,13 @@ async fn first_targets_on<'a>(
     Ok((targets, kept))
 }
 
-/// Whether recovery may move a conversation of `provider_id` to another
-/// account. A provider that keeps each conversation on the account it started
-/// on (agy, #1925) is never given a target: its recovery waits for the reset
-/// on the same account, or stops.
-fn moves_conversations(provider_id: &ProviderIdV1) -> bool {
-    !dure_app::provider_keeps_conversations_on_account_v1(provider_id.as_str())
+/// Whether recovery may pick another account of `provider_id` by itself. The
+/// pool ranks accounts by one usage reading over the whole login, which a
+/// provider that limits each group of its models (agy, #1925) doesn't have,
+/// so it is never given a target: its recovery waits for the reset on the
+/// same account, or stops. A person still switches its account.
+fn pools_accounts(provider_id: &ProviderIdV1) -> bool {
+    !dure_app::quota_group_providers_v1().any(|provider| provider == provider_id.as_str())
 }
 
 /// The provider's policy `policies` switches accounts or continues after a
@@ -631,9 +637,15 @@ async fn prepare_conversation_on(
     else {
         return Ok(None);
     };
+    // A failure recorded before a change last selected the Agent's runtime
+    // belongs to the runtime that change replaced. The change says itself
+    // whether its target continues the turn (#2790); recovery would move or
+    // resend it a second time, and count it against the new account.
     if selection.interaction_profile != AgentInteractionProfileV1::StructuredProtocol
         || selection.provider_id != source.provider_id
         || selection.execution_profile != source.execution_profile
+        || (selection.selected_by_operation_id.is_some()
+            && failure.created_at_ms < selection.updated_at_ms)
     {
         return Ok(None);
     }
@@ -649,7 +661,9 @@ async fn prepare_conversation_on(
             .bind(source.interaction_session_id.as_str()).bind(failure.item_id.as_str())
             .fetch_optional(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input", error))?,
     };
-    let Some(input) = input else { return Ok(None) };
+    // A turn with no input of its own, such as one Claude ran on its own to
+    // read what its background work returned, is told to continue (#2790).
+    let input = input.unwrap_or_else(|| dure_app::continue_stopped_turn(cause));
     let is_goal_continuation = failure.user_input.is_none() && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_timeline_rows AS failed \
         JOIN agent_timeline_rows AS original ON original.interaction_session_id = failed.interaction_session_id \
         AND (original.client_message_id = failed.client_message_id OR original.turn_id = failed.turn_id) \
@@ -732,8 +746,22 @@ async fn prepare_turn_on(
         return Ok(None);
     }
     let binding = binding_for_agent_on(connection, &record.source.agent_id).await?;
-    let selection =
+    let mut selection =
         crate::agent_runtime_transition::selection_on(connection, &record.source.agent_id).await?;
+    // A pick the Chat took from its next turn kept the runtime the wait holds
+    // (#2718): a continuation after the reset goes on with it.
+    if record.target.is_none()
+        && let Some(current) = selection.take()
+    {
+        selection = Some(
+            crate::agent_runtime_transition::selection_before_in_place_on(
+                connection,
+                current,
+                record.source_selection_revision,
+            )
+            .await?,
+        );
+    }
     let policy = crate::provider_recovery::read_on(connection, &record.source.provider_id).await?;
     let goal = crate::agent_goals::read_on(connection, &record.source.agent_id).await?;
     let goal_revision = goal.as_ref().map(|goal| goal.revision);
@@ -884,7 +912,7 @@ async fn reselect_on(
         }
     }
     *target = match &policy {
-        Some(policy) if !stays && moves_conversations(&provider_id) => {
+        Some(policy) if !stays && pools_accounts(&provider_id) => {
             let skipped = [
                 unusable_targets.as_slice(),
                 other_organization_targets.as_slice(),
@@ -1690,6 +1718,23 @@ async fn native_terminal_agents_on(
 }
 
 impl SqliteDomainStore {
+    /// When the limit that failed a conversation's turn resets, as its
+    /// provider named it in that turn.
+    pub async fn reported_limit_reset(
+        &self,
+        conversation: &dure_app::AgentInteractionBindingV1,
+        failure: &dure_app::AgentTimelineFailureV1,
+    ) -> Result<Option<i64>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_recovery_reported_reset", error))?;
+        Ok(reported_reset_on(&mut connection, conversation, failure)
+            .await?
+            .filter(|reset| credible_reset(*reset, failure.created_at_ms)))
+    }
+
     /// Candidate enumeration for native account recovery, in pages: open
     /// native terminal Agents whose provider switches accounts, continues
     /// after a reset or reports its quotas per group of models, and Agents

@@ -110,6 +110,7 @@ export function buildPaneActionMenuSections({
   refreshDisabled = false,
   rehostAvailable,
   rehostBusy,
+  rehostLabel = t("workspace.rehost.action"),
   recentSshHostId,
   rehostToCurrentBuild,
   removableWorktree,
@@ -160,6 +161,8 @@ export function buildPaneActionMenuSections({
   refreshDisabled?: boolean;
   rehostAvailable: boolean;
   rehostBusy: boolean;
+  /** The rehost item's name: "Update to <release>" for a local agent. */
+  rehostLabel?: string;
   /** 마지막으로 연 SSH 호스트 — 분할 서브메뉴의 "최근" 표시 대상. */
   recentSshHostId: string | undefined;
   rehostToCurrentBuild: () => void;
@@ -596,7 +599,7 @@ export function buildPaneActionMenuSections({
   if (rehostAvailable && !basicInterface) {
     runtimeActions.push({
       id: "rehost",
-      label: t("workspace.rehost.action"),
+      label: rehostLabel,
       icon: <CircleArrowUp />,
       disabled: rehostBusy,
       onSelect: rehostToCurrentBuild,

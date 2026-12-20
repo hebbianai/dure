@@ -5,8 +5,9 @@
 //! (`agent_conversation_outcome`). So `sessions.list` and `sessions.show` add
 //! to each live row a Chat runtime runs in that runtime's Agent, the name this
 //! backend records for it, the account it runs on, and its state as the app
-//! reads it (`agent_conversation_activity`). Clients that predate the field
-//! ignore it.
+//! reads it (`agent_conversation_activity`), with the background work its
+//! provider reports, as a Host reports it (`AgentActivityV1::add_background_work`).
+//! Clients that predate the field ignore it.
 
 use dure_app::{
     AgentExecutionProfileV1, AgentInteractionBindingV1, DomainStore as _, ProviderIdV1,
@@ -15,8 +16,13 @@ use dure_app::{
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::ServiceState;
+use tokio::time::Instant;
+
 use crate::agent_conversation_activity::{AgentActivityV1, observe};
+use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
+use crate::limit_stop::chat_limit_stop;
+use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
+use crate::{ServiceState, now_ms};
 
 /// The row field that carries it.
 const FIELD: &str = "chatRuntime";
@@ -37,6 +43,14 @@ struct SessionChatRuntimeV1 {
     name: Option<String>,
     /// The account the runtime was started on.
     execution_profile: AgentExecutionProfileV1,
+    /// Why its last turn failed, while it waits on that error, as a terminal
+    /// row's Host names it (#2672).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn_failure: Option<&'static str>,
+    /// When the limit that failure stopped at resets, if anything says and
+    /// recovery is not about to continue the Agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit_resets_at_ms: Option<i64>,
 }
 
 /// Adds the Chat runtime that runs in each row, where one does: also one
@@ -53,11 +67,14 @@ pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
         .hosted_bindings(&state.store, &sessions)
         .await;
     let mut added = 0;
+    // One answer waits on its rows' providers for one read's time in all; a
+    // row whose provider hasn't answered by then leaves the fact out.
+    let deadline = Instant::now() + BACKGROUND_WORK_READ;
     for (index, binding) in indices.into_iter().zip(bindings) {
         let Some(binding) = binding else {
             continue;
         };
-        let Some(chat) = chat_runtime(state, binding).await else {
+        let Some(chat) = chat_runtime(state, binding, deadline).await else {
             continue;
         };
         added += chat.to_string().len();
@@ -68,17 +85,46 @@ pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
     }
 }
 
-async fn chat_runtime(state: &ServiceState, binding: AgentInteractionBindingV1) -> Option<Value> {
-    let activity = observe(&state.store, &binding.agent_id).await.ok()??;
+async fn chat_runtime(
+    state: &ServiceState,
+    binding: AgentInteractionBindingV1,
+    deadline: Instant,
+) -> Option<Value> {
+    let mut activity = observe(&state.store, &binding.agent_id).await.ok()??;
     // The Agent's chat runtime has moved on from this Session's conversation.
     if activity.interaction_session_id != binding.interaction_session_id {
         return None;
     }
+    activity
+        .add_background_work(&state.structured_runtimes, &binding, deadline)
+        .await;
+    let failed = if activity.attention == ConversationAttention::Error.as_str() {
+        read_tail(&state.store, &binding, 1).await.ok().flatten()
+    } else {
+        None
+    };
+    let failure = failed
+        .as_ref()
+        .and_then(|page| page.latest_failure.as_ref());
+    let limit_resets_at_ms = match (&failed, failure) {
+        (Some(page), Some(failure)) => {
+            let now = now_ms().ok()?;
+            chat_limit_stop(state, page, now)
+                .await
+                .ok()
+                .flatten()
+                .filter(|stop| !stop.is_settling(failure.created_at_ms, now))
+                .and_then(|stop| stop.resets_at_ms)
+        }
+        _ => None,
+    };
     let name = state.store.agent(&binding.agent_id).await.ok().flatten();
     serde_json::to_value(SessionChatRuntimeV1 {
         activity,
         name: name.map(|agent| agent.display_name),
         execution_profile: binding.execution_profile,
+        turn_failure: failure.map(|failure| failure.reason.as_token()),
+        limit_resets_at_ms,
     })
     .ok()
 }

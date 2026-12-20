@@ -58,8 +58,9 @@ workflow on `main` checked, so they also cover the range of any run that was
 replaced; a failed or cancelled run never moves that starting point. From there
 the starting point moves up through the commits the merge queue checked on top
 of their parent. When that covers every pushed commit, the push run repeats no
-code check; a commit that skipped the queue, and everything above it, is checked
-by the push run. The lookup
+code check, except the jobs whose Rust cache on `main` a dependency or toolchain
+change left behind: only `main`'s runs save it. A commit that skipped the queue,
+and everything above it, is checked by the push run. The lookup
 reads the 100 newest successful push, dispatch and merge queue runs each and
 searches the 500 first-parent commits before the run's commit. If the lookup
 fails, the run fails; if it finds no checked commit, the run starts from the
@@ -156,6 +157,19 @@ summary says that the failure comes from `main`.
 [The same audit](../../.github/workflows/dependency-advisories-of-main.yml) runs on
 `main` every night and opens an issue while it fails.
 
+## Store steps
+
+The `Store steps` check compares each store's list of steps
+(`store-steps.sql`, see [store changes](../../CONTRIBUTING.md#store-changes))
+with the list on the commit the plan compared against: on a pull request the
+`main` it merges into, in the merge queue the entry ahead of it. It refuses a
+change to a step that is on that commit and a new step that is not numbered
+next, and its log names the next free number. Of two queued changes that took
+one number, Git can't merge the second, since both end the list; the check
+names the number when that pull request runs again on main. Its summary says
+for each new step whether it is `additive` or `needs the lead`, and why; that
+verdict never fails the check.
+
 ## The line for hosted macOS runners
 
 Hosted macOS runners are the account's scarcest runners, and main and release
@@ -163,16 +177,24 @@ work gets them first: the Release workflow on `main`, and the public checks on
 `main`, on an entry of its merge queue or on a release tag. Every other run with
 a job on a hosted macOS runner (the macOS supply of the Windows installer and
 of the Linux packages, a dispatch on another branch such as the checks the
-Dependabot jobs start, the release build rehearsal, a control-plane build for
-macOS QA, and a pull request that runs
-its macOS checks itself, such as one with the label `ci: macos`) first waits for its [hosted macOS
-turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
+Dependabot jobs start, a control-plane build for macOS QA, and a pull request
+that runs its macOS checks itself, such as one with the label `ci: macos`)
+first waits for its [hosted macOS turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
 oldest first. Only the run at the front uses a runner to wait, because the
 number of jobs the account may run at once is limited. It starts its macOS jobs
 when no release still has to get the runners for its builds, when neither `main`
 nor its merge queue has a hosted macOS job waiting for a runner, and when the
 run that had its turn before has its runners. So at most one run's jobs stand in
 front of the merge queue's.
+
+A new version goes out as soon as it is built, so the release comes first. An
+entry of the merge queue starts its hosted macOS jobs at once, unless a hosted
+macOS job of the release waits for a runner, or the release is about to queue its
+builds and none of its jobs holds such a runner. The entry then waits, for at
+most 30 minutes, so that the build finds a free runner. It doesn't wait while
+the release's verification runs on a Mac or its build waits for an approval.
+Entries of the queue don't wait for each other or for anything else. If GitHub
+can't be read, the entry doesn't wait.
 
 The wait can delay checks but never skips or fails them. It ends when neither
 `main` nor the merge queue has moved for 90 minutes and the run before has
@@ -208,15 +230,29 @@ silicon Macs only, for one day.
 
 ## The label for urgent fixes
 
-The label `ci: urgent` is for a fix that a release waits for. **Only a
-maintainer sets it.** Write access is enough to set a label, so this is a
+The label `ci: urgent` marks a fix that a release or the team waits for. **Only
+a maintainer sets it.** Write access is enough to set a label, so this is a
 rule, not a permission: contributors and agents who work on a pull request ask
-for it and don't set it themselves. The public checks of a labelled pull request
-don't wait in the line and only let a release get the runners for its builds
-first. If they already stand in the line, they start again from the beginning.
-The label goes away when the pull request closes. In [a few
-cases](ci-switches.md#the-label-for-urgent-pull-requests), such
-as a fork or a conflict, a maintainer does both by hand.
+for it and don't set it themselves. The label changes nothing in CI by itself:
+the pull request's checks run, and wait for a [hosted macOS
+turn](#the-line-for-hosted-macos-runners), like those of any other.
+
+A maintainer puts an urgent fix next in line in the merge queue, or any other
+pull request that can't wait:
+
+```sh
+node scripts/enqueue-pull-request.mjs <number> --next
+```
+
+It goes in front of the entries that wait and behind those being checked, so its
+own checks start when the first of these is done, less than half an hour later as
+a rule. Place several one after another; the last one then stands first.
+
+**Don't let it jump to the front of the queue.** GitHub then starts the checks of
+every entry again that was being checked. Taking out an entry that is being
+checked does the same to those behind it, so do it only when that entry must not
+reach `main`. A release is made from a commit on `main`, so nothing has to be
+held back for one.
 
 ## Dependabot pull requests
 
@@ -239,8 +275,10 @@ dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the
 [merge queue cleanup](../../.github/workflows/merge-queue-cleanup.yml) then cancels the
-old ones, which nothing waits for. It has a [switch](ci-switches.md)
-as well.
+old ones, which nothing waits for. It also removes the copies of `main`'s caches
+that a newer copy of the same cache replaced, so that they don't push the ones in
+use out of GitHub's room for a repository's caches. It has a
+[switch](ci-switches.md) as well.
 
 ## Pushes to `main`
 
@@ -253,7 +291,7 @@ remain in the separate branch-protection ruleset. The existing administrator
 Every push to `main` starts a run of the same checks. A maintainer's direct push
 gets every check its range selects. For commits the merge queue put there, the
 run confirms that the queue checked each of them on top of a checked commit and
-repeats no code check. These runs do not block the push and nobody needs to
+repeats no code check, unless one of `main`'s caches needs a refill. These runs do not block the push and nobody needs to
 wait for them; they record exact-commit evidence, which official releases require
 (see the [release guide](releasing.md)). Contributors with lower
 access remain subject to the required checks and the pull-request workflow in

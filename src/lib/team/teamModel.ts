@@ -189,6 +189,9 @@ export interface TeamAgent extends PrincipalCommon {
 	 * setting (design 9.6). Owner only for an agent that skips permission
 	 * prompts. */
 	mentionableBy?: "members" | "owner" | "nobody";
+	/** Its id on this computer's backend, where that backend hosts the
+	 * personal workspace it is in (#2651). */
+	agentId?: string;
 }
 
 export type TeamPrincipal = TeamPerson | TeamAgent;
@@ -261,6 +264,15 @@ export interface TeamNotDelivered {
 	untilMs?: number;
 }
 
+/** What became of the person's words for one agent they were for. */
+export interface TeamDelivery {
+	agent: PrincipalId;
+	/** `waiting` for the agent's turn, `taken` by it, or `undelivered`. */
+	state: "waiting" | "taken" | "undelivered";
+	/** Why it was not delivered, by the host's word. */
+	reason?: string;
+}
+
 /** A message of kind `question` (design 9.5): the one option shape and
  * answer shape Dure already uses for Decisions. */
 export interface TeamQuestion {
@@ -272,6 +284,32 @@ export interface TeamQuestion {
 		value: DecisionAnswerProjection;
 		atMs: number;
 	};
+}
+
+/** What an agent's message asks the person, and where that stands. The host
+ * keeps the state, so every client shows the same one. */
+export interface TeamAsk {
+	/** The choices or fields, in the host's own form: whoever draws them
+	 * reads them, and says so for a form this build does not know. */
+	response?: unknown;
+	/** `passed`: no answer came in time. `unknown`: a state this build has no
+	 * word for. */
+	state: "open" | "answered" | "withdrawn" | "passed" | "unknown";
+	/** The person's message that settled it. */
+	settledBy?: number;
+	settledAtMs?: number;
+	/** What the agent goes on with when no answer came by `byMs`. */
+	otherwise?: string;
+	byMs?: number;
+}
+
+/** The message this one answers: a question, or any other one before it in
+ * the same conversation. */
+export interface TeamAnswers {
+	seq: number;
+	/** What was chosen or filled in for a question, in the host's own form;
+	 * absent for an answer in words alone. */
+	value?: unknown;
 }
 
 export interface TeamMessage {
@@ -296,12 +334,52 @@ export interface TeamMessage {
 	/** How this app checked it: a person signed it, or it is an agent's,
 	 * which only the host vouches for, or the host says it was removed (an
 	 * owner's take-down), its word unverified: nothing of it is shown, no one
-	 * is named, and nothing is done to it. Absent where nothing was checked. */
-	shownAs?: "signed" | "agent" | "removed";
+	 * is named, and nothing is done to it. `local` is the person's own in
+	 * their personal workspace, whose host is this computer's backend and
+	 * where nobody signs (#2651). Absent where nothing was checked. */
+	shownAs?: "signed" | "agent" | "removed" | "local";
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
+	/** What became of the person's words in their personal workspace, one per
+	 * agent they were for. */
+	deliveries?: readonly TeamDelivery[];
 	question?: TeamQuestion;
+	ask?: TeamAsk;
+	answers?: TeamAnswers;
+}
+
+/** Someone in a conversation besides the one who asks. */
+export interface TeamParty {
+	principal: PrincipalId;
+	/** `unknown`: a kind this build has no word for. */
+	kind: "person" | "agent" | "unknown";
+	/** An agent's id on its own backend. */
+	agentId?: string;
+	name?: string;
+	/** False once the agent was removed from its backend. */
+	here?: boolean;
+}
+
+/** A conversation as a list shows it, by its newest message. */
+export interface TeamRecentConversation {
+	conversation: ConversationId;
+	kind: TeamConversation["kind"];
+	with: readonly TeamParty[];
+	newest: {
+		seq: number;
+		atMs: number;
+		author: PrincipalId;
+		/** The beginning of it. */
+		text: string;
+		/** How many files it carries. */
+		files: number;
+	};
+	unread: number;
+	lastReadSeq: number;
+	/** How many questions in it wait for an answer, where the host counts
+	 * them. */
+	asking?: number;
 }
 
 /** What an agent did, as members may see it (design 10): a kind from the
@@ -415,6 +493,14 @@ export type TeamOutcome<Taken extends object = object> =
 	| ({ taken: true; notice?: TeamNotice } & Taken)
 	| { taken: false; notice: TeamNotice };
 
+/** What a change tells beside that it was taken: the conversation it
+ * opened, whom a post did not reach, or an agent's principal. */
+export interface TeamChangeTaken {
+	conversation?: ConversationId;
+	notDelivered?: readonly TeamNotDelivered[];
+	principal?: PrincipalId;
+}
+
 /** A new channel as the core's `CreateChannel` command takes it. The
  * client id makes a retry name the same channel. */
 interface TeamChannelDraft {
@@ -465,6 +551,11 @@ export interface TeamChannelsActions {
 		organization: OrganizationId,
 		channel: TeamChannelDraft,
 	): Promise<TeamOutcome<{ conversation: ConversationKey }>>;
+	/** Brings these agents of this computer's backend, by their ids there,
+	 * into a channel of the personal workspace (#2651), each into the
+	 * workspace first. Elsewhere it is refused as unsupported; a source with
+	 * no personal workspace may leave it out. */
+	addAgents?(conversation: ConversationKey, agents: readonly string[]): Promise<TeamOutcome>;
 	/** The direct conversation with `principal`, opened if there is none. */
 	openDirectMessage(
 		organization: OrganizationId,

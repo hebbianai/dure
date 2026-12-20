@@ -20,7 +20,8 @@
 //! 소켓을 여는 한 곳에만 남는다. 두 벌을 쓰게 되면
 //! 그때부터 "직결에서는 되는데 릴레이에서만 안 되는" 부류가 생긴다.
 
-use dure_hub_protocol::catalog::{self, CatalogError, HubCatalog, HUB_CATALOG_VERSION};
+use crate::hub_store::HubEntry;
+use dure_hub_protocol::catalog::{self, HubCatalog, HUB_CATALOG_VERSION};
 use dure_hub_protocol::fingerprint;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::frame::FrameError;
@@ -31,6 +32,7 @@ use dure_hub_protocol::relay::{
     RelayAnswer, RelayHello, RelayRole, RelayUnavailable, MAX_RELAY_FRAME_BYTES,
     RELAY_PROTOCOL_VERSION,
 };
+use dure_hub_protocol::versioned::DocumentError;
 use hmux_client::transport::{AttachedTransport, FrameWriter, TransportInterrupt};
 use hmux_ssh_transport::session_resolution::{self, SessionResolution};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -167,19 +169,6 @@ impl From<HelloError> for HubClientError {
             }
             HelloError::Frame(FrameError::Truncated(detail)) => {
                 Self::Unreachable(detail.to_string())
-            }
-            other => Self::Protocol(other.to_string()),
-        }
-    }
-}
-
-impl From<CatalogError> for HubClientError {
-    fn from(error: CatalogError) -> Self {
-        match error {
-            // A list from a newer computer, not a broken one. An older
-            // computer's stays a format error: updating this phone won't read it.
-            CatalogError::UnsupportedVersion { found } if found > HUB_CATALOG_VERSION => {
-                Self::PhoneOutdated
             }
             other => Self::Protocol(other.to_string()),
         }
@@ -452,7 +441,14 @@ pub fn handshake_for<S: Read + Write>(
 
 /// 목록 한 덩이.
 pub fn read_catalog<S: Read + Write>(stream: &mut S) -> Result<HubCatalog, HubClientError> {
-    Ok(catalog::read(stream)?)
+    catalog::read(stream).map_err(|error| match error {
+        // A list from a newer computer, not a broken one. An older
+        // computer's stays a format error: updating this phone won't read it.
+        DocumentError::UnsupportedVersion { found, .. } if found > HUB_CATALOG_VERSION => {
+            HubClientError::PhoneOutdated
+        }
+        other => HubClientError::Protocol(other.to_string()),
+    })
 }
 
 /// 릴레이를 지나는 소켓 하나.
@@ -859,6 +855,17 @@ pub fn redeem_offer(
     })
 }
 
+/// A fresh pinned TLS connection to a paired computer, through its relay.
+pub(crate) fn dial(
+    entry: &HubEntry,
+) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, HubClientError> {
+    let relay = entry
+        .relay_endpoint
+        .as_deref()
+        .zip(entry.server_id.as_deref());
+    dial_tls(&entry.endpoint, relay, &entry.fingerprint)
+}
+
 pub(crate) fn dial_tls(
     endpoint: &str,
     relay: Option<(&str, &str)>,
@@ -1093,7 +1100,7 @@ mod tests {
         assert_eq!(sent.token, "token-1");
         // This phone drops only what a computer granted when it says the
         // phone was removed (`unpair::take_back_grant`), so it may be told.
-        assert!(sent.removal_notice);
+        assert!(sent.removal_notice && sent.tells_held_hosts);
     }
 
     /// A hub that removed this phone closes cleanly before any answer and says
@@ -1133,6 +1140,7 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
         let mut stream = Duplex::new(catalog::encode(&sent).expect("encodes"));
 
@@ -1157,6 +1165,7 @@ mod tests {
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                personal: None,
             };
             let mut stream = Duplex::new(catalog::encode(&catalog).expect("encodes"));
             read_catalog(&mut stream)

@@ -204,3 +204,477 @@ async fn a_chat_agent_without_a_conversation_is_not_stopped() {
     );
     assert_eq!(chat.stops.load(Ordering::SeqCst), 0);
 }
+
+/// The `dure runtime idle` row of `agent`, as JSON.
+async fn idle_row(state: &ServiceState, agent: &AgentIdV1) -> Option<Value> {
+    let observed = serde_json::to_value(state.runtime_idle.observe(state).await).unwrap();
+    observed["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agentId"] == json!(agent.as_str()))
+        .cloned()
+}
+
+/// A Chat runtime whose provider reports background work after its turn,
+/// as the Claude SDK Host does for a shell still running; the rest is
+/// `inner`'s.
+struct BackgroundWorkRuntime {
+    inner: RepairableReplacementRuntime,
+}
+
+impl structured_provider_runtime::StructuredProviderRuntime for BackgroundWorkRuntime {
+    fn open(
+        &self,
+        request: structured_provider_runtime::StructuredProviderOpenRequestV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1>
+    {
+        self.inner.open(request)
+    }
+
+    fn attach_existing<'a>(
+        &'a self,
+        selection: &'a AgentRuntimeSelectionV1,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        self.inner.attach_existing(selection, binding)
+    }
+
+    fn open_replacement<'a>(
+        &'a self,
+        request: structured_provider_runtime::StructuredProviderOpenRequestV1,
+        transition: &'a dure_app::AgentRuntimeTransitionRecordV1,
+        environment: hmux_client::ProviderStateEnvironment,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        self.inner
+            .open_replacement(request, transition, environment)
+    }
+
+    fn stop_replacement_source<'a>(
+        &'a self,
+        transition: &'a dure_app::AgentRuntimeTransitionRecordV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+        self.inner.stop_replacement_source(transition)
+    }
+
+    fn retire_replacement_source<'a>(
+        &'a self,
+        transition: &'a dure_app::AgentRuntimeTransitionRecordV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        dure_app::AgentRuntimeReplacementAuthorityV1,
+    > {
+        self.inner.retire_replacement_source(transition)
+    }
+
+    fn stop_current<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        self.inner.stop_current(binding)
+    }
+
+    fn source_activity<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::hmux_session_inspection::AgentActivityEvidence>,
+    > {
+        Box::pin(async {
+            Ok(Some(
+                crate::hmux_session_inspection::AgentActivityEvidence {
+                    background_work: Some(true),
+                    ..Default::default()
+                },
+            ))
+        })
+    }
+}
+
+/// A scheduled Chat whose provider reports background work after its turn,
+/// so its schedule's idle hibernation is refused.
+async fn chat_with_background_work() -> (ChatAgent, Arc<AtomicUsize>) {
+    let mut chat = chat_agent().await;
+    let stops = Arc::clone(&chat.stops);
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            chat.binding.provider_id.clone(),
+            Arc::new(BackgroundWorkRuntime {
+                inner: RepairableReplacementRuntime {
+                    store: Arc::clone(&chat.state.store),
+                    stop_count: Arc::clone(&stops),
+                    open_count: Arc::new(AtomicUsize::new(0)),
+                    first_failure_kind:
+                        structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+                    second_failure_kind: None,
+                    succeed_on_retry: true,
+                },
+            }),
+        )
+        .unwrap();
+    chat.state.structured_runtimes = Arc::new(runtimes);
+    (chat, stops)
+}
+
+/// A scheduled Chat whose idle hibernation is refused says why in
+/// `dure runtime idle`, and is not asked again on the next pass (#2554).
+/// Before, the reason was dropped and it was asked every half hour.
+#[tokio::test]
+async fn a_refused_scheduled_chat_says_why_and_is_asked_again_later() {
+    let (chat, stops) = chat_with_background_work().await;
+
+    let refused = conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+        .await
+        .unwrap_err();
+    assert_eq!(refused, "agent_runtime_source_busy");
+    let row = idle_row(&chat.state, &chat.agent)
+        .await
+        .expect("a refused scheduled Chat is listed");
+    assert_eq!(row["state"], "protected");
+    assert_eq!(row["reasonCode"], "agent_background_work", "{row}");
+
+    // Asked again at once, it would be refused again; it waits instead.
+    assert_eq!(
+        conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER).await,
+        Ok(()),
+        "a refusal that repeats waits for its backoff"
+    );
+    assert_eq!(stops.load(Ordering::SeqCst), 0, "nothing was stopped");
+    assert!(idle_row(&chat.state, &chat.agent).await.is_some());
+}
+
+/// A scheduled Claude Chat whose conversation scheduled a recurring prompt
+/// for itself is not idle (#2576): asleep, it would miss it. The schedule
+/// leaves it running and says why. Before, it was hibernated and its job
+/// stopped firing until a message woke it.
+#[tokio::test]
+async fn a_chat_with_its_own_cron_job_is_left_running_and_says_why() {
+    let (_root, state, agent, stops) = claude_chat_with_its_own_cron_job().await;
+
+    conversation::hibernate_if_idle(&state, &agent, IDLE_AFTER)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        0,
+        "a Chat with its own job keeps running"
+    );
+    let row = idle_row(&state, &agent).await.expect("it is listed");
+    assert_eq!(row["state"], "protected");
+    assert_eq!(row["reasonCode"], conversation::SCHEDULED_PROMPTS_REASON);
+}
+
+/// An update's restart that waits for scheduled tasks reads a Chat's records
+/// too, as its host reports none (#2694): it leaves this Chat running and
+/// names the job, from earlier processes too. Without the field the records
+/// hold nothing, and this runtime, which can't start again, refuses for its
+/// own reason.
+#[tokio::test]
+async fn a_restart_that_waits_for_scheduled_tasks_leaves_a_chat_with_its_own_cron_job() {
+    let (_root, state, agent, stops) = claude_chat_with_its_own_cron_job().await;
+    let restart =
+        |scheduled_work_holds| agent_runtime_transition_apply::deferred::HibernateBodyV1 {
+            schema_version: 1,
+            agent_id: agent.clone(),
+            expected_source_revision: 1,
+            expected_idle: None,
+            wake_after_stop: true,
+            scheduled_work_holds,
+        };
+    let unheld = agent_runtime_transition_apply::deferred::hibernate(
+        &state,
+        "update-chat-unheld",
+        restart(false),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unheld.code, "counting_structured_runtime_unavailable");
+    let refused = agent_runtime_transition_apply::deferred::hibernate(
+        &state,
+        "update-scheduled-chat",
+        restart(true),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "agent_runtime_source_busy");
+    let details = refused.details.unwrap();
+    assert_eq!(details["reasonCode"], "agent_background_work", "{details}");
+    let work = &details["backgroundWork"];
+    assert_eq!(work["scheduledOnly"], true, "{work}");
+    assert_eq!(work["scheduled"][0]["id"], "job-1", "{work}");
+    assert_eq!(stops.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        state
+            .store
+            .active_agent_runtime_transition(&agent)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+/// A Claude Chat on its own account whose records name a recurring job it
+/// scheduled for itself, with a runtime that counts its stops.
+async fn claude_chat_with_its_own_cron_job() -> (TempDir, ServiceState, AgentIdV1, Arc<AtomicUsize>)
+{
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    let accounts = root.path().join("accounts");
+    fs::create_dir_all(accounts.join("claude-test")).unwrap();
+    for directory in [accounts.clone(), accounts.join("claude-test")] {
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let registered = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "claude".into(),
+                reference_id: "acc-claude".into(),
+                profile_directory_name: "claude-test".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let agent = AgentIdV1::new("scheduled-claude-chat").unwrap();
+    let provider = ProviderIdV1::new("claude").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent.clone(),
+            provider_id: provider.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            display_name: "Scheduled Claude chat".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    initialize_structured_source_on_account(
+        &state,
+        agent.clone(),
+        provider.clone(),
+        Some("conversation-cron"),
+        None,
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-claude".into(),
+            credential_generation: Some(registered.credential_generation.clone()),
+        },
+    )
+    .await;
+    // Claude's own record of the job it scheduled, as Claude Code writes it.
+    let now = u64::try_from(now_ms().unwrap()).unwrap();
+    let iso = |ms: u64| {
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(i64::try_from(ms).unwrap())
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let project = accounts
+        .join("claude-test")
+        .join("projects")
+        .join("-work-project");
+    fs::create_dir_all(&project).unwrap();
+    let lines = [
+        json!({"type": "assistant", "timestamp": iso(now - 60_000), "message": {
+            "id": "message-cron", "role": "assistant", "content": [{
+                "type": "tool_use", "id": "tool-cron", "name": "CronCreate",
+                "input": {"cron": "* * * * *", "prompt": "Check the inbox", "recurring": true}}]}}),
+        json!({"type": "user", "timestamp": iso(now - 59_000), "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "tool-cron", "content": "ok"}]},
+            "toolUseResult": {"id": "job-1", "humanSchedule": "* * * * *", "recurring": true,
+                "durable": false, "nextFireAt": now + 60_000}}),
+    ];
+    fs::write(
+        project.join("conversation-cron.jsonl"),
+        lines.map(|line| line.to_string()).join("\n") + "\n",
+    )
+    .unwrap();
+    state.agent_providers = Arc::new(provider_extension::test_structured_agent_provider_registry(
+        "claude",
+    ));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            provider,
+            Arc::new(BusyStructuredRuntime {
+                stop_count: Arc::clone(&stops),
+                attach_count: Arc::new(AtomicUsize::new(0)),
+                stop_error: None,
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    make_fixture_mutation_authority(&mut state);
+    (root, state, agent, stops)
+}
+
+/// A refused scheduled Chat, listed in `dure runtime idle` with its reason.
+async fn refused_chat() -> (ChatAgent, Arc<AtomicUsize>) {
+    let (chat, stops) = chat_with_background_work().await;
+    conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+        .await
+        .unwrap_err();
+    assert!(idle_row(&chat.state, &chat.agent).await.is_some());
+    (chat, stops)
+}
+
+/// A refusal is shown only while it holds: once the Chat works again, its
+/// row is gone (#2554). Before, it stayed protected until a restart.
+#[tokio::test]
+async fn a_refusal_row_ends_when_the_chat_works_again() {
+    let (chat, _) = refused_chat().await;
+    chat.state
+        .store
+        .record_agent_turn_intent(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: chat.binding.interaction_session_id.clone(),
+                runtime: chat.binding.runtime.clone(),
+                turn_id: AgentTurnIdV1::new("turn-again").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("message-again").unwrap(),
+                input: "work again".into(),
+                requested_at_ms: 20,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(idle_row(&chat.state, &chat.agent).await, None);
+}
+
+/// Hibernated by hand, the Chat is no longer the one refused (#2554).
+#[tokio::test]
+async fn a_refusal_row_ends_when_the_chat_is_hibernated_by_hand() {
+    let (mut chat, stops) = refused_chat().await;
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            chat.binding.provider_id.clone(),
+            Arc::new(RepairableReplacementRuntime {
+                store: Arc::clone(&chat.state.store),
+                stop_count: Arc::clone(&stops),
+                open_count: Arc::new(AtomicUsize::new(0)),
+                first_failure_kind:
+                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+                second_failure_kind: None,
+                succeed_on_retry: true,
+            }),
+        )
+        .unwrap();
+    chat.state.structured_runtimes = Arc::new(runtimes);
+    agent_runtime_transition_apply::deferred::hibernate(
+        &chat.state,
+        "by-hand",
+        agent_runtime_transition_apply::deferred::HibernateBodyV1 {
+            schema_version: 1,
+            agent_id: chat.agent.clone(),
+            expected_source_revision: 1,
+            wake_after_stop: false,
+            scheduled_work_holds: false,
+            expected_idle: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(idle_row(&chat.state, &chat.agent).await, None);
+}
+
+/// Records a worktree for the Chat, beside its project checkout, that is gone.
+async fn lose_worktree(chat: &ChatAgent) {
+    let workspace = chat
+        .state
+        .store
+        .workspace(&WorkspaceIdV1::new("workspace-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let worktree = std::path::Path::new(&workspace.root_path).join("removed-worktree");
+    chat.state
+        .store
+        .upsert_workspace(&dure_app::WorkspaceRecordV1 {
+            root_path: worktree.to_string_lossy().into_owned(),
+            ..workspace
+        })
+        .await
+        .unwrap();
+}
+
+/// A scheduled Chat whose own worktree was removed can't start there
+/// again, so its schedule stops it for good instead of putting it to sleep
+/// to be woken (#2639). Before, the hibernation was refused at once, every
+/// half hour, and the Chat and its provider stayed.
+#[tokio::test]
+async fn a_scheduled_chat_whose_worktree_is_gone_is_stopped_not_hibernated() {
+    let chat = chat_agent().await;
+    lose_worktree(&chat).await;
+
+    conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+        .await
+        .unwrap();
+
+    // Not hibernated: a hibernation stops its source through the replacement.
+    assert_eq!(chat.stops.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(&chat.state.store, &chat.agent)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Closed { .. }
+    ));
+    assert!(
+        chat.state
+            .store
+            .active_agent_runtime_transition(&chat.agent)
+            .await
+            .unwrap()
+            .is_none(),
+        "it was not hibernated"
+    );
+}
+
+/// Its folder gone, a Chat still keeps the background work it runs: the
+/// schedule leaves it alone and says why, as with any busy Chat (#2639).
+#[tokio::test]
+async fn a_busy_scheduled_chat_whose_worktree_is_gone_is_kept() {
+    let (chat, _) = chat_with_background_work().await;
+    lose_worktree(&chat).await;
+
+    assert_eq!(
+        conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+            .await
+            .unwrap_err(),
+        "agent_runtime_source_busy"
+    );
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(&chat.state.store, &chat.agent)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
+    ));
+    let row = idle_row(&chat.state, &chat.agent)
+        .await
+        .expect("a refused scheduled Chat is listed");
+    assert_eq!(row["reasonCode"], "agent_background_work", "{row}");
+}
+
+/// Stopped, the Chat is no longer the one refused (#2554).
+#[tokio::test]
+async fn a_refusal_row_ends_when_the_chat_is_stopped() {
+    let (chat, _) = refused_chat().await;
+    agent_runtime_close_apply::apply(
+        &chat.state,
+        "stop",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: chat.agent.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(idle_row(&chat.state, &chat.agent).await, None);
+}

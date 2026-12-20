@@ -28,7 +28,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use dure_app::{ClientLinkConsentV1, ClientLinkDestinationV1};
+use dure_app::{
+    ClientLinkConsentV1, ClientLinkDestinationV1, ClientLinkRelayConsentV1, ClientLinkRelayEndV1,
+};
 use dure_backend_client::pinned_keys::PinnedKey;
 use dure_backend_client::profile_removals::profile_removals;
 use dure_backend_client::{
@@ -125,6 +127,41 @@ impl Reached {
         self.host_keys.len()
     }
 
+    /// Whether this profile and `other` reach one backend by what they expect
+    /// and dial: nothing is relayed between the two. Two servers that answer at
+    /// one address stay two, and so do a server and its copy once either is
+    /// updated.
+    pub(super) fn is_one_backend_with(&self, other: &Self) -> bool {
+        self.generation == other.generation || self.destination.place() == other.destination.place()
+    }
+
+    /// Whether messages are on or off for this profile and `other` together,
+    /// and a relay to one may name the other: they expect the same generation,
+    /// or either's server proves itself to the other and serves from the same
+    /// Dure home, as while only one is pinned again after an update. A claim is
+    /// enough here: it can only turn more off, or have a message that names
+    /// `other` go to the server of this one, which the person let it go to.
+    fn may_share_a_backend(&self, other: &Self) -> bool {
+        self.generation == other.generation
+            || ((self.proves(other) || other.proves(self))
+                && self.destination.is_the_endpoint_of(&other.destination))
+    }
+
+    /// Where this profile points and what it pins, as a record keeps it.
+    pub(super) fn end(&self) -> ClientLinkRelayEndV1 {
+        ClientLinkRelayEndV1 {
+            profile_id: self.profile_id.clone(),
+            destination: self.destination.clone(),
+            host_key_pin: self.host_key_pin.clone(),
+        }
+    }
+
+    /// Whether the relay's end `end` was given for where this profile points
+    /// and what it pins.
+    pub(super) fn is_the_end(&self, end: &ClientLinkRelayEndV1) -> bool {
+        end.holds_for(&self.destination, &self.host_key_pin)
+    }
+
     /// Whether `kept` is a consent for this profile's backend, so that another
     /// isn't given beside it: one for what this profile reaches, or of another
     /// profile whose link serves it or that expects the same generation. One
@@ -180,7 +217,7 @@ pub(super) fn profile_ids(home: &Path) -> Result<Vec<String>, ()> {
 /// removed profiles names is left out, also once added again: what was kept
 /// for it is for where it pointed before. `Err` while the catalog or that
 /// record can't be read.
-fn others(home: &Path, but: &str) -> Result<Vec<Reached>, ()> {
+pub(super) fn others(home: &Path, but: &str) -> Result<Vec<Reached>, ()> {
     let removals = profile_removals(home).map_err(|_| ())?;
     Ok(profile_ids(home)?
         .iter()
@@ -189,19 +226,69 @@ fn others(home: &Path, but: &str) -> Result<Vec<Reached>, ()> {
         .collect())
 }
 
+/// Where the link under `consent` reads. `Err` while that can't be read, or
+/// once its profile points elsewhere than the consent was given for: the
+/// server it reads proved nothing to the profile as it is now.
+fn linked(home: &Path, consent: &ClientLinkConsentV1) -> Result<Reached, ()> {
+    profile_in(home, &consent.profile_id)
+        .ok()
+        .filter(|own| own.has(consent))
+        .ok_or(())
+}
+
 /// The profiles whose introductions and Runs a link under `consent` goes by:
 /// its own, and every other of the account its server proved it is. `Err`
 /// while they can't be read, or where the consent holds no more: nobody is
 /// told then that there is no such agent or Run.
 pub(super) fn account_of(home: &Path, consent: &ClientLinkConsentV1) -> Result<Vec<Reached>, ()> {
-    let own = profile_in(home, &consent.profile_id)
-        .ok()
-        .filter(|own| own.has(consent))
-        .ok_or(())?;
+    let own = linked(home, consent)?;
     let mut account = others(home, &own.profile_id)?;
     account.retain(|other| own.proves(other));
     account.insert(0, own);
     Ok(account)
+}
+
+/// Which of `relays`, each of which holds, a message goes by that the link
+/// under `consent` read and that names the profile `named`: the one between
+/// these two, or one between others of the same two backends. The server it
+/// came from must have proved, to the link, that it is the one the relay lets
+/// in. The message goes to the server the relay names, and to no other.
+/// `Err` while the profiles can't be read, or where the consent holds no more.
+pub(super) fn relay_for<'a>(
+    home: &Path,
+    consent: &ClientLinkConsentV1,
+    relays: &'a [ClientLinkRelayConsentV1],
+    named: &str,
+) -> Result<Option<&'a ClientLinkRelayConsentV1>, ()> {
+    profile_ids(home)?;
+    let link = linked(home, consent)?;
+    let other = profile_in(home, named).ok();
+    let lets_in = |from: &str| {
+        from == link.profile_id || profile_in(home, from).is_ok_and(|from| link.serves(&from))
+    };
+    let goes_to = |to: &str| {
+        to == named
+            || profile_in(home, to)
+                .ok()
+                .zip(other.as_ref())
+                .is_some_and(|(to, other)| to.may_share_a_backend(other))
+    };
+    Ok(relays
+        .iter()
+        .find(|relay| relay.is_pair(&link.profile_id, named))
+        .or_else(|| {
+            relays
+                .iter()
+                .find(|relay| lets_in(&relay.from.profile_id) && goes_to(&relay.to.profile_id))
+        }))
+}
+
+/// The other profiles that messages are on or off for together with
+/// `profile_id`, as [`backend_of`] says it of the catalog now.
+pub(super) fn also_for(home: &Path, profile_id: &str) -> Vec<String> {
+    let mut backend = backend_of(home, profile_id, &[]);
+    backend.retain(|other| other != profile_id);
+    backend
 }
 
 /// `profile_id` and every other profile that may reach its backend, for
@@ -240,10 +327,7 @@ pub(super) fn backend_of(
             others(home, profile_id)
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|other| {
-                    (own.proves(other) || other.proves(&own))
-                        && own.destination.is_the_endpoint_of(&other.destination)
-                })
+                .filter(|other| own.may_share_a_backend(other))
                 .map(|other| other.profile_id),
         );
         backend.extend(

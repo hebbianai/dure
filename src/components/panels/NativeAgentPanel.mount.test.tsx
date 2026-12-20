@@ -349,7 +349,9 @@ function launchSelection(): AgentRuntimeLaunchSelectionView {
 		permissionMode: "default",
 		switching: false,
 		error: null,
-		switchSelection: vi.fn(),
+		switchSelection: vi.fn<AgentRuntimeLaunchSelectionView["switchSelection"]>(
+			async () => ({ outcome: "applied" }),
+		),
 		retryHydration: vi.fn(),
 		dismissError: vi.fn(),
 	};
@@ -1452,7 +1454,7 @@ describe("NativeAgentPanel mount", () => {
 		);
 
 		fireEvent.click(screen.getByTestId("credential-switch"));
-		expect(switchCredential).toHaveBeenCalledWith(agent.id, null);
+		expect(switchCredential).toHaveBeenCalledWith(agent.id, null, undefined);
 
 		const replacementSessionId = `${agent.sessionId}-replacement`;
 		const replacement = {

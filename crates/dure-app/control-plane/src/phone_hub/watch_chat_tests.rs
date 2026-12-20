@@ -476,6 +476,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         attention_id: failure.map(str::to_owned),
         timeline_epoch: chat.binding.timeline_epoch.clone(),
         turn_completed_sequence: "0".to_owned(),
+        background_work: None,
     };
     let starting = shows(ActivityLifecycle::Starting, None);
     let old = shows(ActivityLifecycle::Running, Some("h-1"));
@@ -923,6 +924,7 @@ impl dure_phone_hub::agent_read::AgentReads for StoreMarks {
         _: &str,
         _: u64,
         _: Duration,
+        _: &dure_phone_hub::permission::PhonePermission,
     ) -> dure_hub_protocol::agent_read::HubAgentReadResult {
         unreachable!("a row's catalog raises no mark")
     }

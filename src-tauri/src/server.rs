@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tiny_http::{Header, Method, Response};
 
 mod frontend_receipt;
+pub(crate) mod launch_queries;
 mod listener;
 mod managed_claude;
 mod ordered_reports;
@@ -101,11 +102,6 @@ const SERVER_CAPABILITIES: &[&str] = &[
     // `/pane/close` may carry the `expectedBinding` its caller read from the
     // client projection; the close refuses a pane bound to another session.
     "pane.close_expected_binding_v1",
-    // `/agents/manager-choice` puts existing agents under another agent of
-    // their project, or at the top level, for a CLI older than the backend's
-    // `agent_manager.v1`, by forwarding to the backend (#1288). Remove it one
-    // release after 0.2.93.
-    "agents.manager_choice_v1",
 ];
 
 /// Features negotiated inside a listed capability's own contract, so a
@@ -313,14 +309,6 @@ const FRONTEND_ROUTES: &[FrontendRoute] = &[
         method: Method::Post,
         path: "/agents/unopened/visibility",
         action: "agents.unopened.visibility",
-        waits_for_receipt: true,
-        scope: RouteScope::Control,
-        destructive: false,
-    },
-    FrontendRoute {
-        method: Method::Post,
-        path: "/agents/manager-choice",
-        action: "agents.manager-choice",
         waits_for_receipt: true,
         scope: RouteScope::Control,
         destructive: false,
@@ -1515,6 +1503,34 @@ fn serve_frontend_route(
         ));
         return;
     }
+    // Every frontend route uses the same explicit WebView target.
+    // Keeping a second action allowlist here made valid targets
+    // silently fall back to `main` when a route was omitted.
+    let window_label = match frontend_window_label(&params) {
+        Ok(label) => label,
+        Err(()) => {
+            let _ = req.respond(json_response(
+                400,
+                serde_json::json!({
+                    "ok": false,
+                    "error": {
+                        "code": "invalid_request",
+                        "message": "windowLabel is invalid"
+                    }
+                }),
+            ));
+            return;
+        }
+    };
+    if window_label == crate::full_window::MAIN_WINDOW_LABEL {
+        if let Some(answer) = app
+            .state::<launch_queries::Published>()
+            .answer(action, &params)
+        {
+            answer.respond(app, req);
+            return;
+        }
+    }
     let replayable_request = match replayable_frontend_request(action, &params) {
         Ok(request) => request,
         Err(error) => {
@@ -1585,26 +1601,6 @@ fn serve_frontend_route(
         }
     } else {
         (None, true)
-    };
-    // Every frontend route uses the same explicit WebView target.
-    // Keeping a second action allowlist here made valid targets
-    // silently fall back to `main` when a route was omitted.
-    let window_label = match frontend_window_label(&params) {
-        Ok(label) => label,
-        Err(()) => {
-            broker.cancel(&req_id);
-            let _ = req.respond(json_response(
-                400,
-                serde_json::json!({
-                    "ok": false,
-                    "error": {
-                        "code": "invalid_request",
-                        "message": "windowLabel is invalid"
-                    }
-                }),
-            ));
-            return;
-        }
     };
     let window_label = delivering_window_label(
         action,
@@ -2400,20 +2396,6 @@ mod tests {
     }
 
     #[test]
-    fn manager_choice_is_correlated_non_destructive_app_control() {
-        let route = frontend_route(&Method::Post, "/agents/manager-choice").unwrap();
-        assert_eq!(route.action, "agents.manager-choice");
-        assert!(route.waits_for_receipt);
-        assert_eq!(route.scope, RouteScope::Control);
-        assert!(!route.destructive);
-        assert_eq!(
-            frontend_action(&Method::Get, "/agents/manager-choice"),
-            None
-        );
-        assert!(SERVER_CAPABILITIES.contains(&"agents.manager_choice_v1"));
-    }
-
-    #[test]
     fn capability_features_extend_listed_capabilities_only() {
         for (capability, features) in SERVER_CAPABILITY_FEATURES.0 {
             assert!(SERVER_CAPABILITIES.contains(capability), "{capability}");
@@ -3024,8 +3006,7 @@ mod tests {
                 "agent.run_start_order_v1",
                 "agent.notify_v1",
                 "agent.run_parent_agent_v1",
-                "pane.close_expected_binding_v1",
-                "agents.manager_choice_v1"
+                "pane.close_expected_binding_v1"
             ])
         );
         assert_eq!(

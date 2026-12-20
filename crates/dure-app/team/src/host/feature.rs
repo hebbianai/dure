@@ -24,6 +24,7 @@ features! {
     CONVERSATIONS_READ = "conversations.read.v1",
     CONVERSATIONS_MANAGE = "conversations.manage.v1",
     CONVERSATIONS_MEMBERS = "conversations.members.v1",
+    CONVERSATIONS_RECENT = "conversations.recent.v1",
     MESSAGES_POST = "messages.post.v1",
     THREADS = "threads.v1",
     REACTIONS = "reactions.v1",
@@ -62,6 +63,28 @@ pub const FEATURES: &[&str] = &[
     MODERATION,
     CONVERSATIONS_MEMBERS,
     MESSAGES_READ,
+];
+
+/// What a host of this build offers a personal workspace (#2651): its person
+/// talks with their own agents there. Nobody joins and nobody signs, so there
+/// is no membership log, no invite and no signature; agents come nowhere
+/// else yet, since in a team workspace another person's app would need to
+/// tell an agent's message from one its host made up (#1486).
+pub const PERSONAL_FEATURES: &[&str] = &[
+    CONVERSATIONS_READ,
+    CONVERSATIONS_MANAGE,
+    MESSAGES_POST,
+    THREADS,
+    REACTIONS,
+    MENTIONS_PEOPLE,
+    READ_STATE,
+    WATCH,
+    LIMITS,
+    MODERATION,
+    CONVERSATIONS_MEMBERS,
+    MESSAGES_READ,
+    AGENTS,
+    CONVERSATIONS_RECENT,
 ];
 
 fn offered<'r>(
@@ -172,6 +195,7 @@ impl Query {
                 Some(CONVERSATIONS_READ)
             }
             Self::ChannelMembers { .. } => Some(CONVERSATIONS_MEMBERS),
+            Self::Recent { .. } => Some(CONVERSATIONS_RECENT),
             Self::Thread { .. } => Some(THREADS),
             Self::Messages { .. } => Some(MESSAGES_READ),
             Self::Members { .. } => Some(MEMBERS),

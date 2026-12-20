@@ -48,11 +48,14 @@ import {
 } from "./agentChat";
 import { requestFiles, showsFilesOutside } from "./agentChatFiles";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentation";
+import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
-import { messageRow } from "./chatMessageRow";
+import { messageRow, queuedLook } from "./chatMessageRow";
 import { noticeRow } from "./chatNoticeRow";
+import { skippedHooksRow } from "./chatSkippedHooksRow";
 import { summaryRow } from "./chatSummaryRow";
 import { gatherToolRuns, isToolRun } from "./chatTools";
 import { toolRunRow } from "./chatToolRun";
@@ -67,6 +70,7 @@ import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer, W
 import { newActionId } from "./launch";
 import { keepReadingCards } from "./requestCardsScroll";
 import { createRequestPresses } from "./requestPress";
+import { parseSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 
 export interface AgentChatViewOptions {
   /** Read the newest rows, or those before `before`. */
@@ -74,6 +78,8 @@ export interface AgentChatViewOptions {
   readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer>;
   /** What a code block's copy button calls. */
   readonly copyText: CopyText;
+  /** Opens a page in the system browser, and says so when it can't. */
+  readonly openLink: (url: string) => void;
   /**
    * Be told when the conversation changes (`ipc.hubAgentChatWatch`): resolves
    * with the function that stops the watch. Absent where the computer cannot
@@ -106,18 +112,6 @@ const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
   update_desktop: "agentChat.fallback.updateDesktop",
   update_phone: "agentChat.fallback.updatePhone",
 };
-
-/**
- * A person's message nothing is working on yet, in the queued look: an
- * outline with no fill, and a line under it saying what it waits for.
- */
-function queuedLook(row: HTMLElement, ...meta: (Node | string)[]): HTMLElement {
-  row.classList.add("chat__row--queued");
-  const line = element("div", "chat__meta");
-  line.append(...meta);
-  row.append(line);
-  return row;
-}
 
 /** What each recovery a failed turn offers is called. */
 const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
@@ -187,6 +181,10 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
       return row(() => element("p", "agent-chat__error-row", item.message));
     case "conversation_summary":
       return row(() => summaryRow(item, copyText, opened, String(item.sequence)));
+    case "skipped_hooks": {
+      const skipped = parseSkippedHooks({ count: item.count, hooks: item.hooks ?? [] });
+      return skipped && row(() => skippedHooksRow(skipped, opened, `hooks:${item.sequence}`));
+    }
     default:
       return undefined;
   }
@@ -238,6 +236,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const holdWatch = () => watcher?.hold(visible && !disposed && !fallback ? "conversation" : undefined);
   /** Per pending question card: chosen options and own words, by question. */
   const drafts = new Map<string, { selections: ReadonlySet<number>[]; others: string[] }>();
+  /** The connectors whose page was opened from here, by request. */
+  const opened = new Set<string>();
 
   const older = element("button", "agent-chat__older", t("agentChat.older"));
   older.type = "button";
@@ -340,7 +340,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       if (agentChatResponding(timeline)) {
         parts.push(loader(12), element("span", undefined, t("chat.status.working")));
       }
-    } else if (timeline.items.length === 0 && sending === undefined) {
+    } else if (timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
+      // Hooks that don't run are no conversation yet.
       parts.push(element("span", undefined, t("chat.empty")));
     }
     status.replaceChildren(...parts);
@@ -481,17 +482,66 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     return card;
   };
 
+  /** Opening the page answers nothing: the provider tries the tool again at
+   * the answer, so that waits until the person says they are done. */
+  const reconnectCard = (pending: AgentChatPending & { kind: "reconnect" }) => {
+    const reconnect = parsePendingReconnect({
+      reconnect: pending,
+      presentation: { description: pending.message },
+    });
+    const card = element("div", "agent-chat__card");
+    card.append(
+      element("p", "agent-chat__card-title", t("agentChat.reconnect.title", { connector: pending.connector })),
+    );
+    const actions = element("div", "agent-chat__card-actions agent-chat__card-actions--column");
+    const press = (label: string, solid: boolean, pressed: () => void) => {
+      const button = element(
+        "button",
+        `pair-button pair-button--${solid ? "solid" : "outline"}`,
+        t(`agentChat.reconnect.${label}`),
+      );
+      button.type = "button";
+      presses.wire(button, pending.request_id, () => answering !== undefined, pressed);
+      actions.append(button);
+    };
+    const say = (reconnected: boolean) => () =>
+      void answer(pending, {
+        kind: "answer",
+        actionId: actionId(),
+        requestId: pending.request_id,
+        answer: { kind: "reconnect", reconnected },
+      });
+    if (reconnect) {
+      const { host, message, url } = reconnect;
+      if (message) card.append(withMessageLang(element("p", "agent-chat__card-hint", message), message));
+      card.append(element("p", "agent-chat__card-hint", t("agentChat.reconnect.opens", { host })));
+      const wasOpened = opened.has(pending.request_id);
+      press("open", !wasOpened, () => {
+        opened.add(pending.request_id);
+        options.openLink(url);
+        paintCards();
+      });
+      press("done", wasOpened, say(true));
+    } else {
+      card.append(element("p", "agent-chat__card-hint", t("agentChat.pending.elsewhere")));
+    }
+    press("decline", false, say(false));
+    card.append(actions);
+    return card;
+  };
+
   const presses = createRequestPresses();
   let cardsDrawn = "";
   const paintCards = () => {
     const pending = fallback ? [] : (timeline?.pending ?? []);
-    const drawn = JSON.stringify([pending, answering]);
+    const drawn = JSON.stringify([pending, answering, [...opened]]);
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;
     presses.place(pending.map((request) => request.request_id));
     const cardFor = (request: AgentChatPending) => {
       if (request.kind === "permission") return permissionCard(request);
       if (request.kind === "question") return questionCard(request);
+      if (request.kind === "reconnect") return reconnectCard(request);
       const card = element("div", "agent-chat__card");
       card.append(element("p", "agent-chat__card-title", t("agentChat.pending.elsewhere")));
       return card;
@@ -506,8 +556,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       );
       cards.hidden = pending.length === 0;
     });
-    for (const id of drafts.keys()) {
-      if (!pending.some((request) => request.request_id === id)) drafts.delete(id);
+    for (const kept of [drafts, opened]) {
+      for (const id of kept.keys()) {
+        if (!pending.some((request) => request.request_id === id)) kept.delete(id);
+      }
     }
   };
 
@@ -706,7 +758,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
  */
 export function renderAgentChatScreen(
   model: { readonly title: string; readonly machine: string },
-  actions: { readonly back: () => void; readonly chat: (container: HTMLElement) => void },
+  actions: {
+    readonly back: () => void;
+    readonly chat: (container: HTMLElement) => void;
+    /** Opens the agent's own session, from a conversation with it. */
+    readonly work?: () => void;
+  },
 ): HTMLElement {
   const screen = element("div", "session agent-chat-screen");
   const bar = element("header", "session__header session__header--center");
@@ -718,7 +775,16 @@ export function renderAgentChatScreen(
   const heading = element("div", "session__heading");
   heading.append(element("h1", "session__title", model.title));
   if (model.machine) heading.append(element("p", "agent-chat-screen__machine", model.machine));
-  bar.append(back, heading, element("div", "session__icons"));
+  const icons = element("div", "session__icons");
+  if (actions.work) {
+    const work = element("button", "icon-tap");
+    work.type = "button";
+    work.setAttribute("aria-label", t("talk.work"));
+    work.append(glyph(iconArrowUpRight, 20));
+    work.addEventListener("click", actions.work);
+    icons.append(work);
+  }
+  bar.append(back, heading, icons);
   const body = element("div", "session__chat");
   actions.chat(body);
   screen.append(bar, body);

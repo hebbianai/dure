@@ -5,7 +5,8 @@
 //! module gives them what only a running host has: where organizations are
 //! kept (`home.rs`), the time, new ids and the check of a signature
 //! (`ports.rs`), what seals a watcher's cursor (`cursor.rs`), and the one way a request reaches an organization
-//! (`host.rs`).
+//! (`host.rs`). Its person's personal workspace (#2651) is kept and served
+//! beside them, and never with them (`personal.rs`).
 //!
 //! # Under the phone hub's host lock
 //!
@@ -23,6 +24,7 @@ mod cursor;
 mod gate;
 mod home;
 mod host;
+mod personal;
 mod ports;
 mod test_keys;
 #[cfg(test)]
@@ -33,4 +35,7 @@ pub(crate) use attested::SignedCommand;
 pub(crate) use gate::Gate;
 pub(crate) use home::TeamHome;
 pub(crate) use host::{Listed, State, TeamHost, TeamHostError};
+pub(crate) use personal::{
+    Decided, Mention, Opened, PersonalError, PersonalWorkspace, Planned, Reading, Who,
+};
 pub(crate) use ports::system_clock;

@@ -16,6 +16,7 @@ import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
 import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
+import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
 import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { ChatToolBurst } from "@/components/agents/chat/ChatToolBurst";
@@ -33,7 +34,7 @@ import {
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
-import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
+import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import {
 	type DureSendHeader,
 	splitDureSendHeader,
@@ -62,6 +63,7 @@ import {
 	opaqueJsonText,
 } from "@/lib/agents/chat/chatFormat";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
+import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
 import {
 	type PresentedMessageImage,
@@ -219,13 +221,13 @@ function UserBubble({
  * while the agent works, so waiting has a visible measure. */
 function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
 	const [now, setNow] = useState(() => Date.now());
-	const workspaceActive = useWorkspaceRuntimeActive();
+	const visible = useWorkspaceVisible();
 	useLayoutEffect(() => {
-		if (!workspaceActive) return;
+		if (!visible) return;
 		setNow(Date.now());
 		const timer = setInterval(() => setNow(Date.now()), 1_000);
 		return () => clearInterval(timer);
-	}, [workspaceActive]);
+	}, [visible]);
 	return (
 		<span className="font-mono text-muted-foreground tabular-nums">
 			{formatWorkedDuration(Math.max(0, now - startedAtMs))}
@@ -466,8 +468,12 @@ function TimelineRow({
 			);
 		case "history_boundary":
 			return <HistoryBoundaryRow itemId={projected.timeline.item.itemId} />;
-		case "provider_evidence":
-			return null;
+		case "provider_evidence": {
+			const skipped = readSkippedHooks(body);
+			return skipped ? (
+				<ChatSkippedHooks skipped={skipped} rowKey={projected.key} />
+			) : null;
+		}
 		case "lifecycle": {
 			const lifecycle = presentLifecycleRow(body.state, body.detail);
 			if (lifecycle.kind === "hidden") return null;
@@ -746,13 +752,19 @@ export const TranscriptContents = memo(function TranscriptContents({
 			</div>
 		);
 	}
-	if (transcript.length === 0 && page.liveText.length === 0) {
+	items.push(...history);
+	// Hooks that don't run are no conversation yet.
+	const untouched = transcript.every(
+		(block) =>
+			block.kind === "row" &&
+			block.row.timeline.item.body.type === "provider_evidence",
+	);
+	if (untouched && page.liveText.length === 0) {
 		items.push({
 			key: "empty",
 			content: <EmptyHint>{t("agents.chat.empty")}</EmptyHint>,
 		});
 	}
-	items.push(...history);
 	for (const head of page.liveText) {
 		items.push({
 			key: `live:${head.streamId}`,

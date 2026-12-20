@@ -252,3 +252,177 @@ async fn a_replaced_backend_is_asked_once_per_request() {
     assert_eq!(error.code, BACKEND_REPLACED_CODE);
     assert_eq!(std::fs::read_to_string(&calls).unwrap(), "call\n");
 }
+
+#[tokio::test]
+async fn a_request_nobody_wants_any_more_is_not_handed_to_the_backend() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-unwanted-request-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut profile = local_profile(&root.join("backend.sock"));
+    // It keeps what it is handed.
+    let calls = root.join("handed");
+    let gateway = root.join("gateway");
+    write_owner_file(
+        &gateway,
+        format!("#!/bin/sh\nread line || exit 0\necho \"$line\" >> {calls:?}\n").as_bytes(),
+        true,
+    );
+    let config = through_gateway(root, &mut profile, gateway);
+    write_catalog(root, profile);
+    let state = DureBackendTransportState {
+        config,
+        ..DureBackendTransportState::default()
+    };
+
+    let error = state
+        .request_while(
+            root,
+            &selected_route("local"),
+            "client_view.authority.read",
+            json!({ "schemaVersion": 1 }),
+            None,
+            Some(&|| false),
+        )
+        .await
+        .unwrap_err();
+    state.close().await;
+
+    assert_eq!(error.code, "backend_transport_not_wanted");
+    assert!(!calls.exists(), "the backend got it");
+}
+
+/// A connection over SSH takes what it is handed before it has signed in. A request
+/// that is given up then goes with the connection, and reaches no backend.
+#[tokio::test]
+async fn a_request_given_up_while_its_connection_signs_in_goes_with_it() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-unwanted-request-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut profile = local_profile(&root.join("backend.sock"));
+    // It keeps what it is handed.
+    let calls = root.join("handed");
+    let gateway = root.join("gateway");
+    write_owner_file(
+        &gateway,
+        format!("#!/bin/sh\nsleep 3\nread line || exit 0\necho \"$line\" >> {calls:?}\n")
+            .as_bytes(),
+        true,
+    );
+    let config = through_gateway(root, &mut profile, gateway);
+    write_catalog(root, profile);
+    let state = DureBackendTransportState {
+        config,
+        ..DureBackendTransportState::default()
+    };
+
+    let began = std::time::Instant::now();
+    let error = state
+        .request_while(
+            root,
+            &selected_route("local"),
+            "client_view.authority.read",
+            json!({ "schemaVersion": 1 }),
+            None,
+            Some(&move || began.elapsed() < Duration::from_millis(300)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "backend_transport_not_wanted");
+    // It would have signed in by then.
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+
+    // One that was given up before it was handed over leaves no connection behind that
+    // only looks as if it had signed in.
+    let error = state
+        .request_while(
+            root,
+            &selected_route("local"),
+            "client_view.authority.read",
+            json!({ "schemaVersion": 1 }),
+            None,
+            Some(&|| false),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "backend_transport_not_wanted");
+    let connection = state
+        .connection_cell("local", Line::Requests)
+        .unwrap();
+    assert!(connection.lock().await.is_none());
+    state.close().await;
+    assert!(!calls.exists(), "the backend got it");
+}
+
+/// A watch waits at the backend for something to happen. The other requests meanwhile
+/// share one connection, as without it: none signs in beside it.
+#[tokio::test]
+async fn a_held_watch_leaves_the_other_requests_their_connection() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-held-watch-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut profile = local_profile(&root.join("backend.sock"));
+    profile["deadlineMs"] = json!(20_000);
+    profile["expected"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("team.v1"));
+    let [signed_in, held, release] = ["signed-in", "held", "release"].map(|name| root.join(name));
+    let gateway = root.join("gateway");
+    write_owner_file(
+        &gateway,
+        format!(
+            r#"#!/bin/sh
+echo call >> {signed_in:?}
+while IFS= read -r line; do
+  case "$line" in
+    *team.personal_watch*) : > {held:?}; while [ ! -e {release:?} ]; do sleep 0.05; done ;;
+  esac
+  request_id=$(printf '%s\n' "$line" | sed -E 's/.*"requestId":"([^"]+)".*/\1/')
+  printf '{{"schemaVersion":1,"apiVersion":"dure.backend-transport/v1","kind":"dure.backend.response","requestId":"%s","backend":{{"id":"dure-local","generation":"local-v1-11111111111111111111111111111111","protocol":{{"major":1,"minor":0}},"capabilities":["backend.connection.persistent","{SSH_GATEWAY_CAPABILITY}","client_view.authority.read","agent_conversation.read.v7","agent_runtime.transition","dispatch.stop.status","team.v1"],"observedAtMs":%s}},"result":{{"schemaVersion":1}}}}\n' "$request_id" "$(($(date +%s) * 1000))"
+done
+"#
+        )
+        .as_bytes(),
+        true,
+    );
+    let config = through_gateway(root, &mut profile, gateway);
+    write_catalog(root, profile);
+    let state = DureBackendTransportState {
+        config,
+        ..DureBackendTransportState::default()
+    };
+    let route = selected_route("local");
+    let ask = |operation: &'static str| {
+        state.request(root, &route, operation, json!({ "schemaVersion": 1 }), None)
+    };
+
+    let others = async {
+        while !held.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for _ in 0..3 {
+            ask("client_view.authority.read").await.unwrap();
+        }
+        std::fs::write(&release, b"").unwrap();
+    };
+    let (watched, ()) = tokio::join!(ask("team.personal_watch"), others);
+    watched.unwrap();
+    ask("team.personal_watch").await.unwrap();
+
+    let calls = std::fs::read_to_string(&signed_in).unwrap();
+    assert_eq!(calls.lines().count(), 2, "one for the watch, one for the rest");
+    // Both go with the key they rest on.
+    state
+        .end_links_of_withdrawn_profiles(&["local".into()])
+        .await;
+    assert!(state.connections.lock().unwrap().is_empty());
+}

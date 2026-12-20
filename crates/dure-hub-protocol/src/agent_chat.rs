@@ -23,13 +23,16 @@
 //! Reasoning, plans and provider evidence stay too, except what a failed
 //! turn's provider reported about it: its error class, HTTP status and
 //! required runtime version ([`AgentChatItem::TurnFailureCause`]), so the
-//! phone can say why the turn failed.
+//! phone can say why the turn failed, and which hooks the provider doesn't run
+//! because nobody has approved them ([`AgentChatItem::SkippedHooks`]), by
+//! event and kind of source and never by path or command.
 //!
 //! What the person is asked crosses while it waits, because it cannot be
 //! answered unseen: a question with its choices, and a permission request with
 //! what it asks to run ([`AgentChatPendingKind::Permission`]), bounded, as a
-//! terminal agent's does, and the files it changes ([`AgentChatFile`]).
-//! Neither goes into a push payload or a log, and nothing of it stays once it
+//! terminal agent's does, and the files it changes ([`AgentChatFile`]), or a
+//! connector to reconnect ([`AgentChatPendingKind::Reconnect`]).
+//! None goes into a push payload or a log, and nothing of it stays once it
 //! is answered.
 //!
 //! # Being told of a change
@@ -54,10 +57,9 @@
 
 use crate::allow::AllowShown;
 use crate::catalog::SessionPresentation;
-use crate::conversation::{
-    ConversationError, read_versioned_as, serialized_len, truncate_on_char_boundary,
-};
+use crate::conversation::{serialized_len, truncate_on_char_boundary};
 use crate::frame::{self, FrameError};
+use crate::versioned::{Document, DocumentError};
 use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -83,6 +85,9 @@ pub const MAX_AGENT_CHAT_TEXT_BYTES: usize = crate::conversation::MAX_ENTRY_TEXT
 
 /// The longest name, label or question one field carries.
 pub const MAX_AGENT_CHAT_LABEL_BYTES: usize = 2 * 1024;
+
+/// The most skipped hooks one row names; its count has them all.
+pub const MAX_AGENT_CHAT_SKIPPED_HOOKS: usize = 20;
 
 /// The most queued messages one answer previews.
 pub const MAX_AGENT_CHAT_QUEUED: usize = 32;
@@ -150,6 +155,10 @@ pub enum AgentChatAnswer {
     /// The answer to each question, by the question's id: the chosen labels
     /// joined with ", ", or the person's own words.
     Question { answers: BTreeMap<String, String> },
+    /// The person reconnected the connector, as they say, or declined to. Only
+    /// for an [`AgentChatPendingKind::Reconnect`], so a desktop that predates
+    /// it is never sent one.
+    Reconnect { reconnected: bool },
 }
 
 /// Dure's notice a message is, in the terms the phone words itself: what
@@ -363,9 +372,33 @@ pub enum AgentChatItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_ms: Option<u64>,
     },
+    /// The hooks the agent's provider doesn't run from here on, because nobody
+    /// has approved them (`dure_app::AgentSkippedHooksV1`). The newest row says
+    /// what is true now, and one with a `count` of 0 that there are none any
+    /// more, so the phone draws only the newest, and nothing for that one. An
+    /// older phone reads it as [`Self::Unknown`] and leaves it out.
+    SkippedHooks {
+        sequence: u64,
+        count: u64,
+        /// The first of them; `count` has them all.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hooks: Vec<AgentChatSkippedHook>,
+    },
     /// A kind of row a later build sends.
     #[serde(other)]
     Unknown,
+}
+
+/// One hook the provider skips, in the fixed words of
+/// `dure_app::AgentSkippedHookV1`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentChatSkippedHook {
+    /// The event it runs on, such as `Stop`.
+    pub event: String,
+    /// `project`, `user`, `plugin` or `other`.
+    pub source: String,
+    /// `new` or `changed`.
+    pub reason: String,
 }
 
 impl AgentChatItem {
@@ -378,7 +411,8 @@ impl AgentChatItem {
             | Self::Status { sequence, .. }
             | Self::Error { sequence, .. }
             | Self::TurnFailureCause { sequence, .. }
-            | Self::ConversationSummary { sequence, .. } => Some(*sequence),
+            | Self::ConversationSummary { sequence, .. }
+            | Self::SkippedHooks { sequence, .. } => Some(*sequence),
             Self::Unknown => None,
         }
     }
@@ -519,6 +553,17 @@ pub enum AgentChatPendingKind {
     Question {
         questions: Vec<AgentChatQuestion>,
     },
+    /// The provider asks the person to reconnect a connector on a page of its
+    /// own. A phone that predates it reads [`Self::Unknown`].
+    Reconnect {
+        connector: String,
+        /// Why it is needed, in the provider's words.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        /// The page, whole, from outside Dure. A phone shows its host and
+        /// opens it only on `https` and when the person asks to.
+        url: String,
+    },
     /// A kind of request a later build sends. Answer it on the desktop.
     #[serde(other)]
     Unknown,
@@ -551,6 +596,16 @@ impl fmt::Debug for AgentChatPendingKind {
             Self::Question { questions } => formatter
                 .debug_struct("Question")
                 .field("questions", questions)
+                .finish(),
+            Self::Reconnect {
+                connector,
+                message,
+                url,
+            } => formatter
+                .debug_struct("Reconnect")
+                .field("connector", connector)
+                .field("message_len", &message.as_ref().map(String::len))
+                .field("url_len", &url.len())
                 .finish(),
             Self::Unknown => formatter.write_str("Unknown"),
         }
@@ -916,6 +971,14 @@ fn bound_item(item: &mut AgentChatItem) {
                 truncate_on_char_boundary(command, MAX_AGENT_CHAT_TEXT_BYTES);
             }
         }
+        AgentChatItem::SkippedHooks { hooks, .. } => {
+            hooks.truncate(MAX_AGENT_CHAT_SKIPPED_HOOKS);
+            for hook in hooks {
+                for text in [&mut hook.event, &mut hook.source, &mut hook.reason] {
+                    truncate_on_char_boundary(text, MAX_AGENT_CHAT_LABEL_BYTES);
+                }
+            }
+        }
         AgentChatItem::Status { .. }
         | AgentChatItem::TurnFailureCause { .. }
         | AgentChatItem::Unknown => {}
@@ -955,42 +1018,32 @@ pub fn encode_watch_event(event: &HubAgentChatWatchEvent) -> Result<Vec<u8>, Fra
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_timeline<R: Read>(
-    reader: &mut R,
-) -> Result<HubAgentChatTimelineResult, ConversationError> {
-    read_versioned(reader, MAX_AGENT_CHAT_TIMELINE_BYTES)
+pub fn read_timeline<R: Read>(reader: &mut R) -> Result<HubAgentChatTimelineResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_AGENT_CHAT_TIMELINE_BYTES)
 }
 
 /// Phone side: read an action answer. Another version is refused.
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_action<R: Read>(reader: &mut R) -> Result<HubAgentChatActionResult, ConversationError> {
-    read_versioned(reader, MAX_AGENT_CHAT_ACTION_RESULT_BYTES)
+pub fn read_action<R: Read>(reader: &mut R) -> Result<HubAgentChatActionResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_AGENT_CHAT_ACTION_RESULT_BYTES)
 }
 
 /// Phone side: read the next watch event. Another version is refused.
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_watch_event<R: Read>(
-    reader: &mut R,
-) -> Result<HubAgentChatWatchEvent, ConversationError> {
-    read_versioned(reader, MAX_WATCH_EVENT_BYTES)
+pub fn read_watch_event<R: Read>(reader: &mut R) -> Result<HubAgentChatWatchEvent, DocumentError> {
+    DOCUMENT.read(reader, MAX_WATCH_EVENT_BYTES)
 }
 
-fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
-    reader: &mut R,
-    limit: usize,
-) -> Result<T, ConversationError> {
-    read_versioned_as(
-        reader,
-        limit,
-        "hub_agent_chat_version",
-        HUB_AGENT_CHAT_VERSION,
-        "Could not read the chat answer",
-    )
-}
+const DOCUMENT: Document = Document {
+    name: "chat answer",
+    field: "hub_agent_chat_version",
+    version: HUB_AGENT_CHAT_VERSION,
+    unreadable: "Could not read the chat answer",
+};
 
 #[cfg(test)]
 mod tests {
@@ -1155,6 +1208,80 @@ mod tests {
             serde_json::from_value(serde_json::json!({"path": "a", "change": "link", "more": 1}))
                 .expect("reads");
         assert_eq!(later.change, AgentChatFileChange::Unknown);
+    }
+
+    /// The row says what is true from here on, also that no hook is skipped any
+    /// more, and an answer carries no more of it than it may.
+    #[test]
+    fn skipped_hooks_cross_in_fixed_words_and_bounded() {
+        let hook = |event: &str| AgentChatSkippedHook {
+            event: event.into(),
+            source: "project".into(),
+            reason: "new".into(),
+        };
+        let row = AgentChatItem::SkippedHooks {
+            sequence: 4,
+            count: 1,
+            hooks: vec![hook("Stop")],
+        };
+        let wire = serde_json::json!({"kind": "skipped_hooks", "sequence": 4, "count": 1,
+            "hooks": [{"event": "Stop", "source": "project", "reason": "new"}]});
+        assert_eq!(serde_json::to_value(&row).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatItem>(wire).expect("reads"),
+            row
+        );
+        assert_eq!(row.sequence(), Some(4));
+        let none: AgentChatItem = serde_json::from_value(
+            serde_json::json!({"kind": "skipped_hooks", "sequence": 9, "count": 0}),
+        )
+        .expect("reads");
+        assert!(matches!(none, AgentChatItem::SkippedHooks { count: 0, .. }));
+
+        let mut many = AgentChatItem::SkippedHooks {
+            sequence: 4,
+            count: 70,
+            hooks: vec![hook(&"A".repeat(MAX_AGENT_CHAT_LABEL_BYTES + 1)); 70],
+        };
+        bound_item(&mut many);
+        let AgentChatItem::SkippedHooks { count, hooks, .. } = many else {
+            unreachable!()
+        };
+        assert_eq!((count, hooks.len()), (70, MAX_AGENT_CHAT_SKIPPED_HOOKS));
+        assert_eq!(hooks[0].event.len(), MAX_AGENT_CHAT_LABEL_BYTES);
+    }
+
+    /// A phone that predates it reads the kind as `Unknown`, as below.
+    #[test]
+    fn a_connector_to_reconnect_crosses_with_its_page() {
+        let pending = AgentChatPending {
+            request_id: "request-1".into(),
+            kind: AgentChatPendingKind::Reconnect {
+                connector: "GitHub".into(),
+                message: Some("Reconnect GitHub on ChatGPT.".into()),
+                url: "https://chatgpt.com/apps/github/connector_1".into(),
+            },
+        };
+        let wire = serde_json::json!({
+            "request_id": "request-1", "kind": "reconnect", "connector": "GitHub",
+            "message": "Reconnect GitHub on ChatGPT.",
+            "url": "https://chatgpt.com/apps/github/connector_1",
+        });
+        assert_eq!(serde_json::to_value(&pending).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatPending>(wire).expect("reads"),
+            pending
+        );
+        let logged = format!("{pending:?}");
+        assert!(logged.contains("message_len") && !logged.contains("on ChatGPT"));
+        assert!(!logged.contains("chatgpt.com"));
+        let answer = AgentChatAnswer::Reconnect { reconnected: true };
+        let wire = serde_json::json!({ "kind": "reconnect", "reconnected": true });
+        assert_eq!(serde_json::to_value(&answer).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatAnswer>(wire).expect("reads"),
+            answer
+        );
     }
 
     /// A row or request kind a later build adds does not break the answer.
@@ -1416,7 +1543,7 @@ mod tests {
         let framed = encode_action(&result).expect("encodes");
         assert!(matches!(
             read_action(&mut framed.as_slice()),
-            Err(ConversationError::UnsupportedVersion { .. })
+            Err(DocumentError::UnsupportedVersion { .. })
         ));
     }
 

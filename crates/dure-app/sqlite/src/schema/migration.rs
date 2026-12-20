@@ -2,6 +2,12 @@ use super::*;
 use sqlx::Connection;
 
 #[cfg(test)]
+mod old_stores;
+#[cfg(test)]
+mod shape;
+#[cfg(test)]
+pub(super) mod steps;
+#[cfg(test)]
 mod tests;
 
 struct SchemaChange<'a> {
@@ -205,6 +211,13 @@ async fn migrate_change(
         .execute(&mut connection)
         .await
         .map_err(|error| map_sqlx(operation, error))?;
+        #[cfg(test)]
+        steps::ran(
+            (from_version, to_version),
+            change.statements,
+            change.rebuild_referenced_tables,
+            read_metadata(&mut connection).await?.schema_info,
+        );
         Ok(())
     }
     .await;

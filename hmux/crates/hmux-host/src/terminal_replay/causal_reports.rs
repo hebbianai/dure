@@ -111,7 +111,7 @@ impl TerminalReplay {
     /// say it stopped. A later submit over the same turn only raises what
     /// was submitted over it.
     pub(super) fn remember_submit_over_turn(&mut self, submitted: SubmittedInput) {
-        self.prompt_unread |= submitted == SubmittedInput::Prompt;
+        self.prompt_unread |= submitted.may_be_a_prompt();
         if let Some(work_id) = self
             .report_causality
             .as_mut()
@@ -185,6 +185,27 @@ impl TerminalReplay {
                 .is_some_and(|turn| !self.begun_turns.contains(turn))
     }
 
+    /// Whether a report after event `sequence` said the provider's own turn
+    /// works, not only its background work: a turn its Stop hook kept going,
+    /// or one that began since. Otherwise a turn end at `sequence` still says
+    /// what the provider itself does, as it would had it arrived in order,
+    /// and an Enter at `sequence` began no turn yet (`turnless_submit`).
+    pub(super) fn turn_work_reported_since(&self, sequence: u64) -> bool {
+        self.turn_work_reported_at
+            .is_some_and(|reported_at| reported_at > sequence)
+    }
+
+    /// Remembers that `report` said the provider's own turn works, if it did,
+    /// in order or overtaken: hooks that overlap arrive in either order, and
+    /// a background agent's tool call may overtake the begin of a turn.
+    pub(super) fn remember_turn_work(&mut self, report: &AgentStateReportObservation) {
+        if let Some(incoming) = report.causality.as_ref().filter(|_| {
+            report.projected_activity() == AgentRuntimeActivity::Working && !report.background_work
+        }) {
+            self.turn_work_reported_at = self.turn_work_reported_at.max(Some(incoming.sequence));
+        }
+    }
+
     /// Whether `incoming` names the turn the reporter last began.
     fn reports_current_turn(
         &self,
@@ -250,6 +271,7 @@ impl TerminalReplay {
         }
         match &report.causality {
             Some(incoming) => {
+                self.remember_turn_work(report);
                 let work_id = if report.projected_activity() == AgentRuntimeActivity::Working {
                     self.submitted_over_turn = None;
                     if let Some(turn) = &incoming.work_id {

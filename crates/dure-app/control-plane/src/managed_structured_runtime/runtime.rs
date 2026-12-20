@@ -13,10 +13,7 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
     }
 
     fn new_session_availability(&self) -> Result<(), Error> {
-        self.configuration
-            .supports_new_sessions()
-            .then_some(())
-            .ok_or_else(|| self.configuration.unavailable_error())
+        self.configuration.new_session_availability()
     }
 
     fn workspace_move_availability(&self) -> Result<(), Error> {
@@ -122,8 +119,36 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async move { self.stop_binding(binding, false).await.map(|_| ()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(self.stop_binding(binding, false))
+    }
+
+    fn source_activity<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, Option<AgentActivityEvidence>> {
+        Box::pin(async move {
+            Ok(ManagedStructuredRuntimeManager::source_activity(self, binding).await)
+        })
+    }
+
+    fn takes_turn_settings<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            Ok(ManagedStructuredRuntimeManager::takes_turn_settings(self, binding).await)
+        })
+    }
+
+    fn take_turn_settings<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        settings: &'a ProviderTurnSettings,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            Ok(ManagedStructuredRuntimeManager::take_turn_settings(self, binding, settings).await)
+        })
     }
 
     fn hosted_binding<'a>(

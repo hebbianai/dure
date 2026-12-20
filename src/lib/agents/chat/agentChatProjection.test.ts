@@ -10,6 +10,7 @@ import {
 	transcriptTailFacts,
 } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
+import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
 
 function page(sequence = 1): AgentTimelinePageV1 {
 	return {
@@ -1216,6 +1217,74 @@ describe("turn failure reason projection", () => {
 		const [plain] = projectAgentChatTranscript([start, failed]);
 		expect(plain).toMatchObject({ kind: "turn", state: "failed" });
 		expect(plain && "failure" in plain).toBe(false);
+	});
+
+	it("shows a turn Claude ran on its own that its limit stopped as a failed turn", () => {
+		// The rows a turn with no prompt writes when its limit refuses it, all
+		// under the ID the driver named it by (#2790).
+		const own = (
+			sequence: number,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		) => {
+			const next = row(sequence);
+			next.item.clientMessageId = "provider-turn-result-1";
+			next.item.body = body;
+			return next;
+		};
+		const words = "You've hit your weekly limit · resets 11:37am (UTC)";
+		const [turn, ...rest] = projectAgentChatTranscript([
+			own(1, {
+				type: "provider_evidence",
+				namespace: "provider.claude",
+				kind: "turn_failure_cause",
+				value: { error: "rate_limit", status: 429 },
+			}),
+			own(2, {
+				type: "error",
+				code: "provider_assistant_error",
+				message: words,
+			}),
+			own(3, { type: "lifecycle", state: "turn_failed", detail: "rate_limit" }),
+		]);
+		expect(rest).toEqual([]);
+		expect(turn).toMatchObject({
+			kind: "turn",
+			state: "failed",
+			clientMessageId: "provider-turn-result-1",
+			failure: { detail: `HTTP 429 · ${words}`, recoveries: ["switch_account"] },
+		});
+		expect(turn?.kind === "turn" && turn.rows).toEqual([]);
+	});
+
+	it("draws nothing for a Chat's turn settings and leaves its turn whole, as a window that predates them does", () => {
+		const start = row(1);
+		start.item.clientMessageId = "message-1";
+		start.item.body = { type: "lifecycle", state: "turn_started", detail: null };
+		const settings = (sequence: number, phase: string) => {
+			const evidence = row(sequence);
+			evidence.item.body = {
+				type: "provider_evidence",
+				namespace: "provider.codex",
+				kind: "turn_settings",
+				value: { phase, model: "gpt-5.4", effort: "high" },
+			};
+			return evidence;
+		};
+		const answer = row(3);
+		answer.item.clientMessageId = "message-1";
+		const completed = row(4);
+		completed.item.clientMessageId = "message-1";
+		completed.item.body = { type: "lifecycle", state: "turn_completed", detail: null };
+		const plain = [start, answer, completed];
+		const withSettings = [start, settings(2, "started"), answer, completed, settings(5, "ran")];
+
+		expect(projectAgentChatTranscript(withSettings)).toEqual(
+			projectAgentChatTranscript(plain),
+		);
+		const current = page(5);
+		current.rows = withSettings;
+		// Nor is it the agent's activity.
+		expect(observedConversationActivity(current).at).toBe(4);
 	});
 
 	it("reads a failed turn's provider cause into its failure, not as rows of its own", () => {

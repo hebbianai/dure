@@ -6,6 +6,7 @@ import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts/orchestration-envelope.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
+import { notAgentNorSession } from "./exact-session-input.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, sendTargetUnavailable } from "./send-failure.mjs";
 import { sessionExitedError } from "./send-target-session.mjs";
@@ -117,7 +118,7 @@ function senderClaim(backend, { session, label, replaceKey } = {}) {
 }
 
 /** The file retains only the exact read authority, never a second delivery state machine. */
-export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, environment = process.env, querySession = collectSessionQuery, request = invoke } = {}) {
+export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, notAgent, environment = process.env, querySession = collectSessionQuery, request = invoke } = {}) {
   requireSendBackend(backend);
   // A sender that asked to replace must never believe it did: an older
   // backend would keep both messages' wakes.
@@ -128,6 +129,7 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   const live = report.session;
   // An exited Session keeps its exact generation but can no longer resolve a message context.
   if (!report.error && live?.liveness?.state === "exited") throw sessionExitedError(live.sessionId);
+  if (report.error && notAgent) throw sendTargetUnavailable(notAgentNorSession(notAgent, target.sessionId, report.error));
   if (report.error || !live?.liveness?.exactGeneration || live.runtime?.sessionClass !== "managed") throw sendTargetUnavailable("Tracked send requires an observable exact managed Session. Nothing was sent.");
   const session = { sessionId: live.sessionId, workspaceId: live.workspaceId, providerId: live.provider.id, ...live.runtime.generation };
   let context;

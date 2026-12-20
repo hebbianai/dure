@@ -1,6 +1,8 @@
 export const work: Record<string, string> = {
 	"work.title": "Travail",
 	"work.list.empty": "Aucun agent pour l’instant. Les agents que vous lancez dans n’importe quel projet apparaissent ici.",
+	"work.list.starting": "Un agent démarre. Il apparaîtra ici dès qu'il sera prêt.",
+	"work.list.startingOn": "Un agent démarre sur {host}. Il apparaîtra ici dès qu'il sera prêt.",
 	"work.list.noProject": "Sans projet",
 	"work.list.resultsToday": "Ont un résultat aujourd’hui",
 	"work.list.idle": "Inactifs",
@@ -36,4 +38,12 @@ export const work: Record<string, string> = {
 	"work.backgroundWork.failedAgo": "échec {age}",
 	"work.backgroundWork.stoppedAgo": "arrêté {age}",
 	"work.backgroundWork.readOnly": "Lecture seule. Pour un travail parallèle que vous pouvez suivre et piloter, demandez à l’agent de le lancer avec dure run.",
+	"work.preview.on": "Le nouvel écran Travail est activé.",
+	"work.preview.off": "Le nouvel écran Travail est désactivé.",
+	"work.conversations.showAll": "Tout afficher · {count}",
+	"work.conversations.yours": "Vous : {text}",
+	"work.conversations.files": "Contient des fichiers",
+	"work.conversation.showWork": "Voir son travail",
+	"work.conversation.nothingYet": "Rien pour l’instant. Ce que cet agent vous dit apparaît ici.",
+	"work.conversation.reading": "Lecture…",
 };

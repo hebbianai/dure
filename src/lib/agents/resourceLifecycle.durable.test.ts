@@ -10,6 +10,7 @@ import { DurableWriteCoordinator } from "@/lib/persistence/durableWriteCoordinat
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import { subscribeDurableStoreLayoutProjection } from "@/lib/persistence/durableStoreRehydration";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
+import { repositoryGroupKeyForProject } from "@/lib/spaces/spaceRepositoryGroups";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
@@ -239,10 +240,7 @@ async function installBaseline(
 	useStore.setState({
 		agentActivity: {},
 		agentRuntimeLaunchPresentation: {},
-		detected: {},
 		diffComments: {},
-		gitStatuses: {},
-		gitStatusErrors: {},
 		sessionActivity: {},
 		sessionAgent: {},
 		sessionAgentRuntimeState: {},
@@ -928,12 +926,10 @@ describe("durable Project and SSH-host removal", () => {
 		expect(panelIds(final)).toEqual([projectPaneId, newcomerPaneId].sort());
 	});
 
-	it("preserves runtime discovery for a same-id Project successor installed during rehydrate", async () => {
+	it("keeps a same-id Project successor installed during rehydrate", async () => {
 		const source = localProject("project-replaced", "/repo/source");
 		const successor = { ...source, path: "/repo/successor" };
-		const baseline = persistedState({ projects: [source] });
-		await installBaseline(baseline, {});
-		useStore.setState({ detected: { [source.id]: [] } });
+		await installBaseline(persistedState({ projects: [source] }), {});
 		vi.spyOn(useStore.persist, "rehydrate").mockImplementationOnce(async () => {
 			useStore.setState({ projects: [successor] });
 		});
@@ -951,7 +947,34 @@ describe("durable Project and SSH-host removal", () => {
 		).resolves.toBe(true);
 
 		expect(useStore.getState().projects).toEqual([successor]);
-		expect(useStore.getState().detected).toEqual({ [source.id]: [] });
+	});
+
+	it("moves a repository filter to the copy that stays", async () => {
+		const repositoryKey = "git.example.com/owner/app";
+		const first = { ...localProject("first", "/repo/one"), repositoryKey };
+		const second = { ...localProject("second", "/repo/two"), repositoryKey };
+		const { uiPrefs } = persistedState({});
+		const { spacesViewOptions } = uiPrefs;
+		const repository = [repositoryGroupKeyForProject(first.id)];
+		await installBaseline(
+			persistedState({
+				projects: [first, second],
+				uiPrefs: {
+					...uiPrefs,
+					spacesViewOptions: {
+						...spacesViewOptions,
+						filters: { ...spacesViewOptions.filters, repository },
+					},
+				},
+			}),
+			{},
+		);
+
+		await removeProjectWithResources(first.id);
+
+		expect(
+			useStore.getState().uiPrefs.spacesViewOptions.filters.repository,
+		).toEqual([repositoryGroupKeyForProject(second.id)]);
 	});
 
 	it("keeps a committed removal successful when its first local rehydrate fails", async () => {

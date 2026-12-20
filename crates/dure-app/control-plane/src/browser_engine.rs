@@ -31,6 +31,23 @@ const ENGINE_DEADLINE: Duration = Duration::from_secs(20);
 const STARTUP_DEADLINE: Duration = Duration::from_secs(10);
 const ENGINE_DISTRIBUTION: &str = include_str!("../resources/browser-engine.json");
 
+/// Whether the pinned engine and Chromium run on this kind of computer.
+fn runs_on(os: &str, arch: &str) -> bool {
+    (os, arch) == ("macos", "aarch64")
+}
+
+/// Refuses where the Browser can't run. Every way to one asks this first,
+/// before it looks for an installation or offers to make one.
+pub(crate) fn require_platform() -> Result<(), BrowserEngineError> {
+    if runs_on(std::env::consts::OS, std::env::consts::ARCH) {
+        Ok(())
+    } else {
+        Err(BrowserEngineError::before(
+            "browser_engine_platform_unavailable",
+        ))
+    }
+}
+
 #[derive(Clone)]
 pub struct NativeBrowserEngineConfig {
     executable: PathBuf,
@@ -41,11 +58,7 @@ impl NativeBrowserEngineConfig {
     /// Resolve explicit or generation-installed development executables against
     /// the same engine pin used by the installer. No personal profile discovery.
     pub fn pinned(executable: &Path, chromium: &Path) -> Result<Self, BrowserEngineError> {
-        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            return Err(BrowserEngineError::before(
-                "browser_engine_platform_unavailable",
-            ));
-        }
+        require_platform()?;
         let executable = fs::canonicalize(executable)
             .map_err(|_| BrowserEngineError::before("browser_engine_not_installed"))?;
         let chromium = fs::canonicalize(chromium)

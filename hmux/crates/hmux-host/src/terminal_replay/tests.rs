@@ -18,7 +18,9 @@ mod input_while_working;
 mod interrupt_request;
 mod line_reading;
 mod line_steps;
+mod person_enter;
 mod shown_prompt;
+mod start_question;
 mod startup_gate;
 mod turn_failure;
 mod turnless_submit;
@@ -1509,6 +1511,17 @@ fn existing_conversation_prompt_target() -> AgentPromptTarget {
     }
 }
 
+/// `existing_conversation_prompt_target`, to a provider that takes input
+/// while it works, as Claude Code's does.
+fn while_working_prompt_target() -> AgentPromptTarget {
+    AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "codex".into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: true,
+        limit_hold_until_unix_ms: None,
+    }
+}
+
 #[test]
 fn fresh_agent_prompt_uses_provider_readiness_before_a_conversation_exists() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
@@ -2718,5 +2731,6 @@ fn unseeded_session_does_not_invent_default_colors() {
 }
 
 mod agent_progress;
+mod open_review;
 mod program_status;
 mod terminal_dialog;

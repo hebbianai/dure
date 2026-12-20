@@ -4,12 +4,18 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { exactKeys, record } from "./contracts/wire-validation.mjs";
+import {
+  MAX_SESSIONS_LIST_ITEMS,
+  parseSessionsListResult,
+} from "./contracts/sessions-list.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
 import { findAgentPane, parseClientPresentation } from "./client-presentation-state.mjs";
 import { folderQuestionNotices } from "./run-startup-gate.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
-import { activityColumn } from "./session-activity.mjs";
+import { activityColumn, heldColumn } from "./session-activity.mjs";
 import { sessionFailureDetail } from "./session-failure-detail.mjs";
+import { continuesColumn } from "./recovery-waits.mjs";
+import { hostBuildColumn, hostBuildNotices } from "./session-host-build.mjs";
 import { bindingProjection, namingProjection } from "./session-naming.mjs";
 import {
   HMUX_SESSION_PAGINATION_CAPABILITY, SESSION_PAGINATION_CAPABILITY,
@@ -30,7 +36,7 @@ export { SESSION_QUERY_SCHEMA_VERSION } from "./session-runtime-projection.mjs";
 export const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
 const MAX_SESSION_QUERY_DEADLINE_MS = 10_000;
 const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
-const MAX_SESSION_QUERY_ITEMS = 128;
+const MAX_SESSION_QUERY_ITEMS = MAX_SESSIONS_LIST_ITEMS;
 export const MAX_SESSION_QUERY_OUTPUT_BYTES = 1024 * 1024;
 const MAX_HMUX_SESSION_CATALOG_BYTES = 960 * 1024;
 const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
@@ -450,40 +456,7 @@ function applyProbeReceipt(session, receipt) {
 }
 
 function parseBackendPayload(result, action) {
-  if (action === "list") {
-    const allowed = new Set([
-      "schemaVersion",
-      "complete",
-      "sessions",
-      "truncation",
-    ]);
-    if (
-      !record(result) ||
-      Object.keys(result).some((key) => !allowed.has(key)) ||
-      result.schemaVersion !== SESSION_QUERY_SCHEMA_VERSION ||
-      result.complete !== true ||
-      !Array.isArray(result.sessions) ||
-      result.sessions.length > MAX_SESSION_QUERY_ITEMS
-    ) {
-      return { error: "dure_session_backend_payload_invalid" };
-    }
-    if (result.truncation === undefined) {
-      return { sessions: result.sessions, omittedCount: 0 };
-    }
-    if (
-      !record(result.truncation) ||
-      !exactKeys(result.truncation, new Set(["items", "omittedCount"])) ||
-      result.truncation.items !== true ||
-      !Number.isSafeInteger(result.truncation.omittedCount) ||
-      result.truncation.omittedCount < 1
-    ) {
-      return { error: "dure_session_backend_payload_invalid" };
-    }
-    return {
-      sessions: result.sessions,
-      omittedCount: result.truncation.omittedCount,
-    };
-  }
+  if (action === "list") return parseSessionsListResult(result);
   if (
     !exactKeys(result, new Set(["schemaVersion", "session"])) ||
     result.schemaVersion !== SESSION_QUERY_SCHEMA_VERSION ||
@@ -945,30 +918,8 @@ export function sessionQueryExitCode(report) {
   return report.backends?.every((backend) => backend.status === "error") ? 2 : 0;
 }
 
-// Messages unsent input holds back, and for how long, measured against the
-// same observation as IDLE. An agent with held messages is not idle.
-function heldColumn(session) {
-  const held = session.heldPrompts;
-  return held
-    ? `${held.count} for ${formatDuration(session.liveness.observedAtMs - held.sinceMs)}`
-    : "-";
-}
-
-// When recovery continues a row's waiting Agents, measured against the same
-// observation as IDLE. A row that names Agents its backend could not report
-// on is unknown; a wait whose time has come is due.
-function continuesColumn(session) {
-  const waits = session.recoveryWaits;
-  if (waits === null) return namingProjection(session).agents.length > 0 ? "unknown" : "-";
-  if (!waits?.length) return "-";
-  return waits.map((wait) => {
-    const remainingMs = wait.resumeAtMs - session.liveness.observedAtMs;
-    return remainingMs > 0 ? `in ${formatDuration(remainingMs)}` : "due";
-  }).join(",");
-}
-
 export const SESSION_TABLE_HEADER =
-  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tCONTINUES";
+  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tHOST\tCONTINUES";
 
 export function sessionTableRow(session) {
   const named = namingProjection(session);
@@ -994,6 +945,7 @@ export function sessionTableRow(session) {
       ? `${session.failure.code} (${session.failure.correlationId})`
       : "-",
     session.runtime?.agentRuntimeState?.progress?.progress_unconfirmed ? "progress_unconfirmed" : session.runtime?.agentRuntimeState?.progress?.report.phase ?? "unknown",
+    hostBuildColumn(session),
     continuesColumn(session),
   ].join("\t");
 }
@@ -1028,7 +980,7 @@ export function formatSessionQuery(report) {
     ...sessions.map(sessionTableRow),
     ...(report.kind === "dure.sessions.show" ? sessionFailureDetail(report.session) : []),
   ];
-  lines.push(...folderQuestionNotices(sessions));
+  lines.push(...folderQuestionNotices(sessions), ...hostBuildNotices(sessions));
   const notice = sessionPageNotice(report);
   if (notice) lines.push(notice);
   const release = backendReleaseNotice(report.backendRelease?.profileId, report.backendRelease);

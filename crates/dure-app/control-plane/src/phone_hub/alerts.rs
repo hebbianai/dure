@@ -99,11 +99,6 @@ struct Record {
     /// does.
     #[serde(default)]
     rules: AlertRules,
-    /// The agents the person muted, by agent id, as a computer last told a
-    /// full Host's own hub, which no screen tells (#2247). A screen's mutes
-    /// are in its sidebar instead.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    muted: BTreeSet<String>,
 }
 
 /// What the watch heard of one agent, in one epoch.
@@ -363,7 +358,6 @@ enum Found {
 impl State {
     fn forget_choices(&mut self) {
         self.record.rules = AlertRules::default();
-        self.record.muted.clear();
     }
 
     /// Nothing was sent to the phones that come from now on, and the watch seeds
@@ -371,7 +365,6 @@ impl State {
     fn begin_again(&mut self) {
         self.record = Record {
             rules: self.record.rules,
-            muted: std::mem::take(&mut self.record.muted),
             ..Record::empty()
         };
         self.on_disk = false;
@@ -777,29 +770,23 @@ impl AlertOwner {
         self.write(&mut state);
     }
 
-    /// A computer told a full Host's own hub the person's rules and the
-    /// agents they muted (`phone_hub.alert_rules`, #2247): they hold until it
-    /// tells others, and are written at once, as a screen's are.
-    pub(crate) fn follow_choices(&self, rules: AlertRules, muted: BTreeSet<String>) {
+    /// A computer told a full Host's own hub the person's rules
+    /// (`phone_hub.alert_rules`, #2247): they hold until it tells others, and
+    /// are written at once, as a screen's are.
+    pub(crate) fn follow_choices(&self, rules: AlertRules) {
         let mut state = self.state();
-        if state.record.rules == rules && state.record.muted == muted {
+        if state.record.rules == rules {
             return;
         }
         state.record.rules = rules;
-        state.record.muted = muted;
         state.unwritten = true;
         self.write(&mut state);
-    }
-
-    /// Whether a computer told this hub that the person muted `agent_id`.
-    pub(crate) fn told_muted(&self, agent_id: &str) -> bool {
-        self.state().record.muted.contains(agent_id)
     }
 
     /// A record holding the person's choices is written at once: a screen that
     /// tells the same rules again writes nothing.
     fn write_choices(&self, state: &mut State) {
-        if state.record.rules != AlertRules::default() || !state.record.muted.is_empty() {
+        if state.record.rules != AlertRules::default() {
             state.unwritten = true;
             self.write(state);
         }

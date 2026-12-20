@@ -83,7 +83,6 @@ def main():
     parser.add_argument('--driver', type=Path, required=True)
     parser.add_argument('--codex', type=Path, required=True)
     parser.add_argument('--model', default='gpt-5.6-sol', help='Model slug for the local fixture provider; select a current slug to avoid migration onboarding')
-    parser.add_argument('--legacy-hooks', action='store_true')
     parser.add_argument('--outcome', choices=('failed', 'completed', 'interrupted', 'goal', 'connection-lost', 'approval'), default='failed')
     parser.add_argument('--resume-evidence', type=Path)
     parser.add_argument('--resume-in-cwd', action='store_true', help='Resume retained fixture history with an explicit new working root')
@@ -97,14 +96,14 @@ def main():
     args = parser.parse_args()
     assert not args.resume_in_cwd or (args.resume_evidence and args.outcome == 'completed')
     assert not (args.message_progress and args.without_progress)
-    assert not args.message_progress or (args.outcome == 'completed' and not args.legacy_hooks)
+    assert not args.message_progress or args.outcome == 'completed'
     LimitModel.outcome = args.outcome
     codex = str(args.codex.resolve(strict=True))
     driver_sha = hashlib.sha256(args.driver.read_bytes()).hexdigest()
     assert not args.draft or args.preserve_stop, '--draft requires --preserve-stop'
     assert not args.outage_successor or (args.report_outage and args.outcome == 'failed')
-    assert not args.picker or (args.outcome == 'completed' and not args.legacy_hooks and not args.preserve_stop)
-    assert args.outcome != 'approval' or (not args.legacy_hooks and not args.report_outage and not args.preserve_stop)
+    assert not args.picker or (args.outcome == 'completed' and not args.preserve_stop)
+    assert args.outcome != 'approval' or (not args.report_outage and not args.preserve_stop)
     evidence = Path(tempfile.mkdtemp(prefix='dure-codex-native-evidence-', dir=Path(os.environ['DURE_HMUX_TEST_STATE_ROOT']).parent))
     print(json.dumps({'evidence': str(evidence)}), flush=True)
     root = Path(os.environ['DURE_HMUX_TEST_STATE_ROOT']) / 'usage-limit'
@@ -133,7 +132,7 @@ def main():
     report_runtime = runtime
     report_unavailable = root / 'report-unavailable'
     if args.report_outage:
-        assert not args.legacy_hooks and args.outcome in ('failed', 'completed')
+        assert args.outcome in ('failed', 'completed')
         report_runtime = root / 'report-runtime.sh'
         report_runtime.write_text(
             '#!/bin/sh\n'
@@ -151,7 +150,7 @@ def main():
         env['HMUX_RUNTIME_TEST_HOST_OMIT_CAPABILITIES'] = 'agent_progress_v1'
     native_executable = codex
     if args.outcome == 'connection-lost':
-        assert not args.legacy_hooks and not args.preserve_stop and not args.report_outage
+        assert not args.preserve_stop and not args.report_outage
         env.update({'DURE_QA_NATIVE_ROOT': str(root), 'DURE_QA_NATIVE_CODEX': codex})
         native_executable = str(root / 'native-codex-fixture')
         Path(native_executable).write_text(
@@ -167,21 +166,14 @@ def main():
         'check_for_update_on_startup=false\n'
         f'[projects.{json.dumps(str(root))}]\ntrust_level="trusted"\n'
     )
-    hook = root / 'managed-codex-notify.sh'
-    hook.write_text((REPO / 'src-tauri/resources/managed-claude-hook.py').read_text().replace(
-        '"__DURE_HMUX_RUNTIME_EXECUTABLE__"', json.dumps(str(runtime))))
-    hook.chmod(0o700)
     recorded = profile / 'hook-invocations.jsonl'
     prior_notifications = len(recorded.read_text().splitlines()) if recorded.exists() else 0
     recorder = root / 'record-hook.py'
     recorder.write_text(
-        '#!' + sys.executable + '\nimport json, subprocess, sys\nfrom pathlib import Path\n'
-        'raw = sys.argv[-1] if len(sys.argv) > 1 else sys.stdin.read()\n'
-        'payload = json.loads(raw)\n'
+        '#!' + sys.executable + '\nimport json, sys\nfrom pathlib import Path\n'
+        'payload = json.loads(sys.argv[-1])\n'
         f'with Path({str(recorded)!r}).open("a") as output:\n'
         '    output.write(json.dumps(payload) + "\\n")\n'
-        + (f'subprocess.run([{sys.executable!r}, {str(hook)!r}, *sys.argv[1:]], '
-           'input=raw.encode() if len(sys.argv) == 1 else b"", timeout=3)\n' if args.legacy_hooks else '')
     )
     recorder.chmod(0o700)
     server = ThreadingHTTPServer(('127.0.0.1', 0), LimitModel)
@@ -219,11 +211,7 @@ def main():
     previous_turns = {event.get('turn_id') for event in events()}
 
     try:
-        hook_args = ['--dangerously-bypass-hook-trust', '-c', 'features.hooks=true',
-                     '-c', 'notify=' + json.dumps([str(recorder)])]
-        for event in ('SessionStart', 'UserPromptSubmit', 'Stop', 'Interrupt', 'SessionEnd'):
-            hook_args.extend(['-c', f'hooks.{event}=[{{hooks=[{{type="command",command={json.dumps(str(recorder))},timeout=3}}]}}]'])
-        prefix = [codex] if args.legacy_hooks else [str(args.driver.resolve(strict=True)), 'codex-native-driver', '--runtime', str(report_runtime), '--', native_executable]
+        prefix = [str(args.driver.resolve(strict=True)), 'codex-native-driver', '--runtime', str(report_runtime), '--', native_executable]
         request = {
             'schema': 'hmux-managed-create-v1', 'schemaVersion': 1,
             'idempotencyKey': 'codex-usage-limit-proof', 'sessionId': 'codex-usage-limit-proof',
@@ -235,7 +223,7 @@ def main():
                         '--ask-for-approval', 'on-request' if args.outcome == 'approval' else 'never', '-m', args.model,
                         '-c', 'model_provider="fixture"', '-c',
                         'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:%d/v1",wire_api="responses",requires_openai_auth=false}' % server.server_port,
-                        *(hook_args if args.legacy_hooks else ['-c', 'notify=' + json.dumps([str(recorder)])]),
+                        '-c', 'notify=' + json.dumps([str(recorder)]),
                         *(['resume', conversation] if conversation else []),
                         *([] if args.outcome == 'goal' else ['Dure inbox message: receipt-native-smoke\nRead and acknowledge it with the installed dure-orchestration tools.' if args.message_progress else 'Wait for the fixture response. Do not call tools.'])],
             'initialRows': 40, 'initialColumns': 120,

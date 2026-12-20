@@ -15,7 +15,7 @@ import {
 } from "@/components/agents/useAgentRelations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
-import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import type { AgentRowFacts } from "@/lib/agents/agentRowModel";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
@@ -32,9 +32,11 @@ import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNo
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
+import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
 import { agentRowPrompt } from "@/lib/spaces/unopenedAgentPresentation";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
 /** What the list knows about the row's place in it. */
 export type AgentRowPlacement = Pick<
@@ -59,7 +61,18 @@ export type AgentRowPlacement = Pick<
 export function useAgentRowTitles(
 	keys: readonly string[],
 ): readonly (string | undefined)[] {
-	return useStore(
+	return useAgentRowPresentation(keys).titles;
+}
+
+// Titles and prompts can change outside the app store. Follow the provider
+// once per reader, including paths and fold labels rendered on their own.
+function useAgentRowPresentation(keys: readonly string[]) {
+	const presentationRevision = useSyncExternalStore(
+		subscribeConversationPresentation,
+		conversationPresentationRevision,
+		conversationPresentationRevision,
+	);
+	const titles = useStore(
 		useShallow((state) => {
 			const agents = agentIndexOf(state.agents);
 			const shells = shellRelationNodeIndexOf(state).byKey;
@@ -71,6 +84,7 @@ export function useAgentRowTitles(
 			});
 		}),
 	);
+	return { titles, presentationRevision };
 }
 
 /** The name of the project `agentId`'s agent belongs to; undefined for no
@@ -96,31 +110,75 @@ export function useAgentAccountName(
 	);
 }
 
-/** Where `agentId` runs, in words, when that is a remote backend other than
- * the one the agent it is listed under runs on: "on build-box", and that
- * backend can't be reached while its status says so (#1799). A row that runs
- * where its manager runs says nothing of it. */
+/** The server `agent` runs on, by its SSH Host's name, as in Spaces, or by its
+ * backend profile's. */
+function serverName(
+	state: ReturnType<typeof useStore.getState>,
+	agent: Agent,
+): string {
+	const project = projectIndexFor(state.projects).byId.get(agent.projectId);
+	const profileId = agentManagerBackendProfileId(agent);
+	return (
+		state.sshHosts.find((host) => host.id === project?.sshHostId)?.name ??
+		(profileId === "local" ? undefined : profileId) ??
+		t("common.remote")
+	);
+}
+
+/** The name of the server `agentId` runs on, for a list of that server's
+ * agents. */
+export function useAgentServerName(agentId: string): string | undefined {
+	return useStore((state) => {
+		const agent = agentIndexOf(state.agents).get(agentId);
+		return agent && serverName(state, agent);
+	});
+}
+
+/** Where `agentId` runs, in words: "on build-box", and that its backend can't
+ * be reached while its status says so. An agent listed under another says it
+ * when it runs on a remote backend other than that one's (#1799), and one
+ * listed by itself when its repository has copies on several computers and it
+ * is not on this one (#2823). */
 function useRunsElsewhere(
 	agentId: string,
 	below: string | undefined,
 ): string | undefined {
-	const elsewhere = useStore((state) => {
-		if (below === undefined) return undefined;
-		const index = agentIndexOf(state.agents);
-		const agent = index.get(agentId);
-		const manager = index.get(below);
-		const runsOn = agent && agentManagerBackendProfileId(agent);
-		// A manager no backend runs runs on this computer, as its sessions do.
-		const managerRunsOn =
-			(manager && agentManagerBackendProfileId(manager)) ?? "local";
-		return manager && runsOn && runsOn !== "local" && runsOn !== managerRunsOn
-			? runsOn
-			: undefined;
-	});
+	const elsewhere = useStore(
+		useShallow((state) => {
+			const index = agentIndexOf(state.agents);
+			const agent = index.get(agentId);
+			if (!agent) return undefined;
+			const projects = projectIndexFor(state.projects);
+			const hostId = projects.byId.get(agent.projectId)?.sshHostId;
+			const backend = agentManagerBackendProfileId(agent);
+			const profileId = backend === "local" ? undefined : backend;
+			if (below === undefined) {
+				if (
+					!(hostId || profileId) ||
+					!projects.onSeveralComputers(agent.projectId)
+				) {
+					return undefined;
+				}
+			} else {
+				const manager = index.get(below);
+				// A manager no backend runs runs on this computer, as its
+				// sessions do.
+				const managerRunsOn =
+					(manager && agentManagerBackendProfileId(manager)) ?? "local";
+				if (!manager || !profileId || profileId === managerRunsOn) {
+					return undefined;
+				}
+			}
+			return {
+				profileId,
+				location: serverName(state, agent),
+			};
+		}),
+	);
 	const unreachable = useBackendCompatibilityStore((state) =>
 		state.backends.some(
 			(backend) =>
-				backend.profileId === elsewhere &&
+				backend.profileId === elsewhere?.profileId &&
 				// A backend that is gone, and a profile that pins no host key,
 				// reach nothing either.
 				(backend.kind === "unreachable" ||
@@ -130,8 +188,8 @@ function useRunsElsewhere(
 	);
 	if (elsewhere === undefined) return undefined;
 	return unreachable
-		? t("agents.row.runsOnUnreachable", { location: elsewhere })
-		: t("agents.row.runsOn", { location: elsewhere });
+		? t("agents.row.runsOnUnreachable", { location: elsewhere.location })
+		: t("agents.row.runsOn", { location: elsewhere.location });
 }
 
 export function useAgentRowFacts(
@@ -156,13 +214,6 @@ export function useAgentRowFacts(
 		(state) => state.switchingAccount[agentId],
 	);
 	const projectName = useAgentProjectName(agentId);
-	// Titles read provider-reported conversation titles too, so a new one
-	// re-renders the row.
-	const presentationRevision = useSyncExternalStore(
-		subscribeConversationPresentation,
-		conversationPresentationRevision,
-		conversationPresentationRevision,
-	);
 	const title = useStore((state) =>
 		agent ? agentTitle(agent, state) : undefined,
 	);
@@ -171,7 +222,8 @@ export function useAgentRowFacts(
 		() => relations.chain(agentId, below),
 		[relations, agentId, below],
 	);
-	const managerTitles = useAgentRowTitles(managerIds);
+	const { titles: managerTitles, presentationRevision } =
+		useAgentRowPresentation(managerIds);
 	const path = useMemo(
 		() => managerTitles.filter((title) => title !== undefined),
 		[managerTitles],

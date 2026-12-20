@@ -68,6 +68,7 @@ export function useAccountRecoverySettings(
 			profiles: next?.profiles ?? [],
 			policy: next?.policy ?? null,
 			accounts: local ? accounts : [],
+			names: next?.names,
 		});
 	useEffect(() => {
 		setSnapshot(undefined);

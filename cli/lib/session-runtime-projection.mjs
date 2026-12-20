@@ -1,6 +1,9 @@
 import { agentProgress } from "./agent-progress.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
-export const SESSION_QUERY_SCHEMA_VERSION = 1;
+import { sessionHostBuild } from "./session-host-build.mjs";
+import { SESSION_QUERY_SCHEMA_VERSION } from "./contracts/sessions-list.mjs";
+
+export { SESSION_QUERY_SCHEMA_VERSION };
 const MAX_ID_BYTES = 512;
 const MAX_PATH_BYTES = 4_096;
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/;
@@ -36,8 +39,9 @@ function workingDirectory(value, generation, outputSequence) {
   };
 }
 
-// Agent prompts the person's unsent input holds back, such as inbox messages,
-// counted once each by the Host, and since when (Unix ms). Only beside a
+// Agent prompts the person's input holds back, such as inbox messages, counted
+// once each by the Host, and since when (Unix ms). openedByEnter: what their
+// Enter opened in the terminal holds them, not unsent text. Only beside a
 // running agent; anything malformed is absent rather than a failed row.
 function heldPrompts(value, lifecycle) {
   if (
@@ -51,7 +55,11 @@ function heldPrompts(value, lifecycle) {
   ) {
     return null;
   }
-  return { count: Number(value.count), sinceMs: Number(value.since_unix_ms) };
+  return {
+    count: Number(value.count),
+    sinceMs: Number(value.since_unix_ms),
+    ...(value.opened_by_enter === true ? { openedByEnter: true } : {}),
+  };
 }
 
 // Why the provider's last turn ended on an API error, as its adapter reported
@@ -86,6 +94,17 @@ function startupGate(value) {
  * in or account recovery moves the conversation to another account. */
 export function isSignedOut(state) {
   return state?.startupGate === "login";
+}
+
+/** Why the provider stopped and goes on only once someone acts, as the backend
+ * reads the same facts: the reason its adapter gave for the turn that failed,
+ * null for an error without one, or the sign-in it is stopped at, where Codex
+ * can stop before any turn. Undefined when it did not stop that way. */
+export function settledStopReason(state) {
+  if (isSignedOut(state)) return "authentication_failed";
+  return state?.lifecycle === "running" && state.activity === "waiting" && state.attention === "error"
+    ? state.turnFailure ?? null
+    : undefined;
 }
 
 const INPUT_REASONS = new Set(["terminal_dialog", "held_prompts", "first_run_prompt"]);
@@ -137,14 +156,30 @@ export function accountReference(executionProfile, ...fallbacks) {
   return [executionProfile?.reference_id, ...fallbacks].find((value) => boundedString(value)) ?? null;
 }
 
+// Why a Chat turn failed: every reason the backend keeps for one.
+const CHAT_TURN_FAILURES = new Set([
+  ...TURN_FAILURES, "authentication_failed", "context_window_exceeded", "runtime_replaced",
+]);
+
 const CHAT_LIFECYCLE = new Set(["starting", "running", "exited"]);
 const ATTENTION = new Set(["none", "input_required", "approval_required", "error"]);
+
+// Whether work a Chat runtime's provider started still runs after its turn
+// ended, as the backend asked the provider: true only beside working, as a
+// Host reports it, and false when the provider says none does. Absent when
+// the provider can't say, during a turn and from backends that predate it.
+function chatBackgroundWork(value) {
+  if (value.backgroundWork === false) return { backgroundWork: false };
+  return value.backgroundWork === true && value.activity === "working" ? { backgroundWork: true } : {};
+}
 
 // The Chat runtime that runs in a live Session, as the backend that runs it
 // reads the runtime's committed conversation: its Agent and the name the
 // backend records for it, the account it was started on and what it is doing.
 // Anything malformed is absent rather than a failed row; a name that is not
-// text, or one from a backend that predates it, is null.
+// text, or one from a backend that predates it, is null. So are why its last
+// turn failed and when the limit it stopped at resets, which ride only beside
+// the error it waits on.
 function chatRuntime(value) {
   if (
     !record(value) ||
@@ -162,6 +197,8 @@ function chatRuntime(value) {
   }
   const account = accountReference(value.executionProfile);
   if (account === null) return null;
+  const failed = value.attention === "error";
+  const resetsAtMs = value.limitResetsAtMs;
   return {
     agentId: value.agentId,
     name: boundedString(value.name) ? value.name : null,
@@ -171,8 +208,11 @@ function chatRuntime(value) {
     activity: value.activity,
     attention: value.attention,
     attentionId: value.attentionId ?? null,
+    turnFailure: failed && CHAT_TURN_FAILURES.has(value.turnFailure) ? value.turnFailure : null,
+    limitResetsAtMs: failed && Number.isSafeInteger(resetsAtMs) && resetsAtMs > 0 ? resetsAtMs : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,
+    ...chatBackgroundWork(value),
   };
 }
 
@@ -543,6 +583,8 @@ export function projectSession(value, observedAtMs) {
     idleSinceMs,
     heldPrompts: held,
     processLoad: load,
+    // How it stands against the installed build is the listing's to say.
+    hostBuild: sessionHostBuild(value.host_build_version),
     fieldSources: {
       conversationId: conversation ? "hmux_host" : "unavailable",
       forkedFrom: "unavailable",

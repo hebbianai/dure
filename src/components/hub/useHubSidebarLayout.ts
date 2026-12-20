@@ -19,7 +19,7 @@
  *
  * Live row presentation is included in the in-memory snapshot. The hub puts
  * it on catalog entries, separate from the durable placement projection, so
- * activity and Git changes do not rewrite the phone's layout cache.
+ * activity changes do not rewrite the phone's layout cache.
  *
  * # The title is the sidebar's title
  *
@@ -38,14 +38,12 @@
 
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
-import { normalizeDiffBadge } from "@/lib/scm/status/diffBadges";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentResultRead } from "@/lib/agents/agentReadMarks";
-import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionHistory";
 import { useSpaces } from "@/components/spaces/useSpaces";
@@ -61,7 +59,7 @@ import {
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
 import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
-import { buildSidebarLayout, chatOwnedAgent } from "@/lib/hub/sidebarLayout";
+import { buildSidebarLayout, chatOwnedAgent, serverBoxes } from "@/lib/hub/sidebarLayout";
 import { pathBasename } from "@/lib/files/paths";
 import {
 	conversationPresentationRevision,
@@ -72,6 +70,8 @@ import {
 } from "@/lib/agents/chat/conversationPresentationState";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
+import { projectIndexFor } from "@/lib/spaces/projectIndex";
+import { repositoryNameHint } from "@/lib/spaces/repositoryNameHint";
 import { selectUnopenedAgents } from "@/lib/workspace/layout/agentPaneLocations";
 import {
 	agentRowActivityAt,
@@ -80,6 +80,7 @@ import {
 	resolveUnopenedAgentPresentation,
 	unopenedAgentConversation,
 } from "@/lib/spaces/unopenedAgentPresentation";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { isPanePinned, panePinKey } from "@/lib/workspace/pane/panePin";
 import { useStore } from "@/store";
@@ -112,8 +113,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	const accounts = useStore((state) => state.accounts);
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);
-	const diffBadges = useDiffBadges(state => state.badges);
-	const gitStatuses = useStore((state) => state.gitStatuses);
+	const profiles = useBackendCompatibilityStore((state) => state.profiles);
 	const sessionTitle = useStore((state) => state.sessionTitle);
 	const pinnedPanes = useStore((state) => state.pinnedPanes);
 	const spaces = useSpaces();
@@ -154,11 +154,9 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	);
 
 	/**
-	 * 세션 하나의 브랜치.
-	 *
-	 * 살아 있는 폴링 값이 먼저다 — 사람이 방금 체크아웃했으면 그쪽이 맞다.
-	 * 없으면 에이전트가 들고 있는 값으로 떨어진다. 둘 다 없으면 `undefined` 이고,
-	 * 그러면 표에 키가 안 실린다.
+	 * A session's branch: the one its Agent's record carries, as the desktop's
+	 * rows show it. Without one the table carries no key; the phone's source
+	 * control screen reads the live branch when it opens.
 	 */
 	const branchOf = useMemo(() => {
 		const byAgent = new Map<string, string | undefined>();
@@ -168,14 +166,14 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		// 에이전트가 서 있어도.
 		const byPath = new Map<string, string>();
 		for (const agent of agents) {
-			const branch = gitStatuses[agent.id]?.branch?.trim() || agent.branch?.trim() || undefined;
+			const branch = agent.branch?.trim() || undefined;
 			byAgent.set(agent.id, branch);
 			if (branch && agent.worktreePath) byPath.set(agent.worktreePath, branch);
 		}
 		return (agentId: string | undefined, cwd?: string): string | undefined =>
 			(agentId === undefined ? undefined : byAgent.get(agentId)) ??
 			(cwd === undefined ? undefined : byPath.get(cwd));
-	}, [agents, gitStatuses]);
+	}, [agents]);
 	const lastSent = useRef<string>("");
 
 	/** What the agent's backend recovery does and keeps for it, as the
@@ -203,6 +201,22 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		[turns, readMarks, readMarksKnown],
 	);
 
+	/** The repository a project's rows are listed under, named as this
+	 * computer's own lists head it: the phone groups by the ID and shows the
+	 * name, so copies on several computers have one heading there too. */
+	const listedUnder = useMemo(() => {
+		const index = projectIndexFor(projects);
+		return (id: string | undefined) => {
+			const repository = index.byId.get(index.repositoryId(id ?? ""));
+			if (!repository) return undefined;
+			const hint = repositoryNameHint(repository.id, projects, sshHosts);
+			return {
+				projectId: repository.id,
+				projectName: hint ? `${repository.name} · ${hint}` : repository.name,
+			};
+		};
+	}, [projects, sshHosts]);
+
 	const unopened = useMemo(() => {
 		// 숨긴 pane 도 `spaces` 에 있으므로(원래 자리를 남긴다) 여기서 "열려 있다"
 		// 로 세어진다. 사이드바가 같은 규칙을 쓴다 — 숨긴 에이전트는 데스크탑 그룹
@@ -211,12 +225,13 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 			spaces.flatMap((space) => (space.kind === "agent" && space.agentId ? [space.agentId] : [])),
 		);
 		return selectUnopenedAgents(agents, open).map((agent) => {
-			const project = projects.find((candidate) => candidate.id === agent.projectId);
+			const project = projectIndexFor(projects).byId.get(agent.projectId);
+			const repository = listedUnder(agent.projectId);
 			return {
 				hmuxSessionId: paneHmuxSessionId({ kind: "agent" }, agent),
 				chatAgent: chatOwnedAgent(agent),
 				branch: branchOf(agent.id),
-				projectName: project?.name ?? pathBasename(agent.worktreePath),
+				projectName: repository?.projectName ?? pathBasename(agent.worktreePath),
 				title: resolveUnopenedAgentPresentation({
 					agent,
 					liveConversationTitle: conversationTitle(agent.id),
@@ -226,7 +241,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				hostId: project?.sshHostId,
 				presentation: sessionPresentation({
 					kind: "agent", provider: agent.provider,
-					projectId: project?.id, projectName: project?.name,
+					...repository,
 					cwd: agent.worktreePath, hostId: project?.sshHostId,
 					hostLabel: sshHosts.find(host => host.id === project?.sshHostId)?.name,
 					displayState: presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
@@ -239,13 +254,12 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					...recoveryOf(agent),
 					...readOf(agent),
 					hostWait: hostWaitOf(runtimeStates[agent.sessionId]),
-				}, diffBadges[agent.id] ? normalizeDiffBadge(diffBadges[agent.id]) : undefined,
-				sessionAccountSummary(agent, accounts), agentRelation(relations, shells, agent.id)),
+				}, sessionAccountSummary(agent, accounts), agentRelation(relations, shells, agent.id)),
 			};
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, diffBadges, runtimeStates, relations, shells, recoveryOf, readOf, continued]);
+	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -254,37 +268,42 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 			const agent = space.agentId === undefined
 				? undefined
 				: agents.find((candidate) => candidate.id === space.agentId);
+			const listed = { ...space, ...listedUnder(space.projectId) };
 			return {
-				...space,
+				...listed,
 				chatAgent: space.kind === "agent" && agent ? chatOwnedAgent(agent) : undefined,
 				branch: branchOf(space.agentId, space.cwd),
 				presentation: sessionPresentation({
-					...space,
+					...listed,
 					pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					titleGiven: agent && agentNameGiven(agent, agents, continued),
 					...(agent && recoveryOf(agent)),
 					...(agent && readOf(agent)),
 					hostWait: agent && hostWaitOf(runtimeStates[agent.sessionId]),
-				}, space.agentId && diffBadges[space.agentId] ? normalizeDiffBadge(diffBadges[space.agentId]) : undefined,
-				agent && sessionAccountSummary(agent, accounts),
+				}, agent && sessionAccountSummary(agent, accounts),
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		}),
-		[spaces, agents, accounts, branchOf, diffBadges, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued],
+		[spaces, agents, accounts, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder],
 	);
 
 	useEffect(() => {
-		// 메인 창만 민다. popout 데스크탑 창도 App 을 렌더하는데, 그 창에는
-		// git 폴러가 없어서(App.tsx 가 메인에서만 켠다) 브랜치가 하나도 없는 표를
-		// 만든다. 그 표가 마지막에 도착하면 허브의 배치표를 통째로 갈아 끼우고,
-		// 메인 창은 자기 `lastSent` 가 그대로라 다시 밀지 않는다 — 폰의 브랜치는
-		// 그 창을 닫을 때까지 안 돌아온다.
+		// Only the main window sends. A popout desktop window renders App too,
+		// from its own store; a table it sent last would replace the hub's whole
+		// layout, and the main window, its `lastSent` unchanged, would not send
+		// again until something it reads changes.
 		if (!isMainWindow()) return;
-		const layout = buildSidebarLayout(desktops, placed, unopened, sshHosts);
+		const layout = buildSidebarLayout(
+			desktops,
+			placed,
+			unopened,
+			sshHosts,
+			serverBoxes(profiles, sshHosts),
+		);
 		const encoded = JSON.stringify(layout);
 		if (encoded === lastSent.current) return;
 		lastSent.current = encoded;
 		send(layout);
-	}, [desktops, placed, unopened, sshHosts, send]);
+	}, [desktops, placed, unopened, sshHosts, profiles, send]);
 }

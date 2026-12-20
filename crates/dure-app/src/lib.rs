@@ -59,6 +59,7 @@ mod plugin_views;
 mod plugin_workflows;
 mod primary_checkout_guidance;
 mod provider_account_invocation;
+mod provider_account_name;
 mod provider_credential_profile;
 mod provider_execution;
 mod provider_launch_defaults;
@@ -345,9 +346,9 @@ pub use primary_checkout_guidance::{
 };
 pub use provider_account_invocation::{
     ANTIGRAVITY_ACCOUNT_INVOCATION_V1, ProviderAccountInvocationV1, ProviderAccountLoginRefusalV1,
-    provider_account_invocation_v1, provider_keeps_conversations_on_account_v1,
-    quota_group_providers_v1,
+    provider_account_invocation_v1, quota_group_providers_v1,
 };
+pub use provider_account_name::*;
 pub use provider_credential_profile::{
     AppSelectedAccountV1, AppSelectedAccountsV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
     ProviderCredentialEnvironmentPolicyV1, ProviderCredentialProfileDirectoryNameV1,
@@ -371,8 +372,7 @@ pub use provider_runtime_integration::{
     PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
     ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
     ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1, claude_native_hook_shim_v1,
-    codex_lifecycle_hook_arguments_v1, codex_native_launcher_v1, codex_user_notify_wrapper_v1,
-    is_app_channel_name_v1,
+    codex_native_launcher_v1, codex_user_notify_wrapper_v1, is_app_channel_name_v1,
 };
 pub use pull_request::*;
 pub use registry::{

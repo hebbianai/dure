@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::agent_runtime_projection::AgentRuntimeSourceSnapshotV1;
-use crate::agent_runtime_stop_boundary::{SOURCE_RETAINED_CODE, SourceStopFailure};
+use crate::agent_runtime_stop_boundary::{SourceStopFailure, source_retained};
 use crate::hmux_session_inspection::{
     AgentBusyReason, HmuxSessionInspection, HmuxSessionInspectionFailure,
 };
@@ -23,13 +23,15 @@ use crate::provider_credential_profile::{
     PreparedProviderCredentialLaunchV1, ProviderCredentialProfileErrorV1,
 };
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntimeErrorV1,
+    StructuredProviderOpenRequestV1, StructuredProviderRuntimeErrorKindV1,
+    StructuredProviderRuntimeErrorV1,
 };
 
 use super::{
     ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_transition, valid_token,
 };
 
+mod account_conversations;
 mod admission;
 mod inspection;
 pub(crate) mod project_move;
@@ -42,12 +44,13 @@ pub(crate) use inspection::{
 pub(super) mod deferred;
 mod drive;
 pub(super) use drive::drive_locked;
+use drive::drive_prepared;
 mod request_replay;
 pub(super) use request_replay::{apply, apply_locked};
 pub(super) mod native;
 mod replacement;
 mod session_settings;
-mod source_background_work;
+pub(super) mod source_background_work;
 mod successor_prompt;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
@@ -55,7 +58,8 @@ mod workspace;
 use admission::{load_or_admit, validate_replay};
 use replacement::corrected_successor_intent;
 use source_background_work::{
-    only_scheduled_prompts, refuse_busy_structured_source, source_busy_refusal,
+    only_scheduled_prompts, refuse_busy_structured_source, refuse_pending_scheduled_prompts,
+    source_busy_refusal, structured_source_busy_reason,
 };
 pub(crate) use workspace::{
     RuntimeWorkspaceError, WORKSPACE_UNAVAILABLE, is_workspace_unavailable, runtime_workspace,
@@ -79,6 +83,11 @@ pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
     /// `agent_runtime.transition.only_if_ended.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) only_if_ended: bool,
+    /// The person saw that this switch makes an account share its
+    /// conversations, and agreed. A backend that takes it answers
+    /// `provider_recovery.get` with `ownConversations`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) share_conversations: bool,
     #[serde(default)]
     pub(crate) target_execution_profile: Option<AgentExecutionProfileV1>,
     /// Complete target launch selection; absent inherits the source values.
@@ -153,6 +162,12 @@ pub(crate) struct AgentRuntimeTransitionApplyReceiptV1 {
     /// so where the target was not told.
     #[serde(skip_serializing_if = "Option::is_none")]
     scheduled_before_restart: Option<Vec<dure_app::AgentRuntimeScheduledPromptV1>>,
+    /// Why the previous provider's turn had stopped when this transition
+    /// moved it to another account, which continues it there
+    /// (`continues_turn_stopped_by`): a person's move tells the target, and
+    /// automatic recovery's own prompt does for its moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    continues_turn_stopped_by: Option<dure_app::AgentTurnFailureReasonV1>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -198,7 +213,12 @@ enum InspectedIntentStatus {
 
 enum AdmissionOutcome {
     AlreadySelected(Box<(AgentRuntimeSelectionV1, AgentRuntimeBindingAuthorityV1)>),
-    Transition(Box<AgentRuntimeTransitionRecordV1>),
+    /// A transition to drive, with its target login when the admission
+    /// prepared it before admitting the change (#2662).
+    Transition(
+        Box<AgentRuntimeTransitionRecordV1>,
+        Option<Box<PreparedProviderCredentialLaunchV1>>,
+    ),
     Replayed(Box<AgentRuntimeTransitionRecordV1>),
 }
 
@@ -231,7 +251,9 @@ impl SourceObservationFailure {
 pub(super) enum TransitionDriveOutcome {
     Committed(Box<AgentRuntimeTransitionApplyReceiptV1>),
     Deferred,
-    SourceRetained,
+    /// The stop kept the source as it was; when it said why, the reason a
+    /// client explains (a busy source's reason, or the stop's own code).
+    SourceRetained(Option<String>),
     RepairRequired,
     Superseded,
 }
@@ -340,7 +362,7 @@ fn drive_outcome(
         TransitionDriveOutcome::Deferred => Err(super::BackendDispatchError::terminal(
             "agent_runtime_target_deferred",
         )),
-        TransitionDriveOutcome::SourceRetained => Err(source_retained_error()),
+        TransitionDriveOutcome::SourceRetained(reason) => Err(source_retained(reason)),
         TransitionDriveOutcome::RepairRequired => Err(repair_required_error()),
         TransitionDriveOutcome::Superseded => Err(superseded_error()),
     }
@@ -401,19 +423,23 @@ pub(crate) async fn repair(
     .map_err(|_| super::BackendDispatchError::terminal("agent_runtime_repair_request_invalid"))?;
 
     let authorization = match &body.action {
-        AgentRuntimeRepairActionV1::Retry => state
-            .store
-            .authorize_agent_runtime_transition_repair(&AgentRuntimeTransitionRepairRequestV1 {
-                schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
-                operation_id: body.operation_id.clone(),
-                expected_journal_revision: body.expected_journal_revision,
-                repair_operation_id,
-                repaired_at_ms: clock_at_least(current.updated_at_ms).map_err(|_| {
-                    super::BackendDispatchError::from("agent_runtime_repair_clock_unavailable")
-                })?,
-            })
-            .await
-            .map_err(repair_store_error)?,
+        AgentRuntimeRepairActionV1::Retry => {
+            // A retry carries no agreement to share conversations either.
+            account_conversations::admit_stopped(state, &current.intent, false).await?;
+            state
+                .store
+                .authorize_agent_runtime_transition_repair(&AgentRuntimeTransitionRepairRequestV1 {
+                    schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+                    operation_id: body.operation_id.clone(),
+                    expected_journal_revision: body.expected_journal_revision,
+                    repair_operation_id,
+                    repaired_at_ms: clock_at_least(current.updated_at_ms).map_err(|_| {
+                        super::BackendDispatchError::from("agent_runtime_repair_clock_unavailable")
+                    })?,
+                })
+                .await
+                .map_err(repair_store_error)?
+        }
         AgentRuntimeRepairActionV1::Supersede {
             target_interaction_profile,
             target_execution_profile,
@@ -432,7 +458,7 @@ pub(crate) async fn repair(
                 )
                 .await?
             } else {
-                corrected_successor_intent(
+                let corrected = corrected_successor_intent(
                     state,
                     &current,
                     successor_operation_id,
@@ -441,7 +467,10 @@ pub(crate) async fn repair(
                     target_execution_profile.clone(),
                     target_launch_selection.clone(),
                 )
-                .await?
+                .await?;
+                // A repair carries no agreement to share conversations.
+                account_conversations::admit_stopped(state, &corrected, false).await?;
+                corrected
             };
             state
                 .store
@@ -540,12 +569,8 @@ async fn observe_replayed_repair(
         | AgentRuntimeTransitionStateV1::TargetStarted => Err(
             super::BackendDispatchError::terminal("agent_runtime_repair_in_progress"),
         ),
-        AgentRuntimeTransitionStateV1::SourceRetained => Err(source_retained_error()),
+        AgentRuntimeTransitionStateV1::SourceRetained => Err(source_retained(None)),
     }
-}
-
-fn source_retained_error() -> super::BackendDispatchError {
-    super::BackendDispatchError::terminal(SOURCE_RETAINED_CODE)
 }
 
 fn repair_required_error() -> super::BackendDispatchError {
@@ -699,6 +724,8 @@ fn runtime_receipt(
         }),
         scheduled_before_restart: transition
             .and_then(|record| record.intent.pending_scheduled_prompts.clone()),
+        continues_turn_stopped_by: transition
+            .and_then(|record| record.intent.continues_turn_stopped_by),
     })
 }
 
@@ -787,10 +814,16 @@ async fn stop_structured_source(
         .ok_or_else(|| {
             SourceStopFailure::Failed("agent_runtime_structured_profile_unavailable".into())
         })?;
-    runtime
-        .stop_replacement_source(transition)
-        .await
-        .map_err(structured_stop_failure)?;
+    if let Err(error) = runtime.stop_replacement_source(transition).await {
+        let busy = match (&error.kind, &transition.intent.source_authority) {
+            (
+                StructuredProviderRuntimeErrorKindV1::SourceBusy,
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+            ) => structured_source_busy_reason(state, binding).await,
+            _ => None,
+        };
+        return Err(structured_stop_failure(error, busy));
+    }
     advance(
         state,
         transition,
@@ -800,12 +833,25 @@ async fn stop_structured_source(
     .map_err(SourceStopFailure::from)
 }
 
-fn structured_stop_failure(error: StructuredProviderRuntimeErrorV1) -> SourceStopFailure {
-    if error.retains_source() {
-        SourceStopFailure::SourceRetained
-    } else {
-        SourceStopFailure::Failed(error.code)
+/// A structured stop that kept its source says why (#2662). A busy source
+/// names what its provider reports doing, as a refusal before admission
+/// does, so a client can wait for it, or that it hasn't said it is idle;
+/// any other cause names the stop's code.
+fn structured_stop_failure(
+    error: StructuredProviderRuntimeErrorV1,
+    busy: Option<AgentBusyReason>,
+) -> SourceStopFailure {
+    if !error.retains_source() {
+        return SourceStopFailure::Failed(error.code);
     }
+    let reason = match error.kind {
+        StructuredProviderRuntimeErrorKindV1::SourceBusy => busy
+            .unwrap_or(AgentBusyReason::StateUnavailable)
+            .code()
+            .to_owned(),
+        _ => error.code,
+    };
+    SourceStopFailure::SourceRetained(Some(reason))
 }
 
 async fn start_target(
@@ -1016,6 +1062,17 @@ fn validate_source_observation(
         return Err(SourceObservationFailure::ProviderConversationStale);
     }
     Ok(())
+}
+
+/// A restart whose target starts fresh: admission let a source with no
+/// conversation defer its target only for that.
+fn is_fresh_restart(transition: &AgentRuntimeTransitionRecordV1) -> bool {
+    transition.deferred_target.is_some()
+        && transition
+            .intent
+            .provider_conversation_ref
+            .as_option()
+            .is_none()
 }
 
 /// The conversation an exact native source runs now. Its Host verifies the
@@ -1548,9 +1605,42 @@ mod tests {
                 StructuredProviderRuntimeErrorKindV1::RuntimeConflict,
                 "provider_runtime_conflict",
             ),
+            None,
         );
 
-        assert!(matches!(failure, SourceStopFailure::SourceRetained));
+        assert!(matches!(
+            failure,
+            SourceStopFailure::SourceRetained(Some(reason)) if reason == "provider_runtime_conflict"
+        ));
+    }
+
+    /// A stop that found its source busy names what keeps it busy, the
+    /// reason a refusal before admission gives, so a client can wait (#2662).
+    #[test]
+    fn a_busy_structured_stop_names_what_keeps_the_source_busy() {
+        let busy = || {
+            crate::structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                StructuredProviderRuntimeErrorKindV1::SourceBusy,
+                "managed_provider_source_busy",
+            )
+        };
+        for (reported, reason) in [
+            (
+                Some(AgentBusyReason::AttentionRequired),
+                "agent_attention_required",
+            ),
+            (
+                Some(AgentBusyReason::BackgroundWork),
+                "agent_background_work",
+            ),
+            // The provider refused as busy, and its host can't say why.
+            (None, "agent_state_unavailable"),
+        ] {
+            assert!(matches!(
+                structured_stop_failure(busy(), reported),
+                SourceStopFailure::SourceRetained(Some(code)) if code == reason
+            ));
+        }
     }
 
     #[test]
@@ -1576,17 +1666,6 @@ mod tests {
                 replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
                 ..
             }
-        ));
-    }
-
-    #[test]
-    fn retained_attempt_is_terminal_for_transport_replay() {
-        let error = source_retained_error();
-
-        assert_eq!(error.code, SOURCE_RETAINED_CODE);
-        assert!(matches!(
-            error.disposition,
-            super::super::BackendFailureDispositionV1::Terminal
         ));
     }
 

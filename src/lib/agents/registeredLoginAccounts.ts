@@ -96,25 +96,64 @@ export function registryKeeps(
 	);
 }
 
+/** Every ID registered for the login of `account` in the registry last
+ * read, or its own ID alone when the registry doesn't list it. */
+export function loginReferenceIds(
+	account: Pick<AccountProfile, "id" | "provider">,
+	snapshots:
+		| readonly { providerId: string; profiles: readonly RecoveryProfile[] }[]
+		| undefined,
+): string[] {
+	const profiles =
+		snapshots?.find(({ providerId }) => providerId === account.provider)
+			?.profiles ?? [];
+	return (
+		registeredLogins(profiles).find(({ referenceIds }) =>
+			referenceIds.includes(account.id),
+		)?.referenceIds ?? [account.id]
+	);
+}
+
+/**
+ * Whether an account's login leaves the app's list with it, so the name its
+ * backend keeps should go too once the account is removed (#2659). It stays
+ * when another ID of the login names its profile directory, as the ID the
+ * CLI registers does: the next sync lists the login again under that ID and
+ * the backend's name. Without a read of the registry, it leaves.
+ */
+export function loginLeavesWithAccount(
+	account: Pick<AccountProfile, "id" | "provider">,
+	snapshots:
+		| readonly { providerId: string; profiles: readonly RecoveryProfile[] }[]
+		| undefined,
+): boolean {
+	return !loginReferenceIds(account, snapshots).some(
+		(id) => id !== account.id && namesProviderDirectory(account.provider, id),
+	);
+}
+
 /**
  * The provider's registered logins the app's account list lacks, as entries
  * of that list. A login already has one when an account's ID is one of its
  * IDs or an account uses its directory. The backend keeps directories
  * private, so a login is found under `accountsRoot` by an ID that names its
  * directory, which is what the CLI registers; a login without one is left
- * out. It is named as the recovery policy names it, else as the app names
- * its own directories: the part after the provider's prefix.
+ * out. It is named as its backend names it (`names`, by credential
+ * generation), else as the recovery policy does, else as the app names its
+ * own directories: the part after the provider's prefix.
  */
 export function unlistedLoginAccounts({
 	provider,
 	profiles,
 	policy,
+	names,
 	accounts,
 	accountsRoot,
 }: {
 	provider: Provider;
 	profiles: readonly RecoveryProfile[];
 	policy: RecoveryPolicy | null;
+	names?: ReadonlyMap<string, string> | null;
 	accounts: readonly AccountProfile[];
 	accountsRoot: string;
 }): AccountProfile[] {
@@ -123,7 +162,7 @@ export function unlistedLoginAccounts({
 			.filter((account) => account.provider === provider)
 			.map((account) => account.id),
 	);
-	const names = new Map(
+	const policyNames = new Map(
 		(policy?.accounts ?? []).map((account) => [
 			account.profile.referenceId,
 			account.name.trim(),
@@ -131,7 +170,7 @@ export function unlistedLoginAccounts({
 	);
 	return registeredLogins(
 		profiles.filter((profile) => profile.providerId === provider),
-	).flatMap(({ referenceIds }) => {
+	).flatMap(({ credentialGeneration, referenceIds }) => {
 		if (referenceIds.some((id) => ids.has(id))) return [];
 		const id = referenceIds.find((candidate) =>
 			namesProviderDirectory(provider, candidate),
@@ -143,7 +182,10 @@ export function unlistedLoginAccounts({
 			{
 				id,
 				provider,
-				name: names.get(id) || id.slice(provider.length + 1),
+				name:
+					names?.get(credentialGeneration) ||
+					policyNames.get(id) ||
+					id.slice(provider.length + 1),
 				dir,
 			},
 		];
@@ -204,7 +246,9 @@ export interface AccountChoices {
  * recovery groups match; else the app account's ID when registered, else an
  * ID naming its directory, else its first ID. When the backend observed its
  * logins (`readings`, by credential generation), each login it registered
- * carries what it observed, also nothing.
+ * carries what it observed, also nothing. A name the backend keeps for a
+ * login (`names`, by credential generation) comes before every other
+ * (#2659).
  */
 export function accountChoices({
 	provider,
@@ -212,12 +256,14 @@ export function accountChoices({
 	policy,
 	accounts,
 	readings,
+	names,
 }: {
 	provider: Provider;
 	profiles: readonly RecoveryProfile[];
 	policy: RecoveryPolicy | null;
 	accounts: readonly AccountProfile[];
 	readings?: ReadonlyMap<string, RegisteredLoginReading> | null;
+	names?: ReadonlyMap<string, string> | null;
 }): AccountChoices {
 	const ofProvider = (profile: RecoveryProfile) =>
 		profile.providerId === provider;
@@ -249,7 +295,8 @@ export function accountChoices({
 			(account && referenceIds.includes(account.id) ? account.id : undefined) ??
 			referenceIds.find((ref) => namesProviderDirectory(provider, ref)) ??
 			referenceIds[0];
-		const name = account?.name ?? named.get(id);
+		const name =
+			names?.get(credentialGeneration) ?? account?.name ?? named.get(id);
 		choices.push({
 			...(name === undefined
 				? registeredLoginChoice(provider, id)
@@ -267,6 +314,48 @@ export function accountChoices({
 		choiceIds.set(account.id, account.id);
 	}
 	return { choices, choiceOf: (id) => choiceIds.get(id) ?? id };
+}
+
+/** An account's name in the app and the one its backend keeps for its login
+ * (#2659): the backend owns a login's name, so an account whose login it
+ * named takes that name (`adopt`, by account ID). An account whose login it
+ * registered without a name hands its own name over (`handOver`, with the ID
+ * the login is registered under), once: after that the backend has one. The
+ * name the app made up for a login the CLI registered (its folder's) is no
+ * one's, so it is not handed over. */
+export function accountNameSync({
+	provider,
+	profiles,
+	names,
+	accounts,
+}: {
+	provider: Provider;
+	profiles: readonly RecoveryProfile[];
+	names: ReadonlyMap<string, string>;
+	accounts: readonly AccountProfile[];
+}): {
+	adopt: Map<string, string>;
+	handOver: { account: AccountProfile; referenceId: string }[];
+} {
+	const adopt = new Map<string, string>();
+	const handOver: { account: AccountProfile; referenceId: string }[] = [];
+	const registered = profiles.filter((profile) => profile.providerId === provider);
+	for (const account of accounts) {
+		if (account.provider !== provider) continue;
+		const directory = directoryName(account);
+		const profile =
+			registered.find(({ referenceId }) => referenceId === account.id) ??
+			registered.find(({ referenceId }) => referenceId === directory);
+		if (!profile) continue;
+		const name = names.get(profile.credentialGeneration);
+		const madeUp =
+			registeredOutsideApp(account) &&
+			account.name === account.id.slice(provider.length + 1);
+		if (name === undefined) {
+			if (!madeUp) handOver.push({ account, referenceId: profile.referenceId });
+		} else if (name !== account.name) adopt.set(account.id, name);
+	}
+	return { adopt, handOver };
 }
 
 /**

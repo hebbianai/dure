@@ -2,7 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
-import { errorReason } from "./error-reason.mjs";
+import { errorDetail, errorReason } from "./error-reason.mjs";
 import { HostFrameDecoder, encodeHostFrame } from "./sdk-host-protocol.mjs";
 import { createSharedClaudeSdkHost, hostContractError } from "./shared-sdk-host.mjs";
 
@@ -127,11 +127,12 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 			send({ kind: "response", ok: true, requestSequence, result: result ?? null });
 		};
 		const reject = (requestSequence, error) => {
+			const detail = errorDetail(error);
 			send({
 				kind: "response",
 				ok: false,
 				requestSequence,
-				error: { reason: errorReason(error) },
+				error: { reason: errorReason(error), ...(detail === null ? {} : { detail }) },
 			});
 		};
 
@@ -169,10 +170,14 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 				const payload = requestPayload(frame);
 				switch (frame.action) {
 					case "bind":
-						respond(
-							requestSequence,
-							await connection.bind(payload.binding, payload.replacement),
-						);
+						// Answered once it is done, without holding up the requests behind it:
+						// it may wait for Claude's program to be downloaded, and the
+						// connection's other chats go on meanwhile.
+						connection
+							.bind(payload.binding, payload.replacement)
+							.then((receipt) => respond(requestSequence, receipt))
+							.catch((error) => reject(requestSequence, error))
+							.catch(() => socket.destroy());
 						break;
 					case "start_turn":
 						respond(

@@ -7,9 +7,10 @@ import {
 import { PROFILE_SSH_OPTIONS } from "./backend-ssh-options.mjs";
 import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
-import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import {
   BackendTransportError,
+  integrationRefusalDetails,
+  remoteRefusalDetails,
   validTransportToken as validToken,
 } from "./backend-transport-error.mjs";
 import { record } from "./contracts/wire-validation.mjs";
@@ -101,24 +102,6 @@ function assertOnlyKeys(value, allowed) {
   for (const key of Object.keys(value)) {
     if (!allowed.has(key)) fail("backend_transport_malformed_response");
   }
-}
-
-// The managed integration document, relative to the execution host's Dure home.
-const INTEGRATION_FILE =
-  /^(?:channels\/[a-z0-9-]{1,64}\/)?managed-provider-integrations-v1\.json$/;
-
-export function validIntegrationFile(value) {
-  return typeof value === "string" && INTEGRATION_FILE.test(value);
-}
-
-/** A refused managed integration names its unmet requirement and document. */
-function integrationRefusalDetails(details) {
-  return {
-    ...(validToken(details?.requirement) ? { requirement: details.requirement } : {}),
-    ...(validIntegrationFile(details?.integrationFile)
-      ? { integrationFile: details.integrationFile }
-      : {}),
-  };
 }
 
 function validGeneration(value) {
@@ -437,18 +420,7 @@ export function parseBackendTransportResponse(
     if (disposition !== undefined && !validOperationDisposition(disposition)) {
       fail("backend_transport_malformed_response");
     }
-    const backgroundWork = normalizeBackgroundWork(
-      response.error.details?.backgroundWork,
-    );
-    const details = {
-      code: response.error.code,
-      ...(disposition ? { disposition } : {}),
-      ...(validToken(response.error.details?.reasonCode)
-        ? { reasonCode: response.error.details.reasonCode }
-        : {}),
-      ...integrationRefusalDetails(response.error.details),
-      ...(backgroundWork ? { backgroundWork } : {}),
-    };
+    const details = remoteRefusalDetails(profile, response.error);
     if (details.code === "backend_operation_unsupported") {
       failBackendLacks(profile, "backend_transport_remote_error", details);
     }
@@ -870,7 +842,7 @@ export function backendTransportErrorReport(error, profile) {
       : null,
     error: {
       code: typed.code,
-      message: typed.message,
+      message: typed.details?.remoteMessage ?? typed.message,
       ...(typed.details?.capability
         ? { capability: typed.details.capability }
         : {}),

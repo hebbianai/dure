@@ -39,7 +39,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { cacheHashes, readMainCaches } from "./lib/main-caches.mjs";
+import { cacheHashes, readMainCaches, removeReplacedCopies } from "./lib/main-caches.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
 import { howToAskForMacosChecks, macosRequest } from "./lib/pull-request-macos-checks.mjs";
@@ -117,6 +117,7 @@ const planOutputName = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toL
 // Each code job must succeed when its plan output selects it and be skipped
 // otherwise.
 const CODE_RESULTS = Object.freeze({
+  STORE_STEPS_RESULT: "RUN_CODE_CHECKS",
   FRONTEND_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_VITEST_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_GROUPED_RESULT: "RUN_CODE_CHECKS",
@@ -413,6 +414,20 @@ function main() {
       console.log(`Could not tell whether main's caches are current: ${error.message}`);
     }
     appendFileSync(process.env.GITHUB_OUTPUT, `stale=${[...new Set(stale)].join(",")}\n`);
+  } else if (command === "trim-caches") {
+    const { GITHUB_REPOSITORY: repository, GITHUB_STEP_SUMMARY } = process.env;
+    if (!repository) throw new Error("GITHUB_REPOSITORY is required");
+    const remove = (id) =>
+      execFileSync("gh", ["api", "--method", "DELETE", `repos/${repository}/actions/caches/${id}`], { stdio: ["ignore", "ignore", "pipe"] });
+    // A copy that stays only takes room, and the next queue entry tries again.
+    try {
+      const { summary, failures } = removeReplacedCopies({ api: gitHubApi, remove, repository });
+      console.log(summary);
+      if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, summary);
+      if (failures > 0) console.log(`::warning::${failures} replaced copies of main's caches could not be removed.`);
+    } catch (error) {
+      console.log(`::warning::Could not look for replaced copies of main's caches: ${error.message}`);
+    }
   } else if (command === "cache-keys") {
     // The hashes that the keys of the caches only main keeps end in.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
@@ -423,7 +438,7 @@ function main() {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|macos-in-queue|plan|push-base|main-caches|cache-keys|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|macos-in-queue|plan|push-base|main-caches|trim-caches|cache-keys|check>");
   }
 }
 

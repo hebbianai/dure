@@ -227,9 +227,11 @@ that maintainers would like a contributor to take. Other labels:
 | `source:feedback`, `feedback:bug`, `feedback:idea`, `feedback:crash` | Sent from inside the app. |
 
 To take an issue, comment that you are working on it and, for a larger change,
-how you plan to do it. A claim lasts two weeks: when an issue has had no pull
-request, draft or update from its claimant for that long, someone else may take
-it. If you stop, say so in the issue.
+how you plan to do it. An open pull request that names the issue is a claim too,
+and maintainers don't start on an issue that someone else has claimed. A claim
+lasts two weeks: when an issue has had no pull request, draft or update from its
+claimant for that long, someone else may take it. If you stop, say so in the
+issue.
 
 ## Issues and proposals
 
@@ -761,6 +763,16 @@ principles apply to both human contributors and coding agents.
 - When changing shared code, inspect its real consumers and verify their behavior
   at the affected contracts, including failure cases and supported platforms.
   Keep improvements focused and preserve existing behavior outside the change.
+- Uncertainty alone is no reason to block a request.
+  Block only a request that would lose or mix up data, allow unauthorized
+  access or execution, cause unwanted charges or repeated irreversible
+  actions, or exhaust resources other work needs. Recheck the facts before
+  refusing and recover automatically when the risk clears. If a reply is
+  missing, check the receipt first and repeat the action only if it had no
+  effect or the same request cannot take effect twice. Record the reason and
+  retry outcome locally and give the person one clear next step if needed.
+  For each new check, name the harm and test a harmless case such as an
+  unchanged file with a new timestamp.
 - Use English for new code comments, test names and everything scripts, gates
   and the CLI print, error and assertion messages included. Existing Korean
   comments can stay until you edit them. Korean text that a test or QA client
@@ -837,6 +849,66 @@ refuses a list longer than its own limit.
   the oldest public `hmux` (v0.2.29) against this build's Hosts; it is ignored
   by default and its header says how to build that `hmux`.
 
+### Store changes
+
+The app's store (`crates/dure-app/sqlite`) and a team's store
+(`crates/dure-app/team-sqlite`) change one numbered step at a time. Each lists
+its steps in `store-steps.sql` beside its crate: the SQL every step runs, oldest
+first.
+
+- A new step goes at the end and takes the number after main's newest. In the
+  app's store it is one more arm of `initialize_or_migrate` in
+  `sqlite/src/schema.rs`, whose statements `CURRENT_SCHEMA_STATEMENTS` also
+  gets, and the `CURRENT_STORE_*_VERSION` constants in
+  `crates/dure-app/src/domain_store.rs` take its number. In a team's store it is
+  one more entry of `MIGRATIONS` in `team-sqlite/src/file.rs`.
+- A new app store is what the steps make of the oldest: the same versions, the
+  same SQL for every table, index, view and trigger, columns in the same order,
+  and the same rows. A test in `sqlite/src/schema/migration/shape.rs` makes
+  both, names each that differs and shows where. A team's store makes a new
+  file by running every step, so its two can't differ.
+- A step that is on main never changes, moves or goes away. A change to what it
+  made is another step.
+- Each store's `store_steps` test fails while its list and its code differ, and
+  prints the sections the list lacks. `pnpm store:write` runs both tests and
+  writes the lists.
+- `pnpm store:check` compares the lists with the fetched upstream main and names
+  the next free number. It says whether each new step is `additive` (a new
+  table, an index that can't refuse rows already stored, a new column that
+  SQLite adds whatever rows the table holds) or `needs the lead`, and why. CI
+  runs it on every pull request and in the merge queue, against what the change
+  merges into. `DURE_STORE_STEPS_BASE` names another commit to compare with.
+- Every older store opens with this build, each row as it was. Each store
+  keeps sample rows in `store-rows.sql` beside its crate, in the sections of
+  its list: under a step, a row for each table the step makes and a value
+  other than its default for each column it adds. A step that rewrites rows
+  from before it says under it what they hold after it
+  (`-- sets table.column = value`, maybe `where table.column = value`, or on
+  another table `where other.column = value and other.key = table.key`), and
+  one that takes a table or a column away says so (`-- drops table`,
+  `-- drops table.column`). The `old_stores` tests build the store at every
+  older version from the steps and these rows, open it and name each value
+  that doesn't read back as it was or as a later step says, each table or
+  column without a sample at the last version the store has it, what a step
+  says it does and doesn't, and a step the rows can't pass, such as a column
+  they can't fill or a CHECK they fail. A step that checks whether a table
+  has a column (`table_column_exists`) also opens a store where the check
+  finds otherwise: one without the column, or with it as the step adds it.
+- A sample of a column holding JSON, or a name such as a state or a key, is
+  what the app writes there, and every older store's value, once this build
+  opened the store, is read with the type this build reads that column with.
+  Each store lists those types in `old_stores/stored_json.rs` beside its test;
+  a column it doesn't list is refused if it holds a JSON object or array, or,
+  in the app store, if its name ends in `_json`. A type that can no longer
+  read what was stored, such as one with a new field it requires without a
+  default, fails from the first version that stored it.
+- The sample rows of a step on main never change either: the stores main made
+  hold them. `pnpm store:check` refuses a change to them. New rows, and what a
+  new step does to older ones, go under the new step.
+- Two changes that take one number both add to the end of the list, so the
+  merge queue can't merge the second. Once its author merges main, the check
+  names the number its step takes instead.
+
 ## Branches and releases
 
 Dure follows [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow):
@@ -885,16 +957,17 @@ fitness](#architecture-fitness), design token coverage, types, lint, dependency
 graph and unused code, runs frontend tests and builds the web UI; CI splits the
 frontend tests across three shards.
 `test:scripts` parses every script module and runs the script and CLI fixture
-suites with the repository's existing project boundaries; CI runs them in one
-job, and the files whose project requires an invocation of their own in a few
-more: there each file runs by itself, one after the other, in an empty home, and
-the job's summary names the files and tests that failed. `verify:push:hmux-core`
+suites with the repository's existing project boundaries; CI runs them in two
+shards, and the files whose project requires an invocation of their own in a few
+more jobs: there each file runs by itself, one after the other, in an empty home,
+and the job's summary names the files and tests that failed. `verify:push:hmux-core`
 formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
 terminal core, and lints the core-free `hmux-host` build that the desktop app
 and the CLI link. It also lints the Windows Hmux runtime for
 `x86_64-pc-windows-msvc`, without the Ghostty core, whose C shim needs the
 Windows SDK. `app:verify` checks the generated extension contracts and formats,
-tests and lints the `crates/dure-app` workspace and its provider driver.
+lints and tests the `crates/dure-app` workspace and its provider driver; CI runs
+the lints and the two halves of the tests side by side.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
 desktop crate in `src-tauri`. `verify:push:hmux-core` and `verify:push:desktop`
 build the Ghostty core, so they need a Mac with Apple silicon.
@@ -940,7 +1013,7 @@ first wait for a maintainer's approval ([step 6](#your-first-pull-request)).
 | Suites `pnpm gate:scope` lists | Job of the public checks | On your pull request | Say in the pull request |
 | --- | --- | --- | --- |
 | None | Documentation checks | Runs | That you previewed the Markdown |
-| `verify:push:frontend`, `verify:push:all-js:checks`, `verify:push:design-coverage`, `verify:push:tooling`, `verify:push:qa-tooling`, `verify:push:script-tests`, `verify:push:mobile-web` | Frontend checks, Script checks, Mobile web checks, Dependency advisories | Runs | The commands you ran |
+| `verify:push:frontend`, `verify:push:all-js:checks`, `verify:push:design-coverage`, `verify:push:tooling`, `verify:push:qa-tooling`, `verify:push:script-tests`, `verify:push:mobile-web` | Store steps, Frontend checks, Script checks, Mobile web checks, Dependency advisories | Runs | The commands you ran |
 | `verify:push:app-core` | App core checks | Runs | The commands you ran |
 | `verify:push:relay` | Relay checks | Runs | The commands you ran |
 | `verify:push:hub-protocol`, `verify:push:hub-client`, `verify:push:team-qa` | Shared protocol | Runs on Linux and Windows; on macOS in the merge queue | The commands you ran |
@@ -1010,10 +1083,12 @@ older run, and that cancelled run fails this result.
 [Pending or red checks](#pending-or-red-checks) says what to do when it waits
 or fails.
 
-The label `ci: urgent` is for a fix that a release waits for. **Only a
-maintainer sets it.** Write access is enough to set a label, so this is a
+The label `ci: urgent` marks a fix that a release or the team waits for. **Only
+a maintainer sets it.** Write access is enough to set a label, so this is a
 rule, not a permission: contributors and agents who work on a pull request ask
-for it and don't set it themselves.
+for it and don't set it themselves. The label changes nothing in CI by itself.
+A maintainer puts the pull request next in the merge queue with
+`node scripts/enqueue-pull-request.mjs <number> --next`.
 
 Contributors submit changes to `main` through pull requests. Merging requires
 passing checks and resolved review conversations.

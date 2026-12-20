@@ -1,15 +1,20 @@
 // @vitest-environment jsdom
 
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { UNOPENED_DESKTOP, type LayoutSpace, type SidebarLayout } from "@/lib/hub/sidebarLayout";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
+import { HubSessionBridge } from "@/components/hub/HubSessionBridge";
+import * as git from "@/components/hub/useHubGitStatus";
+import * as diff from "@/components/hub/useHubFileDiff";
+import * as system from "@/lib/ipc/system";
 import { useHubSidebarLayout } from "@/components/hub/useHubSidebarLayout";
-import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { setAgentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 
@@ -67,7 +72,6 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			projects: [project],
 			desktops: [],
 			sshHosts: [],
-			gitStatuses: {},
 			sessionTitle: {},
 			pinnedPanes: {},
 			sessionAgentRuntimeState: {},
@@ -83,6 +87,74 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			readMarks: {},
 			readMarksKnown: {},
 		});
+	});
+
+	it("keeps both repository readers current without redrawing the window", () => {
+		const status = vi.spyOn(git, "useHubGitStatus").mockImplementation(() => {});
+		const patch = vi.spyOn(diff, "useHubFileDiff").mockImplementation(() => {});
+		const send = vi.spyOn(system, "hubSetSidebarLayout").mockResolvedValue();
+		try {
+			const Shell = vi.fn(() => <HubSessionBridge />);
+			const { unmount } = render(<Shell />);
+			const [locations] = status.mock.calls[0];
+			expect(patch.mock.calls[0][0]).toBe(locations);
+			expect(locations.current.get("hmux-1")).toEqual({
+				kind: "local", worktreePath: agent.worktreePath,
+			});
+			expect(send.mock.calls[0][0].placements).toHaveProperty("hmux-1");
+			act(() => useStore.setState({ agents: [] }));
+			expect(locations.current.has("hmux-1")).toBe(false);
+			expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ placements: {} }));
+			expect(Shell).toHaveBeenCalledTimes(1);
+			unmount();
+		} finally {
+			send.mockRestore();
+			patch.mockRestore();
+			status.mockRestore();
+		}
+	});
+
+	/** #2823: the phone heads its groups by these two, so they are what this
+	 * computer's own lists head the row with, for an open pane and an agent
+	 * without one. */
+	it("sends the repository a row is listed under, not its own copy", () => {
+		const repositoryKey = "git.example/acme/atlas";
+		const here: Project = { ...project, name: "atlas", repositoryKey };
+		const there: Project = {
+			...here, id: "project-2", name: "atlas-server", path: "/srv/atlas", kind: "ssh", sshHostId: "build",
+		};
+		const server = {
+			id: "build", name: "build-server", host: "build.test", port: 22, user: "dev",
+			auth: "key" as const,
+		};
+		mocks.spaces = [{
+			key: "term:one", kind: "term", desktopId: "work", projectId: there.id, projectName: "atlas",
+			title: "Shell", hmuxSessionId: "terminal-1", hostId: "build",
+		}];
+		useStore.setState({
+			desktops: [{ id: "work", name: "Work" }], sshHosts: [server], projects: [here, there],
+			agents: [{ ...agent, projectId: there.id }],
+		});
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => ["terminal-1", "hmux-1"].map((key) => {
+			const { project: seat, presentation } = lastSent(send).placements[key];
+			return [seat, presentation?.projectId, presentation?.projectName];
+		});
+		expect(sent()).toEqual([["atlas", here.id, "atlas"], ["atlas", here.id, "atlas"]]);
+		expect(lastSent(send).placements["hmux-1"].presentation?.hostLabel).toBe("build-server");
+
+		// Another repository of that name: each says whose it is.
+		const other: Project = {
+			...project, id: "project-3", name: "atlas", path: "/other", repositoryKey: "git.example/globex/atlas",
+		};
+		act(() => useStore.setState({
+			projects: [here, there, other], agents: [{ ...agent, projectId: other.id }],
+		}));
+		expect(sent()).toEqual([
+			["atlas · acme", here.id, "atlas · acme"],
+			["atlas · globex", other.id, "atlas · globex"],
+		]);
 	});
 
 	it("publishes pin and unpin changes for the exact Space and pane", () => {
@@ -103,6 +175,32 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(presentation()).toMatchObject({ pinned: false });
 	});
 
+	it("names a server once its backend profile is found, without an agent there", () => {
+		const server = {
+			id: "build", name: "Build box", host: "build.test", port: 22, user: "dev",
+			auth: "key" as const,
+		};
+		useStore.setState({ agents: [], sshHosts: [server] });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		expect(lastSent(send).servers).toEqual([]);
+		const profiles = [testDureBackendProfile("build-backend", "ssh", {
+			target: {
+				source: "ssh", hostId: "build-backend", appHostId: "build",
+				remote: { host: "build.test", port: 22, user: "dev" },
+			},
+		})];
+		act(() => useBackendCompatibilityStore.setState({ profiles }));
+		expect(lastSent(send).servers).toEqual([
+			{ box_id: "build", backend_profile_id: "build-backend" },
+		]);
+		// The next pass finds the same, so nothing is sent again.
+		const sent = send.mock.calls.length;
+		act(() => useBackendCompatibilityStore.setState({ profiles: [...profiles] }));
+		expect(send).toHaveBeenCalledTimes(sent);
+		useBackendCompatibilityStore.setState({ profiles: [] });
+	});
+
 	it("tells the phone an agent's last prompt is a message, not a path", () => {
 		useStore.setState({ sessionActivity: { [agent.sessionId]: { text: "Fix the retry" } } });
 		const send = vi.fn();
@@ -112,25 +210,6 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			detailSource: "activity",
 		});
 		useStore.setState({ sessionActivity: {} });
-	});
-
-	it("publishes changing Git observations without moving the session's placement", () => {
-		useDiffBadges.setState({ badges: {} });
-		const send = vi.fn();
-		renderHook(() => useHubSidebarLayout(send));
-		const before = lastSent(send).placements["hmux-1"];
-		expect(before.presentation?.git).toBeUndefined();
-		act(() => useDiffBadges.getState().setBadge(agent.id, {
-			added: 3, deleted: 1, binary: 0, files: 3,
-			committed: { added: 1, deleted: 0, binary: 0, files: 1 },
-			worktree: { added: 2, deleted: 1, binary: 0, files: 2 },
-			ahead: 1, behind: 6,
-		}));
-		const after = lastSent(send).placements["hmux-1"];
-		expect(after.presentation?.git).toEqual({ committed: 1, worktree: 2, ahead: 1, behind: 6 });
-		expect([after.desktop, after.project, after.order]).toEqual([before.desktop, before.project, before.order]);
-		act(() => useDiffBadges.getState().setBadge(agent.id, null));
-		expect(lastSent(send).placements["hmux-1"].presentation?.git).toBeUndefined();
 	});
 
 	/** #287: the account line is what lets a phone offer the switch, and it

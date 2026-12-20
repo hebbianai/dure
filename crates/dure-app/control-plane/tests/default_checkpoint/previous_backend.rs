@@ -14,30 +14,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const APP_ACTIVATION_LIMIT: Duration = Duration::from_secs(30);
 
 /// A backend the CLI started, paused, and ended with the test.
-struct PausedBackend {
+pub(super) struct PausedBackend {
     process_id: i32,
-    ended: bool,
+    pub(super) ended: bool,
 }
 
 impl PausedBackend {
-    fn pause(process_id: i32) -> Self {
-        let paused = Self {
+    pub(super) fn pause(process_id: i32) -> Self {
+        Self::try_pause(process_id).unwrap()
+    }
+
+    /// None when the process is gone already.
+    pub(super) fn try_pause(process_id: i32) -> Option<Self> {
+        (unsafe { libc::kill(process_id, libc::SIGSTOP) } == 0).then_some(Self {
             process_id,
             ended: false,
-        };
-        paused.pause_again();
-        paused
+        })
     }
 
     fn pause_again(&self) {
         assert_eq!(unsafe { libc::kill(self.process_id, libc::SIGSTOP) }, 0);
     }
 
-    fn resume(&self) {
+    pub(super) fn resume(&self) {
         assert_eq!(unsafe { libc::kill(self.process_id, libc::SIGCONT) }, 0);
     }
 
-    fn kill(&mut self) {
+    pub(super) fn kill(&mut self) {
         assert_eq!(unsafe { libc::kill(self.process_id, libc::SIGKILL) }, 0);
         self.ended = true;
     }
@@ -55,16 +58,16 @@ impl Drop for PausedBackend {
     }
 }
 
-struct Home {
+pub(super) struct Home {
     temporary: tempfile::TempDir,
-    hmux: PathBuf,
+    pub(super) hmux: PathBuf,
     /// Another installation's control plane, which an activation puts in the
     /// running one's place.
-    other: PathBuf,
+    pub(super) other: PathBuf,
 }
 
 impl Home {
-    fn new(prefix: &str) -> Self {
+    pub(super) fn new(prefix: &str) -> Self {
         let temporary = tempfile::Builder::new()
             .prefix(prefix)
             .tempdir_in("/tmp")
@@ -84,11 +87,11 @@ impl Home {
         }
     }
 
-    fn root(&self) -> &Path {
+    pub(super) fn root(&self) -> &Path {
         self.temporary.path()
     }
 
-    fn boot(&self) -> Descriptor {
+    pub(super) fn boot(&self) -> Descriptor {
         let boot = output_with_recovery(&mut cli_command(
             self.root(),
             &self.hmux,
@@ -98,19 +101,23 @@ impl Home {
         read_descriptor(self.root())
     }
 
-    /// `dure backend activate` as the app runs it: ended after its limit.
-    fn activate(&self) -> Output {
+    /// `dure backend activate` of the installation with `control_plane`.
+    pub(super) fn activation(&self, control_plane: &Path) -> Command {
         let mut command = cli_command(
             self.root(),
             &self.hmux,
             &["backend", "activate", "--backend", "local", "--json"],
         );
-        let mut child = command
-            .env("DURE_CONTROL_PLANE_BIN", &self.other)
+        command
+            .env("DURE_CONTROL_PLANE_BIN", control_plane)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// `dure backend activate` as the app runs it: ended after its limit.
+    pub(super) fn activate(&self) -> Output {
+        let mut child = self.activation(&self.other).spawn().unwrap();
         let deadline = Instant::now() + APP_ACTIVATION_LIMIT;
         while child.try_wait().unwrap().is_none() {
             if Instant::now() >= deadline {
@@ -134,13 +141,13 @@ impl Home {
         )
     }
 
-    fn previous(&self) -> Value {
+    pub(super) fn previous(&self) -> Value {
         let (status, previous, _) = self.cli(&["backend", "previous", "--json"]);
         assert!(status.success(), "{previous}");
         previous
     }
 
-    fn end_previous(&self, process: &str) -> (Option<i32>, Value) {
+    pub(super) fn end_previous(&self, process: &str) -> (Option<i32>, Value) {
         let (status, outcome, progress) =
             self.cli(&["backend", "end-previous", "--process", process, "--json"]);
         // It says that it asks once more, and that it ends it only once it
@@ -153,7 +160,7 @@ impl Home {
             .collect::<Vec<_>>();
         let told = outcome["outcome"] != "refused" || outcome.get("signal").is_some();
         // One that is refused the start lock asks nothing.
-        let asked = outcome["reason"] != "starting";
+        let asked = !["starting", "ending"].contains(&outcome["reason"].as_str().unwrap_or(""));
         assert_eq!(
             stages,
             &["asking", "ending"][..usize::from(asked) + usize::from(told)],
@@ -174,7 +181,7 @@ impl Home {
         lock
     }
 
-    fn backend_files(&self, suffix: &str) -> Vec<String> {
+    pub(super) fn backend_files(&self, suffix: &str) -> Vec<String> {
         let mut names = fs::read_dir(self.root().join("backend"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -184,14 +191,14 @@ impl Home {
         names
     }
 
-    fn intent(&self, generation: &str) -> PathBuf {
+    pub(super) fn intent(&self, generation: &str) -> PathBuf {
         self.root()
             .join("backend/replacement-intents")
             .join(format!("{generation}.json"))
     }
 
     /// The run record of the process that serves now, and its file.
-    fn run_record(&self, process_id: i32) -> (PathBuf, Value) {
+    pub(super) fn run_record(&self, process_id: i32) -> (PathBuf, Value) {
         fs::read_dir(self.root().join("backend/hub-runs"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -248,6 +255,59 @@ fn failed_checks(previous: &Value) -> Vec<&str> {
         .filter(|check| check["ok"] == false)
         .map(|check| check["check"].as_str().unwrap())
         .collect()
+}
+
+// The removal of this computer's backend tells it to stop, and it hung: nothing
+// takes its place, so only its own record leads here.
+#[test]
+fn a_hung_backend_that_a_removal_told_to_stop_can_be_ended() {
+    let _fixture = process_fixture_lock();
+    let home = Home::new("dure-hung-removal-");
+    let owner = home.boot();
+    let mut paused = PausedBackend::pause(owner.process_id);
+    let record = home.root().join("backend/removal.json");
+    let descriptor = fs::metadata(home.root().join("backend/control-plane.json")).unwrap();
+    let file = format!("{}:{}", descriptor.ino(), descriptor.ctime());
+    let told = |generation: &str, descriptor: &str| {
+        let removal = json!({
+            "schemaVersion": 1,
+            "generation": generation,
+            "descriptor": descriptor,
+            "stopped": false
+        });
+        fs::write(&record, removal.to_string()).unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    assert_eq!(home.previous()["state"], "none");
+    // The record of an earlier backend's removal says nothing of this one.
+    told(&format!("local-v1-{}", "0".repeat(32)), &file);
+    assert_eq!(home.previous()["state"], "none");
+    // Nor that of an earlier process at the same generation.
+    told(&owner.generation, "1:1");
+    assert_eq!(home.previous()["state"], "none");
+
+    told(&owner.generation, &file);
+    let shown = home.previous();
+    assert_eq!(shown["state"], "hung", "{shown}");
+    assert_eq!(shown["processId"], owner.process_id);
+    let (status, refused) = home.end_previous("linux-proc-start-v2:0:1");
+    assert_eq!((status, &refused["reason"]), (Some(1), &json!("changed")));
+    assert!(paused.runs());
+
+    let (status, ended) = home.end_previous(shown["process"].as_str().unwrap());
+    assert_eq!(
+        (status, &ended["outcome"]),
+        (Some(0), &json!("ended")),
+        "{ended}"
+    );
+    // Its lock is free a moment before the process is gone.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !exited(owner.process_id) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(exited(owner.process_id), "the hung backend still runs");
+    paused.ended = true;
+    assert_eq!(home.previous()["state"], "none");
 }
 
 // Before the switch: the owner hung, so nothing is switched, and the only way
@@ -349,7 +409,14 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
         // Asked for twice at the same moment, as by a second press or by the
         // app and a terminal: one acts, and the other says that it didn't.
         let second = scope.spawn(|| home.end_previous(process));
+        // Whoever looks meanwhile sees that one is under way.
+        let looked = scope.spawn(|| {
+            thread::sleep(Duration::from_secs(3));
+            home.previous()
+        });
         let first = home.end_previous(process);
+        let looked = looked.join().unwrap();
+        assert_eq!(looked["beingEnded"], true, "{looked}");
         let second = second.join().unwrap();
         let (ended, refused) = if first.0 == Some(0) {
             (first, second)
@@ -358,7 +425,7 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
         };
         assert_eq!(
             (refused.0, &refused.1["reason"], refused.1.get("signal")),
-            (Some(1), &json!("starting"), None),
+            (Some(1), &json!("ending"), None),
             "{refused:?}"
         );
         // A retry under way may still fail; the next one finishes the switch.
@@ -427,6 +494,16 @@ fn a_source_that_hangs_after_the_switch_is_ended_from_its_saved_descriptor() {
     let shown = home.previous();
     assert_eq!(shown["state"], "hung", "{shown}");
     assert_eq!(shown["processId"], source.process_id);
+    // An older CLI drops the intent because the source is silent. It holds its
+    // lock, so it is still there to be ended.
+    fs::remove_file(home.intent(&source.generation)).unwrap();
+    assert_eq!(home.previous()["process"], shown["process"]);
+    assert_waits_for_an_older_backend(&home.activate());
+    // The successor writes it again when it next asks the source to stop: after
+    // its longest pause and an answer's time at the latest.
+    until(Duration::from_secs(80), "the intent, written again", || {
+        home.intent(&source.generation).exists().then_some(())
+    });
     // It comes back once it was told to stop, and SIGTERM ends it.
     let trail = root.join(format!("backend/service.{}.ended.json", source.generation));
     let (status, ended) = thread::scope(|scope| {
@@ -639,6 +716,16 @@ fn a_process_is_not_ended_unless_every_check_holds() {
     fs::write(&descriptor_path, &originals[0]).unwrap();
     fs::write(&record_path, record.to_string().as_bytes()).unwrap();
     assert_eq!(home.previous()["state"], "hung");
+    // Its replacement waits for it without its lock file too, so it is shown.
+    let lock = root.join(format!("backend/service.{}.lock", owner.generation));
+    let aside = root.join("lock-aside");
+    fs::rename(&lock, &aside).unwrap();
+    let shown = home.previous();
+    assert_eq!(shown["state"], "unverified", "{shown}");
+    assert_eq!(failed_checks(&shown), ["lock"], "{shown}");
+    let (_, refused) = home.end_previous(&process);
+    assert_eq!(refused["reason"], "unverified", "{refused}");
+    fs::rename(&aside, &lock).unwrap();
 
     stop_owned_service(decoy_home.root(), &decoy);
     stop_staged_backends(root);

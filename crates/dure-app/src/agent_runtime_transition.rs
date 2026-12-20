@@ -12,8 +12,8 @@ use crate::domain_store::validate_token;
 use crate::{
     AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
     AgentInteractionBindingV1, AgentInteractionProfileV1, AgentSpawnEffortSelectionV1,
-    AgentSpawnModelSelectionV1, DomainStoreErrorV1, DomainStoreFuture, OperationIdV1, ProviderIdV1,
-    ProviderPermissionModeV1,
+    AgentSpawnModelSelectionV1, AgentTurnFailureReasonV1, DomainStoreErrorV1, DomainStoreFuture,
+    OperationIdV1, ProviderIdV1, ProviderPermissionModeV1,
 };
 
 mod advance;
@@ -190,6 +190,26 @@ pub struct AgentRuntimeSelectionV1 {
 }
 
 impl AgentRuntimeSelectionV1 {
+    /// Whether moving this Chat selection to the target changes only its
+    /// model and effort, each to a named value, on the same account and with
+    /// the same permissions ([`AgentRuntimeTransitionIntentV1::changes_only_turn_settings`]).
+    pub fn changes_only_turn_settings_to(
+        &self,
+        target_interaction_profile: AgentInteractionProfileV1,
+        target_execution_profile: &AgentExecutionProfileV1,
+        launch: &AgentRuntimeLaunchSelectionV1,
+        permission_mode: &ProviderPermissionModeV1,
+    ) -> bool {
+        let structured = AgentInteractionProfileV1::StructuredProtocol;
+        self.interaction_profile == structured
+            && target_interaction_profile == structured
+            && &self.execution_profile == target_execution_profile
+            && &self.permission_mode == permission_mode
+            && (launch.model.is_some() || launch.model == self.model)
+            && (launch.effort.is_some() || launch.effort == self.effort)
+            && (launch.model != self.model || launch.effort != self.effort)
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         if self.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
             return Err(invalid(
@@ -457,6 +477,7 @@ pub use scheduled_prompts::{
 };
 mod stop_policy;
 pub use stop_policy::AgentRuntimeSourceStopPolicyV1;
+mod stopped_turn;
 
 /// Fully admitted, non-secret replacement intent. The complete target profile
 /// is immutable, so one transition may replace interaction, credentials, and
@@ -487,6 +508,13 @@ pub struct AgentRuntimeTransitionIntentV1 {
     /// stop ends a provider that still holds exactly these, or nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_scheduled_prompts: Option<Vec<AgentRuntimeScheduledPromptV1>>,
+    /// Present when the source's turn had stopped at its account's limit or
+    /// expired sign-in and this restart moves its conversation, in a terminal
+    /// session or a Chat, to another account: why the turn stopped. The
+    /// target continues it, told by the commit or, for a move automatic
+    /// recovery made, by recovery's own prompt (#2790).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues_turn_stopped_by: Option<AgentTurnFailureReasonV1>,
     pub requested_at_ms: i64,
 }
 
@@ -539,6 +567,7 @@ impl AgentRuntimeTransitionIntentV1 {
             &self.source_authority,
             self.workspace_move.is_some(),
         )?;
+        stopped_turn::validate_continued_turn(self)?;
         exact_execution_profile(&self.target_execution_profile)?;
         if let Some(movement) = &self.workspace_move {
             movement.source_agent.validate()?;
@@ -568,17 +597,6 @@ impl AgentRuntimeTransitionIntentV1 {
                     "invalid conversation workspace handoff",
                 ));
             }
-        }
-        // Each account of such a provider keeps its conversations in its own
-        // folder, so a conversation never follows its agent to another one.
-        if self.moves_account()
-            && self.provider_conversation_ref.as_option().is_some()
-            && crate::provider_keeps_conversations_on_account_v1(self.source.provider_id.as_str())
-        {
-            return Err(invalid(
-                "targetExecutionProfile",
-                "account_switch_conversation_stays: this provider keeps a conversation on the account it started on",
-            ));
         }
         let profile_changed = self.source.interaction_profile != self.target_interaction_profile;
         let execution_changed = self.source.execution_profile != self.target_execution_profile;
@@ -635,6 +653,27 @@ impl AgentRuntimeTransitionIntentV1 {
         effective.model != self.source.model
             || effective.effort != self.source.effort
             || self.effective_permission_mode() != self.source.permission_mode
+    }
+
+    /// Whether this intent changes only the model and effort of a structured
+    /// conversation, on the same account and with the same permissions: what
+    /// a runtime that takes them with each turn applies without a restart
+    /// ([`AgentRuntimeTransitionRecordV1::committed_in_place`]). Each changed
+    /// value must be named. A move back to Auto is not such a change, since a
+    /// turn that names no value keeps the one the conversation runs at.
+    pub fn changes_only_turn_settings(&self) -> bool {
+        matches!(
+            self.source_authority,
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+        ) && self.source_stop_policy.is_preserve()
+            && self.workspace_move.is_none()
+            && self.pending_scheduled_prompts.is_none()
+            && self.source.changes_only_turn_settings_to(
+                self.target_interaction_profile,
+                &self.target_execution_profile,
+                &self.effective_launch_selection(),
+                &self.effective_permission_mode(),
+            )
     }
 
     pub fn target_selection_at(
@@ -829,12 +868,19 @@ fn zero_rejections(value: &u32) -> bool {
     *value == 0
 }
 
+/// The journal revision of a transition that went from admitted through a
+/// stopped source and a started target to committed, with nothing repaired.
+const COMPLETED_JOURNAL_REVISION: i64 = 4;
+
 impl AgentRuntimeTransitionRecordV1 {
     pub fn admitted(intent: AgentRuntimeTransitionIntentV1) -> Result<Self, DomainStoreErrorV1> {
         Self::admitted_with_activation(intent, None)
     }
 
-    fn admitted_with_activation(
+    /// Admits `intent` with its target started at once (`None`) or deferred
+    /// ([`AgentRuntimeDeferredTargetV1`]). Only a target that waits for a
+    /// wake, or wakes after its stop, can be admitted.
+    pub fn admitted_with_activation(
         intent: AgentRuntimeTransitionIntentV1,
         deferred_target: Option<AgentRuntimeDeferredTargetV1>,
     ) -> Result<Self, DomainStoreErrorV1> {
@@ -860,6 +906,61 @@ impl AgentRuntimeTransitionRecordV1 {
         };
         record.validate()?;
         Ok(record)
+    }
+
+    /// Records a change of the turn settings that the source's own runtime
+    /// took without a restart ([`AgentRuntimeTransitionIntentV1::changes_only_turn_settings`]):
+    /// written in one step, committed, with the source runtime itself as its
+    /// target. It carries the journal revision of a transition completed
+    /// without repair, so every backend, an older one too, reads it as one.
+    /// The store moves the selection in the same transaction.
+    pub fn committed_in_place(
+        intent: AgentRuntimeTransitionIntentV1,
+    ) -> Result<Self, DomainStoreErrorV1> {
+        let requested_at_ms = intent.requested_at_ms;
+        let target_authority = Some(intent.source_authority.clone());
+        let record = Self {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            intent,
+            state: AgentRuntimeTransitionStateV1::Committed,
+            deferred_target: None,
+            target_authority,
+            target_workspace: None,
+            target_launch_idempotency_key: None,
+            replacement_authority: None,
+            replacement_workspace: None,
+            target_failure: None,
+            last_repair_operation_id: None,
+            predecessor_operation_id: None,
+            superseded_by_operation_id: None,
+            journal_revision: COMPLETED_JOURNAL_REVISION,
+            post_start_rejections: 0,
+            created_at_ms: requested_at_ms,
+            updated_at_ms: requested_at_ms,
+        };
+        record.validate()?;
+        Ok(record)
+    }
+
+    /// Whether this record is a change of turn settings committed in place
+    /// ([`Self::committed_in_place`]), the one journal that never stopped its
+    /// source.
+    pub fn is_committed_in_place(&self) -> bool {
+        self.state == AgentRuntimeTransitionStateV1::Committed
+            && self.journal_revision == COMPLETED_JOURNAL_REVISION
+            && self.target_authority.as_ref() == Some(&self.intent.source_authority)
+            && self.intent.changes_only_turn_settings()
+            && self.deferred_target.is_none()
+            && self.target_workspace.is_none()
+            && self.target_launch_idempotency_key.is_none()
+            && self.replacement_authority.is_none()
+            && self.replacement_workspace.is_none()
+            && self.target_failure.is_none()
+            && self.last_repair_operation_id.is_none()
+            && self.predecessor_operation_id.is_none()
+            && self.superseded_by_operation_id.is_none()
+            && self.post_start_rejections == 0
+            && self.updated_at_ms == self.created_at_ms
     }
 
     /// Admits an explicit successor after another durable lifecycle operation
@@ -1501,13 +1602,14 @@ mod tests {
             workspace_move: None,
             requested_at_ms: 110,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         }
     }
 
-    /// Each Antigravity account keeps its conversations in its own folder:
-    /// a conversation stays on its account, while another provider's moves.
+    /// Antigravity's account folders share their conversations, so one moves
+    /// with its agent to another account as any provider's does (#2046).
     #[test]
-    fn an_antigravity_conversation_never_moves_to_another_account() {
+    fn an_antigravity_conversation_moves_to_another_account() {
         let mut plan = intent();
         plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
         plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
@@ -1516,11 +1618,8 @@ mod tests {
         };
         plan.validate().unwrap();
         plan.source.provider_id = ProviderIdV1::new("antigravity").unwrap();
-        let refused = plan.validate().unwrap_err();
-        assert!(
-            format!("{refused:?}").contains("account_switch_conversation_stays"),
-            "{refused:?}"
-        );
+        plan.validate().unwrap();
+        assert!(plan.moves_account());
         // A launch-selection change on the same account still applies.
         let mut same_account = plan.clone();
         same_account.target_execution_profile = same_account.source.execution_profile.clone();
@@ -1568,6 +1667,164 @@ mod tests {
         assert!(AgentRuntimeTransitionRecordV1::admitted_deferred(plan).is_err());
     }
 
+    /// A hibernation that wakes after its stop holds that state only while
+    /// admitted. Its stop records today's wait, and the one wake its own
+    /// identity names turns it into today's `requested`. A retry of that stop
+    /// reads the woken record as its replay; a person's wake never does.
+    #[test]
+    fn a_wake_after_stop_lives_only_until_the_stop_is_recorded() {
+        let mut plan = intent();
+        plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+        let admitted = AgentRuntimeTransitionRecordV1::admitted_with_activation(
+            plan.clone(),
+            Some(AgentRuntimeDeferredTargetV1::WakeAfterStop),
+        )
+        .unwrap();
+        assert!(admitted.target_is_deferred());
+        assert!(!admitted.is_dormant());
+        assert_eq!(
+            serde_json::to_value(&admitted).unwrap()["deferredTarget"],
+            serde_json::json!({"state": "wake_after_stop"})
+        );
+        assert!(
+            AgentRuntimeTransitionRecordV1::admitted_with_activation(
+                plan.clone(),
+                Some(AgentRuntimeDeferredTargetV1::Requested {
+                    operation_id: OperationIdV1::new("wake-1").unwrap(),
+                    requested_at_ms: 110,
+                }),
+            )
+            .is_err()
+        );
+        let advance = |current: &AgentRuntimeTransitionRecordV1,
+                       expected_journal_revision: i64,
+                       step: AgentRuntimeTransitionAdvanceV1| {
+            advance_agent_runtime_transition_v1(
+                current,
+                &AgentRuntimeTransitionAdvanceRequestV1 {
+                    schema_version: 1,
+                    operation_id: plan.operation_id.clone(),
+                    expected_journal_revision,
+                    advance: step,
+                    advanced_at_ms: 120,
+                },
+            )
+        };
+
+        let retained = advance(
+            &admitted,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+        )
+        .unwrap();
+        assert_eq!(
+            retained.deferred_target,
+            Some(AgentRuntimeDeferredTargetV1::Waiting)
+        );
+        let stopped =
+            advance(&admitted, 1, AgentRuntimeTransitionAdvanceV1::SourceStopped).unwrap();
+        assert_eq!(
+            (stopped.journal_revision, stopped.deferred_target.clone()),
+            (2, Some(AgentRuntimeDeferredTargetV1::Waiting))
+        );
+        for mut kept in [retained, stopped.clone()] {
+            kept.deferred_target = Some(AgentRuntimeDeferredTargetV1::WakeAfterStop);
+            assert!(kept.validate().is_err(), "{:?}", kept.state);
+        }
+
+        let wake = stopped.wake_after_stop(120).unwrap();
+        assert_eq!(wake.expected_journal_revision, 2);
+        assert_eq!(
+            wake.wake_operation_id,
+            admitted.wake_after_stop(130).unwrap().wake_operation_id,
+            "the wake follows from the transition, not from a caller"
+        );
+        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken) =
+            authorize_agent_runtime_transition_wake_v1(&stopped, &wake).unwrap()
+        else {
+            panic!("the stop's own wake must authorize");
+        };
+        assert_eq!(woken.journal_revision, 3);
+        assert!(woken.permits_target_effects());
+        assert_eq!(
+            advance(&woken, 1, AgentRuntimeTransitionAdvanceV1::SourceStopped).unwrap(),
+            woken,
+            "a retried stop finds its own wake as the replay"
+        );
+        // A journal a repair moved on two revisions later is no such replay.
+        let parked = advance(
+            &woken,
+            3,
+            AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                replacement_workspace: None,
+                failure: AgentRuntimeTargetFailureV1::new(
+                    AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
+                    "claude_credential_unavailable",
+                )
+                .unwrap(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
+            },
+        )
+        .unwrap();
+        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(repaired) =
+            authorize_agent_runtime_transition_repair_v1(
+                &parked,
+                &AgentRuntimeTransitionRepairRequestV1 {
+                    schema_version: 1,
+                    operation_id: parked.intent.operation_id.clone(),
+                    expected_journal_revision: parked.journal_revision,
+                    repair_operation_id: OperationIdV1::new("runtime-repair-1").unwrap(),
+                    repaired_at_ms: 120,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("the first exact repair must authorize");
+        };
+        assert_eq!(
+            (repaired.state, repaired.journal_revision),
+            (AgentRuntimeTransitionStateV1::SourceStopped, 5)
+        );
+        assert!(matches!(
+            advance(&repaired, 3, AgentRuntimeTransitionAdvanceV1::SourceStopped),
+            Err(DomainStoreErrorV1::RevisionConflict { .. })
+        ));
+
+        let mut asked = wake.clone();
+        asked.wake_operation_id = OperationIdV1::new("wake-a-person-asked-for").unwrap();
+        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken_by_hand) =
+            authorize_agent_runtime_transition_wake_v1(&stopped, &asked).unwrap()
+        else {
+            panic!("a wake of the dormant record must authorize");
+        };
+        assert!(matches!(
+            advance(
+                &woken_by_hand,
+                1,
+                AgentRuntimeTransitionAdvanceV1::SourceStopped
+            ),
+            Err(DomainStoreErrorV1::RevisionConflict { .. })
+        ));
+    }
+
+    /// An idle hibernation never ends scheduled prompts. Only one that wakes
+    /// after its stop, a restart someone asked for, may.
+    #[test]
+    fn only_a_hibernation_that_wakes_after_its_stop_holds_scheduled_prompts() {
+        let mut plan = intent();
+        plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+        plan.pending_scheduled_prompts = Some(vec![
+            AgentRuntimeScheduledPromptV1::new("e5a8992b", Some("41 * * * *".into()), true)
+                .unwrap(),
+        ]);
+        assert!(AgentRuntimeTransitionRecordV1::admitted_deferred(plan.clone()).is_err());
+        AgentRuntimeTransitionRecordV1::admitted_with_activation(
+            plan,
+            Some(AgentRuntimeDeferredTargetV1::WakeAfterStop),
+        )
+        .unwrap();
+    }
+
     /// Only a requested restart of a terminal session in place may end a
     /// provider that holds scheduled prompts; every other intent keeps its
     /// old shape.
@@ -1611,6 +1868,106 @@ mod tests {
         twice.pending_scheduled_prompts = Some(vec![scheduled.clone(), scheduled]);
         for refused in [observed, discarding, twice] {
             assert!(refused.validate().is_err(), "{refused:?}");
+        }
+    }
+
+    /// A requested move to another account continues the turn its account
+    /// stopped, from and into a terminal session or a Chat, and only a turn
+    /// another account can continue (#2790); every other intent keeps its old
+    /// shape.
+    #[test]
+    fn a_move_to_another_account_continues_a_turn_its_account_stopped() {
+        let mut moved = intent();
+        moved.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+        moved.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account-home".into(),
+            credential_generation: Some("home-generation".into()),
+        };
+        assert!(
+            serde_json::to_value(&moved)
+                .unwrap()
+                .get("continuesTurnStoppedBy")
+                .is_none()
+        );
+        let mut from_chat = moved.clone();
+        from_chat.source.interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+        from_chat.source_authority = structured_authority();
+        for (source, target) in [
+            (&moved, AgentInteractionProfileV1::NativeCli),
+            (&moved, AgentInteractionProfileV1::StructuredProtocol),
+            (&from_chat, AgentInteractionProfileV1::StructuredProtocol),
+            (&from_chat, AgentInteractionProfileV1::NativeCli),
+        ] {
+            let mut kinds = source.clone();
+            kinds.target_interaction_profile = target;
+            for reason in [
+                AgentTurnFailureReasonV1::UsageLimit,
+                AgentTurnFailureReasonV1::RateLimit,
+                AgentTurnFailureReasonV1::AuthenticationFailed,
+            ] {
+                let continued = kinds.clone().continuing_turn_stopped_by(Some(reason));
+                assert_eq!(
+                    continued.continues_turn_stopped_by,
+                    Some(reason),
+                    "{target:?}"
+                );
+                continued.validate().unwrap();
+                let encoded = serde_json::to_value(&continued).unwrap();
+                assert_eq!(encoded["continuesTurnStoppedBy"], reason.as_token());
+                assert_eq!(
+                    serde_json::from_value::<AgentRuntimeTransitionIntentV1>(encoded).unwrap(),
+                    continued
+                );
+            }
+        }
+
+        // A renewed login of the same account is not a move.
+        let mut renewed = moved.clone();
+        renewed.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account-work".into(),
+            credential_generation: Some("credential-v2".into()),
+        };
+        let mut observed = moved.clone();
+        observed.source_stop_policy = AgentRuntimeSourceStopPolicyV1::PreserveObserved {
+            runtime_revision: 3,
+            observed_through_output_seq: 9,
+        };
+        // The policy drops each when the intent is made. A stored one that
+        // carries the field anyway stays readable, so a later change to the
+        // policy never hides a recorded switch; only a project move has the
+        // wrong shape (agent_runtime_transition_tests::workspace_move).
+        for (case, other, reason) in [
+            (
+                "full context",
+                moved.clone(),
+                AgentTurnFailureReasonV1::ContextWindowExceeded,
+            ),
+            (
+                "provider error",
+                moved,
+                AgentTurnFailureReasonV1::ProviderError,
+            ),
+            (
+                "renewed login",
+                renewed,
+                AgentTurnFailureReasonV1::RateLimit,
+            ),
+            (
+                "observed stop",
+                observed,
+                AgentTurnFailureReasonV1::RateLimit,
+            ),
+        ] {
+            let mut forced = other.clone().continuing_turn_stopped_by(Some(reason));
+            assert_eq!(forced.continues_turn_stopped_by, None, "{case}");
+            forced.continues_turn_stopped_by = Some(reason);
+            forced.validate().unwrap();
+            let stored = serde_json::to_value(&forced).unwrap();
+            assert_eq!(
+                serde_json::from_value::<AgentRuntimeTransitionIntentV1>(stored).unwrap(),
+                forced,
+                "{case}"
+            );
         }
     }
 
@@ -1952,6 +2309,118 @@ mod tests {
             serde_json::to_value(target).unwrap()["effort"],
             serde_json::json!("xhigh")
         );
+    }
+
+    /// A Chat's pick of another model and effort, on its own account and
+    /// runtime.
+    fn turn_settings_intent() -> AgentRuntimeTransitionIntentV1 {
+        let mut change = intent();
+        change.source.interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+        change.source_authority = structured_authority();
+        change.target_interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+        change.target_execution_profile = change.source.execution_profile.clone();
+        change.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+            model: Some(AgentSpawnModelSelectionV1::parse("gpt-5.4").unwrap()),
+            effort: Some(AgentSpawnEffortSelectionV1::parse("high").unwrap()),
+            permission_mode: None,
+        });
+        change
+    }
+
+    #[test]
+    fn a_change_of_turn_settings_commits_in_place_as_a_completed_transition() {
+        let change = turn_settings_intent();
+        assert!(change.changes_only_turn_settings());
+
+        let record = AgentRuntimeTransitionRecordV1::committed_in_place(change.clone()).unwrap();
+
+        assert_eq!(record.state, AgentRuntimeTransitionStateV1::Committed);
+        // What an older backend's history check asks of a completed
+        // transition: it reads this one as such.
+        assert_eq!(record.journal_revision, 4);
+        assert!(record.last_repair_operation_id.is_none());
+        assert_eq!(
+            record.target_authority.as_ref(),
+            Some(&change.source_authority)
+        );
+        assert!(record.is_committed_in_place());
+        let target = record
+            .intent
+            .target_selection_at(record.updated_at_ms)
+            .unwrap();
+        assert_eq!(target.revision, 2);
+        assert_eq!(
+            serde_json::to_value(&target).unwrap()["model"],
+            serde_json::json!("gpt-5.4")
+        );
+        let stored: AgentRuntimeTransitionRecordV1 =
+            serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+        stored.validate().unwrap();
+    }
+
+    #[test]
+    fn only_named_turn_settings_on_the_same_runtime_commit_in_place() {
+        let in_place = |change: AgentRuntimeTransitionIntentV1| {
+            change.changes_only_turn_settings()
+                && AgentRuntimeTransitionRecordV1::committed_in_place(change).is_ok()
+        };
+        let high = || Some(AgentSpawnEffortSelectionV1::parse("high").unwrap());
+
+        let mut effort_alone = turn_settings_intent();
+        effort_alone.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+            model: None,
+            effort: high(),
+            permission_mode: None,
+        });
+        assert!(in_place(effort_alone), "the model stays as it runs");
+
+        let mut back_to_auto = turn_settings_intent();
+        back_to_auto.source.model = Some(AgentSpawnModelSelectionV1::parse("gpt-5.5").unwrap());
+        back_to_auto.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+            model: None,
+            effort: high(),
+            permission_mode: None,
+        });
+        assert!(!in_place(back_to_auto), "a turn can't name Auto");
+
+        let mut permissions = turn_settings_intent();
+        permissions
+            .target_launch_selection
+            .as_mut()
+            .unwrap()
+            .permission_mode = Some(ProviderPermissionModeV1::AutoEdit);
+        assert!(!in_place(permissions));
+
+        let mut account = turn_settings_intent();
+        account.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account-home".into(),
+            credential_generation: Some("credential-v1".into()),
+        };
+        assert!(!in_place(account));
+
+        let mut terminal = turn_settings_intent();
+        terminal.source = native_selection();
+        terminal.source_authority = native_authority();
+        assert!(!in_place(terminal));
+
+        let mut unchanged = turn_settings_intent();
+        unchanged.target_launch_selection = None;
+        assert!(!in_place(unchanged));
+    }
+
+    #[test]
+    fn a_completed_transition_to_another_runtime_is_not_in_place() {
+        let mut elsewhere =
+            AgentRuntimeTransitionRecordV1::committed_in_place(turn_settings_intent()).unwrap();
+        let Some(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) =
+            elsewhere.target_authority.as_mut()
+        else {
+            unreachable!();
+        };
+        binding.binding_revision = 2;
+
+        elsewhere.validate().unwrap();
+        assert!(!elsewhere.is_committed_in_place());
     }
 
     #[test]

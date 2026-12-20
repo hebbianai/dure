@@ -59,6 +59,11 @@ fn runtime_lifecycle_is_fully_advertised() {
     for operation in [
         "agent_runtime.inspect",
         "agent_runtime.hibernate",
+        // One request stops an Agent and starts it again on the same
+        // conversation, such as after an update.
+        "agent_runtime.hibernate.wake_after_stop.v1",
+        // That restart can wait for an Agent's scheduled tasks.
+        "agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1",
         "agent_runtime.idle.configure",
         "agent_runtime.idle.inspect",
         "agent_runtime.wake",

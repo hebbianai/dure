@@ -10,6 +10,12 @@ use super::*;
 )]
 pub enum AgentRuntimeDeferredTargetV1 {
     Waiting,
+    /// One request stops the source and wakes it on the same conversation,
+    /// or fresh when it never had one (`wakeAfterStop`). Only an admitted
+    /// journal holds it: the write that records the stop grants the wake, so
+    /// it is `Requested` from then on, and a retained source, or a wake the
+    /// store refuses, leaves `Waiting`.
+    WakeAfterStop,
     Requested {
         operation_id: OperationIdV1,
         requested_at_ms: i64,
@@ -29,8 +35,39 @@ impl AgentRuntimeTransitionRecordV1 {
     pub fn target_is_deferred(&self) -> bool {
         matches!(
             self.deferred_target,
-            Some(AgentRuntimeDeferredTargetV1::Waiting)
+            Some(
+                AgentRuntimeDeferredTargetV1::Waiting | AgentRuntimeDeferredTargetV1::WakeAfterStop
+            )
         )
+    }
+
+    /// The wake that the stop of a journal admitted with
+    /// [`AgentRuntimeDeferredTargetV1::WakeAfterStop`] grants, once `self`
+    /// records that stop. It follows from the transition's own identity, so
+    /// no client names it and a replayed stop recognises it.
+    pub fn wake_after_stop(
+        &self,
+        woken_at_ms: i64,
+    ) -> Result<AgentRuntimeTransitionWakeRequestV1, DomainStoreErrorV1> {
+        Ok(AgentRuntimeTransitionWakeRequestV1 {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            operation_id: self.intent.operation_id.clone(),
+            expected_journal_revision: self.journal_revision,
+            wake_operation_id: wake_after_stop_operation_id(&self.intent.operation_id)?,
+            woken_at_ms,
+        })
+    }
+
+    /// The source stopped and its own stop granted the wake, and nothing has
+    /// happened to the journal since: no repair moved it on.
+    #[must_use]
+    pub(super) fn woken_by_its_stop(&self) -> bool {
+        self.state == AgentRuntimeTransitionStateV1::SourceStopped
+            && self.last_repair_operation_id.is_none()
+            && matches!(&self.deferred_target,
+                Some(AgentRuntimeDeferredTargetV1::Requested { operation_id, .. })
+                    if wake_after_stop_operation_id(&self.intent.operation_id)
+                        .is_ok_and(|derived| derived == *operation_id))
     }
 
     /// The source has stopped and no replacement effect has been authorized.
@@ -86,8 +123,9 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
                 },
             ) if source == target
         ));
+    // A target with no conversation starts fresh: a restart of an Agent
+    // never given a message. Admission alone decides which sources may.
     if !intent.source_stop_policy.requires_idle()
-        || intent.provider_conversation_ref.as_option().is_none()
         || intent.source.interaction_profile != intent.target_interaction_profile
         || !execution_preserved
         || intent.launch_selection_changed()
@@ -95,18 +133,35 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
     {
         return Err(invalid(
             "deferredTarget",
-            "must preserve the exact resumable source profile",
+            "must preserve the exact source profile",
+        ));
+    }
+    // Only a restart someone asked for may end a provider that holds
+    // scheduled prompts; an idle hibernation never does.
+    if record.state == AgentRuntimeTransitionStateV1::Admitted
+        && intent.pending_scheduled_prompts.is_some()
+        && activation != &AgentRuntimeDeferredTargetV1::WakeAfterStop
+    {
+        return Err(invalid(
+            "deferredTarget",
+            "only a hibernation that wakes after its stop may end scheduled prompts",
         ));
     }
     match activation {
-        AgentRuntimeDeferredTargetV1::Waiting => {
-            if !matches!(
-                record.state,
-                AgentRuntimeTransitionStateV1::Admitted
-                    | AgentRuntimeTransitionStateV1::SourceRetained
-                    | AgentRuntimeTransitionStateV1::SourceStopped
-                    | AgentRuntimeTransitionStateV1::Superseded
-            ) || record.last_repair_operation_id.is_some()
+        AgentRuntimeDeferredTargetV1::Waiting | AgentRuntimeDeferredTargetV1::WakeAfterStop => {
+            let state_holds_it = if activation == &AgentRuntimeDeferredTargetV1::Waiting {
+                matches!(
+                    record.state,
+                    AgentRuntimeTransitionStateV1::Admitted
+                        | AgentRuntimeTransitionStateV1::SourceRetained
+                        | AgentRuntimeTransitionStateV1::SourceStopped
+                        | AgentRuntimeTransitionStateV1::Superseded
+                )
+            } else {
+                record.state == AgentRuntimeTransitionStateV1::Admitted
+            };
+            if !state_holds_it
+                || record.last_repair_operation_id.is_some()
                 || record.target_failure.is_some()
                 || record.replacement_authority.is_some()
             {
@@ -138,6 +193,20 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
         }
     }
     Ok(())
+}
+
+fn wake_after_stop_operation_id(
+    operation_id: &OperationIdV1,
+) -> Result<OperationIdV1, DomainStoreErrorV1> {
+    let digest = Sha256::digest(
+        format!(
+            "dure-agent-runtime-wake-after-stop/v1\0{}",
+            operation_id.as_str()
+        )
+        .as_bytes(),
+    );
+    OperationIdV1::new(format!("runtime-wake-{digest:x}"))
+        .map_err(|_| invalid("wakeOperationId", "derived wake identity is invalid"))
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

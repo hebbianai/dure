@@ -5,7 +5,7 @@ description: "选择 Basic 或 Beta 界面，并找到字体、语言、账户�
 
 import { ProductFigure } from "/snippets/app-capture.jsx";
 
-点击侧栏齿轮打开 **Settings**。在 **General → Interface mode** 中选择 **Basic** 或 **Beta**。Basic 只保留核心控件；Beta 显示全部内容，包括 **Terminal**、**Mobile**、**Shortcuts**、**Data locations** 和 **macOS permissions** 页面。
+点击侧栏齿轮打开 **Settings**。在 **General → Interface mode** 中选择 **Basic** 或 **Beta**。Basic 只保留核心控件；Beta 显示全部内容，包括 **Terminal**、**Shortcuts**、**Data locations** 和 **macOS permissions** 页面。
 
 ## 找到需要的设置
 
@@ -19,7 +19,7 @@ import { ProductFigure } from "/snippets/app-capture.jsx";
 | CLI 检测与提供商准备 | Agent CLI |
 | Dure CLI 与集成准备 | Agent tooling |
 | 主题、配色、终端字体和行高 | Appearance |
-| 顶部栏 Claude/Codex 使用量指示器 | Appearance → Status bar |
+| 顶部栏中各提供商的使用量指示器 | Appearance → Status bar |
 | 智能体提醒与声音 | Notifications |
 | 活动与本地提供商日志中的 token 使用量 | Stats and usage |
 | 匿名使用数据开关、诊断与反馈说明（[详情](/cn/privacy-and-telemetry)） | Privacy and telemetry |
@@ -46,7 +46,9 @@ Dure 关闭时，手机仍会列出这台电脑上的智能体，包括在此期
 
 - 已更改的文件、提交和拉取请求
 - 从手机启动智能体、切换账户或更改设置
-- SSH 服务器上的智能体，但手机通过自己的 SSH 连接访问的部分除外（见下文）
+- SSH 服务器上的智能体，但它们的终端以及手机通过自己的 SSH 连接访问的部分除外（见下文）
+
+Dure 关闭时，手机仍可通过这台电脑列出侧栏中 SSH 服务器上的会话并打开终端。使用密码登录或需要 RSA 密钥的服务器需要打开 Dure。
 
 手机可能会列出侧栏中没有的智能体，例如 Dure 关闭时从终端启动的智能体。
 

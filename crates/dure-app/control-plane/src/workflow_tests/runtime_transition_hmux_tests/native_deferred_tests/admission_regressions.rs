@@ -94,6 +94,7 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
         workspace_move: None,
         requested_at_ms: selection.updated_at_ms + 1,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     state
         .store
@@ -117,9 +118,14 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
             .unwrap(),
     );
     let original = hmux.session(&source);
-    call(&state, "hibernate", &prior_attempt, prior.clone())
-        .await
-        .unwrap();
+    // The retained attempt answers its replay as retained, and stops nothing.
+    assert_eq!(
+        call(&state, "hibernate", &prior_attempt, prior.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "agent_runtime_source_retained"
+    );
     assert_eq!(hmux.requests().len(), 1);
     let conflict = call(&state, "hibernate", &prior_attempt, fresh.clone())
         .await
@@ -166,8 +172,9 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
     assert_eq!(
         call(&state, "hibernate", &prior_attempt, prior)
             .await
-            .unwrap(),
-        awake
+            .unwrap_err()
+            .code,
+        "agent_runtime_source_retained"
     );
     assert_eq!(
         hmux.requests().len(),

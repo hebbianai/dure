@@ -9,7 +9,9 @@ use dure_team::policy::{RelationRow, Subject};
 use dure_team::resource::{ResourceRef, Scope};
 use rusqlite::{Connection, params};
 
+use crate::agent;
 use crate::error::StoreError;
+use crate::home;
 use crate::member;
 use crate::row::{self, bound};
 use crate::statement as sql;
@@ -148,12 +150,10 @@ impl Writer<'_> {
             // the rest of what was stored.
             Change::Alert(_) => Ok(()),
 
-            Change::AddAgent { .. } | Change::SetManagers { .. } => {
-                Err(StoreError::NotKept("agents"))
-            }
-            Change::AddDelivery(_) | Change::SettleDelivery { .. } => {
-                Err(StoreError::NotKept("deliveries"))
-            }
+            Change::AddAgent { .. }
+            | Change::SetManagers { .. }
+            | Change::AddDelivery(_)
+            | Change::SettleDelivery { .. } => agent::write(self.connection, change),
             Change::PutUpload(_) | Change::DropUpload { .. } => Err(StoreError::NotKept("files")),
             Change::SetNotifications { .. } | Change::Mute { .. } => {
                 Err(StoreError::NotKept("notification choices"))
@@ -227,7 +227,11 @@ impl Writer<'_> {
         if !message.attachments.is_empty() {
             return Err(StoreError::NotKept("files"));
         }
-        let place = params![message.conversation.as_str(), bound(message.seq)];
+        let place = params![
+            message.conversation.as_str(),
+            bound(message.seq),
+            message.created_at_ms
+        ];
         sql::MOVE_LAST_SEQ.write_one(self.connection, place)?;
         if let Some(root) = message.thread_root {
             let root = params![message.conversation.as_str(), bound(root)];
@@ -275,7 +279,9 @@ impl Writer<'_> {
         }
         let signed = signed.map(row::json).transpose()?;
         let values = params![conversation.as_str(), bound(seq), deleted_at_ms, signed];
-        sql::DELETE_MESSAGE.write_one(self.connection, values)
+        sql::DELETE_MESSAGE.write_one(self.connection, values)?;
+        agent::forget_text(self.connection, conversation, seq)?;
+        home::forget_text(self.connection, conversation, seq)
     }
 
     /// Appends what happened, and drops what no watcher goes on from any more.

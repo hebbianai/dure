@@ -1,3 +1,4 @@
+import { pageWork, type PageWorkSnapshot, parsePageWork } from "./pageWork";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { isRecord } from "@/lib/payloadGuards";
 import { terminalInputLatency } from "@/lib/terminal/interaction/terminalInputLatency";
@@ -20,6 +21,7 @@ export interface WindowTerminalInputDiagnostics {
 	generatedAtMs: number;
 	latestSampleAgeMs: number | null;
 	eventLoopLag: WindowEventLoopLagSnapshot;
+	pageWork?: PageWorkSnapshot;
 	terminalInput: WorkspacePerformanceReport["terminalInput"];
 }
 
@@ -81,6 +83,7 @@ export function parseWindowTerminalInputResponse(
 	) {
 		return undefined;
 	}
+	const work = parsePageWork(sample.pageWork);
 	return {
 		requestId: value.requestId,
 		sample: {
@@ -97,12 +100,13 @@ export function parseWindowTerminalInputResponse(
 				recentP95Ms: eventLoopLag.recentP95Ms as number | null,
 				recentMaxMs: eventLoopLag.recentMaxMs as number | null,
 			},
+			...(work && { pageWork: work }),
 			terminalInput,
 		},
 	};
 }
 
-/** Reads only the existing window-local exact trace and passive event-loop facts. */
+/** Reads window-local counters and timings without collecting rich diagnostics. */
 export async function readWindowTerminalInputDiagnostics(): Promise<WindowTerminalInputDiagnostics> {
 	const snapshot = terminalInputLatency.snapshot();
 	// Index access, not Array.at — tsconfig pins lib to ES2020.
@@ -115,6 +119,7 @@ export async function readWindowTerminalInputDiagnostics(): Promise<WindowTermin
 			? Math.max(0, performance.now() - latest.startedAt)
 			: null,
 		eventLoopLag: readWindowEventLoopLag(),
+		pageWork: pageWork.snapshot(performance.now()),
 		terminalInput: summarizeTerminalInputPerformance(snapshot),
 	};
 }

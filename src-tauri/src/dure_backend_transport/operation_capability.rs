@@ -8,8 +8,17 @@ struct BodyCapability {
     capability: &'static str,
 }
 
+/// What only the backend on this computer is asked: what it alone knows of a
+/// server's agents (#2823). No backend over SSH is checked for it.
+const ONLY_HERE: &str = "agent_manager.servers.v1";
+
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    BodyCapability {
+        operations: &["agent_manager.links", "agent_manager.choose"],
+        applies: |body| body.get("profileId").is_some(),
+        capability: ONLY_HERE,
+    },
     BodyCapability {
         operations: &["browser.resource"],
         applies: |body| {
@@ -39,6 +48,21 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["provider_recovery.get"],
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
+    },
+    // A restart that waits for an agent's scheduled tasks, as the automatic
+    // "Update agents" run asks; an older backend refuses the field. Before
+    // `wakeAfterStop`, which the same body carries: the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("scheduledWorkHolds").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1",
+    },
+    // A restart once the stop is recorded, the one request "Update agents"
+    // sends per agent (#2694); an older backend would only stop the agent.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("wakeAfterStop").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.v1",
     },
     // A backend that reads a gap's history also reads older history.
     BodyCapability {
@@ -197,6 +221,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .values()
         .map(String::as_str)
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
+        .filter(|capability| *capability != ONLY_HERE)
 }
 
 /// Capabilities whose newer forms the app asks for wherever the backend
@@ -316,17 +341,28 @@ mod tests {
                 "client_link.relay.ask",
                 "client_link.relay.put",
                 "client_link.relay.remove",
-                "client_link.runs",
+                "provider_credential_profile.clear_name",
+                "provider_credential_profile.rename",
+                "provider_credential_profile.servers.copy",
+                "provider_credential_profile.servers.list",
             ]
         );
         for operation in &local {
             assert!(!listed.screens.contains_key(*operation), "{operation}");
         }
+        // A copied server takes its token along, so a phone sends neither.
+        for operation in listed.app.keys() {
+            assert!(!operation.contains(".servers."), "{operation}");
+        }
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
+            super::ONLY_HERE,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",
+            "provider_credential_profile.clear_name.v1",
+            "provider_credential_profile.rename.v1",
+            "provider_credential_profile.servers.v1",
         ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
         }
@@ -387,7 +423,6 @@ mod tests {
             "client_link.consents",
             "client_link.consent.remove",
             "client_link.relay.remove",
-            "client_link.runs",
         ] {
             assert_eq!(
                 window_may_send(operation, Some("local"), false, false),
@@ -445,6 +480,21 @@ mod tests {
         assert_eq!(super::operation_capability("phone_hub.disable"), None);
         // A maintainer's, from the CLI: never the app's.
         assert_eq!(super::operation_capability("phone_hub.team_trial"), None);
+    }
+
+    #[test]
+    fn a_servers_agents_need_the_backend_that_knows_their_managers_here() {
+        for operation in ["agent_manager.links", "agent_manager.choose"] {
+            for (body, capability) in [
+                (serde_json::json!({"profileId": "remote-a"}), super::ONLY_HERE),
+                (serde_json::json!({}), "agent_manager.v1"),
+            ] {
+                assert_eq!(
+                    super::operation_body_capability(operation, &body),
+                    Some(capability)
+                );
+            }
+        }
     }
 
     #[test]
@@ -525,6 +575,34 @@ mod tests {
                 &serde_json::json!({"runTemplate": {"worktree": {"kind": "dedicated"}}})
             ),
             Some("schedule.put")
+        );
+    }
+
+    #[test]
+    fn a_restart_after_the_stop_needs_the_backend_that_restarts() {
+        use super::operation_body_capability;
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({"agentId": "a", "wakeAfterStop": true})
+            ),
+            Some("agent_runtime.hibernate.wake_after_stop.v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({"agentId": "a"})
+            ),
+            Some("agent_runtime.hibernate")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({
+                    "agentId": "a", "wakeAfterStop": true, "scheduledWorkHolds": true
+                })
+            ),
+            Some("agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1")
         );
     }
 

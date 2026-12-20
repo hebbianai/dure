@@ -1,6 +1,7 @@
 //! The app's chat runtime tier (#732): one subscription reports what each
 //! chat Agent on the backend is doing, from its committed conversation and
 //! its runtime projection, without a pane open.
+use super::child_limit_stop_tests::limited_turn;
 use super::child_result_delivery_tests::ChatConversation;
 use super::*;
 use crate::agent_conversation_activity::{
@@ -82,6 +83,7 @@ fn reading(
         attention_id: attention_id.map(str::to_owned),
         timeline_epoch: binding.timeline_epoch.clone(),
         turn_completed_sequence: turn_completed_sequence.into(),
+        background_work: None,
     }
 }
 
@@ -349,7 +351,7 @@ async fn dropped_announcements_are_answered_with_a_fresh_snapshot() {
 }
 
 /// The Hmux Session generation `binding`'s Chat runtime relays in.
-fn relay_of(binding: &AgentInteractionBindingV1) -> WorkflowSessionGenerationV1 {
+pub(super) fn relay_of(binding: &AgentInteractionBindingV1) -> WorkflowSessionGenerationV1 {
     WorkflowSessionGenerationV1 {
         session_id: "chat-relay".into(),
         workspace_id: "workspace-relay".into(),
@@ -395,7 +397,7 @@ fn chat_runtime_row(binding: &AgentInteractionBindingV1, activity: &str) -> Valu
 }
 
 /// Registers `runtime` as the one Chat runtime of its binding's provider.
-fn host_chat_runtime(state: &mut ServiceState, runtime: HostingChatRuntime) {
+pub(super) fn host_chat_runtime(state: &mut ServiceState, runtime: HostingChatRuntime) {
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
         .register(runtime.binding.provider_id.clone(), Arc::new(runtime))
@@ -424,6 +426,7 @@ async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
             session: relay.clone(),
             binding: binding.clone(),
             recorded_relay: None,
+            activity: ProviderActivity::Unreported,
         },
     );
     let mut successor = relay.clone();
@@ -469,6 +472,132 @@ async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
     );
 }
 
+/// The `chatRuntime` `attach` adds to the live row of `relay`.
+async fn listed_chat_runtime(state: &ServiceState, relay: &WorkflowSessionGenerationV1) -> Value {
+    let mut rows = vec![session_row(relay, "healthy")];
+    crate::session_chat_runtime::attach(state, &mut rows).await;
+    rows[0]["chatRuntime"].take()
+}
+
+/// A Chat row whose turn ended reads background work its provider reports
+/// still running as a terminal row's Host reads it: working, with
+/// backgroundWork beside it, so `dure ls` shows waiting+background. A
+/// provider that says none leaves it plain waiting; one that can't say, one
+/// that doesn't report the fact and one that doesn't answer in time leave the
+/// field out, and the listing never waits on a provider past its deadline.
+/// During a turn no provider is asked (#2723).
+#[tokio::test]
+async fn a_chat_row_carries_the_background_work_its_provider_reports() {
+    let ChatAgent {
+        _root,
+        mut state,
+        binding,
+        ..
+    } = chat_agent().await;
+    let relay = relay_of(&binding);
+    let answering = |activity| HostingChatRuntime {
+        session: relay.clone(),
+        binding: binding.clone(),
+        recorded_relay: None,
+        activity,
+    };
+    let reports = ProviderActivity::background_work;
+    for (provider, activity, shown) in [
+        (reports(Some(true)), "working", Some(true)),
+        (reports(Some(false)), "waiting", Some(false)),
+        (reports(None), "waiting", None),
+        (ProviderActivity::Reports(None), "waiting", None),
+        (ProviderActivity::Unreported, "waiting", None),
+        (ProviderActivity::Hangs, "waiting", None),
+    ] {
+        host_chat_runtime(&mut state, answering(provider));
+        let mut expected = chat_runtime_row(&binding, activity);
+        if let Some(shown) = shown {
+            expected["backgroundWork"] = json!(shown);
+        }
+        let listed =
+            tokio::time::timeout(Duration::from_secs(5), listed_chat_runtime(&state, &relay))
+                .await
+                .expect("a listing doesn't wait on a provider past its deadline");
+        assert_eq!(listed, expected);
+    }
+
+    host_chat_runtime(&mut state, answering(reports(Some(true))));
+    let mut conversation = ChatConversation {
+        binding: binding.clone(),
+        sequence: 0,
+    };
+    conversation
+        .commit(
+            &state,
+            vec![
+                conversation.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+                conversation.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            ],
+        )
+        .await;
+    assert_eq!(
+        listed_chat_runtime(&state, &relay).await,
+        chat_runtime_row(&binding, "working")
+    );
+}
+
+/// A row whose conversation waits on a failed turn says why it failed, as a
+/// terminal row's Host does, and when the limit it stopped at resets (#2672).
+/// The next turn clears both.
+#[tokio::test]
+async fn a_chat_row_stopped_at_its_providers_limit_says_so_and_when_it_resets() {
+    let ChatAgent {
+        _root,
+        mut state,
+        binding,
+        ..
+    } = chat_agent().await;
+    let relay = relay_of(&binding);
+    host_chat_runtime(
+        &mut state,
+        HostingChatRuntime {
+            session: relay.clone(),
+            binding: binding.clone(),
+            recorded_relay: None,
+            activity: ProviderActivity::Unreported,
+        },
+    );
+    let mut conversation = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    let resets_at_ms = conversation.at_ms() + 60 * 60 * 1_000;
+    // The fixture's turns share one message ID, by which a turn's reset is
+    // found, so the turn that names one comes last.
+    for (id, reason, reset, shown_reset) in [
+        ("1", "provider_error", None, Value::Null),
+        ("2", "usage_limit", None, Value::Null),
+        ("3", "rate_limit", Some(resets_at_ms), json!(resets_at_ms)),
+    ] {
+        let rows = limited_turn(&conversation, id, reason, reset);
+        conversation.commit(&state, rows).await;
+        let mut rows = vec![session_row(&relay, "healthy")];
+        crate::session_chat_runtime::attach(&state, &mut rows).await;
+        let chat = &rows[0]["chatRuntime"];
+        assert_eq!(chat["attention"], "error", "{chat}");
+        assert_eq!(chat["turnFailure"], reason, "{chat}");
+        assert_eq!(chat["limitResetsAtMs"], shown_reset, "{chat}");
+    }
+    conversation
+        .commit(
+            &state,
+            vec![
+                conversation.message("user-4", AgentTimelineMessageRoleV1::User, "Go on"),
+                conversation.lifecycle("started-4", AgentTimelineLifecycleStateV1::TurnStarted),
+            ],
+        )
+        .await;
+    let mut rows = vec![session_row(&relay, "healthy")];
+    crate::session_chat_runtime::attach(&state, &mut rows).await;
+    assert!(rows[0]["chatRuntime"].get("turnFailure").is_none());
+}
+
 /// Right after a backend starts, its recovery has not attached a Chat
 /// runtime yet, though the runtime's provider still runs in its relay. The
 /// row of that Session names the Agent from the runtime's launch record, so a
@@ -491,6 +620,7 @@ async fn a_relay_whose_chat_runtime_is_not_attached_yet_names_its_agent() {
             session: attached_elsewhere,
             binding: binding.clone(),
             recorded_relay: Some(relay.session_id.clone()),
+            activity: ProviderActivity::Unreported,
         },
     );
     let mut unrecorded = relay.clone();

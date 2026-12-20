@@ -265,6 +265,37 @@ describe("agent conversation contract", () => {
 		});
 	});
 
+	it("reads a Chat's turn settings, both phases, as evidence: a window that predates them reads the page", () => {
+		const timeline = read();
+		const settings = (phase: string) => ({
+			type: "provider_evidence",
+			namespace: "provider.codex",
+			kind: "turn_settings",
+			value: { phase, model: "gpt-5.4", effort: "high" },
+		});
+		const result = parseAgentTimelineReadV1(
+			{
+				...timeline,
+				page: {
+					...timeline.page,
+					rows: ["started", "ran"].map((phase, index) => ({
+						cursor: { epoch: "timeline-1", sequence: index + 1 },
+						item: {
+							...timeline.page.rows[0].item,
+							itemId: `settings-${phase}`,
+							body: settings(phase),
+						},
+					})),
+					finalCursor: { epoch: "timeline-1", sequence: 2 },
+				},
+			},
+			request(),
+		);
+		expect(
+			result?.type === "page" && result.page.rows.map((row) => row.item.body),
+		).toEqual([settings("started"), settings("ran")]);
+	});
+
 	it("reads a compaction's evidence as its summary, and keeps one it cannot read as evidence", () => {
 		const parsed = (value: unknown) => {
 			const timeline = read();

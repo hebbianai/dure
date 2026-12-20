@@ -87,9 +87,7 @@ function packagePresent(packageName) {
 	}
 }
 
-let pinnedRuntime;
-
-async function loadRuntime() {
+function readPinnedSdk() {
 	const driverManifest = readJsonObject(
 		fileURLToPath(new URL("./package.json", import.meta.url)),
 		"driver",
@@ -112,16 +110,24 @@ async function loadRuntime() {
 	}
 
 	const coordinate = nativeRuntimeCoordinate();
-	const nativePackage = coordinate.packageName;
-	const nativePackagePresent = packagePresent(nativePackage);
-	if (nativePackagePresent) {
+	if (packagePresent(coordinate.packageName)) {
 		throw contractError("bundled_native_package_present");
 	}
-	const runtimeSource = nativeRuntimeSource(
-		path.dirname(sdkEntry),
+	return {
+		nativePackage: coordinate.packageName,
+		runtimeSource: nativeRuntimeSource(path.dirname(sdkEntry), sdkManifest, coordinate),
 		sdkManifest,
-		coordinate,
-	);
+	};
+}
+
+/** The native runtime the pinned SDK names: its package, size and digest. Reads
+ * manifests only; the SDK itself is not loaded. */
+export const pinnedClaudeRuntimeSource = () => readPinnedSdk().runtimeSource;
+
+let pinnedRuntime;
+
+async function loadRuntime() {
+	const { nativePackage, runtimeSource, sdkManifest } = readPinnedSdk();
 
 	const startedAt = performance.now();
 	const sdk = await import(SDK_PACKAGE);
@@ -138,7 +144,7 @@ async function loadRuntime() {
 		claudeCodeVersion: sdkManifest.claudeCodeVersion,
 		importDurationMs,
 		nativePackage,
-		nativePackagePresent,
+		nativePackagePresent: false,
 		queryExportPresent: true,
 		sdkImported: true,
 		sdkVersion: sdkManifest.version,

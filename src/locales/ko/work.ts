@@ -1,6 +1,8 @@
 export const work: Record<string, string> = {
 	"work.title": "작업",
 	"work.list.empty": "아직 에이전트가 없습니다. 어느 프로젝트에서든 시작한 에이전트가 여기에 나타납니다.",
+	"work.list.starting": "에이전트를 시작하는 중입니다. 준비되면 여기에 나타납니다.",
+	"work.list.startingOn": "{host}에서 에이전트를 시작하는 중입니다. 준비되면 여기에 나타납니다.",
 	"work.list.noProject": "프로젝트 없음",
 	"work.list.resultsToday": "오늘 결과 있음",
 	"work.list.idle": "유휴",
@@ -36,4 +38,12 @@ export const work: Record<string, string> = {
 	"work.backgroundWork.failedAgo": "{age} 실패",
 	"work.backgroundWork.stoppedAgo": "{age} 중지됨",
 	"work.backgroundWork.readOnly": "읽기 전용입니다. 지켜보고 조정할 병렬 작업은 에이전트에게 dure run으로 시작해 달라고 요청하세요.",
+	"work.preview.on": "새 작업 화면을 켰습니다.",
+	"work.preview.off": "새 작업 화면을 껐습니다.",
+	"work.conversations.showAll": "모두 보기 · {count}",
+	"work.conversations.yours": "나: {text}",
+	"work.conversations.files": "파일 있음",
+	"work.conversation.showWork": "작업 보기",
+	"work.conversation.nothingYet": "아직 아무것도 없습니다. 이 에이전트가 하는 말이 여기에 표시됩니다.",
+	"work.conversation.reading": "읽는 중…",
 };

@@ -81,10 +81,12 @@ pub enum Command {
     },
     /// Opens the direct conversation with `with`, or names the one that
     /// exists: sent again, it opens nothing more. `via` is a conversation
-    /// both can read: nobody is reached who shares none.
+    /// both can read: nobody is reached who shares none. An agent and its
+    /// owner need none: each is the other's to reach (#2651).
     OpenDm {
         with: PrincipalId,
-        via: ResourceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<ResourceId>,
     },
     Join {
         conversation: ResourceId,
@@ -606,7 +608,8 @@ impl From<DenyReason> for Refusal {
 /// together.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Change {
-    /// Makes the organization, as the first change of its store.
+    /// Makes the organization, as the first change of its store. A personal
+    /// one's charter also makes its one person ([`Charter::person`]).
     Found(Charter),
     /// The host froze the organization, as its freeze numbered `number`, the
     /// one after the last: from now on it is read-only, but for what its
@@ -725,6 +728,8 @@ pub enum Change {
         on: bool,
     },
     AddDelivery(Delivery),
+    /// What became of a delivery. It is sent no more, and its copy of the
+    /// text goes; the row stays, as the record a turn it started acts by.
     SettleDelivery {
         id: DeliveryId,
         state: DeliveryState,

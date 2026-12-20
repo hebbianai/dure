@@ -456,6 +456,9 @@ CREATE TABLE IF NOT EXISTS agent_runtime_closes (
 )
 "#;
 
+const ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN: &str =
+    "ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn_json TEXT";
+
 pub(crate) const CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX: &str = r#"
 CREATE UNIQUE INDEX IF NOT EXISTS agent_runtime_closes_active_idx
 ON agent_runtime_closes (
@@ -2138,6 +2141,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_runtime_transition::request_replay::CREATE_REQUEST_RECEIPTS,
     CREATE_AGENT_RUNTIME_CLOSES,
     CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX,
+    ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN,
     CREATE_OPERATION_EVENTS,
     CREATE_OPERATION_RECEIPTS,
     CREATE_REVIEW_TARGETS,
@@ -2166,6 +2170,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_PROVIDER_LAUNCH_DEFAULTS_PUT_RECEIPTS,
     CREATE_PROVIDER_CREDENTIAL_PROFILES,
     CREATE_PROVIDER_CREDENTIAL_PROFILE_ALIASES,
+    crate::provider_account_names::CREATE_NAMES,
     crate::workflow_graph::execution_schema::RUNS,
     CREATE_WORKFLOW_TASKS,
     crate::workflow_graph::execution_schema::DISPATCHES,
@@ -2227,6 +2232,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::child_result_notices::CREATE_ALL[1],
     crate::client_link_consents::CREATE_RELAY_CONSENTS,
     crate::remote_message_notices::CREATE_ALL[0],
+    crate::remote_servers::CREATE_ALL[0],
+    crate::remote_servers::CREATE_ALL[1],
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3722,6 +3729,75 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            84 => {
+                // What people call each registered login, which the app, the
+                // CLI and the phone read here (#2659). An older host cannot
+                // read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    84,
+                    85,
+                    &[crate::provider_account_names::CREATE_NAMES],
+                    "migrate_v84_to_v85",
+                )
+                .await?;
+            }
+            85 => {
+                // A Message's sender can name where on this backend it came
+                // from, such as a channel that mentioned the agent (#2651).
+                // The table keeps its shape; the version tells an older
+                // host, which cannot read such a sender, to refuse this
+                // store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    85,
+                    86,
+                    &[],
+                    "migrate_v85_to_v86",
+                )
+                .await?;
+            }
+            86 => {
+                // Only a new stop can establish which turn the Agent rested
+                // after. Earlier closes keep NULL, so they still notify.
+                let statements =
+                    if table_column_exists(pool, "agent_runtime_closes", "resting_turn_json")
+                        .await?
+                    {
+                        Vec::new()
+                    } else {
+                        vec![ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN]
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    86,
+                    87,
+                    &statements,
+                    "migrate_v86_to_v87",
+                )
+                .await?;
+            }
+            87 => {
+                // The servers this computer's SSH profiles reach, and which
+                // of its agents each server's agents are under (#2823). An
+                // older host cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    87,
+                    88,
+                    &crate::remote_servers::CREATE_ALL,
+                    "migrate_v87_to_v88",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",
@@ -3977,6 +4053,8 @@ async fn table_column_exists(
             .fetch_one(pool)
             .await
             .map_err(|error| map_sqlx("inspect_table_schema", error))?;
+    #[cfg(test)]
+    migration::steps::checked(table_name, column_name, count == 1);
     Ok(count == 1)
 }
 

@@ -1,3 +1,4 @@
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { parseAgentProgress } from "@/lib/agents/agentProgress";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { parseHeldDraft, parseHeldPrompts } from "@/lib/agents/heldPrompts";
@@ -285,6 +286,9 @@ function createStructuredTerminalCarrierDecoder(): {
 						...(assembly.decodeDiagnostic ? { decodeDiagnostic: assembly.decodeDiagnostic } : {}),
 						encodedByteLength: 0,
 					};
+				}
+				if (assembly.decoded.record.body.case === "viewportFrame") {
+					pageWork.counts["event.terminalFrame"]++;
 				}
 				return {
 					kind: "terminal",

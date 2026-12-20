@@ -326,7 +326,7 @@ async fn concurrent_wake_authorizes_only_one_replacement_and_late_replay_is_obse
 }
 
 #[tokio::test]
-async fn deferred_admission_rejects_discard_fresh_and_profile_changes() {
+async fn deferred_admission_rejects_discard_and_profile_changes() {
     let root = TempDir::new().unwrap();
     let store = initialized_store(&database_path(&root)).await;
     let plan = deferred_plan();
@@ -349,12 +349,6 @@ async fn deferred_admission_rejects_discard_fresh_and_profile_changes() {
             .await
             .is_err()
     );
-    let mut fresh = plan.clone();
-    fresh.provider_conversation_ref = dure_app::AgentProviderConversationPlanV1::fresh();
-    if let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &mut fresh.source_authority {
-        authority.binding.provider_conversation_id = None;
-    }
-    assert!(dure_app::AgentRuntimeTransitionRecordV1::admitted_deferred(fresh).is_err());
     let record = store
         .admit_deferred_agent_runtime_transition(&plan)
         .await
@@ -559,4 +553,215 @@ async fn immediate_transitions_keep_existing_wire_shape_and_recovery_behavior() 
             .unwrap(),
         vec![plan.source.agent_id]
     );
+}
+
+/// One write records the stop of a hibernation that wakes after it, and
+/// grants that wake a revision later through the store's one wake. A retried
+/// stop reads the woken record as its replay, and recovery finds the woken
+/// target to start, also after a restart.
+#[tokio::test]
+async fn a_stop_that_wakes_after_it_grants_its_wake_in_the_same_write() {
+    let root = TempDir::new().unwrap();
+    let path = database_path(&root);
+    let store = initialized_store(&path).await;
+    let plan = deferred_plan();
+    store
+        .initialize_agent_runtime_selection(&plan.source)
+        .await
+        .unwrap();
+    let admitted = store
+        .admit_agent_runtime_transition_waking_after_stop(&plan)
+        .await
+        .unwrap();
+    assert_eq!(
+        admitted.deferred_target,
+        Some(AgentRuntimeDeferredTargetV1::WakeAfterStop)
+    );
+    let stop = advance(
+        &plan.operation_id,
+        1,
+        AgentRuntimeTransitionAdvanceV1::SourceStopped,
+        120,
+    );
+    let woken = store.advance_agent_runtime_transition(&stop).await.unwrap();
+    assert_eq!(woken.state, AgentRuntimeTransitionStateV1::SourceStopped);
+    assert_eq!(woken.journal_revision, 3);
+    assert!(woken.permits_target_effects());
+    let own_wake = admitted.wake_after_stop(120).unwrap();
+    assert_eq!(
+        woken.deferred_target,
+        Some(AgentRuntimeDeferredTargetV1::Requested {
+            operation_id: own_wake.wake_operation_id.clone(),
+            requested_at_ms: 120,
+        })
+    );
+    assert_eq!(
+        store.advance_agent_runtime_transition(&stop).await.unwrap(),
+        woken,
+        "a retried stop is the replay of the stop and its wake"
+    );
+    drop(store);
+    let reopened = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        reopened
+            .agent_runtime_startup_recovery_candidates()
+            .await
+            .unwrap(),
+        vec![plan.source.agent_id.clone()],
+        "a restart goes on to start the woken target"
+    );
+    assert_eq!(
+        reopened
+            .authorize_agent_runtime_transition_wake(&own_wake)
+            .await
+            .unwrap(),
+        AgentRuntimeTransitionEffectAuthorizationV1::Replayed(woken)
+    );
+}
+
+/// A restart of an Agent never given a message has no conversation to wake,
+/// so its target starts fresh (#2821). The store records it, grants its wake
+/// with the stop, and a restarted backend reads it back and starts it.
+/// Admission alone decides which sources may restart so.
+#[tokio::test]
+async fn a_restart_without_a_conversation_is_recorded_woken_and_read_back() {
+    let root = TempDir::new().unwrap();
+    let path = database_path(&root);
+    let store = initialized_store(&path).await;
+    // The Agent's session started, and nothing has named a conversation.
+    let AgentRuntimeBindingAuthorityV1::NativeCli { mut authority } = native_authority() else {
+        unreachable!()
+    };
+    authority.binding.session_id = "never-given-a-message".into();
+    authority.binding.provider_conversation_id = None;
+    authority.binding.binding_generation += 1;
+    authority.binding.bound_at_ms = 95;
+    store
+        .upsert_agent_checkpoint_binding_authority(&authority)
+        .await
+        .unwrap();
+    let mut plan = deferred_plan();
+    plan.provider_conversation_ref = dure_app::AgentProviderConversationPlanV1::fresh();
+    plan.source_authority = AgentRuntimeBindingAuthorityV1::NativeCli { authority };
+    store
+        .initialize_agent_runtime_selection(&plan.source)
+        .await
+        .unwrap();
+    let admitted = store
+        .admit_agent_runtime_transition_waking_after_stop(&plan)
+        .await
+        .unwrap();
+    assert!(
+        admitted
+            .intent
+            .provider_conversation_ref
+            .as_option()
+            .is_none()
+    );
+    let woken = store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    assert!(woken.permits_target_effects());
+    assert_eq!(
+        woken.deferred_target,
+        Some(AgentRuntimeDeferredTargetV1::Requested {
+            operation_id: admitted.wake_after_stop(120).unwrap().wake_operation_id,
+            requested_at_ms: 120,
+        })
+    );
+    drop(store);
+    let reopened = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        reopened
+            .agent_runtime_transition(&plan.operation_id)
+            .await
+            .unwrap(),
+        Some(woken.clone())
+    );
+    assert_eq!(
+        reopened
+            .active_agent_runtime_transition(&plan.source.agent_id)
+            .await
+            .unwrap(),
+        Some(woken)
+    );
+    assert_eq!(
+        reopened
+            .agent_runtime_startup_recovery_candidates()
+            .await
+            .unwrap(),
+        vec![plan.source.agent_id.clone()],
+        "a restarted backend starts it fresh"
+    );
+}
+
+/// A retained source keeps the wait any hibernation leaves, so a later idle
+/// hibernation never wakes because of the earlier request. A wake the store
+/// refuses still leaves the stop recorded, asleep where a person can wake it.
+#[tokio::test]
+async fn a_retained_source_or_a_refused_wake_leaves_the_runtime_waiting() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let plan = deferred_plan();
+    store
+        .initialize_agent_runtime_selection(&plan.source)
+        .await
+        .unwrap();
+    store
+        .admit_agent_runtime_transition_waking_after_stop(&plan)
+        .await
+        .unwrap();
+    let retained = store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            120,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        retained.state,
+        AgentRuntimeTransitionStateV1::SourceRetained
+    );
+    assert_eq!(
+        retained.deferred_target,
+        Some(AgentRuntimeDeferredTargetV1::Waiting)
+    );
+
+    let mut later = deferred_plan();
+    later.operation_id = OperationIdV1::new("hibernate-2").unwrap();
+    later.idempotency_key = "hibernate-request-2".into();
+    later.requested_at_ms = 125;
+    store
+        .admit_agent_runtime_transition_waking_after_stop(&later)
+        .await
+        .unwrap();
+    // The selection changes under the admitted journal, which nothing in a
+    // backend does, so the stop's wake has no source to wake.
+    sqlx::query(
+        "UPDATE agent_runtime_selections SET updated_at_ms = updated_at_ms + 1, \
+         selection_json = json_set(selection_json, '$.updatedAtMs', \
+         json_extract(selection_json, '$.updatedAtMs') + 1)",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    let stopped = store
+        .advance_agent_runtime_transition(&advance(
+            &later.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            130,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(stopped.journal_revision, 2);
+    assert!(stopped.is_dormant(), "{:?}", stopped.deferred_target);
 }

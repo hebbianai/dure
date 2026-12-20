@@ -54,7 +54,7 @@ pub(crate) async fn apply(
         .acquire(&body.plan.source.agent_id)
         .await;
     body.plan.validate().map_err(store_error)?;
-    let transition = if let Some(existing) = state
+    let (transition, prepared) = if let Some(existing) = state
         .store
         .agent_runtime_transition(&body.plan.operation_id)
         .await
@@ -63,8 +63,21 @@ pub(crate) async fn apply(
         if existing.intent != body.plan {
             return Err("agent_project_move_idempotency_conflict".into());
         }
-        existing
+        (existing, None)
     } else {
+        // A source changed since its preview (an account switch, a resume)
+        // is no longer the plan's, and only a new preview describes it: its
+        // re-plan would fail the intent's own check as an invalid request
+        // (#2662).
+        if state
+            .store
+            .agent_runtime_selection(&body.plan.source.agent_id)
+            .await
+            .map_err(store_error)?
+            .is_some_and(|selection| selection != body.plan.source)
+        {
+            return Err("agent_project_move_preview_stale".into());
+        }
         let movement = body.plan.workspace_move.as_ref().unwrap();
         let current = plan(
             state,
@@ -77,6 +90,19 @@ pub(crate) async fn apply(
         if current != body.plan {
             return Err("agent_project_move_preview_stale".into());
         }
+        // The plan only resolved the agent's login. Its launch also prepares
+        // the account folder, and a refusal there after admission left the
+        // move admitted, for recovery to finish once the login worked. So the
+        // login is prepared, as the drive uses it, before anything is
+        // journaled (#2662).
+        let prepared = state
+            .credential_profiles
+            .prepare_for_launch(
+                &body.plan.source.provider_id,
+                &body.plan.target_execution_profile,
+            )
+            .await
+            .map_err(|error| error.code().to_owned())?;
         // Retain legacy checkout ownership through the shared lifecycle owner
         // before stopping. A retry resolves the same normalized Agent claim.
         crate::agent_runtime_checkout::ensure(
@@ -85,13 +111,14 @@ pub(crate) async fn apply(
             &body.plan.source_authority,
         )
         .await?;
-        state
+        let admitted = state
             .store
             .admit_agent_runtime_transition(&body.plan)
             .await
-            .map_err(store_error)?
+            .map_err(store_error)?;
+        (admitted, Some(prepared))
     };
-    let receipt = drive_outcome(drive_locked(state, transition).await?)?;
+    let receipt = drive_outcome(drive_prepared(state, transition, prepared).await?)?;
     // Read the committed relation while the Agent operation lock is still held.
     // A planned destination alone is never proof of the provider's placement.
     let agent = state
@@ -273,6 +300,7 @@ async fn plan(
         }),
         requested_at_ms,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     intent.validate().map_err(store_error)?;
     preflight(state, &intent).await?;
@@ -301,19 +329,7 @@ pub(super) async fn preflight(
     let Some(movement) = &intent.workspace_move else {
         return Ok(());
     };
-    let catalog = crate::projects_catalog(state).await?;
-    let project = catalog
-        .project(movement.target_project.project_id.as_str())
-        .ok_or("agent_project_move_project_not_registered")?;
-    crate::project_catalog::validate_project_root(&project).map_err(str::to_owned)?;
-    if project.root().to_str() != Some(movement.target_workspace.root_path.as_str())
-        || crate::project_catalog::observed_project_root_identity(&project)?
-            != movement.observed_root_id
-        || project.projection().root_id != movement.registered_root_id
-        || project.projection().repository_id != movement.registered_repository_id
-    {
-        return Err("agent_project_move_project_changed".into());
-    }
+    verify_target_project(state, intent).await?;
     // Verify the same provider adapter contract before stopping the source.
     // Launch and recovery will consume this shared renderer again.
     if intent.target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol {
@@ -394,6 +410,32 @@ pub(super) async fn preflight(
     .await
     .map_err(|_| "agent_project_move_history_unavailable")?
     .map_err(str::to_owned)
+}
+
+/// Whether a move's target is still the project it was admitted for. This is
+/// all a target that already runs needs: that its provider started proves the
+/// rest, and an upgrade may take the provider's program away for a moment.
+pub(super) async fn verify_target_project(
+    state: &ServiceState,
+    intent: &AgentRuntimeTransitionIntentV1,
+) -> Result<(), String> {
+    let Some(movement) = &intent.workspace_move else {
+        return Ok(());
+    };
+    let catalog = crate::projects_catalog(state).await?;
+    let project = catalog
+        .project(movement.target_project.project_id.as_str())
+        .ok_or("agent_project_move_project_not_registered")?;
+    crate::project_catalog::validate_project_root(&project).map_err(str::to_owned)?;
+    if project.root().to_str() != Some(movement.target_workspace.root_path.as_str())
+        || crate::project_catalog::observed_project_root_identity(&project)?
+            != movement.observed_root_id
+        || project.projection().root_id != movement.registered_root_id
+        || project.projection().repository_id != movement.registered_repository_id
+    {
+        return Err("agent_project_move_project_changed".into());
+    }
+    Ok(())
 }
 
 /// Rejected targets retain their exact authority and placement across restarts.

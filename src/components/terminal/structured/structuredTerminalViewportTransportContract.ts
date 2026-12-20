@@ -49,6 +49,8 @@ export interface StructuredTerminalViewportFrameReceipt {
 	readonly attachmentId: string;
 	readonly terminalEpoch: string;
 	readonly throughOutputSeq: bigint;
+	/** The frame leaves out links or colors. */
+	readonly contentReduced: boolean;
 	readonly inputOutputTiming: {
 		readonly inputBaselineOutputSequence: bigint;
 		readonly firstOutputSequence: bigint;

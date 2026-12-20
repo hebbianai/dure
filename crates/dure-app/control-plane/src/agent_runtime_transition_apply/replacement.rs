@@ -27,6 +27,8 @@ pub(super) async fn admit_replacement(
         body.target_launch_selection.clone(),
     )
     .await?;
+    account_conversations::admit_stopped(state, &successor_intent, body.share_conversations)
+        .await?;
     let authorization = state
         .store
         .supersede_agent_runtime_transition(&AgentRuntimeTransitionSupersedeRequestV1 {
@@ -41,7 +43,7 @@ pub(super) async fn admit_replacement(
     super::release_unused_handoffs(state, Some(&current.intent.source.agent_id)).await;
     let (AgentRuntimeTransitionEffectAuthorizationV1::Authorized(successor)
     | AgentRuntimeTransitionEffectAuthorizationV1::Replayed(successor)) = authorization;
-    Ok(AdmissionOutcome::Transition(Box::new(successor)))
+    Ok(AdmissionOutcome::Transition(Box::new(successor), None))
 }
 
 pub(super) async fn corrected_successor_intent(
@@ -130,8 +132,13 @@ pub(super) async fn corrected_successor_intent(
         // successor is told, and the receipt says so for a Chat one, whose
         // launch takes no prompt.
         pending_scheduled_prompts: current.intent.pending_scheduled_prompts.clone(),
+        continues_turn_stopped_by: None,
         requested_at_ms,
-    };
+    }
+    // A successor that still moves the conversation to another account
+    // continues the turn the source's account stopped; one back on that
+    // account would stop the same way.
+    .continuing_turn_stopped_by(current.intent.continues_turn_stopped_by);
     intent.validate_after_stopped_source().map_err(|_| {
         super::super::BackendDispatchError::terminal("agent_runtime_repair_request_invalid")
     })?;

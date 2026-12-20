@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
-import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
+import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { sendChatInput } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
-import { listedChatConversation, qualifiedAgentName } from "./client-registry.mjs";
+import { toClientRoutes } from "./client-outbox-send.mjs";
+import { INVALID_STRUCTURED_PROJECTION, agentDisplayName, qualifiedAgentName } from "./client-registry.mjs";
 import {
   agentRuntimeChatBinding, agentRuntimeSourceUnavailableReason, agentRuntimeTerminalSession, agentRuntimeWakeTarget,
 } from "./contracts/agent-runtime.mjs";
@@ -17,8 +18,9 @@ import {
 } from "./run-agent-selection.mjs";
 import { refusalLabel } from "./runtime-source-busy.mjs";
 import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs";
-import { SendFailure, invalidSendArguments, sendTargetUnavailable } from "./send-failure.mjs";
-import { collectSessionQuery } from "./session-query.mjs";
+import { SendFailure, invalidSendArguments, requireChatInputKey, sendTargetUnavailable } from "./send-failure.mjs";
+import { FIND_LIVE } from "./send-target-session.mjs";
+import { sessionChatAgent } from "./session-chat-runtime.mjs";
 
 // `dure send` to a target the app's Agent list does not name: any target on a
 // backend that runs without the app, or an Agent the app does not list. The
@@ -35,11 +37,12 @@ import { collectSessionQuery } from "./session-query.mjs";
 //   dormant is woken first, through the backend's runtime wake the app uses
 //   too (wakeAgentRuntime).
 // - a terminal Agent takes it in the Session the backend binds it to now.
-// - anything else is an exact managed Session, written to as before.
-// A tracked message to a Chat agent the app lists goes the same way, through
-// the backend the list places it on (sendThroughBackend).
-
-const CAPABILITY_MISSING = new Set(["backend_transport_capability_missing", "backend_transport_profile_capability_missing"]);
+// - anything else is an exact managed Session, written to as before. When the
+//   backend knows no Agent by it, a failed Session lookup says so too.
+// A submitted message to a Chat agent the app lists goes the same way, through
+// the backend the list places it on (sendThroughBackend). One whose list entry
+// is not a whole Chat profile is read there once by its exact Agent ID first
+// (findListedChatAgent).
 
 const unreadable = (target, error) => new SendFailure("dure_send_target_unreadable",
   `Could not ask the backend what ${target} is (${error?.code ?? "request_failed"}). Nothing was sent.`, { cause: error });
@@ -51,9 +54,10 @@ export const ambiguousSendTarget = (ambiguity) =>
   new SendFailure("dure_send_target_ambiguous", ambiguousSelectionText(ambiguity, "Nothing was sent."));
 
 /** The Agent a Run name, project/name, Agent ID or Run operation ID names,
- * with its runtime observation and the name of its project, or null when the
- * backend has no such Agent or cannot look one up and the target may still
- * be a Session. A project/name names no Session, so there nothing is sent. */
+ * with its runtime observation and the name of its project. When the target
+ * may still be a Session: `{ notFound }`, the backend's answer that it runs
+ * no such Agent, or `{}` when it cannot look one up. A project/name names
+ * no Session, so there nothing is sent. */
 async function namedAgent(target, scope, environment, retry) {
   let resolved;
   try {
@@ -66,7 +70,7 @@ async function namedAgent(target, scope, environment, retry) {
   }
   const { run, agent, error } = resolved;
   if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) {
-    if (isDureDomainIdV1(target)) return null;
+    if (isDureDomainIdV1(target)) return error.code === "run_not_found" ? { notFound: error } : {};
     throw new SendFailure("dure_send_target_not_found", isBackendRequestError(error)
       ? `${backendRequestFailure(error).message}. Nothing was sent.`
       : `${error.message ?? `The backend cannot find ${target} (${error.code}).`} Nothing was sent.`);
@@ -81,16 +85,22 @@ async function namedAgent(target, scope, environment, retry) {
     observation };
 }
 
-/** The Agent whose Chat runtime runs in Session `target`, as the backend's
- * row of it says (`chatRuntime`), or null. A Session the backend answers it
- * cannot show is left to the exact Session lookup, which says why. */
+/** What `notFound` says of `target`, and the sends that reach it when it is
+ * an agent on a computer that uses this backend or on another backend that
+ * computer uses, which this backend cannot know. A Session bound to an Agent
+ * here (`agentId`) is on neither. */
+function notAgent({ message, agentId }, target, scope) {
+  const routes = agentId === target ? toClientRoutes(target, scope) : null;
+  return routes ? `${message} ${routes}` : message;
+}
+
+/** The Agent whose Chat runtime runs in Session `target`, or null. A Session
+ * the backend cannot show is left to the exact Session lookup, which says
+ * why. */
 async function chatRuntimeAgent(target, workspaceId, scope) {
-  const shown = await collectSessionQuery({
-    action: "show", sessionId: target, workspaceId, backend: scope.backend, requestBackend: scope.requestBackend,
-  });
-  if (shown.kind === "dure.sessions.show") return shown.session.chatRuntime?.agentId ?? null;
-  if (shown.error?.code === "backend_transport_remote_error" || CAPABILITY_MISSING.has(shown.error?.code)) return null;
-  throw unreadable(target, shown.error);
+  const { agentId, error } = await sessionChatAgent({ sessionId: target, workspaceId }, scope);
+  if (error) throw unreadable(target, error);
+  return agentId;
 }
 
 /** A printed command for `backend`, the one this send asked. */
@@ -105,6 +115,16 @@ function nextStep(agentId, observation, backend) {
   if (wake) return `Wake it with ${commandOn(runtimeWakeArgs(agentId, wake), backend)}, then send again.`;
   if (observation?.state === "transitioning") return agentRuntimeSourceUnavailableReason(observation);
   return `See it with dure runs show ${agentId}.`;
+}
+
+/** The input route the backend's runtime view gives an Agent, now or once the
+ * change it is in (such as a wake) finishes: "chat", "terminal", or undefined
+ * for one it runs in neither (closed, unmanaged). Which conversation or
+ * Session takes input is inputTarget's to say. */
+function runtimeRoute(observation) {
+  const profile = observation?.state === "transitioning" ? observation.targetInteractionProfile
+    : observation?.receipt?.authority?.interactionProfile;
+  return { structured_protocol: "chat", native_cli: "terminal" }[profile];
 }
 
 /** Where a named Agent takes input now: its conversation, or the Session
@@ -130,12 +150,14 @@ function inputTarget({ agentId, observation, ...named }, backend) {
  * send` reaches it, or the target itself as an exact Session; or
  * `{ refusal }` when nothing may be sent. A Chat agent is `chat: true` and
  * takes text, tracked or not, through its conversation, however it was named;
- * a terminal Agent has the `runtimeBinding` Session it runs in. On a machine
- * without a backend there is no Agent to find, so the target is an exact
- * Session as before. A backend that cannot be used now, such as one still
- * starting, cannot say whether the target is the Session a Chat agent's
- * runtime runs in, whose terminal never feeds its conversation: nothing is
- * sent, and the refusal says to retry (#1893).
+ * a terminal Agent has the `runtimeBinding` Session it runs in. An exact
+ * Session the backend knows no Agent by has `notAgent`, which says so and how
+ * an agent on a computer, or on another backend that computer uses, is
+ * reached, for a lookup that does not show the Session either. On a machine without a backend there is no Agent to find,
+ * so the target is an exact Session as before. A backend that cannot be used
+ * now, such as one still starting, cannot say whether the target is the
+ * Session a Chat agent's runtime runs in, whose terminal never feeds its
+ * conversation: nothing is sent, and the refusal says to retry (#1893).
  */
 export async function findUnlistedTarget(target, { workspace, backendSpecified }, {
   backend, requestBackend = performBackendProfileRequest, environment = process.env,
@@ -149,20 +171,84 @@ export async function findUnlistedTarget(target, { workspace, backendSpecified }
     // A send that named its backend names it again in what it suggests.
     const retry = (agentId) => ["send", ...(backendSpecified ? ["--backend", backend.profile.id] : []), agentId];
     const named = await namedAgent(target, scope, environment, retry);
-    if (named) return { agent: inputTarget(named, backend) };
+    if (named.agentId) return { agent: inputTarget(named, backend) };
     const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
-    return { agent: chatAgentId ? { id: chatAgentId, name: chatAgentId, chat: true } : target };
+    if (chatAgentId) return { agent: { id: chatAgentId, name: chatAgentId, chat: true } };
+    if (!named.notFound) return { agent: target };
+    return { agent: target, notAgent: notAgent(named.notFound, target, { backend, environment }) };
   } catch (error) {
     if (error instanceof SendFailure) return { refusal: error };
     throw error;
   }
 }
 
+/**
+ * An Agent the app lists with a Chat profile that is not whole, as the backend
+ * the list places it on (or the app's own, when it names none) runs it now,
+ * read once by its exact Agent ID; no name is resolved again and no other
+ * backend is asked. `{ agent }`, the listed Agent as a Chat agent (`dormant`
+ * when its backend wakes it first), when that read gives it a chat route;
+ * otherwise `{ refusal }`, with nothing sent: the backend could not be read,
+ * runs it in a terminal (the list names a chat), runs no chat for it, or has
+ * its chat restarting (inputTarget says what to do). A conversation the entry
+ * does name still fences the send (sendToChatAgent).
+ */
+export async function findListedChatAgent(listed, { backend, requestBackend = performBackendProfileRequest }) {
+  const name = qualifiedAgentName(listed);
+  try {
+    requireSendBackend(backend);
+    const { observation, error } = await inspectAgentRuntime({ backend, requestBackend }, listed.id);
+    if (error) throw unreadable(name, error);
+    const route = runtimeRoute(observation);
+    if (route !== "chat") {
+      throw sendTargetUnavailable(`${INVALID_STRUCTURED_PROJECTION} Backend ${backend.profile.id} runs ${name} ` +
+        (route === "terminal" ? "in a terminal, not a chat. Nothing was sent."
+          : `in no chat (${runtimeStateLabel(observation)}). Nothing was sent. ${FIND_LIVE}`));
+    }
+    const found = inputTarget({ agentId: listed.id, name: agentDisplayName(listed), project: listed.project,
+      observation }, backend);
+    return { agent: { ...listed, chat: true, ...(found.dormant ? { dormant: found.dormant } : {}) } };
+  } catch (error) {
+    if (error instanceof SendFailure) return { refusal: error };
+    throw error;
+  }
+}
+
+/** What the backend said of a listed terminal Agent whose registered Session
+ * took no input, when it named no other Session to send to (`lookup`, from
+ * currentAgentSessionSuccessor), by the same route reading as an unlisted
+ * target (runtimeRoute): `{ code, message, cause? }` when it could not be read
+ * (`cause`, its failure), runs the Agent in a chat now or once woken (how to
+ * reach that conversation), or has its terminal dormant or changing (what to
+ * do); null when it confirms that no Session of the Agent takes input, so the
+ * registration's own refusal stands. */
+export function registrationStateNow(agentId, lookup) {
+  if (lookup?.error) {
+    return { code: "dure_send_target_unreadable", cause: lookup.error, message: "Dure could not ask its backend " +
+      `where it runs now (${lookup.error.code ?? "request_failed"}). Send again once the backend answers.` };
+  }
+  const observation = lookup?.observation;
+  const route = runtimeRoute(observation);
+  const backend = { profile: { id: lookup?.backendProfileId } };
+  if (route === "chat") {
+    // A send that names the backend reads its records, not the app's list.
+    return { code: "dure_send_target_unavailable", message: "Its backend runs it in a chat now, which the app's " +
+      "list does not show yet. " + (isDureBackendProfileIdV1(backend.profile.id)
+      ? `Send to that conversation with ${commandOn(["send", agentId], backend)}.`
+      : "Send again once the list shows it.") };
+  }
+  if (route !== "terminal" || observation.state !== "transitioning") return null;
+  return { code: "dure_send_target_unavailable",
+    message: `Its backend has it ${runtimeStateLabel(observation)}. ${nextStep(agentId, observation, backend)}` };
+}
+
 /** Wakes a dormant Chat agent through its backend's runtime wake, so that
  * its conversation takes input again: `{ woke: true }` when this wake resumed
- * it; `{ woke: false }` when it runs Chat again without this wake confirming
- * it (another sender woke it first, which refuses this wake, or this wake's
- * answer was lost); or `{ refusal }` when nothing may be sent. */
+ * it; `{ woke: false }` when the same Agent runs Chat again without this wake
+ * confirming it (another sender woke it first, which refuses this wake, or
+ * this wake's answer was lost); or `{ refusal }` when nothing may be sent,
+ * with the backend's failure of the wake, if any, as its cause. It never
+ * wakes twice. */
 async function wakeForInput({ id, name, dormant }, { backend, requestBackend }) {
   let failure;
   try {
@@ -180,11 +266,11 @@ async function wakeForInput({ id, name, dormant }, { backend, requestBackend }) 
   if (!incomplete && failure?.code !== "backend_transport_remote_error") {
     return { refusal: sendTargetUnavailable(`Dure could not confirm whether the backend woke ${name} ` +
       `(${failure?.code ?? "request_failed"}). Nothing was sent. Check it with ` +
-      `${commandOn(["runtime", "get", id], backend)}, then send again.`) };
+      `${commandOn(["runtime", "get", id], backend)}, then send again.`, { cause: failure }) };
   }
   const why = incomplete ? runtimeStateLabel(failure.observation) : refusalLabel(failure);
   return { refusal: sendTargetUnavailable(`${name} was dormant, and its backend did not wake it (${why}). ` +
-    `Nothing was sent. ${nextStep(id, observation, backend)}`) };
+    `Nothing was sent. ${nextStep(id, observation, backend)}`, { cause: failure }) };
 }
 
 /** A Chat agent's receipt, or the refusal that sent nothing or left the
@@ -202,9 +288,11 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
         "conversation on the backend. Nothing was sent.") };
     }
   }
+  // The conversation the app's list names, whole or not, fences the send.
   const conversation = { agentId: agent.id, text,
-    expectedInteractionSessionId: listedChatConversation(agent)?.interactionSessionId, ...scope };
+    expectedInteractionSessionId: agent.interactionProfile?.interactionSessionId ?? undefined, ...scope };
   try {
+    if (opts.idempotencyKey !== undefined) requireChatInputKey(opts.idempotencyKey);
     requireSendBackend(scope.backend);
     const wake = agent.dormant ? await wakeForInput(agent, scope) : {};
     if (wake.refusal) return { refusal: wake.refusal };
@@ -219,7 +307,7 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
 }
 
 /**
- * Sends `text` to what findUnlistedTarget found, or a tracked message to a
+ * Sends `text` to what findUnlistedTarget found, or a submitted message to a
  * Chat agent the app lists: `{ agent, input }` for the receipt, or
  * `{ refusal }` when a Chat agent's message was not sent or its outcome is
  * unknown. Terminal input goes through `sendExactSession`, which reports its

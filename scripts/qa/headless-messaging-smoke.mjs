@@ -35,7 +35,9 @@
 // terminal or a Chat agent's tool shell gives it (HMUX_SESSION_ID or
 // DURE_AGENT_ID); the fakes run no commands themselves. Each must arrive with
 // the dure send header naming that agent by its Run, as no app lists it, and a
-// message from outside any agent as "unregistered".
+// message from outside any agent as "unregistered". A send to a name this
+// backend has no agent by is refused, naming dure send --to-client and its
+// relay form, --to-client --via.
 //
 // Afterwards it stops the agents, then the backend by the process ID its
 // record names when that process carries this run's root, then any process
@@ -47,6 +49,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { stopDisposableRoot } from "./lib/disposable-root-processes.mjs";
 
 const USAGE = "usage: node scripts/qa/headless-messaging-smoke.mjs --bundle DIR [--cli DIR] " +
   "[--control-plane FILE] [--evidence DIR] [--keep]\n";
@@ -145,33 +148,8 @@ const check = (name, ok, detail = "") => {
   log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? `: ${detail}` : ""}`);
 };
 
-/** Whether process `pid` carries this run's discovery root or HOME. */
-function ours(pid) {
-  let variables;
-  try {
-    variables = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-  } catch {
-    return false;
-  }
-  return variables.includes(`HMUX_DISCOVERY_ROOT=${discovery}`) || variables.includes(`HOME=${home}`);
-}
-const ownedProcesses = () => fs.readdirSync("/proc")
-  .filter((entry) => /^\d+$/.test(entry) && Number(entry) !== process.pid && ours(entry)).map(Number);
-
-/** The backend's alias under /tmp/d.<uid>, when it points into this run's root. */
-function removeBackendAlias() {
-  const aliases = path.join("/tmp", `d.${os.userInfo().uid}`);
-  let names = [];
-  try { names = fs.readdirSync(aliases); } catch { return; }
-  for (const name of names) {
-    const alias = path.join(aliases, name);
-    try {
-      if (fs.lstatSync(alias).isSymbolicLink() && fs.readlinkSync(alias).startsWith(`${root}${path.sep}`)) {
-        fs.unlinkSync(alias);
-      }
-    } catch { /* gone meanwhile */ }
-  }
-}
+/** What only this run's processes carry in their environment. */
+const marks = [`HMUX_DISCOVERY_ROOT=${discovery}`, `HOME=${home}`];
 
 const agents = {};
 try {
@@ -306,6 +284,18 @@ try {
       waited.status === 0, json(waited)?.observation?.state ?? waited.stdout.trim().slice(0, 300));
     sends.push({ from: "worker's terminal", to: "chatty", by: "name, tracked", word: trackedWord });
   }
+  // An agent on a computer that uses this backend, or on another backend that
+  // computer uses, is none of its own: the refusal says so and names the sends
+  // that reach it there.
+  for (const [how, track] of [["", []], [", tracked", ["--track"]]]) {
+    const refused = dure(["send", "mac-lead", ...track, "--json", "hello"], senders["chatty's tool shell"].environment);
+    const failure = json(refused)?.error;
+    check(`from chatty's tool shell to an agent this backend doesn't have${how}: sends nothing and names --to-client and --via`,
+      refused.status !== 0 && failure?.deliveryState === "not_sent" &&
+        failure.message.includes("dure send --to-client mac-lead") &&
+        failure.message.includes("dure send --to-client --via <profile> <agent-id>"),
+      failure?.message ?? refused.stderr.trim().slice(0, 300));
+  }
   await sleep(3000);
   const reached = { worker: received("worker"), chatty: received("chatty") };
   for (const send of sends) {
@@ -320,20 +310,7 @@ try {
   check("the smoke ran to its end", false, error instanceof Error ? error.message : String(error));
 } finally {
   for (const agent of Object.values(agents)) if (agent.agentId) dure(["remove", agent.agentId, "--yes"]);
-  try {
-    const record = JSON.parse(fs.readFileSync(path.join(dureHome, "backend", "control-plane.json"), "utf8"));
-    if (Number.isSafeInteger(record.processId) && ours(record.processId)) process.kill(record.processId, "SIGTERM");
-  } catch {
-    // No backend record: nothing started one, or it is already gone.
-  }
-  await sleep(2000);
-  for (const signal of ["SIGTERM", "SIGKILL"]) {
-    for (const pid of ownedProcesses()) {
-      try { process.kill(pid, signal); } catch { /* it exited */ }
-    }
-    await sleep(1000);
-  }
-  removeBackendAlias();
+  await stopDisposableRoot({ root, dureHome, marks });
   const failed = checks.filter((item) => !item.ok);
   fs.writeFileSync(path.join(evidence, "summary.json"), `${JSON.stringify({ ok: failed.length === 0, checks }, null, 2)}\n`);
   process.stdout.write(`${checks.length - failed.length}/${checks.length} checks passed; log: ${logFile}\n` +

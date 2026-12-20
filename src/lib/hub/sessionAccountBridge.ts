@@ -46,6 +46,7 @@ import {
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import { isSharingNotAgreed } from "@/lib/agents/accountSwitchFailure";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import {
@@ -79,14 +80,17 @@ export interface SessionAccountPorts {
 	readonly usage: (provider: Provider) => Promise<UsageRecentReport>;
 	/** One backend's registry for a provider (`provider_recovery.get`): the
 	 * logins registered there, those it ran an Agent on (null from a backend
-	 * that predates the list) and, when `observeLogins`, what it observed of
-	 * each on its host. Advisory like usage. */
+	 * that predates the list), what it calls each and, when `observeLogins`,
+	 * what it observed of each on its host. Advisory like usage. */
 	readonly registry: (
 		backendProfileId: string,
 		provider: Provider,
 		observeLogins: boolean,
 	) => Promise<
-		Pick<RecoverySettingsSnapshot, "profiles" | "policy" | "agentRan" | "logins">
+		Pick<
+			RecoverySettingsSnapshot,
+			"profiles" | "policy" | "agentRan" | "logins" | "names"
+		>
 	>;
 	/** The selector's transition. */
 	readonly switchAccount: (
@@ -134,6 +138,13 @@ function failure(error: unknown): Extract<Settled, { kind: "refused" }> {
 			kind: "refused",
 			detail: t("sessions.hubAccountSwitch.busy"),
 			code: "busy",
+		};
+	}
+	if (isSharingNotAgreed(error)) {
+		return {
+			kind: "refused",
+			detail: t("sessions.hubAccountSwitch.needsComputer"),
+			code: "failed",
 		};
 	}
 	const message = errorText(error);

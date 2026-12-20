@@ -19,6 +19,7 @@
 
 use super::host::RecordedConversations;
 use hmux_client::SessionDescriptor;
+use hmux_ssh_transport::RemoteCatalogSession;
 
 // 나가는 문서의 **모양**은 `dure-hub-protocol` 이 소유한다. 폰이 같은 모양을
 // 읽어야 하고, 폰은 이 크레이트를 링크할 수 없기 때문이다(그쪽 머리말 참조).
@@ -96,6 +97,57 @@ pub fn entry_from(
         ),
         // Only what the phone's needs-person authority reads: the summary
         // prose, the exit details and the correlation id stay here.
+        failure: descriptor
+            .failure
+            .as_ref()
+            .map(|failure| SessionFailureSummary {
+                code: failure.code.clone(),
+                terminal_epoch: failure.terminal_epoch.clone(),
+                occurred_unix_ms: failure.occurred_unix_ms.clone(),
+            }),
+        box_id: box_id.to_string(),
+        box_label: box_label.to_string(),
+    }
+}
+
+/// A remote host's session. Its conversation is not served yet
+/// ([`conversation`](crate::conversation)), so the entry never offers one.
+#[must_use]
+pub fn remote_entry_from(
+    descriptor: &RemoteCatalogSession,
+    box_id: &str,
+    box_label: &str,
+) -> HubCatalogEntry {
+    HubCatalogEntry {
+        session_id: descriptor.session_id.clone(),
+        session_name: descriptor.session_name.clone(),
+        display_title: None,
+        presentation: None,
+        workspace_id: descriptor.workspace_id.clone(),
+        session_class: serialized_name(&descriptor.session_class),
+        lifecycle: serialized_name(&descriptor.lifecycle),
+        provider_id: descriptor.provider_id.clone(),
+        runner_principal: descriptor.runner_principal.clone(),
+        runner_instance: descriptor.runner_instance.clone(),
+        channel_epoch: descriptor.channel_epoch.clone(),
+        host_instance_id: descriptor.host_instance_id.clone(),
+        terminal_epoch: descriptor.terminal_epoch.clone(),
+        capabilities: descriptor.capabilities.clone(),
+        launch_program: descriptor.launch_program.clone(),
+        conversation: false,
+        background_work: false,
+        approval_answer: false,
+        conversation_watch: false,
+        prompt_while_working: false,
+        prompt_images: false,
+        // The hub offers pastes on these rows by its own host
+        // ([`RemoteBoxes::takes_pastes`](crate::host::RemoteBoxes::takes_pastes)).
+        paste_images: false,
+        mark_read: false,
+        last_conversation: false,
+        // The box's record of an unexpected exit, as `entry_from` copies this
+        // computer's. A box whose `hmux` predates the failure listing sends
+        // none, and the row is then what it was.
         failure: descriptor
             .failure
             .as_ref()
@@ -384,6 +436,7 @@ mod tests {
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
 
         let framed = encode(&catalog).expect("직렬화");
@@ -442,6 +495,7 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
 
         let rendered = String::from_utf8_lossy(&encode(&catalog).unwrap()).into_owned();
@@ -463,6 +517,7 @@ mod tests {
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
 
         let framed = encode(&catalog).unwrap();

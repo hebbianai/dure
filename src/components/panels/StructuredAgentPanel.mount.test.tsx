@@ -14,6 +14,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { StructuredAgentPanel as StructuredAgentPanelImpl } from "@/components/panels/StructuredAgentPanel";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import type {
+	AgentLaunchSelectionPresentationV1,
+	AgentLaunchSelectionSurface,
+} from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { dispatchCliPaneActionRequest } from "@/lib/cli/cliPaneActions";
 import { t } from "@/lib/i18n";
@@ -26,6 +30,7 @@ import {
 import type { StructuredAgentPaneSurface } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { agentPaneLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { setAgentSessionSourceOpen } from "@/lib/workspace/window/agentSessionWindowSource";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
@@ -244,7 +249,9 @@ const launchSelection: AgentRuntimeLaunchSelectionView = {
 	permissionMode: "default",
 	switching: false,
 	error: null,
-	switchSelection: vi.fn(),
+	switchSelection: vi.fn<AgentRuntimeLaunchSelectionView["switchSelection"]>(
+		async () => ({ outcome: "applied" }),
+	),
 	retryHydration: vi.fn(),
 	dismissError: vi.fn(),
 };
@@ -525,6 +532,129 @@ describe("StructuredAgentPanel mount", () => {
 		}
 
 		expect(screen.getByTestId("structured-chat")).toBeTruthy();
+	});
+
+	it("owns the launch pills and publishes them, also while its large window presents the conversation (#2718)", async () => {
+		mocks.chatHook.mockReturnValue(
+			qaChatSessionView({
+				identity: {
+					agentId: agent.id,
+					backendProfileId: "local",
+					interactionSessionId: "interaction-1",
+				},
+				rows: [],
+			}),
+		);
+		const source = {
+			windowLabel: "main",
+			paneOwnerId: "desktop-1:agent:agent-1",
+		};
+		const switchSelection = vi.fn<
+			AgentRuntimeLaunchSelectionView["switchSelection"]
+		>(async () => ({ outcome: "applied" }));
+		render(
+			<StructuredAgentPanel
+				agent={agent}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={{ ...launchSelection, switchSelection }}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		const pills = mocks.chatProps?.launchSelection as
+			| AgentLaunchSelectionSurface
+			| undefined;
+		expect(pills?.presentation.model).toBe("gpt-5.6-sol");
+		expect(mocks.chatProps?.replacing).toBe(false);
+
+		const mirror = agentPaneLaunchSelection(panelProps.api.id);
+		let followed: AgentLaunchSelectionPresentationV1 | null = null;
+		const stop = mirror.watch((presentation) => {
+			followed = presentation;
+		});
+		try {
+			expect(followed).toMatchObject({ model: "gpt-5.6-sol", effort: "high" });
+			act(() => setAgentSessionSourceOpen(agent.id, source, true));
+			expect(screen.queryByTestId("structured-chat")).toBeNull();
+			// The composer is gone, and the pills are still the pane's to give.
+			expect(followed).toMatchObject({ model: "gpt-5.6-sol", effort: "high" });
+			await act(() =>
+				mirror.run({
+					kind: "select",
+					field: "permissionMode",
+					value: "skip_permissions",
+				}),
+			);
+			expect(switchSelection).toHaveBeenCalledOnce();
+		} finally {
+			stop();
+			act(() => setAgentSessionSourceOpen(agent.id, source, false));
+		}
+	});
+
+	it("holds the picks it publishes while its composer sends, its draft moves or it switches (#2718)", () => {
+		mocks.chatHook.mockReturnValue(
+			qaChatSessionView({
+				identity: {
+					agentId: agent.id,
+					backendProfileId: "local",
+					interactionSessionId: "interaction-1",
+				},
+				rows: [],
+			}),
+		);
+		const pane = (selection: AgentRuntimeLaunchSelectionView) => (
+			<StructuredAgentPanel
+				agent={agent}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={selection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>
+		);
+		const view = render(pane(launchSelection));
+		const mirror = agentPaneLaunchSelection(panelProps.api.id);
+		let followed: AgentLaunchSelectionPresentationV1 | null = null;
+		const stop = mirror.watch((presentation) => {
+			followed = presentation;
+		});
+		const moves = useStore.getState().chatDraftMoves;
+		const busy = () =>
+			(followed as AgentLaunchSelectionPresentationV1 | null)?.busy;
+		try {
+			expect(busy()).toBeUndefined();
+			// A Claude Chat takes no pick from its next turn: its composer's
+			// send on its way, such as files uploading, holds them all.
+			const report = mocks.chatProps?.onSubmittingChange as (
+				submitting: boolean,
+			) => void;
+			act(() => report(true));
+			expect(busy()).toBe(true);
+			act(() => report(false));
+			expect(busy()).toBeUndefined();
+			// A move of the draft to another window holds them too.
+			act(() =>
+				useStore.setState({
+					chatDraftMoves: {
+						...moves,
+						[agent.id]: { role: "source" } as unknown as (typeof moves)[string],
+					},
+				}),
+			);
+			expect(busy()).toBe(true);
+			act(() => useStore.setState({ chatDraftMoves: moves }));
+			expect(busy()).toBeUndefined();
+			// So does a switch of its own.
+			view.rerender(pane({ ...launchSelection, switching: true }));
+			expect(busy()).toBe(true);
+		} finally {
+			stop();
+			act(() => useStore.setState({ chatDraftMoves: moves }));
+		}
 	});
 
 	it("keeps its conversation while a large window presents another pane", () => {
@@ -1558,6 +1688,24 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
         expect(transition).not.toHaveBeenCalled();
         expect(mocks.chatResend).not.toHaveBeenCalled();
     });
+
+	it("offers no resend once the switch tells the new conversation to continue the stopped turn", async () => {
+		const id = "handoff-continues";
+		const continues = switchCredentialMock().mockResolvedValue({
+			kind: "completed",
+			conversationId: null,
+			runtime: { continuesTurnStoppedBy: "usage_limit" },
+		} as AgentCredentialTransitionResult);
+		renderPinned(continues, id);
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
+		await act(async () => { await invokePaneAction(`agent:${id}`, "handoff"); });
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff"));
+		expect(continues).toHaveBeenCalledExactlyOnceWith(id, "acc-b");
+		expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("resend_last_message");
+		expect((mocks.chatProps?.recovery as { handedOff?: object } | undefined)?.handedOff).toMatchObject({ toName: "work" });
+		expect(resendFromSurface()).toBeUndefined();
+		expect(mocks.chatResend).not.toHaveBeenCalled();
+	});
 
 	it.each(["gui", "cli"])("awaits the retained failed message through the shared resend handler (%s)", async (surface) => {
 		const id = `resend-awaited-${surface}`;

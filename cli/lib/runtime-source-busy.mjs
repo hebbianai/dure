@@ -1,23 +1,30 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
+import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
+import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
-/** Guidance for an `agent_runtime_source_busy` refusal. The backend sends a
- * typed `reasonCode` naming its Host evidence and, when the provider's records
- * show it, the background work still running or scheduled; this CLI owns the
- * copy.
- * The refusal happens before admission, so nothing was stopped or switched
- * and the same exact command can be retried once the session is idle, which
- * retryWhileSourceBusy does for a command that waits. */
+/** Guidance for a busy source. The backend sends a typed `reasonCode`
+ * naming its Host evidence and, when the provider's records show it, the
+ * background work still running or scheduled; this CLI owns the copy. Its
+ * keys are the backend's whole busy vocabulary (contracts/agent-busy-reasons).
+ * `agent_runtime_source_busy` comes before admission: nothing was stopped or
+ * switched, and the same exact command can be retried once the session is
+ * idle, which retryWhileSourceBusy does for a command that waits. An idle-only
+ * stop that finds the source busy keeps it as it was and answers
+ * `agent_runtime_source_retained` with the same reasons (#2662): nothing
+ * changed either, but that answer ends its request, so a retry is a new one. */
 const REASONS = {
   agent_working: "The session reports work in progress: a running turn, or background shells, subagents or scheduled wakeups still running after the turn ended.",
   agent_background_work: "The session's turn ended, but background work it started (shells, subagents or scheduled wakeups) is still running.",
-  agent_attention_required: "The session is waiting for an approval or an answer.",
+  agent_attention_required: "The session is waiting for an approval or an answer, or for what is open in its terminal to be closed.",
   agent_starting: "The session is still starting.",
   agent_state_unavailable: "The session has not reported that it is idle.",
   controller_input_pending: "The session has typed input that was not submitted.",
   agent_observation_changed: "The session changed after it was observed idle.",
+  agent_provider_limit: "The session stopped at its account's usage limit. A restart could lose a wakeup it " +
+    "scheduled, which can't be seen while it is at the limit, so it restarts only after its next turn.",
 };
 
 const BACKGROUND_REASONS = new Set(["agent_working", "agent_background_work"]);
@@ -43,33 +50,101 @@ export function refusalLabel(error) {
   return error.reasonCode ? `${code} (${error.reasonCode})` : code;
 }
 
-export function isSourceBusyRefusal(error) {
-  return (error?.remoteCode ?? error?.code) === "agent_runtime_source_busy";
+/** The backend kept the source as it was: its stop refused, so nothing was
+ * stopped or switched. That answer ends its request, which the same
+ * idempotency key only repeats, so a retry is a new request (#2662). */
+export function isSourceRetained(error) {
+  return (error?.remoteCode ?? error?.code) === "agent_runtime_source_retained";
 }
+
+/** A refusal because the source is busy: before admission, or from the
+ * idle-only stop, which then names the same reasons. */
+export function isSourceBusyRefusal(error) {
+  return isBusyRefusal(error?.remoteCode ?? error?.code, error?.reasonCode);
+}
+
+/** A kept source's answer ended its request: an idempotency key or move
+ * plan only repeats it. */
+const AS_NEW_REQUEST = "as a new request: repeating this one only repeats this answer.";
 
 /** What the person can do about a busy source: run the same command again
  * later, or, while the command itself waits, go on sooner. */
 const NEXT_STEPS = {
   retry: "Wait for that work to finish, or finish, answer or stop it inside the session, then run the same command again.",
+  renew: `Wait for that work to finish, or finish, answer or stop it inside the session, then make the change again ${AS_NEW_REQUEST}`,
   wait: "This command tries again until the session is idle. To go on sooner, finish, answer or stop that work " +
     "inside the session; Ctrl-C stops waiting.",
+  // A project move whose plan that work ended.
+  preview: "Wait for that work to finish, or finish, answer or stop it inside the session, then preview the move again.",
 };
 
-/** Replace the transport's generic text on a busy refusal; other errors pass.
- * `interactionProfile` is the refused source's mode, when the caller knows it;
- * `next` names one of NEXT_STEPS. */
+/** What a kept source that wasn't busy says; its label names the cause. */
+const SOURCE_KEPT = "The session could not be stopped safely, so it was kept as it was. Nothing was stopped or changed. " +
+  `Make the change again ${AS_NEW_REQUEST}`;
+
+/** Why the session's own login can't be used, by the backend's code; its
+ * keys are the list in contracts/agent-login-failures. A stop that needed
+ * that login kept the session: a switch to another login stops it without
+ * the login, unless the account's folder is gone, which holds the
+ * conversation's history (#2662). */
+const LOGIN_FAILURES = {
+  managed_provider_credential_unavailable: "The session's account can't be used on this backend: its folder is " +
+    "missing from the accounts in this backend's Dure home, or the account isn't registered here.",
+  managed_provider_credential_stale: "The session's account was registered again since the session started, " +
+    "so the session no longer runs on the login it names.",
+  codex_app_server_credential_unavailable: "The session's provider says nobody is signed in to its account.",
+  codex_app_server_credential_stale: "The session's provider runs on another account folder than the one " +
+    "the session names.",
+};
+const LOGIN_KEPT = "The session was kept as it was, still running on that login. Nothing was stopped or changed. " +
+  `Once that account can be used again, make the change again ${AS_NEW_REQUEST}`;
+
+/** What helps a change refused before anything stopped because the session's
+ * own login can't be used, by its failure. A login registered again since the
+ * session started has no step yet: its account can be used, and only the
+ * session's login is old. */
+const OWN_LOGIN_NEXT = {
+  managed_provider_credential_unavailable: "Once that account can be used again, run the same command again.",
+};
+
+/** What a kept source that wasn't busy says: why its login failed, when
+ * that is the cause, else that it could not be stopped safely. */
+const sourceKeptMessage = (reasonCode) => Object.hasOwn(LOGIN_FAILURES, reasonCode ?? "")
+  ? `${LOGIN_FAILURES[reasonCode]} ${LOGIN_KEPT}` : SOURCE_KEPT;
+
+/** Replace the transport's generic text on a busy refusal or a kept source;
+ * other errors pass. `interactionProfile` is the refused source's mode, when
+ * the caller knows it; `next` names one of NEXT_STEPS. */
 export function withSourceBusyGuidance(error, providerId, interactionProfile, next = "retry") {
-  return isSourceBusyRefusal(error)
-    ? { ...error, message: sourceBusyMessage({ reasonCode: error.reasonCode, providerId,
-      interactionProfile, backgroundWork: error.backgroundWork, next }) }
-    : error;
+  if (isSourceBusyRefusal(error)) {
+    return { ...error, message: sourceBusyMessage({ reasonCode: error.reasonCode, providerId,
+      interactionProfile, backgroundWork: error.backgroundWork,
+      next: next === "retry" && isSourceRetained(error) ? "renew" : next }) };
+  }
+  return isSourceRetained(error) ? { ...error, message: sourceKeptMessage(error.reasonCode) } : error;
 }
+
+/** Replace the transport's generic text when a change that restarts the
+ * session on its own login was refused because that login can't be used.
+ * The check comes before the stop; `known` says what else the caller knows
+ * didn't happen. Other errors pass (#2662). */
+export function withOwnLoginGuidance(error, known = "Nothing was stopped.") {
+  const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
+  if (!failure) return error;
+  const next = Object.hasOwn(OWN_LOGIN_NEXT, failure) ? [OWN_LOGIN_NEXT[failure]] : [];
+  return { ...error, message: [LOGIN_FAILURES[failure], known, ...next].join(" ") };
+}
+
+/** The Host holds a turn's limit until the session's next turn, not until
+ * the limit resets: only a new turn shows whether a wakeup is pending. */
+const AFTER_LIMIT = "Run the same command again after its next turn, which it takes when it continues after " +
+  "the limit resets or when you message it.";
 
 function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork, next }) {
   return [[
     REASONS[reasonCode] ?? "The session is busy or has unsent input.",
     "Nothing was stopped or switched.",
-    NEXT_STEPS[next],
+    reasonCode === "agent_provider_limit" ? AFTER_LIMIT : NEXT_STEPS[next],
     // Exiting and its background option exist only in Claude Code's terminal.
     ...(providerId === "claude" && interactionProfile !== "structured_protocol" &&
       BACKGROUND_REASONS.has(reasonCode) ? [
@@ -93,9 +168,11 @@ const pauseUnlessAborted = (ms, signal) => sleep(ms, undefined, { signal }).catc
 const busyKey = (error) => JSON.stringify([error.reasonCode ?? null, error.backgroundWork?.counts ?? null,
   error.backgroundWork?.scheduled?.length ?? 0]);
 
-/** Send one exact idle-only request again while its source is busy. A busy
- * refusal changed nothing and the backend marks it retry_same, so `attempt()`
- * repeats the same request (its idempotency key and expected revision) until
+/** Send one idle-only request again while its source is busy. A busy
+ * refusal changed nothing. Before admission the backend marks it retry_same,
+ * so `attempt()` may repeat the same request (its idempotency key and expected
+ * revision); one from the stop ends its request, so `attempt()` sends a new
+ * one with the same expected revision (isSourceRetained). It tries until
  * the backend gives any other answer, `timeoutMs` runs out or `signal` aborts.
  * `attempt` is never called once `signal` has aborted, so the report is absent
  * when that happened before the first try. After each pause, `beforeRetry()`

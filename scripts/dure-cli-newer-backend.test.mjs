@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -54,6 +55,10 @@ function versionBin(root, name, installed) {
   return join(version, "bin");
 }
 
+/** Where the backend in folder `backend` serves `generation`. */
+const socketPathOf = (backend, generation) =>
+  join(backend, `cp.${createHash("sha256").update(generation).digest("hex").slice(0, 32)}.sock`);
+
 async function fixture({
   capabilities = [...CONTROL_PLANE_CAPABILITIES, "future.operation"],
   protocol = { major: 1, minor: 0 },
@@ -66,6 +71,10 @@ async function fixture({
   published = true,
   serveMs,
   releases,
+  // What it answers to whether it waits; `knowsWait: false` for a release from
+  // before that question.
+  waitsForPrevious = null,
+  knowsWait = true,
 } = {}) {
   const root = realpathSync(mkdtempSync("/tmp/dure-bc-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -138,10 +147,7 @@ if (process.argv[2] === 'serve' && serveMs) {
     ).filter(([key]) => key.startsWith("executable")),
   );
   const generation = "local-v1-11111111111111111111111111111111";
-  const socketPath = join(
-    backend,
-    `cp.${createHash("sha256").update(generation).digest("hex").slice(0, 32)}.sock`,
-  );
+  const socketPath = socketPathOf(backend, generation);
   const descriptor = {
     schemaVersion: 4,
     backendId: "dure-local",
@@ -175,8 +181,12 @@ if (process.argv[2] === 'serve' && serveMs) {
       const request = JSON.parse(source.trim());
       requests.push(request);
       // onRequest answers false to answer nothing, or { error } to refuse.
-      const answer = onRequest?.({ descriptor, writeDescriptor, socket });
+      let answer = onRequest?.({ descriptor, writeDescriptor, socket });
       if (answer === false) return;
+      const asksForItsWait = request.operation === "backend.release" && request.body.waitsForPrevious === true;
+      if (asksForItsWait && !knowsWait) {
+        answer ??= { error: { code: "backend_release_invalid", message: "backend operation failed" } };
+      }
       socket.end(
         `${JSON.stringify({
           schemaVersion: 1,
@@ -190,7 +200,11 @@ if (process.argv[2] === 'serve' && serveMs) {
             capabilities,
             observedAtMs: Date.now(),
           },
-          ...(answer?.error ? { error: answer.error } : { result: { schemaVersion: 1, status } }),
+          ...(answer?.error ? { error: answer.error } : {
+            result: asksForItsWait
+              ? { schemaVersion: 1, version: "0.2.150", waitsForPrevious }
+              : { schemaVersion: 1, status },
+          }),
         })}\n`,
       );
     });
@@ -441,8 +455,8 @@ describe("older CLI joining a newer local backend", () => {
     expect(state.requests).toEqual([]);
   });
 
-  it("leaves an unfinished activation to its newer lifecycle owner", async () => {
-    const state = await fixture();
+  it("joins a newer owner that finishes its replacement, and leaves that to it", async () => {
+    const state = await fixture({ waitsForPrevious: { waitedMs: 5, long: false } });
     state.descriptor.activationSourceGeneration =
       "local-v1-22222222222222222222222222222222";
     state.writeDescriptor();
@@ -453,8 +467,9 @@ describe("older CLI joining a newer local backend", () => {
       "{}",
       { mode: 0o600 },
     );
-    await expect(state.select()).rejects.toMatchObject({ code: "recovering" });
-    expect(state.requests).toEqual([]);
+    expect((await state.select()).profile.expected.generation).toBe(state.descriptor.generation);
+    expect(readFileSync(state.log, "utf8")).toBe("");
+    expect(readdirSync(intentRoot)).toEqual([`${state.descriptor.activationSourceGeneration}.json`]);
   });
 });
 
@@ -553,6 +568,36 @@ describe("compatible same-build backend reuse", () => {
     expect(readFileSync(state.descriptorPath)).toEqual(before);
     expect(readFileSync(state.log, "utf8")).toBe("");
   });
+
+  // The app takes a reconcile that succeeds for a backend that is ready.
+  it("doesn't call an owner ready that has long been waiting for the older one", async () => {
+    const state = await fixture({ sameBuild: true, waitsForPrevious: { waitedMs: 180_000, long: true, release: "0.2.146" } });
+    await expect(state.runCli("backend", "reconcile", "--json")).rejects.toMatchObject({
+      code: 2,
+      stderr: expect.stringMatching(/"code":"recovering".*`dure backend previous` shows it/),
+    });
+    // Any other command gets its answer from the backend.
+    await state.select();
+  });
+
+  it("takes the place of an owner that waits for a CLI to finish its update, as older releases do", async () => {
+    const state = await fixture({
+      sameBuild: true, differentClientExecutable: true, knowsWait: false, capabilities: CONTROL_PLANE_CAPABILITIES,
+    });
+    expect((await state.select()).profile.expected.generation).toBe(state.descriptor.generation);
+    state.descriptor.activationSourceGeneration = "local-v1-22222222222222222222222222222222";
+    state.writeDescriptor();
+    // Without an intent it waits for nothing.
+    await state.runCli("backend", "reconcile", "--json");
+    expect(state.serveLaunches()).toEqual([]);
+
+    const intents = join(state.root, "backend", "replacement-intents");
+    mkdirSync(intents, { mode: 0o700 });
+    writeFileSync(join(intents, `${state.descriptor.activationSourceGeneration}.json`), "{}", { mode: 0o600 });
+    await expect(state.select()).rejects.toMatchObject({ code: "recovering" });
+    expect(state.serveLaunches()).toHaveLength(1);
+    expect(state.serveLaunches()[0]).toEqual(expect.arrayContaining(["--staged", state.descriptor.generation]));
+  }, 15_000);
 
   it("does not replace or replay on an incomplete response, and a later request can reconnect", async () => {
     let interrupted = false;
@@ -663,7 +708,6 @@ describe("compatible same-build backend reuse", () => {
   }, 10_000);
 
   it.each([
-    [{ capabilities: CONTROL_PLANE_CAPABILITIES.slice(1) }, "backend_transport_capability_missing"],
     [{ protocol: { major: 2, minor: 0 } }, "backend_transport_protocol_incompatible"],
     [{ status: "recovering" }, "local_backend_unavailable"],
   ])("refuses a same-build owner whose handshake is not compatible (%j)", async (options, code) => {
@@ -672,15 +716,152 @@ describe("compatible same-build backend reuse", () => {
     expect(readFileSync(state.log, "utf8")).toBe("");
   });
 
-  it("names the capability a same-build owner lacks when the real CLI refuses a send", async () => {
-    const capabilities = [...CONTROL_PLANE_CAPABILITIES];
-    const state = await fixture({ sameBuild: true, differentClientExecutable: true, capabilities });
+  // An app update installs its CLI before it activates its backend, so until
+  // then the new CLI meets the release before it (#2671).
+  it("joins an older release of its build for what that release serves", async () => {
+    const served = CONTROL_PLANE_CAPABILITIES.filter((capability) => capability !== "agent_mute.v1");
+    const state = await fixture({ sameBuild: true, differentClientExecutable: true, capabilities: served });
+    const before = readFileSync(state.descriptorPath);
+    const selected = await state.select();
+    expect(selected.managedLocal).toBe(true);
+    expect(selected.profile.expected.generation).toBe(state.descriptor.generation);
+    expect(new Set(selected.profile.expected.capabilities)).toEqual(new Set(served));
+    const catalogPath = join(state.root, "backend-profiles.json");
+    const catalog = readFileSync(catalogPath);
+    expect((await state.select()).profile).toEqual(selected.profile);
+    expect(readFileSync(catalogPath)).toEqual(catalog);
+    expect(readFileSync(state.descriptorPath)).toEqual(before);
+    expect(readFileSync(state.log, "utf8")).toBe("");
+  });
+
+  // An update to such a release can still be waiting for the backend it
+  // replaced when the command asks (#1995).
+  it("joins one that still waits for the backend it replaced, and records only what it serves", async () => {
+    const served = CONTROL_PLANE_CAPABILITIES.filter((capability) => capability !== "agent_mute.v1");
+    const state = await fixture({
+      sameBuild: true, differentClientExecutable: true, capabilities: served,
+      waitsForPrevious: { waitedMs: 5, long: false },
+    });
+    state.descriptor.activationSourceGeneration = "local-v1-22222222222222222222222222222222";
+    state.writeDescriptor();
+    const intents = join(state.root, "backend", "replacement-intents");
+    mkdirSync(intents, { mode: 0o700 });
+    writeFileSync(join(intents, `${state.descriptor.activationSourceGeneration}.json`), "{}", { mode: 0o600 });
+    const selected = await state.select();
+    expect(selected.profile.expected.generation).toBe(state.descriptor.generation);
+    expect(new Set(selected.profile.expected.capabilities)).toEqual(new Set(served));
+    const catalog = JSON.parse(readFileSync(join(state.root, "backend-profiles.json"), "utf8"));
+    expect(new Set(catalog.profiles[0].expected.capabilities)).toEqual(new Set(served));
+    // It asked that backend whether it waits, and left the waiting to it.
+    expect(state.requests.map((request) => request.operation)).toEqual(["backend.release", "backend.ping"]);
+    expect(state.serveLaunches()).toEqual([]);
+  });
+
+  it("records what a generation serves once a newer CLI knows more of it", async () => {
+    const state = await fixture({ sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES });
+    await state.select();
+    const catalogPath = join(state.root, "backend-profiles.json");
+    const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+    const recorded = catalog.profiles[0].expected;
+    recorded.capabilities = recorded.capabilities.filter((capability) => capability !== "agent_mute.v1");
+    writeFileSync(catalogPath, JSON.stringify(catalog), { mode: 0o600 });
+    expect((await state.select()).profile.expected.capabilities).toContain("agent_mute.v1");
+  });
+
+  // Both change when another command switches the backend and records it, as an
+  // app update does while agents keep sending (#2671).
+  it("reads the descriptor again when it changed during the handshake", async () => {
+    let switched = false;
+    const state = await fixture({
+      sameBuild: true,
+      capabilities: CONTROL_PLANE_CAPABILITIES,
+      onRequest: ({ descriptor, writeDescriptor }) => {
+        if (switched) return;
+        switched = true;
+        descriptor.processId += 1;
+        writeDescriptor();
+      },
+    });
+    expect((await state.select()).profile.expected.generation).toBe(state.descriptor.generation);
+    expect(state.requests).toHaveLength(2);
+    expect(state.serveLaunches()).toEqual([]);
+  });
+
+  it("joins the backend that took the place of one that stopped before it was asked", async () => {
+    const state = await fixture({ sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES });
+    const replaced = "local-v1-22222222222222222222222222222222";
+    writeFileSync(state.descriptorPath, JSON.stringify({
+      ...state.descriptor, generation: replaced, socketPath: socketPathOf(join(state.root, "backend"), replaced),
+    }), { mode: 0o600 });
+    // The selection reads that descriptor at once and asks its socket, which is
+    // gone; it hears so only after the switch is published here.
+    const selection = state.select();
+    state.writeDescriptor();
+    expect((await selection).profile.expected.generation).toBe(state.descriptor.generation);
+    expect(state.serveLaunches()).toEqual([]);
+  });
+
+  it("reads the catalog again when another command recorded the backend first", async () => {
+    let recordedElsewhere;
+    const state = await fixture({
+      sameBuild: true,
+      capabilities: CONTROL_PLANE_CAPABILITIES,
+      onRequest: () => {
+        if (!recordedElsewhere) return;
+        writeFileSync(join(state.root, "backend-profiles.json"), recordedElsewhere, { mode: 0o600 });
+      },
+    });
+    await state.select();
+    const catalogPath = join(state.root, "backend-profiles.json");
+    const complete = readFileSync(catalogPath);
+    const older = JSON.parse(complete);
+    older.profiles[0].expected.capabilities = older.profiles[0].expected.capabilities
+      .filter((capability) => capability !== "agent_mute.v1");
+    writeFileSync(catalogPath, JSON.stringify(older), { mode: 0o600 });
+    recordedElsewhere = complete;
+    expect((await state.select()).profile.expected.capabilities).toContain("agent_mute.v1");
+    expect(readFileSync(catalogPath)).toEqual(complete);
+  });
+
+  it("does not repeat an activation whose descriptor changed", async () => {
+    const state = await fixture({
+      sameBuild: true,
+      capabilities: CONTROL_PLANE_CAPABILITIES,
+      differentClientExecutable: true,
+      onRequest: ({ descriptor, writeDescriptor }) => {
+        descriptor.processId += 1;
+        writeDescriptor();
+      },
+    });
+    await expect(state.select({ allowDowngrade: false })).rejects.toMatchObject({
+      code: "local_backend_descriptor_changed",
+    });
+    expect(state.requests).toHaveLength(1);
+    expect(state.serveLaunches()).toEqual([]);
+  });
+
+  it("asks an older release of its build to take the real CLI's send", async () => {
+    const state = await fixture({
+      sameBuild: true,
+      differentClientExecutable: true,
+      capabilities: CONTROL_PLANE_CAPABILITIES.filter((capability) => capability !== "agent_mute.v1"),
+    });
     await state.runCli("backend", "reconcile", "--json");
-    // An older release of the same build answers from now on (#1724).
-    capabilities.splice(capabilities.indexOf("phone_hub.v1"), 1);
-    await expect(state.runCli("send", "session-1721", "hello")).rejects.toMatchObject({
-      stderr: expect.stringContaining("The backend cannot be used (backend_transport_capability_missing): " +
-        "the backend does not provide a required capability (phone_hub.v1). Nothing was sent."),
+    // The fixture knows no Session, so the send ends there, past the join.
+    const refusal = await state.runCli("send", "session-2671", "hello").catch((error) => error);
+    expect(refusal.stderr).not.toContain("The backend cannot be used");
+    expect(state.requests.map((request) => request.operation)).toContain("agent_spawn.list");
+    expect(readFileSync(state.log, "utf8")).toBe("");
+  }, 10_000);
+
+  it("names the capability an older release of its build lacks to the command that needs it", async () => {
+    const state = await fixture({
+      sameBuild: true,
+      differentClientExecutable: true,
+      capabilities: CONTROL_PLANE_CAPABILITIES.filter((capability) => capability !== "phone_hub.v1"),
+    });
+    await expect(state.runCli("backend", "team-trial")).rejects.toMatchObject({
+      stderr: expect.stringContaining("(phone_hub.v1)"),
     });
     expect(new Set(state.requests.map((request) => request.operation))).toEqual(new Set(["backend.ping"]));
     expect(readFileSync(state.log, "utf8")).toBe("");

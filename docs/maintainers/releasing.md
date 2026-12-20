@@ -10,18 +10,15 @@ not publish, install or restart a user's app.
 
 ## Provision once
 
-The macOS jobs (`host-preflight`, `verification` and `build`) run on the
-dedicated `dure-release` runner group unless a dispatch opts into the hosted
-runner with `macos_runner=github-hosted`. A dispatch without that input, or
-with `macos_runner=self-hosted`, behaves as before. The hosted runner is a
-GitHub-hosted `macos-15` VM, a disposable Apple silicon machine for each job
-with no other work on it. Releases there do not depend on the load of a shared
-Mac and can run beside local work.
+The macOS jobs (`host-preflight`, `verification` and `build`) run on
+GitHub-hosted `macos-15` runners: a disposable Apple silicon VM for each job,
+with no other work on it. Releases do not depend on the load of a shared Mac and
+can run beside local work. The self-hosted release host was removed after it
+went unused (last used 2026-11-28).
 
 ### Hosted runner
 
-A hosted VM has no signing identity. Before the first
-`macos_runner=github-hosted` dispatch, register two more secrets in the
+A hosted VM has no signing identity. Register two more secrets in the
 `macos-release` environment:
 
 - `APPLE_CERTIFICATE`: the Developer ID Application identity named by
@@ -47,30 +44,12 @@ secrets. The build step never sees them, and the readiness check still refuses
 `APPLE_CERTIFICATE` in its environment, so the bundler never imports a
 certificate on its own. Before the tag exists, `host-preflight` or
 `verification` evaluates only whether both secrets are set. When either is
-missing, the run stops there and the version stays unused. Add the secrets, or
-dispatch again without `macos_runner=github-hosted`.
+missing, the run stops there and the version stays unused. Add the secrets,
+then dispatch again.
 
 Use the Apple ID notarization route on the hosted runner. The API-key route
 needs `APPLE_API_KEY_PATH` to name a key file that is already on the runner,
 and a fresh VM has none.
-
-### Self-hosted runner group
-
-Use a dedicated macOS ARM64 signing host with a logged-in Finder session.
-Do not register a maintainer's daily-driver host for public pull requests.
-Provision an organization runner group named `dure-release`, restricted to this
-repository and `hebbianai/dure/.github/workflows/release.yml@refs/heads/main`;
-its runners need the
-`dure-release`, `macOS` and `ARM64` labels. Public PR/source checks stay on
-GitHub-hosted runners and receive no publisher credentials.
-The workflow must first exist on `main`: GitHub rejects a selected-workflow
-runner-group rule for a workflow that is only present on a topic branch.
-An organization runner administrator must verify the selected-workflow policy
-is available and enforced before registration. Do not substitute an unrestricted
-group when that policy is unavailable; choose separately isolated signing
-infrastructure first. Environment approval alone does not protect a persistent
-host from other workflows. See GitHub's
-[runner-group access policy](https://docs.github.com/en/enterprise-cloud@latest/actions/how-tos/manage-runners/self-hosted-runners/manage-access).
 
 ### Signing environment
 
@@ -90,32 +69,22 @@ certificate above:
   Preserve the existing updater key: installed clients trust its shipped public
   key. Do not rotate it as a repository migration shortcut.
 
-On the self-hosted runner, the runner's owner provisions the certificate and
-its private key in that runner's signing keychain. The import helper refuses to
-run on a self-hosted runner, so a persistent host's keychains are never
-changed by a release.
 Keep credentials out of issues, shell arguments, logs and Git. Existing GitHub
 secret values cannot be read back for copying; use the original secure source or
 a narrowly scoped organization secret policy.
 
 Set environment variable `DURE_TELEMETRY_KEY` to the existing public telemetry
 project token. The build refuses an empty value and checks the compiled binary.
-Isolated Cargo/process ownership is unchanged on the self-hosted runner, and
-its storage admission follows that host's build storage policy (see
-[Build and install a local app](../../CONTRIBUTING.md#build-and-install-a-local-app)).
-A release host that other worktrees also build on must opt in as a shared build
-host to keep the 60 GiB floor and automatic safe reclaim. On a GitHub-hosted
-runner, storage admission keeps no floor and reserves nothing (the `disposable`
-host in `scripts/lib/disk-space.mjs`): the VM is discarded after the job and
-shares its volume with no other build. A `macos-15` VM has about 46 GiB free.
-That is below the 60 GiB floor and the 50 GiB full-build reservation used on a
-shared build host, but well above what the release build uses.
-After uploading the signed files, the build job removes the outputs it left in
-its own release checkout (`git clean -ffdx` in `source/`, about 8 GiB), even when
-an earlier step failed. It does not touch the runner-owned Cargo target
-generations under `_hebbian-ci-targets-v1` or anything else outside that checkout.
-A cleanup failure only warns; it never fails a build that already uploaded its
-signed files.
+On the GitHub-hosted runner, storage admission keeps no floor and reserves
+nothing (the `disposable` host in `scripts/lib/disk-space.mjs`): the VM is
+discarded after the job and shares its volume with no other build. A
+`macos-15` VM has about 46 GiB free. That is below the 60 GiB floor and the
+50 GiB full-build reservation used on a shared build host (see
+[Build and install a local app](../../CONTRIBUTING.md#build-and-install-a-local-app)),
+but well above what the release build uses.
+The build job leaves its outputs in place: the VM is discarded with them, after
+its [compiled dependencies](#compiled-dependencies) are packed from its Cargo
+targets.
 The hosted version job uses its scoped `GITHUB_TOKEN` to create only the release
 branch/tag and request exact-tag CI; it does not need a private-repository deploy
 key or a main-branch protection bypass.
@@ -166,8 +135,8 @@ an Admin:
    removes. Both must pass, and they fail when the secret isn't set. When a
    part of the profile can't be read, the check stops at the first such part
    and names it, quoting what plutil or security said. Otherwise its refusal
-   lists every problem it finds. A release on the self-hosted runner still
-   runs the same check on that host before it builds.
+   lists every problem it finds. Every release still runs the same check on
+   its own runner before it builds.
 
 Make a new profile and replace the secret when the build says the profile has
 less than a year left, or when the Developer ID certificate is replaced: a
@@ -269,9 +238,6 @@ gh workflow run release.yml --repo hebbianai/dure --ref main \
   -f source_ref=main -f bump=patch -f verification=full
 ```
 
-Add `-f macos_runner=github-hosted` to run the macOS jobs on the hosted runner
-instead of the `dure-release` group.
-
 The selected source and protected workflow commits each need public CI evidence:
 a successful `public-repository.yml` push or manual dispatch run for that exact
 commit (a pull request run checked a merge commit, so it never counts) in which
@@ -292,82 +258,45 @@ Release again:
 gh workflow run public-repository.yml --repo hebbianai/dure --ref main
 ```
 
-`verification=full` is the default and requires remote `pnpm verify:release`.
-An explicitly authorized `emergency-0.2` selection is confined to beta versions
-`0.2.x`; its public notes disclose that full regression is deferred. It does not
-waive source CI, normal admission, Apple signing/notarization, updater signature,
-artifact integrity, packaged acceptance or cleanup, and cannot admit `0.3.x`.
-Each emergency run needs fresh maintainer authorization for its selected version;
-the option does not reuse a historical exception for a later release.
+`verification` names what a version passes before publication (#2865):
 
-No version ref is created before the signing host has been approved and has
-admitted the build. In full mode the verification job does this on the selected
-macOS runner. In emergency mode a `host-preflight` job runs there instead: it waits for
-the `macos-release` approval, checks the arm64 host and its Finder session,
-and, on the hosted runner, that the certificate secrets are set. On the
-self-hosted runner it also waits for, or refuses, an overloaded host and runs
-the full build's storage admission without building
-(`run-with-build-storage.mjs --wait-minutes 25 full -- true`). That admission
-re-checks a refusal every minute, with the same budget and floor (and, on a
-shared build host, the same safe reclaim), for up to 25 minutes before it
-refuses. It receives no publisher credentials or
-signing secrets. A rejected or
-cancelled approval, a missing hosted certificate, a load refusal or a storage
-refusal stops the run before `release/vX.Y.Z` and `vX.Y.Z` exist, so the
-version stays unused; fix the cause, then re-run the failed jobs or start a new
-dispatch. The build job uses the same environment after the tag exists, so every
-run asks for `macos-release` approval twice. The preflight does not reserve
-anything for later: the build admits its storage again, and a volume that fills
-up in between still stops the build after tagging.
+- `beta` is the short check, the rule for every Beta version, whatever its
+  number. It needs no authorization of its own. It skips only the full
+  regression, and the public notes say so and that the full regression comes
+  before a version reaches Stable. Source CI, normal admission, Apple signing
+  and notarization, the updater signature, artifact integrity, packaged
+  acceptance and cleanup all still apply.
+- `full`, the default, adds the full regression, remote `pnpm verify:release`.
+  A version needs it before it reaches Stable.
 
-On the self-hosted runner, both pre-tag jobs run
-`check-release-host.mjs --max-load-per-core 16 --wait-minutes 25`. It waits up
-to 25 minutes for the one-minute load average to drop under 16 per logical core
-(256 on the 16-core signing host) and for memory pressure to leave critical.
-After that it refuses with `release_host_overloaded` or
-`release_host_memory_critical`. v0.2.73's preflight was refused twice within 19
-minutes, and v0.2.71's single refusal took 2 h 49 min to rerun (#836). A hosted VM skips the check. Nothing else runs
-on it, and its boot alone measured a load of 48 on 3 cores. The threshold comes from release run
-41195693547 (#308): the DMG step succeeded at a load of about 155 and failed at
-400–935 while the host swapped. The check refuses only before the version is
-reserved; the build job never refuses after tagging.
+Releases of 0.2.x made before this rule recorded the short check as
+`emergency-0.2`. The release tooling still reads those records and notes, and
+a new dispatch can no longer select it.
 
-On the self-hosted runner the release also leases its signing host (#836). The
-pre-tag job takes the lease before it waits for the host. `build` and
-`linux-sign` refresh it, and a final `release-host` job releases it however the
-run ended. Each job sets the expiry to cover its own deadline and the gap to the
-next job, so a run whose runner was lost frees the host within hours. The lease
-is one file per account,
-`~/.dure/release-host-lease-v1/lease.json` (`node scripts/release-host-lease.mjs
-path` prints it). Every build admitted through `run-with-build-storage.mjs`
-waits while another release holds it, which includes QA builds, push gates and
-`pnpm build:app`. The release's own builds carry the lease through
-`DURE_RELEASE_HOST_LEASE_V1` and never wait for it. An expired or unreadable
-lease never blocks anyone.
-
-Other self-hosted runners on the signing host honour the lease through a
-job-started hook that waits before each job starts. Save it as an executable
-`~/actions-runner-<name>/wait-for-release.sh`:
-
-```sh
-#!/bin/sh
-exec node /path/to/dure/scripts/release-host-lease.mjs wait
-```
-
-Set `ACTIONS_RUNNER_HOOK_JOB_STARTED` to that script's path in the runner's
-`.env`, then restart the runner service. The script must point at a checkout
-that stays on `main`.
+No version ref is created before the `macos-release` environment has been
+approved. In full mode the verification job waits for that approval on a
+`macos-15` runner. With `beta` a `host-preflight` job runs there instead:
+it waits for the approval and checks that the runner is arm64 with a Finder
+session. It receives no publisher credentials or signing secrets. Both jobs
+first check that the certificate secrets are set. A rejected or cancelled
+approval or a missing certificate stops the run before `release/vX.Y.Z` and
+`vX.Y.Z` exist, so the version stays unused; fix the cause, then re-run the
+failed jobs or start a new dispatch. The build job uses the same environment
+after the tag exists, so every run asks for `macos-release` approval twice.
 
 The build job runs `tauri build --bundles app`, which compiles, signs and
 notarizes the app and writes the signed updater archive, and then packages the
 DMG itself with `bundle-release-dmg.mjs` from that unchanged app, because the
 bundler can only rebuild a DMG together with the app. Up to two Finder layout
-attempts run, each after waiting up to three minutes for the load to drop under
-the same limit and each under a four-minute deadline that kills the attempt's
-process group. If both fail, the step produces a plain disk image (no background
-or icon positions), prints a warning in the job summary and lets the release
-continue. Every command's output is logged and uploaded as the
-`release-dmg-logs-vX.Y.Z` artifact, so a failure is diagnosable from the run.
+attempts run, each after waiting up to three minutes for the one-minute load
+average to drop under 16 per logical core, and each under a four-minute
+deadline that kills the attempt's process group. The limit comes from release
+run 41195693547 (#308): the DMG step succeeded at a load of about 155 on 16
+cores and failed at 400–935 while the machine swapped. If both attempts fail,
+the step produces a plain disk image (no background or icon positions), prints
+a warning in the job summary and lets the release continue. Every command's
+output is logged and uploaded as the `release-dmg-logs-vX.Y.Z` artifact, so a
+failure is diagnosable from the run.
 Accept a fallback DMG deliberately: it is signed and contains the same notarized
 app, but its Finder window is unstyled.
 
@@ -439,6 +368,17 @@ build the bundle carries, run its backend from that build, and stay up.
   urgent release back to an unentitled build.
 - To rehearse it, dispatch the workflow with `-f tag=vX.Y.Z`. Add
   `-f previous_tag=vA.B.C` to update from an older release.
+
+The [account switch acceptance](../../.github/workflows/account-switch-acceptance.yml)
+(#2675) starts by itself when a Release run on main succeeds, and it only
+reports: nothing in the release waits for it. It takes that run's
+`linux-packages-<tag>-x86_64` artifact and runs
+`scripts/qa/account-switch-acceptance-container.sh` on it, with the newest
+Claude Code and Codex from npm and no network while the cases run. It comments
+the table on #2675 when a line changed since the last release's run, when the
+run left no table, and on its first run. To rehearse it, dispatch the workflow
+with `-f release_run=<Release run ID>`. A rehearsal comments the same way but
+doesn't become the next release's baseline.
 
 No runner offers macOS 11 to 14 or versions newer than 26. Start the app on a Mac
 with those versions as part of the acceptance below. Before the first release
@@ -525,15 +465,13 @@ How the packages are made:
    pane, and start a managed agent there with the repository's QA fake
    provider as `claude`. Ubuntu 22.04 sets the glibc 2.35 floor.
    None of these jobs receive credentials.
-2. `linux-sign` runs in the `macos-release` environment. On the self-hosted
-   group it runs on the `dure-release` signing host, like `build`, so the
-   updater key reaches no other machine. With `macos_runner=github-hosted` it
-   runs on a hosted `ubuntu-24.04` VM: signing needs no macOS, and that VM is as
-   disposable as the hosted macOS VM that already receives the key for the
-   build, without queueing for another hosted macOS runner (#836). It builds
-   nothing. It downloads both
-   architectures' packages in parallel within 10 minutes, retrying once (a
-   stalled download once used the job's whole two hours, #836). The download
+2. `linux-sign` runs in the `macos-release` environment on a hosted
+   `ubuntu-24.04` VM: signing needs no macOS, and that VM is as disposable as
+   the hosted macOS VM that already receives the key for the build, without
+   queueing for another hosted macOS runner (#836). It builds nothing. It
+   downloads both architectures' packages in parallel within 10 minutes,
+   retrying once (a stalled download once used the job's whole two hours,
+   #836). The download
    action checks each archive's digest, and signing refuses anything but this
    version's four packages and two backend payloads as regular nonempty files
    (a source from before the payloads builds the four packages alone).
@@ -596,26 +534,34 @@ directly; it uploads unsigned packages as run artifacts for 14 days:
 gh workflow run linux-desktop.yml --repo hebbianai/dure --ref main
 ```
 
-## Rehearse the release build
+## Compiled dependencies
 
-On a hosted runner, the signed macOS build is most of a release: about 55 of
-its 70 minutes are nine sequential release Cargo builds (#836). To measure a
-build change before it enters the release path, dispatch the
-[release build rehearsal](../../.github/workflows/release-build-rehearsal.yml).
-It runs the release's toolchain setup and build command without signing or
-any secret, and builds three times from clean outputs, one job after another:
-- `source_ref` without a compile cache;
-- `cache_ref` (for example the previous release's source) with an empty
-  sccache compile cache, which it keeps as a run artifact;
-- `source_ref` again, starting from that artifact.
+On a hosted runner the signed macOS build is most of a release, and most of
+that build is compiling Rust (#836, #2866). A release of `main` therefore hands
+the third-party crates it compiled to the next release of `main`
+(`scripts/release-dependencies.mjs`). The macOS build, the Linux supply and each
+Linux package keep the Cargo outputs that their own crates were built from as a
+`release-dependencies-…` artifact of their run, for 14 days. Cargo's
+fingerprints say which outputs those are, so a version that an update replaced,
+or everything an earlier toolchain compiled, is left behind. The same job of
+the next release starts from the newest one. Cargo then compiles the release's
+own crates, which change with every version, and the dependencies that changed.
 
-It is a measurement, not release work. Each build first waits its hosted macOS
-turn, so main CI and releases go first, also between builds. Its summary
-compares the times and cache hits. It fails if the two builds of `source_ref`
-staged different bytes, because a cache may only save time:
+The artifact never passes through a cache: any job that runs on `main` can
+write the repository's caches, and only the jobs of a release run write its
+artifacts. A release uses only an artifact of a `release.yml` dispatch on
+`main` whose workflow commit is in protected `main`'s history, and whose
+release-selection record says it built that commit itself. A release of
+another source neither uses nor keeps one. Without one, or when any of these
+steps fails, Cargo compiles every crate, as before.
+
+To start from nothing, delete every `release-dependencies-…` artifact (a
+release takes the newest one any earlier run still has), then dispatch again:
 
 ```sh
-gh workflow run release-build-rehearsal.yml --repo hebbianai/dure --ref main -f cache_ref=<previous release source>
+gh api --paginate 'repos/hebbianai/dure/actions/artifacts?per_page=100' \
+  --jq '.artifacts[] | select(.name | startswith("release-dependencies-")) | .id' |
+  while read -r id; do gh api -X DELETE "repos/hebbianai/dure/actions/artifacts/$id"; done
 ```
 
 ## Homebrew cask

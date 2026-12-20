@@ -190,6 +190,13 @@ it. Once the person has signed in with `/login` in that pane, send the brief
 again; otherwise remove the Run with `dure remove AGENT_ID --yes` and dispatch
 the brief on another account.
 
+A Codex worker in a project with a hook that is new or changed parks at Codex's
+question about it ("Hooks need review"): the error is
+`agent_spawn_prompt_behind_hook_review`, with
+`summary.startupGate: "hook_review"`. Never send the brief again and never
+answer for the person: hooks run outside Codex's sandbox. Tell the person to
+answer in that worker's pane; Codex then reads the brief by itself.
+
 Other non-zero exits: exit 2 is a backend failure before any receipt confirmed
 a Run; retry the same command once with the printed retry key, then report it.
 Exit 3 means the worker started (`summary.state: succeeded`) and only its pane
@@ -233,8 +240,9 @@ The fields that matter, under `session.` in `inspect` and `sessions[].` in `ls`:
 | `runtime.agentRuntimeState.progress` | may say `progress_unconfirmed` after five quiet minutes of thinking: attention, not failure |
 | `idleSinceMs` | when a waiting worker went quiet (Unix ms); null while it works, needs input, or the Host cannot say |
 | `processLoad` | `{cpuPercent, processCount, windowMs}`: what the worker's process tree used over the Host's last few seconds (`CPU`, `PROCS` in the table); 100 is one busy core. Null until measured |
-| `heldPrompts` | `{count, sinceMs}` while unsent text at the worker's prompt holds messages back, such as your inbox wakes: it is not idle and reads nothing until that text is sent or cleared (`HELD` in the table) |
+| `heldPrompts` | `{count, sinceMs}` while unsent text at the worker's prompt holds messages back, such as your inbox wakes: it is not idle and reads nothing until that text is sent or cleared (`HELD` in the table). With `openedByEnter: true`, what a person's Enter opened there (such as a `/status` panel) holds them until it is closed |
 | `failure` | a Host-reported failure code, when there is one |
+| `hostBuild` | `{version, state, installedVersion}`: the Dure release the worker's Host runs (`HOST` in the table). `older` means it started before the last update and keeps the bugs fixed since until it moves to a new Host |
 | `cwd` | must be the worker's worktree |
 
 `dure wait` returns when the worker's next turn completes after the wait
@@ -310,7 +318,7 @@ the tracking issue still shows that item as in progress.
   A chat worker has no Session (no `summary.sessionId`): send to its Agent ID
   instead, `dure send AGENT_ID "…"`.
   Then `dure wait` again. `hmux_input_draft_pending` means a person is typing
-  in that terminal or the worker shows them a question, approval or dialog: retry
+  in that terminal, or it shows them a question, approval, dialog or a list they opened: retry
   later without `--ignore-draft`. If the worker exited,
   `dure runs resume work-123 --confirm-restart --json` brings the conversation
   back; then send the message. Two rounds without a green run: leave the pull
@@ -336,8 +344,11 @@ the tracking issue still shows that item as in progress.
   Do not pick a login `dure recovery get` shows as `signed out` for new workers
   until it is signed in again.
 - **Worker asks a question** (`attention: input_required` after it had been
-  working, or a question in its final comment). Read the screen. Answer in one
-  message only when the goal already answers it. Otherwise label the issue
+  working, or a question in its final comment). Read the screen, or a chat
+  worker's `dure transcript AGENT_ID`. When the goal already answers a question
+  in its final comment, answer in one message. A question it still holds open
+  takes no message: a person answers it, a chat worker's in the Dure app. For
+  that one, and for any the goal doesn't answer, label the issue
   `needs:founder`, put the question in a comment, and continue with other
   items. Product decisions, scope changes and anything that spends money or
   touches users' data are never yours to decide.
@@ -351,7 +362,9 @@ the tracking issue still shows that item as in progress.
   `hmux_input_draft_pending` and kept nowhere: retry it later as above, or
   send it with `--track` so it is delivered once the text is gone. Ask the
   user to send or clear that text in its terminal; Dure and you never do it
-  for them.
+  for them. Where `heldPrompts` has `openedByEnter: true`, no text is unsent
+  (the child Message's outcome is `dialog_open`): ask the user to close what is
+  open in the worker's terminal.
 - **Worker's turn failed** (`attention: error`, such as the provider's API
   being unreachable, a rate limit or a server error). The provider does not
   retry that turn. Read the screen; once the cause has passed, send one

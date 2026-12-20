@@ -3,13 +3,16 @@
 //! agent of that computer started here leaves its results the same way.
 use tokio::time::{Duration, Instant};
 
-use super::child_result_delivery_tests::{report_child, spawn_child_linked_to};
+use super::child_limit_stop_tests::limited_turn;
+use super::child_result_delivery_tests::{
+    ChatConversation, move_child_to_chat, report_child, spawn_child_linked_to,
+};
 use super::*;
 use crate::child_result_delivery::{self, ChildResultDeliveries};
 
-const COMPUTER: &str = "computer-0123456789abcdef";
+pub(super) const COMPUTER: &str = "computer-0123456789abcdef";
 
-async fn outbox_request(
+pub(super) async fn outbox_request(
     state: &ServiceState,
     operation: &str,
     body: Value,
@@ -32,7 +35,7 @@ fn read_body(wait_ms: u64) -> Value {
     read_body_accepting(wait_ms, &["message"])
 }
 
-fn read_body_accepting(wait_ms: u64, accepts: &[&str]) -> Value {
+pub(super) fn read_body_accepting(wait_ms: u64, accepts: &[&str]) -> Value {
     json!({
         "schemaVersion": 1,
         "client": { "clientId": COMPUTER, "label": "a computer" },
@@ -542,6 +545,52 @@ async fn a_run_started_from_a_computer_leaves_its_results_for_that_agent() {
         .await
         .unwrap();
     assert_eq!(later["entries"], json!([]), "{later}");
+}
+
+/// A child stopped at its provider's limit leaves what this backend knows of
+/// the limit for the computer to quote: an outcome alone says only `error`
+/// (#2672).
+#[tokio::test]
+async fn a_result_left_for_a_computer_says_which_limit_stopped_the_child() {
+    let (_root, state, _launcher, _prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "agent-on-the-computer" } }),
+    )
+    .await;
+    let read = || {
+        outbox_request(
+            &state,
+            "client_outbox.read",
+            read_body_accepting(0, &["message", "child_result"]),
+        )
+    };
+    // The read links the computer.
+    read().await.unwrap();
+    let mut chat = ChatConversation {
+        binding: move_child_to_chat(&state, &child.plan.agent_id).await,
+        sequence: 0,
+    };
+    let resets_at_ms = chat.at_ms() + 48 * 60 * 60 * 1_000;
+    let rows = limited_turn(&chat, "1", "rate_limit", Some(resets_at_ms));
+    chat.commit(&state, rows).await;
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(
+        read().await.unwrap()["entries"][0]["content"],
+        json!({
+            "kind": "child_result",
+            "operationId": child.operation_id.as_str(),
+            "outcome": "error",
+            "response": format!(
+                "It stopped at its provider's limit. The limit resets at {}. Account recovery \
+                 does not continue it, and the reset alone does not start it again.",
+                utc_minute(resets_at_ms)
+            )
+        })
+    );
 }
 
 /// A Run started by an agent on a computer records that agent as its

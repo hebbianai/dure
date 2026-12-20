@@ -8,6 +8,7 @@
 //! against the current ask. Team members never reach any of it: their link
 //! answers only team kinds (`team_gate`).
 
+use super::permission::PhonePermission;
 use super::shown_text::is_shown_word;
 use dure_hub_protocol::catalog::HubCatalog;
 use dure_hub_protocol::ssh_key_ask::{
@@ -23,7 +24,8 @@ const MAX_ADVICE_CODE_POINTS: usize = 1024;
 /// Who answers a phone's [`SshKeyAnswer`]: the desktop app that keeps the
 /// asks and writes an accepted key.
 pub trait KeyAnswers: Send + Sync {
-    fn answer(&self, answer: &SshKeyAnswer) -> HubSshKeyAnswerResult;
+    /// `permission` is asked right before a key is written.
+    fn answer(&self, answer: &SshKeyAnswer, permission: &PhonePermission) -> HubSshKeyAnswerResult;
 }
 
 /// The asks the desktop app published last, as a phone may see them.
@@ -88,11 +90,15 @@ impl KeyAsks {
     /// before it reaches the app, which checks it again. The app's advice
     /// reaches the phone only as a phone can show it.
     #[must_use]
-    pub fn answer(&self, answer: &SshKeyAnswer) -> HubSshKeyAnswerResult {
+    pub fn answer(
+        &self,
+        answer: &SshKeyAnswer,
+        permission: &PhonePermission,
+    ) -> HubSshKeyAnswerResult {
         if !self.state.serves(answer) {
             return HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Stale);
         }
-        let mut result = self.answers.answer(answer);
+        let mut result = self.answers.answer(answer, permission);
         result.advice = result.advice.filter(|advice| {
             advice.chars().count() <= MAX_ADVICE_CODE_POINTS && is_drawn_as_written(advice)
         });
@@ -157,13 +163,14 @@ mod tests {
             push_registration: None,
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         }
     }
 
     struct Answered(Mutex<Vec<SshKeyAnswer>>);
 
     impl KeyAnswers for Answered {
-        fn answer(&self, answer: &SshKeyAnswer) -> HubSshKeyAnswerResult {
+        fn answer(&self, answer: &SshKeyAnswer, _: &PhonePermission) -> HubSshKeyAnswerResult {
             self.0.lock().unwrap().push(answer.clone());
             HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Accepted)
         }
@@ -281,21 +288,30 @@ mod tests {
             },
         ] {
             assert_eq!(
-                asks.answer(&changed).outcome,
+                asks.answer(&changed, &crate::permission::PhonePermission::always())
+                    .outcome,
                 SshKeyAnswerOutcome::Stale,
                 "{changed:?}"
             );
         }
         assert!(answered.0.lock().unwrap().is_empty());
 
-        assert_eq!(asks.answer(&answer).outcome, SshKeyAnswerOutcome::Accepted);
+        assert_eq!(
+            asks.answer(&answer, &crate::permission::PhonePermission::always())
+                .outcome,
+            SshKeyAnswerOutcome::Accepted
+        );
         assert_eq!(*answered.0.lock().unwrap(), vec![answer.clone()]);
 
         state.clear();
         let mut catalog = empty_catalog();
         asks.serve(&mut catalog);
         assert!(catalog.ssh_key_asks.is_empty() && !catalog.ssh_key_answer);
-        assert_eq!(asks.answer(&answer).outcome, SshKeyAnswerOutcome::Stale);
+        assert_eq!(
+            asks.answer(&answer, &crate::permission::PhonePermission::always())
+                .outcome,
+            SshKeyAnswerOutcome::Stale
+        );
     }
 
     /// Over the real listener, as `mobile/src-tauri` reads it: the paired
@@ -337,7 +353,7 @@ mod tests {
     struct Advises(&'static str);
 
     impl KeyAnswers for Advises {
-        fn answer(&self, _: &SshKeyAnswer) -> HubSshKeyAnswerResult {
+        fn answer(&self, _: &SshKeyAnswer, _: &PhonePermission) -> HubSshKeyAnswerResult {
             HubSshKeyAnswerResult::with_advice(SshKeyAnswerOutcome::NotUnknown, self.0)
         }
     }
@@ -351,7 +367,8 @@ mod tests {
         state.set(serde_json::from_value(vector["published"].clone()).unwrap());
         let answer: SshKeyAnswer = serde_json::from_value(vector["request"].clone()).unwrap();
         let shown = |advice: &'static str| {
-            KeyAsks::new(Arc::clone(&state), Arc::new(Advises(advice))).answer(&answer)
+            KeyAsks::new(Arc::clone(&state), Arc::new(Advises(advice)))
+                .answer(&answer, &crate::permission::PhonePermission::always())
         };
         let plain = "db shows a different key than the one on file.";
         assert_eq!(shown(plain).advice.as_deref(), Some(plain));

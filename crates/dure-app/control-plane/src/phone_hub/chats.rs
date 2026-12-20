@@ -15,9 +15,10 @@ use crate::{
     agent_conversation_api_error, child_result_notices, execution_result, request_execution,
 };
 use dure_app::{AgentIdV1, AgentRecordV1, DomainStore as _};
-use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
+use dure_phone_hub::agent_chat::{BackendFailure, ChangeTeller, ChatBackend, ChatChanges};
 use dure_phone_hub::host::{ChatAgents, LOCAL_PROFILE, ListedChats};
 use dure_phone_hub::layout::{ChatAgent, SidebarLayout};
+use dure_phone_hub::permission::{Asks, ENDED};
 use serde_json::Value;
 use std::future::Future;
 use std::sync::{Arc, Weak};
@@ -73,6 +74,51 @@ impl BackendChats {
             }
             None => last.clone(),
         }
+    }
+
+    /// One request of a phone's: `work`, admitted as a client's over the socket
+    /// is, with one of the phones' slots and the deadline `operation` has, no
+    /// later than `within`. One that writes stops here when the phone's
+    /// permission ended.
+    pub(super) fn run<W>(
+        &self,
+        operation: &str,
+        within: Duration,
+        asks: Asks<'_>,
+        work: impl FnOnce(Arc<ServiceState>) -> W,
+    ) -> Result<Value, BackendFailure>
+    where
+        W: Future<Output = Result<Value, BackendDispatchError>> + Send + 'static,
+    {
+        let backend = self.backend()?;
+        let permit = backend
+            .admit_request(operation, &self.slots)
+            .map_err(failure)?;
+        let policy =
+            request_execution::policy_for(operation, REQUEST_DEADLINE, WORKFLOW_REQUEST_DEADLINE)
+                .within(within);
+        let work = Box::pin(work(backend));
+        if !asks.may_go_on() {
+            return Err(BackendFailure {
+                code: "phone_not_paired".into(),
+                message: ENDED.into(),
+            });
+        }
+        let outcome = self.runtime.block_on(request_execution::execute(
+            policy,
+            permit,
+            std::future::pending(),
+            work,
+        ));
+        execution_result(outcome).map_err(failure)
+    }
+
+    /// Changes told by `follow`, which runs until it ends or nobody listens.
+    pub(super) fn told<F>(&self, follow: impl FnOnce(ChangeTeller) -> F) -> ChatChanges
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        ChatChanges::told(|tell| Forwarding(self.runtime.spawn(follow(tell))))
     }
 
     /// Wait for `work` for `within`. `None` when it did not end in time.
@@ -168,31 +214,18 @@ impl ChatBackend for BackendChats {
         body: Value,
         within: Duration,
         origin: Option<dure_app::AgentInputOriginV1>,
+        asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
-        let backend = self.backend()?;
-        let permit = backend
-            .admit_request(operation, &self.slots)
-            .map_err(failure)?;
-        let policy =
-            request_execution::policy_for(operation, REQUEST_DEADLINE, WORKFLOW_REQUEST_DEADLINE)
-                .within(within);
-        let operation = operation.to_string();
-        let work = Box::pin(async move {
+        let asked = operation.to_string();
+        self.run(operation, within, asks, |backend| async move {
             // The phone reads Dure's notices typed (#2012, #1799); an older
             // phone draws each as the message it was. Its own sends are the
             // person's (#2239), which the hub says.
-            child_result_notices::serve(&backend, &operation, &body, ReadForm::V9, origin)
+            child_result_notices::serve(&backend, &asked, &body, ReadForm::V9, origin)
                 .await
                 .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
                 .map_err(agent_conversation_api_error)
-        });
-        let outcome = self.runtime.block_on(request_execution::execute(
-            policy,
-            permit,
-            std::future::pending(),
-            work,
-        ));
-        execution_result(outcome).map_err(failure)
+        })
     }
 
     fn subscribe(
@@ -206,10 +239,8 @@ impl ChatBackend for BackendChats {
             .wait(within, backend.agent_conversations.subscribe(&body))
             .ok_or_else(BackendFailure::deadline_exceeded)?
             .map_err(|error| failure(agent_conversation_api_error(error)))?;
-        Ok(ChatChanges::told(|tell| {
-            Forwarding(self.runtime.spawn(async move {
-                while subscription.next().await.is_some() && tell.changed() {}
-            }))
+        Ok(self.told(|tell| async move {
+            while subscription.next().await.is_some() && tell.changed() {}
         }))
     }
 }
@@ -223,7 +254,7 @@ impl Drop for Forwarding {
     }
 }
 
-fn failure(error: BackendDispatchError) -> BackendFailure {
+pub(super) fn failure(error: BackendDispatchError) -> BackendFailure {
     BackendFailure {
         code: error.code,
         message: error.message,

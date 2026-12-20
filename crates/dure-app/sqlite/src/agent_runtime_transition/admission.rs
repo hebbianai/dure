@@ -3,7 +3,7 @@ use super::*;
 pub(crate) async fn admit(
     pool: &SqlitePool,
     intent: &AgentRuntimeTransitionIntentV1,
-    deferred: bool,
+    deferred: Option<AgentRuntimeDeferredTargetV1>,
 ) -> Result<AgentRuntimeTransitionRecordV1, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
@@ -15,7 +15,7 @@ pub(crate) async fn admit(
         let by_key = transition_by_key_on(&mut connection, &intent.idempotency_key).await?;
         if by_operation.is_some() || by_key.is_some() {
             let record = replay_admission(intent, by_operation, by_key)?;
-            if record.deferred_target.is_some() != deferred {
+            if record.deferred_target.is_some() != deferred.is_some() {
                 return Err(identity_conflict(
                     "agent runtime transition",
                     intent.operation_id.as_str(),
@@ -52,7 +52,7 @@ pub(crate) async fn admit(
             .await?
         {
             Some(close) => {
-                if deferred {
+                if deferred.is_some() {
                     return Err(identity_conflict(
                         "agent runtime transition",
                         intent.operation_id.as_str(),
@@ -72,8 +72,9 @@ pub(crate) async fn admit(
                     close.intent.operation_id,
                 )?
             }
-            None if deferred => AgentRuntimeTransitionRecordV1::admitted_deferred(intent.clone())?,
-            None => AgentRuntimeTransitionRecordV1::admitted(intent.clone())?,
+            None => {
+                AgentRuntimeTransitionRecordV1::admitted_with_activation(intent.clone(), deferred)?
+            }
         };
         workspace_move::prepare(&mut connection, intent).await?;
         insert_transition(&mut connection, &admitted).await?;
@@ -81,4 +82,82 @@ pub(crate) async fn admit(
     }
     .await;
     finish_transaction(&mut connection, "admit_agent_runtime_transition", result).await
+}
+
+/// Commits a change of turn settings that the source's live runtime takes in
+/// place: its journal record, written committed, and the selection it names,
+/// in one transaction. The checks of an admission hold, except that a closing
+/// source refuses it, and the same request replays its record.
+pub(crate) async fn commit_in_place(
+    pool: &SqlitePool,
+    intent: &AgentRuntimeTransitionIntentV1,
+) -> Result<AgentRuntimeTransitionRecordV1, DomainStoreErrorV1> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| map_sqlx("commit_agent_runtime_transition_in_place", error))?;
+    begin_immediate(&mut connection, "commit_agent_runtime_transition_in_place").await?;
+    let result = async {
+        let by_operation = transition_on(&mut connection, &intent.operation_id).await?;
+        let by_key = transition_by_key_on(&mut connection, &intent.idempotency_key).await?;
+        if by_operation.is_some() || by_key.is_some() {
+            let record = replay_admission(intent, by_operation, by_key)?;
+            if !record.is_committed_in_place() {
+                return Err(identity_conflict(
+                    "agent runtime transition",
+                    intent.operation_id.as_str(),
+                    "the request was admitted to replace its runtime",
+                ));
+            }
+            return Ok(record);
+        }
+
+        require_agent_provider(&mut connection, &intent.source).await?;
+        let selected = selection_on(&mut connection, &intent.source.agent_id).await?;
+        if selected.as_ref() != Some(&intent.source) {
+            return Err(identity_conflict(
+                "agent runtime selection",
+                intent.source.agent_id.as_str(),
+                "the admitted source is not the active selection",
+            ));
+        }
+        require_current_runtime_authority_on(
+            &mut connection,
+            &intent.source.agent_id,
+            &intent.source_authority,
+        )
+        .await?;
+        if let Some(active) = active_transition_on(&mut connection, &intent.source.agent_id).await?
+        {
+            return Err(identity_conflict(
+                "agent runtime transition",
+                intent.source.agent_id.as_str(),
+                format!("operation {} is already active", active.intent.operation_id),
+            ));
+        }
+        if effective_close_for_agent_on(&mut connection, &intent.source.agent_id)
+            .await?
+            .is_some()
+        {
+            return Err(identity_conflict(
+                "agent runtime transition",
+                intent.operation_id.as_str(),
+                "a closed source cannot change in place",
+            ));
+        }
+        let committed = AgentRuntimeTransitionRecordV1::committed_in_place(intent.clone())?;
+        let target = committed
+            .intent
+            .target_selection_at(committed.updated_at_ms)?;
+        insert_transition(&mut connection, &committed).await?;
+        update_selection(&mut connection, &intent.source, &target).await?;
+        Ok(committed)
+    }
+    .await;
+    finish_transaction(
+        &mut connection,
+        "commit_agent_runtime_transition_in_place",
+        result,
+    )
+    .await
 }

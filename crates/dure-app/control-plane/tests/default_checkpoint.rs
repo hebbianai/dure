@@ -3,7 +3,9 @@ mod fixture_executable;
 use fixture_executable::{copy_fixture_executable, write_fixture_executable};
 #[path = "default_checkpoint/recovery_output.rs"]
 mod recovery_output;
-use recovery_output::{is_recovering_output, output_with_recovery, waits_for_an_older_backend};
+use recovery_output::{
+    is_recovering_output, output_with_recovery, until, waits_for_an_older_backend,
+};
 
 #[path = "default_checkpoint/build_upgrade.rs"]
 mod build_upgrade;
@@ -15,9 +17,14 @@ mod client_link_ssh;
 #[cfg(target_os = "linux")]
 #[path = "default_checkpoint/environment_doctor.rs"]
 mod environment_doctor;
+#[path = "default_checkpoint/finished_replacement.rs"]
+mod finished_replacement;
 #[cfg(target_os = "linux")]
 #[path = "default_checkpoint/host_hub_ssh.rs"]
 mod host_hub_ssh;
+#[cfg(target_os = "linux")]
+#[path = "default_checkpoint/killed_backend.rs"]
+mod killed_backend;
 #[path = "default_checkpoint/launch_features.rs"]
 mod launch_features;
 #[path = "default_checkpoint/launch_umask.rs"]
@@ -34,6 +41,9 @@ mod replacement_failure;
 mod schedule_tests;
 #[path = "default_checkpoint/selected_account.rs"]
 mod selected_account;
+#[cfg(target_os = "linux")]
+#[path = "default_checkpoint/server_conversations_ssh.rs"]
+mod server_conversations_ssh;
 #[path = "default_checkpoint/slow_service_start.rs"]
 mod slow_service_start;
 #[cfg(target_os = "linux")]
@@ -2664,22 +2674,25 @@ fn interrupted_activation_receipt_fixture(prefix: &str) -> InterruptedActivation
     }
 }
 
+// The switch is done, and the CLI never learned of it. Nothing more of that CLI
+// is needed: the new backend stops the source and takes over.
 #[test]
-fn failed_activation_receipt_preserves_source_until_exact_confirmation() {
+fn a_lost_activation_receipt_leaves_the_rest_to_the_new_backend() {
     let _fixture = process_fixture_lock();
     let fixture = interrupted_activation_receipt_fixture("dure-exact-activation-receipt-loss-");
     let root = fixture.root();
-    assert_eq!(fixture.activation_attempts(), 1);
     assert_ne!(fixture.target.generation, fixture.source.generation);
-    assert!(backend_ping_available(&fixture.source));
+    let profile_generation = || {
+        let catalog: Value =
+            serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
+        catalog["profiles"][0]["expected"]["generation"].clone()
+    };
+    assert_eq!(profile_generation(), fixture.source.generation);
+    wait_owned_service_exit(&fixture.source);
+    until(Duration::from_secs(10), "the intent's removal", || {
+        (!fixture.intent_path.exists()).then_some(())
+    });
     assert!(backend_ping_available(&fixture.target));
-    assert!(fixture.intent_path.exists());
-    let catalog: Value =
-        serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
-    assert_eq!(
-        catalog["profiles"][0]["expected"]["generation"],
-        fixture.source.generation
-    );
 
     let resumed = fixture.invoke(&["profiles", "list", "--json"]);
     assert!(
@@ -2688,33 +2701,26 @@ fn failed_activation_receipt_preserves_source_until_exact_confirmation() {
         String::from_utf8_lossy(&resumed.stdout),
         String::from_utf8_lossy(&resumed.stderr)
     );
-    assert_eq!(fixture.activation_attempts(), 2);
-    let catalog: Value =
-        serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
-    assert_eq!(
-        catalog["profiles"][0]["expected"]["generation"],
-        fixture.target.generation
-    );
-    assert!(!fixture.intent_path.exists());
-    assert!(!backend_ping_available(&fixture.source));
-    assert!(backend_ping_available(&fixture.target));
+    assert_eq!(fixture.activation_attempts(), 1);
+    assert_eq!(profile_generation(), fixture.target.generation);
     stop_owned_service(root, &fixture.target);
     assert_service_locks_stably_released(root);
 }
 
 #[test]
-fn interrupted_activation_restarts_the_exact_stopped_target_before_confirmation() {
+fn a_new_backend_that_ended_right_after_the_switch_is_started_again_and_finishes() {
     let _fixture = process_fixture_lock();
     let fixture = interrupted_activation_receipt_fixture("dure-stopped-activation-target-");
     let root = fixture.root();
     let stopped_target_pid = fixture.target.process_id;
     assert_eq!(unsafe { libc::kill(stopped_target_pid, libc::SIGTERM) }, 0);
     wait_owned_service_exit(&fixture.target);
-    assert!(backend_ping_available(&fixture.source));
-    assert!(!backend_ping_available(&fixture.target));
-    assert!(fixture.intent_path.exists());
 
-    let resumed = fixture.invoke(&["profiles", "list", "--json"]);
+    let resumed = output_with_recovery(&mut {
+        let mut command = cli_command(root, &fixture.hmux, &["profiles", "list", "--json"]);
+        command.env("DURE_CONTROL_PLANE_BIN", &fixture.wrapper);
+        command
+    });
     assert!(
         resumed.status.success(),
         "stdout={} stderr={}",
@@ -2724,10 +2730,12 @@ fn interrupted_activation_restarts_the_exact_stopped_target_before_confirmation(
     let restarted_target = read_descriptor(root);
     assert_eq!(restarted_target.generation, fixture.target.generation);
     assert_ne!(restarted_target.process_id, stopped_target_pid);
-    assert_eq!(fixture.activation_attempts(), 2);
-    assert!(!fixture.intent_path.exists());
-    assert!(!backend_ping_available(&fixture.source));
-    assert!(backend_ping_available(&restarted_target));
+    // It was in its place already.
+    assert_eq!(fixture.activation_attempts(), 1);
+    wait_owned_service_exit(&fixture.source);
+    until(Duration::from_secs(10), "the intent's removal", || {
+        (!fixture.intent_path.exists()).then_some(())
+    });
     let catalog: Value =
         serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
     assert_eq!(
@@ -2735,47 +2743,6 @@ fn interrupted_activation_restarts_the_exact_stopped_target_before_confirmation(
         restarted_target.generation
     );
     stop_owned_service(root, &restarted_target);
-    assert_service_locks_stably_released(root);
-}
-
-#[test]
-fn verified_mislabeled_receipt_converges_without_descriptor_repair() {
-    let _fixture = process_fixture_lock();
-    let fixture = interrupted_activation_receipt_fixture("dure-mislabeled-activation-receipt-");
-    let root = fixture.root();
-    let descriptor_path = root.join("backend/control-plane.json");
-    let target_bytes = fs::read(&descriptor_path).unwrap();
-    let mut intent: Value =
-        serde_json::from_slice(&fs::read(&fixture.intent_path).unwrap()).unwrap();
-    intent["target"]["buildId"] =
-        Value::String("dure-control-plane/v999-verified-observation-fixture".into());
-    fs::write(&fixture.intent_path, format!("{intent}\n")).unwrap();
-
-    let resumed = fixture.invoke(&["profiles", "list", "--json"]);
-    assert!(
-        resumed.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&resumed.stdout),
-        String::from_utf8_lossy(&resumed.stderr)
-    );
-    assert_eq!(fixture.activation_attempts(), 2);
-    assert_eq!(fs::read(&descriptor_path).unwrap(), target_bytes);
-    assert!(!fixture.intent_path.exists());
-    assert!(!backend_ping_available(&fixture.source));
-    assert!(backend_ping_available(&fixture.target));
-
-    let stable = fixture.invoke(&["projects", "list", "--backend", "local", "--json"]);
-    let stable_report: Value = serde_json::from_slice(&stable.stdout).unwrap();
-    assert!(
-        stable.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&stable.stdout),
-        String::from_utf8_lossy(&stable.stderr)
-    );
-    assert_eq!(stable_report["projects"], json!([]));
-    assert_eq!(fixture.activation_attempts(), 2);
-    assert_eq!(fs::read(&descriptor_path).unwrap(), target_bytes);
-    stop_owned_service(root, &fixture.target);
     assert_service_locks_stably_released(root);
 }
 
@@ -3045,7 +3012,10 @@ fn descriptor_transition_lock_serializes_restart_and_activation_processes() {
         String::from_utf8_lossy(&confirmation.stderr)
     );
     assert!(backend_ping_available(&target));
-    fs::remove_file(&intent_path).unwrap();
+    // The target saw that its source is gone, and cleans up itself.
+    until(Duration::from_secs(10), "the target's takeover", || {
+        (!intent_path.exists()).then_some(())
+    });
     stop_owned_child(root, &target, &mut target_child);
     assert_service_locks_stably_released(root);
 }
@@ -4392,7 +4362,7 @@ fn incompatible_database_is_rejected_before_replacement_state_or_process_mutatio
 }
 
 #[test]
-fn uncertain_shutdown_delivery_retries_the_exact_source_after_reconnect() {
+fn a_request_to_stop_that_got_no_answer_is_sent_again_by_the_new_backend() {
     let _fixture = process_fixture_lock();
     let temporary = tempfile::Builder::new()
         .prefix("dure-uncertain-backend-shutdown-")
@@ -4419,57 +4389,28 @@ fn uncertain_shutdown_delivery_retries_the_exact_source_after_reconnect() {
     );
     write_local_backend_profile(root, source_generation, &capabilities);
 
-    let mut uncertain = command(root, &hmux, &["profiles", "list", "--json"]);
-    if is_recovering_output(&uncertain) && read_descriptor(root).generation == source_generation {
-        uncertain = command(root, &hmux, &["profiles", "list", "--json"]);
-    }
-    let uncertain_report: Value = serde_json::from_slice(&uncertain.stdout).unwrap();
-    let target = read_descriptor(root);
-    let catalog_before_retry: Value =
-        serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
-    let intent_path = root
-        .join("backend/replacement-intents")
-        .join(format!("{source_generation}.json"));
-    assert_eq!(uncertain.status.code(), Some(2));
-    assert_eq!(uncertain_report["error"]["code"], "recovering");
-    assert_ne!(
-        target.generation,
-        source_generation,
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&uncertain.stdout),
-        String::from_utf8_lossy(&uncertain.stderr)
-    );
-    assert!(backend_ping_available(&target));
-    let fenced_target_mutation = backend_request(
+    // The source drops the first request to stop without an answer. The new
+    // backend asks that same one again, so no other command has to.
+    let updated = output_with_recovery(&mut cli_command(
         root,
-        &target,
-        "projects.list",
-        &["projects.list"],
-        json!({ "schemaVersion": 1, "maxItems": 1 }),
+        &hmux,
+        &["profiles", "list", "--json"],
+    ));
+    assert!(
+        updated.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&updated.stdout),
+        String::from_utf8_lossy(&updated.stderr)
     );
-    assert_eq!(fenced_target_mutation["error"]["code"], "recovering");
-    assert_eq!(
-        catalog_before_retry["profiles"][0]["expected"]["generation"],
-        source_generation
-    );
-    assert!(intent_path.exists());
-
-    let mut crash_catalog = catalog_before_retry;
-    crash_catalog["profiles"][0]["transport"]["endpoint"]["path"] =
-        Value::String(target.socket_path.to_string_lossy().into_owned());
-    crash_catalog["profiles"][0]["expected"]["generation"] =
-        Value::String(target.generation.clone());
-    crash_catalog["profiles"][0]["expected"]["capabilities"] =
-        serde_json::to_value(control_plane_identity().capabilities).unwrap();
-    fs::write(
-        root.join("backend-profiles.json"),
-        format!("{crash_catalog}\n"),
-    )
-    .unwrap();
-
-    let retried = command(root, &hmux, &["profiles", "list", "--json"]);
-    let catalog_after_retry: Value =
+    source.join().unwrap();
+    let target = read_descriptor(root);
+    assert_ne!(target.generation, source_generation);
+    let catalog: Value =
         serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
+    assert_eq!(
+        catalog["profiles"][0]["expected"]["generation"],
+        target.generation
+    );
     let unfenced_target_mutation = backend_request(
         root,
         &target,
@@ -4477,21 +4418,12 @@ fn uncertain_shutdown_delivery_retries_the_exact_source_after_reconnect() {
         &["projects.list"],
         json!({ "schemaVersion": 1, "maxItems": 1 }),
     );
-    source.join().unwrap();
-    stop_owned_service(root, &target);
-
-    assert!(
-        retried.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&retried.stdout),
-        String::from_utf8_lossy(&retried.stderr)
-    );
-    assert_eq!(
-        catalog_after_retry["profiles"][0]["expected"]["generation"],
-        target.generation
-    );
     assert_eq!(unfenced_target_mutation["result"]["projects"], json!([]));
-    assert!(!intent_path.exists());
+    until(Duration::from_secs(5), "what the switch kept", || {
+        let intents = root.join("backend/replacement-intents");
+        (fs::read_dir(intents).unwrap().count() == 0).then_some(())
+    });
+    stop_owned_service(root, &target);
 }
 
 #[test]

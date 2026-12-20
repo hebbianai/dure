@@ -125,14 +125,14 @@ function verifyEnded(phase, transcript) {
   assert.equal(transcript.lastVisible, true, `${phase}: the last message is out of view`);
 }
 
-/** A pinned card at the column's least width with five controls and a diff
- * badge: the controls stand beside its first line only, which ends before
+/** A pinned card at the column's least width with five controls and no Git
+ * marks: the controls stand beside its first line only, which ends before
  * them, and the lines below run the card's full width. */
 function verifyCard(phase, facts) {
   const { card } = facts;
   assert.ok(near(card.columnWidth, 352, 1), `${phase}: the column is ${card.columnWidth}px, not 22rem`);
   assert.equal(card.controls, 5, `${phase}: ${card.controls} controls, not 5`);
-  assert.equal(card.badge, true, `${phase}: the card shows no diff badge`);
+  assert.equal(card.gitMarks, false, `${phase}: the card shows Git marks`);
   assert.ok(card.firstLineEnd <= card.controlsStart - 4 + 0.5,
     `${phase}: the first line ends at ${card.firstLineEnd}, the controls start at ${card.controlsStart}`);
   assert.ok(card.belowEnds.length > 0 && card.belowEnds.every((end) => near(end, card.linesEnd, 1)),

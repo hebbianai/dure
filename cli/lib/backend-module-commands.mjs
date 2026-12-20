@@ -1,6 +1,6 @@
 // Commands that live in their own module and reach the selected backend:
-// `dure goal`, `dure claim`/`dure claims` and `dure storage`. Each module
-// parses its own arguments; a usage error it throws exits 2.
+// `dure goal`, `dure claim`/`dure claims`, `dure storage` and `dure channel`.
+// Each module parses its own arguments; a usage error it throws exits 2.
 
 const COMMANDS = {
   goal: async (args, options) => {
@@ -15,8 +15,29 @@ const COMMANDS = {
     const { runStorageCommand } = await import("./storage-command.mjs");
     return runStorageCommand(args, options);
   },
+  channel: async (args, options) => {
+    const { runChannelCommand } = await import("./channel-command.mjs");
+    return runChannelCommand(args, options);
+  },
 };
 COMMANDS.claims = COMMANDS.claim;
+
+/** What `dure help` says of these commands, one block in its list. */
+export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch NAME] [--paths PATTERN...] [--check] [--json]
+                                      Declare advisory work and report overlapping claims (Beta)
+                                      --release drops a claim; see dure claim --help
+  dure claims [--repo PATH | --all] [--json]
+                                      List who claimed which issue, branch and paths
+  dure storage [--project ID] [--all] [--json]
+                                      Free space and build output per project and worktree (Beta)
+  dure storage reclaim [--project ID] [--yes] [--json]
+                                      List finished worktrees Dure created; --yes removes them, keeping branches
+  dure channel list [--json]
+                                      List the channels of your personal workspace (Beta)
+  dure channel post CHANNEL TEXT... [--reply-to N] [--mention AGENT]... [--json]
+                                      Post there as yourself, or as the agent whose shell runs it
+  dure channel read CHANNEL N [--json]
+                                      Read message N with its thread, and mark it read`;
 
 /** Every command name this module dispatches. */
 export const BACKEND_MODULE_COMMAND_NAMES = Object.freeze(Object.keys(COMMANDS));

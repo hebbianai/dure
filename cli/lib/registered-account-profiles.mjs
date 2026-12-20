@@ -1,10 +1,13 @@
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { agentRanLogins, onThisComputer, registeredAccountNames } from "./recovery-accounts.mjs";
+import { agentRanLogins, onThisComputer, ownConversationFolders, registeredAccountNames } from "./recovery-accounts.mjs";
 
 /** Credential profiles registered on one backend: the exact handles runtime
  * switches and Runs launch with, each with the names `dure accounts list`
  * shows for it. `agentRan` says whether Dure ran an Agent on the profile's
- * login, absent from a backend that does not say. Returns null for an invalid
+ * login, absent from a backend that does not say; `keptFolder` is where an
+ * account that has conversations of its own keeps them once a switch makes it
+ * share them, null for one that needs no change, and absent from a backend
+ * that does not say. Returns null for an invalid
  * response so callers refuse instead of guessing a generation. */
 export async function readRegisteredAccountProfiles({ providerId, backend, requestBackend }) {
   const { result } = await requestBackend(backend.profile, {
@@ -19,9 +22,18 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
   }
   const namesOf = registeredAccountNames({ providerId, result, local: onThisComputer(backend.profile) });
   const agentRan = agentRanLogins(result, providerId);
+  const keptFolders = ownConversationFolders(result, providerId);
   return profiles.map(({ referenceId, credentialGeneration }) => ({ referenceId, credentialGeneration,
     ...namesOf({ referenceId, credentialGeneration }),
-    ...(agentRan ? { agentRan: agentRan.has(credentialGeneration) } : {}) }));
+    ...(agentRan ? { agentRan: agentRan.has(credentialGeneration) } : {}),
+    ...(keptFolders ? keptFolders.get(credentialGeneration) ?? { keptFolder: null } : {}) }));
+}
+
+/** Whether `account` is the login's name, in any case as the backend compares
+ * names (#2659), or its folder's name. */
+function namesLogin({ name, profileName }, account) {
+  return (typeof name === "string" && name.toLowerCase() === account.toLowerCase()) ||
+    profileName === account;
 }
 
 /** The one login an account ID or name selects, as its profile. An exact ID
@@ -30,7 +42,7 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
 export function selectRegisteredAccount(profiles, account) {
   const byId = profiles.filter((profile) => profile.referenceId === account);
   if (byId.length) return byId.length === 1 ? byId[0] : undefined;
-  const named = profiles.filter(({ name, profileName }) => [name, profileName].includes(account));
+  const named = profiles.filter((profile) => namesLogin(profile, account));
   return new Set(named.map((profile) => profile.credentialGeneration)).size === 1
     ? named.find((profile) => profile.name) ?? named[0] : undefined;
 }
@@ -43,7 +55,7 @@ export function registeredAccountLabel(profiles, profile) {
 
 export function registeredAccountUnavailableMessage({ providerId, account, profiles, backendId }) {
   const choices = new Set(profiles.map((profile) => registeredAccountLabel(profiles, profile)));
-  const shared = profiles.some(({ name, profileName }) => [name, profileName].includes(account));
+  const shared = profiles.some((profile) => namesLogin(profile, account));
   return `${shared ? `Several ${providerId} accounts on backend ${backendId} are named ${account}.`
     : `${providerId} account ${account} is not registered on backend ${backendId}.`} ` +
     `Usable accounts: ${[...choices].join(", ") || "none"}. ` +

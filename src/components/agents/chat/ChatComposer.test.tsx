@@ -3,14 +3,26 @@
 import {
 	act,
 	cleanup,
+	createEvent,
 	fireEvent,
 	render,
 	screen,
 } from "@testing-library/react";
-import { useSyncExternalStore } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type ComponentProps, useSyncExternalStore } from "react";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
+import { PaneChatComposer } from "@/test/paneChatComposer";
 import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
+import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
 import type { AgentChatSubmission } from "@/lib/agents/chat/agentChatSubmission";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -37,6 +49,7 @@ import {
 } from "@/test/agentConversationClientFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { openSelect } from "@/test/select";
+import { pastedFile, pastedPicture, pastedPictureLater, webkitClipboard } from "@/test/webkitPaste";
 
 const mocks = vi.hoisted(() => ({
 	launch: {
@@ -48,7 +61,9 @@ const mocks = vi.hoisted(() => ({
 		permissionMode: "default" as "default" | "skip_permissions",
 		switching: false,
 		error: null as string | null,
-		switchSelection: vi.fn(),
+		switchSelection: vi.fn<AgentRuntimeLaunchSelectionView["switchSelection"]>(
+			async () => ({ outcome: "applied" }),
+		),
 		retryHydration: vi.fn(),
 		dismissError: vi.fn(),
 	},
@@ -60,17 +75,8 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 	writeText: vi.fn(async () => {}),
 }));
 
-vi.mock("@/lib/platform/clipboardImagePaste", () => ({
-	resolvePaste: vi.fn(async () => ({
-		kind: "image",
-		dataB64: "QUJD",
-		ext: "png",
-	})),
-}));
-
 vi.mock("@/lib/ipc", () => ({
-	readClipboardImage: vi.fn(async () => null),
-	saveChatAttachments: vi.fn(async () => ["/saved/pasted-1.png"]),
+	saveChatAttachments: vi.fn(async () => ["/saved/image.png"]),
 	prepareTrustedSshTarget: vi.fn(async () => ({
 		schemaVersion: 1,
 		hostId: "host-1",
@@ -81,7 +87,7 @@ vi.mock("@/lib/ipc", () => ({
 		hostKeyFingerprints: ["SHA256:fixture"],
 	})),
 	uploadSshFilesToTempDirectory: vi.fn(async () => [
-		"/tmp/dure-drop-1/pasted-1.png",
+		"/tmp/dure-drop-1/image.png",
 	]),
 }));
 
@@ -160,14 +166,10 @@ describe("ChatComposer attachments", () => {
 	afterEach(() => cleanup());
 
 	it.each(["its runtime changes", "the conversation stops taking files"])("retires a pending image capture when %s", async (change) => {
-		const { resolvePaste } = await import("@/lib/platform/clipboardImagePaste");
-		let finish!: (value: Awaited<ReturnType<typeof resolvePaste>>) => void;
-		vi.mocked(resolvePaste).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+		const later = pastedPictureLater();
 		const value = session("claude");
 		const view = render(<ChatComposer session={value} disabled={false} />);
-		fireEvent.paste(screen.getByRole("textbox"), {
-			clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] },
-		});
+		fireEvent.paste(screen.getByRole("textbox"), later.paste);
 		fireEvent.change(screen.getByRole("textbox"), { target: { value: "Describe" } });
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		const next = session("claude");
@@ -179,10 +181,10 @@ describe("ChatComposer attachments", () => {
 				attachmentTarget={change === "its runtime changes" ? undefined : CHAT_ATTACHMENTS_UNAVAILABLE}
 			/>,
 		);
-		await act(async () => { finish({ kind: "image", dataB64: "QUJD", ext: "png" }); });
+		await act(async () => { later.finish(); });
 		expect(value.send).not.toHaveBeenCalled();
 		expect(next.send).not.toHaveBeenCalled();
-		expect(screen.queryByText(/pasted-.*\.png/)).toBeNull();
+		expect(screen.queryByText("image.png")).toBeNull();
 	});
 
 	it("retires a file read after the input target changes and returns", async () => {
@@ -199,51 +201,32 @@ describe("ChatComposer attachments", () => {
 		expect(screen.queryByText("old.txt")).toBeNull();
 	});
 
-	it("includes an unfinished paste when Enter requests the current draft", async () => {
-		const { resolvePaste } = await import("@/lib/platform/clipboardImagePaste");
-		let finish!: (value: Awaited<ReturnType<typeof resolvePaste>>) => void;
-		vi.mocked(resolvePaste).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-		const value = session("claude");
-		render(<ChatComposer session={value} disabled={false} />);
-		fireEvent.change(screen.getByRole("textbox"), { target: { value: "send now" } });
-		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
-		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
-		await act(async () => { finish({ kind: "text", text: "old paste" }); });
-		expect(value.send).toHaveBeenCalledWith("send nowold paste", expect.any(Function));
-		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
-	});
-
 	it("waits for image paste before sending the draft once", async () => {
-		const { resolvePaste } = await import("@/lib/platform/clipboardImagePaste");
-		let finish!: (value: Awaited<ReturnType<typeof resolvePaste>>) => void;
-		vi.mocked(resolvePaste).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+		const later = pastedPictureLater();
 		const value = session("claude");
 		render(<ChatComposer session={value} disabled={false} />);
 		fireEvent.change(screen.getByRole("textbox"), { target: { value: "Describe" } });
-		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
+		fireEvent.paste(screen.getByRole("textbox"), later.paste);
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		expect(value.send).not.toHaveBeenCalled();
-		await act(async () => { finish({ kind: "image", dataB64: "QUJD", ext: "png" }); });
+		await act(async () => { later.finish(); });
 		expect(value.send).toHaveBeenCalledTimes(1);
-		expect(value.send).toHaveBeenCalledWith(expect.stringContaining("/saved/pasted-1.png"), expect.any(Function));
+		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
+		expect(value.send).toHaveBeenCalledWith(expect.stringContaining("/saved/image.png"), expect.any(Function));
 		expect(value.send).toHaveBeenCalledWith(expect.stringContaining("Describe"), expect.any(Function));
 	});
 
 	it("captures a pasted image as a removable chip", async () => {
 		const value = session("claude");
 		render(<ChatComposer session={value} disabled={false} />);
-		fireEvent.paste(screen.getByRole("textbox"), {
-			clipboardData: {
-				items: [{ type: "image/png", getAsFile: () => null }],
-			},
-		});
-		expect(await screen.findByText(/pasted-.*\.png/)).toBeTruthy();
+		fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+		expect(await screen.findByText("image.png")).toBeTruthy();
 
 		fireEvent.click(
 			screen.getByRole("button", { name: t("agents.chat.attachmentRemove") }),
 		);
-		expect(screen.queryByText(/pasted-.*\.png/)).toBeNull();
+		expect(screen.queryByText("image.png")).toBeNull();
 	});
 
 	it("refuses files where the conversation takes none", async () => {
@@ -255,16 +238,12 @@ describe("ChatComposer attachments", () => {
 			/>,
 		);
 
-		fireEvent.paste(screen.getByRole("textbox"), {
-			clipboardData: {
-				items: [{ type: "image/png", getAsFile: () => null }],
-			},
-		});
+		fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
 
 		expect(
 			await screen.findByText(t("agents.chat.attachmentUnavailable")),
 		).toBeTruthy();
-		expect(screen.queryByText(/pasted-.*\.png/)).toBeNull();
+		expect(screen.queryByText("image.png")).toBeNull();
 	});
 
 	it("does not deliver files saved on this computer after the conversation stops taking files", async () => {
@@ -278,12 +257,8 @@ describe("ChatComposer attachments", () => {
 		);
 		const value = session("claude");
 		const view = render(<ChatComposer session={value} disabled={false} />);
-		fireEvent.paste(screen.getByRole("textbox"), {
-			clipboardData: {
-				items: [{ type: "image/png", getAsFile: () => null }],
-			},
-		});
-		await screen.findByText(/pasted-.*\.png/);
+		fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+		await screen.findByText("image.png");
 		fireEvent.change(screen.getByRole("textbox"), {
 			target: { value: "inspect this" },
 		});
@@ -300,7 +275,7 @@ describe("ChatComposer attachments", () => {
 		const completeSave = finishSave;
 		if (!completeSave) throw new Error("attachment save did not start");
 		await act(async () => {
-			completeSave(["/saved/pasted-1.png"]);
+			completeSave(["/saved/image.png"]);
 		});
 
 		expect(value.send).not.toHaveBeenCalled();
@@ -316,12 +291,8 @@ describe("ChatComposer attachments", () => {
 		const { saveChatAttachments } = await import("@/lib/ipc");
 		const value = session("claude");
 		render(<ChatComposer session={value} disabled={false} />);
-		fireEvent.paste(screen.getByRole("textbox"), {
-			clipboardData: {
-				items: [{ type: "image/png", getAsFile: () => null }],
-			},
-		});
-		await screen.findByText(/pasted-.*\.png/);
+		fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+		await screen.findByText("image.png");
 		fireEvent.change(screen.getByRole("textbox"), {
 			target: { value: "look at this" },
 		});
@@ -332,8 +303,27 @@ describe("ChatComposer attachments", () => {
 			expect.any(Array),
 		);
 		expect(vi.mocked(value.send).mock.calls[0]?.[0]).toBe(
-			"look at this\n\nRead the attached image 1 before starting: /saved/pasted-1.png",
+			"look at this\n\nRead the attached image 1 before starting: /saved/image.png",
 		);
+	});
+
+	it("attaches a file pasted from Finder, saved by Dure, instead of typing its path", async () => {
+		const { saveChatAttachments } = await import("@/lib/ipc");
+		vi.mocked(saveChatAttachments).mockResolvedValueOnce(["/saved/report.pdf"]);
+		const value = session("claude");
+		render(<ChatComposer session={value} disabled={false} />);
+		const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+		const paste = createEvent.paste(box, {
+			clipboardData: webkitClipboard({ files: [pastedFile("report.pdf", "application/pdf", [1, 2])] }),
+		});
+		fireEvent(box, paste);
+		expect(paste.defaultPrevented).toBe(true);
+		await screen.findByText("report.pdf");
+		expect(box.value).toBe("");
+		fireEvent.keyDown(box, { key: "Enter" });
+		await vi.waitFor(() => expect(value.send).toHaveBeenCalled());
+		expect(saveChatAttachments).toHaveBeenLastCalledWith("interaction-1", [{ fileName: "report.pdf", dataB64: "AQI=" }]);
+		expect(vi.mocked(value.send).mock.calls[0]?.[0]).toBe("Read the attached image 1 before starting: /saved/report.pdf");
 	});
 
 	it("keeps a prepared draft when its runtime is replaced during attachment persistence", async () => {
@@ -347,12 +337,8 @@ describe("ChatComposer attachments", () => {
 		);
 		const original = session("claude");
 		const view = render(<ChatComposer session={original} disabled={false} />);
-		fireEvent.paste(screen.getByRole("textbox"), {
-			clipboardData: {
-				items: [{ type: "image/png", getAsFile: () => null }],
-			},
-		});
-		await screen.findByText(/pasted-.*\.png/);
+		fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+		await screen.findByText("image.png");
 		fireEvent.change(screen.getByRole("textbox"), {
 			target: { value: "keep this draft" },
 		});
@@ -369,7 +355,7 @@ describe("ChatComposer attachments", () => {
 		};
 		view.rerender(<ChatComposer session={replacement} disabled={false} />);
 		await act(async () => {
-			finishSaving?.(["/saved/pasted-1.png"]);
+			finishSaving?.(["/saved/image.png"]);
 			await Promise.resolve();
 		});
 
@@ -378,7 +364,7 @@ describe("ChatComposer attachments", () => {
 		expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
 			"keep this draft",
 		);
-		expect(screen.getByText(/pasted-.*\.png/)).toBeTruthy();
+		expect(screen.getByText("image.png")).toBeTruthy();
 	});
 });
 
@@ -399,10 +385,8 @@ describe("ChatComposer attachments for an agent on a Host", () => {
 				attachmentTarget={onDevbox}
 			/>,
 		);
-		fireEvent.paste(screen.getByRole("textbox"), {
-			clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] },
-		});
-		await screen.findByText(/pasted-.*\.png/);
+		fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+		await screen.findByText("image.png");
 		fireEvent.change(screen.getByRole("textbox"), { target: { value: text } });
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		return view;
@@ -415,11 +399,11 @@ describe("ChatComposer attachments for an agent on a Host", () => {
 		await vi.waitFor(() => expect(value.send).toHaveBeenCalled());
 		expect(uploadSshFilesToTempDirectory).toHaveBeenCalledWith(
 			expect.objectContaining({ host: "devbox.test", user: "dev" }),
-			[expect.objectContaining({ fileName: expect.stringMatching(/pasted-.*\.png/) })],
+			[expect.objectContaining({ fileName: "image.png" })],
 		);
 		expect(saveChatAttachments).not.toHaveBeenCalled();
 		expect(vi.mocked(value.send).mock.calls[0]?.[0]).toBe(
-			"look at this\n\nRead the attached image 1 before starting: /tmp/dure-drop-1/pasted-1.png",
+			"look at this\n\nRead the attached image 1 before starting: /tmp/dure-drop-1/image.png",
 		);
 	});
 
@@ -435,16 +419,16 @@ describe("ChatComposer attachments for an agent on a Host", () => {
 		expect(status.textContent).toBe(
 			t("agents.chat.attachmentUploading", { host: "devbox" }),
 		);
-		expect(screen.getByText(/pasted-.*\.png/)).toBeTruthy();
+		expect(screen.getByText("image.png")).toBeTruthy();
 		expect(
 			screen.queryByRole("button", { name: t("agents.chat.attachmentRemove") }),
 		).toBeNull();
 		await act(async () => {
-			finish(["/tmp/dure-drop-1/pasted-1.png"]);
+			finish(["/tmp/dure-drop-1/image.png"]);
 		});
 		await vi.waitFor(() => expect(value.send).toHaveBeenCalledTimes(1));
 		expect(screen.queryByRole("status")).toBeNull();
-		expect(screen.queryByText(/pasted-.*\.png/)).toBeNull();
+		expect(screen.queryByText("image.png")).toBeNull();
 	});
 
 	it("names the Host when an upload fails and keeps the message and its files to send again", async () => {
@@ -473,7 +457,7 @@ describe("ChatComposer attachments for an agent on a Host", () => {
 		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
 			"look at this",
 		);
-		expect(screen.getByText(/pasted-.*\.png/)).toBeTruthy();
+		expect(screen.getByText("image.png")).toBeTruthy();
 		expect(
 			screen.getByRole("button", { name: t("agents.chat.attachmentRemove") }),
 		).toBeTruthy();
@@ -500,13 +484,13 @@ describe("ChatComposer attachments for an agent on a Host", () => {
 			/>,
 		);
 		await act(async () => {
-			finish(["/tmp/dure-drop-1/pasted-1.png"]);
+			finish(["/tmp/dure-drop-1/image.png"]);
 		});
 		expect(value.send).not.toHaveBeenCalled();
 		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
 			"look at this",
 		);
-		expect(screen.getByText(/pasted-.*\.png/)).toBeTruthy();
+		expect(screen.getByText("image.png")).toBeTruthy();
 	});
 });
 
@@ -1450,10 +1434,100 @@ describe("ChatComposer launch-selection controls", () => {
 		mocks.launch.error = null;
 	});
 
+	it("holds the picks a turn holds while its files upload, and every pick where it follows the pane (#2718)", async () => {
+		const { uploadSshFilesToTempDirectory: upload } = await import("@/lib/ipc");
+		const hosts = useStore.getState().sshHosts;
+		useStore.setState({ sshHosts: [{ ...devboxHost }] });
+		onTestFinished(() => {
+			useStore.setState({ sshHosts: hosts });
+		});
+		const base = session("codex");
+		const page = base.page!;
+		const reported = {
+			cursor: { epoch: "timeline-1", sequence: 2 },
+			item: {
+				itemId: "turn-settings",
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				createdAtMs: 2,
+				body: {
+					type: "provider_evidence" as const,
+					namespace: "provider.codex",
+					kind: "turn_settings",
+					value: { phase: "ran", model: "gpt-5.6-sol", effort: "xhigh" },
+				},
+			},
+		};
+		const value = { ...base, page: { ...page, rows: [...page.rows, reported] } };
+		const pill = (label: string) =>
+			screen
+				.getByRole("combobox", { name: t(label) })
+				.hasAttribute("disabled");
+		const sendWithFiles = async () => {
+			let finish!: (paths: string[]) => void;
+			vi.mocked(upload).mockImplementationOnce(
+				() => new Promise<string[]>((resolve) => { finish = resolve; }),
+			);
+			fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+			await screen.findByText("image.png");
+			fireEvent.change(screen.getByRole("textbox"), { target: { value: "look" } });
+			fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+			await screen.findByRole("status");
+			return async () => {
+				await act(async () => {
+					finish(["/tmp/dure-drop-1/image.png"]);
+				});
+				await vi.waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+			};
+		};
+
+		// The pane's own composer: its Codex Chat takes a model or effort from
+		// its next turn, and holds the permissions, which restart it.
+		render(
+			<PaneChatComposer
+				session={value}
+				disabled={false}
+				launch={mocks.launch}
+				attachmentTarget={onDevbox}
+			/>,
+		);
+		expect(pill("agents.chat.permissionLabel")).toBe(false);
+		let sent = await sendWithFiles();
+		expect(pill("agents.chat.effortLabel")).toBe(false);
+		expect(pill("agents.chat.permissionLabel")).toBe(true);
+		await sent();
+		expect(pill("agents.chat.permissionLabel")).toBe(false);
+		cleanup();
+
+		// A composer that follows the pane, which doesn't see its send, holds
+		// every pick until it is sent.
+		function Follower() {
+			const { launchSelection } = useChatLaunchSelectionOwner(value, {
+				agentId: value.draftIdentity.agentId,
+				launch: mocks.launch,
+				busy: false,
+			});
+			return (
+				<ChatComposer
+					session={value}
+					disabled={false}
+					launchSelection={launchSelection}
+					attachmentTarget={onDevbox}
+				/>
+			);
+		}
+		render(<Follower />);
+		sent = await sendWithFiles();
+		expect(pill("agents.chat.effortLabel")).toBe(true);
+		await sent();
+		expect(pill("agents.chat.effortLabel")).toBe(false);
+	});
+
 	it("dismisses a failed launch-selection action without another runtime mutation", () => {
 		mocks.launch.error = "Chat is unavailable";
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1468,7 +1542,7 @@ describe("ChatComposer launch-selection controls", () => {
 
 	it("shows the committed model and effort as picker values", () => {
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1478,13 +1552,139 @@ describe("ChatComposer launch-selection controls", () => {
 		expect(screen.getByRole("combobox", { name: t("agents.chat.effortLabel") }).textContent).toBe("XHigh");
 	});
 
+	it("keeps a Codex Chat's pills through a turn and a pick its runtime takes from its next turn", () => {
+		const base = session("codex");
+		const page = base.page!;
+		const reported = {
+			cursor: { epoch: "timeline-1", sequence: 2 },
+			item: {
+				itemId: "turn-settings",
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				createdAtMs: 2,
+				body: {
+					type: "provider_evidence" as const,
+					namespace: "provider.codex",
+					kind: "turn_settings",
+					value: { phase: "ran", model: "gpt-5.6-sol", effort: "high" },
+				},
+			},
+		};
+		const running = (rows: typeof page.rows, runtime = page.binding.runtime) => ({
+			...base,
+			page: { ...page, rows, binding: { ...page.binding, runtime } },
+			activeTurn: { turnId: "turn-1", clientMessageId: "message-1" },
+		});
+		const waitingEffort = {
+			name: `${t("agents.chat.effortLabel")}: ${t("agents.runtime.fromNextTurn")}`,
+		};
+		const { rerender } = render(
+			<PaneChatComposer
+				session={running([...page.rows, reported])}
+				disabled={false}
+				launch={mocks.launch}
+			/>,
+		);
+		// The runtime runs High; the XHigh picked waits for the next turn.
+		expect(screen.getByRole("combobox", waitingEffort).hasAttribute("disabled")).toBe(false);
+		expect(
+			screen
+				.getByRole("combobox", { name: t("agents.chat.permissionLabel") })
+				.hasAttribute("disabled"),
+		).toBe(true);
+
+		// A turn longer than the page pushes the report out; the composer keeps it.
+		rerender(
+			<PaneChatComposer session={running(page.rows)} disabled={false} launch={mocks.launch} />,
+		);
+		expect(screen.getByRole("combobox", waitingEffort)).toBeTruthy();
+
+		// A pick the runtime takes replaces nothing.
+		rerender(
+			<PaneChatComposer
+				session={running(page.rows)}
+				disabled={false}
+				launch={{ ...mocks.launch, switching: true, switchingInPlace: true }}
+			/>,
+		);
+		expect(screen.queryByText(t("agents.chat.switching"))).toBeNull();
+		expect(screen.getByRole("combobox", waitingEffort).hasAttribute("disabled")).toBe(true);
+
+		// Between turns, the draft stays and nothing sends until the backend answers.
+		const idle = (launch: ComponentProps<typeof PaneChatComposer>["launch"]) => (
+			<PaneChatComposer
+				session={{ ...running([...page.rows, reported]), activeTurn: undefined }}
+				disabled={false}
+				launch={launch}
+			/>
+		);
+		rerender(idle({ ...mocks.launch, switching: true, switchingInPlace: true }));
+		const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+		expect(input.disabled).toBe(false);
+		fireEvent.change(input, { target: { value: "next" } });
+		const send = () =>
+			(screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement).disabled;
+		expect(send()).toBe(true);
+		rerender(idle(mocks.launch));
+		expect(send()).toBe(false);
+
+		// A pick that restarts the runtime says so.
+		rerender(
+			<PaneChatComposer
+				session={running(page.rows)}
+				disabled={false}
+				launch={{ ...mocks.launch, switching: true }}
+			/>,
+		);
+		expect(screen.getByText(t("agents.chat.switching"))).toBeTruthy();
+
+		// A session that began after the report: what it runs is unknown, so
+		// its pills wait for the turn.
+		const ready = {
+			...reported,
+			cursor: { epoch: "timeline-1", sequence: 3 },
+			item: {
+				...reported.item,
+				itemId: "session-ready-2",
+				body: { type: "lifecycle" as const, state: "session_ready" as const, detail: null },
+			},
+		};
+		rerender(
+			<PaneChatComposer
+				session={running([...page.rows, reported, ready])}
+				disabled={false}
+				launch={mocks.launch}
+			/>,
+		);
+		expect(
+			screen
+				.getByRole("combobox", { name: t("agents.chat.effortLabel") })
+				.hasAttribute("disabled"),
+		).toBe(true);
+
+		// Another runtime has said nothing: its pills wait for the turn.
+		rerender(
+			<PaneChatComposer
+				session={running(page.rows, { runtimeGeneration: "runtime-2", providerEpoch: "query-2" })}
+				disabled={false}
+				launch={mocks.launch}
+			/>,
+		);
+		expect(
+			screen
+				.getByRole("combobox", { name: t("agents.chat.effortLabel") })
+				.hasAttribute("disabled"),
+		).toBe(true);
+	});
+
 	it("keeps launch selection available while chat reconnects", () => {
 		const reconnecting = session("codex");
 		reconnecting.phase = "connecting";
 		reconnecting.reconnecting = true;
 
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={reconnecting}
 				disabled={false}
 				launch={mocks.launch}
@@ -1502,7 +1702,7 @@ describe("ChatComposer launch-selection controls", () => {
 		mocks.launch.model = "gpt-5.6-sol";
 		mocks.launch.effort = "ultra";
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1527,7 +1727,7 @@ describe("ChatComposer launch-selection controls", () => {
 	it("preserves an authoritative skip-permissions selection across a model switch", () => {
 		mocks.launch.permissionMode = "skip_permissions";
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1551,7 +1751,7 @@ describe("ChatComposer launch-selection controls", () => {
 
 	it("switches the permission mode with the danger option marked", () => {
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1570,7 +1770,7 @@ describe("ChatComposer launch-selection controls", () => {
 
 	it("offers auto-edit as a plain (non-danger) permission mode", () => {
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1610,7 +1810,7 @@ describe("ChatComposer launch-selection controls", () => {
 			},
 		];
 		render(
-			<ChatComposer session={value} disabled={false} launch={mocks.launch} />,
+			<PaneChatComposer session={value} disabled={false} launch={mocks.launch} />,
 		);
 		expect(screen.getByText("Fable 5")).toBeTruthy();
 	});
@@ -1618,7 +1818,7 @@ describe("ChatComposer launch-selection controls", () => {
 	it("keeps unloaded pickers actionable without inventing committed values", () => {
 		mocks.launch.loaded = false;
 		const view = render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1632,7 +1832,7 @@ describe("ChatComposer launch-selection controls", () => {
 
 		mocks.launch.loaded = true;
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("unknown-provider")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1647,7 +1847,7 @@ describe("ChatComposer launch-selection controls", () => {
 		mocks.launch.loaded = false;
 		mocks.launch.hydrationError = true;
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}

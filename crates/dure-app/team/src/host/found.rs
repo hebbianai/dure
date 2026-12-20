@@ -1,4 +1,4 @@
-//! Making a team organization, in two steps.
+//! Making a team organization, in two steps, and a personal one in one.
 //!
 //! Ids are the host's and certificates cover them, so whoever creates an
 //! organization cannot certify themselves before they know theirs. First it
@@ -98,6 +98,56 @@ pub fn found(
         principal,
         device,
         handle,
+        changes: draft.finish()?,
+    })
+}
+
+/// A personal organization that was decided on: who its person is, and what
+/// to write for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FoundedPersonal {
+    pub person: PrincipalId,
+    pub changes: Vec<Change>,
+}
+
+/// Decides the personal organization of the person a backend serves
+/// (#2651): that person and the agents they own, nobody else, ever. Nobody
+/// signs there and nobody comes by a membership log, so there is nothing to
+/// seal: its charter makes its person, who owns it from then on. A store
+/// that holds an organization is left as it is.
+pub fn found_personal(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    now_ms: i64,
+    name: &str,
+) -> Result<FoundedPersonal, Refusal> {
+    if host.facts.organization(host.organization).is_some() {
+        return Err(Refusal::AlreadyFounded);
+    }
+    check_called(name).map_err(|why| Refusal::InvalidName(why.into()))?;
+    let person = ids.principal();
+    let caller = Caller {
+        principal: person.clone(),
+        device: None,
+        home: None,
+        acting: None,
+        context: Context {
+            now_ms,
+            attested: Attested::No,
+        },
+    };
+    let mut draft = Draft::new(host, ids, &caller);
+    draft.changes.push(Change::Found(Charter {
+        name: name.to_string(),
+        kind: OrganizationKind::Personal,
+        root: person.clone(),
+    }));
+    let organization = host.organization_ref();
+    for role in [role::ORGANIZATION_OWNER, role::ORGANIZATION_MEMBER] {
+        draft.grant_to(&person, role, &organization)?;
+    }
+    Ok(FoundedPersonal {
+        person,
         changes: draft.finish()?,
     })
 }

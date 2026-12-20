@@ -11,10 +11,12 @@ use super::route::{saved_alias, saved_host, Local, RouteLearned, SshConfigAliasH
 use super::target::SshTargetRequest;
 use super::trust::KeyQuestion;
 use super::{connect_from, exec_on, known_hosts, SshOptions};
-use crate::remote_hmux::build_config_from;
+use crate::remote_hmux::{build_config_from, hub_config_from};
+use dure_phone_hub::permission::PhonePermission;
+use hmux_client::gateway_invocation::gateway_invocation_for;
 use hmux_ssh_transport::{
-    execute_bounded_over_ssh, OpenSsh, OtherHostKey, RejectedKey, SavedAlias, ShownKey,
-    SshEndpoint,
+    execute_bounded_over_ssh, GatewayLogin, OpenSsh, OtherHostKey, RejectedKey, SavedAlias,
+    ShownKey, SshEndpoint,
 };
 use serde_json::json;
 use std::net::{TcpListener, TcpStream};
@@ -418,6 +420,35 @@ fn known_as(opts: SshOptions, name: &str) -> SshOptions {
         known_hosts_name: Some(name.into()),
         ..opts
     }
+}
+
+/// The app opens a Host's gateway for itself as the person's, and its phone
+/// hub opens one on the same Host for a phone as a phone's.
+#[test]
+fn the_app_opens_a_hosts_gateway_for_the_person_and_its_hub_for_a_phone() {
+    let lab = Lab::start();
+    let request = SshTargetRequest {
+        host_id: "host-1".into(),
+        host: "127.0.0.1".into(),
+        port: lab.port,
+        user: current_username(),
+        auth: "key".into(),
+        secret_id: None,
+        key_path: Some(lab.path("client_key").display().to_string()),
+        host_key_fingerprints: vec![lab.pin("host_key")],
+        ssh_config_alias: None,
+        known_hosts_name: None,
+        route_digest: None,
+    };
+    let local = lab.local();
+    assert_eq!(
+        build_config_from(&request, &local).unwrap().command,
+        gateway_invocation_for(GatewayLogin::Person, false)
+    );
+    assert_eq!(
+        hub_config_from(&request, &local).unwrap().command,
+        gateway_invocation_for(GatewayLogin::Phone, false)
+    );
 }
 
 #[test]
@@ -2329,6 +2360,10 @@ fn described_host(opts: &SshOptions) -> super::phone::KeyAskHost {
     }
 }
 
+fn paired() -> PhonePermission {
+    PhonePermission::always()
+}
+
 /// A key that waits on the person reaches their own phone with what Dure's
 /// files say, and the phone's answer is the card's own: only for a Host the
 /// main window described since the app started, only for the ask the phone
@@ -2353,7 +2388,7 @@ fn a_phone_accepts_the_ask_it_showed_for_a_host_the_main_window_described() {
         &json!({ "host_id": "host-1", "name": name, "fingerprint": shown_key, "since": since }),
         true,
     );
-    assert_eq!(described.answer(&lab.local(), &answer).outcome, Outcome::CheckOnComputer);
+    assert_eq!(described.answer(&lab.local(), &answer, &paired()).outcome, Outcome::CheckOnComputer);
 
     described.replace(vec![described_host(&opts)]).unwrap();
     let asks = serde_json::to_value(described.asks(&lab.dure_keys())).unwrap();
@@ -2374,22 +2409,45 @@ fn a_phone_accepts_the_ask_it_showed_for_a_host_the_main_window_described() {
     ] {
         let mut other = shown.clone();
         other[field] = value;
-        assert_eq!(described.answer(&lab.local(), &phone_answer(&other, true)).outcome, Outcome::Stale, "{field}");
-        assert_eq!(described.answer(&lab.local(), &phone_answer(&other, false)).outcome, Outcome::Stale, "{field}");
+        assert_eq!(described.answer(&lab.local(), &phone_answer(&other, true), &paired()).outcome, Outcome::Stale, "{field}");
+        assert_eq!(described.answer(&lab.local(), &phone_answer(&other, false), &paired()).outcome, Outcome::Stale, "{field}");
     }
     let mut elsewhere = shown.clone();
     elsewhere["host_id"] = json!("host-2");
-    assert_eq!(described.answer(&lab.local(), &phone_answer(&elsewhere, true)).outcome, Outcome::CheckOnComputer);
+    assert_eq!(described.answer(&lab.local(), &phone_answer(&elsewhere, true), &paired()).outcome, Outcome::CheckOnComputer);
     assert!(lab.dure_keys().accepted().unwrap().is_empty());
 
-    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, true)).outcome, Outcome::Accepted);
+    // A phone that was removed meanwhile accepts nothing and declines nothing.
+    let removed = PhonePermission::told_by(|| false);
+    for accept in [true, false] {
+        assert_eq!(described.answer(&lab.local(), &phone_answer(shown, accept), &removed).outcome, Outcome::Stale);
+    }
+    // Also where its answer waits for Dure's key files meanwhile.
+    for accept in [true, false] {
+        let there = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let still = std::sync::Arc::clone(&there);
+        let permission = PhonePermission::told_by(move || still.load(std::sync::atomic::Ordering::SeqCst));
+        let keys = lab.dure_keys();
+        let held = keys.lock().unwrap();
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| described.answer(&lab.local(), &phone_answer(shown, accept), &permission).outcome);
+            std::thread::sleep(Duration::from_millis(700));
+            assert!(!waits.is_finished(), "it did not wait");
+            there.store(false, std::sync::atomic::Ordering::SeqCst);
+            drop(held);
+            assert_eq!(waits.join().unwrap(), Outcome::Stale);
+        });
+    }
+    assert!(lab.dure_keys().accepted().unwrap().is_empty());
+    assert_eq!(described.asks(&lab.dure_keys()).len(), 1, "the person is still asked");
+    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, true), &paired()).outcome, Outcome::Accepted);
     let kept = std::fs::read_to_string(lab.dure_known_hosts()).unwrap();
     assert!(kept.contains(" accepted-in-dure via=phone at=") && kept.ends_with(" host=host-1\n"), "{kept}");
     assert_eq!(lab.dure_keys().accepted().unwrap()[0].via, "phone");
     assert!(described.asks(&lab.dure_keys()).is_empty());
     assert_eq!(checked(&lab, &opts)["state"], "known");
     // Answered again, the ask is gone.
-    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, true)).outcome, Outcome::Stale);
+    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, true), &paired()).outcome, Outcome::Stale);
     assert_eq!(persons_files(&lab), before);
     assert_eq!(lab.logins(), 0, "nothing logged in");
 }
@@ -2410,9 +2468,9 @@ fn a_phone_never_accepts_an_ask_the_card_asks_twice_about() {
     assert_eq!(asks[0]["plain"], false, "{asks}");
     let shown = &asks[0];
 
-    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, true)).outcome, Outcome::CheckOnComputer);
+    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, true), &paired()).outcome, Outcome::CheckOnComputer);
     assert!(lab.dure_keys().accepted().unwrap().is_empty());
-    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, false)).outcome, Outcome::Declined);
+    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, false), &paired()).outcome, Outcome::Declined);
     assert!(described.asks(&lab.dure_keys()).is_empty());
     let declined = lab.dure_keys().key_asks().unwrap();
     assert_eq!(serde_json::to_value(&declined[0]).unwrap()["state"], "declined");
@@ -2462,7 +2520,7 @@ fn a_phone_is_never_told_the_alias_or_the_user_that_logs_in() {
             asked_by: None,
         }])
         .unwrap();
-    let refused = described.answer(&lab.local(), &phone_answer(&shown, true));
+    let refused = described.answer(&lab.local(), &phone_answer(&shown, true), &paired());
     assert_eq!(refused.outcome, Outcome::Refused, "{refused:?}");
     let advice = refused.advice.unwrap();
     assert!(advice.contains(&name) && !advice.contains("alias-only"), "{advice}");

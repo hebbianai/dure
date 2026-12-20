@@ -1,3 +1,4 @@
+import { useMountedCount, useSurfaceCommit } from "@/components/common/usePageWork";
 import { structuredTerminalAttachmentKey } from "@/lib/terminal/structuredTerminalRecordAdapter";
 import { terminalReconnectAction } from "@/lib/terminal/terminalAttachRecovery";
 import {
@@ -97,6 +98,8 @@ export function StructuredTerminalView({
 	onAttachRecoveryPresentationChange,
 	attachRecovery,
 }: StructuredTerminalViewProps) {
+	useSurfaceCommit("commit.terminalPane");
+	useMountedCount("terminals");
 	const workspaceId =
 		"workspaceId" in binding ? binding.workspaceId : undefined;
 	const terminalProbe =
@@ -225,10 +228,12 @@ export function StructuredTerminalView({
 		inputLatencyReceiptObserverRef,
 		inputLatencyFrameObserverRef,
 		heldDraftObserverRef,
-		onInputReceipt,
-		onViewportFrameReceived,
-		onHeldDraft,
-	} = useStructuredTerminalReceiptObservers(publishPaneHealth);
+		transportObservers,
+	} = useStructuredTerminalReceiptObservers({
+		surfaceId,
+		publishPaneHealth,
+		onHmuxSessionExit,
+	});
 	const onLargeViewReturnPrepared = useCallback(() => {
 		terminalProbe?.onLargeViewReturnPrepared?.();
 	}, [terminalProbe]);
@@ -260,13 +265,8 @@ export function StructuredTerminalView({
 		onEvent: onTerminalEvent,
 		onProviderConversationIdentity,
 		onWorkingDirectory,
-		onHeldDraft,
-		onInputReceipt,
-		onViewportFrameReceived,
-		onPaneConnectionState: (state, reason) =>
-			publishPaneHealth({ kind: "connection", state, reason }),
+		...transportObservers,
 		onSessionMetadata: (metadata) => publishHmuxSessionMetadata(metadata),
-		onExit: onHmuxSessionExit,
 		...surfaceCallbacks,
 		onAttachmentRetired,
 	});
@@ -491,6 +491,7 @@ export function StructuredTerminalView({
 		attachedGeometryPendingRef,
 		paintedPresentationRef,
 		sessionId,
+		surfaceId,
 	});
 	const commitGeometryRef = useRef(commitGeometry);
 	commitGeometryRef.current = commitGeometry;

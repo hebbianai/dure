@@ -18,8 +18,10 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
+import { AccountServersRow } from "@/components/settings/AccountServersRow";
 import { useAccountsPageState } from "@/components/settings/useAccountsPageState";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -40,14 +42,15 @@ import { Titled } from "@/components/ui/tooltip";
 import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
+import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
+import { accountInRecovery, removeAccountFromApp } from "@/lib/agents/accountRemoval";
+import { accountNameRefusal, accountNameTaken } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
+import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import {
-	openProviderAccountRemoval,
-	openProviderSignIn,
-} from "@/lib/agents/providerSignIn";
+import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import {
 	accountProviders,
 	accountThroughDureFolderName,
@@ -186,13 +189,17 @@ interface AccountLogin {
 	usage: ReactNode;
 	/** Why the usage shown is not current, and what renews it. */
 	usageNote?: { label: string; hint: string };
+	/** Whether a launch on this computer finds the login signed in, as its
+	 * backend observed it; null or absent when that is not known. */
+	signedIn?: boolean | null;
 	onSignIn: () => void;
 }
 
 /** A row's identity line and trailing slot: who its login is signed in as
- *  and the login's usage, or, once the provider holds no login there,
- *  "Signed out" and a sign-in in place of the stale usage and its note. The
- *  active login says what that costs, since new agents start on it. */
+ *  and the login's usage, or, once the provider holds no login there or the
+ *  backend found the one it holds refused, "Signed out" and a sign-in in
+ *  place of the stale usage and its note. The active login says what that
+ *  costs, since new agents start on it. */
 function useAccountLoginParts(
 	{
 		provider,
@@ -201,6 +208,7 @@ function useAccountLoginParts(
 		fallback,
 		usage,
 		usageNote,
+		signedIn,
 		onSignIn,
 	}: AccountLogin,
 	active: boolean,
@@ -212,7 +220,7 @@ function useAccountLoginParts(
 	const identity = useLoginIdentity(provider, account?.dir);
 	const detail =
 		[identity?.email, identity?.plan].filter(Boolean).join(" · ") || fallback;
-	if (identity?.status !== "unauthenticated")
+	if (identity?.status !== "unauthenticated" && signedIn !== false)
 		// Hold the line while the identity loads, so the row does not grow.
 		return {
 			desc: identity ? detail : "\u00a0",
@@ -428,8 +436,6 @@ export function AccountsPage({
 		accounts,
 		activeAccounts,
 		addAccount,
-		renameAccount,
-		removeAccount,
 		setActiveAccount,
 	} = useAccountsPageState();
 	const { u5, checkWhenBehind } = useRecentUsage(accounts);
@@ -439,6 +445,22 @@ export function AccountsPage({
 	const withoutAgentRuns = useMemo(
 		() => accountsWithoutAgentRuns(registry ?? [], accounts),
 		[registry, accounts],
+	);
+	// What this computer's backend observed of each login when the page
+	// opened, as `dure accounts list` and the Add agent dialog read it.
+	const loginProviders = useMemo(accountProviders, []);
+	const observed = useBackendLoginRegistries("local", loginProviders, {
+		open: true,
+		observe: true,
+	});
+	const readings = useMemo(
+		() =>
+			new Map(
+				[...observed].flatMap(([provider, logins]) => [
+					...appAccountReadings(provider, logins, accounts),
+				]),
+			),
+		[observed, accounts],
 	);
 	// 계정 분리를 지원하는 셋만 보여주면 설치해 둔 나머지 제공업체는 이 화면에
 	// 아예 없는 것처럼 보인다 — 어떤 로그인으로 도는지 여기서 확인할 수 없으니
@@ -475,11 +497,12 @@ export function AccountsPage({
 	} | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
-	const [renameDraft, setRenameDraft] = useState("");
 	/** Account id awaiting in-place removal confirmation (SOUL §6). */
 	const [confirmingRemoveId, setConfirmingRemoveId] = useState<string | null>(
 		null,
 	);
+	/** Accounts whose confirmed removal is under way: their rows wait. */
+	const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
 	const nowSec = Date.now() / 1000;
 
 	const accountUsage = (
@@ -521,20 +544,20 @@ export function AccountsPage({
 		name,
 		fallback,
 		...accountUsage(provider, account?.id, account?.dir),
+		signedIn: account && readings.get(account.id)?.signedIn,
 		onSignIn: () => signIn(provider, name, account),
 	});
-
-	const commitRename = () => {
-		const name = renameDraft.trim();
-		if (renaming && name) renameAccount(renaming, name);
-		setRenaming(null);
-	};
 
 	const add = async (provider: Provider) => {
 		const name = draft.trim();
 		// create_account_dir는 같은 이름에 같은 디렉터리를 되돌려 준다 — 왕복 중에
 		// 한 번 더 누르면 같은 자격 증명을 가리키는 계정이 둘 생긴다.
 		if (!name || submitting) return;
+		// Two accounts of one provider never share a name (#2659).
+		if (accountNameTaken(provider, name)) {
+			setError({ provider, message: accountNameRefusal(provider, name, "taken") });
+			return;
+		}
 		setSubmitting(true);
 		setError(null);
 		try {
@@ -704,31 +727,43 @@ export function AccountsPage({
 										{pool.map((a) => (
 											<Fragment key={a.id}>
 												<Separator />
-												{confirmingRemoveId === a.id ? (
+												{confirmingRemoveId === a.id || removing.has(a.id) ? (
 													<InlineConfirmRow
-														question={t(
-															PROVIDERS[provider].accountsThroughDure
-																? "settings.accounts.removeSignedInConfirm"
-																: "settings.accounts.removeConfirm",
-															{ name: a.name },
-														)}
+														question={[
+															t(
+																PROVIDERS[provider].accountsThroughDure
+																	? "settings.accounts.removeSignedInConfirm"
+																	: "settings.accounts.removeConfirm",
+																{ name: a.name },
+															),
+															accountInRecovery(a, registry) &&
+																t("settings.accounts.removeLeavesRecovery"),
+														]
+															.filter(Boolean)
+															.join(" ")}
+														wholeQuestion={accountInRecovery(a, registry)}
 														confirmLabel={t(
-															"settings.accounts.removeConfirmLabel",
+															removing.has(a.id)
+																? "common.removing"
+																: "settings.accounts.removeConfirmLabel",
 														)}
+														busy={removing.has(a.id)}
 														onConfirm={() => {
-															// Its sign-in goes with it; the pane says how
-															// that went, and a removal that failed brings
-															// the account back on the next sync.
-															setConfirmingRemoveId(null);
-															if (
-																PROVIDERS[provider].accountsThroughDure &&
-																!openProviderAccountRemoval(a)
-															) {
-																return;
-															}
-															removeAccount(a.id);
+															setError(null);
+															setRemoving((ids) => new Set(ids).add(a.id));
+															void removeAccountFromApp(a, registry).then((outcome) => {
+																setRemoving((ids) => new Set([...ids].filter((id) => id !== a.id)));
+																setConfirmingRemoveId((id) => (id === a.id ? null : id));
+																if (outcome === "recovery_failed")
+																	setError({
+																		provider,
+																		message: t("settings.accounts.removeKeptInRecovery", {
+																			name: a.name,
+																		}),
+																	});
+															});
 														}}
-														onCancel={() => setConfirmingRemoveId(null)}
+														onCancel={() => !removing.has(a.id) && setConfirmingRemoveId(null)}
 													/>
 												) : (
 												<AccountRow
@@ -742,21 +777,10 @@ export function AccountsPage({
 													}
 													editor={
 														renaming === a.id ? (
-															<Input
-																autoFocus
-																value={renameDraft}
-																onChange={(e) => setRenameDraft(e.target.value)}
-																onClick={(e) => e.stopPropagation()}
-																onBlur={commitRename}
-																onKeyDown={(e) => {
-																	if (e.key === "Enter") commitRename();
-																	if (e.key === "Escape") {
-																		// 위로 새면 설정 모달 자체가 닫힌다
-																		e.stopPropagation();
-																		setRenaming(null);
-																	}
-																}}
-																className="h-5 rounded-md px-1.5 py-0 text-sm"
+															<AccountNameEditor
+																account={a}
+																onClose={() => setRenaming(null)}
+																setError={setError}
 															/>
 														) : undefined
 													}
@@ -797,12 +821,7 @@ export function AccountsPage({
 																	{t("settings.storage.revealInFolder")}
 																</DropdownMenuItem>
 																<DropdownMenuSeparator />
-																<DropdownMenuItem
-																	onSelect={() => {
-																		setRenameDraft(a.name);
-																		setRenaming(a.id);
-																	}}
-																>
+																<DropdownMenuItem onSelect={() => setRenaming(a.id)}>
 																	<PenLine />
 																	{t("settings.accounts.rename")}
 																</DropdownMenuItem>
@@ -843,6 +862,10 @@ export function AccountsPage({
 													}
 												/>
 												)}
+												<AccountServersRow
+													account={a}
+													others={pool.filter((other) => other.id !== a.id)}
+												/>
 											</Fragment>
 										))}
 									</Card>

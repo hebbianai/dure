@@ -3,6 +3,7 @@ use tokio::time::{Duration, timeout};
 
 use super::*;
 use crate::agent_change_feed::AgentChangeEvent;
+use crate::phone_hub::test_support::{Phone, operation, relay, wait_registered};
 
 /// One request over the backend wire, as a client sends it.
 async fn request(
@@ -131,6 +132,7 @@ async fn a_mute_whose_caller_left_is_still_announced() {
     assert_eq!(heard.expect("announced").unwrap(), named("agent-a"));
     let held = state.store.agent_mutes_of(&[agent_id]).await.unwrap();
     assert_eq!(held, [mute]);
+    assert_eq!(state.agent_mutes.held("agent-a"), Some(true), "the hub too");
 }
 
 /// The whole way over the backend's socket, as the app and the CLI take it.
@@ -221,4 +223,141 @@ async fn an_unknown_agent_or_a_bad_request_is_refused() {
             "{operation} {body}"
         );
     }
+}
+
+/// A phone mutes this backend's own agent through a full Host's own hub, which
+/// no app is the screen of. The row offers it and says what holds, every computer
+/// hears of it, and the hub keeps that agent's alerts and messages quiet, until
+/// somebody lifts it anywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
+    use crate::phone_hub::notices::{PhoneNotice, PhonePart, Sender};
+    use dure_hub_protocol::agent_setting::{AgentSetting, HubAgentSettingResult};
+    use dure_hub_protocol::catalog::SessionPresentation;
+    use dure_hub_protocol::hello::HubRequest;
+    use dure_phone_hub::layout::{SessionPlacement, SidebarLayout};
+
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    let agent_id = chat.binding.agent_id.clone();
+    let agent = agent_id.as_str();
+    // Muted before this hub began, so it has to ask the store.
+    let muted = |muted| dure_app::AgentMuteV1 {
+        agent_id: agent_id.clone(),
+        muted,
+    };
+    state
+        .store
+        .set_agent_mute(&muted(true), false)
+        .await
+        .unwrap();
+    let mut state = state;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+    let hub = async |name: &str, mut body: Value| {
+        body["schemaVersion"] = json!(1);
+        operation(&state.phone_hub, name, body).await
+    };
+    let on = json!({ "relayEndpoint": relay(), "host": true });
+    hub("phone_hub.enable", on).await;
+    let rules = json!({ "managedAgentDone": true, "agentMessages": true });
+    hub("phone_hub.alert_rules", rules).await;
+    wait_registered(&state.phone_hub).await;
+    let code = hub("phone_hub.draw_code", json!({ "label": "Phone" })).await;
+    let phone = Phone::redeeming(&code, "Pixel").await.unwrap();
+    let mut changes = state.agent_mutes.feed();
+    let row = async || {
+        let listed = phone.catalog().await.chat_sessions.remove(0);
+        let presentation = listed
+            .presentation
+            .expect("the row says whether it is muted");
+        assert_eq!(presentation.agent_settings, ["notifications_muted"]);
+        presentation.notifications_muted
+    };
+    let notice = || {
+        state.phone_hub.notice_to_phones(PhoneNotice {
+            id: "notice-1",
+            text: "Done",
+            server: None,
+            key: Some(agent),
+            sender: Some(&Sender {
+                agent_id: agent_id.clone(),
+                key: agent.to_owned(),
+                name: "Builder".into(),
+                project: None,
+                provider: None,
+            }),
+            told_by_host: &[],
+        })
+    };
+    // What a sidebar last said of it is nothing beside what the backend holds.
+    let kept = state.phone_hub.kept_layout().await.unwrap();
+    let sidebar_says = |muted| {
+        let seat = SessionPlacement {
+            desktop: "Workspace".into(),
+            project: "dure".into(),
+            title: "Builder".into(),
+            order: 0,
+            branch: None,
+            presentation: Some(SessionPresentation {
+                agent_id: Some(agent.to_owned()),
+                notifications_muted: Some(muted),
+                ..SessionPresentation::default()
+            }),
+        };
+        kept.publish(SidebarLayout {
+            placements: [(agent.to_owned(), seat)].into(),
+            desktop_order: vec!["Workspace".into()],
+            ..SidebarLayout::default()
+        });
+    };
+    sidebar_says(false);
+    assert_eq!(row().await, Some(true));
+    assert!(state.phone_hub.keeps_quiet(agent, agent));
+    assert_eq!(notice(), PhonePart::NotSent("muted"));
+    sidebar_says(true);
+
+    let set_on_the_phone = async |muted| -> HubAgentSettingResult {
+        phone
+            .ask(HubRequest::SetAgentSettingV1 {
+                agent_id: agent.to_owned(),
+                setting: AgentSetting::NotificationsMuted { muted },
+            })
+            .await
+    };
+    // Nothing is set for a phone that was removed as it asked.
+    state.phone_hub.permit_nothing(true).await;
+    let removed = set_on_the_phone(false).await;
+    assert!(!removed.applied, "{removed:?}");
+    state.phone_hub.permit_nothing(false).await;
+    assert_eq!(row().await, Some(true));
+    assert_eq!(
+        state.store.agent_mutes().await.unwrap(),
+        [muted(true)],
+        "the store keeps what it held"
+    );
+
+    assert_eq!(
+        set_on_the_phone(false).await,
+        HubAgentSettingResult::applied()
+    );
+    assert_eq!(changes.next().await.unwrap(), named(agent));
+    assert_eq!(row().await, Some(false));
+    assert!(!state.phone_hub.keeps_quiet(agent, agent));
+    assert_ne!(notice(), PhonePart::NotSent("muted"));
+
+    // A computer mutes it again: the phone's row and the hub follow.
+    set(&state, agent, true).await.unwrap();
+    assert_eq!(row().await, Some(true));
+    assert!(state.phone_hub.keeps_quiet(agent, agent));
+
+    // An agent this backend doesn't run is the screen's, and none is attached.
+    let elsewhere: HubAgentSettingResult = phone
+        .ask(HubRequest::SetAgentSettingV1 {
+            agent_id: "agent-elsewhere".into(),
+            setting: AgentSetting::NotificationsMuted { muted: true },
+        })
+        .await;
+    assert!(!elsewhere.applied, "{elsewhere:?}");
 }

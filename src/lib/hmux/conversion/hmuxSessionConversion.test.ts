@@ -351,7 +351,6 @@ describe("Hmux session conversion CAS", () => {
 					isRepo: true,
 				},
 			],
-			detected: {},
 			agents: [],
 		});
 		const promotionPayload: HmuxSessionConversionSyncPayload = {
@@ -492,7 +491,6 @@ describe("Hmux session conversion CAS", () => {
 					isRepo: true,
 				},
 			],
-			detected: {},
 			agents: [],
 		});
 		useStore.setState({
@@ -577,7 +575,6 @@ describe("Hmux session conversion CAS", () => {
 					isRepo: true,
 				},
 			],
-			detected: {},
 			agents: [],
 		});
 		const terminalLayout = {
@@ -659,7 +656,6 @@ describe("Hmux session conversion CAS", () => {
 					isRepo: true,
 				},
 			],
-			detected: {},
 			agents: [],
 		});
 		useStore.setState({

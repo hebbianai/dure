@@ -6,6 +6,7 @@ import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
+import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { findUnlistedTarget, sendThroughBackend } from "../cli/lib/send-unlisted-target.mjs";
 import { SHOW, SLEEP, refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
@@ -107,6 +108,17 @@ describe("dure send to an Agent that only its backend names", () => {
     expect(sendExactSession).toHaveBeenCalledWith("session-app", "hello", expect.objectContaining({ workspace: "workspace-app" }));
   });
 
+  it("sends nothing to an Agent that is restarting, and says to try again in a few seconds", async () => {
+    const restarting = { interactionProfile: "native_cli", state: "restarting" };
+    const { refusal: refused, sendExactSession, f } = await unlisted("worker", [],
+      headless({ agents: { "agent-term": restarting } }));
+    expect(refused).toBe("worker has no running chat or terminal on this backend (transitioning:source_stopped). " +
+      "Nothing was sent. This Agent is restarting (operation sleep-1) and goes on by itself. " +
+      "Try again in a few seconds; dure runtime get agent-term shows when it runs.");
+    expect(sendExactSession).not.toHaveBeenCalled();
+    expect(f.writes()).toEqual([]);
+  });
+
   it("writes to a Session bound to a terminal Agent, which is the Session it runs in", async () => {
     const { agent, sendExactSession } = await unlisted("session-term", [], headless({ owners: { "session-term": ["agent-term"] } }));
     expect(agent.id).toBe("agent-term");
@@ -168,8 +180,8 @@ describe("dure send to a Chat agent whose runtime is dormant", () => {
     ["refuses it and it stays dormant", refusal("recovering"), asleep,
       `(recovering). Nothing was sent. Wake it with ${wakeChatty}, then send again.`],
     ["answers with a runtime still starting", starting, starting,
-      "(transitioning:target_starting). Nothing was sent. A runtime transition is in progress (operation sleep-1, " +
-      "stage target_starting). Inspect it with dure runtime get agent-chat before another action."],
+      "(transitioning:target_starting). Nothing was sent. This Agent is restarting (operation sleep-1) and goes " +
+      "on by itself. Try again in a few seconds; dure runtime get agent-chat shows when it runs."],
     ["fails to start its provider", refusal("agent_runtime_repair_required"), unrepaired,
       "(agent_runtime_repair_required). Nothing was sent. A runtime change, such as an account switch, did not start " +
       "its provider (operation sleep-1), so nothing is running. Preview restarting this Agent as it was before that " +
@@ -746,6 +758,81 @@ describe("dure send to an Agent its backend found", () => {
       expect(c.f.writes()).toEqual([]);
     });
 
+  describe("when the answer to its wake or its message is lost", () => {
+    const INSPECT = "agent_runtime.projection.inspect";
+    const lostWake = () => new BackendTransportError("backend_transport_timeout");
+    const awake = runtimeOf("agent-chat", { interactionProfile: "structured_protocol" });
+    const count = (f, operation) => f.operations().filter((op) => op === operation).length;
+
+    it.each([["untracked", []], ["tracked", ["--track"]]])(
+      "%s: sends nothing and says how to check the wake, which the JSON report names as its cause", async (_case, track) => {
+        const environment = scratchHome();
+        const c = await command(["chatty", ...track, "--json", "hello"], { environment, f: wakeLeaves(lostWake(), asleep) });
+        const { error } = JSON.parse(c.printed);
+        expect(error).toEqual({ code: "dure_send_target_unavailable", deliveryState: "not_sent",
+          message: "Dure could not confirm whether the backend woke chatty (backend_transport_timeout). Nothing was " +
+            "sent. Check it with dure runtime get agent-chat --backend local, then send again.",
+          cause: { code: "backend_transport_timeout", message: "the backend request exceeded its deadline" } });
+        expect(count(c.f, WAKE)).toBe(1);
+        // One read to find it, one after the wake failed.
+        expect(count(c.f, INSPECT)).toBe(2);
+        expect(c.f.writes()).toEqual([]);
+        expect(fs.existsSync(path.join(environment.DURE_HOME, "message-receipts"))).toBe(false);
+      });
+
+    it.each([["untracked", []], ["tracked", ["--track"]]])(
+      "%s: sends once, after one wake, when the read after it shows the same chat ready", async (_case, track) => {
+        const c = await command(["chatty", ...track, "--json", "hello"],
+          { environment: scratchHome(), f: wakeLeaves(lostWake(), awake) });
+        expect(c.failures).toEqual([]);
+        expect(JSON.parse(c.printed).receipt).toMatchObject({ kind: "structured_chat", delivery: "sent" });
+        expect(JSON.parse(c.printed).receipt.woke).toBeUndefined();
+        expect(count(c.f, WAKE)).toBe(1);
+        expect(c.f.writes()).toHaveLength(1);
+      });
+
+    it("does not send to another Agent's chat that the read after the wake shows", async () => {
+      const c = await command(["chatty", "--json", "hello"],
+        { f: wakeLeaves(lostWake(), runtimeOf("agent-other", { interactionProfile: "structured_protocol" })) });
+      expect(JSON.parse(c.printed).error).toMatchObject({ code: "dure_send_target_unavailable", deliveryState: "not_sent" });
+      expect(count(c.f, WAKE)).toBe(1);
+      expect(c.f.writes()).toEqual([]);
+    });
+
+    it("tells a lost wake from an Agent its backend reads as not running, which has no cause", async () => {
+      const c = await command(["chatty", "--json", "hello"], { f: headless({ agents: { "agent-chat": { state: "closed" } } }) });
+      const { error } = JSON.parse(c.printed);
+      expect(error).toEqual({ code: "dure_send_target_unavailable", deliveryState: "not_sent",
+        message: "chatty has no running chat or terminal on this backend (closed:stopped). Nothing was sent. " +
+          "See it with dure runs show agent-chat." });
+      expect(c.f.operations()).not.toContain(WAKE);
+      expect(c.f.writes()).toEqual([]);
+    });
+
+    it("writes once after one wake when the message's answer is lost, and a repeat with its key only reads it", async () => {
+      const f = headless({ agents: { "agent-chat": dormantChat() } });
+      const request = f.requestBackend;
+      let lose = true;
+      f.requestBackend = async (...args) => {
+        const response = await request(...args);
+        if (lose && args[1].operation === "agent_conversation.start_turn") throw new BackendTransportError("backend_transport_timeout");
+        return response;
+      };
+      const send = async () => {
+        vi.restoreAllMocks();
+        return JSON.parse((await command(["chatty", "--json", "--idempotency-key", "lost", "hello"], { f })).printed);
+      };
+      const first = await send();
+      expect(first.error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown" });
+      expect(first.error.message).toContain("Read it with dure transcript agent-chat before sending again with " +
+        "--idempotency-key lost.");
+      lose = false;
+      expect((await send()).receipt.delivery).toBe("sent");
+      expect(count(f, WAKE)).toBe(1);
+      expect(f.writes()).toHaveLength(1);
+    });
+  });
+
   it("keeps no tracking file for a tracked message the backend refused", async () => {
     const environment = scratchHome();
     const c = await command(["chatty", "--track", "hello"], { environment,
@@ -763,6 +850,50 @@ describe("dure send to an Agent its backend found", () => {
     expect(c.failures).toEqual([expect.stringContaining("delivery is uncertain and was not retried. Read what became " +
       `of it with dure wait --message ${JSON.stringify(path.join(environment.DURE_HOME, "message-receipts", kept))} ` +
       "--timeout 0 --json, and do not resend.")]);
+  });
+
+  describe("to a target that names no Agent there", () => {
+    const missing = { [SHOW]: refusal("hmux_session_query_failed") };
+    const noAgent = "No Run record, managed Agent ID or bound Session on backend local matches mac-lead. List live " +
+      "Sessions with dure ls --alive, or select the backend that runs it with --backend.";
+    /** What the Session lookup of `target` is told its backend said. */
+    async function told(args = [], { target = "mac-lead", environment = { DURE_AGENT_ID: "agent-chat" },
+      capabilities = [], answers, ...rest } = {}) {
+      const f = headless({ answers: { ...missing, ...answers }, ...rest });
+      f.backend.profile.expected.capabilities.push(...capabilities);
+      const c = await command([target, ...args, "hello"], { f, environment });
+      const [call] = [...c.sendExactSession.mock.calls, ...c.sendTracked.mock.calls];
+      expect(call[0]).toBe(target);
+      return call[2].notAgent;
+    }
+
+    it.each([["", []], [" of a tracked message", ["--track"]]])(
+      "tells the Session lookup%s what the backend said, and how an agent on a computer or another backend is reached",
+      async (_case, track) => {
+        expect(await told(track, { capabilities: [CLIENT_OUTBOX_CAPABILITY] })).toBe(
+          `${noAgent} If it runs on a computer that uses this backend, use dure send --to-client mac-lead instead. ` +
+          "If it runs on another backend that computer uses, use dure send --to-client --via <profile> <agent-id>, " +
+          "with the computer's profile ID for that backend and the Agent ID there, once the person at the computer " +
+          "allows it with dure profiles messages <this backend's profile> relay <profile> on.");
+      });
+
+    it.each([
+      ["outside an agent, which --to-client sends from", { environment: {}, capabilities: [CLIENT_OUTBOX_CAPABILITY] }],
+      ["on a backend that keeps no messages for a computer", {}],
+    ])("names no --to-client %s", async (_case, scope) => {
+      expect(await told([], scope)).toBe(noAgent);
+    });
+
+    it("names no --to-client for a Session bound to an Agent here that has no managed runtime", async () => {
+      expect(await told([], { target: "session-old", owners: { "session-old": ["agent-old"] },
+        capabilities: [CLIENT_OUTBOX_CAPABILITY] })).toBe(
+        "Session session-old is bound to Agent agent-old, which has no managed runtime on backend local.");
+    });
+
+    it("says nothing of an Agent when the backend cannot look one up", async () => {
+      expect(await told([], { answers: {
+        "agent_spawn.list": new BackendTransportError("backend_transport_capability_missing") } })).toBeUndefined();
+    });
   });
 
   it("refuses --workspace that is not the one the Agent runs in", async () => {

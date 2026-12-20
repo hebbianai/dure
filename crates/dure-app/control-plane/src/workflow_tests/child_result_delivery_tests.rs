@@ -1,7 +1,12 @@
+mod stops;
+
+use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
 use super::*;
 use crate::agent_conversation::{AgentProviderCommandFuture, AgentProviderCommands};
+use crate::agent_inbox::AgentInbox;
 use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
 use crate::host_pass::{HostPass, HostReader};
+use crate::run_links::{ChildRuntime, child_runtime};
 use dure_app::{
     AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionRequestIdV1,
     AgentPendingRequestDraftV1, AgentPendingRequestKindV1, AgentProviderEventCommitV1,
@@ -145,6 +150,7 @@ fn report_child_at(
         "runner_instance": authority.runner_instance,
         "channel_epoch": authority.channel_epoch,
         "host_instance_id": authority.host_instance_id,
+        "host_build_version": "fixture-host",
         "terminal_epoch": authority.terminal_epoch,
         "output_seq": "9",
         "health": if lifecycle == "exited" { "exited" } else { "healthy" },
@@ -569,6 +575,7 @@ pub(super) async fn move_child_to_chat(
             workspace_move: None,
             requested_at_ms: at_ms,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -962,6 +969,118 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 6);
+}
+
+/// Runs `binding`'s provider as a test Chat runtime that answers what it is
+/// doing as `activity` says.
+pub(super) fn run_chat_provider(
+    state: &mut ServiceState,
+    binding: &AgentInteractionBindingV1,
+    activity: ProviderActivity,
+) {
+    host_chat_runtime(
+        state,
+        HostingChatRuntime {
+            session: relay_of(binding),
+            binding: binding.clone(),
+            recorded_relay: None,
+            activity,
+        },
+    );
+}
+
+/// A chat child that finished a turn while background work its provider
+/// started still runs is working, as a terminal child whose Host shows such
+/// work is: its parent hears of the turn once that work ends, though nothing
+/// in the conversation changes then, and only once. A provider that doesn't
+/// answer in time tells nothing, and is asked again after a while (#2723).
+#[tokio::test]
+async fn a_chat_childs_parent_hears_its_turn_once_its_background_work_ends() {
+    let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 1],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let binding = move_child_to_chat(&state, &child.plan.agent_id).await;
+    let session = binding.interaction_session_id.as_str().to_owned();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    run_chat_provider(
+        &mut state,
+        &binding,
+        ProviderActivity::background_work(Some(true)),
+    );
+    let mut chat = ChatConversation {
+        binding: binding.clone(),
+        sequence: 0,
+    };
+    chat.commit(
+        &state,
+        vec![
+            chat.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+            chat.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.message(
+                "answer-1",
+                AgentTimelineMessageRoleV1::Assistant,
+                "Tests run in the background.",
+            ),
+            chat.lifecycle("completed-1", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+    }
+    assert!(prompt_deliverer.requests().is_empty());
+    run_chat_provider(&mut state, &binding, ProviderActivity::Hangs);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert!(prompt_deliverer.requests().is_empty());
+
+    // Neither does one that a restarted backend still attaches to.
+    run_chat_provider(&mut state, &binding, ProviderActivity::Reports(None));
+    let attach = state.agent_operations.acquire(&binding.agent_id).await;
+    deliveries.minutes_later(1);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        child_result_delivery::tick(&state, &mut deliveries),
+    )
+    .await
+    .expect("the pass waits for no attach")
+    .unwrap();
+    drop(attach);
+    assert!(prompt_deliverer.requests().is_empty());
+
+    run_chat_provider(
+        &mut state,
+        &binding,
+        ProviderActivity::background_work(Some(false)),
+    );
+    deliveries.minutes_later(1);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let parent = ChildParent::Session(AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    });
+    let id = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &parent,
+        &format!("turn_completed:{session}:completed-1"),
+    );
+    assert_eq!(
+        parent_message(&state, &context, &id).await["common"]["title"],
+        "fix-12 finished a turn"
+    );
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
 /// A chat child whose provider session ended outside a stop is not resting:
@@ -2180,6 +2299,179 @@ async fn a_lead_hears_its_children_once_it_runs_again(gone: Value) {
     );
 }
 
+/// One pass hands on every child's result, so it waits for no operation on an
+/// Agent, such as an attach to a provider that is slow to answer (#2512). A
+/// terminal child's own result waits for its operation, which may be
+/// replacing that terminal.
+#[tokio::test]
+async fn a_busy_agent_holds_up_no_other_childs_result() {
+    let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    let coordinator = manage_coordinator(&state).await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let _repository = register_child_project(&state).await;
+    let mut children = Vec::new();
+    for name in ["busy", "free"] {
+        let child = spawn_registered_child(
+            &state,
+            json!({
+                "parentAgent": { "agentId": coordinator.as_str() },
+                "agentName": name,
+                "idempotencyKey": format!("child-result-{name}"),
+            }),
+        )
+        .await;
+        let authority = state
+            .store
+            .agent_checkpoint_binding_authority(&child.plan.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+        let message = child_result_delivery::interaction_id(
+            &child.operation_id,
+            &ChildParent::Agent {
+                agent_id: coordinator.clone(),
+                session: None,
+            },
+            &format!("turn_completed:{}:1", authority.terminal_epoch),
+        );
+        children.push((child.plan.agent_id.clone(), message));
+    }
+    let _lead_operation = state.agent_operations.acquire(&coordinator).await;
+    let child_operation = state.agent_operations.acquire(&children[0].0).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+
+    let sent = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer),
+    )
+    .await
+    .expect("the pass waits for no operation");
+    assert_eq!(sent, 1);
+    assert_eq!(
+        parent_message(&state, &context, &children[1].1).await["common"]["title"],
+        "free finished a turn"
+    );
+    parent_reads_inbox(&state, &context, "read-free").await;
+
+    drop(child_operation);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        2
+    );
+    assert_eq!(
+        parent_message(&state, &context, &children[0].1).await["common"]["title"],
+        "busy finished a turn"
+    );
+}
+
+/// No Agent reads as gone, nor its terminal as its own, before that is sure: a
+/// launch and a restart record the runtime last, and a removal's stop can
+/// still be refused.
+#[tokio::test]
+async fn an_agent_reads_as_gone_only_once_it_is() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let running = child.plan.agent_id.clone();
+    let launching = AgentIdV1::new("agent-launching").unwrap();
+    let read = async |agent: &AgentIdV1| {
+        let recipient = ChildParent::Agent {
+            agent_id: agent.clone(),
+            session: None,
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            (
+                child_runtime(&state, agent).await.unwrap(),
+                AgentInbox::of(&state, &recipient).await,
+            )
+        })
+        .await
+        .expect("the reads wait for no operation")
+    };
+
+    let launch = state.agent_operations.acquire(&launching).await;
+    assert!(matches!(
+        read(&launching).await,
+        (ChildRuntime::Changing, Err(_))
+    ));
+    drop(launch);
+    assert!(matches!(
+        read(&launching).await,
+        (ChildRuntime::Gone, Ok(None))
+    ));
+
+    let restart = state.agent_operations.acquire(&running).await;
+    assert!(matches!(read(&running).await.0, ChildRuntime::Changing));
+    drop(restart);
+    assert!(matches!(read(&running).await.0, ChildRuntime::Terminal(..)));
+
+    super::agent_stake_tests::remove(&state, &running).await;
+    let removal = state.agent_operations.acquire(&running).await;
+    assert!(matches!(
+        read(&running).await,
+        (ChildRuntime::Changing, Err(_))
+    ));
+    drop(removal);
+    // Its stop failed and is tried again later.
+    assert!(matches!(
+        read(&running).await,
+        (ChildRuntime::Changing, Err(_))
+    ));
+    super::agent_stake_tests::finish_stop(&state, &running).await;
+    assert!(matches!(
+        read(&running).await,
+        (ChildRuntime::Stopped { .. }, Ok(None))
+    ));
+}
+
+/// The same for a lead in Chat that a restarted backend still attaches to: its
+/// provider isn't registered yet, so the result waits in its queue.
+#[tokio::test]
+async fn a_result_is_queued_for_a_chat_lead_that_is_still_attaching() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = BusyCoordinator::start(&state).await;
+    let lead = busy.coordinator.binding.clone();
+    assert!(
+        state
+            .agent_conversation_runtimes
+            .retire(&lead.interaction_session_id, &lead.runtime)
+            .unwrap()
+    );
+    report_child(
+        &state,
+        &busy.authority,
+        "ready",
+        "waiting",
+        ("none", None),
+        "1",
+    );
+
+    let attach = state.agent_operations.acquire(&lead.agent_id).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state)),
+    )
+    .await
+    .expect("the pass waits for no attach")
+    .unwrap();
+
+    let queue = busy.queue(&state).await;
+    assert_eq!(queue.len(), 1);
+    assert!(
+        queue[0]
+            .preview
+            .starts_with("Your child Run **fix-12** finished a turn")
+    );
+    assert!(busy.provider.steered().is_empty());
+    drop(attach);
+}
+
 #[tokio::test]
 async fn a_lead_whose_session_exited_hears_its_children_once_it_runs_again() {
     a_lead_hears_its_children_once_it_runs_again(exited_parent_session()).await;
@@ -2637,6 +2929,7 @@ async fn a_notice_the_person_withdrew_or_an_earlier_backend_delivered_is_not_sen
                 input: "Your child Run **work-6** finished a turn.".into(),
                 requested_at_ms: 1,
             },
+            None,
             None,
         )
         .await
@@ -3189,6 +3482,55 @@ async fn a_notice_claude_dropped_when_the_person_stopped_the_turn_on_the_phone_w
     a_dropped_notice_waits_again(StopFrom::Phone).await;
 }
 
+async fn interrupt_lead(
+    state: &Arc<ServiceState>,
+    binding: &AgentInteractionBindingV1,
+    stop: StopFrom,
+) {
+    let interrupt = json!({
+        "schemaVersion": 1,
+        "interactionSessionId": binding.interaction_session_id,
+        "runtime": binding.runtime,
+        "turnId": "child-turn",
+        "clientMessageId": "child-message",
+        "interruptRequestId": "stop-1",
+        "requestedAtMs": 10,
+    });
+    match stop {
+        StopFrom::Connection => {
+            let stopped = request_over_test_connection(
+                Arc::clone(state),
+                "agent_conversation.interrupt_turn",
+                "agent_conversation.interrupt_turn",
+                interrupt,
+            )
+            .await;
+            assert!(stopped.get("result").is_some(), "{stopped:#}");
+        }
+        StopFrom::Phone => {
+            use dure_phone_hub::agent_chat::ChatBackend as _;
+            let chats = crate::phone_hub::test_support::chat_backend(Arc::downgrade(state));
+            let stopped = tokio::task::spawn_blocking(move || {
+                chats.request(
+                    "local",
+                    "agent_conversation.interrupt_turn",
+                    interrupt,
+                    std::time::Duration::from_secs(10),
+                    None,
+                    dure_phone_hub::permission::Asks::Reads,
+                )
+            })
+            .await
+            .unwrap();
+            assert!(
+                stopped.is_ok(),
+                "{:?}",
+                stopped.err().map(|failure| failure.code)
+            );
+        }
+    }
+}
+
 async fn a_dropped_notice_waits_again(stop: StopFrom) {
     let (_root, state, _launcher, _) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
@@ -3207,47 +3549,7 @@ async fn a_dropped_notice_waits_again(stop: StopFrom) {
     let mut state = state;
     make_fixture_mutation_authority(&mut state);
     let state = Arc::new(state);
-    let interrupt = json!({
-        "schemaVersion": 1,
-        "interactionSessionId": binding.interaction_session_id,
-        "runtime": binding.runtime,
-        "turnId": "child-turn",
-        "clientMessageId": "child-message",
-        "interruptRequestId": "stop-1",
-        "requestedAtMs": 10,
-    });
-    match stop {
-        StopFrom::Connection => {
-            let stopped = request_over_test_connection(
-                Arc::clone(&state),
-                "agent_conversation.interrupt_turn",
-                "agent_conversation.interrupt_turn",
-                interrupt,
-            )
-            .await;
-            assert!(stopped.get("result").is_some(), "{stopped:#}");
-        }
-        StopFrom::Phone => {
-            use dure_phone_hub::agent_chat::ChatBackend as _;
-            let chats = crate::phone_hub::test_support::chat_backend(Arc::downgrade(&state));
-            let stopped = tokio::task::spawn_blocking(move || {
-                chats.request(
-                    "local",
-                    "agent_conversation.interrupt_turn",
-                    interrupt,
-                    std::time::Duration::from_secs(10),
-                    None,
-                )
-            })
-            .await
-            .unwrap();
-            assert!(
-                stopped.is_ok(),
-                "{:?}",
-                stopped.err().map(|failure| failure.code)
-            );
-        }
-    }
+    interrupt_lead(&state, &binding, stop).await;
     let queue = lead.queue(&state).await;
     assert_eq!(queue.len(), 1, "{queue:#?}");
     assert!(

@@ -404,6 +404,7 @@ fn write_build_info() -> Result<()> {
                 MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
                 MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
                 hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
+                hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
             ],
         }),
     )?;
@@ -928,30 +929,13 @@ fn execute_managed_stop_request(
         DiscoveryManifest::Ready(ready) => {
             let session = LocalSession::from_manifest(found.manifest.clone())
                 .map_err(|error| WindowsManagedStopError::OutcomeUnknown(error.to_string()))?;
-            let stop = match request.expected_conversation() {
-                Some(expected_conversation) => session.stop_managed_fenced_with_proof(
-                    &catalog,
-                    ready.capability_token.clone(),
-                    Duration::from_secs(5),
-                    expected_conversation,
-                    request.expected_quiescence(),
-                ),
-                None => match request.expected_quiescence() {
-                    Some(expected) => session.stop_managed_quiescent_with_proof(
-                        &catalog,
-                        ready.capability_token.clone(),
-                        Duration::from_secs(5),
-                        expected,
-                    ),
-                    None => session.stop_managed_with_proof(
-                        &catalog,
-                        ready.capability_token.clone(),
-                        Duration::from_secs(5),
-                    ),
-                },
-            };
-            match stop {
-                Ok(_) => ManagedStopOutcome::Stopped,
+            match session.stop_managed_request_with_proof(
+                &catalog,
+                ready.capability_token.clone(),
+                Duration::from_secs(5),
+                request,
+            ) {
+                Ok(outcome) => outcome,
                 Err(error) => {
                     let current = catalog
                         .find(&SessionSelector::new(
@@ -961,9 +945,7 @@ fn execute_managed_stop_request(
                         .map_err(|_| WindowsManagedStopError::OutcomeUnknown(error.to_string()))?;
                     if current.lifecycle != hmux_client::SessionLifecycle::Exited {
                         if error.is_definitive_managed_stop_refusal() {
-                            intent
-                                .refuse(request)
-                                .map_err(managed_stop_intent_error)?;
+                            intent.refuse(request).map_err(managed_stop_intent_error)?;
                             return Err(WindowsManagedStopError::Refused(error.to_string()));
                         }
                         return Err(WindowsManagedStopError::OutcomeUnknown(error.to_string()));
@@ -975,9 +957,7 @@ fn execute_managed_stop_request(
         DiscoveryManifest::Exited(_) => ManagedStopOutcome::AlreadyExited,
         DiscoveryManifest::Starting(_) => {
             if fresh {
-                intent
-                    .refuse(request)
-                    .map_err(managed_stop_intent_error)?;
+                intent.refuse(request).map_err(managed_stop_intent_error)?;
                 return Err(WindowsManagedStopError::Refused(
                     "managed session is still starting".to_string(),
                 ));
@@ -1536,6 +1516,8 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     if launched_agent.is_some() {
         session_host.observe_direct_agent_launch(&fence)?;
     }
+    session_host
+        .recognize_open_reviews(&fence, dure_provider_hooks::program_status::is_open_review)?;
     if first_run_prompt::unanswered(
         &packet.provider_id,
         &packet.first_run_prompts,
@@ -1993,7 +1975,7 @@ impl WindowsServerState {
             return Ok(None);
         };
         self.agent_prompt_admission
-            .wait(wait, || {
+            .wait(wait, None, || {
                 if self.stopping.load(Ordering::Acquire) {
                     return Ok(AgentPromptAdmission::Refused);
                 }

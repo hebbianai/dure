@@ -5,7 +5,7 @@ description: "Basic または Beta インターフェースを選び、文字、
 
 import { ProductFigure } from "/snippets/app-capture.jsx";
 
-サイドバーの歯車で **Settings** を開きます。**General → Interface mode** で **Basic** または **Beta** を選びます。Basic は基本のコントロールだけを表示し、Beta は **Terminal**、**Mobile**、**Shortcuts**、**Data locations**、**macOS permissions** の各ページを含むすべての項目を表示します。
+サイドバーの歯車で **Settings** を開きます。**General → Interface mode** で **Basic** または **Beta** を選びます。Basic は基本のコントロールだけを表示し、Beta は **Terminal**、**Shortcuts**、**Data locations**、**macOS permissions** の各ページを含むすべての項目を表示します。
 
 ## 必要な設定を探す
 
@@ -19,7 +19,7 @@ import { ProductFigure } from "/snippets/app-capture.jsx";
 | CLI の検出とプロバイダー準備 | Agent CLI |
 | Dure CLI と統合の準備 | Agent tooling |
 | テーマ、配色、ターミナルのフォントと行高 | Appearance |
-| 上部バーの Claude/Codex 使用量表示 | Appearance → Status bar |
+| 上部バーのプロバイダー別使用量表示 | Appearance → Status bar |
 | エージェント通知と音 | Notifications |
 | 活動とローカルのプロバイダーログからのトークン使用量 | Stats and usage |
 | 匿名の使用データのスイッチ、診断とフィードバックの案内（[詳細](/jp/privacy-and-telemetry)） | Privacy and telemetry |
@@ -46,7 +46,9 @@ Dure を閉じていても、スマホには、その間に `dure run --account 
 
 - 変更されたファイル、コミット、プルリクエスト
 - スマホからのエージェントの開始、アカウントの切り替え、設定の変更
-- SSH サーバー上のエージェント。ただし、スマホが自分の SSH 接続で届くものは除く (下記参照)
+- SSH サーバー上のエージェント。ただし、そのターミナルと、スマホが自分の SSH 接続で届くものは除く (下記参照)
+
+Dure を閉じていても、スマホはサイドバーにある SSH サーバーのセッションをこのコンピュータ経由で表示し、ターミナルを開けます。パスワードでサインインするサーバーや RSA 鍵が必要なサーバーには、Dure が開いている必要があります。
 
 Dure を閉じている間にターミナルから開始したエージェントなど、サイドバーにないエージェントがスマホに表示されることがあります。
 

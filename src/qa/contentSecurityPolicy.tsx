@@ -269,17 +269,21 @@ async function run(report: (phase: string, facts?: object) => void) {
 				]
 			: []),
 		{
+			// The page holds nothing a script can read; the client counts its
+			// mark's pixels in the capture.
 			name: "pdf",
 			show: surface(
 				() => openFile(fixture.files.pdf),
-				"The PDF did not get a blob URL",
-				() =>
-					Boolean(
-						document
-							.querySelector('object[type="application/pdf"]')
-							?.getAttribute("data")
-							?.startsWith("blob:"),
-					),
+				"The PDF frame did not load the file from a blob URL",
+				() => {
+					const frame = document.querySelector<HTMLIFrameElement>(
+						'iframe[title="brief.pdf"]',
+					);
+					return Boolean(
+						frame?.src.startsWith("blob:") &&
+							frame.contentDocument?.contentType === "application/pdf",
+					);
+				},
 			),
 			facts: () => ({}),
 		},

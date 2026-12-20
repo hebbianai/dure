@@ -81,6 +81,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use token::{PairingSession, PairingToken, RedeemRefusal};
 
+const REMOVAL_WAIT: Duration = Duration::from_secs(5);
+
 pub(crate) type CommandResult = Result<(), Box<dyn Error>>;
 
 #[derive(Debug, Subcommand)]
@@ -978,7 +980,25 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
     let home = dirs::home_dir().ok_or_else(|| {
         CliError("revocation could not resolve this account's home directory".into())
     })?;
-    let mut registry = DeviceRegistry::acquire(DeviceRegistry::default_path()?, None)?;
+    let mut registry = match DeviceRegistry::acquire(
+        DeviceRegistry::default_path()?,
+        Some(Instant::now() + REMOVAL_WAIT),
+    ) {
+        Ok(registry) => registry,
+        Err(error) if json && error.0 == PAIRING_DEADLINE_ELAPSED => {
+            cli_println!(
+                "{}",
+                serde_json::json!({
+                    "schemaVersion": 1,
+                    "deviceId": args.device,
+                    "registryBusy": true,
+                    "hosts": [],
+                })
+            )?;
+            return Err(error.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
     let device = registry.find(&args.device)?.clone();
     let installer = SshExecInstaller::new(home, args.remote_hmux, None);
     let current_hosts = args
@@ -993,7 +1013,7 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         // The pin is recorded before anything is sent, so a server that
         // failed without one was never sent the key.
         if !record.this_laptop && !record.installed && record.host_key_fingerprint.is_none() {
-            results.push((record, Ok(false)));
+            results.push((record, Ok(None)));
             continue;
         }
         let host = revocation_host(record, current_hosts.as_deref());
@@ -1006,7 +1026,7 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
             &device.authorized_keys_entry,
             record.host_key_fingerprint.as_deref(),
         ) {
-            Ok(removed) => results.push((record, Ok(removed))),
+            Ok(receipt) => results.push((record, Ok(Some(receipt)))),
             Err(error) => {
                 unreachable += 1;
                 results.push((record, Err(error)));
@@ -1026,7 +1046,10 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
                     "host": record.host,
                     "port": record.port,
                     "user": record.user,
-                    "removed": outcome.as_ref().ok().copied().unwrap_or(false),
+                    "removed": outcome.as_ref().ok().and_then(|v| v.as_ref()).is_some_and(|r| r.installed),
+                    "skipped": matches!(outcome, Ok(None)),
+                    "connections": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.connections),
+                    "connectionWarning": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.warning()),
                     "failure": outcome.as_ref().err(),
                 })).collect::<Vec<_>>(),
             }))
@@ -1036,11 +1059,26 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         cli_println!("Revoking {} ({})", device.device_name, device.device_id)?;
         for (record, outcome) in &results {
             match outcome {
-                Ok(true) => {
-                    cli_println!("  Removed  {}@{}:{}", record.user, record.host, record.port)?
-                }
-                Ok(false) => {
-                    cli_println!("  Absent   {}@{}:{}", record.user, record.host, record.port)?
+                Ok(receipt) => {
+                    let action = if receipt.as_ref().is_some_and(|r| r.installed) {
+                        "Removed"
+                    } else {
+                        "Absent "
+                    };
+                    cli_println!(
+                        "  {action}  {}@{}:{}",
+                        record.user,
+                        record.host,
+                        record.port
+                    )?;
+                    if let Some(receipt) = receipt {
+                        cli_println!(
+                            "           {}",
+                            receipt.warning().unwrap_or(
+                                "All earlier phone gateways using the current Hmux have ended."
+                            )
+                        )?;
+                    }
                 }
                 Err(error) => cli_println!(
                     "  FAILED   {}@{}:{} — {error}",
@@ -1179,14 +1217,8 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
         .into());
     }
     let (receipt, legacy_host_key_fingerprint) = if remove {
-        let removed = installer::revoke_locally(&home, &line).map_err(CliError)?;
         (
-            installer::ApplyReceipt {
-                version: installer::APPLY_PROTOCOL_VERSION,
-                installed: removed,
-                already_present: !removed,
-                authorized_keys_path: home.join(".ssh/authorized_keys").display().to_string(),
-            },
+            installer::revoke_locally(&home, &line).map_err(CliError)?,
             None,
         )
     } else {

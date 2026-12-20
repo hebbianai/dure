@@ -1,6 +1,7 @@
 use super::*;
 use crate::codex_timeline_bridge::CodexTimelineBridge;
 use crate::fixture_executable::write_fixture_executable;
+use crate::hmux_session_inspection::AgentBusyReason;
 use crate::json_rpc_socket_client::JsonRpcSocketClient;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,6 +59,12 @@ mod slack_conversation_smoke;
 #[path = "goal_conversation_smoke.rs"]
 mod goal_conversation_smoke;
 
+#[path = "left_login_tests.rs"]
+mod left_login_tests;
+
+#[path = "unanswered_attach_tests.rs"]
+mod unanswered_attach_tests;
+
 use process_metrics::{
     HardwareContext, RoleMeasurement, descendant_pids, duration_millis, hardware_context,
     measure_roles, percentile, process_memory_method, process_rows, role_processes,
@@ -84,14 +91,16 @@ fn official_npm_wrapper_resolves_to_the_native_binary_when_present() {
     let Some(wrapper) = installed_codex_wrapper() else {
         return;
     };
-    let resolved = super::provider::preferred_native_codex(&wrapper);
-    assert!(resolved.is_file());
+    let native = super::provider::native_codex(&wrapper);
     if wrapper.file_name().and_then(|name| name.to_str()) == Some("codex.js") {
-        assert_ne!(resolved, wrapper);
+        let native = native.unwrap();
+        assert!(native.is_file());
         assert_eq!(
-            resolved.file_name().and_then(|name| name.to_str()),
+            native.file_name().and_then(|name| name.to_str()),
             Some("codex")
         );
+    } else {
+        assert_eq!(native, None);
     }
 }
 
@@ -104,7 +113,7 @@ fn a_configured_codex_executable_is_available_without_a_schema_allowlist() {
 
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(executable.clone())),
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, executable.clone()),
         executable.clone(),
         executable,
         root.path(),
@@ -114,6 +123,60 @@ fn a_configured_codex_executable_is_available_without_a_schema_allowlist() {
     .unwrap();
 
     assert!(configuration.supports_new_sessions());
+}
+
+#[test]
+fn a_provider_installed_or_upgraded_while_the_backend_runs_is_the_one_that_starts() {
+    let root = TempDir::new().unwrap();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let launcher = root.join("launcher");
+    write_fixture_executable(&launcher, "#!/bin/sh\nexit 97\n");
+    let codex = root.join("codex");
+    let install = |version: &str| {
+        let release = root.join(version);
+        fs::create_dir(&release).unwrap();
+        write_fixture_executable(release.join("codex"), "#!/bin/sh\nexit 97\n");
+        let _ = fs::remove_file(&codex);
+        std::os::unix::fs::symlink(release.join("codex"), &codex).unwrap();
+    };
+    let configuration = ManagedStructuredRuntimeConfiguration::new(
+        "generation-1",
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, &codex),
+        launcher.clone(),
+        launcher,
+        root.as_path(),
+        root.as_path(),
+        root.as_path(),
+    )
+    .unwrap();
+
+    let missing = configuration.new_session_availability().unwrap_err();
+    assert_eq!(missing.code, "managed_provider_unavailable");
+    assert_eq!(
+        missing.detail.as_deref(),
+        Some("codex executable is unavailable")
+    );
+
+    install("1");
+    assert!(configuration.supports_new_sessions());
+    let before = configuration.provider.current().unwrap();
+    assert_eq!(before, codex);
+
+    // The upgrade deletes the release the first lookup found. The command stays
+    // the same, so a create prepared before it can still be retried.
+    install("2");
+    fs::remove_dir_all(root.join("1")).unwrap();
+    assert_eq!(configuration.provider.current().unwrap(), before);
+    assert_eq!(before.canonicalize().unwrap(), root.join("2").join("codex"));
+
+    // A program others may rewrite is refused as before, for this provider only.
+    fs::set_permissions(
+        root.join("2").join("codex"),
+        fs::Permissions::from_mode(0o775),
+    )
+    .unwrap();
+    assert!(!configuration.supports_new_sessions());
 }
 
 #[tokio::test]
@@ -178,7 +241,7 @@ async fn a_missing_codex_executable_never_recreates_a_missing_exact_descriptor()
     ));
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
+        ManagedProviderExecutable::missing(ManagedProviderKind::Codex),
         provider_launcher,
         hmux_runtime.clone(),
         discovery_root,
@@ -214,8 +277,10 @@ async fn a_missing_codex_executable_never_recreates_a_missing_exact_descriptor()
         "failed attach must preserve the exact selected binding"
     );
 
+    // The probe keeps the source and says what stopped it, not "busy" (#2662).
     let error = manager.stop_binding(&binding, true).await.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::SourceBusy, "{error:?}");
+    assert_eq!(error.kind, ErrorKind::RuntimeUnavailable, "{error:?}");
+    assert_eq!(error.code, "managed_provider_recovery_pending");
     assert!(error.retains_source());
     assert_eq!(
         fs::read_to_string(hmux_runtime.with_extension("calls")).unwrap(),
@@ -356,7 +421,7 @@ async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
         .unwrap();
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(executable.clone())),
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, executable.clone()),
         executable,
         hmux_runtime.clone(),
         discovery_root,
@@ -487,7 +552,7 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
     let manager = ManagedStructuredRuntimeManager::new(
         ManagedStructuredRuntimeConfiguration::new(
             "generation-1",
-            ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(executable.clone())),
+            ManagedProviderExecutable::new(ManagedProviderKind::Codex, executable.clone()),
             executable.clone(),
             executable,
             discovery_root,
@@ -614,7 +679,7 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
     let manager = ManagedStructuredRuntimeManager::new(
         ManagedStructuredRuntimeConfiguration::new(
             "generation-1",
-            ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(executable.clone())),
+            ManagedProviderExecutable::new(ManagedProviderKind::Codex, executable.clone()),
             executable.clone(),
             executable.clone(),
             discovery_root,
@@ -883,7 +948,7 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
     let manager = ManagedStructuredRuntimeManager::new(
         ManagedStructuredRuntimeConfiguration::new(
             "generation-1",
-            ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(executable.clone())),
+            ManagedProviderExecutable::new(ManagedProviderKind::Codex, executable.clone()),
             executable.clone(),
             executable,
             discovery_root,
@@ -955,9 +1020,11 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
 
     let socket_path = root.path().join("bridge.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
+    let (close, closed) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let _socket = accept_async(stream).await.unwrap();
+        let _ = closed.await;
     });
     let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
@@ -980,7 +1047,7 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         descriptor: live_descriptor(&session.session_id, &session.workspace_id),
         files: runtime_files(&manager.configuration, &binding).unwrap(),
         settings,
-        bridge,
+        bridge: Arc::clone(&bridge) as Arc<dyn ManagedProviderConnection>,
     })));
     manager
         .slots
@@ -988,7 +1055,28 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         .await
         .insert(binding.interaction_session_id.clone(), Arc::clone(&slot));
 
-    assert_eq!(manager.hosted_binding(&session).await, Some(binding));
+    // What the live provider is doing reaches an idle-only transition before
+    // admission, so it refuses a running turn with its reason (#2662).
+    assert_eq!(
+        manager.source_activity(&binding).await,
+        Some(AgentActivityEvidence::default())
+    );
+    bridge
+        .hydrate_active_turn(Some(&serde_json::json!({
+            "id": "provider-turn-running",
+            "status": "inProgress",
+            "items": [],
+        })))
+        .await
+        .unwrap();
+    let activity = manager.source_activity(&binding).await.unwrap();
+    assert_eq!(activity.busy_reason(), Some(AgentBusyReason::Working));
+    assert_eq!(manager.source_activity(&replaced).await, None);
+
+    assert_eq!(
+        manager.hosted_binding(&session).await,
+        Some(binding.clone())
+    );
     let mut successor = session.clone();
     successor.terminal_epoch = "terminal-successor".into();
     assert_eq!(manager.hosted_binding(&successor).await, None);
@@ -1001,8 +1089,18 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         None,
         "a slot busy launching or stopping cannot say"
     );
+    assert_eq!(manager.source_activity(&binding).await, None);
     drop(busy);
+
+    // A provider whose connection is gone can't end the turn it recorded.
+    close.send(()).unwrap();
     server.await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while bridge.is_connected() {
+        assert!(Instant::now() < deadline, "the bridge saw its socket close");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(manager.source_activity(&binding).await, None);
 }
 
 #[tokio::test]
@@ -1090,6 +1188,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
             workspace_move: None,
             requested_at_ms: 10,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -1179,7 +1278,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
 
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
+        ManagedProviderExecutable::missing(ManagedProviderKind::Codex),
         provider_launcher,
         hmux_runtime,
         discovery_root,
@@ -1306,6 +1405,7 @@ async fn a_retried_chat_replacement_keeps_its_target_after_the_history_settles()
         workspace_move: None,
         requested_at_ms: source.updated_at_ms + 1,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     })
     .unwrap();
     let stopped = dure_app::advance_agent_runtime_transition_v1(
@@ -1326,7 +1426,7 @@ async fn a_retried_chat_replacement_keeps_its_target_after_the_history_settles()
 
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(provider_launcher.clone())),
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, provider_launcher.clone()),
         provider_launcher,
         hmux_runtime,
         discovery_root,
@@ -1497,6 +1597,7 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
             workspace_move: None,
             requested_at_ms: 10,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -1520,7 +1621,7 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
     };
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(provider_launcher.clone())),
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, provider_launcher.clone()),
         provider_launcher,
         hmux_runtime,
         discovery_root,
@@ -1603,6 +1704,8 @@ async fn settle_history(
         .unwrap()
 }
 
+/// A stop whose idle check could not run keeps the source, and says what
+/// stopped the check rather than calling the source busy (#2662).
 #[test]
 fn failed_idle_probe_always_retains_the_selected_source() {
     for kind in [
@@ -1610,17 +1713,13 @@ fn failed_idle_probe_always_retains_the_selected_source() {
         ErrorKind::RuntimeUnavailable,
         ErrorKind::StopFailed,
         ErrorKind::CredentialUnavailable,
+        ErrorKind::CredentialStale,
     ] {
-        let error = source_retaining_stop_probe_error(Error::new(kind, "probe_failed"));
-        assert_eq!(error.kind, ErrorKind::SourceBusy);
+        let error = Error::new(kind, "probe_failed").retaining_source();
+        assert_eq!(error.kind, kind);
+        assert_eq!(error.code, "probe_failed");
         assert!(error.retains_source());
     }
-    let stale = source_retaining_stop_probe_error(Error::new(
-        ErrorKind::CredentialStale,
-        "credential_stale",
-    ));
-    assert_eq!(stale.kind, ErrorKind::CredentialStale);
-    assert!(stale.retains_source());
 }
 
 #[derive(Clone)]
@@ -2001,7 +2100,7 @@ async fn run_phase(
     ));
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         backend_generation.clone(),
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(paths.codex.clone())),
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, paths.codex.clone()),
         paths.provider_launcher.clone(),
         paths.hmux_runtime.clone(),
         paths.discovery_root.clone(),
@@ -2145,7 +2244,10 @@ async fn run_phase(
     };
     if policy.stop_after_measurement {
         for binding in &bindings {
-            assert!(manager.stop_binding(binding, false).await.unwrap());
+            assert_eq!(
+                manager.stop_binding(binding, false).await.unwrap().outcome,
+                hmux_client::ManagedStopOutcome::Stopped
+            );
         }
         wait_for_descriptor_absence(&descriptors);
     }

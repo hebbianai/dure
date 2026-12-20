@@ -32,6 +32,9 @@ where
             "mcpServer/elicitation/request" if is_mcp_tool_approval(&event.params) => {
                 AgentPendingRequestKindV1::Permission
             }
+            "mcpServer/elicitation/request" if asks_to_reconnect(&event.params) => {
+                AgentPendingRequestKindV1::Question
+            }
             _ => {
                 self.client
                     .respond(
@@ -237,6 +240,13 @@ where
         if method == "turn/started" {
             self.establish_thread(observed_at_ms).await?;
         }
+        // What an ending turn ran at, where Codex's rollout must say it: read
+        // before the projection is locked, as it walks the sessions folder.
+        let recorded_turn_settings = if method == "turn/completed" {
+            self.recorded_turn_settings().await
+        } else {
+            None
+        };
         let mut projection = self.timeline_projection.lock().await;
         let mut mutations = Vec::new();
         match method {
@@ -309,6 +319,7 @@ where
                         observed_at_ms,
                     )?,
                 });
+                mutations.extend(self.turn_start_settings_mutation(observed_at_ms)?);
                 if let (Some(turn_id), Some(client_message_id)) =
                     (turn_id.as_ref(), client_message_id.as_ref())
                 {
@@ -397,6 +408,9 @@ where
                 if let Some(turn_id) = turn_id.as_ref() {
                     projection.observe_turn_lifecycle(turn_id, state, provider_turn.as_ref());
                 }
+                mutations.extend(
+                    self.turn_end_settings_mutation(recorded_turn_settings, observed_at_ms)?,
+                );
             }
             method if TEXT_DELTA_METHODS.contains(&method) => {
                 let item_id = field_string(params, "itemId")?;

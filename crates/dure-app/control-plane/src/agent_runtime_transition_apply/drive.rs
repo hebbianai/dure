@@ -2,16 +2,28 @@ use super::*;
 
 pub(crate) async fn drive_locked(
     state: &ServiceState,
+    transition: AgentRuntimeTransitionRecordV1,
+) -> Result<TransitionDriveOutcome, String> {
+    drive_prepared(state, transition, None).await
+}
+
+/// `drive_locked` for a transition whose caller prepared its target login
+/// before admitting it, so that a login its launch refuses was refused with
+/// nothing journaled (#2662). Without one, the login is prepared before the
+/// stop.
+pub(super) async fn drive_prepared(
+    state: &ServiceState,
     mut transition: AgentRuntimeTransitionRecordV1,
+    mut prepared_profile: Option<PreparedProviderCredentialLaunchV1>,
 ) -> Result<TransitionDriveOutcome, String> {
     let agent_id = transition.intent.source.agent_id.clone();
-    let mut prepared_profile = None;
 
     loop {
         transition = match transition.state {
             AgentRuntimeTransitionStateV1::Admitted => {
-                prepared_profile = Some(
-                    state
+                let prepared = match prepared_profile.take() {
+                    Some(prepared) => prepared,
+                    None => state
                         .credential_profiles
                         .prepare_for_launch(
                             &transition.intent.source.provider_id,
@@ -19,26 +31,25 @@ pub(crate) async fn drive_locked(
                         )
                         .await
                         .map_err(|error| error.code().to_string())?,
-                );
-                if let Some(prepared) = prepared_profile.as_ref() {
-                    native::hand_off_before_stop(state, &transition, prepared).await;
-                }
+                };
+                native::hand_off_before_stop(state, &transition, &prepared).await;
+                prepared_profile = Some(prepared);
                 match stop_source(state, &transition).await {
                     Ok(stopped) => stopped,
-                    Err(SourceStopFailure::SourceRetained) => {
+                    Err(SourceStopFailure::SourceRetained(reason)) => {
                         advance(
                             state,
                             &transition,
                             AgentRuntimeTransitionAdvanceV1::SourceRetained,
                         )
                         .await?;
-                        return Ok(TransitionDriveOutcome::SourceRetained);
+                        return Ok(TransitionDriveOutcome::SourceRetained(reason));
                     }
                     Err(SourceStopFailure::Failed(error)) => return Err(error),
                 }
             }
             AgentRuntimeTransitionStateV1::SourceRetained => {
-                return Ok(TransitionDriveOutcome::SourceRetained);
+                return Ok(TransitionDriveOutcome::SourceRetained(None));
             }
             AgentRuntimeTransitionStateV1::SourceStopped => {
                 if !transition.permits_target_effects() {
@@ -57,7 +68,10 @@ pub(crate) async fn drive_locked(
                     }
                 };
                 let target = match prepared_profile {
-                    Ok(prepared) => start_target(state, &transition, prepared).await,
+                    Ok(prepared) => match account_conversations::share(state, &transition).await {
+                        Ok(()) => start_target(state, &transition, prepared).await,
+                        Err(failure) => Err(failure),
+                    },
                     Err(error) => Err(credential_failure(error)),
                 };
                 match target {
@@ -92,7 +106,9 @@ pub(crate) async fn drive_locked(
                 return Ok(TransitionDriveOutcome::RepairRequired);
             }
             AgentRuntimeTransitionStateV1::TargetStarted => {
-                if let Err(code) = super::project_move::preflight(state, &transition.intent).await {
+                if let Err(code) =
+                    super::project_move::verify_target_project(state, &transition.intent).await
+                {
                     return reject_workspace_target(state, &transition, code).await;
                 }
                 match advance(

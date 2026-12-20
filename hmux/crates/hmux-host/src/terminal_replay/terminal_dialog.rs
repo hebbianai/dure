@@ -8,7 +8,9 @@
 //! publishes that wait as `input_required` with the reason
 //! `terminal_dialog` (see `person_wait`), so every view reads one fact. It
 //! ends when the program stops reporting `blocked`, and a provider attention
-//! always replaces it.
+//! always replaces it. A review left open at the program's own prompt is one
+//! too, until the provider says that its turn asks for nothing
+//! (`program_status::open_review`).
 //!
 //! The grace starts again whenever the dialog may be another one: when the
 //! program reports a dialog of another kind, when the person submits,
@@ -78,9 +80,11 @@ impl TerminalReplay {
 
     /// Whether the program itself reports a dialog open and no key that may
     /// have answered or dismissed it reached the terminal since it reported
-    /// it: a submit, Escape, a key that answered it, Ctrl+C or the Host's own
-    /// answer. A key written now, on a settled read, is then surely that
-    /// dialog's. Keys that only choose in it, such as an arrow, keep it so.
+    /// it under the name it gives it now: a submit, Escape, a key that
+    /// answered it, Ctrl+C or the Host's own answer. A key written now, on a
+    /// settled read, is then surely that dialog's, as it is once the program
+    /// named the next dialog that waited behind the one answered. Keys that
+    /// only choose in it, such as an arrow, keep it so.
     /// A provider's confirmation after its sign-in never awaits one this
     /// way: no program report says it is still drawn, and only the answer
     /// the Host sees closes it (`SignInConfirmation`), so a key that answers
@@ -156,9 +160,11 @@ impl TerminalReplay {
     /// still answering the same dialog, and ending its wait would raise it
     /// again as a new episode once they pause. Either key answers the
     /// confirmation of a sign-in too, which stays raised until that settles
-    /// (`SignInConfirmation::Answered`).
+    /// (`SignInConfirmation::Answered`), and a question the provider asks as
+    /// it starts.
     pub(super) fn person_answered_dialog(&mut self, now: Instant) {
         self.program_status.restart_dialog(now);
+        self.past_start_question = true;
         if self.sign_in_confirmation != SignInConfirmation::Closed {
             self.sign_in_confirmation = SignInConfirmation::Answered(now);
         }

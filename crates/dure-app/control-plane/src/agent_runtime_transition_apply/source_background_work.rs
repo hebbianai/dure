@@ -14,7 +14,9 @@
 //!
 //! A restart someone asked for goes ahead when such prompts are all that is
 //! pending, which is the Host's fact too: the provider said that nothing runs.
-//! The records then only name them, for the restarted conversation.
+//! The records then only name them, for the restarted conversation. A restart
+//! asked to wait for them reads the records too, for the prompts the Host
+//! doesn't report.
 
 use std::path::Path;
 
@@ -97,6 +99,65 @@ pub(super) async fn only_scheduled_prompts(
     Some((fence, named.unwrap_or_default()))
 }
 
+/// The prompts a Claude conversation scheduled for itself that are still
+/// pending, from the records of the account it runs on; `None` when they
+/// can't be read. Jobs from an earlier process of the conversation count:
+/// Claude Code brings them back when it resumes it (#2576).
+pub(crate) async fn pending_scheduled_prompts(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> Option<Vec<AgentRuntimeScheduledPromptV1>> {
+    let conversation = conversation.to_owned();
+    read_records(state, source, move |projects| {
+        scheduled_prompts_in_projects(projects, &conversation, None)
+    })
+    .await
+}
+
+/// Refuses a restart that waits for the prompts its conversation scheduled
+/// to run later, when the records of the account it runs on name any still
+/// pending: Claude Code brings them back as it resumes the conversation, and
+/// its Host reports plain waiting until a turn ends. The refusal names those
+/// prompts as the source's only work, from that same read, earlier processes'
+/// too. Records that can't be read hold nothing, as for an idle hibernation.
+pub(super) async fn refuse_pending_scheduled_prompts(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
+) -> Result<(), crate::BackendDispatchError> {
+    let Some(conversation) = conversation.map(str::to_owned) else {
+        return Ok(());
+    };
+    let mut scheduled = read_records(state, source, move |projects| {
+        pending_prompts_in_projects(projects, &conversation, None)
+    })
+    .await
+    .unwrap_or_default();
+    // Only what `pending_scheduled_prompts` names holds it, as for a Chat's
+    // idle hibernation.
+    scheduled.retain(|prompt| {
+        AgentRuntimeScheduledPromptV1::new(
+            prompt.id.clone(),
+            prompt.schedule.clone(),
+            prompt.recurring,
+        )
+        .is_ok()
+    });
+    if scheduled.is_empty() {
+        return Ok(());
+    }
+    scheduled.truncate(MAX_REFUSAL_BACKGROUND_ITEMS);
+    Err(source_busy(
+        AgentBusyReason::BackgroundWork,
+        Some(&SourceBackgroundWork {
+            running: BackgroundWorkList::default(),
+            scheduled,
+            scheduled_only: Some(true),
+        }),
+    ))
+}
+
 /// The one prompt a restarted Terminal conversation starts with when its
 /// provider held scheduled prompts. Claude Code 2.1.337 brings cron jobs back
 /// as it resumes, with the same ids, and loses a pending wakeup. So this says
@@ -151,19 +212,12 @@ fn claude_conversation<'a>(
 /// Refuses an idle-only transition of a live Chat source its provider's host
 /// reports busy, with the reason a Terminal source gives. A host that cannot
 /// say admits the transition, and its idle-only stop still refuses busy work.
-pub(super) async fn refuse_busy_structured_source(
+pub(crate) async fn refuse_busy_structured_source(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     binding: &AgentInteractionBindingV1,
 ) -> Result<(), crate::BackendDispatchError> {
-    let Some(runtime) = state.structured_runtimes.resolve(&source.provider_id) else {
-        return Ok(());
-    };
-    let Ok(Some(reason)) = runtime
-        .source_activity(binding)
-        .await
-        .map(|activity| activity.and_then(|activity| activity.busy_reason()))
-    else {
+    let Some(reason) = structured_source_busy_reason(state, binding).await else {
         return Ok(());
     };
     // The binding last changed when its current provider process attached.
@@ -177,6 +231,20 @@ pub(super) async fn refuse_busy_structured_source(
         None,
     )
     .await)
+}
+
+/// What a live Chat source's provider reports keeping it busy, when its
+/// host can say: admission refuses on it, and a stop that found the source
+/// busy names it (#2662).
+pub(crate) async fn structured_source_busy_reason(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> Option<AgentBusyReason> {
+    state
+        .structured_runtimes
+        .source_activity(binding)
+        .await?
+        .busy_reason()
 }
 
 async fn busy_refusal(
@@ -227,17 +295,26 @@ async fn read_records<T: Send + 'static>(
 }
 
 /// The pending scheduled prompts the records of one Claude conversation name.
+fn pending_prompts_in_projects(
+    projects: &Path,
+    conversation_id: &str,
+    since_unix_ms: Option<u64>,
+) -> Option<Vec<ScheduledPrompt>> {
+    if !safe_id(conversation_id) {
+        return None;
+    }
+    let (_, file) = find_claude_conversation(projects, conversation_id)?;
+    Some(read_claude_scheduled_prompts(&file, since_unix_ms))
+}
+
+/// Those prompts as the journal records them.
 fn scheduled_prompts_in_projects(
     projects: &Path,
     conversation_id: &str,
     since_unix_ms: Option<u64>,
 ) -> Option<Vec<AgentRuntimeScheduledPromptV1>> {
-    if !safe_id(conversation_id) {
-        return None;
-    }
-    let (_, file) = find_claude_conversation(projects, conversation_id)?;
     Some(
-        read_claude_scheduled_prompts(&file, since_unix_ms)
+        pending_prompts_in_projects(projects, conversation_id, since_unix_ms)?
             .into_iter()
             .filter_map(|prompt| {
                 AgentRuntimeScheduledPromptV1::new(prompt.id, prompt.schedule, prompt.recurring)
@@ -321,8 +398,12 @@ mod tests {
         );
     }
 
-    /// A one-time job: a recurring one expires seven days after this
-    /// fixture's fixed date, by the reader's clock.
+    /// 2100-01-01, in Unix milliseconds.
+    const NOT_DUE_YET: u64 = 4_102_444_800_000;
+
+    /// A one-time job, due long after the reader's clock: a recurring job,
+    /// or a one-time job that never fired, is given up a week after this
+    /// fixture's fixed date.
     fn cron_job(lines: &mut Vec<String>, at: u64, job: &str, schedule: &str) {
         let call = format!("tool-{job}");
         lines.push(
@@ -337,7 +418,7 @@ mod tests {
             json!({"type": "user", "timestamp": iso(at + 10), "message": {"role": "user",
                 "content": [{"type": "tool_result", "tool_use_id": call, "content": "ok"}]},
                 "toolUseResult": {"id": job, "humanSchedule": schedule, "recurring": false,
-                    "durable": false, "nextFireAt": at + 60_000}})
+                    "durable": false, "nextFireAt": NOT_DUE_YET}})
             .to_string(),
         );
     }

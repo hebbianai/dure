@@ -13,7 +13,12 @@ import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TerminalPage } from "@/components/settings/TerminalPage";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	getAgentUpdateRun,
+	resetAgentUpdateRunForTest,
+} from "@/lib/agents/agentUpdateRun";
 import { NATIVE_AGENT_PENDING_IDLE_GRACE_MS } from "@/lib/agents/chat/nativeAgentChat";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
@@ -24,12 +29,22 @@ import {
 	persistedSlice,
 } from "@/lib/persistence/persistedAppState";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import {
+	NO_PREVIOUS_BACKEND,
+	usePreviousBackendStore,
+} from "@/lib/platform/previousBackend";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
+import { previousBackendFixture } from "@/test/previousBackendFixture";
+import { openSelect } from "@/test/select";
+import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
 import { useStore } from "@/store";
 import {
+	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 	stopFenceFixture,
 } from "@/test/agentFixtures";
+import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
 import type { Agent } from "@/types";
 import type { ProviderConversationTranscriptV1 } from "../../../cli/lib/agent-transcript.mjs";
 import { NativeAgentResponseView } from "./NativeAgentResponseView";
@@ -42,6 +57,8 @@ const mocks = vi.hoisted(() => ({
 	mounted: vi.fn(),
 	unmounted: vi.fn(),
 	rehost: vi.fn(),
+	update: vi.fn(),
+	startCurrent: vi.fn(),
 	// What the provider adapter and the agent's Host say about typed input
 	// during a turn.
 	inputWhileWorking: "idle_only" as AgentInputWhileWorking,
@@ -64,6 +81,25 @@ vi.mock("@/components/agents/useNativeAgentInputWhileWorking", () => ({
 }));
 vi.mock("@/lib/sessions/managed/managedBuildRehostWorkflow", () => ({
 	rehostManagedBuild: (...args: unknown[]) => mocks.rehost(...args),
+}));
+vi.mock("@/lib/agents/agentUpdateBackend", () => ({
+	agentUpdateBackend: {
+		update: (...args: unknown[]) => mocks.update(...args),
+		check: vi.fn(),
+		startAgain: vi.fn(),
+		host: () => ({
+			revision: "1",
+			resting: { kind: "waiting", reason: "agent_working", message: "" },
+		}),
+		focused: () => new Set(),
+		watchHosts: () => () => {},
+		tick: () => () => {},
+		now: () => 0,
+	},
+}));
+vi.mock("@/lib/ipc/durePreviousBackend", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/durePreviousBackend")>()),
+	startCurrentBackend: mocks.startCurrent,
 }));
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
 	sendNativeAgentPrompt: (...args: unknown[]) => mocks.send(...args),
@@ -109,11 +145,17 @@ function Terminal() {
 	}, []);
 	return <input aria-label="Native prompt" defaultValue="unsent draft" />;
 }
-const view = (current = agent, disabled = false, paneId?: string) => (
+const view = (
+	current = agent,
+	disabled = false,
+	paneId?: string,
+	launchSelection?: AgentLaunchSelectionSurface,
+) => (
 	<NativeAgentResponseView
 		agent={current}
 		disabled={disabled}
 		paneId={paneId}
+		launchSelection={launchSelection}
 		setView={async (next) => setNativeAgentView(current.id, next)}
 	>
 		<Terminal />
@@ -163,6 +205,7 @@ function runtime(
 }
 beforeEach(() => {
 	vi.clearAllMocks();
+	useAgentHostBuildStore.setState({ backends: {} });
 	mocks.inputWhileWorking = "idle_only";
 	vi.stubEnv("PROD", false);
 	vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "");
@@ -177,7 +220,39 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.unstubAllEnvs();
+	useBackendCompatibilityStore.setState({ localBackend: null });
+	resetAgentUpdateRunForTest();
 });
+
+/** Dure 0.2.151 is installed and the agent's Host still runs 0.2.142: its
+ * pane offers Update to 0.2.151. */
+function olderRelease() {
+	useBackendCompatibilityStore.setState({
+		localBackend: {
+			profileId: "local",
+			remote: null,
+			kind: "current",
+			version: "0.2.151",
+		},
+	});
+	useStore.setState({
+		projects: [
+			{
+				id: agent.projectId,
+				name: "Project",
+				path: "/repo",
+				kind: "local",
+				isRepo: true,
+			},
+		],
+		hmuxSessionMetadata: hmuxSessionMetadataFixture({
+			sessionId: "session-one",
+			workspaceId: "workspace-one",
+			terminalEpoch: "epoch-one",
+		}),
+	});
+	seedAgentHostBuild(agent, "0.2.142");
+}
 
 describe("Pro final response presentation", () => {
 	it("does not cover a terminal with another generation's conversation identity", () => {
@@ -577,7 +652,39 @@ describe("Pro conversation view", () => {
 				compatibility: null,
 				localBackend: null,
 			});
+			usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND });
+			mocks.startCurrent.mockReset();
 		});
+
+		// This computer's backend runs an older release than this app.
+		const olderBackend = () =>
+			act(() =>
+				useBackendCompatibilityStore.setState({
+					compatibility: {
+						mode: "current",
+						comparisonBasis: "runtime-fingerprint",
+						frontendBuildId: "0.2.116+front",
+						frontendSourceRevision: null,
+						frontendWorktreeOverlay: "unknown",
+						frontendRuntimeFingerprint: null,
+						backend: {
+							name: "dure-backend",
+							packageVersion: "0.2.116",
+							protocolVersion: 1,
+							buildId: "0.2.116+back",
+							runtimeFingerprint: null,
+							features: [],
+						},
+						missingFeatures: [],
+					},
+					localBackend: {
+						profileId: "local",
+						remote: null,
+						kind: "behind",
+						version: "0.2.99",
+					},
+				}),
+			);
 
 		it("says when and why, offers Try again, and goes once the backend answers", async () => {
 			mocks.send
@@ -618,33 +725,7 @@ describe("Pro conversation view", () => {
 		});
 
 		it("names an older backend and its fix, and stays until a send gets through", async () => {
-			act(() =>
-				useBackendCompatibilityStore.setState({
-					compatibility: {
-						mode: "current",
-						comparisonBasis: "runtime-fingerprint",
-						frontendBuildId: "0.2.116+front",
-						frontendSourceRevision: null,
-						frontendWorktreeOverlay: "unknown",
-						frontendRuntimeFingerprint: null,
-						backend: {
-							name: "dure-backend",
-							packageVersion: "0.2.116",
-							protocolVersion: 1,
-							buildId: "0.2.116+back",
-							runtimeFingerprint: null,
-							features: [],
-						},
-						missingFeatures: [],
-					},
-					localBackend: {
-						profileId: "local",
-						remote: null,
-						kind: "behind",
-						version: "0.2.99",
-					},
-				}),
-			);
+			olderBackend();
 			mocks.send.mockRejectedValueOnce({
 				code: "backend_transport_capability_missing",
 				message: "the selected backend does not declare a required capability",
@@ -657,7 +738,6 @@ describe("Pro conversation view", () => {
 				t("agents.nativeChat.error.backendOlder", {
 					version: "0.2.99",
 					app: "0.2.116",
-					command: "dure backend activate",
 				}),
 			);
 			// It keeps answering what it can; that does not end it, nor does
@@ -675,6 +755,99 @@ describe("Pro conversation view", () => {
 			expect(screen.queryByRole("alert")).toBeNull();
 		});
 
+		it("starts the current backend in the older one's place", async () => {
+			olderBackend();
+			mocks.send.mockRejectedValueOnce({
+				code: "backend_transport_capability_missing",
+			});
+			let started!: () => void;
+			mocks.startCurrent
+				.mockRejectedValueOnce("an older Dure backend is still running")
+				.mockReturnValueOnce(
+					new Promise<void>((resolve) => {
+						started = resolve;
+					}),
+				);
+			render(view());
+			showConversation();
+			await screen.findByText("First answer");
+			const alert = await failSend("Are you there?");
+			expect(alert.textContent).not.toContain("dure backend activate");
+			const start = () =>
+				within(alert).getByRole("button", {
+					name: t("agents.nativeChat.error.startCurrent", { app: "0.2.116" }),
+				});
+			// Until the new one runs, sending it again would fail the same way.
+			const retry = () =>
+				within(alert).queryByRole("button", { name: t("common.retry") });
+			expect(retry()).toBeNull();
+
+			// It can't take over: that is said here, in the CLI's words.
+			fireEvent.click(start());
+			await within(alert).findByText(
+				t("agents.nativeChat.error.startCurrentFailed", { app: "0.2.116" }),
+			);
+			expect(alert.textContent).toContain(
+				"an older Dure backend is still running",
+			);
+			expect(retry()).toBeNull();
+
+			fireEvent.click(start());
+			await within(alert).findByRole("button", {
+				name: t("agents.nativeChat.error.startingCurrent", { app: "0.2.116" }),
+			});
+			expect(retry()).toBeNull();
+			await act(async () => started());
+			// It says so, whatever the window still knows of the older one.
+			const running = t("agents.nativeChat.error.currentStarted", {
+				app: "0.2.116",
+			});
+			await within(alert).findByText(running);
+			act(() => useBackendCompatibilityStore.setState({ localBackend: null }));
+			expect(alert.textContent).toContain(running);
+			expect(composer().value).toBe("Are you there?");
+			fireEvent.click(retry() as HTMLElement);
+			await screen.findByText(t("agents.nativeChat.reason.pending"));
+			expect(screen.queryByRole("alert")).toBeNull();
+		});
+
+		it("shows a start another Chat asked for, and where an older one in the way is settled", async () => {
+			olderBackend();
+			mocks.send.mockRejectedValueOnce({
+				code: "backend_transport_capability_missing",
+			});
+			render(view());
+			showConversation();
+			await screen.findByText("First answer");
+			const alert = await failSend("Are you there?");
+			act(() =>
+				usePreviousBackendStore.setState({
+					shown: previousBackendFixture(null, null, true),
+				}),
+			);
+			fireEvent.click(
+				within(alert).getByRole("button", {
+					name: t("agents.nativeChat.error.startingCurrent", {
+						app: "0.2.116",
+					}),
+				}),
+			);
+			expect(mocks.startCurrent).not.toHaveBeenCalled();
+
+			act(() =>
+				usePreviousBackendStore.setState({ shown: previousBackendFixture() }),
+			);
+			const opened: (string | undefined)[] = [];
+			const stop = onOpenSettings((page) => opened.push(page));
+			fireEvent.click(
+				within(alert).getByRole("button", {
+					name: t("agents.nativeChat.error.showBackends"),
+				}),
+			);
+			stop();
+			expect(opened).toEqual(["backends"]);
+		});
+
 		it("keeps a refusal until the next send, whatever the backend answers", async () => {
 			mocks.send.mockRejectedValueOnce({ code: "hmux_agent_prompt_refused" });
 			render(view());
@@ -689,25 +862,24 @@ describe("Pro conversation view", () => {
 		});
 	});
 
-	it("names a Host started before the update and offers the pane's rehost", async () => {
+	it("offers a local agent on an older Dure its update, which hands it to Update agents", async () => {
 		mocks.inputWhileWorking = "host_predates";
-		let finishRehost!: () => void;
-		mocks.rehost.mockImplementationOnce(
-			() => new Promise<void>((resolve) => (finishRehost = resolve)),
-		);
-		mocks.rehost.mockRejectedValueOnce(new Error("source changed"));
+		olderRelease();
+		mocks.update.mockResolvedValueOnce({
+			kind: "waiting",
+			reason: "agent_working",
+			message: "",
+		});
 		runtime("working", "1");
 		render(view(agent, false, "pane-one"));
 		showConversation();
 		await screen.findByText("First answer");
-		// Why Send is closed, what the rehost costs, and the rehost itself:
-		// never the idle-only reason, which a rehost would not change.
+		// Why Send is closed and what the update costs: never the idle-only
+		// reason, which an update would not change.
 		expect(
 			screen.getByText(t("agents.nativeChat.reason.hostOutdated")),
 		).toBeTruthy();
-		expect(
-			screen.getByText(t("agents.nativeChat.rehost.interrupts")),
-		).toBeTruthy();
+		expect(screen.getByText(t("agents.update.betweenTurns"))).toBeTruthy();
 		expect(
 			screen.queryByText(t("agents.nativeChat.reason.working")),
 		).toBeNull();
@@ -717,32 +889,84 @@ describe("Pro conversation view", () => {
 		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
 		expect(send().disabled).toBe(true);
 
-		const rehost = () =>
-			screen.getByRole("button", {
-				name: new RegExp(
-					`^(${t("workspace.rehost.action")}|${t("workspace.rehost.progress")})$`,
-				),
-			}) as HTMLButtonElement;
-		fireEvent.click(rehost());
-		expect(mocks.rehost).toHaveBeenCalledExactlyOnceWith(
-			"agent-one",
-			"pane-one",
-		);
-		// The pane's one rehost is in progress, so it cannot be asked twice.
+		const update = screen.getByRole("button", {
+			name: t("agents.update.paneAction", { version: "0.2.151" }),
+		});
+		fireEvent.click(update);
+		// The run is the one sender: it asks, and the backend refuses for now.
 		await waitFor(() =>
-			expect(rehost().textContent).toBe(t("workspace.rehost.progress")),
+			expect(mocks.update).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					agentId: "agent-one",
+					sessionId: "session-one",
+					name: agent.name,
+					fromVersion: "0.2.142",
+					toVersion: "0.2.151",
+				}),
+			),
 		);
-		expect(rehost().disabled).toBe(true);
-		await act(async () => finishRehost());
-		await waitFor(() => expect(rehost().disabled).toBe(false));
+		expect(mocks.rehost).not.toHaveBeenCalled();
+		// The run asks again once it rests: the strip says that row, quietly,
+		// names Refresh, and has no button, since the run has it in hand.
+		expect(
+			await screen.findByText(
+				`${t("agents.update.state.working")}. ${t("agents.update.refreshNow")}`,
+			),
+		).toBeTruthy();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByRole("button", { name: /0\.2\.151/ })).toBeNull();
+		expect(
+			getAgentUpdateRun().rows.map((row) => [row.agentId, row.state.kind]),
+		).toEqual([["agent-one", "waiting"]]);
+		expect(composer().value).toBe("Also check the logs");
+	});
 
-		// A failed rehost says why in the strip.
-		fireEvent.click(rehost());
+	it("says why the run could not ask for a local agent's update, beside the way to try again", async () => {
+		mocks.inputWhileWorking = "host_predates";
+		olderRelease();
+		mocks.update
+			.mockResolvedValueOnce({ kind: "refused", message: "offline" })
+			.mockResolvedValueOnce({ kind: "updated" });
+		runtime("working", "1");
+		render(view(agent, false, "pane-one"));
+		showConversation();
+		await screen.findByText("First answer");
+		const update = () =>
+			screen.getByRole("button", {
+				name: t("agents.update.paneAction", { version: "0.2.151" }),
+			});
+
+		fireEvent.click(update());
 		const alert = await screen.findByRole("alert");
 		expect(alert.textContent).toContain(
-			t("workspace.rehost.failed", { error: "Error: source changed" }),
+			t("agents.update.state.refused", {
+				message: "offline.",
+				version: "0.2.142",
+			}),
 		);
-		expect(composer().value).toBe("Also check the logs");
+		fireEvent.click(update());
+		await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2));
+		await waitFor(() =>
+			expect(
+				getAgentUpdateRun().rows.map((row) => [row.agentId, row.state.kind]),
+			).toEqual([["agent-one", "updated"]]),
+		);
+	});
+
+	it("names Refresh for a local agent with no update to offer, and no rehost", async () => {
+		mocks.inputWhileWorking = "host_predates";
+		runtime("working", "1");
+		render(view(agent, false, "pane-one"));
+		showConversation();
+		await screen.findByText("First answer");
+		expect(
+			screen.getByText(t("agents.nativeChat.reason.hostOutdated")),
+		).toBeTruthy();
+		expect(screen.getByText(t("agents.update.refreshNow"))).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("workspace.rehost.action") }),
+		).toBeNull();
+		expect(mocks.rehost).not.toHaveBeenCalled();
 	});
 
 	it("only explains a Host started before the update where no pane can rehost it", async () => {
@@ -1810,6 +2034,73 @@ describe("Pro conversation view", () => {
 		);
 		expect(alert.textContent).toContain("hmux_capability_missing");
 		expect(composer().value).toBe("Hello");
+	});
+
+	it("offers the pane's model and effort in the composer, run where the pane owns them", async () => {
+		const run = vi.fn(async () => {});
+		const launchSelection: AgentLaunchSelectionSurface = {
+			presentation: {
+				loaded: true,
+				hydrationError: false,
+				model: "gpt-fixture",
+				effort: "medium",
+				permissionMode: "default",
+				switching: false,
+				error: null,
+				observedModel: null,
+				catalog: { offered: true, status: "idle" },
+				modelOptions: [{ value: "gpt-fixture", label: "GPT Fixture" }],
+				effortOptions: [
+					{ value: "medium", label: "Medium" },
+					{ value: "high", label: "High" },
+				],
+				permissionOptions: [{ value: "default", label: "Default" }],
+			},
+			run,
+		};
+		const pill = (key: string) =>
+			screen.queryByRole("combobox", { name: t(key) });
+		const mounted = render(view(agent, false, "agent:agent-one", launchSelection));
+		// Over the terminal the toolbar has them; this view adds none.
+		expect(pill("agents.chat.effortLabel")).toBeNull();
+		showConversation();
+		await screen.findByText("First answer");
+		const effort = pill("agents.chat.effortLabel") as HTMLElement;
+		expect(effort.closest("form")).toBe(composer().closest("form"));
+		expect(effort.textContent).toContain("Medium");
+		expect(pill("agents.chat.modelLabel")?.textContent).toContain("GPT Fixture");
+		openSelect(effort);
+		fireEvent.click(screen.getByRole("option", { name: "High" }));
+		expect(run).toHaveBeenCalledWith({
+			kind: "select",
+			field: "effort",
+			value: "high",
+		});
+		// The Agent's own pending account switch locks them, as in the toolbar.
+		act(() =>
+			useStore.setState({
+				agents: [
+					{
+						...agent,
+						nativeView: "conversation",
+						pendingCredentialSwitch: {
+							requestId: "switch-1",
+						} as Agent["pendingCredentialSwitch"],
+					},
+				],
+			}),
+		);
+		mounted.rerender(
+			view(
+				useStore.getState().agents[0] as Agent,
+				false,
+				"agent:agent-one",
+				launchSelection,
+			),
+		);
+		expect(
+			(pill("agents.chat.effortLabel") as HTMLButtonElement).disabled,
+		).toBe(true);
 	});
 
 	it("shows the Conversation only for a live local terminal of this generation, in Basic too", async () => {

@@ -3,8 +3,14 @@
 import { codexModelCatalog, claudeModelCatalog } from "@/test/providerModelCatalogFixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openSelect } from "@/test/select";
-import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
+import { chooseSelectValue, openSelect } from "@/test/select";
+import {
+	AgentLaunchSelectionSurfaceControls,
+	useAgentLaunchSelectionOwner,
+} from "@/components/agents/AgentLaunchSelectionControls";
+import { AgentLaunchSelectionControls } from "@/test/agentLaunchSelectionControls";
+import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
+import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
@@ -346,6 +352,262 @@ describe("AgentLaunchSelectionControls", () => {
 		});
 	});
 
+	it("during a turn, takes a named effort from the next turn and keeps Auto and permissions for after it", () => {
+		const launch = launchView({
+			loaded: true,
+			model: "gpt-5.6-sol",
+			effort: "high",
+			permissionMode: "default",
+		});
+		render(
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launch}
+				busy={false}
+				turnRunning
+				turnSettings={{ model: "gpt-5.6-sol", effort: "low" }}
+			/>,
+		);
+		const waiting = t("agents.runtime.fromNextTurn");
+		// The runtime still runs Low: High waits for the next turn.
+		const effort = screen.getByRole("combobox", {
+			name: `${t("agents.chat.effortLabel")}: ${waiting}`,
+		});
+		const model = screen.getByRole("combobox", { name: t("agents.chat.modelLabel") });
+		const permission = screen.getByRole("combobox", {
+			name: t("agents.chat.permissionLabel"),
+		});
+		expect([effort, model, permission].map((pill) => pill.hasAttribute("disabled")))
+			.toEqual([false, false, true]);
+
+		// The composer says so beside the pills, and the menu as its first row.
+		expect(screen.getByRole("status").textContent).toBe(waiting);
+		openSelect(effort);
+		// The open menu hides the rest from assistive tech: this is its row.
+		const listbox = screen.getByRole("listbox");
+		expect(listbox.contains(screen.getByRole("status"))).toBe(true);
+		expect(screen.getByRole("status").textContent).toBe(waiting);
+		const auto = screen.getByRole("option", {
+			name: new RegExp(t("agents.quickDispatch.autoEffort")),
+		});
+		expect(auto.getAttribute("aria-disabled")).toBe("true");
+		expect(auto.textContent).toContain(t("agents.runtime.restartsAfterTurn"));
+		fireEvent.click(screen.getByRole("option", { name: "Medium" }));
+		expect(vi.mocked(launch.switchSelection).mock.calls[0]?.[2]).toEqual({
+			inPlace: true,
+		});
+	});
+
+	it("says a pick runs from this turn once a turn carries it, and that it didn't take when that turn ran other values", () => {
+		const launch = launchView({
+			loaded: true,
+			model: "gpt-5.6-sol",
+			effort: "high",
+			permissionMode: "default",
+		});
+		const controls = (started: { ended: boolean }) => (
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launch}
+				busy={false}
+				turnRunning={!started.ended}
+				turnSettings={{
+					model: "gpt-5.6-sol",
+					effort: "low",
+					started: { model: "gpt-5.6-sol", effort: "high", ...started },
+				}}
+			/>
+		);
+		const { rerender } = render(controls({ ended: false }));
+		// The running turn started with High: it waits on this turn's end.
+		const thisTurn = t("agents.runtime.fromThisTurn");
+		expect(
+			screen.getByRole("combobox", {
+				name: `${t("agents.chat.effortLabel")}: ${thisTurn}`,
+			}),
+		).toBeTruthy();
+		expect(screen.getByRole("status").textContent).toBe(thisTurn);
+
+		// Its end says the runtime ran Low: the pick didn't take.
+		rerender(controls({ ended: true }));
+		const notTaken = t("agents.runtime.pickNotTaken");
+		openSelect(
+			screen.getByRole("combobox", {
+				name: `${t("agents.chat.effortLabel")}: ${notTaken}`,
+			}),
+		);
+		expect(screen.getByRole("note").textContent).toBe(notTaken);
+	});
+
+	it("says in each menu what a pick does before it is made: from the next turn, or a restart that keeps the conversation (#2718)", () => {
+		const launch = (recorded = true) =>
+			launchView({
+				loaded: true,
+				model: "gpt-5.6-sol",
+				effort: "ultra",
+				permissionMode: "default",
+				...(recorded ? { conversationId: "fixture-thread" } : {}),
+			});
+		/** The open menu's rows, by option value or as its note rows. */
+		const menu = (label: string) => {
+			openSelect(screen.getByRole("combobox", { name: label }));
+			const listbox = screen.getByRole("listbox");
+			const rows = Object.fromEntries(
+				screen
+					.getAllByRole("option")
+					.map((option) => [option.dataset.value ?? "", option.textContent]),
+			);
+			const titles = Object.fromEntries(
+				screen
+					.getAllByRole("option")
+					.map((option) => [option.dataset.value ?? "", option.getAttribute("title")]),
+			);
+			const notes = [...listbox.querySelectorAll("p")].map((row) => row.textContent);
+			fireEvent.keyDown(listbox, { key: "Escape" });
+			return { rows, titles, notes };
+		};
+		const next = t("agents.runtime.pickAppliesNextTurn");
+		const restartsNote = t("agents.runtime.pickRestarts");
+		const restarts = t("agents.runtime.optionRestarts");
+
+		// A Codex Chat that takes a named model and effort from its next turn.
+		render(
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launch()}
+				busy={false}
+				turnSettings={{ model: "gpt-5.6-sol", effort: "ultra" }}
+			/>,
+		);
+		const model = menu(t("agents.chat.modelLabel"));
+		expect(model.notes).toEqual([next]);
+		// Auto, and Luna, which offers no Ultra, restart it; they stay offered.
+		expect(model.rows).toEqual({
+			"": `${t("agents.quickDispatch.autoModel")}${restarts}`,
+			"gpt-5.6-sol": "GPT-5.6 Sol",
+			"gpt-5.6-luna": `GPT-5.6 Luna${restarts}`,
+		});
+		const effort = menu(t("agents.chat.effortLabel"));
+		expect(effort.notes).toEqual([next]);
+		// Luna's reason can't be seen, so its tooltip says it; Auto's can.
+		expect(model.titles).toEqual({
+			"": null,
+			"gpt-5.6-sol": null,
+			"gpt-5.6-luna": t("agents.runtime.optionRestartsEffort", {
+				effort: effort.rows.ultra ?? "",
+			}),
+		});
+		expect(effort.rows[""]).toBe(`${t("agents.quickDispatch.autoEffort")}${restarts}`);
+		expect(Object.values(effort.rows).filter((row) => row?.endsWith(restarts)))
+			.toHaveLength(1);
+		expect(menu(t("agents.chat.permissionLabel")).notes).toEqual([restartsNote]);
+		cleanup();
+
+		// Every pick restarts any other agent: each menu says so once, and no
+		// option is marked.
+		render(
+			<AgentLaunchSelectionControls
+				runtime="terminal"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launch()}
+				busy={false}
+			/>,
+		);
+		for (const label of [
+			"agents.chat.modelLabel",
+			"agents.chat.effortLabel",
+			"agents.chat.permissionLabel",
+		] as const) {
+			const { rows, notes } = menu(t(label));
+			expect(notes).toEqual([restartsNote]);
+			expect(Object.values(rows).some((row) => row?.endsWith(restarts))).toBe(false);
+		}
+		cleanup();
+
+		// With no conversation recorded, a restart may start a new one: the
+		// menu promises none.
+		render(
+			<AgentLaunchSelectionControls
+				runtime="terminal"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launch(false)}
+				busy={false}
+			/>,
+		);
+		expect(menu(t("agents.chat.modelLabel")).notes).toEqual([
+			t("agents.runtime.pickRestartsAgent"),
+		]);
+	});
+
+	it("says where a pick stands instead of what a pick does, and marks no option a turn holds back (#2718)", () => {
+		const controls = (turnRunning: boolean) => (
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launchView({
+					loaded: true,
+					model: "gpt-5.6-sol",
+					effort: "ultra",
+					permissionMode: "default",
+					conversationId: "fixture-thread",
+				})}
+				busy={false}
+				turnRunning={turnRunning}
+				// Ultra waits for the next turn; the model runs.
+				turnSettings={{ model: "gpt-5.6-sol", effort: "high" }}
+			/>
+		);
+		const { rerender } = render(controls(false));
+		const waiting = t("agents.runtime.fromNextTurn");
+		openSelect(
+			screen.getByRole("combobox", {
+				name: `${t("agents.chat.effortLabel")}: ${waiting}`,
+			}),
+		);
+		expect(
+			[...screen.getByRole("listbox").querySelectorAll("p")].map((row) => row.textContent),
+		).toEqual([waiting]);
+		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+
+		// During a turn, a pick that would restart waits, with why, unmarked.
+		rerender(controls(true));
+		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		const listbox = screen.getByRole("listbox");
+		expect([...listbox.querySelectorAll("p")].map((row) => row.textContent)).toEqual([
+			t("agents.runtime.pickAppliesNextTurn"),
+		]);
+		const luna = screen.getByRole("option", { name: /GPT-5.6 Luna/ });
+		expect(luna.getAttribute("aria-disabled")).toBe("true");
+		expect(luna.textContent).toContain(t("agents.runtime.restartsAfterTurn"));
+		expect(luna.querySelector('[data-slot="select-item-trailing"]')).toBeNull();
+	});
+
+	it("keeps every pill for after the turn on a runtime that takes none in place", () => {
+		render(
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" })}
+				busy={false}
+				turnRunning
+			/>,
+		);
+		for (const name of ["agents.chat.modelLabel", "agents.chat.effortLabel"] as const) {
+			expect(screen.getByRole("combobox", { name: t(name) }).hasAttribute("disabled"))
+				.toBe(true);
+		}
+	});
+
 	it("returns effort to Auto without changing the other source fields", () => {
 		const launch = launchView({
 			loaded: true,
@@ -425,6 +687,123 @@ describe("AgentLaunchSelectionControls", () => {
 		);
 		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
 		expect(dismissError).toHaveBeenCalledOnce();
+	});
+
+	it("says a pick it refused for being busy wasn't made, wherever its pills were open (#2718)", async () => {
+		const published: AgentLaunchSelectionPresentationV1[] = [];
+		// The owner's pills as a window that doesn't lock them sees them: one
+		// that predates `busy`, or a menu already open when the pane got busy.
+		function Unlocked({ launch, busy }: { launch: AgentRuntimeLaunchSelectionView; busy: boolean }) {
+			const surface = useAgentLaunchSelectionOwner({
+				runtime: "terminal", provider: "codex", launch, catalog: codexModelCatalog, busy,
+			});
+			if (!surface) return null;
+			published.push(surface.presentation);
+			return <AgentLaunchSelectionSurfaceControls surface={surface} busy={false} />;
+		}
+		const latest = () => published[published.length - 1];
+		const switchSelection = vi.fn(async () => ({ outcome: "applied" as const }));
+		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high", selectionRevision: 1, switchSelection });
+		const { rerender } = render(<Unlocked launch={launch} busy />);
+		expect(latest()?.busy).toBe(true);
+		const effort = () => screen.getByRole("combobox", { name: t("agents.chat.effortLabel") });
+		const refusal = () => screen.queryByTitle(t("agents.runtime.busyRefusedDetail"));
+		const pickMax = async () => {
+			chooseSelectValue(effort(), "max");
+			await act(async () => {});
+		};
+
+		await pickMax();
+		expect(switchSelection).not.toHaveBeenCalled();
+		expect(refusal()?.textContent).toBe(t("agents.runtime.busyRefused"));
+		// It is in what the pane publishes, so every window that follows says so.
+		expect(latest()).toMatchObject({
+			error: t("agents.runtime.busyRefusedDetail"),
+			errorMessage: t("agents.runtime.busyRefused"),
+		});
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		await waitFor(() => expect(refusal()).toBeNull());
+		// It covered no launch error of the pane's, so it dismisses none.
+		expect(launch.dismissError).not.toHaveBeenCalled();
+
+		// It stays until the next command, which runs once the pane is free.
+		await pickMax();
+		expect(refusal()).not.toBeNull();
+		rerender(<Unlocked launch={launch} busy={false} />);
+		expect(latest()).not.toHaveProperty("busy");
+		expect(refusal()).not.toBeNull();
+		await pickMax();
+		expect(switchSelection).toHaveBeenCalledOnce();
+		expect(refusal()).toBeNull();
+
+		// A switch that lands from anywhere, such as `dure client pane act`,
+		// ends it: it was about the selection before.
+		rerender(<Unlocked launch={launch} busy />);
+		await pickMax();
+		expect(refusal()).not.toBeNull();
+		rerender(<Unlocked launch={{ ...launch, selectionRevision: 2 }} busy />);
+		expect(refusal()).toBeNull();
+
+		// So does a launch error, which doesn't give the place back to it.
+		const moved = { ...launch, selectionRevision: 2 };
+		await pickMax();
+		expect(refusal()).not.toBeNull();
+		rerender(<Unlocked launch={{ ...moved, error: "backend refused" }} busy />);
+		expect(refusal()).toBeNull();
+		expect(screen.getByTitle("backend refused")).toBeTruthy();
+		rerender(<Unlocked launch={moved} busy />);
+		expect(refusal()).toBeNull();
+
+		// And one refused for another runtime of the Agent isn't this one's.
+		await pickMax();
+		expect(refusal()).not.toBeNull();
+		rerender(<Unlocked launch={{ ...moved, ownerKey: "fixture-runtime-2" }} busy />);
+		expect(refusal()).toBeNull();
+	});
+
+	it("publishes a turn that holds the picks as busy, so the pills that follow lock too (#2718)", () => {
+		const published: AgentLaunchSelectionPresentationV1[] = [];
+		function Owner({ turnRunning, takesNextTurn }: { turnRunning: boolean; takesNextTurn: boolean }) {
+			const surface = useAgentLaunchSelectionOwner({
+				runtime: "chat",
+				provider: "codex",
+				launch: launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" }),
+				catalog: codexModelCatalog,
+				busy: false,
+				turnRunning,
+				turnSettings: takesNextTurn ? { model: "gpt-5.6-sol", effort: "high" } : null,
+			});
+			if (surface) published.push(surface.presentation);
+			return null;
+		}
+		const latest = () => published[published.length - 1];
+		const { rerender } = render(<Owner turnRunning={false} takesNextTurn={false} />);
+		expect(latest()).not.toHaveProperty("busy");
+		// A runtime that restarts for any pick takes none while a turn runs.
+		rerender(<Owner turnRunning takesNextTurn={false} />);
+		expect(latest()?.busy).toBe(true);
+		// One that takes a pick from its next turn takes it during the turn.
+		rerender(<Owner turnRunning takesNextTurn />);
+		expect(latest()).not.toHaveProperty("busy");
+	});
+
+	it("closes every open menu when the owner gets busy, so no pick it would refuse is offered (#2718)", () => {
+		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" });
+		const { rerender } = render(
+			<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy={false} />,
+		);
+		for (const label of ["agents.chat.modelLabel", "agents.chat.effortLabel", "agents.chat.permissionLabel"]) {
+			openSelect(screen.getByRole("combobox", { name: t(label) }));
+			expect(screen.queryAllByRole("option").length).toBeGreaterThan(0);
+			rerender(
+				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy />,
+			);
+			expect(screen.queryAllByRole("option")).toHaveLength(0);
+			rerender(
+				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy={false} />,
+			);
+		}
+		expect(launch.switchSelection).not.toHaveBeenCalled();
 	});
 
 	it("keeps launch controls available beside a failed hydration retry", () => {

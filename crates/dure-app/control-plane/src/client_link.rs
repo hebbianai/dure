@@ -20,7 +20,8 @@
 //! program running as the person can read it, so there the seal only stops
 //! a row written without reading it.
 //! - `client_link.consents`: how this backend asks, every consent, and
-//!   whether it honours each now.
+//!   whether it honours each now, and then which other profiles reach the
+//!   same backend: its messages are on or off for all of them together.
 //! - `client_link.consents.reset`: drops every consent and relay consent,
 //!   and empties the record of removed profiles: the repair for a record
 //!   this backend can't read (#2202).
@@ -28,17 +29,17 @@
 //! `dure profiles remove` records each profile it takes out
 //! (`backend-profile-removals.d/`, one file each, beside the catalog). No consent or
 //! relay given for a recorded profile holds, and the next change drops them
-//! the way a withdrawal does, forgets who was introduced to its backend and
-//! the Runs started there until then, and takes the profile out of the record:
+//! the way a withdrawal does, forgets who was introduced to its backend, the
+//! Runs started there and its server's ID ([`servers`]) until then, and takes
+//! the profile out of the record:
 //! one added again under the same ID, for the same server or another, starts
 //! with none of them, even when this backend was down meanwhile. A
 //! record this backend can't read holds every consent back until it is
 //! repaired.
-//! - `client_link.introduce`, `client_link.record_run`, `client_link.runs`
-//!   and `client_link.client`: this computer's CLI names an agent of this
+//! - `client_link.introduce`, `client_link.record_run` and
+//!   `client_link.client`: this computer's CLI names an agent of this
 //!   computer, records a Run it starts on a remote backend, and introduces
-//!   it there; a client reads the recorded Runs back to draw each under its
-//!   parent ([`introduce`]).
+//!   it there ([`introduce`]).
 //!
 //! This backend asks the person itself, so who sent the request doesn't
 //! matter, and how it asks is fixed by the platform it runs on
@@ -98,6 +99,7 @@ mod link;
 mod message;
 mod reach;
 mod relay;
+pub(crate) mod servers;
 pub(crate) use budget::Rates;
 #[cfg(test)]
 pub(crate) use budget::{Budgets, Rate};
@@ -105,13 +107,13 @@ pub(crate) use consent_key::ConsentKeys;
 use consent_key::{Key, KeyError, SwapError};
 #[cfg(test)]
 pub(crate) use deliver::{Decision, Held, decide, refuse};
-pub(crate) use introduce::{CLIENT, INTRODUCE, RECORD_RUN, RUNS};
+pub(crate) use introduce::{CLIENT, INTRODUCE, RECORD_RUN};
 #[cfg(test)]
 pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
-pub(crate) use message::framed_by_a_link;
 #[cfg(test)]
 pub(crate) use message::{EntryKey, Kind, frame, remote_sender};
+pub(crate) use message::{framed_by_a_link, quote};
 use reach::{Reached, profile_in, profile_now};
 #[cfg(test)]
 pub(crate) use relay::Relayed;
@@ -730,11 +732,17 @@ pub(crate) async fn invoke(
             request
                 .validate()
                 .map_err(|error| WIRE.store_error(error))?;
+            let kept = state
+                .store
+                .client_link_consents()
+                .await
+                .map_err(|error| WIRE.store_error(error))?;
+            let backend = |profile_id| reach::backend_of(&state.home, profile_id, &kept);
             let withdrawn = withdraw(
                 state,
                 Withdrawal::Relay {
-                    from: &request.from_profile_id,
-                    to: &request.to_profile_id,
+                    from: &backend(&request.from_profile_id),
+                    to: &backend(&request.to_profile_id),
                 },
             )
             .await;
@@ -748,7 +756,6 @@ pub(crate) async fn invoke(
         }
         INTRODUCE => introduce::introduce(state, WIRE.parse(body)?).await,
         RECORD_RUN => introduce::record_run(state, WIRE.parse(body)?).await,
-        RUNS => introduce::runs(state, WIRE.parse(body)?).await,
         CLIENT => introduce::client(state, WIRE.parse(body)?).await,
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;
@@ -774,6 +781,10 @@ pub(crate) async fn invoke(
                 "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
                 "removed": withdrawn.removed,
                 "othersStopped": withdrawn.others_stopped,
+                "alsoFor": backend
+                    .iter()
+                    .filter(|profile_id| **profile_id != request.profile_id)
+                    .collect::<Vec<_>>(),
             }))
         }
         CONSENTS_RESET => {
@@ -812,8 +823,12 @@ pub(crate) async fn invoke(
                         "holds": lapsed.is_none(),
                         "link": link,
                     });
-                    if let Some(lapsed) = lapsed {
-                        entry["lapsed"] = json!(lapsed);
+                    match lapsed {
+                        Some(lapsed) => entry["lapsed"] = json!(lapsed),
+                        None => {
+                            entry["alsoFor"] =
+                                json!(reach::also_for(&state.home, &consent.profile_id));
+                        }
                     }
                     entry
                 })
@@ -984,23 +999,22 @@ pub(crate) fn honours_relay(
         ConsentAsking::Presence(_) => relay.granted_via == ClientLinkGrantedViaV1::Presence,
         ConsentAsking::Terminal => true,
     };
-    // The generation the end's profile expects, while the end holds.
+    // Where the end's profile points, while the end holds.
     let end_now = |end: &ClientLinkRelayEndV1| {
         profile_now(state, &end.profile_id)
             .ok()
-            .filter(|now| end.holds_for(&now.destination, &now.host_key_pin))
+            .filter(|now| now.is_the_end(end))
             .filter(|_| {
                 consents.iter().any(|consent| {
                     consent.profile_id == end.profile_id && honours(state, key, consent)
                 })
             })
-            .map(|now| now.generation)
     };
     key.is_some_and(|key| sealed_under(key, relay))
         && taken
         && end_now(&relay.from)
             .zip(end_now(&relay.to))
-            .is_some_and(|(from, to)| from != to)
+            .is_some_and(|(from, to)| !from.is_one_backend_with(&to))
 }
 
 /// Consent at a terminal, on Linux: the host the person typed
@@ -1346,10 +1360,10 @@ async fn settle_removals(
 }
 
 /// Forgets who was introduced to the backends of profiles this computer no
-/// longer has, and the Runs started there: what was left before removing a
-/// profile forgot it, and what a catalog edited by hand leaves. The last
-/// profile removed takes the catalog with it. One that can't be read says
-/// nothing of what is gone.
+/// longer has, the Runs started there and their servers' IDs: what was left
+/// before removing a profile forgot it, and what a catalog edited by hand
+/// leaves. The last profile removed takes the catalog with it. One that can't
+/// be read says nothing of what is gone.
 pub(crate) async fn forget_missing_profiles(state: &ServiceState) {
     let catalog = match read_catalog(&state.home) {
         Ok(catalog) => Some(catalog),
@@ -1460,17 +1474,22 @@ async fn refuse_second_profile(
     let holding = try_holding_consents(state)
         .await
         .map_err(|()| key_unavailable(state.consent_keys.place()))?;
-    if holding.iter().any(|kept| {
+    let on = holding.iter().find(|kept| {
         kept.profile_id != reached.profile_id && reached.is_the_backend_of(&state.home, kept)
-    }) {
-        return Err(
-            BackendDispatchError::terminal("client_link_consent_same_backend").with_message(
-                "messages from this backend are on through another of its profiles: withdraw that \
-                 consent first",
-            ),
-        );
-    }
-    Ok(())
+    });
+    // Named, so that a person sees it when a server that only claims to be
+    // this backend is the one in the way.
+    on.map_or(Ok(()), |on| {
+        Err(
+            BackendDispatchError::terminal("client_link_consent_same_backend")
+                .with_message(&format!(
+                    "messages from this backend are on through its profile {}: withdraw that \
+                     consent first",
+                    on.profile_id
+                ))
+                .with_details(json!({ "throughProfileId": on.profile_id })),
+        )
+    })
 }
 
 /// Both ends of a relay as their profiles stand now. Each must be an SSH
@@ -1480,20 +1499,8 @@ async fn relay_ends_now(
     from: &str,
     to: &str,
 ) -> Result<(ClientLinkRelayEndV1, ClientLinkRelayEndV1), BackendDispatchError> {
-    let end = |profile_id: &str| {
-        profile_now(state, profile_id).map(|now| {
-            let end = ClientLinkRelayEndV1 {
-                profile_id: now.profile_id,
-                destination: now.destination,
-                host_key_pin: now.host_key_pin,
-            };
-            (end, now.generation)
-        })
-    };
-    let ((from_end, from_generation), (to_end, to_generation)) = (end(from)?, end(to)?);
-    // The generation each profile expects names its backend: one backend
-    // reached under two host names expects one generation.
-    if from_end.reaches_the_backend_of(&to_end) || from_generation == to_generation {
+    let (from_now, to_now) = (profile_now(state, from)?, profile_now(state, to)?);
+    if from_now.is_one_backend_with(&to_now) {
         return Err(
             BackendDispatchError::terminal("client_link_relay_same_backend").with_message(
                 "the two profiles reach one backend, or two copies of one backend's home: a \
@@ -1508,7 +1515,7 @@ async fn relay_ends_now(
     if !(holds(from) && holds(to)) {
         return Err(relay_needs_consents());
     }
-    Ok((from_end, to_end))
+    Ok((from_now.end(), to_now.end()))
 }
 
 /// A relay consent at a terminal, on Linux: the host the person
@@ -1564,14 +1571,30 @@ enum Withdrawal<'a> {
     /// backend, and the Runs recorded for any of them: turned off on one, its
     /// messages are off on all, and consent given again brings no Run back.
     Backend(&'a [String]),
+    /// Every relay from one of the profiles `from` to one of `to`: the ones
+    /// that reach the two backends it was turned off between.
     Relay {
-        from: &'a str,
-        to: &'a str,
+        from: &'a [String],
+        to: &'a [String],
     },
     /// Every consent and relay consent, and the record of removed profiles
     /// emptied: the repair for a record this backend can't read, which can't
     /// say which profiles were removed (#2202).
     Everything,
+}
+
+/// Whether `relay` goes from one of the profiles `from` to one of `to`.
+fn is_between(relay: &ClientLinkRelayConsentV1, from: &[String], to: &[String]) -> bool {
+    from.contains(&relay.from.profile_id) && to.contains(&relay.to.profile_id)
+}
+
+/// Each of the profiles `from` with each of `to`.
+fn pairs<'a>(
+    from: &'a [String],
+    to: &'a [String],
+) -> impl Iterator<Item = (&'a String, &'a String)> {
+    from.iter()
+        .flat_map(move |from| to.iter().map(move |to| (from, to)))
 }
 
 impl Withdrawal<'_> {
@@ -1589,7 +1612,7 @@ impl Withdrawal<'_> {
                 .await
                 .map_err(|error| WIRE.store_error(error))?
                 .iter()
-                .any(|relay| relay.is_pair(from, to)),
+                .any(|relay| is_between(relay, from, to)),
             Self::Everything => {
                 !store
                     .client_link_consents()
@@ -1620,7 +1643,7 @@ impl Withdrawal<'_> {
                     .retain(|consent| !profiles.contains(&consent.profile_id));
                 set.runs_forgotten.extend_from_slice(profiles);
             }
-            Self::Relay { from, to } => set.relays.retain(|relay| !relay.is_pair(from, to)),
+            Self::Relay { from, to } => set.relays.retain(|relay| !is_between(relay, from, to)),
             Self::Everything => {
                 set.consents.clear();
                 set.relays.clear();
@@ -1637,7 +1660,12 @@ impl Withdrawal<'_> {
                 }
                 Ok(())
             }
-            Self::Relay { from, to } => store.remove_client_link_relay_consent(from, to).await,
+            Self::Relay { from, to } => {
+                for (from, to) in pairs(from, to) {
+                    let _ = store.remove_client_link_relay_consent(from, to).await;
+                }
+                Ok(())
+            }
             Self::Everything => {
                 let profiles: Vec<String> = store
                     .client_link_consents()
@@ -1666,7 +1694,9 @@ async fn withdraw(
     // will be. A relay holds both profiles' gates and its own.
     let gates = match what {
         Withdrawal::Backend(profiles) => profiles.to_vec(),
-        Withdrawal::Relay { from, to } => vec![link::relay_gate_key(from, to)],
+        Withdrawal::Relay { from, to } => pairs(from, to)
+            .map(|(from, to)| link::relay_gate_key(from, to))
+            .collect(),
         Withdrawal::Everything => every_gate(&state.store).await?,
     };
     let gates: Vec<&str> = gates.iter().map(String::as_str).collect();
@@ -1941,26 +1971,36 @@ pub(crate) async fn try_holding_consents(
         .collect())
 }
 
-/// The relay consent from `from` to `to` that this backend honours now,
-/// beside both profiles' own consents, or `None`. `Err` when the key or the
-/// store can't be read now: then it isn't known to have stopped holding.
+/// The relay consent that this backend honours now, beside both profiles' own
+/// consents, for a message that the link under `consent` read and that names
+/// the profile `named` ([`reach::relay_for`]), or `None`. `Err` when it isn't
+/// known now whether one holds: the key, the store or the profiles can't be
+/// read, or `consent` itself doesn't hold any more.
 pub(crate) async fn holding_relay(
     state: &ServiceState,
-    from: &str,
-    to: &str,
+    consent: &ClientLinkConsentV1,
+    named: &str,
 ) -> Result<Option<ClientLinkRelayConsentV1>, ()> {
+    // Never in the middle of a change, which puts a new key in place before
+    // the rows it seals: no consent would hold then.
+    let _none_changes = CHANGES.lock().await;
     let Some(key) = read_key(&state.consent_keys).await.map_err(|_| ())? else {
         return Ok(None);
     };
     let consents = state.store.client_link_consents().await.map_err(|_| ())?;
-    let relays = state
+    if !consents
+        .iter()
+        .any(|kept| kept.consent_id == consent.consent_id && honours(state, Some(&key), kept))
+    {
+        return Err(());
+    }
+    let mut relays = state
         .store
         .client_link_relay_consents()
         .await
         .map_err(|_| ())?;
-    Ok(relays.into_iter().find(|relay| {
-        relay.is_pair(from, to) && honours_relay(state, Some(&key), relay, &consents)
-    }))
+    relays.retain(|relay| honours_relay(state, Some(&key), relay, &consents));
+    Ok(reach::relay_for(&state.home, consent, &relays, named)?.cloned())
 }
 
 #[cfg(test)]

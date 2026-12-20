@@ -1,0 +1,245 @@
+import { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
+import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
+import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
+import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { setLang, t } from "@/lib/i18n";
+import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
+import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
+import { useStore } from "@/store";
+import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
+import "@/index.css";
+
+// A Codex Chat whose runtime takes a pick of its model and effort from its
+// next turn (#2718). Scenes: a pick that waits for the next turn between
+// turns (`waiting`), the same pick once Codex says it runs it (`confirmed`),
+// a turn that runs with the effort menu open (`turn`), a pick made during
+// that turn (`turn-picked`), and a narrow pane with a pick waiting (`narrow`).
+// Between turns, with Ultra running, `menu-model` and `menu-permissions` open
+// a menu to show what a pick does before it is made: Auto, and Luna, which
+// offers no Ultra, restart the agent.
+const scene = new URLSearchParams(location.search).get("scene") ?? "waiting";
+const turnRunning = scene.startsWith("turn");
+const narrow = scene === "narrow";
+const menuScene = scene.startsWith("menu-");
+setLang("en");
+exposeQaHarnessGlobals(window, useStore, undefined);
+// Pro shows the permissions pill, which a turn keeps closed.
+useStore.getState().setUiPrefs({ interfaceMode: "pro" });
+
+const runs = { model: "gpt-5.6-sol", effort: menuScene ? "ultra" : "high" };
+const picked: DureAgentRuntimeLaunchSelectionV1 = {
+	model: "gpt-5.6-sol",
+	effort: scene === "turn" || menuScene ? runs.effort : "xhigh",
+	permissionMode: "default",
+};
+const reported = scene === "confirmed" ? { ...runs, effort: "xhigh" } : runs;
+
+let sequence = 0;
+function row(
+	itemId: string,
+	body: AgentTimelineRowV1["item"]["body"],
+	turnId: string | null = null,
+): AgentTimelineRowV1 {
+	sequence += 1;
+	return {
+		cursor: { epoch: "fixture", sequence },
+		item: {
+			itemId,
+			turnId,
+			clientMessageId: null,
+			providerMessageId: null,
+			createdAtMs: Date.UTC(2026, 11, 20, 3, 0, sequence),
+			body,
+		},
+	};
+}
+const message = (
+	itemId: string,
+	role: "user" | "assistant",
+	markdown: string,
+	turnId: string,
+) => row(itemId, { type: "message", role, markdown }, turnId);
+
+const rows: AgentTimelineRowV1[] = [
+	row("catalog", {
+		type: "provider_evidence",
+		namespace: "provider.codex",
+		kind: "provider_catalog",
+		value: { models: codexModelCatalog },
+	}),
+	message(
+		"ask-1",
+		"user",
+		"Walk the release checklist for 0.2.152 and tell me what is left.",
+		"turn-1",
+	),
+	message(
+		"answer-1",
+		"assistant",
+		"Three items are left: the Linux package smoke, the release notes, and the phone build. The package smoke is the slowest, so I'll start there.",
+		"turn-1",
+	),
+	row("turn-1-settings", {
+		type: "provider_evidence",
+		namespace: "provider.codex",
+		kind: "turn_settings",
+		value: { phase: "ran", ...reported },
+	}),
+	...(turnRunning
+		? [
+				message(
+					"ask-2",
+					"user",
+					"Run the package smoke now and fix what fails.",
+					"turn-2",
+				),
+			]
+		: []),
+];
+
+const noop = () => {};
+const done = async () => {};
+const noLiveText: ReturnType<AgentChatSessionView["liveText"]["read"]> = [];
+const session: AgentChatSessionView = {
+	draftIdentity: {
+		agentId: "fixture-chat",
+		backendProfileId: "local",
+		interactionSessionId: "fixture-session",
+	},
+	phase: "ready",
+	reconnecting: false,
+	sending: false,
+	savingGoal: false,
+	retryTurnAvailable: false,
+	interrupting: false,
+	loadingOlder: false,
+	queuedMessages: [],
+	...(turnRunning
+		? { activeTurn: { turnId: "turn-2", clientMessageId: "ask-2" } }
+		: {}),
+	page: {
+		binding: {
+			schemaVersion: 1,
+			interactionSessionId: "fixture-session",
+			agentId: "fixture-chat",
+			providerId: "codex",
+			executionProfile: { kind: "provider_default" },
+			providerConversationRef: "fixture-thread",
+			runtime: { runtimeGeneration: "fixture", providerEpoch: "fixture" },
+			timelineEpoch: "fixture",
+			bindingRevision: 1,
+			historyComplete: true,
+			createdAtMs: 1,
+			updatedAtMs: 1,
+		},
+		rows,
+		pendingRequests: [],
+		activeTurn: turnRunning
+			? { turnId: "turn-2", clientMessageId: "ask-2" }
+			: null,
+		recovery: null,
+		latestFailure: null,
+		goal: null,
+		finalCursor: { epoch: "fixture", sequence },
+		hasMore: false,
+	},
+	liveText: { subscribe: () => noop, read: () => noLiveText },
+	putGoal: async () => true,
+	retryConnection: noop,
+	loadOlder: done,
+	readProviderHistory: async () => null,
+	send: done,
+	resend: done,
+	retryTurn: done,
+	editRetryableTurn: async () => undefined,
+	answerPending: done,
+	interrupt: done,
+	resumeProvider: done,
+	dismissActionError: noop,
+	loadMoreQueued: done,
+	dequeueMessage: async () => "",
+} as AgentChatSessionView;
+
+function useLaunch(): AgentRuntimeLaunchSelectionView {
+	const [selection, setSelection] = useState(picked);
+	return {
+		...selection,
+		ownerKey: "fixture-chat",
+		paneId: "agent:fixture-chat",
+		conversationId: "fixture-thread",
+		loaded: true,
+		hydrationError: false,
+		switching: false,
+		error: null,
+		retryHydration: noop,
+		dismissError: noop,
+		switchSelection: async (update) => {
+			const next = update(selection);
+			setSelection({
+				model: next.model,
+				effort: next.effort,
+				permissionMode: next.permissionMode ?? selection.permissionMode,
+			});
+			return { outcome: "applied" };
+		},
+	};
+}
+
+/** Opens the scene's menu, as a person does: effort during the turn. */
+function useOpenMenu() {
+	useEffect(() => {
+		const label =
+			scene === "turn"
+				? t("agents.chat.effortLabel")
+				: scene === "menu-model"
+					? t("agents.chat.modelLabel")
+					: scene === "menu-permissions"
+						? t("agents.chat.permissionLabel")
+						: undefined;
+		if (!label) return;
+		const timer = window.setTimeout(() => {
+			const trigger = document.querySelector<HTMLElement>(
+				`[role="combobox"][aria-label^="${label}"]`,
+			);
+			trigger?.focus();
+			trigger?.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+			);
+		}, 300);
+		return () => window.clearTimeout(timer);
+	}, []);
+}
+
+function Pane() {
+	const launch = useLaunch();
+	// The pane owns the pills its composer shows (#2718).
+	const { launchSelection: pills } = useChatLaunchSelectionOwner(session, {
+		agentId: session.draftIdentity.agentId,
+		launch,
+		busy: false,
+	});
+	useOpenMenu();
+	return (
+		<div
+			className="flex justify-center bg-background text-foreground"
+			style={{ height: "100%", width: "100%" }}
+		>
+			<div
+				className="border-x border-border"
+				style={{ height: "100%", width: narrow ? 380 : 760 }}
+				data-chat-fixture-pane
+			>
+				<AgentChatSurface
+					session={session}
+					launchSelection={pills}
+					typography={{ fontSize: 13, lineHeight: 1.5 }}
+				/>
+			</div>
+		</div>
+	);
+}
+
+createRoot(document.getElementById("root") as HTMLElement).render(<Pane />);

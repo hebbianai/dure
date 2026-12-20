@@ -3,7 +3,46 @@ use super::*;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TargetActivation {
     Immediate,
+    /// Hibernation: the target waits for a wake.
     Deferred,
+    /// A hibernation whose recorded stop also wakes it, as one request asked.
+    /// With `scheduled_work_holds`, the prompts the provider scheduled to run
+    /// later hold it as running work does: the Agent waits for its person.
+    WakeAfterStop {
+        scheduled_work_holds: bool,
+    },
+}
+
+impl TargetActivation {
+    /// The target starts after a wake, not as part of the change, so the
+    /// source must leave a conversation to wake, unless a restart that
+    /// wakes after its stop starts a native Agent never given a message.
+    fn defers_target(self) -> bool {
+        self != Self::Immediate
+    }
+
+    fn wakes_after_stop(self) -> bool {
+        matches!(self, Self::WakeAfterStop { .. })
+    }
+
+    /// Only a restart someone asked for may end a provider that holds
+    /// scheduled prompts: a switch, or a hibernation that wakes after its
+    /// stop and was not asked to wait for them. Never an idle hibernation.
+    fn may_end_scheduled_prompts(self) -> bool {
+        match self {
+            Self::Immediate => true,
+            Self::Deferred => false,
+            Self::WakeAfterStop {
+                scheduled_work_holds,
+            } => !scheduled_work_holds,
+        }
+    }
+
+    fn scheduled_work_holds(self) -> bool {
+        self == Self::WakeAfterStop {
+            scheduled_work_holds: true,
+        }
+    }
 }
 
 pub(super) async fn load_or_admit(
@@ -95,7 +134,7 @@ pub(super) async fn load_or_admit_with_activation(
                     .map_err(store_error)?;
                 return Ok(match authorization {
                     AgentRuntimeTransitionEffectAuthorizationV1::Authorized(record) => {
-                        AdmissionOutcome::Transition(Box::new(record))
+                        AdmissionOutcome::Transition(Box::new(record), None)
                     }
                     AgentRuntimeTransitionEffectAuthorizationV1::Replayed(record) => {
                         AdmissionOutcome::Replayed(Box::new(record))
@@ -151,6 +190,7 @@ pub(super) async fn load_or_admit_with_activation(
         observed => observed,
     };
     let mut converged_stable_successor = false;
+    let mut restarts_fresh = false;
     let (
         source,
         source_authority,
@@ -162,6 +202,8 @@ pub(super) async fn load_or_admit_with_activation(
         kind,
         provider_conversation_ref,
         pending_scheduled_prompts,
+        in_place,
+        stopped_turn,
     ) = loop {
         let source_projection = match observed.into_explicit_successor_source() {
             Ok(source) => source,
@@ -180,7 +222,7 @@ pub(super) async fn load_or_admit_with_activation(
             Err(_) => return Err("agent_runtime_transition_conflict".into()),
         };
         let source_already_stopped = source_projection.boundary.is_stopped();
-        if source_already_stopped && activation == TargetActivation::Deferred {
+        if source_already_stopped && activation.defers_target() {
             return Err("agent_runtime_hibernate_source_stopped".into());
         }
         let source_boundary_ms = source_projection
@@ -245,17 +287,19 @@ pub(super) async fn load_or_admit_with_activation(
             body.target_interaction_profile,
             &target_execution_profile,
             launch_selection_changed,
-            source_already_stopped || activation == TargetActivation::Deferred,
+            source_already_stopped || activation.defers_target(),
         )?;
 
-        // Only a restart someone asked for, into a terminal session its launch can
-        // tell, may end a provider that holds scheduled prompts; never hibernation.
+        // Only into a terminal session its launch can tell.
         let may_end_scheduled_prompts = body.source_stop_policy
             == AgentRuntimeSourceStopPolicyV1::Preserve
-            && activation == TargetActivation::Immediate
+            && activation.may_end_scheduled_prompts()
             && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli;
         let mut pending_scheduled_prompts = None;
-        let (source_authority, provider_conversation_ref) = match source_authority {
+        // Why the source's turn stopped, where it settled on a failure: as
+        // a terminal source's Host or a Chat source's conversation says.
+        let mut stopped_turn = None;
+        let (source_authority, provider_conversation_ref, in_place) = match source_authority {
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
                 let inspected = inspect_native_source(state, &source, &authority).await;
                 let needs_publication = match &inspected {
@@ -282,13 +326,34 @@ pub(super) async fn load_or_admit_with_activation(
                 if body.only_if_ended && !inspection.is_exited_exact() {
                     return Err(source_not_ended());
                 }
+                // An Agent busy before its first turn ends, such as in that
+                // turn or at a question its program asks first, has a
+                // conversation or nothing said once it settles. A restart that
+                // wakes after its stop waits for that, as for any busy source,
+                // instead of being refused for good for having none yet.
+                if activation.wakes_after_stop()
+                    && authority.binding.provider_conversation_id.is_none()
+                    && inspection.before_first_turn()
+                    && !inspection.is_exited_exact()
+                    && !inspection.is_stop_boundary()
+                {
+                    return Err(source_busy_refusal(state, &source, &inspection, None).await);
+                }
                 let (authority, provider_conversation_ref) =
                     converge_native_provider_conversation(state, &source, authority, &inspection)
                         .await?;
+                stopped_turn = inspection.settled_turn_failure();
                 if provider_conversation_ref.as_option().is_none()
                     && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
                 {
                     return Err("agent_runtime_provider_conversation_unavailable".into());
+                }
+                // A restart that wakes after its stop waits out a provider limit:
+                // once a turn settles there, the Host stops reporting what the
+                // provider scheduled to run later, so a wakeup can't be seen, the
+                // new session's notice can't be answered, and it would be lost.
+                if activation.wakes_after_stop() && inspection.is_at_provider_limit() {
+                    return Err(source_busy(AgentBusyReason::ProviderLimit, None));
                 }
                 // A turn that settled on a provider error (a usage limit, or one
                 // its reporter did not name) is a stop boundary too: nothing runs
@@ -319,6 +384,22 @@ pub(super) async fn load_or_admit_with_activation(
                     };
                     pending_scheduled_prompts = Some(prompts);
                 }
+                // The Host reports scheduled prompts only after a turn that
+                // ended normally. Where it can't say, a restart that waits for
+                // them doesn't take the source: at a turn that settled on an
+                // error, which it would also clear before anyone saw it, and
+                // where the records still name some.
+                if activation.scheduled_work_holds() && !inspection.is_exited_exact() {
+                    if inspection.is_settled_on_error() {
+                        return Err(source_busy(AgentBusyReason::AttentionRequired, None));
+                    }
+                    refuse_pending_scheduled_prompts(
+                        state,
+                        &source,
+                        provider_conversation_ref.as_option(),
+                    )
+                    .await?;
+                }
                 if matches!(
                     body.source_stop_policy,
                     AgentRuntimeSourceStopPolicyV1::PreserveObserved { .. }
@@ -339,26 +420,63 @@ pub(super) async fn load_or_admit_with_activation(
                         return Err(source_busy(AgentBusyReason::ObservationChanged, None));
                     }
                 }
+                // The conversation check above admits no conversation only
+                // where nothing was ever said: no turn, idle, nothing held.
+                // A restart then starts the Agent fresh, which keeps nothing
+                // of the session, so its Host must also say what else it
+                // would lose (`fresh_start_refusal`).
+                if activation.wakes_after_stop() && provider_conversation_ref.as_option().is_none()
+                {
+                    if let Some(reason) = inspection.fresh_start_refusal() {
+                        return Err(source_busy(reason, None));
+                    }
+                    restarts_fresh = true;
+                }
                 (
                     AgentRuntimeBindingAuthorityV1::NativeCli { authority },
                     provider_conversation_ref,
+                    false,
                 )
             }
             authority => {
                 if body.only_if_ended && !source_already_stopped {
                     return Err(source_not_ended());
                 }
-                if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority
-                    && !source_already_stopped
-                    && body.source_stop_policy.requires_idle()
-                {
-                    refuse_busy_structured_source(state, &source, binding).await?;
+                let mut in_place = false;
+                if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority {
+                    if !source_already_stopped {
+                        // A Chat that takes a pick of its model and effort
+                        // with its next turn keeps running through it, busy
+                        // or not.
+                        in_place = activation == TargetActivation::Immediate
+                            && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve
+                            && source.changes_only_turn_settings_to(
+                                body.target_interaction_profile,
+                                &target_execution_profile,
+                                &effective_launch,
+                                &effective_permission,
+                            )
+                            && takes_turn_settings(state, &source, binding).await;
+                        if !in_place && body.source_stop_policy.requires_idle() {
+                            refuse_busy_structured_source(state, &source, binding).await?;
+                        }
+                    }
+                    stopped_turn = chat_stopped_turn(state, binding).await;
+                }
+                // A Chat's host doesn't report scheduled prompts at all.
+                if activation.scheduled_work_holds() && !source_already_stopped {
+                    refuse_pending_scheduled_prompts(
+                        state,
+                        &source,
+                        authority.provider_conversation_ref(),
+                    )
+                    .await?;
                 }
                 let provider_conversation_ref = AgentProviderConversationPlanV1::from_option(
                     authority.provider_conversation_ref().map(str::to_owned),
                 )
                 .map_err(store_error)?;
-                (authority, provider_conversation_ref)
+                (authority, provider_conversation_ref, in_place)
             }
         };
         break (
@@ -372,14 +490,20 @@ pub(super) async fn load_or_admit_with_activation(
             kind,
             provider_conversation_ref,
             pending_scheduled_prompts,
+            in_place,
+            stopped_turn,
         );
     };
     // Hibernation can only wake the conversation it retained. A source that
     // never started one, such as a Run whose first turn never began, has
-    // nothing to resume; the journal would refuse it as an invalid record.
-    // Name the reason the idle observer already reports, and refuse it as
-    // terminal: retrying the same request cannot supply a conversation.
-    if activation == TargetActivation::Deferred && provider_conversation_ref.as_option().is_none() {
+    // nothing to resume. Only a native restart that wakes after its stop may
+    // start it fresh instead, as checked above; anything else names the
+    // reason the idle observer already reports, refused as terminal:
+    // retrying the same request cannot supply a conversation.
+    if activation.defers_target()
+        && provider_conversation_ref.as_option().is_none()
+        && !restarts_fresh
+    {
         return Err(crate::BackendDispatchError::terminal(
             "agent_runtime_provider_conversation_unavailable",
         ));
@@ -397,6 +521,30 @@ pub(super) async fn load_or_admit_with_activation(
         &provider_conversation_ref,
     )
     .await?;
+    account_conversations::admit(
+        state,
+        &source,
+        &target_execution_profile,
+        &provider_conversation_ref,
+        source_already_stopped,
+        body.share_conversations,
+    )
+    .await?;
+    // As a move's apply does (#2902): the launch also prepares the account
+    // folder, and a refusal there after admission left the change admitted,
+    // for recovery to finish by itself once the login worked (#2662). A change
+    // in place starts nothing.
+    let prepared = if in_place {
+        None
+    } else {
+        Some(Box::new(
+            state
+                .credential_profiles
+                .prepare_for_launch(&source.provider_id, &target_execution_profile)
+                .await
+                .map_err(|error| crate::BackendDispatchError::from(error.code().to_string()))?,
+        ))
+    };
 
     crate::agent_runtime_checkout::ensure(state, &source, &source_authority).await?;
     let requested_at_ms = clock_at_least(source_boundary_ms)?;
@@ -413,8 +561,13 @@ pub(super) async fn load_or_admit_with_activation(
         target_launch_selection,
         workspace_move: None,
         pending_scheduled_prompts,
+        continues_turn_stopped_by: None,
         requested_at_ms,
-    };
+    }
+    .continuing_turn_stopped_by(stopped_turn);
+    if in_place {
+        return commit_in_place(state, &intent).await;
+    }
     let admitted = match activation {
         TargetActivation::Immediate => state.store.admit_agent_runtime_transition(&intent).await,
         TargetActivation::Deferred => {
@@ -423,9 +576,72 @@ pub(super) async fn load_or_admit_with_activation(
                 .admit_deferred_agent_runtime_transition(&intent)
                 .await
         }
+        TargetActivation::WakeAfterStop { .. } => {
+            state
+                .store
+                .admit_agent_runtime_transition_waking_after_stop(&intent)
+                .await
+        }
     }
     .map_err(store_error)?;
-    Ok(AdmissionOutcome::Transition(Box::new(admitted)))
+    Ok(AdmissionOutcome::Transition(Box::new(admitted), prepared))
+}
+
+/// Whether `binding`'s live runtime takes a pick of its model and effort
+/// with its next turn.
+async fn takes_turn_settings(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> bool {
+    let Some(runtime) = state.structured_runtimes.resolve(&source.provider_id) else {
+        return false;
+    };
+    runtime.takes_turn_settings(binding).await.unwrap_or(false)
+}
+
+/// Commits a Chat's pick of its model and effort in place, then starts its
+/// live runtime's later turns with it (#2718). Nothing stops: a turn that
+/// runs keeps what it started with, and the next one runs the pick. A
+/// runtime that ended meanwhile runs the committed selection when it starts.
+async fn commit_in_place(
+    state: &ServiceState,
+    intent: &AgentRuntimeTransitionIntentV1,
+) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
+    let committed = state
+        .store
+        .commit_agent_runtime_transition_in_place(intent)
+        .await
+        .map_err(store_error)?;
+    let target = committed
+        .intent
+        .target_selection_at(committed.updated_at_ms)
+        .map_err(store_error)?;
+    if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+        &committed.intent.source_authority
+        && let Some(runtime) = state.structured_runtimes.resolve(&target.provider_id)
+    {
+        let settings = crate::provider_turn_settings::ProviderTurnSettings::new(
+            target.permission_mode.clone(),
+            target.model.clone(),
+            target.effort.clone(),
+        );
+        // A runtime that ended meanwhile starts with the committed selection,
+        // and one that runs on without the pick answers its next attach with
+        // a conflict. Neither is expected, as Codex takes every pick.
+        if !runtime
+            .take_turn_settings(binding, &settings)
+            .await
+            .unwrap_or(false)
+        {
+            tracing::warn!(
+                agent_id = %target.agent_id,
+                "a committed pick of a Chat's model and effort did not reach its live runtime"
+            );
+        }
+    }
+    crate::agent_runtime_changes::announce(state, &target.agent_id).await;
+    Ok(AdmissionOutcome::Transition(Box::new(committed), None))
 }
 
 /// The source may still run. Nothing was stopped, and the same request can
@@ -653,4 +869,25 @@ async fn validate_replay_source_fences(
         }
     }
     Ok((direct_revision, direct_operation))
+}
+
+/// Why a Chat conversation's last turn stopped, as its timeline keeps it
+/// until a later turn: also while its runtime is stopped. A store that cannot
+/// say gives nothing, so the switch goes on untold and its person is shown
+/// the command that continues the turn.
+async fn chat_stopped_turn(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> Option<dure_app::AgentTurnFailureReasonV1> {
+    match crate::agent_conversation_outcome::read_tail(&state.store, binding, 1).await {
+        Ok(page) => page?.latest_failure.map(|failure| failure.reason),
+        Err(error) => {
+            eprintln!(
+                "Agent {} switches without knowing why its last turn stopped: its \
+                 conversation could not be read ({error})",
+                binding.agent_id.as_str()
+            );
+            None
+        }
+    }
 }

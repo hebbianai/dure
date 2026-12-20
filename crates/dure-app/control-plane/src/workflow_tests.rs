@@ -58,6 +58,7 @@ use crate::backend_runtime_root::generation_socket_path;
 use crate::fixture_executable::write_fixture_executable;
 use convergence::{HANG_DEADLINE, eventually};
 
+mod account_server_tests;
 mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;
@@ -67,6 +68,7 @@ mod agent_mute_tests;
 mod agent_read_tests;
 mod agent_recovery_tests;
 mod agent_stake_tests;
+mod child_limit_stop_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
@@ -83,6 +85,7 @@ mod gateway_relay_tests;
 pub(crate) mod goal_provider_smoke;
 mod graph_runtime_tests;
 mod inbox_digest_tests;
+mod kept_notice_tests;
 mod managed_create_reconcile_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
@@ -111,6 +114,7 @@ mod runtime_transition_conversation_tests;
 mod runtime_transition_deferred_tests;
 mod runtime_transition_fresh_tests;
 mod runtime_transition_hmux_tests;
+mod runtime_transition_in_place_tests;
 mod runtime_transition_noop_tests;
 mod runtime_transition_repair_tests;
 mod runtime_transition_resume_tests;
@@ -124,6 +128,9 @@ mod spawn_parent_claim_tests;
 mod spawn_send_delivery_tests;
 mod storage_tests;
 mod storage_warning_tests;
+mod team_personal_phone_tests;
+mod team_personal_route_tests;
+mod team_personal_tests;
 mod work_claim_tests;
 
 #[derive(Clone)]
@@ -282,6 +289,27 @@ struct CountingStructuredRuntime {
     attach_error: Option<structured_provider_runtime::StructuredProviderRuntimeErrorKindV1>,
 }
 
+fn install_runtime(
+    state: &mut ServiceState,
+    provider_id: ProviderIdV1,
+    stop_error: Option<structured_provider_runtime::StructuredProviderRuntimeErrorKindV1>,
+) -> Arc<AtomicUsize> {
+    let stop_count = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            provider_id,
+            Arc::new(BusyStructuredRuntime {
+                stop_count: Arc::clone(&stop_count),
+                attach_count: Arc::new(AtomicUsize::new(0)),
+                stop_error,
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    stop_count
+}
+
 struct BusyStructuredRuntime {
     stop_count: Arc<AtomicUsize>,
     attach_count: Arc<AtomicUsize>,
@@ -306,11 +334,38 @@ struct ReplacementLineageRuntime {
 }
 
 /// A Chat runtime that runs one binding in exactly one Hmux Session
-/// generation, and whose launch record may name its relay Session.
+/// generation, whose launch record may name its relay Session, and whose
+/// provider answers for that binding as `activity` says.
 struct HostingChatRuntime {
     session: WorkflowSessionGenerationV1,
     binding: AgentInteractionBindingV1,
     recorded_relay: Option<String>,
+    activity: ProviderActivity,
+}
+
+/// What a test Chat runtime's provider says when asked what it is doing.
+#[derive(Clone, Copy)]
+enum ProviderActivity {
+    /// It doesn't report background work. Asked anyway, it answers that
+    /// background work runs, so a reader that asks it shows that.
+    Unreported,
+    /// It reports background work, and answers this; `None` can't say now.
+    Reports(Option<crate::hmux_session_inspection::AgentActivityEvidence>),
+    /// It reports background work, and never answers.
+    Hangs,
+}
+
+impl ProviderActivity {
+    /// It reports background work, and answers whether such work runs;
+    /// `None` can't say now.
+    fn background_work(runs: Option<bool>) -> Self {
+        Self::Reports(Some(
+            crate::hmux_session_inspection::AgentActivityEvidence {
+                background_work: runs,
+                ..Default::default()
+            },
+        ))
+    }
 }
 
 impl HostingChatRuntime {
@@ -337,6 +392,7 @@ impl HostingChatRuntime {
             session,
             binding,
             recorded_relay: None,
+            activity: ProviderActivity::Unreported,
         }
     }
 }
@@ -389,7 +445,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 
@@ -401,6 +457,31 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
         Option<AgentInteractionBindingV1>,
     > {
         Box::pin(async move { Ok((*session == self.session).then(|| self.binding.clone())) })
+    }
+
+    fn source_activity<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::hmux_session_inspection::AgentActivityEvidence>,
+    > {
+        let answer = match self.activity {
+            ProviderActivity::Unreported => {
+                Some(crate::hmux_session_inspection::AgentActivityEvidence {
+                    background_work: Some(true),
+                    ..Default::default()
+                })
+            }
+            ProviderActivity::Reports(activity) => activity,
+            ProviderActivity::Hangs => return Box::pin(std::future::pending()),
+        };
+        let exact = binding.same_runtime_authority(&self.binding);
+        Box::pin(async move { Ok(answer.filter(|_| exact)) })
+    }
+
+    fn reports_background_work(&self) -> bool {
+        !matches!(self.activity, ProviderActivity::Unreported)
     }
 
     fn recorded_relay_session(&self, binding: &AgentInteractionBindingV1) -> Option<String> {
@@ -489,8 +570,13 @@ impl structured_provider_runtime::StructuredProviderRuntime for CountingStructur
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async {
+            Ok(crate::structured_provider_runtime::StructuredStop::new(
+                ManagedStopOutcome::AlreadyExited,
+                None,
+            ))
+        })
     }
 }
 
@@ -551,7 +637,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BusyStructuredRu
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
         let stop_error = self.stop_error;
         Box::pin(async move {
@@ -562,7 +648,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BusyStructuredRu
                         "busy_structured_runtime_source_busy",
                     ),
                 ),
-                None => Ok(()),
+                None => Ok(crate::structured_provider_runtime::StructuredStop::fixture()),
             }
         })
     }
@@ -674,8 +760,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for RepairableReplac
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -861,8 +947,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -1524,9 +1610,11 @@ async fn fixture_with_source_launch_authority(
         workflow_lock: Mutex::new(()),
         agent_manager_lock: Mutex::new(()),
         request_slots: Arc::new(Semaphore::new(1)),
+        stop_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
+        replacement: Default::default(),
         shutdown: Notify::new(),
     };
     (
@@ -1824,9 +1912,11 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         workflow_lock: Mutex::new(()),
         agent_manager_lock: Mutex::new(()),
         request_slots: Arc::new(Semaphore::new(1)),
+        stop_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
+        replacement: Default::default(),
         shutdown: Notify::new(),
     };
     (
@@ -2995,17 +3085,58 @@ async fn selected_native_runtime_binding_only_accepts_its_current_authority() {
     assert_eq!(authority.binding.binding_generation, 1);
 }
 
+fn framed(value: &impl serde::Serialize) -> Vec<u8> {
+    let payload = serde_json::to_vec(value).unwrap();
+    let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+    frame.extend_from_slice(&payload);
+    frame
+}
+
+fn decode_frames<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Vec<T> {
+    let mut remaining = bytes;
+    let mut decoded = Vec::new();
+    while !remaining.is_empty() {
+        let length = u32::from_be_bytes(remaining[..4].try_into().unwrap()) as usize;
+        decoded.push(serde_json::from_slice(&remaining[4..4 + length]).unwrap());
+        remaining = &remaining[4 + length..];
+    }
+    decoded
+}
+
 /// A fake `hmux-runtime` that answers a managed stop reconcile with the frame
 /// in `reconcile` and a managed stop with the frame in `stopped`, appending one
 /// `x` to `stop_calls` per stop. Each broker reads its whole request before it
 /// answers: one that exits first breaks the client's request write, which reads
 /// as an unknown stop outcome, so the stop runs again.
 fn fake_stop_runtime_script(reconcile: &Path, stop_calls: &Path, stopped: &Path) -> String {
+    let replies = fake_stop_runtime_replies(reconcile, stop_calls, stopped, stopped);
+    format!("#!/bin/sh\n{replies}")
+}
+
+/// Records the request frames beside the call count. A rejected first
+/// stop can be followed by a new request with a different fence.
+fn fake_stop_runtime_replies(
+    reconcile: &Path,
+    stop_calls: &Path,
+    first: &Path,
+    later: &Path,
+) -> String {
     format!(
-        "#!/bin/sh\ncase \"${{2:-}}\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat >/dev/null; cat '{}';;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) cat >/dev/null; printf x >> '{}'; cat '{}';;\n  *) exit 64;;\nesac\n",
-        reconcile.display(),
-        stop_calls.display(),
-        stopped.display(),
+        r#"case "$2" in
+  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat >/dev/null; exec cat '{reconcile}' ;;
+  {MANAGED_STOP_BROKER_SUBCOMMAND})
+    cat >> '{requests}'
+    if [ -s '{calls}' ]; then reply='{later}'; else reply='{first}'; fi
+    printf x >> '{calls}'
+    exec cat "$reply" ;;
+  *) exit 64 ;;
+esac
+"#,
+        reconcile = reconcile.display(),
+        requests = stop_calls.with_extension("requests").display(),
+        calls = stop_calls.display(),
+        first = first.display(),
+        later = later.display(),
     )
 }
 
@@ -3276,16 +3407,10 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         "fixture has no prior stop",
     );
     let completed_response = ManagedStopBrokerResponse::Completed(Box::new(stop_receipt));
-    let payload = serde_json::to_vec(&reconcile_response).unwrap();
-    let mut encoded = (payload.len() as u32).to_be_bytes().to_vec();
-    encoded.extend_from_slice(&payload);
     let reconcile_response_path = root.path().join("stop-reconcile-response.bin");
-    fs::write(&reconcile_response_path, encoded).unwrap();
-    let payload = serde_json::to_vec(&completed_response).unwrap();
-    let mut encoded = (payload.len() as u32).to_be_bytes().to_vec();
-    encoded.extend_from_slice(&payload);
+    fs::write(&reconcile_response_path, framed(&reconcile_response)).unwrap();
     let completed_response_path = root.path().join("stop-completed-response.bin");
-    fs::write(&completed_response_path, encoded).unwrap();
+    fs::write(&completed_response_path, framed(&completed_response)).unwrap();
     let stop_calls_path = root.path().join("stop-calls");
     let hmux_runtime = state.hmux_identity.runtime_executable_path.clone();
     write_fixture_executable(
@@ -3324,6 +3449,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: Some(AgentExecutionProfileV1::CredentialReference {
             reference_id: registered.reference_id.clone(),
             credential_generation: Some(registered.credential_generation.clone()),
@@ -3341,6 +3467,17 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     );
     assert!(launcher.requests().is_empty());
     assert!(!stop_calls_path.exists());
+    // The target login is prepared before the switch is admitted, so its
+    // refusal journals nothing: an admitted switch would wait for the login
+    // and then go on by itself (#2662).
+    assert!(
+        state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let applied = agent_runtime_transition_apply::apply(&state, attempt_id, apply_body)
         .await
@@ -3455,6 +3592,58 @@ fn make_fixture_mutation_authority(state: &mut ServiceState) {
     state.descriptor.hmux_discovery_inode = Some(state.hmux_identity.discovery_inode.clone());
     write_descriptor(&state.canonical_descriptor_path, &state.descriptor).unwrap();
     assert!(state.is_mutation_authority());
+}
+
+// A CLI from before #2455 drops the replacement intent once the source went
+// silent, and one that acknowledged the stop and then hung is silent too
+// (#1995). So the backend that took its place sees for itself that it is gone.
+#[tokio::test]
+async fn a_backend_takes_authority_only_once_the_one_it_replaced_is_gone() {
+    let (_root, mut state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let root = state
+        .canonical_descriptor_path
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let source = "local-v1-22222222222222222222222222222222";
+    let running = generation_lock::acquire(&root, source).unwrap();
+    state.descriptor.activation_source_generation = Some(source.into());
+    write_descriptor(&state.canonical_descriptor_path, &state.descriptor).unwrap();
+    assert!(!state.is_mutation_authority());
+
+    drop(running);
+    // A test that starts a process now holds the lock on for a moment.
+    tokio::time::timeout(Duration::from_secs(10), state.wait_for_mutation_authority())
+        .await
+        .expect("the one it replaced is gone");
+    // That is settled: nothing serves a generation again that was replaced.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let _again = loop {
+        match generation_lock::acquire(&root, source) {
+            Ok(again) => break again,
+            Err(error) => assert!(std::time::Instant::now() < deadline, "{error}"),
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert!(state.is_mutation_authority());
+}
+
+// Work that never ends may hold every request slot. Without one of its own, a
+// stop would be refused for good, and no newer backend could take over (#1995).
+#[tokio::test]
+async fn a_busy_backend_can_still_be_stopped_and_one_without_authority_says_whose_data_it_has() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    assert!(!state.is_mutation_authority());
+    let admit = |operation| state.admit_request(operation, state.slots_for(operation));
+    let busy = admit("backend.scope").unwrap();
+    assert_eq!(admit("backend.ping").unwrap_err().code, "backend_busy");
+    assert!(admit("backend.shutdown").is_ok());
+    drop(busy);
+    assert_eq!(
+        admit("agent_checkpoint.read").unwrap_err().code,
+        "recovering"
+    );
 }
 
 async fn request_over_test_connection(
@@ -3586,12 +3775,32 @@ async fn initialize_structured_source_on_model(
     provider_conversation_ref: Option<&str>,
     model: Option<&str>,
 ) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
+    initialize_structured_source_on_account(
+        state,
+        agent_id,
+        provider_id,
+        provider_conversation_ref,
+        model,
+        AgentExecutionProfileV1::ProviderDefault,
+    )
+    .await
+}
+
+/// A Chat source on `execution_profile`'s account.
+async fn initialize_structured_source_on_account(
+    state: &ServiceState,
+    agent_id: AgentIdV1,
+    provider_id: ProviderIdV1,
+    provider_conversation_ref: Option<&str>,
+    model: Option<&str>,
+    execution_profile: AgentExecutionProfileV1,
+) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
     let source = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent_id.clone(),
         provider_id: provider_id.clone(),
         interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        execution_profile: execution_profile.clone(),
         permission_mode: ProviderPermissionModeV1::Default,
         model: model.map(|model| dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
         effort: None,
@@ -3609,7 +3818,7 @@ async fn initialize_structured_source_on_model(
         interaction_session_id: AgentInteractionSessionIdV1::new("interaction-retained").unwrap(),
         agent_id: agent_id.clone(),
         provider_id: provider_id.clone(),
-        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        execution_profile,
         provider_conversation_ref: provider_conversation_ref.map(str::to_owned),
         runtime: AgentProviderRuntimeFenceV1 {
             runtime_generation: "runtime-retained".into(),
@@ -3652,6 +3861,7 @@ async fn admit_structured_to_native_transition(state: &ServiceState) -> (AgentId
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -3725,6 +3935,7 @@ async fn admit_structured_credential_transition(
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -3932,6 +4143,7 @@ async fn native_transition_converges_a_missing_conversation_from_exact_hmux_iden
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
         },
@@ -4162,6 +4374,7 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4375,6 +4588,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4384,7 +4598,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
         .unwrap();
     assert!(matches!(
         outcome,
-        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
     ));
     assert_eq!(
         fs::read_to_string(hmux_runtime.with_extension("stop-count")).unwrap(),
@@ -4473,6 +4687,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             workspace_move: None,
             requested_at_ms: 21,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4500,7 +4715,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
         "explicit discard must reach the exact Hmux stop boundary"
     );
     match discard_result {
-        Ok(agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained) => {
+        Ok(agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)) => {
             panic!("explicit discard unexpectedly retained the exact source")
         }
         Ok(agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)) => {
@@ -4704,6 +4919,7 @@ async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup(
         workspace_move: None,
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     // As in production, the Agent's lock keeps recovery, which rescans on its
     // own interval, off the journal until the target is recorded.

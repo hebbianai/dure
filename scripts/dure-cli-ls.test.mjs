@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -8,7 +7,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   hmuxSession,
@@ -16,9 +14,10 @@ import {
   installHmuxStub,
   installRemoteBackendFixture,
   runSessionCli,
+  runSessionCliAsync,
   writeRegistry,
 } from "./lib/dure-session-test-fixture.mjs";
-import { FUNCTIONAL_DEADLINE_MS, sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
+import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import { trustGatedNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
@@ -246,6 +245,20 @@ describe("dure ls canonical session projection", () => {
     expect(session.heldPrompts).toEqual({ count: 3, sinceMs });
     expect(session.fieldSources.heldPrompts).toBe("hmux_host");
     expect(session.runtime.agentRuntimeState.heldPrompts).toEqual({ count: 3, sinceMs });
+
+    const openedRoot = temporaryRoot();
+    const opened = installHmuxStub(openedRoot, [
+      hmuxSession(1, {
+        agentRuntimeState: {
+          ...held("running"),
+          held_prompts: { count: "3", since_unix_ms: String(sinceMs), opened_by_enter: true },
+        },
+      }),
+    ], {
+      capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"],
+    });
+    expect(JSON.parse(runSessionCli(openedRoot, opened, ["ls", "--json"]).stdout).sessions[0].heldPrompts)
+      .toEqual({ count: 3, sinceMs, openedByEnter: true });
 
     const malformedRoot = temporaryRoot();
     const malformed = installHmuxStub(malformedRoot, [
@@ -865,11 +878,17 @@ describe("dure ls canonical session projection", () => {
 describe("dure ls --all-backends", () => {
   const DOWN_HOST = "down.example.test";
 
-  function installBackends(root, sessions, { unreachableHosts = [], options = {} } = {}) {
-    const remote = installRemoteBackendFixture(root, sessions, { unreachableHosts, ...options });
+  /** Two backends, or with `oneBackend` one that two profiles reach. */
+  function installBackends(root, sessions, { unreachableHosts = [], oneBackend = false, options = {} } = {}) {
+    const second = oneBackend ? "remote-generation-1" : "remote-generation-2";
+    const remote = installRemoteBackendFixture(root, sessions, {
+      unreachableHosts,
+      generations: { [DOWN_HOST]: second },
+      ...options,
+    });
     const profiles = [
       sshBackendProfile({ id: "remote-build", defaultProfile: true }),
-      sshBackendProfile({ id: "remote-down", host: DOWN_HOST }),
+      sshBackendProfile({ id: "remote-down", host: DOWN_HOST, generation: second }),
     ];
     writeFileSync(
       join(root, "backend-profiles.json"),
@@ -952,6 +971,101 @@ describe("dure ls --all-backends", () => {
       ["remote-build", "session-1"],
       ["remote-down", "session-1"],
     ]);
+  });
+
+  it("lists a backend that two profiles reach once, and names the other profile (#2498)", () => {
+    const root = temporaryRoot();
+    const environment = installBackends(root, [hmuxSession()], { oneBackend: true });
+    const list = (...options) => runSessionCli(root, unusedHmux(root), ["ls", "--all-backends", ...options], environment);
+
+    const result = list("--json");
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report).toMatchObject({ complete: true, partial: false, inventoryComplete: true });
+    expect(report.sessions.map((session) => [session.backendProfileId, session.sessionId])).toEqual([
+      ["remote-build", "session-1"],
+    ]);
+    expect(report.backends.map((backend) => [backend.backendProfileId, backend.status, backend.sameBackendAs])).toEqual([
+      ["remote-build", "ok", undefined],
+      ["remote-down", "ok", "remote-build"],
+    ]);
+    expect(list().stdout.trim().split("\n").slice(1)).toEqual([
+      expect.stringMatching(/^remote-build\tsession-1\t/),
+      "Backend remote-down is the same backend as remote-build: its agents are listed once.",
+    ]);
+  });
+
+  it("says nothing of a backend's other profile when no backend has an agent (#2498)", () => {
+    const root = temporaryRoot();
+    const environment = installBackends(root, [], { oneBackend: true });
+    expect(runSessionCli(root, unusedHmux(root), ["ls", "--all-backends"], environment).stdout.trim())
+      .toBe("No Dure sessions.");
+  });
+
+  /** The listing over profiles that all expect one generation, each with the
+   * rows its backend answers and the host keys it pins. `agentOn` is the profile
+   * this computer knows `session-1`'s Agent by. */
+  async function listing(backends, { agentOn } = {}) {
+    const by = (id) => backends.find((backend) => backend.id === id);
+    return collectAllBackendsSessionQuery({
+      query: {
+        action: "list",
+        registry: agentOn === undefined ? undefined : {
+          state: "available", clientId: "client", updatedAtMs: Date.now(),
+          agents: [{ id: "agent-1", name: "Reviewer", runtimeBinding: { runtime: "hmux_managed_v1", source: "ssh",
+            hostId: agentOn, sessionId: "session-1", workspaceId: "workspace-1" } }],
+        },
+        requestBackend: async ({ id }) => ({
+          backend: { id: "remote-backend", generation: "one" },
+          result: { schemaVersion: 1, complete: true, sessions: by(id).sessions,
+            ...(by(id).omitted ? { truncation: { items: true, omittedCount: by(id).omitted } } : {}) },
+        }),
+      },
+      collect: collectSessionQuery,
+      loadCatalog: () => ({ profiles: backends.map(({ id }) => sshBackendProfile({ id })) }),
+      resolveBackend: async (id) => ({ profile: sshBackendProfile({ id }), transportOptions: {} }),
+      hostKeysOf: ({ id }) => by(id).keys,
+    });
+  }
+  const rowsOf = (report) => report.sessions.map((session) => [session.backendProfileId, session.sessionId]);
+  const ONE = ["ssh-ed25519 one"];
+
+  it("folds no rows of a server that only claims to be the backend, or whose keys can't be named (#2498)", async () => {
+    for (const keys of [["ssh-ed25519 its-own"], [...ONE, "ssh-ed25519 its-own"], [], null]) {
+      const report = await listing([
+        { id: "remote-claims", keys, sessions: [hmuxSession(1, { lifecycle: "exited", health: "exited" })] },
+        { id: "remote-build", keys: ONE, sessions: [hmuxSession()] },
+      ]);
+      expect(rowsOf(report), String(keys)).toEqual([["remote-claims", "session-1"], ["remote-build", "session-1"]]);
+      expect(report.backends.some((backend) => backend.sameBackendAs)).toBe(false);
+    }
+  });
+
+  it("lists every Session one of three profiles answered with, once (#2498)", async () => {
+    const report = await listing([
+      { id: "a", keys: ONE, sessions: [hmuxSession()] },
+      { id: "b", keys: ONE, sessions: [hmuxSession(), hmuxSession(2)] },
+      { id: "c", keys: ONE, sessions: [hmuxSession(2), hmuxSession(3)] },
+    ]);
+    expect(rowsOf(report)).toEqual([["a", "session-1"], ["b", "session-2"], ["c", "session-3"]]);
+    expect(report.backends.map((backend) => backend.sameBackendAs)).toEqual([undefined, "a", "a"]);
+  });
+
+  it("keeps the row that names the Agent, whichever profile this computer knows it by (#2498)", async () => {
+    const sessions = [hmuxSession(), hmuxSession(2)];
+    const both = [{ id: "a", keys: ONE, sessions }, { id: "b", keys: ONE, sessions }];
+    expect(rowsOf(await listing(both, { agentOn: "b" }))).toEqual([["a", "session-2"], ["b", "session-1"]]);
+    expect(rowsOf(await listing(both, { agentOn: "a" }))).toEqual([["a", "session-1"], ["a", "session-2"]]);
+  });
+
+  it("goes by the answer that left nothing out (#2498)", async () => {
+    const report = await listing([
+      { id: "a", keys: ONE, sessions: [hmuxSession()], omitted: 1 },
+      { id: "b", keys: ONE, sessions: [hmuxSession(), hmuxSession(2)] },
+    ]);
+    expect(report.backends.map((backend) => backend.sameBackendAs)).toEqual(["b", undefined]);
+    expect(report).toMatchObject({ truncation: { items: false, omittedCount: 0 }, inventoryComplete: true });
+    expect(rowsOf(report)).toEqual([["b", "session-1"], ["b", "session-2"]]);
   });
 
   it("fails without claiming there are no sessions when every backend is unreachable", () => {
@@ -1206,23 +1320,6 @@ function requestedOperations(remote) {
 
 function rowOf(stdout, sessionId) {
   return stdout.trim().split("\n").find((line) => line.startsWith(`${sessionId}\t`)).split("\t");
-}
-
-// The listing must not block this process: the backend answers from here.
-function runSessionCliAsync(root, hmux, args) {
-  const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath,
-      [cliPath, ...args, "--deadline-ms", String(FUNCTIONAL_DEADLINE_MS)], {
-        env: { PATH: process.env.PATH, DURE_APP_CHANNEL: "stable", DURE_HOME: root, DURE_HMUX_BIN: hmux },
-      });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", reject);
-    child.on("close", (status) => resolve({ status, stdout, stderr }));
-  });
 }
 
 function localAgent(id) {
@@ -1644,6 +1741,8 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       activity: "working",
       attention: "none",
       attentionId: null,
+      turnFailure: null,
+      limitResetsAtMs: null,
       turnCompletedSequence: "4",
       accountReference: "acc-chat",
     });
@@ -1690,6 +1789,92 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
     const row = rowOf(table.stdout, "session-2");
     expect([row[ACTIVITY], row[ACCOUNT]]).toEqual(["approval_required", "provider_default"]);
+  });
+
+  it("says that a Chat agent stopped at its provider's limit and when the limit resets (#2672)", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    // Two hours and ten minutes ahead, and half a minute for the run itself.
+    const resetsAtMs = Date.now() + (2 * 60 + 10) * 60_000 + 30_000;
+    const failed = (index, overrides) => hmuxSession(index, {
+      provider_id: "claude",
+      chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, activity: "waiting", attention: "error",
+        attentionId: `failed-${index}`, ...overrides }),
+    });
+    const remote = installRemoteBackendFixture(root, [
+      failed(1, { turnFailure: "rate_limit", limitResetsAtMs: resetsAtMs }),
+      // Recovery continues this one, which its own wait says.
+      failed(2, { turnFailure: "rate_limit", limitResetsAtMs: resetsAtMs }),
+      failed(3, { turnFailure: "usage_limit", limitResetsAtMs: 1 }),
+      // No reset anything names, another failure, and a backend that predates both.
+      failed(4, { turnFailure: "rate_limit" }),
+      failed(5, { turnFailure: "context_window_exceeded" }),
+      failed(6, {}),
+      // A reason or reset this client can't read, and one beside no error.
+      failed(7, { turnFailure: "quota_v9", limitResetsAtMs: "soon" }),
+      failed(8, { attention: "none", attentionId: undefined, turnFailure: "rate_limit", limitResetsAtMs: resetsAtMs }),
+    ], {
+      capabilities: [...SESSION_CAPABILITIES, RECOVERY_WAITS_CAPABILITY],
+      results: {
+        "agent_recovery.waits": { schemaVersion: 1, waits: [
+          { agentId: "agent-chat-2", attemptId: "attempt-2", resumeAtMs: resetsAtMs },
+        ] },
+      },
+    });
+    const env = remoteEnvironment(root, remote);
+
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const shown = [1, 2, 3, 4, 5, 6, 7, 8].map((index) => {
+      const row = rowOf(table.stdout, `session-${index}`);
+      return [row[ACTIVITY], row.at(-1)];
+    });
+    expect(shown).toEqual([
+      ["error:rate_limit", "no, limit resets in 2h 10m"],
+      ["error:rate_limit", "in 2h 10m"],
+      ["error:usage_limit", "no, limit has reset"],
+      ["error:rate_limit", "-"],
+      ["error:context_window_exceeded", "-"],
+      ["error", "-"],
+      ["error", "-"],
+      ["waiting", "-"],
+    ]);
+    expect(JSON.parse(json.stdout).sessions.map(({ chatRuntime: chat }) => [chat.turnFailure, chat.limitResetsAtMs]))
+      .toEqual([
+        ["rate_limit", resetsAtMs], ["rate_limit", resetsAtMs], ["usage_limit", 1], ["rate_limit", null],
+        ["context_window_exceeded", null], [null, null], [null, null], [null, null],
+      ]);
+  });
+
+  it("shows a Chat agent's background work after its turn as a terminal agent's (#2723)", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const chat = (index, overrides) => hmuxSession(index, {
+      provider_id: "claude", agentRuntimeState: hostWaiting,
+      chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, ...overrides }),
+    });
+    const remote = installRemoteBackendFixture(root, [
+      chat(1, { backgroundWork: true }),
+      // Its provider says nothing runs, it can't say, or the backend predates the field.
+      chat(2, { activity: "waiting", backgroundWork: false }),
+      chat(3, { activity: "waiting" }),
+      // Background work rides only beside working, as on a terminal row.
+      chat(4, { activity: "waiting", backgroundWork: true }),
+      chat(5, { backgroundWork: "yes" }),
+    ]);
+    const env = remoteEnvironment(root, remote);
+
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    expect([1, 2, 3, 4, 5].map((index) => rowOf(table.stdout, `session-${index}`)[ACTIVITY]))
+      .toEqual(["waiting+background", "waiting", "waiting", "waiting", "working"]);
+    expect(JSON.parse(json.stdout).sessions.map(({ chatRuntime: chat }) => [chat.activity, chat.backgroundWork]))
+      .toEqual([["working", true], ["waiting", false], ["waiting", undefined], ["waiting", undefined],
+        ["working", undefined]]);
   });
 
   it("keeps the Host's state when the Chat runtime is malformed or the Session is not live", () => {
@@ -1822,5 +2007,127 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       collect: async () => ({ kind: "dure.sessions.error" }),
     });
     expect(failed).toEqual(sessions);
+  });
+});
+
+describe("dure ls and dure inspect say which Dure each session's Host runs (#2694)", () => {
+  const INSTALLED = "0.2.149+ee732dded90f";
+  const OLDER = "0.2.136+f384a6bb3981";
+
+  it("lists each Host's version and marks the live ones off the installed build", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [
+      hmuxSession(1, { host_build_version: OLDER }),
+      hmuxSession(2, { host_build_version: INSTALLED }),
+    ], { installedBuildId: INSTALLED });
+
+    const json = runSessionCli(root, hmux, ["ls", "--json"]);
+    const table = runSessionCli(root, hmux, ["ls"]);
+
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout).sessions.map((session) => [session.sessionId, session.hostBuild]))
+      .toEqual([
+        ["session-1", {
+          id: OLDER, version: "0.2.136", installedId: INSTALLED, installedVersion: "0.2.149", state: "older",
+        }],
+        ["session-2", {
+          id: INSTALLED, version: "0.2.149", installedId: INSTALLED, installedVersion: "0.2.149", state: "current",
+        }],
+      ]);
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const [header, ...rest] = table.stdout.trim().split("\n");
+    const host = header.split("\t").indexOf("HOST");
+    expect(rowOf(table.stdout, "session-1")[host]).toBe("0.2.136 (older)");
+    expect(rowOf(table.stdout, "session-2")[host]).toBe("0.2.149");
+    expect(rest).toContain(
+      "1 live session runs a Host other than the installed Dure 0.2.149 (HOST). " +
+        "A Host keeps the build it started with, and its bugs, until its session moves to a new Host. " +
+        "Preview moving an agent, between its turns where its backend can, " +
+          "and add --confirm-restart to do what the preview says: " +
+          "dure hmux rehost --name <project/agent>",
+    );
+  });
+
+  it("says nothing more when every live Host runs the installed build", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [
+      hmuxSession(1, { host_build_version: INSTALLED }),
+      // An exited session keeps no Host to move.
+      hmuxSession(2, {
+        host_build_version: OLDER, lifecycle: "exited", manifestLifecycle: "exited",
+        effectiveLifecycle: "exited", health: "exited", providerConversationIdentity: null,
+      }),
+    ], { installedBuildId: INSTALLED });
+
+    const table = runSessionCli(root, hmux, ["ls"]);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    expect(table.stdout).not.toContain("live session");
+  });
+
+  it.each([["inspect"], ["sessions", "show"]])("names the Agent to move through %j", (...command) => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, hmuxSession(1, { host_build_version: OLDER }), {
+      installedBuildId: INSTALLED,
+    });
+    writeRegistry(root, [{ ...localAgent("worker"), project: "dure" }]);
+
+    const json = runSessionCli(root, hmux, [...command, "session-1", "--workspace", "workspace-1", "--json"]);
+    const text = runSessionCli(root, hmux, [...command, "session-1", "--workspace", "workspace-1"]);
+
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout).session.hostBuild).toMatchObject({
+      version: "0.2.136", installedVersion: "0.2.149", state: "older",
+    });
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(0);
+    expect(text.stdout).toContain("\t0.2.136 (older)\t");
+    expect(text.stdout).toMatch(
+      /\n1 live session runs a Host other than the installed Dure 0\.2\.149 \(HOST\)\. .* Preview moving an agent, between its turns where its backend can, and add --confirm-restart to do what the preview says: dure hmux rehost --name dure\/worker\n/,
+    );
+  });
+
+  it("still inspects a session when Hmux does not name its installed build", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, hmuxSession(1, { host_build_version: OLDER }));
+
+    const json = runSessionCli(root, hmux, ["inspect", "session-1", "--workspace", "workspace-1", "--json"]);
+
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout).session.hostBuild).toMatchObject({
+      version: "0.2.136", installedId: null, state: "unknown",
+    });
+  });
+
+  it("gives a backend's rows their Host version without guessing which build it installs", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const remote = installRemoteBackendFixture(root, [hmuxSession(1, { host_build_version: OLDER })]);
+    const environment = remoteEnvironment(root, remote);
+
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], environment);
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], environment);
+
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout).sessions[0].hostBuild).toMatchObject({ version: "0.2.136", state: "unknown" });
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const host = table.stdout.split("\n")[0].split("\t").indexOf("HOST");
+    expect(rowOf(table.stdout, "session-1")[host]).toBe("0.2.136");
+    expect(table.stdout).not.toContain("live session");
+  });
+
+  it("marks this machine's rows in --all-backends when no backend is configured", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [hmuxSession(1, { host_build_version: OLDER })], {
+      installedBuildId: INSTALLED,
+    });
+
+    const table = runSessionCli(root, hmux, ["ls", "--all-backends"]);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const [header, row, ...notices] = table.stdout.trim().split("\n");
+    expect(row.split("\t")[header.split("\t").indexOf("HOST")]).toBe("0.2.136 (older)");
+    expect(notices).toContainEqual(
+      expect.stringMatching(/^1 live session runs a Host other than the installed Dure 0\.2\.149 \(HOST\)\./),
+    );
   });
 });

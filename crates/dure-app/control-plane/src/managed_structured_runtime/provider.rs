@@ -38,22 +38,20 @@ impl ManagedProviderKind {
         binding: &AgentInteractionBindingV1,
         endpoint: &Path,
         cwd: &Path,
-        expected_home: Option<&Path>,
+        login: AttachLogin<'_>,
         settings: &ProviderTurnSettings,
         service: Arc<AgentConversationService<S>>,
     ) -> Result<AttachedProviderConnection, Error> {
         match self {
             Self::Codex => {
                 crate::codex_structured_connection::attach(
-                    binding,
-                    endpoint,
-                    cwd,
-                    expected_home,
-                    settings,
-                    service,
+                    binding, endpoint, cwd, login, settings, service,
                 )
                 .await
             }
+            // OpenCode and Pi run only on their own default login
+            // (`credential_home`), which no attach checks and no launch can
+            // find failed, so nothing here differs for a stop.
             Self::Pi => {
                 crate::pi_timeline_bridge::attach(binding, endpoint, cwd, settings, service).await
             }
@@ -65,28 +63,48 @@ impl ManagedProviderKind {
     }
 }
 
+/// The program a Chat runtime starts: a name looked up on the backend's PATH,
+/// or an absolute path. It is looked up for each use and never kept, because
+/// people install and upgrade a provider while the backend runs, and an
+/// upgrade can delete the versioned directory an earlier lookup found.
 #[derive(Clone, Debug)]
 pub(crate) struct ManagedProviderExecutable {
     pub(crate) kind: ManagedProviderKind,
-    pub(crate) executable: Option<PathBuf>,
+    program: PathBuf,
 }
 
 impl ManagedProviderExecutable {
-    pub(crate) fn new(kind: ManagedProviderKind, executable: Option<PathBuf>) -> Self {
-        Self { kind, executable }
+    pub(crate) fn new(kind: ManagedProviderKind, program: impl Into<PathBuf>) -> Self {
+        Self {
+            kind,
+            program: program.into(),
+        }
     }
 
-    pub(super) fn resolve(self) -> Result<Self, Error> {
-        let executable = self
-            .executable
-            .map(|path| exact_executable(&path))
-            .transpose()?;
-        Ok(Self {
-            kind: self.kind,
-            executable: match self.kind {
-                ManagedProviderKind::Codex => executable.map(|path| preferred_native_codex(&path)),
-                ManagedProviderKind::OpenCode | ManagedProviderKind::Pi => executable,
-            },
+    /// A provider this host does not have.
+    #[cfg(test)]
+    pub(crate) fn missing(kind: ManagedProviderKind) -> Self {
+        Self::new(kind, "/dure-test-missing-provider")
+    }
+
+    /// The program as it is installed now, checked through its resolved file.
+    /// The path is where it was found, which an upgrade keeps, so a create
+    /// that is retried after one still asks for the same command.
+    pub(super) fn current(&self) -> Result<PathBuf, Error> {
+        self.lookup().ok_or_else(|| {
+            unavailable().with_detail(Some(format!(
+                "{} executable is unavailable",
+                self.kind.id()
+            )))
+        })
+    }
+
+    fn lookup(&self) -> Option<PathBuf> {
+        let found = crate::resolve_provider_executable(self.program.to_str()?).ok()?;
+        let resolved = exact_executable(&found).ok()?;
+        Some(match self.kind {
+            ManagedProviderKind::Codex => native_codex(&resolved).unwrap_or(found),
+            ManagedProviderKind::OpenCode | ManagedProviderKind::Pi => found,
         })
     }
 
@@ -97,7 +115,7 @@ impl ManagedProviderExecutable {
         binding: &AgentInteractionBindingV1,
         settings: &ProviderTurnSettings,
     ) -> Result<Vec<String>, Error> {
-        let executable = self.executable.as_ref().ok_or_else(unavailable)?;
+        let executable = self.current()?;
         let mut command = vec![launcher.to_string_lossy().into_owned()];
         match self.kind {
             ManagedProviderKind::Codex => command.extend([
@@ -160,17 +178,16 @@ impl ManagedProviderExecutable {
     }
 }
 
-pub(super) fn preferred_native_codex(wrapper: &Path) -> PathBuf {
-    if wrapper.file_name().and_then(|name| name.to_str()) != Some("codex.js") {
-        return wrapper.to_path_buf();
+/// The program npm's `codex.js` starts, when `wrapper` is that script and the
+/// program is installed beside it.
+pub(super) fn native_codex(wrapper: &Path) -> Option<PathBuf> {
+    if wrapper.file_name()? != "codex.js" {
+        return None;
     }
-    let Some(package_root) = wrapper.parent().and_then(Path::parent) else {
-        return wrapper.to_path_buf();
-    };
-    let Some((package, target)) = native_codex_package() else {
-        return wrapper.to_path_buf();
-    };
-    let candidate = package_root
+    let (package, target) = native_codex_package()?;
+    let candidate = wrapper
+        .parent()?
+        .parent()?
         .join("node_modules")
         .join("@openai")
         .join(package)
@@ -178,7 +195,7 @@ pub(super) fn preferred_native_codex(wrapper: &Path) -> PathBuf {
         .join(target)
         .join("bin")
         .join("codex");
-    exact_executable(&candidate).unwrap_or_else(|_| wrapper.to_path_buf())
+    exact_executable(&candidate).ok()
 }
 
 fn native_codex_package() -> Option<(&'static str, &'static str)> {

@@ -46,7 +46,7 @@ async fn real_codex_task_continues_through_the_slack_adapter() {
             "slack-live-qa",
             ManagedProviderExecutable::new(
                 ManagedProviderKind::Codex,
-                Some(required_executable("DURE_CODEX_BIN")),
+                required_executable("DURE_CODEX_BIN"),
             ),
             required_executable("DURE_PROVIDER_LAUNCHER_BIN"),
             required_executable("DURE_HMUX_RUNTIME_BIN"),
@@ -115,7 +115,10 @@ async fn real_codex_task_continues_through_the_slack_adapter() {
         .await
         .unwrap()
         .unwrap();
-    assert!(manager.stop_binding(&current, false).await.unwrap());
+    assert_eq!(
+        manager.stop_binding(&current, false).await.unwrap().outcome,
+        hmux_client::ManagedStopOutcome::Stopped
+    );
     wait_for_descriptor_absence(&descriptors);
     println!("slack-real-conversation: owned runtime stopped");
     assert!(

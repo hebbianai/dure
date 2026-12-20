@@ -14,34 +14,19 @@ describe("durable projection references", () => {
 			sessionId: "session-old",
 		});
 		const successor = { ...source, sessionId: "session-new" };
-		const project = {
-			id: "project-1",
-			name: "Project",
-			path: "/repo",
-			kind: "local" as const,
-			isRepo: true,
-		};
-		const removedProject = {
-			...project,
-			id: "project-removed",
-			name: "Removed",
-		};
 		const previous = durableProjectionReferences({
 			agents: [source],
-			projects: [project, removedProject],
 			sshHosts: [],
 			layouts: {},
 		});
 		const current = durableProjectionReferences({
 			agents: [successor],
-			projects: [project],
 			sshHosts: [],
 			layouts: {},
 		});
 
 		const removed = removedDurableProjectionReferences(previous, current);
 		expect([...removed.agentIds]).toEqual([source.id]);
-		expect([...removed.projectIds]).toEqual(["project-removed"]);
 		expect([...removed.sessionIds]).toEqual(["session-old"]);
 	});
 
@@ -51,16 +36,8 @@ describe("durable projection references", () => {
 			projectId: "project-removed",
 			sessionId: "session-removed",
 		});
-		const project = {
-			id: source.projectId,
-			name: "Project",
-			path: "/repo",
-			kind: "local" as const,
-			isRepo: true,
-		};
 		let state = {
 			agents: [source],
-			projects: [project],
 			sshHosts: [],
 			layouts: {},
 		};
@@ -69,7 +46,7 @@ describe("durable projection references", () => {
 		await rehydrateDurableProjectionRuntime({
 			current: () => state,
 			rehydrate: async () => {
-				state = { agents: [], projects: [], sshHosts: [], layouts: {} };
+				state = { agents: [], sshHosts: [], layouts: {} };
 			},
 			remove,
 		});
@@ -77,12 +54,11 @@ describe("durable projection references", () => {
 		expect(remove).toHaveBeenCalledOnce();
 		const [removed] = remove.mock.calls[0] ?? [];
 		expect([...removed.agentIds]).toEqual([source.id]);
-		expect([...removed.projectIds]).toEqual([source.projectId]);
 		expect([...removed.sessionIds]).toEqual([source.sessionId]);
 	});
 
 	it("cleans transaction-reported references absent from both local projections", async () => {
-		const state = { agents: [], projects: [], sshHosts: [], layouts: {} };
+		const state = { agents: [], sshHosts: [], layouts: {} };
 		const remove = vi.fn();
 
 		await rehydrateDurableProjectionRuntime({
@@ -90,7 +66,6 @@ describe("durable projection references", () => {
 			rehydrate: async () => {},
 			additionalDepartures: {
 				agentIds: new Set(["agent-removed"]),
-				projectIds: new Set(["project-removed"]),
 				sessionIds: new Set(["session-removed"]),
 			},
 			remove,
@@ -99,7 +74,6 @@ describe("durable projection references", () => {
 		expect(remove).toHaveBeenCalledOnce();
 		expect(remove.mock.calls[0]?.[0]).toMatchObject({
 			agentIds: new Set(["agent-removed"]),
-			projectIds: new Set(["project-removed"]),
 			sessionIds: new Set(["session-removed"]),
 		});
 	});
@@ -115,7 +89,6 @@ describe("durable projection references", () => {
 		};
 		const previous = durableProjectionReferences({
 			agents: [],
-			projects: [],
 			sshHosts: [host],
 			layouts: {
 				"space-1": {
@@ -130,7 +103,6 @@ describe("durable projection references", () => {
 		});
 		const current = durableProjectionReferences({
 			agents: [],
-			projects: [],
 			sshHosts: [],
 			layouts: {
 				"space-1": {
@@ -157,13 +129,11 @@ describe("durable projection references", () => {
 		});
 		const previous = durableProjectionReferences({
 			agents: [],
-			projects: [],
 			sshHosts: [],
 			layouts: { "space-1": { panels: {} } },
 		});
 		const current = durableProjectionReferences({
 			agents: [added],
-			projects: [],
 			sshHosts: [],
 			layouts: {
 				"space-1": {
@@ -186,13 +156,11 @@ describe("durable projection references", () => {
 	it("requires projection when only the durable layout revision changes", () => {
 		const previous = durableProjectionReferences({
 			agents: [],
-			projects: [],
 			sshHosts: [],
 			layouts: { "space-1": { panels: {} } },
 		});
 		const current = durableProjectionReferences({
 			agents: [],
-			projects: [],
 			sshHosts: [],
 			layouts: {
 				"space-1": {

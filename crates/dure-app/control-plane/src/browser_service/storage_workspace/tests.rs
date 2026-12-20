@@ -47,9 +47,12 @@ async fn browser_without_a_workspace_uses_a_private_browsing_directory() {
             &json!({"kind":"create","operation_id":"create:personal"}),
         )
         .await;
-    // No engine is installed in this fixture. Workspace admission must succeed
-    // independently of an agent workspace before reaching that boundary.
-    assert_eq!(result.unwrap_err().code, "browser_engine_not_installed");
+    // No engine is installed in this fixture, and not every computer can run
+    // one. Workspace admission must succeed independently of an agent
+    // workspace before reaching that boundary.
+    let boundary = crate::browser_engine::require_platform()
+        .map_or_else(|error| error.code, |()| "browser_engine_not_installed");
+    assert_eq!(result.unwrap_err().code, boundary);
     let workspace = store
         .workspace(&WorkspaceIdV1::new("workspace:dure-browser").unwrap())
         .await
@@ -69,7 +72,7 @@ async fn browser_without_a_workspace_uses_a_private_browsing_directory() {
             &json!({"kind":"create","operation_id":"create:personal-again"}),
         )
         .await;
-    assert_eq!(second.unwrap_err().code, "browser_engine_not_installed");
+    assert_eq!(second.unwrap_err().code, boundary);
     assert_eq!(
         store
             .workspace(&workspace.workspace_id)

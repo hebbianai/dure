@@ -21,7 +21,7 @@ fn device_numbers(descriptor: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn record_other_device_numbers(root: &Path) {
+pub(super) fn record_other_device_numbers(root: &Path) {
     let mut descriptor = descriptor_value(root);
     for pointer in DEVICE_NUMBERS {
         let device = descriptor.pointer_mut(pointer).unwrap();

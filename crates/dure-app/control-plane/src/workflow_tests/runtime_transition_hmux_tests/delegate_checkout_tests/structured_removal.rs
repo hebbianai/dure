@@ -69,6 +69,7 @@ async fn remove_chat_worker(source: RemovalSource) {
                 expected_operation_id: None,
                 source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
                 only_if_ended: false,
+                share_conversations: false,
                 target_execution_profile: None,
                 target_launch_selection: None,
             },
@@ -206,7 +207,7 @@ pub(super) fn install_structured_runtime(
         &fixture.state.descriptor.generation,
         ManagedProviderExecutable::new(
             ManagedProviderKind::Codex,
-            Some(env_executable("DURE_CODEX_APP_SERVER_FIXTURE_BIN")),
+            env_executable("DURE_CODEX_APP_SERVER_FIXTURE_BIN"),
         ),
         env_executable("DURE_QA_CONTROL_PLANE_BIN"),
         &fixture.state.hmux_identity.runtime_executable_path,
@@ -275,6 +276,7 @@ async fn park_failed_replacement(
             workspace_move: None,
             requested_at_ms: now_ms().unwrap(),
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();

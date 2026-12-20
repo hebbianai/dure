@@ -1236,6 +1236,15 @@ fn each_provider_reports_its_logins_organization_and_plan() {
         )
     );
     assert_eq!(
+        codex("promax", Some("promax")),
+        organization(
+            "workspace-promax",
+            None,
+            Some("promax"),
+            Some(ProviderOrganizationKindV1::Personal)
+        )
+    );
+    assert_eq!(
         codex("business", Some("business")),
         organization(
             "workspace-business",
@@ -1340,6 +1349,91 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
     fs::write(&login, b"fixture").unwrap();
     assert_eq!(observe_at(Some(&profile), &["acc-out"]).signed_in, None);
     assert_eq!(observe_at(None, &[]), ProviderLoginObservationV1::default());
+}
+
+/// #2859: the app can keep a login under an ID of its own that this backend
+/// never registered, as it does for one it added or one added by a name. The
+/// login's folder is the same for both, so a reading that names it is read.
+#[test]
+fn a_reading_is_the_logins_by_its_registered_id_or_its_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let application_home = home.join(".dure");
+    for (provider, file, reading) in [
+        (
+            "claude",
+            CLAUDE_USAGE_CHECK,
+            json!({"windows": [{"id": "w", "kind": "weekly", "model": null,
+                "usedPercent": 40.0, "resetsAt": NOW_S + 600}]}),
+        ),
+        (
+            "codex",
+            CODEX_USAGE_CACHE,
+            json!({"rateLimits": [{"limitId": "codex",
+                "usedPercentWeekly": 40.0, "weeklyResetsAt": NOW_S + 600}]}),
+        ),
+        (
+            "antigravity",
+            ANTIGRAVITY_USAGE_CHECK,
+            json!({"buckets": [{"id": "g", "name": "Quota", "group": "Gemini Models",
+                "window": "weekly", "usedPercent": 40.0, "resetsAt": NOW_S + 600}]}),
+        ),
+    ] {
+        let entry = |id: Value, folder: Value, captured_at: i64| {
+            let mut entry = reading.clone();
+            entry["credentialId"] = id;
+            entry["profileDirectoryName"] = folder;
+            entry["capturedAt"] = json!(captured_at);
+            entry["attemptedAt"] = json!(captured_at);
+            entry["error"] = Value::Null;
+            entry
+        };
+        let folder = |name: &str| format!("{provider}-{name}");
+        write(
+            &application_home.join(file),
+            &json!({"schemaVersion": 1, "snapshots": [
+                entry(json!("acc-app"), json!(folder("named")), NOW_S - 100),
+                // From an app that did not record the folder.
+                entry(json!("acc-earlier"), Value::Null, NOW_S - 200),
+                entry(json!("acc-both"), json!(folder("both")), NOW_S - 300),
+            ]}),
+        );
+        let captured_at = |name: &str, id: &str| {
+            let directory = application_home.join("accounts").join(folder(name));
+            observe(
+                provider,
+                &ProviderLoginLocationV1 {
+                    application_home: &application_home,
+                    platform_home: home,
+                    profile_directory: Some(&directory),
+                    reference_ids: &[id.to_owned()],
+                },
+                NOW_MS,
+            )
+            .usage
+            .captured_at_ms
+            .map(|at| NOW_S - at / 1000)
+        };
+        // Registered under its folder's name alone.
+        assert_eq!(
+            captured_at("named", &folder("named")),
+            Some(100),
+            "{provider}"
+        );
+        assert_eq!(
+            captured_at("earlier", "acc-earlier"),
+            Some(200),
+            "{provider}"
+        );
+        assert_eq!(captured_at("both", "acc-both"), Some(300), "{provider}");
+        // Another login's reading is never borrowed.
+        assert_eq!(captured_at("other", &folder("other")), None, "{provider}");
+        assert_eq!(
+            captured_at("earlier", &folder("earlier")),
+            None,
+            "{provider}"
+        );
+    }
 }
 
 /// #1925: a model's quota group is used up while one of its windows reads

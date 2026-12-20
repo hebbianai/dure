@@ -26,13 +26,16 @@ import {
   request,
   succeededNativeReceipt,
   loginGatedNativeReceipt,
+  loginRefusedStructuredReceipt,
   trustGatedNativeReceipt,
   succeededStructuredReceipt,
   worktree,
 } from "./fixtures/agent-spawn-receipts.mjs";
+import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { collectAgentRun } from "../cli/lib/agent-run.mjs";
+import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
+import { recordedStartupGate, stoppedAtStartupGate } from "../cli/lib/run-startup-gate.mjs";
 import {
   agentSpawnLaunchProjection,
   agentSpawnQueryExitCode,
@@ -263,8 +266,100 @@ describe("agent spawn query contract", () => {
       "provider_account_login_exposed\nThe account's sign-in can be read by other users of this computer, so " +
       "Dure won't start the provider with it. Sign the account in again with dure accounts add, or remove it " +
       "with dure accounts remove.");
+    expect(refused("credential_overlay_unwritable")).toContain("Dure couldn't write the account's settings files.");
+    expect(refused("credential_overlay_home_unreadable")).toContain("settings file has a mistake in it");
+    expect(refused("credential_overlay_io")).toContain("read and enter");
+    expect(refused("credential_overlay_source_untrusted")).toContain("backend user owns them");
     expect(refused("provider_credential_profile_unavailable")).toBe("Dure agent spawn unavailable: " +
       "provider_credential_profile_unavailable\nthe backend rejected the request");
+  });
+
+  it.each(["credential_overlay_wrong_type", "credential_overlay_wrong_target"])(
+    "explains a blocked account in text and JSON for %s", async (code) => {
+      const report = await collectAgentSpawnQuery({
+        action: "status",
+        idempotencyKey: "spawn-request-1",
+        backend: { profile: profile() },
+        requestBackend: async () => {
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: { code, message: "private locator" },
+          });
+        },
+      });
+      expect(report.error.remoteCode).toBe(code);
+      expect(report.error.message).toContain("dure accounts add PROVIDER --name NEW_NAME");
+      expect(report.error.message).toContain("Leave it intact");
+      expect(report.error.message).toContain("omit --idempotency-key or use a new key");
+      expect(formatAgentSpawnQuery(report)).toContain(report.error.message);
+      expect(JSON.stringify(report)).not.toContain("private locator");
+    },
+  );
+
+  describe("a chat Run whose Codex login is not usable", () => {
+    const stopped = async (value) => collectAgentSpawnQuery({
+      action: "status",
+      operationId: value.operationId,
+      backend: { profile: profile(), transportOptions: {} },
+      requestBackend: async () => backendResult({ schemaVersion: 1, receipt: value }),
+    });
+    const said = (report) => {
+      const text = formatAgentRun(report);
+      const [rows, guidance] = text.split("error\tcodex_app_server_credential_unavailable\n");
+      expect(rows).toContain("state\tretry_required");
+      return guidance;
+    };
+
+    it("says it used the default login, and how to start on another account or keep the Run", async () => {
+      const report = await stopped(loginRefusedStructuredReceipt());
+      expect(said(report)).toBe(
+        "codex's default login isn't signed in on backend remote-a, or its sign-in expired. A Run uses that " +
+          "login unless --account or the app selects another one.\n" +
+          "To start on another account, run the command again with --account ACCOUNT, a new --idempotency-key " +
+          "and, because this Run made the branch agent/codex-1, another --worktree name " +
+          "(or --branch, if you named the branch). " +
+          "dure accounts list codex --backend remote-a shows the accounts.\n" +
+          "To keep this Run, sign in on that host with codex login --device-auth, then run the same command with " +
+          "--idempotency-key spawn-request-1.",
+      );
+      expect(runReceiptSummary(report).error).toEqual({
+        stage: "structured_launch",
+        code: "codex_app_server_credential_unavailable",
+        detail: null,
+        message: said(report),
+      });
+    });
+
+    it("asks for no new worktree name when the Run made none", async () => {
+      const value = loginRefusedStructuredReceipt();
+      value.plan.request.worktree = { kind: "project_root" };
+      const guidance = formatAgentRun({ ...(await stopped(loginRefusedStructuredReceipt())), receipt: value });
+      expect(guidance).toContain("with --account ACCOUNT and a new --idempotency-key. dure accounts list");
+      expect(guidance).not.toContain("--worktree");
+    });
+
+    it("names a registered account, and where its sign-in commands are", async () => {
+      const guidance = said(await stopped(loginRefusedStructuredReceipt(request(), {
+        kind: "credential_reference", reference_id: "codex-work", credential_generation: "generation-1",
+      })));
+      expect(guidance).toContain("codex account codex-work isn't signed in on backend remote-a, or its sign-in expired.\n");
+      expect(guidance).toContain("To keep this Run, sign that account in again (see dure accounts help), " +
+        "then run the same command with --idempotency-key spawn-request-1.");
+      expect(guidance).not.toContain("default login");
+      expect(guidance).not.toContain("codex login");
+    });
+
+    it("leaves the advice out of dure spawn, whose commands do not take it", async () => {
+      const report = await stopped(loginRefusedStructuredReceipt());
+      expect(formatAgentSpawnQuery(report).endsWith("error\tcodex_app_server_credential_unavailable")).toBe(true);
+    });
+
+    it("adds nothing to a Run that stopped for another reason", async () => {
+      const value = loginRefusedStructuredReceipt();
+      value.recovery.error_code = "codex_app_server_launch_failed";
+      const report = await stopped(value);
+      expect(formatAgentRun(report).endsWith("error\tcodex_app_server_launch_failed")).toBe(true);
+      expect(runReceiptSummary(report).error.message).toBeNull();
+    });
   });
 
   it("presents a completed structured Run through the provider-neutral client route", async () => {
@@ -402,9 +497,22 @@ describe("agent spawn query contract", () => {
     contradictory.completed[1].evidence.initial_prompt_accepted = true;
     expect((await status(contradictory)).kind).toBe("dure.agent_spawn.error");
 
+    // A gate a newer backend knows doesn't cost the whole receipt (#2613).
     const unknownGate = trustGatedNativeReceipt();
     unknownGate.completed[1].evidence.startup_gate.kind = "something_else";
+    const unknown = await status(unknownGate);
+    expect(unknown.kind).toBe("dure.agent_spawn.status");
+    expect(recordedStartupGate(unknownGate)).toBeNull();
+    expect(formatAgentSpawnQuery(unknown)).toContain("startup_gate\tsomething_else");
+    unknownGate.completed[1].evidence.startup_gate.kind = "not a gate";
     expect((await status(unknownGate)).kind).toBe("dure.agent_spawn.error");
+
+    // Codex's question about its hooks is named by the delivery it stopped.
+    const hookReview = trustGatedNativeReceipt();
+    delete hookReview.completed[1].evidence.startup_gate;
+    hookReview.recovery.error_code = "agent_spawn_prompt_behind_hook_review";
+    expect(formatAgentSpawnQuery(await status(hookReview))).toContain("error\tagent_spawn_prompt_behind_hook_review");
+    expect(stoppedAtStartupGate(hookReview)).toBe("hook_review");
 
     // Claude's one-time Code Mode question is a gate of its own (#2158).
     const codeMode = trustGatedNativeReceipt();
@@ -1584,6 +1692,7 @@ async function installUnreachableAppFixture(root, capabilities) {
 async function installClientControlFixture(
   root,
   {
+    reply,
     error: clientError = null,
     result: clientResult = null,
     interactionPreference,
@@ -1605,9 +1714,14 @@ async function installClientControlFixture(
         authorization: request.headers.authorization,
         body: JSON.parse(source),
       });
-      response.writeHead(clientError ? 409 : 200, {
+      const answer = reply?.(requests.at(-1));
+      response.writeHead(answer?.status ?? (clientError ? 409 : 200), {
         "Content-Type": "application/json",
       });
+      if (answer) {
+        response.end(JSON.stringify(answer.body));
+        return;
+      }
       if (request.url === "/agent/launch-preference" && interactionPreference !== undefined) {
         response.end(JSON.stringify({ ok: true, schemaVersion: 1, interactionPreference }));
         return;
@@ -2173,6 +2287,69 @@ describe("dure run and spawn CLI", () => {
     expect(replayedObservations[2].request.body.agentName).toBe(
       replayedObservations[0].request.body.agentName,
     );
+  });
+
+  it("starts once on the named account and lists the Run when the app answers again", async () => {
+    const root = temporaryRoot();
+    const { profile, socketPath } = managedLocalCatalog(root, [
+      "account_recovery.v1", "agent_spawn.preview.v2", "agent_spawn.apply", "agent_spawn.presentation_project.v1",
+    ], { backendId: "fixture" });
+    const applied = succeededNativeReceipt();
+    const backend = localBackendServer(profile, ({ operation, body }) => {
+      if (operation === "provider_recovery.get") {
+        return { schemaVersion: 1, profiles: [{ schemaVersion: 1, providerId: body.providerId,
+          referenceId: "work", credentialGeneration: "generation-2" }] };
+      }
+      if (operation === "agent_spawn.preview") {
+        const { includePresentationProject, ...intent } = body;
+        const preview = canonicalNativeReceipt(intent);
+        preview.plan.request.executionProfile = intent.executionProfile;
+        applied.plan = preview.plan;
+        const { projectId, rootId, repositoryId } = preview.plan.authority;
+        return { schemaVersion: 1, receipt: preview, ...(includePresentationProject
+          ? { presentationProject: { projectId, rootId, repositoryId, root } } : {}) };
+      }
+      return { schemaVersion: 1, receipt: applied };
+    });
+    const agents = [];
+    const app = await installClientControlFixture(root, {
+      capabilities: ["agent.launch_account_v1", "agent.launch_preference_v1", "agent.run_background_v1"],
+      reply({ url, body }) {
+        if (url === "/agent/launch-account" || url === "/agent/launch-preference") {
+          return { status: 504, body: { ok: false, error: {
+            code: "frontend_timeout", deliveryState: "claimed", message: "Dure claimed but did not complete the pane request",
+          } } };
+        }
+        if (url === "/agent/run-background") {
+          agents.push(body);
+          return { status: 200, body: { ok: true, agent: { agentId: body.agentId, sessionId: body.sessionId } } };
+        }
+      },
+    });
+    try {
+      await listen(backend.server, socketPath);
+      const result = await runCliAsync(root, [
+        "run", prompt, "--project", "dure", "--provider", "codex", "--account", "work", "--no-parent",
+        "--worktree", "codex-1", "--base-commit", "a".repeat(40), "--idempotency-key", "slow-app", "--json",
+      ], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery"),
+        HMUX_SESSION_ID: "source-session", HMUX_WORKSPACE_ID: "source-workspace" });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      const { summary, registration } = JSON.parse(result.stdout);
+      expect(summary).toMatchObject({ state: "succeeded", presentation: "opened" });
+      expect(registration.state).toBe("registered");
+      expect(backend.requests.map(({ operation }) => operation)).toEqual([
+        "provider_recovery.get", "agent_spawn.preview", "agent_spawn.apply",
+      ]);
+      const executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" };
+      expect(backend.requests[1].body).toMatchObject({ executionProfile, interactionPreference: "native_cli" });
+      expect(app.requests.map(({ url }) => url)).toEqual([
+        "/agent/launch-account", "/agent/launch-preference", "/agent/run-background", "/hmux/attach",
+      ]);
+      expect(agents).toMatchObject([{ agentId: summary.agentId, sessionId: summary.sessionId, executionProfile }]);
+    } finally {
+      await app.close();
+      await new Promise((resolve) => backend.server.close(resolve));
+    }
   });
 
   // #908: a running app whose listener closed every connection stopped each

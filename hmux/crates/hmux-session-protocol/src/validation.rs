@@ -718,6 +718,20 @@ fn validate_agent_runtime_state_projection(
     Ok(())
 }
 
+/// Whether a report without a completed turn may name one: the turn that a
+/// resumed conversation had ended with, in a report that says nothing else.
+fn names_resumed_turn(frame: &super::AgentStateReport) -> bool {
+    frame.activity == super::AgentRuntimeActivity::Waiting
+        && frame.attention == super::AgentRuntimeAttention::None
+        && !frame.identity_only
+        && !frame.background_work
+        && frame.causality.is_none()
+        && frame.progress.is_none()
+        && frame.conversation_identity.is_none()
+        && frame.startup_gate.is_none()
+        && frame.resolved_startup_gate.is_none()
+}
+
 fn validate_agent_state_report(
     frame: &super::AgentStateReport,
     limits: &FrameLimits,
@@ -744,7 +758,9 @@ fn validate_agent_state_report(
             limits.max_identifier_bytes,
             false,
         )?;
-        if !frame.turn_completed || !safe_opaque_identity(completion_id) {
+        if !(frame.turn_completed || names_resumed_turn(frame))
+            || !safe_opaque_identity(completion_id)
+        {
             return Err(inconsistent("agent_state_report.turn_completion_id"));
         }
     }
@@ -2012,6 +2028,7 @@ mod tests {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count,
                 since_unix_ms: 1_000,
+                opened_by_enter: false,
                 draft: None,
                 senders,
             }),
@@ -2113,6 +2130,7 @@ mod tests {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 6,
                 since_unix_ms: 1_000,
+                opened_by_enter: false,
                 draft: Some(draft),
                 senders: Vec::new(),
             }),
@@ -2144,6 +2162,26 @@ mod tests {
                 })
             );
         }
+
+        // What an Enter opened holds them without a text to send or clear.
+        // Hosts name it only then, and a reader without the field skips it.
+        let mut opened = held(draft(7, "text".into()));
+        let unsent = serde_json::to_value(&opened).unwrap();
+        assert!(unsent["held_prompts"].get("opened_by_enter").is_none());
+        opened.held_prompts.as_mut().unwrap().opened_by_enter = true;
+        assert!(
+            frame(FrameBody::AgentRuntimeState(opened.clone()))
+                .validate(&FrameLimits::default())
+                .is_err()
+        );
+        opened.held_prompts.as_mut().unwrap().draft = None;
+        assert!(
+            frame(FrameBody::AgentRuntimeState(opened.clone()))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
+        let opened = serde_json::to_value(&opened).unwrap();
+        assert_eq!(opened["held_prompts"]["opened_by_enter"], true);
 
         let state = held(draft(7, "my secret plan".into()));
         let json = serde_json::to_value(&state).unwrap();
@@ -2193,6 +2231,7 @@ mod tests {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_700_000_000_000,
+                opened_by_enter: false,
                 draft: None,
                 senders: Vec::new(),
             }),
@@ -2246,6 +2285,7 @@ mod tests {
                     held_prompts: Some(crate::HeldAgentPromptsProjection {
                         count: 0,
                         since_unix_ms: 1_700_000_000_000,
+                        opened_by_enter: false,
                         draft: None,
                         senders: Vec::new(),
                     }),
@@ -3315,6 +3355,7 @@ mod tests {
             held_prompts: Some(HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_000,
+                opened_by_enter: false,
                 draft: None,
                 senders: Vec::new(),
             }),
@@ -3622,6 +3663,12 @@ mod tests {
                 attention: AgentRuntimeAttention::ApprovalRequired,
                 ..valid.clone()
             },
+            // The turn a resumed conversation had ended with.
+            AgentStateReport {
+                activity: AgentRuntimeActivity::Waiting,
+                turn_completed: false,
+                ..valid.clone()
+            },
             AgentStateReport {
                 expected_observation: Some(AgentStateReportObservationFence {
                     terminal_epoch: "terminal-1".into(),
@@ -3671,6 +3718,24 @@ mod tests {
             (
                 AgentStateReport {
                     turn_completed: false,
+                    ..valid.clone()
+                },
+                "agent_state_report.turn_completion_id",
+            ),
+            (
+                AgentStateReport {
+                    activity: AgentRuntimeActivity::Waiting,
+                    attention: AgentRuntimeAttention::ApprovalRequired,
+                    turn_completed: false,
+                    ..valid.clone()
+                },
+                "agent_state_report.turn_completion_id",
+            ),
+            (
+                AgentStateReport {
+                    activity: AgentRuntimeActivity::Waiting,
+                    turn_completed: false,
+                    background_work: true,
                     ..valid.clone()
                 },
                 "agent_state_report.turn_completion_id",

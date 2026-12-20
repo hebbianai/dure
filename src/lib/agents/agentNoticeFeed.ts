@@ -12,7 +12,7 @@
 // notice, so none is shown or relayed twice. A phone that is paired with the
 // server too, and has the notice from there, is left out (#2247).
 
-import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import {
@@ -26,6 +26,7 @@ import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import { resolveDureBackendSshHost } from "@/lib/ipc/dureBackendRoute";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	type DureAgentNoticeEventV1,
 	type DureAgentNoticeV1,
@@ -44,10 +45,6 @@ import type { Agent } from "@/types";
 
 type StoreState = ReturnType<typeof useStore.getState>;
 
-/** This computer's own backend, whose phones this app's hub serves
- * (`dure_phone_hub::host::LOCAL_PROFILE`). */
-const LOCAL_PROFILE = "local";
-
 /** A key the hub takes for a relayed notice's sender: a push id of at most
  * 64 bytes. */
 const PHONE_KEY = /^[A-Za-z0-9._:+-]{1,64}$/;
@@ -62,13 +59,13 @@ const MAX_RELAY_WAIT_MS = 60_000;
 /** The backend an Agent of this app runs on; this computer's own for one no
  * backend runs. */
 function backendProfileOf(agent: Agent): string {
-	return agentManagerBackendProfileId(agent) ?? LOCAL_PROFILE;
+	return agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
 }
 
 /** The backends whose notices this window shows: this computer's own, and
  * each one an Agent of this app runs on. */
 export function noticeProfiles(state: Pick<StoreState, "agents">): Set<string> {
-	const profiles = new Set([LOCAL_PROFILE]);
+	const profiles = new Set([LOCAL_BACKEND_PROFILE]);
 	for (const agent of state.agents) profiles.add(backendProfileOf(agent));
 	return profiles;
 }
@@ -82,7 +79,7 @@ export async function profilesOfBackend(
 	profileId: string,
 	list: typeof listDureBackendProfilesIfAny = listDureBackendProfilesIfAny,
 ): Promise<ReadonlySet<string>> {
-	if (profileId === LOCAL_PROFILE) return new Set([profileId]);
+	if (profileId === LOCAL_BACKEND_PROFILE) return new Set([profileId]);
 	const profiles = await list().catch(() => []);
 	const own = profiles.find(({ id }) => id === profileId)?.target;
 	return new Set([
@@ -248,7 +245,7 @@ export async function showBackendNotice(
 	notice: DureAgentNoticeV1,
 	dependencies: ShowNoticeDependencies = defaultDependencies,
 ): Promise<void> {
-	if (profileId !== LOCAL_PROFILE) {
+	if (profileId !== LOCAL_BACKEND_PROFILE) {
 		const admission = await dependencies
 			.admit(serverNoticeSender(profileId), notice.text)
 			.catch(() => null);
@@ -265,7 +262,7 @@ export async function showBackendNotice(
 		}
 	}
 	const server =
-		profileId === LOCAL_PROFILE
+		profileId === LOCAL_BACKEND_PROFILE
 			? null
 			: await dependencies.serverName(profileId).catch((error: unknown) => {
 					warnRelay(error);
@@ -326,11 +323,11 @@ export function installAgentNoticeFeed(
 			if (event.kind === "notice") void show(profileId, event);
 		},
 		opened: (profileId) => {
-			if (profileId !== LOCAL_PROFILE) servers?.opened(profileId);
+			if (profileId !== LOCAL_BACKEND_PROFILE) servers?.opened(profileId);
 		},
 		// A notice missed while the feed was closed is not sent again.
 		withdraw: (profileId) => {
-			if (profileId !== LOCAL_PROFILE) servers?.withdraw(profileId);
+			if (profileId !== LOCAL_BACKEND_PROFILE) servers?.withdraw(profileId);
 		},
 	});
 }

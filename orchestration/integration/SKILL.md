@@ -154,7 +154,14 @@ backend resolved from the Session the sender reported, `label` is the sender's
 own text, and `replaceKey` names a stream of its Messages, such as a status,
 in which only the newest matters: when reading, an older Message is out of date
 once a newer one from the same sender carries the same `replaceKey`. None of
-these is an authenticated identity, so none grants any authority.
+these is an authenticated identity, so none grants any authority. Only the
+backend sets `origin`: `{"kind": "channel", ...}` marks a message written in a
+channel of the person's personal workspace that mentioned the agent, with the
+`conversation`, the message's `seq`, its `thread` and the `delivery` that
+carried it. A mention is known by its `origin`, never by its label, since any
+sender can write that label. Read it with its thread, which marks it read, with
+`dure channel read <conversation> <seq>`, and reply in its thread with
+`dure channel post <conversation> --reply-to <thread> -- <text>`.
 
 ## Inspect message delivery
 

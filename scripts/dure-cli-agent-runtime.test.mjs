@@ -270,9 +270,104 @@ describe("headless runtime command", () => {
     }
   });
 
+  it("asks a backend that can wake after the stop to restart the agent in one request", async () => {
+    const calls = [];
+    const report = await collectAgentRuntimeCommand({
+      args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: true, requestId: "update-1",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async (_profile, request) => { calls.push(request); return { result: projection }; },
+    });
+    expect(report).toMatchObject({ ok: true, result: projection });
+    expect(calls).toEqual([{
+      requestId: "update-1", operation: "agent_runtime.hibernate",
+      requiredCapabilities: ["agent_runtime.hibernate", "agent_runtime.hibernate.wake_after_stop.v1"],
+      body: { schemaVersion: 1, agentId: "agent-1", expectedSourceRevision: 2, wakeAfterStop: true },
+    }]);
+    expect(formatAgentRuntimeCommand(report)).not.toContain("dormant");
+  });
+
+  it("says an agent whose restart the backend refused after its stop sleeps, with the wake to run", async () => {
+    const asleep = {
+      schemaVersion: 1, state: "transitioning", agentId: "agent-1",
+      projectionContext: agentRuntimeProjectionContext(),
+      operationId: "update-op", journalRevision: 2, stage: "source_stopped",
+      targetInteractionProfile: "native_cli",
+      targetExecutionProfile: { kind: "provider_default" },
+      deferredTarget: { state: "waiting" },
+    };
+    const operations = [];
+    const report = await collectAgentRuntimeCommand({
+      args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: true, requestId: "update-2",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async (_profile, request) => {
+        operations.push(request.operation);
+        if (request.operation === "agent_runtime.projection.inspect") return { result: asleep };
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_target_deferred" },
+        });
+      },
+    });
+    expect(report).toMatchObject({ ok: false, error: { remoteCode: "agent_runtime_target_deferred" } });
+    expect(operations).toEqual(["agent_runtime.hibernate", "agent_runtime.projection.inspect"]);
+    expect(report.error.message).toContain("refused to start it again, so it sleeps until it is woken");
+    expect(report.error.message).toContain(
+      "Wake it with: dure runtime wake agent-1 --operation-id update-op --expected-revision 2 --backend selected");
+  });
+
+  it("names the restart's target failure when the restart parks the agent", async () => {
+    const parked = {
+      schemaVersion: 1, state: "transitioning", agentId: "agent-1",
+      projectionContext: agentRuntimeProjectionContext(),
+      operationId: "update-op", journalRevision: 4, stage: "repair_required",
+      targetInteractionProfile: "native_cli",
+      targetExecutionProfile: { kind: "provider_default" },
+      targetFailure: { kind: "launch_failed", providerCode: "provider_exited" },
+    };
+    const operations = [];
+    const report = await collectAgentRuntimeCommand({
+      args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: true, requestId: "update-4",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async (_profile, request) => {
+        operations.push(request.operation);
+        if (request.operation === "agent_runtime.projection.inspect") return { result: parked };
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_repair_required" },
+        });
+      },
+    });
+    expect(report).toMatchObject({ ok: false, error: { remoteCode: "agent_runtime_repair_required" } });
+    expect(operations).toEqual(["agent_runtime.hibernate", "agent_runtime.projection.inspect"]);
+    expect(formatAgentRuntimeCommand(report)).toContain("Target failed: launch_failed (provider_exited)");
+    expect(formatAgentRuntimeCommand(report)).toContain("Inspect: dure runtime get agent-1 --backend selected");
+  });
+
+  it("tells a restart refused at a usage limit to run again after its next turn", async () => {
+    const report = await collectAgentRuntimeCommand({
+      args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: true, requestId: "update-3",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_source_busy", reasonCode: "agent_provider_limit" },
+        });
+      },
+    });
+    expect(report).toMatchObject({ ok: false, error: { reasonCode: "agent_provider_limit" } });
+    expect(report.error.message).toContain("stopped at its account's usage limit");
+    expect(report.error.message).toContain("Nothing was stopped or switched.");
+    expect(report.error.message).toContain("so it restarts only after its next turn");
+    expect(report.error.message).toContain(
+      "Run the same command again after its next turn, which it takes when it continues after the limit resets " +
+      "or when you message it.");
+    expect(report.error.message).not.toContain("once the limit has reset");
+    expect(report.error.message).not.toContain("answer or stop it inside the session");
+  });
+
   it.each([
     { args: ["hibernate", "agent-1"] },
     { args: ["hibernate", "agent-1"], expectedRevision: 0 },
+    { args: ["wake", "agent-1"], expectedRevision: 2, operationId: "hibernate-1", wakeAfterStop: true },
+    { args: ["switch", "agent-1", "chat"], wakeAfterStop: true },
+    { args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: "yes" },
     { args: ["wake", "agent-1"], expectedRevision: 2 },
     { args: ["wake", "agent-1"], expectedRevision: 1.5, operationId: "hibernate-1" },
     { args: ["hibernate", "bad agent"], expectedRevision: 2 },
@@ -513,6 +608,28 @@ describe("headless runtime command", () => {
     expect(formatAgentRuntimeCommand(await command("switch"))).not.toContain("dure remove");
   });
 
+  it.each([
+    ["agent_runtime_provider_conversation_unavailable", "Dure knows no conversation to restart this runtime in"],
+    ["agent_runtime_transition_request_invalid", "The backend refused to record this restart."],
+  ])("explains a restart that wakes after its stop refused %s without offering a removal", async (code, reason) => {
+    const report = await collectAgentRuntimeCommand({
+      args: ["hibernate", "agent-1"],
+      expectedRevision: 1,
+      wakeAfterStop: true,
+      requestId: "fresh-restart",
+      resolveBackend: async () => ({ profile: { id: "selected" } }),
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
+      },
+    });
+    expect(report).toMatchObject({ ok: false, error: { remoteCode: code } });
+    const output = formatAgentRuntimeCommand(report);
+    expect(output).toContain(`${code}: ${reason}`);
+    expect(output).toContain("Nothing was stopped.");
+    expect(output).not.toContain("no provider conversation to resume");
+    expect(output).not.toContain("dure remove");
+  });
+
   it("rejects an unknown target before resolving or starting a backend", async () => {
     const report = await collectAgentRuntimeCommand({
       args: ["switch", "agent-1", "automatic"],
@@ -529,20 +646,21 @@ describe("headless runtime command", () => {
     });
   });
 
-  it.each(["get", "switch", "hibernate", "wake", "idle", "idle set", "idle disable"])("runs runtime %s through SSH without an app registry", (action) => {
+  it.each(["get", "switch", "hibernate", "hibernate --wake-after-stop", "wake", "idle", "idle set", "idle disable"])("runs runtime %s through SSH without an app registry", (action) => {
     const root = mkdtempSync(join(tmpdir(), "dure-runtime-command."));
     roots.push(root);
     const idle = action.startsWith("idle");
     const configure = idle && action !== "idle";
+    const hibernate = action.startsWith("hibernate");
     const operation = idle ? `agent_runtime.idle.${configure ? "configure" : "inspect"}` : action === "get" ? "agent_runtime.projection.inspect" :
-      action === "switch" ? "agent_runtime.transition" : `agent_runtime.${action}`;
+      action === "switch" ? "agent_runtime.transition" : hibernate ? "agent_runtime.hibernate" : `agent_runtime.${action}`;
     const result = idle ? {
       schemaVersion: 1, configuration: action === "idle set" ? "enabled" : "disabled",
       afterMs: action === "idle set" ? 1_800_000 : null,
       ...(configure ? { policyRevision: 1 } : {}),
       observedAtMs: null, partial: false, reasonCode: null, agents: [],
     } : action === "switch" ? receipt : projection;
-    const capabilities = [operation];
+    const capabilities = [operation, ...(action === "hibernate" ? [] : hibernate ? ["agent_runtime.hibernate.wake_after_stop.v1"] : [])];
     const fixture = installRemoteBackendFixture(root, [], { capabilities });
     writeFileSync(
       join(fixture.bin, "ssh"),
@@ -568,7 +686,7 @@ process.stdout.write(JSON.stringify({
         ...(action === "idle set" ? ["1800000"] : []),
         ...(configure ? ["--expected-revision", "0"] : []),
         ...(action === "switch" ? ["terminal"] : []),
-        ...(action === "hibernate" || action === "wake" ? ["--expected-revision", "2"] : []),
+        ...(hibernate || action === "wake" ? ["--expected-revision", "2"] : []),
         ...(action === "wake" ? ["--operation-id", "sleep-1", "--conversation-id", "conversation-1"] : []),
         "--backend",
         "remote-build",
@@ -597,7 +715,10 @@ process.stdout.write(JSON.stringify({
       requestId: "cli-target-1",
       operation,
     });
-    if (action === "hibernate") expect(request.body).toEqual({ schemaVersion: 1, agentId: "agent-1", expectedSourceRevision: 2 });
+    if (hibernate) {
+      expect(request.body).toEqual({ schemaVersion: 1, agentId: "agent-1", expectedSourceRevision: 2,
+        ...(action === "hibernate" ? {} : { wakeAfterStop: true }) });
+    }
     if (action === "idle") expect(request.body).toEqual({ schemaVersion: 1 });
     if (configure) expect(request.body).toEqual({
       schemaVersion: 1, expectedRevision: 0,

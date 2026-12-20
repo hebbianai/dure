@@ -65,6 +65,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -141,6 +144,9 @@ jobs:
           fail: true
           token: ""
           output: ${{ runner.temp }}/lychee-report.md
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -149,6 +155,33 @@ jobs:
       # it too.
       - name: Check the commands and repository map in the contributor guides
         run: node scripts/check-contributor-docs.mjs
+
+  # Each store's list of steps against main's (#2774): on a pull request the
+  # main it merges into, in the merge queue the entry ahead of it.
+  store-steps:
+    name: Store steps
+    needs: plan
+    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Compare the stores' steps with main's
+        env:
+          # Empty when the plan could not compare: then only each list's own
+          # numbering is checked.
+          DURE_STORE_STEPS_BASE: ${{ needs.plan.outputs.comparison_base }}
+        run: node scripts/check-store-steps.mjs
 
   frontend:
     name: Frontend checks (shard ${{ matrix.shard }})
@@ -166,6 +199,9 @@ jobs:
           # Shard 1 reads god-file sizes at the plan's comparison base.
           fetch-depth: ${{ matrix.shard == 1 && '0' || '1' }}
           persist-credentials: false
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -212,9 +248,13 @@ jobs:
         run: pnpm build:frontend
 
   scripts-vitest:
-    name: Script checks (vitest)
+    name: Script checks (vitest ${{ matrix.shard }})
     needs: [plan]
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-24.04
     # The test step keeps the 15-minute bound and measures only the tests.
     # Setup steps have their own bounds inside this one.
@@ -224,6 +264,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -256,10 +299,11 @@ jobs:
       # The split script jobs run test files directly, so parse every script
       # module here, including those no test imports.
       - name: Parse every script module
+        if: matrix.shard == 1
         run: sh scripts/ci-script-test-user.sh run node scripts/run-changed-script-tests.mjs --syntax-only
-      - name: Run vitest script tests
+      - name: Run vitest script tests (shard ${{ matrix.shard }}/2)
         timeout-minutes: 15
-        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts
+        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts --shard=${{ matrix.shard }}/2
 
   # The script tests that need an invocation of their own, in a few groups
   # (SCRIPT_TEST_GROUPS): each file runs by itself, one after the other, in an empty
@@ -285,6 +329,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -309,6 +356,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -348,6 +398,9 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -422,8 +475,8 @@ jobs:
           # Only main's runs save it, so pull requests and merge queue entries
           # restore main's copy instead of each filling the cache space with
           # their own. A push refills it when the commits since main's last
-          # checked run change what its key covers, or main's copy is old
-          # (main-caches.mjs).
+          # checked run change what its key covers, or main has no copy for a
+          # system (main-caches.mjs).
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check shared protocol formatting
         run: cargo fmt --manifest-path crates/dure-hub-protocol/Cargo.toml --all --check
@@ -486,6 +539,9 @@ jobs:
           # Only main's runs save it, as the shared protocol's: a push refills
           # it when main's copy no longer fits (main-caches.mjs).
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -541,6 +597,9 @@ jobs:
           # Only main's runs save it: a push refills it when main's copy no
           # longer fits (main-caches.mjs).
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -585,6 +644,9 @@ jobs:
           persist-credentials: false
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -617,6 +679,9 @@ jobs:
           workspaces: hmux -> target
           # Pull requests restore main's cache without evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -671,9 +736,16 @@ jobs:
         run: pnpm verify:push:hmux-core
 
   app:
-    name: App core checks
+    name: App core checks (${{ matrix.part }})
     needs: plan
     if: ${{ needs.plan.outputs.run_app_checks == 'true' }}
+    # The parts of `pnpm app:verify`, side by side. The tests that start and
+    # replace whole backends run one at a time and take half of the test time, so
+    # they have a part of their own: it selects the names the other tests skip.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests, backend-tests, lints]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -683,10 +755,19 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Both parts of the tests build the same, so they share one copy. The
+        # lints take under five minutes without one.
+        if: matrix.part != 'lints'
         with:
-          workspaces: crates/dure-app -> target
-          # Pull requests restore main's cache without evicting it.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            crates/dure-app
+          shared-key: app-core
+          # Only main's runs save it: a push refills it when main's copy no
+          # longer fits (main-caches.mjs).
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -694,6 +775,7 @@ jobs:
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
       - name: Provide the OpenSSH server the backend profile route tests start
+        if: matrix.part != 'lints'
         # crates/dure-app/backend-client/tests/ssh_route.rs runs private sshds
         # on loopback, as hmux's route lab does on macOS.
         run: |
@@ -701,8 +783,15 @@ jobs:
             sh scripts/ci-apt-update.sh
             sudo apt-get install -y --no-install-recommends openssh-server
           fi
-      - name: Verify app core
-        run: pnpm app:verify
+      - name: Test app core
+        if: matrix.part == 'tests'
+        run: pnpm app:verify:tests
+      - name: Test app core's whole backends
+        if: matrix.part == 'backend-tests'
+        run: pnpm app:verify:backend-tests
+      - name: Lint app core
+        if: matrix.part == 'lints'
+        run: pnpm app:verify:lints
 
   desktop:
     name: Desktop checks
@@ -723,9 +812,16 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: src-tauri -> target
-          # Pull requests restore main's cache without evicting it.
+          workspaces: |
+            src-tauri
+          shared-key: desktop
+          # Only main's runs save it: a push refills it when main's copy no
+          # longer fits (main-caches.mjs). The plan runs the Linux lints with
+          # this job, so their copy is refilled as well.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -851,6 +947,9 @@ jobs:
           workspaces: crates/dure-relay -> target
           # Pull requests restore main's cache without evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -873,6 +972,7 @@ jobs:
     needs:
       - plan
       - documentation
+      - store-steps
       - frontend
       - scripts-vitest
       - scripts-grouped
@@ -899,6 +999,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -919,6 +1022,7 @@ jobs:
           MACOS_IN_QUEUE: ${{ needs.plan.outputs.macos_in_queue }}
           RUN_LINUX_LINTS: ${{ needs.plan.outputs.run_linux_lints }}
           DOCUMENTATION_RESULT: ${{ needs.documentation.result }}
+          STORE_STEPS_RESULT: ${{ needs.store-steps.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           SCRIPTS_VITEST_RESULT: ${{ needs.scripts-vitest.result }}
           SCRIPTS_GROUPED_RESULT: ${{ needs.scripts-grouped.result }}

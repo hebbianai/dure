@@ -76,8 +76,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for ContextualStopRu
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -126,7 +126,7 @@ async fn definitive_selected_source_refusal_is_durably_retained_once() {
         agent_runtime_transition_apply::drive_locked(&state, admitted)
             .await
             .unwrap(),
-        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
     ));
     let retained = state
         .store
@@ -145,7 +145,7 @@ async fn definitive_selected_source_refusal_is_durably_retained_once() {
         agent_runtime_transition_apply::drive_locked(&state, retained)
             .await
             .unwrap(),
-        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
     ));
     assert_eq!(stop_count.load(Ordering::SeqCst), 1);
     assert!(

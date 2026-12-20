@@ -2,6 +2,9 @@
 // Its own module so that the steps of a request each can throw it without
 // importing the whole transport.
 
+import { normalizeBackgroundWork } from "./background-work-summary.mjs";
+import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
+
 const MAX_TOKEN_LENGTH = 128;
 const TOKEN = /^[a-z0-9](?:[a-z0-9._:-]{0,126}[a-z0-9])?$/;
 
@@ -56,6 +59,69 @@ const MESSAGES = Object.freeze({
   backend_transport_timeout: "the backend request exceeded its deadline",
   backend_transport_unavailable: "the backend endpoint is unavailable",
 });
+
+const RELEASE = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
+
+/** A backend's wait for the older one it replaced: its length `waitedMs`, that
+ * one's `release` when it is known, and the code of its `refusal` when it
+ * refused to stop; null for anything else. */
+export function parseWaitsForPrevious(value) {
+  if (!Number.isSafeInteger(value?.waitedMs) || value.waitedMs < 0) return null;
+  return {
+    waitedMs: value.waitedMs,
+    ...(RELEASE.test(value.release ?? "") ? { release: value.release } : {}),
+    ...(validTransportToken(value.refusal) ? { refusal: value.refusal } : {}),
+  };
+}
+
+/** Why the backend behind `profile` can't change anything, and what shows it. */
+export function waitsForPreviousSentence({ transport }, { waitedMs, release }) {
+  const server = transport?.kind === "ssh" ? transport.alias ?? transport.host : null;
+  const minutes = Math.floor(waitedMs / 60_000);
+  const waited = minutes < 120 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`;
+  return `The new Dure backend${server === null ? "" : ` on ${server}`} has been waiting ${waited} ` +
+    `for the older one${release ? ` (Dure ${release})` : ""} to end. ` +
+    "Until then it can't change anything, such as start an agent. " +
+    `To see why, run${server === null ? "" : ` this on ${server}`}: dure backend previous`;
+}
+
+// The managed integration document, relative to the execution host's Dure home.
+const INTEGRATION_FILE =
+  /^(?:channels\/[a-z0-9-]{1,64}\/)?managed-provider-integrations-v1\.json$/;
+
+export function validIntegrationFile(value) {
+  return typeof value === "string" && INTEGRATION_FILE.test(value);
+}
+
+/** A refused managed integration names its unmet requirement and document. */
+export function integrationRefusalDetails(details) {
+  return {
+    ...(validTransportToken(details?.requirement) ? { requirement: details.requirement } : {}),
+    ...(validIntegrationFile(details?.integrationFile)
+      ? { integrationFile: details.integrationFile }
+      : {}),
+  };
+}
+
+/** What the CLI keeps of the refusal `error` that the backend behind `profile`
+ * answered with. The transport has checked its shape and its disposition. */
+export function remoteRefusalDetails(profile, error) {
+  const { disposition, reasonCode, throughProfileId } = error.details ?? {};
+  const remoteMessage = sharingRefusalSentence(error);
+  const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
+  const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
+  return {
+    code: error.code,
+    ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
+    ...(disposition ? { disposition } : {}),
+    ...(validTransportToken(reasonCode) ? { reasonCode } : {}),
+    ...integrationRefusalDetails(error.details),
+    ...(remoteMessage ? { remoteMessage } : {}),
+    ...(backgroundWork ? { backgroundWork } : {}),
+    // The profile a consent refused for another of its backend's is on through.
+    ...(validTransportToken(throughProfileId) ? { throughProfileId } : {}),
+  };
+}
 
 export class BackendTransportError extends Error {
   constructor(code, options = {}) {

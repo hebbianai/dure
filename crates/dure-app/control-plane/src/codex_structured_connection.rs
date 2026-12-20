@@ -1,15 +1,19 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use tokio::time::{Duration, Instant};
+
 use crate::agent_conversation::AgentConversationService;
 use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, supports_thread_attach, thread_attach_params,
 };
-use crate::codex_timeline_bridge::CodexTimelineBridge;
+use crate::codex_timeline_bridge::{CodexThreadSettings, CodexTimelineBridge};
 use crate::json_rpc_socket_client::{
     JsonRpcSocketClient, JsonRpcSocketClientError, MAX_MESSAGE_BYTES,
 };
-use crate::managed_provider_connection::{AttachedProviderConnection, ManagedProviderConnection};
+use crate::managed_provider_connection::{
+    ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
+};
 use crate::managed_structured_runtime::{conflict, error, launch_failed, safe_token, unavailable};
 use crate::provider_credential_profile::provider_state_directory;
 use crate::provider_turn_settings::ProviderTurnSettings;
@@ -21,6 +25,16 @@ use dure_app::{AgentIdV1, AgentInteractionBindingV1, AgentTimelineStore};
 /// The most an attach holds of what arrives before its replies: four of the
 /// largest messages a connection accepts.
 const MAX_ATTACH_INCOMING_BYTES: usize = 4 * MAX_MESSAGE_BYTES;
+
+/// How long an app-server that was already running has to answer an attach
+/// that serves its Chat. One that is busy with a turn can take longer than a
+/// request usually waits, and a recovery that gives up on it stops it, turn
+/// and all (#2512). The attach waits on rather than trying again: its
+/// connection has taken the messages the connection driver kept, and the next
+/// one would miss them. One that says nothing for this long counts as hung. A
+/// client that asked for the recovery is answered for up to twice as long,
+/// which leaves time to replace it.
+const RUNNING_APP_SERVER_PATIENCE: Duration = Duration::from_secs(90);
 
 #[derive(serde::Deserialize)]
 struct InstructionConfiguration {
@@ -66,13 +80,19 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     binding: &AgentInteractionBindingV1,
     endpoint: &Path,
     cwd: &Path,
-    expected_codex_home: Option<&Path>,
+    login: AttachLogin<'_>,
     settings: &ProviderTurnSettings,
     conversation_service: Arc<AgentConversationService<S>>,
 ) -> Result<AttachedProviderConnection, Error> {
     let (client, incoming) = JsonRpcSocketClient::connect(endpoint)
         .await
         .map_err(failed_at("connect"))?;
+    let client = match login {
+        AttachLogin::Serves { running: true, .. } => {
+            client.patient_until(Instant::now() + RUNNING_APP_SERVER_PATIENCE)
+        }
+        AttachLogin::Serves { running: false, .. } | AttachLogin::StopsOnly { .. } => client,
+    };
     // What arrives before the replies, as a busy turn's notifications and
     // those the connection driver kept while no backend was attached, is
     // taken out while the attach waits: a full incoming channel stops the
@@ -85,27 +105,8 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .await
             .map_err(failed_at("initialize"))?;
         let driver_thread_attach = supports_thread_attach(&initialized);
-        if expected_codex_home.as_ref().is_some_and(|expected| {
-            initialized
-                .get("codexHome")
-                .and_then(serde_json::Value::as_str)
-                .map(Path::new)
-                != Some(*expected)
-        }) {
-            return Err(error(
-                ErrorKind::CredentialStale,
-                "codex_app_server_credential_stale",
-            ));
-        }
-        let account = client
-            .request("account/read", serde_json::json!({ "refreshToken": false }))
-            .await
-            .map_err(failed_at("account/read"))?;
-        if !dure_provider_adapter::codex_account_confirmed(&account) {
-            return Err(error(
-                ErrorKind::CredentialUnavailable,
-                "codex_app_server_credential_unavailable",
-            ));
+        if let AttachLogin::Serves { home, .. } = login {
+            confirm_login(&client, &initialized, home).await?;
         }
         let configuration = client
             .request(
@@ -174,10 +175,15 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             return Err(conflict());
         }
         // The backend pages this thread's older history from the same home: the
-        // credential profile's, or the provider's default.
-        let provider_home = expected_codex_home
-            .map(Path::to_path_buf)
-            .or_else(|| provider_state_directory(&binding.provider_id, None));
+        // credential profile's, or the provider's default. A stop of a login
+        // left behind reads its own folder only: the default home is another
+        // login's.
+        let provider_home = match login {
+            AttachLogin::Serves { home, .. } => home
+                .map(Path::to_path_buf)
+                .or_else(|| provider_state_directory(&binding.provider_id, None)),
+            AttachLogin::StopsOnly { home } => Some(home.to_path_buf()),
+        };
         let bridge = Arc::new(
             CodexTimelineBridge::new(
                 binding.clone(),
@@ -191,6 +197,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .await
             .map_err(|_| unavailable())?,
         );
+        let thread_settings = CodexThreadSettings::from_thread_answer(&response);
         let history = bridge
             .reconcile_history(response, reply.incoming_before)
             .await
@@ -199,10 +206,12 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .hydrate_active_turn(history.newest_turn())
             .await
             .map_err(|_| unavailable())?;
-        bridge
-            .record_session_ready()
-            .await
-            .map_err(|_| unavailable())?;
+        if let AttachLogin::Serves { .. } = login {
+            bridge
+                .record_session_ready(thread_settings)
+                .await
+                .map_err(|_| unavailable())?;
+        }
         let binding = conversation_service
             .binding(&binding.interaction_session_id)
             .await
@@ -226,6 +235,49 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         commands: bridge.clone(),
         handler: bridge.spawn(incoming),
     })
+}
+
+/// Whether the app-server runs on the login a Chat that it serves names: in
+/// `home`, when the login has its own, and signed in.
+async fn confirm_login(
+    client: &JsonRpcSocketClient,
+    initialized: &serde_json::Value,
+    home: Option<&Path>,
+) -> Result<(), Error> {
+    if home.is_some_and(|expected| {
+        initialized
+            .get("codexHome")
+            .and_then(serde_json::Value::as_str)
+            .map(Path::new)
+            != Some(expected)
+    }) {
+        return Err(runs_on_another_home());
+    }
+    let account = client
+        .request("account/read", serde_json::json!({ "refreshToken": false }))
+        .await
+        .map_err(failed_at("account/read"))?;
+    if !dure_provider_adapter::codex_account_confirmed(&account) {
+        return Err(signed_out());
+    }
+    Ok(())
+}
+
+/// Codex runs on another home than the account's folder. Its code is one of
+/// the clients' login failures (`cli/lib/contracts/agent-login-failures.mjs`).
+pub(crate) fn runs_on_another_home() -> Error {
+    error(
+        ErrorKind::CredentialStale,
+        "codex_app_server_credential_stale",
+    )
+}
+
+/// Codex says nobody is signed in to the account; a login failure too.
+pub(crate) fn signed_out() -> Error {
+    error(
+        ErrorKind::CredentialUnavailable,
+        "codex_app_server_credential_unavailable",
+    )
 }
 
 /// An attach whose app-server sent more before its replies than it holds
@@ -254,6 +306,19 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for CodexTimelin
     }
     fn cancel_drain(&self) {
         self.cancel_drain();
+    }
+    fn activity(&self) -> ActivityFuture<'_> {
+        Box::pin(async move { Some(self.activity().await) })
+    }
+    fn provider_started(self: Arc<Self>) {
+        tokio::spawn(async move { self.record_skipped_hooks().await });
+    }
+    fn takes_turn_settings(&self) -> bool {
+        true
+    }
+    fn take_turn_settings(&self, settings: &ProviderTurnSettings) -> bool {
+        self.set_turn_settings(settings);
+        true
     }
     fn detach(
         &self,
@@ -501,7 +566,10 @@ mod tests {
                 &binding,
                 &socket_path,
                 temporary.path(),
-                None,
+                AttachLogin::Serves {
+                    home: None,
+                    running: true,
+                },
                 &settings,
                 Arc::clone(&service),
             ),
@@ -559,7 +627,10 @@ mod tests {
             &binding,
             &socket_path,
             temporary.path(),
-            None,
+            AttachLogin::Serves {
+                home: None,
+                running: true,
+            },
             &ProviderTurnSettings::new(ProviderPermissionModeV1::AutoEdit, None, None),
             service,
         )
@@ -570,6 +641,43 @@ mod tests {
         assert_eq!(refused.code, "managed_provider_launch_failed");
         // What the server answered `thread/start`.
         assert_eq!(refused.detail.as_deref(), Some("thread/start: unavailable"));
+    }
+
+    /// An app-server that says nothing gets longer when it was already
+    /// running than when it was just started (#2512).
+    #[tokio::test]
+    async fn a_running_app_server_gets_longer_to_answer() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        tokio::time::pause();
+        for (running, waits) in [(false, 30), (true, 90)] {
+            let socket_path = temporary.path().join(format!("silent-{running}.sock"));
+            let listener = UnixListener::bind(&socket_path).unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = accept_async(stream).await.unwrap();
+                while let Some(Ok(_)) = socket.next().await {}
+            });
+            let asked = Instant::now();
+
+            let failed = attach(
+                &binding,
+                &socket_path,
+                temporary.path(),
+                AttachLogin::Serves {
+                    home: None,
+                    running,
+                },
+                &ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+                Arc::clone(&service),
+            )
+            .await
+            .err()
+            .unwrap();
+
+            assert_eq!(failed.code, "managed_provider_launch_failed");
+            assert_eq!(asked.elapsed().as_secs(), waits, "running: {running}");
+            server.await.unwrap();
+        }
     }
 
     /// An attach whose app-server sends far more than the client's incoming
@@ -648,7 +756,10 @@ mod tests {
                 &binding,
                 &socket_path,
                 temporary.path(),
-                None,
+                AttachLogin::Serves {
+                    home: None,
+                    running: true,
+                },
                 &settings,
                 Arc::clone(&service),
             ),
@@ -860,7 +971,10 @@ mod tests {
             &binding,
             &socket_path,
             temporary.path(),
-            None,
+            AttachLogin::Serves {
+                home: None,
+                running: true,
+            },
             &settings,
             Arc::clone(&service),
         )

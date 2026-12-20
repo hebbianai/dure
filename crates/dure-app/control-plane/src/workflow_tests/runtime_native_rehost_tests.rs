@@ -241,6 +241,7 @@ async fn start_native_runtime_transition(
             workspace_move: None,
             requested_at_ms,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -576,6 +577,7 @@ async fn native_rehost_rejects_unmanaged_structured_transitioning_and_closed_sta
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -688,6 +690,7 @@ async fn native_resume_publishes_a_ready_target_without_retiring_repair_authorit
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -956,6 +959,7 @@ async fn credential_transition_restarts_a_stopped_native_source_and_outlives_its
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: Some(AgentExecutionProfileV1::CredentialReference {
                 reference_id: "account-b".into(),
                 credential_generation: Some(credential.credential_generation),
@@ -2110,6 +2114,7 @@ async fn native_rehost_adopts_a_verified_orphan_only_after_exact_source_stop() {
             workspace_move: None,
             requested_at_ms: 40,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -2663,6 +2668,7 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -2949,6 +2955,7 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
             workspace_move: None,
             requested_at_ms: repair_requested_at.saturating_add(1),
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -3722,6 +3729,7 @@ async fn native_resume_supersedes_an_admitted_native_transition() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -3916,6 +3924,7 @@ async fn admitted_native_stop_retains_source_when_hmux_already_replaced_it() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -3926,7 +3935,7 @@ async fn admitted_native_stop_retains_source_when_hmux_already_replaced_it() {
         .unwrap();
     assert!(matches!(
         outcome,
-        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
     ));
     let recorded = state
         .store
@@ -4060,6 +4069,7 @@ async fn account_switch_self_heals_repair_required_writer_conflict_from_managed_
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4166,6 +4176,7 @@ async fn account_switch_self_heals_repair_required_writer_conflict_from_managed_
             expected_operation_id: Some(repair_operation.clone()),
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: Some(account_a_profile),
             target_launch_selection: None,
         },
@@ -4271,6 +4282,7 @@ async fn admitted_native_transition_handles_old_host_without_managed_replacement
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4310,6 +4322,7 @@ async fn admitted_native_transition_handles_old_host_without_managed_replacement
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
             target_launch_selection: None,
         },
@@ -4502,6 +4515,7 @@ async fn admitted_native_transition_fails_closed_on_mismatched_managed_replaceme
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4517,6 +4531,7 @@ async fn admitted_native_transition_fails_closed_on_mismatched_managed_replaceme
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
             target_launch_selection: None,
         },
@@ -4682,6 +4697,7 @@ async fn admitted_native_transition_refuses_empty_observed_environment_for_crede
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4697,6 +4713,7 @@ async fn admitted_native_transition_refuses_empty_observed_environment_for_crede
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: Some(account_a_profile.clone()),
             target_launch_selection: None,
         },
@@ -4874,6 +4891,7 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4984,6 +5002,7 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
         expected_operation_id: Some(repair_operation.clone()),
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: Some(account_b_profile.clone()),
         target_launch_selection: None,
     };
@@ -5200,6 +5219,8 @@ async fn hibernate_and_discard_do_not_bypass_source_fences_after_hmux_replacemen
             schema_version: 1,
             agent_id: agent_id.clone(),
             expected_source_revision: 1,
+            wake_after_stop: false,
+            scheduled_work_holds: false,
             expected_idle: Some(agent_runtime_transition_apply::deferred::ObservedIdleV1 {
                 source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
                     authority: source_authority.clone(),
@@ -5249,6 +5270,7 @@ async fn hibernate_and_discard_do_not_bypass_source_fences_after_hmux_replacemen
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
             target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
                 model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5").unwrap()),
@@ -5347,6 +5369,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
             workspace_move: None,
             requested_at_ms: 40,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -5417,6 +5440,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
             expected_operation_id: Some(repair_operation.clone()),
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
             target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
                 model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5").unwrap()),
@@ -5573,6 +5597,7 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -5658,6 +5683,7 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
             expected_operation_id: Some(repair_operation),
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: Some(account_a_profile.clone()),
             target_launch_selection: None,
         },
@@ -5817,6 +5843,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -5904,7 +5931,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
         assert!(
             matches!(
                 outcome,
-                agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+                agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
             ),
             "stop_exact returning AlreadyExited after concurrent replacement must retain source, got {outcome:?}"
         );
@@ -5962,6 +5989,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
             workspace_move: None,
             requested_at_ms: 30,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -5972,7 +6000,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
             .unwrap();
         assert!(matches!(
             outcome,
-            agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+            agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
         ));
     }
     assert_eq!(

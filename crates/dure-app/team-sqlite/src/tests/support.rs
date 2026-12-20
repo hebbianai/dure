@@ -4,9 +4,10 @@
 use std::sync::{Arc, Mutex};
 
 use dure_team::conversation::Visibility;
-use dure_team::host::feature::EVERY;
+use dure_team::host::feature::{EVERY, PERSONAL_FEATURES};
 use dure_team::host::{
-    Answer, Caller, Change, Command, HostFacts, Query, Refusal, Reply, Route, Served, freeze,
+    Answer, Caller, Change, Command, Host, HostFacts, IdSource, Query, Refusal, Reply, Route,
+    Served, found_personal, freeze,
 };
 use dure_team::id::KeystoreClass;
 use dure_team::id::{
@@ -424,6 +425,8 @@ pub(super) struct Both {
     runner: Runner,
     ids: Ids,
     alerted: usize,
+    /// What the host offers.
+    features: &'static [&'static str],
 }
 
 impl Both {
@@ -463,7 +466,54 @@ impl Both {
             runner,
             ids,
             alerted: 0,
+            features: EVERY,
         }
+    }
+
+    /// A personal workspace (#2651) in both, founded as its backend founds
+    /// it, under Harbor's id. Says who its person is.
+    pub(super) async fn personal() -> (Self, PrincipalId) {
+        let directory = tempfile::tempdir().expect("a directory");
+        let runner = Runner::default();
+        let ports = Ports {
+            features: PERSONAL_FEATURES,
+            ..runner.ports()
+        };
+        let founding = |host: &Host<'_>, ids: &mut dyn IdSource| match found_personal(
+            host, ids, NOW, "Personal",
+        ) {
+            Ok(founded) => Served {
+                changes: founded.changes.clone(),
+                answer: Ok(founded),
+                effects: Vec::new(),
+            },
+            Err(refusal) => Served {
+                answer: Err(refusal),
+                changes: Vec::new(),
+                effects: Vec::new(),
+            },
+        };
+        let made = TeamStore::found(directory.path(), org(HARBOR), ports, founding);
+        let (store, founded) = made.await.expect("stored").expect("founded");
+        in_a_hurry(&store).await;
+        runner.told();
+        let ids = Ids::default();
+        store.with(count_with(&ids)).await;
+        let mut memory = MemoryHost::empty(org(HARBOR))
+            .with_keys(Arc::new(TestKeys::default()))
+            .with_features(PERSONAL_FEATURES);
+        memory.apply(founded.changes);
+        let both = Self {
+            policy: Policy::v1(),
+            memory,
+            store,
+            directory,
+            runner,
+            ids,
+            alerted: 0,
+            features: PERSONAL_FEATURES,
+        };
+        (both, founded.person)
     }
 
     /// Stores changes no command makes, in both.
@@ -555,8 +605,27 @@ impl Both {
 
     /// Closes the file and opens it again.
     pub(super) async fn reopen(&mut self) {
+        self.reopen_altered("").await;
+    }
+
+    /// Opens the file again as a version before step 13 had left it: what
+    /// step 13 made is taken away, then `sql` takes it further back.
+    pub(super) async fn reopen_before_13(&mut self, sql: &str) {
+        self.reopen_altered(&format!("{UNDO_13}{sql}")).await;
+    }
+
+    /// Opens the file again after `sql` changed it while it was closed, as
+    /// another build of the store had left it.
+    pub(super) async fn reopen_altered(&mut self, sql: &str) {
         self.store.clone().close().await.expect("closed");
-        let ports = self.runner.ports();
+        let file = rusqlite::Connection::open(self.directory.path().join("team.sqlite3"));
+        let file = file.expect("the file opens");
+        file.execute_batch(sql).expect("the file is changed");
+        drop(file);
+        let ports = Ports {
+            features: self.features,
+            ..self.runner.ports()
+        };
         self.store = TeamStore::open(self.directory.path(), org(HARBOR), ports)
             .await
             .expect("opened again");
@@ -576,3 +645,16 @@ pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
     let mina = principal("prn-mina");
     facts.channels_like(name, &mina, &reading_roles(), 1).pop()
 }
+
+/// What step 13 (#2651) made, taken away again: first in what takes a file
+/// back to any version before it.
+pub(super) const UNDO_13: &str = "
+    DROP TABLE open_ask;
+    ALTER TABLE message DROP COLUMN answers;
+    ALTER TABLE message DROP COLUMN ask;
+    DROP TABLE home_agent_name;
+    ALTER TABLE delivery DROP COLUMN reason;
+    DROP TABLE upload;
+    DROP INDEX conversation_newest;
+    ALTER TABLE conversation DROP COLUMN last_at_ms;
+";

@@ -18,14 +18,15 @@ use super::listener::TlsConnection;
 use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::{
-    agent_chat, agent_read, agent_setting, attach, catalog, conversation, conversation_watch,
-    file_diff, folder_browser, git_status, prompt_images, push, session_account, session_file,
-    start_agent,
+    agent_chat, agent_mute, agent_read, agent_setting, attach, catalog, conversation,
+    conversation_watch, file_diff, folder_browser, git_status, personal, prompt_images, push,
+    session_account, session_file, start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::personal::{self as personal_wire, HubPersonal};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use std::io::Write;
@@ -83,6 +84,13 @@ pub(super) fn serve(
             agent_read::offer(&mut catalog, hub.agent_reads.is_some(), |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
+            if let Some(mutes) = hub.agent_mutes {
+                agent_mute::present(&mut catalog, mutes, |box_id| {
+                    hub.box_route(box_id) == conversation::BoxRoute::Local
+                });
+            }
+            let personal = hub.personal.filter(|backend| backend.has_any());
+            catalog.personal = personal.map(|_| HubPersonal::SERVED);
             write_frame(&mut tls, catalog::encode(&catalog), "the session list");
         }
 
@@ -92,7 +100,9 @@ pub(super) fn serve(
             if let Some(key_asks) = hub.key_asks {
                 write_frame(
                     &mut tls,
-                    dure_hub_protocol::ssh_key_ask::encode(&key_asks.answer(&answer)),
+                    dure_hub_protocol::ssh_key_ask::encode(
+                        &key_asks.answer(&answer, &hub.permission),
+                    ),
                     "the key answer",
                 );
             }
@@ -121,7 +131,7 @@ pub(super) fn serve(
         ),
 
         // The catalog offers it (`held_hosts`, #2247).
-        HubRequest::HeldHostsV1 { hosts } => {
+        HubRequest::HeldHostsV1 { hosts, .. } => {
             let saved = registry.hold_hosts(&device.token, hosts).is_ok();
             write_frame(
                 &mut tls,
@@ -171,7 +181,10 @@ pub(super) fn serve(
         HubRequest::CreateFolder { parent, name } => write_frame(
             &mut tls,
             dure_hub_protocol::folder_browser::encode(&folder_browser::create(
-                hub.home, &parent, &name,
+                hub.home,
+                &parent,
+                &name,
+                &hub.permission,
             )),
             "the folder creation result",
         ),
@@ -238,6 +251,7 @@ pub(super) fn serve(
             dure_hub_protocol::session_account::encode(&session_account::answer_read(
                 hub.accounts,
                 session_id,
+                &hub.permission,
             )),
             "the account answer",
         ),
@@ -254,6 +268,7 @@ pub(super) fn serve(
                 action_id,
                 account_id,
                 confirm_restart,
+                &hub.permission,
             )),
             "the account answer",
         ),
@@ -268,15 +283,18 @@ pub(super) fn serve(
                 &agent_id,
                 &terminal_epoch,
                 read_through,
+                &hub.permission,
             )),
             "the read mark answer",
         ),
         HubRequest::SetAgentSettingV1 { agent_id, setting } => write_frame(
             &mut tls,
             dure_hub_protocol::agent_setting::encode(&agent_setting::answer(
+                hub.agent_mutes,
                 hub.agent_settings,
                 agent_id,
                 setting,
+                &hub.permission,
             )),
             "the setting answer",
         ),
@@ -388,6 +406,7 @@ pub(super) fn serve(
                     expected_conversation_id,
                     attachments: Vec::new(),
                 },
+                &hub.permission,
             )),
             "the prompt result",
         ),
@@ -415,6 +434,7 @@ pub(super) fn serve(
                 },
                 &images,
                 &mut tls,
+                &hub.permission,
             );
             write_frame(
                 &mut tls,
@@ -443,6 +463,7 @@ pub(super) fn serve(
                     choice,
                     shown,
                 },
+                &hub.permission,
             )),
             "the answer result",
         ),
@@ -454,6 +475,7 @@ pub(super) fn serve(
             session_id,
         } => conversation_watch::serve_watch(
             &mut tls,
+            hub.connection,
             hub.conversations,
             hub.box_route(&box_id),
             conversation::SessionRequest {
@@ -472,17 +494,54 @@ pub(super) fn serve(
         | HubRequest::AgentChatInterruptV1 { .. }
         | HubRequest::AgentChatAnswerV1 { .. }) => {
             let route = |box_id: &str| hub.box_route(box_id);
-            if let Some(framed) = agent_chat::answer_request(hub.agent_chats, route, &request) {
+            if let Some(framed) =
+                agent_chat::answer_request(hub.agent_chats, route, &request, &hub.permission)
+            {
                 write_frame(&mut tls, framed, "the chat answer");
             }
         }
         HubRequest::AgentChatWatchV1 { box_id, agent_id } => agent_chat::serve_watch(
             &mut tls,
+            hub.connection,
             hub.agent_chats,
             hub.box_route(&box_id),
             &agent_id,
             agent_chat::WATCH_PACE,
         ),
+
+        // What this box's agents say to the person (`personal.rs`). The catalog
+        // says where it is kept, and a hub without it answers each as one
+        // that predates the question. The question follows the greeting.
+        HubRequest::PersonalQueryV1 { box_id } => {
+            if let Some(backend) = hub.personal {
+                let query = personal_wire::read_query(&mut tls);
+                let answer = personal::answer_query(backend, hub.box_route(&box_id), query);
+                write_frame(&mut tls, personal_wire::encode_answer(&answer), "a message");
+            }
+        }
+        HubRequest::PersonalCommandV1 { box_id } => {
+            if let Some(backend) = hub.personal {
+                let command = personal_wire::read_command(&mut tls);
+                let answer = personal::answer_command(
+                    backend,
+                    hub.box_route(&box_id),
+                    command,
+                    &hub.permission,
+                );
+                write_frame(&mut tls, personal_wire::encode_answer(&answer), "a message");
+            }
+        }
+        HubRequest::PersonalWatchV1 { box_id } => {
+            if let Some(backend) = hub.personal {
+                personal::serve_watch(
+                    &mut tls,
+                    hub.connection,
+                    backend,
+                    hub.box_route(&box_id),
+                    personal::WATCH_PACE,
+                );
+            }
+        }
 
         // Source control. 어느 저장소인지 아는 것은 화면이다 — 폰이 보낸 것은
         // hmux 세션 id 이고, 그것을 워크트리로 옮기는 표는 앱의 개념 위에 있다
@@ -509,6 +568,7 @@ pub(super) fn serve(
                     path,
                     commit,
                 },
+                &hub.permission,
             )),
             "the patch",
         ),
@@ -601,13 +661,20 @@ fn write_staged(out: &mut impl Write, result: &SessionFileResult) {
 fn source_control(out: &mut impl Write, hub: &ServedHub<'_>, request: GitStatusRequest) {
     write_frame(
         out,
-        dure_hub_protocol::git_status::encode(&git_status::answer(hub.statuses, request)),
+        dure_hub_protocol::git_status::encode(&git_status::answer(
+            hub.statuses,
+            request,
+            &hub.permission,
+        )),
         "the source control answer",
     );
 }
 
 fn launch(out: &mut impl Write, hub: &ServedHub<'_>, request: StartAgentRequest) {
-    write_launch(out, &start_agent::answer(hub.launches, request));
+    write_launch(
+        out,
+        &start_agent::answer(hub.launches, request, &hub.permission),
+    );
 }
 
 fn write_launch(out: &mut impl Write, result: &HubStartAgentResult) {

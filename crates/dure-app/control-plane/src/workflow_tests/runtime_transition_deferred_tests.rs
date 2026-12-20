@@ -39,6 +39,8 @@ async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
         schema_version: 1,
         agent_id: source.agent_id.clone(),
         expected_source_revision: 1,
+        wake_after_stop: false,
+        scheduled_work_holds: false,
         expected_idle: None,
     };
     let mut stale = body.clone();
@@ -125,6 +127,32 @@ async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
         serde_json::to_value(hibernate(&state, "sleep-once", body.clone()).await.unwrap()).unwrap(),
         observed
     );
+    // Without its provider's program the Chat stays asleep, as it was.
+    let mut without_program =
+        structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    without_program
+        .register(
+            source.provider_id.clone(),
+            Arc::new(CountingStructuredRuntime {
+                supports_new_sessions: false,
+                attach_count: Arc::default(),
+                attach_error: None,
+            }),
+        )
+        .unwrap();
+    let installed = std::mem::replace(&mut state.structured_runtimes, Arc::new(without_program));
+    assert_eq!(
+        wake(&state, "wake-without-program", wake_body.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "counting_structured_runtime_unavailable"
+    );
+    state.structured_runtimes = installed;
+    assert_eq!(
+        serde_json::to_value(hibernate(&state, "sleep-once", body.clone()).await.unwrap()).unwrap(),
+        observed
+    );
     // An actual adapter failure leaves the authorized target in the existing
     // journal. Replaying the request cannot become a second launch attempt.
     assert_eq!(
@@ -159,6 +187,258 @@ async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
     assert_eq!(hibernate(&state, "sleep-once", body).await.unwrap(), awake);
     assert_eq!(stop_count.load(Ordering::SeqCst), 1);
     assert_eq!(open_count.load(Ordering::SeqCst), 2);
+}
+
+/// One hibernate request that wakes after its stop restarts a Chat on the
+/// same conversation (#2694). A provider that could not start again is
+/// refused before anything stops. A target that fails to start after the
+/// stop keeps its granted wake in the journal for recovery, so a retry of
+/// the same request moves nothing again, and the same attempt asked the
+/// other way is a conflict.
+#[tokio::test]
+async fn a_hibernation_that_wakes_after_its_stop_restarts_the_same_conversation_once() {
+    use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let agent_id = AgentIdV1::new("updated-structured-agent").unwrap();
+    let provider_id = ProviderIdV1::new("codex").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent_id.clone(),
+            provider_id: provider_id.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            display_name: "Update fixture".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let (source, _) =
+        initialize_structured_source_for_provider(&state, agent_id, provider_id).await;
+    state.agent_providers =
+        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
+    make_fixture_mutation_authority(&mut state);
+    let body = HibernateBodyV1 {
+        schema_version: 1,
+        agent_id: source.agent_id.clone(),
+        expected_source_revision: 1,
+        expected_idle: None,
+        wake_after_stop: true,
+        scheduled_work_holds: false,
+    };
+
+    let mut without_program =
+        structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    without_program
+        .register(
+            source.provider_id.clone(),
+            Arc::new(CountingStructuredRuntime {
+                supports_new_sessions: false,
+                attach_count: Arc::default(),
+                attach_error: None,
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(without_program);
+    assert_eq!(
+        hibernate(&state, "update-without-program", body.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "counting_structured_runtime_unavailable"
+    );
+    assert_eq!(
+        state
+            .store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        None,
+        "nothing was admitted, so nothing stopped"
+    );
+
+    let stop_count = Arc::new(AtomicUsize::new(0));
+    let open_count = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes.register(source.provider_id.clone(), Arc::new(RepairableReplacementRuntime {
+        store: Arc::clone(&state.store),
+        stop_count: Arc::clone(&stop_count),
+        open_count: Arc::clone(&open_count),
+        first_failure_kind: structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+        second_failure_kind: None,
+        succeed_on_retry: true,
+    })).unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    assert_eq!(
+        hibernate(&state, "update-once", body.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "fixture_target_start_failed"
+    );
+    assert_eq!(
+        (
+            stop_count.load(Ordering::SeqCst),
+            open_count.load(Ordering::SeqCst)
+        ),
+        (1, 1)
+    );
+    let woken = state
+        .store
+        .active_agent_runtime_transition(&source.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(woken.journal_revision, 3, "stopped at 2, woken at 3");
+    assert!(woken.permits_target_effects());
+    assert!(
+        state
+            .store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap()
+            .contains(&source.agent_id),
+        "recovery finishes a woken target"
+    );
+
+    let observed = serde_json::to_value(
+        hibernate(&state, "update-once", body.clone())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(observed["stage"], "source_stopped");
+    let mut other_way = body.clone();
+    other_way.wake_after_stop = false;
+    assert_eq!(
+        hibernate(&state, "update-once", other_way)
+            .await
+            .unwrap_err()
+            .code,
+        "agent_runtime_transition_idempotency_conflict"
+    );
+    assert_eq!(
+        (
+            stop_count.load(Ordering::SeqCst),
+            open_count.load(Ordering::SeqCst)
+        ),
+        (1, 1),
+        "a retry only observes"
+    );
+
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&state, woken)
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
+    ));
+    let moved =
+        serde_json::to_value(hibernate(&state, "update-once", body).await.unwrap()).unwrap();
+    assert_eq!(moved["state"], "stable");
+    assert_eq!(
+        moved["receipt"]["providerConversationRef"],
+        "conversation-retained"
+    );
+    assert_eq!(moved["receipt"]["selectionRevision"], 2);
+    assert_eq!(
+        (
+            stop_count.load(Ordering::SeqCst),
+            open_count.load(Ordering::SeqCst)
+        ),
+        (1, 2)
+    );
+}
+
+/// A restart whose wake the store refuses after the stop leaves the agent
+/// asleep, and the request is told so (#2694): the first time, and on a
+/// replay after that answer was lost, which reads it back from the journal
+/// and stops nothing again.
+#[tokio::test]
+async fn a_restart_whose_wake_is_refused_says_so_again_on_a_replay() {
+    use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let agent_id = AgentIdV1::new("refused-update-agent").unwrap();
+    let provider_id = ProviderIdV1::new("codex").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent_id.clone(),
+            provider_id: provider_id.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            display_name: "Refused update fixture".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let (source, _) =
+        initialize_structured_source_for_provider(&state, agent_id, provider_id).await;
+    state.agent_providers =
+        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
+    make_fixture_mutation_authority(&mut state);
+    let stop_count = Arc::new(AtomicUsize::new(0));
+    let open_count = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes.register(source.provider_id.clone(), Arc::new(RepairableReplacementRuntime {
+        store: Arc::clone(&state.store),
+        stop_count: Arc::clone(&stop_count),
+        open_count: Arc::clone(&open_count),
+        first_failure_kind: structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+        second_failure_kind: None,
+        succeed_on_retry: true,
+    })).unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    // The selection changes as the stop is recorded, which nothing in a
+    // backend does, so the store refuses the wake that the stop grants.
+    sqlx::query(
+        "CREATE TRIGGER fixture_selection_moves_at_stop AFTER UPDATE ON agent_runtime_transitions \
+         WHEN OLD.state = 'admitted' AND NEW.state = 'source_stopped' BEGIN \
+         UPDATE agent_runtime_selections SET updated_at_ms = updated_at_ms + 1, \
+         selection_json = json_set(selection_json, '$.updatedAtMs', \
+         json_extract(selection_json, '$.updatedAtMs') + 1) WHERE agent_id = NEW.agent_id; END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let body = HibernateBodyV1 {
+        schema_version: 1,
+        agent_id: source.agent_id.clone(),
+        expected_source_revision: 1,
+        expected_idle: None,
+        wake_after_stop: true,
+        scheduled_work_holds: false,
+    };
+    for attempt in ["first answer", "replay"] {
+        assert_eq!(
+            hibernate(&state, "update-refused", body.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "agent_runtime_target_deferred",
+            "{attempt}"
+        );
+    }
+    let asleep = state
+        .store
+        .active_agent_runtime_transition(&source.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(asleep.journal_revision, 2, "stopped, never woken");
+    assert!(asleep.is_dormant(), "{:?}", asleep.deferred_target);
+    assert_eq!(
+        (
+            stop_count.load(Ordering::SeqCst),
+            open_count.load(Ordering::SeqCst)
+        ),
+        (1, 0),
+        "the replay stops nothing again"
+    );
 }
 
 /// A Run whose first turn never started has no provider conversation to wake.
@@ -203,10 +483,22 @@ async fn hibernate_names_a_source_without_a_resumable_conversation() {
         schema_version: 1,
         agent_id: source.agent_id.clone(),
         expected_source_revision: 1,
+        wake_after_stop: false,
+        scheduled_work_holds: false,
         expected_idle: None,
     };
-    for attempt in ["fresh-hibernate", "fresh-hibernate-retry"] {
-        let refused = hibernate(&state, attempt, body.clone()).await.unwrap_err();
+    // A Chat restarts only the conversation it has (#2821 starts only a
+    // terminal Agent fresh).
+    for (attempt, wake_after_stop) in [
+        ("fresh-hibernate", false),
+        ("fresh-hibernate-retry", false),
+        ("fresh-chat-restart", true),
+    ] {
+        let body = HibernateBodyV1 {
+            wake_after_stop,
+            ..body.clone()
+        };
+        let refused = hibernate(&state, attempt, body).await.unwrap_err();
         assert_eq!(
             refused.code,
             "agent_runtime_provider_conversation_unavailable"
@@ -244,6 +536,7 @@ async fn deferred_driver_does_not_launch_on_repeated_drive_or_reopened_store() {
         workspace_move: None,
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     state
         .store
@@ -396,6 +689,7 @@ async fn requested_native_wake(
         workspace_move: None,
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     state
         .store

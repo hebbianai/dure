@@ -160,7 +160,7 @@ describe("Spaces facet projection", () => {
 		).toEqual(new Set(["environment", "details"]));
 		// A remote agent with activity and a branch lights everything.
 		expect(spacesFieldsPresent([{ ...rows[1], detail: "Fix" }])).toEqual(
-			new Set(["environment", "updated", "branch", "machine", "details", "gitStatus"]),
+			new Set(["environment", "updated", "branch", "machine", "details"]),
 		);
 		expect(spacesFieldsPresent([])).toEqual(new Set());
 	});
@@ -180,10 +180,10 @@ describe("Spaces facet projection", () => {
 		expect(
 			visibleSpacesRowMetadata(rows[1], fields, { spaceHeading: false, showSpaces: true }),
 		).toEqual([
+			{ field: "machine", value: "builder" },
 			{ field: "environment", value: "ssh" },
 			{ field: "space", value: "Review" },
 			{ field: "branch", value: "agent/review" },
-			{ field: "machine", value: "builder" },
 		]);
 		// Under a space heading — in the repository tree as much as the space
 		// tree — the row does not repeat the space.
@@ -194,9 +194,9 @@ describe("Spaces facet projection", () => {
 				showSpaces: true,
 			}),
 		).toEqual([
+			{ field: "machine", value: "builder" },
 			{ field: "environment", value: "ssh" },
 			{ field: "branch", value: "agent/review" },
-			{ field: "machine", value: "builder" },
 		]);
 		// A folded repository's lone focused row has no space heading over it.
 		expect(
@@ -223,8 +223,8 @@ describe("Spaces facet projection", () => {
 				showSpaces: true,
 			}),
 		).toEqual([
-			{ field: "branch", value: "agent/review" },
 			{ field: "machine", value: "builder" },
+			{ field: "branch", value: "agent/review" },
 		]);
 		// A location heading is "host · path": machine and environment both.
 		expect(
@@ -234,6 +234,41 @@ describe("Spaces facet projection", () => {
 				showSpaces: true,
 			}),
 		).toEqual([{ field: "branch", value: "agent/review" }]);
+	});
+
+	it("names the server unasked where the repository is on several computers", () => {
+		const row = { ...rows[1], computer: "builder" };
+		const headings = { spaceHeading: true, showSpaces: true } as const;
+		expect(
+			visibleSpacesRowMetadata(row, ["branch"], {
+				...headings,
+				groupBy: "repository",
+			}),
+		).toEqual([
+			{ field: "machine", value: "builder" },
+			{ field: "branch", value: "agent/review" },
+		]);
+		// Once only, with Machine chosen too, and not under a heading that
+		// names the machine already.
+		expect(
+			visibleSpacesRowMetadata(row, ["machine"], {
+				...headings,
+				groupBy: "repository",
+			}),
+		).toEqual([{ field: "machine", value: "builder" }]);
+		expect(
+			visibleSpacesRowMetadata(row, ["machine"], {
+				...headings,
+				groupBy: "location",
+			}),
+		).toEqual([]);
+		// The heading over a row of no known folder names no machine.
+		expect(
+			visibleSpacesRowMetadata({ ...row, cwd: undefined }, [], {
+				...headings,
+				groupBy: "location",
+			}),
+		).toEqual([{ field: "machine", value: "builder" }]);
 	});
 });
 

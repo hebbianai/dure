@@ -1003,6 +1003,94 @@ async fn a_later_turns_init_keeps_the_turn_running_and_its_queue_waiting() {
     assert_eq!(active_turn(tail(&store).await).as_deref(), Some("turn-3"));
 }
 
+/// A turn Claude ran on its own that its limit refused is where the
+/// conversation stopped, as a host turn would be: it is the latest failure,
+/// with the reset Claude reported, and it ends no turn of the host's, so the
+/// next input starts and moves the conversation past it (#2790).
+#[tokio::test]
+async fn a_turn_claude_ran_on_its_own_is_where_the_conversation_stopped() {
+    use dure_app::AgentQueuedTurnStore;
+
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture_with_provider_ref(&temp_dir.path().join("domain.sqlite"), None).await;
+    let bridge = bridge_over(&store);
+    let session = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let intent = |id: &str| AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: session.clone(),
+        runtime: runtime(),
+        turn_id: dure_app::AgentTurnIdV1::new(id).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(id).unwrap(),
+        input: format!("input for {id}"),
+        requested_at_ms: 10,
+    };
+    bridge
+        .ingest_pushed(&claude_event(
+            1,
+            "initialized",
+            json!({ "providerSessionId": null }),
+        ))
+        .await
+        .unwrap();
+    store
+        .record_agent_turn_intent(&intent("turn-1"), None)
+        .await
+        .unwrap();
+    bridge
+        .ingest_pushed(&claude_session_initialized(2))
+        .await
+        .unwrap();
+    bridge
+        .ingest_pushed(&claude_event(
+            3,
+            "turn_completed",
+            json!({ "clientMessageId": "turn-1", "result": null }),
+        ))
+        .await
+        .unwrap();
+    // A reset counts within the provider's longest window from the stop.
+    let resets_at_ms = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+        + 60 * 60 * 1000;
+    bridge
+        .ingest_pushed(&claude_event(
+            4,
+            "provider_turn_failed",
+            json!({ "turnId": "provider-turn-result-1", "reason": "rate_limit", "resetsAtMs": resets_at_ms }),
+        ))
+        .await
+        .unwrap();
+    let stopped = tail(&store).await;
+    assert_eq!(stopped.active_turn, None);
+    let failure = stopped.latest_failure.clone().unwrap();
+    assert_eq!(failure.reason, AgentTurnFailureReasonV1::RateLimit);
+    assert_eq!(failure.user_input, None);
+    assert_eq!(
+        store
+            .reported_limit_reset(&stopped.binding, &failure)
+            .await
+            .unwrap(),
+        Some(resets_at_ms)
+    );
+
+    store
+        .enqueue_agent_turn(&intent("turn-2"), None)
+        .await
+        .unwrap();
+    let started = store
+        .prepare_queued_agent_turn(&session, &runtime(), 30)
+        .await
+        .unwrap()
+        .expect("the stop ends no turn, so queued input starts");
+    assert_eq!(started.intent.client_message_id.as_str(), "turn-2");
+    assert_eq!(tail(&store).await.latest_failure, None);
+}
+
 fn permission() -> Value {
     json!({
         "clientMessageId": "client-claude-1",
@@ -2227,6 +2315,44 @@ fn a_reported_reset_stays_with_the_failed_turn_before_its_failure() {
     assert_eq!(
         failed(json!({ "clientMessageId": "client-claude-1", "reason": "usage_limit" })).len(),
         1
+    );
+}
+
+/// A turn Claude ran on its own fails as a host turn does, with its reset,
+/// cause and words, under the ID the driver named it by (#2790).
+#[test]
+fn a_turn_claude_ran_on_its_own_fails_under_the_id_it_was_named_by() {
+    let session = AgentInteractionSessionIdV1::new("interaction-claude-1").unwrap();
+    let mapped = |kind: &str, payload: Value| {
+        map_event(
+            &session,
+            &identity(),
+            &ClaudeDch1ProviderEvent {
+                sequence: 7,
+                kind: kind.into(),
+                payload,
+            },
+            1_000,
+        )
+    };
+    let failure = json!({
+        "reason": "rate_limit",
+        "resetsAtMs": 1_800_000_000_000_i64,
+        "cause": { "error": "rate_limit", "status": 429, "message": "You've hit your weekly limit" },
+    });
+    let mut hosts = failure.clone();
+    hosts["clientMessageId"] = json!("provider-turn-result-1");
+    let mut own = failure;
+    own["turnId"] = json!("provider-turn-result-1");
+    assert_eq!(
+        mapped("provider_turn_failed", own).unwrap().mutations,
+        mapped("turn_failed", hosts).unwrap().mutations
+    );
+    assert_eq!(
+        mapped("provider_turn_failed", json!({ "reason": "rate_limit" }))
+            .unwrap_err()
+            .reason(),
+        "provider_turn_failed_invalid"
     );
 }
 

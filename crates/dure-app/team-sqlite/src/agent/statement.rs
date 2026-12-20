@@ -1,0 +1,53 @@
+//! Every statement of the agent rows. They are asked how SQLite runs them
+//! with the store's own ([`crate::statement`]).
+
+use crate::statement::statements;
+
+macro_rules! delivery_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT id, home, agent, principal, conversation, seq, thread, sender, body, state,
+                    created_at_ms
+             FROM delivery WHERE ",
+            $condition
+        )
+    };
+}
+
+statements! {
+    ADD_AGENT = "INSERT INTO agent (principal, home, agent) VALUES (?1, ?2, ?3)";
+    /// The principal an agent has, whoever owns it: one at most, by the
+    /// unique `agent_at_home`.
+    AGENT_PRINCIPAL = "SELECT principal FROM agent WHERE home = ?1 AND agent = ?2";
+    AGENT_HOME = "SELECT home, agent FROM agent WHERE principal = ?1";
+    /// The person an agent, as a resource, belongs to.
+    OWNER = "SELECT principal.owner FROM agent JOIN principal ON principal.id = agent.principal
+             WHERE agent.principal = ?1 AND principal.owner IS NOT NULL";
+
+    MANAGERS = "SELECT manager FROM agent_manager WHERE agent = ?1 ORDER BY position";
+    FORGET_MANAGERS = "DELETE FROM agent_manager WHERE agent = ?1";
+    ADD_MANAGER = "INSERT INTO agent_manager (agent, position, manager) VALUES (?1, ?2, ?3)";
+
+    ADD_DELIVERY =
+        "INSERT INTO delivery (id, home, agent, principal, conversation, seq, thread, sender,
+                               body, state, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
+    /// A delivery the rules settle is one they read; one that is not there
+    /// is left so, as the in-memory host leaves it. Settled, it is sent no
+    /// more, and its copy of the message's text serves nobody: it goes, as
+    /// a delete takes it. The row stays as the record a turn it started
+    /// acts by.
+    SETTLE_DELIVERY = "UPDATE delivery SET state = ?2, body = '' WHERE id = ?1";
+    /// The copies of a deleted message's text.
+    FORGET_TEXT = "UPDATE delivery SET body = '' WHERE conversation = ?1 AND seq = ?2";
+    DELIVERY = delivery_where!("id = ?1");
+    PENDING_DELIVERIES = delivery_where!(
+        "home = ?1 AND state = 'pending'
+           AND written > COALESCE((SELECT written FROM delivery WHERE id = ?2), 0)
+         ORDER BY written LIMIT ?3"
+    );
+    QUEUED =
+        "SELECT COUNT(*) FROM (
+             SELECT 1 FROM delivery WHERE principal = ?1 AND state = 'pending' LIMIT ?2
+         )";
+}

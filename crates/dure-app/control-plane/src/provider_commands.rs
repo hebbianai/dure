@@ -71,6 +71,12 @@ pub(super) async fn dispatch(
                 .map_err(provider_credential_profile_error)?;
             Ok(json!({ "schemaVersion": 1, "profile": profile }))
         }
+        provider_account_name::RENAME_OPERATION => {
+            provider_account_name::rename(state, &request.body).await
+        }
+        provider_account_name::CLEAR_NAME_OPERATION => {
+            provider_account_name::clear_name(state, &request.body).await
+        }
         // Served with the sign-in, which a backend advertises as
         // `provider_credential_profile.sign_in.v1`.
         provider_sign_in::REMOVE_OPERATION => {
@@ -84,6 +90,22 @@ pub(super) async fn dispatch(
                 .await
                 .map_err(provider_credential_launch_error)?;
             Ok(json!({ "schemaVersion": 1, "removed": removed }))
+        }
+        provider_credential_profile::servers::LIST_OPERATION => {
+            let body = serde_json::from_value(request.body.clone()).map_err(|_| {
+                BackendDispatchError::from("provider_credential_profile_request_invalid")
+            })?;
+            let servers = state.credential_profiles.account_servers(body).await;
+            let servers = servers.map_err(provider_credential_launch_error)?;
+            Ok(json!({ "schemaVersion": 1, "servers": servers }))
+        }
+        provider_credential_profile::servers::COPY_OPERATION => {
+            let body = serde_json::from_value(request.body.clone()).map_err(|_| {
+                BackendDispatchError::from("provider_credential_profile_request_invalid")
+            })?;
+            let servers = state.credential_profiles.copy_account_servers(body).await;
+            let servers = servers.map_err(provider_credential_launch_error)?;
+            Ok(json!({ "schemaVersion": 1, "servers": servers }))
         }
         provider_sign_in::START_OPERATION
         | provider_sign_in::READ_OPERATION

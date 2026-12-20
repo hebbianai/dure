@@ -4,6 +4,8 @@
 // team contract can stand in for this file without touching the view.
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { withRestore } from "@/qa/teamRestoreFixture";
+import type { TeamChannelsApp, Written, WrittenListed } from "@/qa/teamChannelsWritten";
+import { personalChannelFixture, personalFixture } from "@/qa/teamPersonalFixture";
 import {
 	type ConversationKey,
 	conversationKey,
@@ -14,10 +16,7 @@ import {
 	type TeamListedConversation,
 	type TeamMessage,
 	type TeamMilestone,
-	type TeamMissingMessages,
 	type TeamPrincipal,
-	type TeamRefusedChange,
-	type TeamUnsent,
 } from "@/lib/team/teamModel";
 
 /** `client` is `few` read through the client state over the fake host. */
@@ -45,35 +44,21 @@ export type TeamChannelsScenario =
 	| "host-restored-not-owner"
 	| "owner"
 	| "unsent"
-	| "refused";
+	| "refused"
+	| "personal"
+	| "personal-many"
+	| "personal-channel";
 
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
 	/** What the view opens on. */
 	start?: { organization: string; conversation?: ConversationKey };
-}
-
-type WrittenListed = Omit<TeamListedConversation, "key">;
-/** A fixture as it is written here: by each conversation's id. */
-interface Written {
-	snapshot: Omit<
-		TeamChannelsSnapshot,
-		"conversations" | "members" | "moreMembers" | "messages" | "milestones" | "missing" | "unsent" | "refused"
-	> & {
-		conversations: ReadonlyMap<string, readonly WrittenListed[]>;
-		members: ReadonlyMap<string, readonly PrincipalId[]>;
-		messages: ReadonlyMap<string, readonly TeamMessage[]>;
-		milestones: ReadonlyMap<string, readonly TeamMilestone[]>;
-		missing?: ReadonlyMap<string, readonly TeamMissingMessages[]>;
-		unsent?: ReadonlyMap<string, readonly TeamUnsent[]>;
-		refused?: ReadonlyMap<string, readonly TeamRefusedChange[]>;
-	};
-	start?: { organization: string; conversation?: string };
+	app?: TeamChannelsApp;
 }
 
 /** A written fixture with every conversation under its workspace, as the
  * view takes it. */
-function byKey({ snapshot, start }: Written): TeamChannelsFixture {
+function byKey({ snapshot, start, app }: Written): TeamChannelsFixture {
 	const keys = new Map<string, ConversationKey>();
 	for (const [organization, all] of snapshot.conversations) {
 		for (const { conversation } of all) {
@@ -106,6 +91,7 @@ function byKey({ snapshot, start }: Written): TeamChannelsFixture {
 			...(refused ? { refused: keyed(refused) } : {}),
 		},
 		...(start ? { start: { organization: start.organization, ...(opened ? { conversation: opened } : {}) } } : {}),
+		...(app ? { app } : {}),
 	};
 }
 
@@ -627,7 +613,10 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "host-restored-not-owner" ||
 		value === "owner" ||
 		value === "unsent" ||
-		value === "refused"
+		value === "refused" ||
+		value === "personal" ||
+		value === "personal-many" ||
+		value === "personal-channel"
 		? value
 		: "few";
 }
@@ -823,6 +812,15 @@ export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannel
 	return byKey(written(scenario));
 }
 
+/** The person in their own workspace (#2651), and what the core grants them. */
+/** What the personal workspace's host grants: no files, which it doesn't
+ * offer (`PERSONAL_FEATURES`). */
+const PERSONAL = {
+	person: PEOPLE[0],
+	organizationActions: ORGANIZATION_ACTIONS,
+	conversationActions: EVERY_ACTION.filter((action) => !action.startsWith("file.")),
+};
+
 function written(scenario: TeamChannelsScenario): Written {
 	switch (scenario) {
 		case "empty":
@@ -872,5 +870,11 @@ function written(scenario: TeamChannelsScenario): Written {
 			return refusedFixture();
 		case "owner":
 			return ownerFixture();
+		case "personal":
+			return personalFixture(PERSONAL);
+		case "personal-many":
+			return personalFixture(PERSONAL, { many: true });
+		case "personal-channel":
+			return personalChannelFixture(PERSONAL);
 	}
 }

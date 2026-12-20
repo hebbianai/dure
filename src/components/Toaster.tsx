@@ -1,4 +1,10 @@
 import { useEffect, useState } from "react";
+import { AgentUpdateDialog } from "@/components/agents/AgentUpdateDialog";
+import {
+  AgentUpdateAutomatic,
+  AgentUpdateNotice,
+  useAgentUpdateCard,
+} from "@/components/agents/AgentUpdateNotice";
 import { UpdateNoticeQueue } from "@/components/common/UpdateNoticeQueue";
 import { RestartPreparationNotice } from "@/components/common/RestartPreparationNotice";
 import {
@@ -148,6 +154,11 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // Agents to restore outrank the telemetry question; an update outranks both.
   const restoreAllPhase = useRestoreAllState().phase;
   const restoreAll = mainWindow && restoreAllPhase !== "idle";
+  // Agents that still run an older Dure come after an update, agents to
+  // restore, a server key to answer and a filling disk, before the telemetry
+  // question (#2694).
+  const agentUpdateCard = useAgentUpdateCard();
+  const agentUpdate = mainWindow && agentUpdateCard !== null;
   // Finished worktrees to remove on a filling disk outrank the telemetry
   // question; an update and agents to restore outrank both.
   const lowDiskOffer = useLowDiskOffer();
@@ -174,6 +185,19 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         />
       ) : null}
       {mainWindow ? (
+        <AgentUpdateNotice
+          hidden={
+            modalOpen ||
+            visibleNotice !== undefined ||
+            restoreAll ||
+            keyAsk ||
+            lowDisk
+          }
+        />
+      ) : null}
+      {mainWindow ? <AgentUpdateDialog /> : null}
+      {mainWindow ? <AgentUpdateAutomatic /> : null}
+      {mainWindow ? (
         <SshKeyAskCorner
           waiting={keyAsks}
           hidden={modalOpen || visibleNotice !== undefined || restoreAll}
@@ -197,6 +221,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
             visibleNotice !== undefined ||
             onboarding ||
             restoreAll ||
+            agentUpdate ||
             keyAsk ||
             lowDisk
           }

@@ -70,6 +70,7 @@ impl ChatBackend for Scripted {
         body: Value,
         _within: Duration,
         origin: Option<AgentInputOriginV1>,
+        _: crate::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.calls.lock().unwrap().push((
             profile_id.to_string(),
@@ -383,10 +384,17 @@ fn shown(result: HubAgentChatTimelineResult) -> AgentChatTimeline {
     result.timeline.expect("a timeline")
 }
 
+thread_local! {
+    /// The permission of the phone this test plays.
+    static PAIRED: std::cell::RefCell<crate::permission::PhonePermission> =
+        std::cell::RefCell::new(crate::permission::PhonePermission::always());
+}
+
 /// The frame the hub writes for one request, served the way `server.rs`
 /// serves it: `this-laptop` is this desktop's box.
 fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest) -> Vec<u8> {
-    answer_request(sink, |_| route, &request)
+    let permission = PAIRED.with_borrow(Clone::clone);
+    answer_request(sink, |_| route, &request, &permission)
         .expect("a chat request")
         .expect("encodes")
 }
@@ -488,7 +496,15 @@ fn only_this_desktops_box_is_served() {
 
 #[test]
 fn other_requests_are_not_chat_requests() {
-    assert!(answer_request(None, |_| BoxRoute::Local, &HubRequest::Catalog).is_none());
+    assert!(
+        answer_request(
+            None,
+            |_| BoxRoute::Local,
+            &HubRequest::Catalog,
+            &crate::permission::PhonePermission::always()
+        )
+        .is_none()
+    );
 }
 
 /// The phone names what the catalog gave it; an agent the sidebar did not
@@ -1020,6 +1036,95 @@ fn a_message_the_agent_has_not_taken_up_crosses_as_held() {
     assert!(!timeline.turn.expect("a turn").held);
 }
 
+/// The hooks a provider skips cross as their own row (#2614), the one that
+/// says there are none any more as well, and never a value that doesn't read.
+#[test]
+fn skipped_hooks_cross_as_their_row() {
+    let skipped = |value: Value| {
+        json!({"type": "provider_evidence", "namespace": "provider.codex",
+            "kind": "hooks_skipped", "value": value})
+    };
+    let timeline = shown(read(
+        &chats(&backend_with_prompt_states(vec![
+            row(
+                7,
+                skipped(json!({"count": 1, "hooks": [
+                    {"event": "Stop", "source": "project", "reason": "new"}]})),
+            ),
+            row(8, skipped(json!({"count": 0, "hooks": []}))),
+            row(
+                9,
+                skipped(json!({"count": 1, "command": "/secret/program"})),
+            ),
+        ])),
+        "agent-1",
+        None,
+        None,
+    ));
+    assert_eq!(
+        timeline.items[3..],
+        [
+            AgentChatItem::SkippedHooks {
+                sequence: 7,
+                count: 1,
+                hooks: vec![AgentChatSkippedHook {
+                    event: "Stop".into(),
+                    source: "project".into(),
+                    reason: "new".into(),
+                }],
+            },
+            AgentChatItem::SkippedHooks {
+                sequence: 8,
+                count: 0,
+                hooks: Vec::new(),
+            },
+        ]
+    );
+}
+
+/// What a Codex Chat's runtime runs at (#2718) stays on the desktop: the
+/// hub, this one and one that predates the row, draws nothing for it,
+/// leaves the messages around it whole, and counts it as no activity.
+#[test]
+fn a_chats_turn_settings_stay_on_the_desktop() {
+    let settings = |phase: &str| {
+        json!({"type": "provider_evidence", "namespace": "provider.codex",
+            "kind": "turn_settings",
+            "value": {"phase": phase, "model": "gpt-5.4", "effort": "high"}})
+    };
+    let timeline = shown(read(
+        &chats(&backend_with_prompt_states(vec![
+            row(7, settings("started")),
+            row(8, said("assistant", "Done.")),
+            row(9, settings("ran")),
+        ])),
+        "agent-1",
+        None,
+        None,
+    ));
+    assert_eq!(
+        timeline.items[3..],
+        [AgentChatItem::Message {
+            sequence: 8,
+            role: AgentChatRole::Agent,
+            text: "Done.".to_string(),
+            truncated: false,
+            held: false,
+            client_message_id: None,
+            notice: None,
+        }]
+    );
+    let mark = |kind: &str, created_at_ms: i64| crate::row_state::TimelineMark {
+        kind: kind.into(),
+        state: None,
+        created_at_ms,
+    };
+    assert_eq!(
+        crate::row_state::chat_activity_at(&[mark("message", 8), mark("provider_evidence", 9),]),
+        Some(8)
+    );
+}
+
 /// A compaction crosses as its own row, as the desktop chat draws it. It and
 /// the person's messages name their prompt, so the phone draws a typed
 /// `/compact` as that row across every page it holds. Evidence that does not
@@ -1185,11 +1290,18 @@ impl ChatBackend for Slow {
         body: Value,
         within: Duration,
         origin: Option<AgentInputOriginV1>,
+        _: crate::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.given.lock().unwrap().push(within);
         std::thread::sleep(self.each);
-        self.backend
-            .request(profile_id, operation, body, within, origin)
+        self.backend.request(
+            profile_id,
+            operation,
+            body,
+            within,
+            origin,
+            crate::permission::Asks::Reads,
+        )
     }
 
     fn subscribe(
@@ -1747,6 +1859,54 @@ fn a_question_is_answered_by_question_id() {
 }
 
 #[test]
+fn a_connector_is_reconnected_or_declined_from_the_phone() {
+    let asks_to_reconnect = || {
+        let mut page = page(true);
+        page["page"]["pendingRequests"][1]["request"]["payload"] = json!({
+            "presentation": {"description": "Reconnect GitHub on ChatGPT."},
+            "reconnect": {"connector": "GitHub", "url": "https://chatgpt.com/apps/github/connector_1"},
+        });
+        page
+    };
+    let backend = Scripted::new(move |operation, body| match operation {
+        "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+        "agent_conversation.read" => Ok(json!({"schemaVersion": 1, "read": asks_to_reconnect()})),
+        "agent_conversation.answer_pending" => answered(body),
+        other => panic!("unexpected {other}"),
+    });
+    let chats = chats(&backend);
+    let timeline = shown(read(&chats, "agent-1", None, None));
+    assert_eq!(
+        timeline.pending[1].kind,
+        AgentChatPendingKind::Reconnect {
+            connector: "GitHub".to_string(),
+            message: Some("Reconnect GitHub on ChatGPT.".to_string()),
+            url: "https://chatgpt.com/apps/github/connector_1".to_string(),
+        }
+    );
+    for (reconnected, decision) in [(true, "allow"), (false, "deny")] {
+        let result = answer(
+            &chats,
+            "request-2",
+            AgentChatAnswer::Reconnect { reconnected },
+        );
+        assert_eq!(result.state, AgentChatActionState::Done, "{result:?}");
+        let sent = backend.bodies_of("agent_conversation.answer_pending");
+        assert_eq!(
+            sent.last().unwrap()["answer"],
+            json!({"decision": decision})
+        );
+    }
+    // It allows no other request.
+    let permission = answer(
+        &chats,
+        "request-1",
+        AgentChatAnswer::Reconnect { reconnected: true },
+    );
+    assert_eq!(permission.code, Some(AgentChatRefusal::InvalidRequest));
+}
+
+#[test]
 fn a_request_no_longer_pending_is_not_found() {
     let backend = backend(true, |_, _| unreachable!());
     let result = answer(
@@ -1831,6 +1991,7 @@ const PACE: WatchPace = WatchPace {
 fn watch(backend: &Arc<Scripted>, phone: &mut Phone, pace: WatchPace) {
     serve_watch(
         phone,
+        None,
         Some(&chats(backend)),
         BoxRoute::Local,
         "agent-1",
@@ -1906,6 +2067,7 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
         let mut phone = Phone::staying();
         serve_watch(
             &mut phone,
+            None,
             chats.map(|chats| chats as &dyn AgentChatSink),
             route,
             agent_id,
@@ -1981,4 +2143,37 @@ fn a_paired_phone_watches_over_tls() {
         "nothing follows the end of the subscription"
     );
     assert!(released.load(Ordering::Acquire));
+}
+
+/// A removed phone sends no message, stops no turn and answers nothing, neither yes nor
+/// no, also where it was removed while its request was looked into.
+#[test]
+fn a_removed_phone_writes_nothing_to_a_chat() {
+    let backend = backend(true, |operation, _| match operation {
+        "agent_conversation.inspect_input" => Ok(json!({"schemaVersion": 1, "input": null})),
+        written => panic!("{written} for a phone that was removed"),
+    });
+    let chats = chats(&backend);
+    PAIRED.set(crate::permission::PhonePermission::given_while(|| false));
+    let answers = [true, false].map(|allow| {
+        let shown = Some(AllowShown {
+            scope: "once".to_string(),
+            partial: false,
+            rule: None,
+            files: false,
+        });
+        answer(
+            &chats,
+            "request-1",
+            AgentChatAnswer::Permission { allow, shown },
+        )
+    });
+    let others = [
+        send(&chats, "send-1", "go on"),
+        interrupt(&chats, "stop-1", "turn-a"),
+    ];
+    for result in answers.iter().chain(&others) {
+        assert_ne!(result.state, AgentChatActionState::Done, "{result:?}");
+    }
+    assert!(!backend.operations().is_empty(), "each was looked into");
 }

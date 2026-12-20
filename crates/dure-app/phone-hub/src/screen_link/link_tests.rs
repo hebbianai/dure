@@ -1,20 +1,22 @@
 //! Both halves against each other, over a real socket.
 
 use super::desktop::DesktopScreen;
-use super::hub::{HubLink, Published, ScreenSink};
+use super::hub::{HubLink, Published, ScreenSink, Unanswered};
 use super::screen::{self, Answers, AttachError, Attachment, Dial, Ended};
 use super::wire::{self, Detached, Greeting, Refusal, Stream};
 use super::*;
 use crate::alerts::AlertRules;
 use crate::box_access::BoxAccess;
 use crate::host::ListedBox;
-use crate::layout::{LayoutState, SidebarLayout};
+use crate::layout::{LayoutState, ServerBox, SidebarLayout};
+use crate::permission::Asks;
 use crate::roundtrip::Deliver;
 use crate::ssh_key_asks::{KeyAnswers, KeyAskState};
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::offer::HostMachine;
 use dure_hub_protocol::ssh_key_ask::{
     HubSshKeyAnswerResult, HubSshKeyAsk, SshKeyAnswer, SshKeyAnswerOutcome,
 };
@@ -122,7 +124,13 @@ impl Published for Recorded {
             .iter()
             .map(|host| format!(" {}", serde_json::to_string(host).unwrap()))
             .collect();
-        self.add(format!("layout {}{boxes}", layout.desktop_order.join(",")));
+        let accounts: String = layout
+            .box_accounts
+            .iter()
+            .map(|named| format!(" {}={}", named.box_id, named.account.user))
+            .collect();
+        let order = layout.desktop_order.join(",");
+        self.add(format!("layout {order}{boxes}{accounts}"));
     }
 
     fn launch_offer(&self, offer: HubLaunchOffer) {
@@ -205,7 +213,10 @@ impl Hub {
     }
 
     fn ask(&self, question: &str) -> Probe {
-        ScreenSink::<Probe>::new(Arc::clone(&self.link)).deliver(json!({ "q": question }))
+        ScreenSink::<Probe>::new(Arc::clone(&self.link)).deliver(
+            json!({ "q": question }),
+            &crate::permission::PhonePermission::always(),
+        )
     }
 
     /// A control stream a test speaks on itself.
@@ -263,7 +274,7 @@ where
 /// A screen that answers each probe with what was asked and how long it had.
 fn echoing() -> Arc<dyn Answers> {
     answering(|stream| {
-        screen::answer_round_trip(stream, |question, within| {
+        screen::answer_round_trip(stream, |question, within, _| {
             Probe(format!(
                 "{} in {}",
                 question["q"].as_str().unwrap(),
@@ -448,6 +459,57 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
     told(&["layout Later", "offer true"]);
 }
 
+/// The proofs come as the app reaches each server, before the main window
+/// published its sidebar or after. The hub hears only what names another box.
+#[test]
+fn the_hub_hears_a_server_s_account_once_the_app_proved_it() {
+    let hub = Hub::hosting();
+    let desktop = DesktopScreen::default();
+    let sidebar = LayoutState::default();
+    let (attachment, _) = hub.attach(echoing());
+    let attachment = Arc::new(attachment);
+    desktop.attaching();
+    desktop.attached(
+        &attachment,
+        &sidebar,
+        &LaunchOfferState::default(),
+        &KeyAskState::default(),
+        false,
+    );
+    let proved = |profiles: &[&str]| {
+        let machine = |user: &str| HostMachine {
+            user: user.into(),
+            host_key_fingerprints: vec![dure_hub_protocol::fingerprint::of_der(b"its key")],
+        };
+        let accounts = profiles.iter().map(|id| ((*id).into(), machine(id)));
+        desktop.accounts_are(&sidebar, accounts.collect());
+    };
+    let told = |what: &[&str]| {
+        until(&format!("{what:?}"), || hub.recorded.told() == what);
+        hub.recorded.take();
+    };
+
+    proved(&["build"]);
+    let server = |box_id: &str, profile: &str| ServerBox {
+        box_id: box_id.into(),
+        backend_profile_id: profile.into(),
+    };
+    desktop.publish_layout(
+        &sidebar,
+        SidebarLayout {
+            servers: vec![server("box-1", "build"), server("box-2", "web")],
+            ..layout("Work")
+        },
+    );
+    told(&["layout Work box-1=build"]);
+    // A profile of no Host in the sidebar.
+    proved(&["build", "unlisted"]);
+    proved(&["build", "web"]);
+    told(&["layout Work box-1=build box-2=web"]);
+    proved(&["web"]);
+    told(&["layout Work box-2=web"]);
+}
+
 fn key_ask(host_id: &str) -> HubSshKeyAsk {
     HubSshKeyAsk {
         host_id: host_id.into(),
@@ -510,7 +572,7 @@ impl Answers for KeyScreen {
 
     fn answer(&self, serves: &str, stream: UnixStream) {
         assert_eq!(serves, wire::SSH_KEY_ANSWER);
-        key_asks::answer_key(stream, |answer| {
+        key_asks::answer_key(stream, |answer, _| {
             self.answered.lock().unwrap().push(answer.clone());
             HubSshKeyAnswerResult::new(self.outcome)
         });
@@ -538,7 +600,7 @@ fn a_phones_key_answer_is_answered_by_the_screen() {
         accept: true,
     };
 
-    let unanswered = answers.answer(&answer);
+    let unanswered = answers.answer(&answer, &crate::permission::PhonePermission::always());
     assert_eq!(
         unanswered.outcome,
         SshKeyAnswerOutcome::Refused,
@@ -553,7 +615,7 @@ fn a_phones_key_answer_is_answered_by_the_screen() {
     let (_attachment, _) = hub.attach(screen.clone());
     until("the screen attached", || hub.link.attached());
     assert_eq!(
-        answers.answer(&answer),
+        answers.answer(&answer, &crate::permission::PhonePermission::always()),
         HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Accepted)
     );
     assert_eq!(*screen.answered.lock().unwrap(), [answer]);
@@ -899,7 +961,7 @@ fn a_held_link_asks_nothing() {
 fn questions_do_not_wait_for_each_other() {
     let hub = Hub::hosting();
     let (screen, _widths) = answering(|stream| {
-        screen::answer_round_trip(stream, |question, _| {
+        screen::answer_round_trip(stream, |question, _, _| {
             let question = question["q"].as_str().unwrap().to_string();
             if question == "slow" {
                 std::thread::sleep(Duration::from_millis(900));
@@ -919,9 +981,17 @@ fn questions_do_not_wait_for_each_other() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let open: Vec<_> = (0..16)
-        .map(|_| hub.link.open(Probe::PREFIX, deadline).expect("a stream"))
+        .map(|_| {
+            hub.link
+                .open(Probe::PREFIX, deadline, Asks::Reads)
+                .expect("a stream")
+        })
         .collect();
-    assert!(hub.link.open(Probe::PREFIX, deadline).is_none());
+    assert!(
+        hub.link
+            .open(Probe::PREFIX, deadline, Asks::Reads)
+            .is_none()
+    );
     drop(open);
     assert_eq!(hub.ask("again"), Probe("again".into()));
 }
@@ -1101,4 +1171,89 @@ fn a_connection_that_says_nothing_is_closed() {
     let connected = Instant::now();
     assert_eq!(mute.read(&mut [0]).unwrap(), 0);
     assert!(connected.elapsed() >= Duration::from_millis(1_900));
+}
+
+/// A question is not asked for a phone that was removed. One that was asked ends as its
+/// phone is removed: the hub waits no longer, and the screen sees that it may not write.
+#[test]
+fn a_question_ends_with_its_permission() {
+    use crate::permission::PhonePermission;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let hub = Hub::hosting();
+    let (asked, was_asked) = channel();
+    let (saw, has_seen) = channel();
+    let (screen, _widths) = answering(move |stream| {
+        let (asked, saw) = (asked.clone(), saw.clone());
+        screen::answer_round_trip(stream, move |_, _, permission| {
+            asked.send(permission.holds()).unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            while permission.holds() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            saw.send(!permission.holds()).unwrap();
+            Probe("too late".into())
+        });
+    });
+    let (_screen, _) = hub.attach(screen);
+    let paired = Arc::new(AtomicBool::new(true));
+    let still = Arc::clone(&paired);
+    let permission = PhonePermission::given_while(move || still.load(Ordering::SeqCst));
+    let sink = ScreenSink::<Probe>::new(Arc::clone(&hub.link));
+    std::thread::scope(|scope| {
+        // One the hub would wait for a good while longer.
+        let answer = scope.spawn(|| {
+            let until = Instant::now() + Duration::from_secs(60);
+            let question = |answer_within_ms| {
+                let request = json!({ "q": "push" });
+                frame::encode(
+                    &wire::RoundTripRequest {
+                        answer_within_ms,
+                        request,
+                    },
+                    1_024,
+                )
+            };
+            let asks = Asks::Writes(&permission);
+            let answer =
+                hub.link
+                    .ask::<serde_json::Value>(Probe::PREFIX, until, asks, question, 1_024);
+            answer.map(|(answer, _)| answer)
+        });
+        let wait = Duration::from_secs(10);
+        assert!(was_asked.recv_timeout(wait).unwrap(), "it may write first");
+        paired.store(false, Ordering::SeqCst);
+        assert!(has_seen.recv_timeout(wait).unwrap(), "the screen sees it");
+        assert_eq!(answer.join().unwrap().unwrap_err(), Unanswered::Lost);
+    });
+    assert_eq!(
+        sink.deliver(json!({ "q": "push" }), &permission),
+        Probe::undeliverable()
+    );
+    assert!(was_asked.try_recv().is_err(), "it is not asked at all");
+}
+
+/// The screen dials before it gets the question, which takes a moment. Where the phone
+/// was removed in it, the question is not written.
+#[test]
+fn a_question_is_not_written_once_its_permission_ended() {
+    use crate::permission::PhonePermission;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let hub = Hub::hosting();
+    let (screen, _widths) = answering(|mut stream| {
+        let _ = stream.read_to_end(&mut Vec::new());
+    });
+    let (_screen, _) = hub.attach(screen);
+    let paired = Arc::new(AtomicBool::new(true));
+    let still = Arc::clone(&paired);
+    let permission = PhonePermission::given_while(move || still.load(Ordering::SeqCst));
+    let until = Instant::now() + Duration::from_secs(5);
+    let open = || {
+        hub.link
+            .open(Probe::PREFIX, until, Asks::Writes(&permission))
+    };
+    let mut question = open().expect("a stream");
+    question.write_all(b"while it is paired").unwrap();
+    paired.store(false, Ordering::SeqCst);
+    assert!(question.write_all(b"after that").is_err());
+    assert!(open().is_none());
 }

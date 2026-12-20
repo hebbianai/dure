@@ -274,7 +274,7 @@ pub(super) async fn wait_for_socket(path: &Path) -> Result<(), Error> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ExactStopDisposition {
-    Stopped,
+    Retired(ManagedStopOutcome),
     DefinitivePreEffectRefusal,
 }
 
@@ -314,14 +314,7 @@ async fn request_exact_stop(
         let stopper = stopper.clone();
         let request = request.clone();
         match tokio::task::spawn_blocking(move || stopper.stop(request)).await {
-            Ok(Ok(receipt))
-                if matches!(
-                    receipt.outcome(),
-                    ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited
-                ) =>
-            {
-                return Ok(ExactStopDisposition::Stopped);
-            }
+            Ok(Ok(receipt)) => return Ok(ExactStopDisposition::Retired(receipt.outcome())),
             Ok(Err(error))
                 if error.code() == MANAGED_STOP_OUTCOME_UNKNOWN_CODE
                     && Instant::now() < deadline =>
@@ -341,7 +334,7 @@ pub(super) async fn stop_exact(
     descriptor: &SessionDescriptor,
 ) -> Result<(), Error> {
     match request_exact_stop(configuration, descriptor).await? {
-        ExactStopDisposition::Stopped => Ok(()),
+        ExactStopDisposition::Retired(_) => Ok(()),
         ExactStopDisposition::DefinitivePreEffectRefusal => Err(stop_failed()),
     }
 }
@@ -349,9 +342,9 @@ pub(super) async fn stop_exact(
 pub(super) async fn stop_selected_source_exact(
     configuration: &ManagedStructuredRuntimeConfiguration,
     descriptor: &SessionDescriptor,
-) -> Result<(), Error> {
+) -> Result<ManagedStopOutcome, Error> {
     match request_exact_stop(configuration, descriptor).await? {
-        ExactStopDisposition::Stopped => Ok(()),
+        ExactStopDisposition::Retired(outcome) => Ok(outcome),
         ExactStopDisposition::DefinitivePreEffectRefusal => Err(conflict()),
     }
 }
@@ -505,9 +498,33 @@ pub(super) fn exact_owner_directory(path: &Path) -> Result<PathBuf, Error> {
 }
 
 pub(super) fn exact_directory(path: &Path) -> Result<PathBuf, Error> {
-    let canonical = path.canonicalize().map_err(|_| invalid())?;
+    let canonical = path.canonicalize().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            // The Chat's folder is gone, so nothing can start there (#2639).
+            super::error(
+                ErrorKind::RequestInvalid,
+                "agent_runtime_workspace_unavailable",
+            )
+        } else {
+            invalid()
+        }
+    })?;
     if !path.is_absolute() || !canonical.is_dir() {
         return Err(invalid());
     }
     Ok(canonical)
+}
+
+#[cfg(test)]
+mod workspace_folder_tests {
+    use super::*;
+
+    /// A Codex launch into a folder that is gone says so (#2639).
+    #[test]
+    fn a_missing_folder_is_a_workspace_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let error = exact_directory(&root.path().join("worktree-removed")).unwrap_err();
+        assert_eq!(error.code, "agent_runtime_workspace_unavailable");
+        assert!(exact_directory(root.path()).is_ok());
+    }
 }

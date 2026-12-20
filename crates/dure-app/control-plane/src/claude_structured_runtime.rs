@@ -45,7 +45,7 @@ use crate::provider_credential_profile::{
     ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
 use crate::structured_provider_runtime::{
-    StructuredProviderTargetQuiescenceV1, replacement_provider_conversation_ref,
+    StructuredProviderTargetQuiescenceV1, StructuredStop, replacement_provider_conversation_ref,
     replacement_target_conversation_matches, runs_session_generation,
     transition_owns_structured_source,
 };
@@ -154,11 +154,17 @@ pub enum ClaudeStructuredRuntimeErrorV1 {
     ManagedCreateRecoveryRequired,
     RelayReadinessFailed,
     HostAttachFailed,
+    /// The same, because the host has no room for Claude's chat runtime.
+    RuntimeNoRoom,
+    /// The same, because Claude's installed program was changed.
+    RuntimeChanged,
     HostAttachUncertain,
     HostAttachRecoveryRequired,
     RelayReadinessRecoveryRequired,
     JournalFailed,
     StopFailed,
+    /// The Chat's folder is gone, so nothing can start there (#2639).
+    WorkspaceUnavailable,
 }
 
 pub(crate) struct ClaudeStructuredReplacementFailureV1 {
@@ -210,11 +216,14 @@ impl ClaudeStructuredRuntimeErrorV1 {
             }
             Self::RelayReadinessFailed => "claude_conversation_relay_readiness_failed",
             Self::HostAttachFailed => "claude_conversation_host_attach_failed",
+            Self::RuntimeNoRoom => "claude_conversation_runtime_no_room",
+            Self::RuntimeChanged => "claude_conversation_runtime_changed",
             Self::HostAttachUncertain => "claude_conversation_host_attach_failed",
             Self::HostAttachRecoveryRequired => "claude_conversation_host_attach_failed",
             Self::RelayReadinessRecoveryRequired => "claude_conversation_relay_readiness_failed",
             Self::JournalFailed => "claude_conversation_journal_failed",
             Self::StopFailed => "claude_conversation_stop_failed",
+            Self::WorkspaceUnavailable => "agent_runtime_workspace_unavailable",
         }
     }
 }
@@ -464,6 +473,25 @@ where
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
         context.cwd = cwd;
+        Ok(Some(context))
+    }
+
+    /// The context a stop goes by: the recorded process, whose folder may be
+    /// gone since. A stop, a removal and a hibernation need no folder; only a
+    /// launch does (#2639).
+    async fn runtime_context_for_stop(
+        &self,
+        interaction_session_id: &AgentInteractionSessionIdV1,
+    ) -> Result<Option<ClaudeRuntimeContext>, ClaudeStructuredRuntimeErrorV1> {
+        let Some(mut context) = self
+            .runtime_context_recorded(interaction_session_id, None)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if let Ok(cwd) = exact_directory(&context.cwd) {
+            context.cwd = cwd;
+        }
         Ok(Some(context))
     }
 
@@ -904,11 +932,12 @@ where
         cwd: &Path,
         runtime_directory: &Path,
         journal: &mut ClaudeRuntimeLaunchJournalV1,
-    ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<StructuredStop, ClaudeStructuredRuntimeErrorV1> {
+        let mut outcome = ManagedStopOutcome::AlreadyExited;
         match journal.state() {
             ClaudeRuntimeLaunchStateV1::StopCleanupPending => {
                 if let Some(descriptor) = journal.descriptor().cloned() {
-                    stop_exact_or_confirm_absent(
+                    outcome = stop_exact_or_confirm_absent(
                         &self.configuration,
                         cwd,
                         &descriptor,
@@ -933,8 +962,10 @@ where
             self.release_terminal_predecessor(journal).await?;
             journal.consume_provider_predecessor();
         }
+        let stopped = StructuredStop::new(outcome, journal.descriptor());
         journal.stopped();
-        write_journal(runtime_directory, journal)
+        write_journal(runtime_directory, journal)?;
+        Ok(stopped)
     }
 
     async fn begin_prepared_stop_cleanup(
@@ -1303,9 +1334,16 @@ where
             Err(error) => {
                 self.record_host_attach_failure(&cwd, &mut prepared, &error)
                     .await?;
+                let failure = if error.is_without_room() {
+                    ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
+                } else if error.is_program_changed() {
+                    ClaudeStructuredRuntimeErrorV1::RuntimeChanged
+                } else {
+                    ClaudeStructuredRuntimeErrorV1::HostAttachFailed
+                };
                 return Err(ClaudeStructuredReplacementFailureV1 {
                     detail: error.detail().map(str::to_owned),
-                    ..ClaudeStructuredRuntimeErrorV1::HostAttachFailed.into()
+                    ..failure.into()
                 });
             }
         };
@@ -2461,25 +2499,22 @@ where
             None,
         )
         .await
+        .map(|outcome| outcome.is_some())
     }
 
     pub(crate) async fn stop_terminal(
         &self,
         binding: &AgentInteractionBindingV1,
-    ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
-        let stopped = self
-            .stop_runtime(
-                &binding.interaction_session_id,
-                &binding.runtime.runtime_generation,
-                Some(binding),
-                false,
-                None,
-            )
-            .await?;
-        if !stopped {
-            return Err(ClaudeStructuredRuntimeErrorV1::StopFailed);
-        }
-        Ok(())
+    ) -> Result<StructuredStop, ClaudeStructuredRuntimeErrorV1> {
+        self.stop_runtime(
+            &binding.interaction_session_id,
+            &binding.runtime.runtime_generation,
+            Some(binding),
+            false,
+            None,
+        )
+        .await?
+        .ok_or(ClaudeStructuredRuntimeErrorV1::StopFailed)
     }
 
     async fn stop_runtime(
@@ -2489,12 +2524,15 @@ where
         expected_binding: Option<&AgentInteractionBindingV1>,
         require_idle: bool,
         allowed_target: Option<ClaudeDch1QueryIdentity>,
-    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<Option<StructuredStop>, ClaudeStructuredRuntimeErrorV1> {
         if !safe_token(runtime_generation) {
             return Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid);
         }
-        let Some(context) = self.runtime_context(interaction_session_id).await? else {
-            return Ok(false);
+        let Some(context) = self
+            .runtime_context_for_stop(interaction_session_id)
+            .await?
+        else {
+            return Ok(None);
         };
         if context.binding.runtime.runtime_generation != runtime_generation
             || expected_binding
@@ -2528,7 +2566,7 @@ where
             }
             drop(active);
             self.remove_idle_slot(interaction_session_id, &slot).await;
-            return Ok(false);
+            return Ok(None);
         };
         if matches!(
             prepared.journal.state(),
@@ -2546,16 +2584,17 @@ where
         }
         self.begin_prepared_stop_cleanup(&context.workspace_id, &mut prepared)
             .await?;
-        self.complete_stop_cleanup(
-            &context.cwd,
-            &prepared.files.runtime_directory,
-            &mut prepared.journal,
-        )
-        .await?;
+        let outcome = self
+            .complete_stop_cleanup(
+                &context.cwd,
+                &prepared.files.runtime_directory,
+                &mut prepared.journal,
+            )
+            .await?;
         active.take();
         drop(active);
         self.remove_idle_slot(interaction_session_id, &slot).await;
-        Ok(true)
+        Ok(Some(outcome))
     }
 
     async fn remove_idle_slot(
@@ -2832,6 +2871,8 @@ fn replacement_failure_is_quiescent(error: ClaudeStructuredRuntimeErrorV1) -> bo
         ClaudeStructuredRuntimeErrorV1::CredentialUnavailable
             | ClaudeStructuredRuntimeErrorV1::CredentialStale
             | ClaudeStructuredRuntimeErrorV1::HostAttachFailed
+            | ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
+            | ClaudeStructuredRuntimeErrorV1::RuntimeChanged
             | ClaudeStructuredRuntimeErrorV1::RelayReadinessFailed
             | ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
             | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
@@ -3257,7 +3298,7 @@ async fn stop_exact(
     _recorded_cwd: &Path,
     descriptor: &SessionDescriptor,
     idempotency_prefix: &str,
-) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+) -> Result<ManagedStopOutcome, ClaudeStructuredRuntimeErrorV1> {
     let idempotency_key = format!("{idempotency_prefix}-{}", exact_stop_identity(descriptor));
     let channel_epoch = descriptor
         .channel_epoch
@@ -3301,16 +3342,10 @@ async fn stop_exact(
             Err(_) => return Err(ClaudeStructuredRuntimeErrorV1::StopFailed),
         }
     };
-    if !matches!(
-        receipt.outcome(),
-        ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited
-    ) {
-        return Err(ClaudeStructuredRuntimeErrorV1::StopFailed);
-    }
     let deadline = Instant::now() + EXACT_STOP_RECONCILE_TIMEOUT;
     loop {
         if relay_generation_is_absent(descriptor)? {
-            return Ok(());
+            return Ok(receipt.outcome());
         }
         if Instant::now() >= deadline {
             return Err(ClaudeStructuredRuntimeErrorV1::StopFailed);
@@ -3324,10 +3359,10 @@ async fn stop_exact_or_confirm_absent(
     cwd: &Path,
     descriptor: &SessionDescriptor,
     idempotency_prefix: &str,
-) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+) -> Result<ManagedStopOutcome, ClaudeStructuredRuntimeErrorV1> {
     match stop_exact(configuration, cwd, descriptor, idempotency_prefix).await {
-        Ok(()) => Ok(()),
-        Err(_) if relay_generation_is_absent(descriptor)? => Ok(()),
+        Ok(outcome) => Ok(outcome),
+        Err(_) if relay_generation_is_absent(descriptor)? => Ok(ManagedStopOutcome::AlreadyExited),
         Err(error) => Err(error),
     }
 }
@@ -3416,9 +3451,13 @@ fn exact_directory(path: &Path) -> Result<PathBuf, ClaudeStructuredRuntimeErrorV
     if !path.is_absolute() {
         return Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid);
     }
-    let canonical = path
-        .canonicalize()
-        .map_err(|_| ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
+    let canonical = path.canonicalize().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ClaudeStructuredRuntimeErrorV1::WorkspaceUnavailable
+        } else {
+            ClaudeStructuredRuntimeErrorV1::RequestInvalid
+        }
+    })?;
     if !canonical.is_dir() {
         return Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid);
     }
@@ -3437,3 +3476,31 @@ fn safe_token(value: &str) -> bool {
 mod managed_create_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod workspace_folder_tests {
+    use super::*;
+
+    /// A launch into a folder that is gone says so; any other unusable path
+    /// stays an invalid request (#2639).
+    #[test]
+    fn a_missing_folder_is_a_workspace_unavailable_not_an_invalid_request() {
+        let root = tempfile::tempdir().unwrap();
+        let gone = root.path().join("worktree-removed");
+        assert!(matches!(
+            exact_directory(&gone),
+            Err(ClaudeStructuredRuntimeErrorV1::WorkspaceUnavailable)
+        ));
+        assert_eq!(
+            ClaudeStructuredRuntimeErrorV1::WorkspaceUnavailable.code(),
+            "agent_runtime_workspace_unavailable"
+        );
+        let file = root.path().join("a-file");
+        std::fs::write(&file, "").unwrap();
+        assert!(matches!(
+            exact_directory(&file),
+            Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid)
+        ));
+        assert!(exact_directory(root.path()).is_ok());
+    }
+}

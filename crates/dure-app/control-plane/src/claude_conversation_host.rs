@@ -284,6 +284,16 @@ impl ClaudeConversationHostErrorV1 {
         &self.attach_effect
     }
 
+    /// The host has no room for Claude's chat runtime; `detail` has the numbers.
+    pub fn is_without_room(&self) -> bool {
+        self.reason == "bind_remote_runtime_provision_no_room"
+    }
+
+    /// Claude's installed program is not the one Dure installed; `detail` says what to do.
+    pub fn is_program_changed(&self) -> bool {
+        self.reason == "bind_remote_runtime_executable_digest_mismatch"
+    }
+
     pub fn is_source_busy(&self) -> bool {
         self.kind == ClaudeConversationHostFailureKindV1::SourceBusy
     }
@@ -873,7 +883,8 @@ where
                     ClaudeConversationHostErrorV1::new(reason)
                 } else {
                     ClaudeConversationHostErrorV1::attach_unknown(reason)
-                });
+                }
+                .with_detail(error.detail()));
             }
         };
         let bind_receipt: ClaudeQueryBindReceiptV1 = match serde_json::from_value(bind_receipt) {
@@ -1663,9 +1674,10 @@ struct ListedQuery {
     identity: ClaudeDch1QueryIdentity,
     state: String,
     pending_interaction_count: u64,
-    /// A host from before background-work tracking reports none.
+    /// `None` from a host that predates background-work tracking: it can't
+    /// say.
     #[serde(default)]
-    background_task_count: u64,
+    background_task_count: Option<u64>,
     /// `None` until Claude reports its session.
     #[serde(default)]
     provider_session_id: Option<String>,
@@ -1714,7 +1726,9 @@ fn query_activity_from_snapshot(
     };
     Ok(Some(AgentActivityEvidence {
         attention_required: query.pending_interaction_count > 0,
-        background_work: !working && query.background_task_count > 0,
+        background_work: query
+            .background_task_count
+            .map(|count| !working && count > 0),
         working,
         input_pending: false,
     }))
@@ -1939,7 +1953,7 @@ mod tests {
             query_epoch: "query-1".into(),
             relay_id: "relay-1".into(),
         };
-        let activity = |state: &str, pending: u64, background: Option<u64>| {
+        let evidence = |state: &str, pending: u64, background: Option<u64>| {
             let mut query = json!({"identity": identity, "state": state,
                 "pendingInteractionCount": pending, "providerSessionId": null,
                 "replay": {"latestSequence": 3}});
@@ -1955,7 +1969,9 @@ mod tests {
                 &identity,
             )
             .unwrap()
-            .and_then(AgentActivityEvidence::busy_reason)
+        };
+        let activity = |state: &str, pending: u64, background: Option<u64>| {
+            evidence(state, pending, background).and_then(AgentActivityEvidence::busy_reason)
         };
         use crate::hmux_session_inspection::AgentBusyReason as Reason;
 
@@ -1974,6 +1990,13 @@ mod tests {
             None,
             "a host without the fact reports no background work"
         );
+        // ...and says nothing about it, where one that has the fact says none.
+        let background_work = |background| {
+            evidence("waiting_for_input", 0, background).map(|evidence| evidence.background_work)
+        };
+        assert_eq!(background_work(None), Some(None));
+        assert_eq!(background_work(Some(0)), Some(Some(false)));
+        assert_eq!(background_work(Some(2)), Some(Some(true)));
         assert_eq!(activity("exited", 0, Some(2)), None);
         assert_eq!(
             query_activity_from_snapshot(json!({"queries": []}), &identity).unwrap(),

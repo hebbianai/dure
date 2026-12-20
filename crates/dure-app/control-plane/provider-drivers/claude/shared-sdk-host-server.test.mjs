@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -127,6 +128,32 @@ test("DCH1 codec reassembles fragmented bounded JSON frames", () => {
 		() => new HostFrameDecoder().push(invalidUtf8),
 		/dure_claude_sdk_host_protocol_json_invalid/u,
 	);
+});
+
+test("a refused bind tells why in the host's own words, and only then", async () => {
+	const boundary = createBoundary();
+	const failure = new Error("dure_claude_runtime_provision_no_room");
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary,
+		createQuery: async () => {
+			throw failure;
+		},
+		hostGeneration,
+	});
+	try {
+		const { client } = await connection(boundary.endpoint, "client-server-refusal");
+		const refusal = () =>
+			client.bind({ identity: queryIdentity, cwd: "/workspace", env: {} }).then(
+				() => assert.fail("the bind must be refused"),
+				(error) => [error.message, error.detail],
+			);
+		const reason = "dure_claude_sdk_host_remote_runtime_provision_no_room";
+		assert.deepEqual(await refusal(), [reason, undefined]);
+		failure.detail = "No room here.";
+		assert.deepEqual(await refusal(), [reason, "No room here."]);
+	} finally {
+		await server.close();
+	}
 });
 
 test("owner-only host survives detach and reconnects with uncommitted replay", async () => {
@@ -581,6 +608,195 @@ test("the production host imports the pinned SDK once and stays process-lazy bef
 		await server.close();
 		fs.rmSync(boundary.root, { force: true, recursive: true });
 	}
+});
+
+test("a chat that waits to start doesn't hold up the other chats of its connection", async () => {
+	const boundary = createBoundary();
+	const program = Promise.withResolvers();
+	const ready = createQueryFactory();
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary,
+		hostGeneration,
+		async createQuery(context) {
+			if (context.binding.identity.relayId === "relay-waits") await program.promise;
+			return ready(context);
+		},
+	});
+	try {
+		const { client } = await connection(boundary.endpoint, "client-waiting-bind");
+		const chat = { cwd: boundary.root, env: {} };
+		await client.bind({ ...chat, identity: queryIdentity });
+		const waiting = {
+			queryEpoch: "query-waits",
+			relayId: "relay-waits",
+			runtimeGeneration: "runtime-waits",
+		};
+		let started = false;
+		const start = client.bind({ ...chat, identity: waiting }).then((receipt) => {
+			started = true;
+			return receipt;
+		});
+
+		let answer;
+		client.onEvent(({ event, identity }) => {
+			if (identity.relayId === queryIdentity.relayId && event.kind === "assistant_delta") {
+				answer = event.payload.text;
+			}
+		});
+		const turn = client.startTurn(queryIdentity, { clientMessageId: "turn-open", input: "go on" });
+		await waitForCondition(() => answer === "GO ON");
+		await turn;
+		assert.equal(started, false);
+
+		program.resolve();
+		assert.deepEqual((await start).identity, waiting);
+		await client.closeQuery(waiting);
+		await client.closeQuery(queryIdentity);
+		await client.detach();
+	} finally {
+		program.resolve();
+		await server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
+/** A production host over an installed fake Claude. `start` starts a chat and says
+ * why it was refused, or null once its program passed the check: the relay it is
+ * to run in hangs up, so it goes no further. */
+async function productionHostWithClaude(context) {
+	const boundary = createBoundary();
+	const runtimeRoot = path.join(boundary.root, "claude-runtime");
+	const { claudeCodeVersion, sdkVersion } = await loadPinnedClaudeSdk();
+	const install = () =>
+		installClaudeRuntimeArtifact({
+			claudeCodeVersion,
+			runtimeRoot,
+			sdkVersion,
+			sourceExecutable: fileURLToPath(
+				new URL("../../tests/fixtures/fake-claude-agent-sdk-cli.mjs", import.meta.url),
+			),
+			target: claudeRuntimeTarget(),
+		});
+	const { executablePath } = await install();
+	const relayEndpoint = path.join(boundary.root, "relay.sock");
+	const relay = net.createServer((socket) => socket.destroy()).listen(relayEndpoint);
+	await once(relay, "listening");
+	fs.chmodSync(relayEndpoint, 0o600);
+	const production = await startProductionSharedClaudeSdkHost({
+		...boundary,
+		hostGeneration,
+		runtimeRoot,
+	});
+	context.after(async () => {
+		await production.server.close();
+		relay.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	});
+	const { client } = await connection(boundary.endpoint, "client-program-check");
+	let chats = 0;
+	const start = async () => {
+		chats += 1;
+		const error = await client
+			.bind({
+				identity: {
+					queryEpoch: `query-${chats}`,
+					relayId: `relay-${chats}`,
+					runtimeGeneration: `runtime-${chats}`,
+				},
+				cwd: boundary.root,
+				env: { HOME: boundary.root, PATH: process.env.PATH },
+				process: {
+					args: [],
+					command: executablePath,
+					relayCapability: "relay-capability-0123456789",
+					relayEndpoint,
+				},
+			})
+			.then(
+				() => assert.fail("a relay that hangs up runs no chat"),
+				(refused) => refused,
+			);
+		return /failed_to_spawn_claude_code_process/u.test(error.message) ? null : error;
+	};
+	return { executablePath, folder: path.dirname(executablePath), install, production, start };
+}
+
+function touch(executablePath) {
+	const link = `${executablePath}.link`;
+	fs.linkSync(executablePath, link);
+	fs.unlinkSync(link);
+}
+
+test("chats go on starting after the program's file was touched, hashed once for all that wait", async (context) => {
+	const { executablePath, production, start } = await productionHostWithClaude(context);
+	assert.equal(await start(), null);
+	const before = production.runtime.executableIdentity;
+
+	touch(executablePath);
+	const open = context.mock.method(fs.promises, "open");
+	const hashed = () =>
+		open.mock.calls.filter(({ arguments: [target] }) => target === executablePath).length;
+	assert.deepEqual(await Promise.all([start(), start(), start()]), [null, null, null]);
+	assert.equal(hashed(), 1);
+	const after = production.runtime.executableIdentity;
+	assert.notDeepEqual(
+		[after.changedSeconds, after.changedNanoseconds],
+		[before.changedSeconds, before.changedNanoseconds],
+	);
+	assert.deepEqual(
+		{ ...after, changedNanoseconds: null, changedSeconds: null },
+		{ ...before, changedNanoseconds: null, changedSeconds: null },
+	);
+
+	assert.equal(await start(), null);
+	assert.equal(hashed(), 1, "an untouched file is not hashed again");
+});
+
+test("a chat is refused while another link to the program exists, and not told that it was changed", async (context) => {
+	const { executablePath, start } = await productionHostWithClaude(context);
+	assert.equal(await start(), null);
+	const link = `${executablePath}.link`;
+	fs.linkSync(executablePath, link);
+	const refused = await start();
+	assert.match(refused.message, /runtime_executable_unsafe$/u);
+	assert.doesNotMatch(refused.detail, /changed|Delete/u);
+	fs.unlinkSync(link);
+	assert.equal(await start(), null);
+});
+
+test("a program with other contents is refused in words until a valid one is there", async (context) => {
+	const { executablePath, folder, install, start } = await productionHostWithClaude(context);
+	const download = context.mock.method(globalThis, "fetch", async () => {
+		throw new Error("offline");
+	});
+	assert.equal(await start(), null);
+
+	// The same file, size and modification time, with other contents.
+	const { atime, mtime, size } = fs.statSync(executablePath);
+	const contents = fs.readFileSync(executablePath);
+	contents[contents.length - 2] ^= 1;
+	fs.chmodSync(executablePath, 0o700);
+	fs.writeFileSync(executablePath, contents);
+	fs.utimesSync(executablePath, atime, mtime);
+	fs.chmodSync(executablePath, 0o500);
+	assert.equal(fs.statSync(executablePath).size, size);
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		const refused = await start();
+		assert.match(refused.message, /runtime_executable_digest_mismatch$/u);
+		assert.equal(
+			refused.detail,
+			`Claude's program was changed after Dure installed it, so Dure doesn't run it. Delete the folder ${folder} on this host and start the chat again: Dure then downloads the program again.`,
+		);
+	}
+	assert.equal(download.mock.callCount(), 0);
+
+	// What the sentence asks for: without the folder, the program is downloaded.
+	fs.rmSync(folder, { recursive: true });
+	assert.match((await start()).message, /download_failed$/u);
+	assert.equal(download.mock.callCount(), 1);
+
+	await install();
+	assert.equal(await start(), null);
 });
 
 test("host refuses a group-readable endpoint boundary before binding", async () => {

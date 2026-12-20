@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, timeout};
 use tokio_tungstenite::client_async_with_config;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -102,6 +102,8 @@ pub(crate) struct JsonRpcSocketClient {
     connected: Arc<AtomicBool>,
     delivered: Arc<AtomicU64>,
     next_request_id: Arc<AtomicU64>,
+    /// Until when its requests wait, if longer than they usually do.
+    patient_until: Option<Instant>,
 }
 
 pub(crate) struct JsonRpcSocketIncoming {
@@ -274,6 +276,7 @@ impl JsonRpcSocketClient {
                 connected,
                 delivered,
                 next_request_id: Arc::new(AtomicU64::new(1)),
+                patient_until: None,
             },
             JsonRpcSocketIncoming {
                 receiver: incoming_receiver,
@@ -281,12 +284,30 @@ impl JsonRpcSocketClient {
         ))
     }
 
+    /// The same connection, whose requests have until `until` to be
+    /// answered, all of them together, and each at least its usual time.
+    pub(crate) fn patient_until(self, until: Instant) -> Self {
+        Self {
+            patient_until: Some(until),
+            ..self
+        }
+    }
+
+    /// How long a request made now waits for its answer.
+    fn request_timeout(&self) -> Duration {
+        self.patient_until.map_or(REQUEST_TIMEOUT, |until| {
+            until
+                .saturating_duration_since(Instant::now())
+                .max(REQUEST_TIMEOUT)
+        })
+    }
+
     pub(crate) async fn request(
         &self,
         method: impl Into<String>,
         params: Value,
     ) -> Result<Value, JsonRpcSocketClientError> {
-        self.request_with_timeout(method, params, REQUEST_TIMEOUT)
+        self.request_with_timeout(method, params, self.request_timeout())
             .await
             .map(|reply| reply.result)
     }
@@ -298,8 +319,33 @@ impl JsonRpcSocketClient {
         method: impl Into<String>,
         params: Value,
     ) -> Result<OrderedReply, JsonRpcSocketClientError> {
-        self.request_with_timeout(method, params, REQUEST_TIMEOUT)
+        self.request_with_timeout(method, params, self.request_timeout())
             .await
+    }
+
+    /// The result of a request that nothing depends on, when it comes within
+    /// `deadline`. Where [`Self::request`] gives up a connection that doesn't
+    /// answer, this one leaves it as it is.
+    pub(crate) async fn request_if_answered(
+        &self,
+        method: impl Into<String>,
+        params: Value,
+        deadline: Duration,
+    ) -> Option<Value> {
+        let (reply, response) = oneshot::channel();
+        let request = ClientCommand::Request {
+            id: self.next_request_id.fetch_add(1, Ordering::Relaxed),
+            method: method.into(),
+            params,
+            reply,
+        };
+        timeout(deadline, async {
+            self.commands.send(request).await.ok()?;
+            response.await.ok()?.0.ok()
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     async fn request_with_timeout(
@@ -992,6 +1038,79 @@ mod tests {
         assert!(!client.is_connected());
         assert!(incoming.recv().await.is_none());
         fixture.await.expect("fixture task");
+    }
+
+    /// A request nothing depends on is given up alone: the connection goes on,
+    /// and the late reply to it reaches nobody else.
+    #[tokio::test]
+    async fn an_unanswered_question_leaves_the_connection_as_it_is() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let socket_path = root.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let fixture = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut socket = accept_async(stream).await.expect("websocket");
+            let mut ids = Vec::new();
+            while let Some(Ok(Message::Text(request))) = socket.next().await {
+                let request: Value = serde_json::from_str(&request).expect("request");
+                ids.push(request["id"].clone());
+                // Both answers come once the second request is there.
+                if ids.len() < 2 {
+                    continue;
+                }
+                for (id, result) in ids.drain(..).zip(["late", "in time"]) {
+                    let reply = json!({ "id": id, "result": result }).to_string();
+                    socket
+                        .send(Message::Text(reply.into()))
+                        .await
+                        .expect("reply");
+                }
+            }
+        });
+
+        let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path)
+            .await
+            .expect("connect");
+        let unanswered = client
+            .request_if_answered("fixture/hang", json!({}), Duration::from_millis(20))
+            .await;
+        assert_eq!(unanswered, None);
+        assert!(client.is_connected());
+        let answered = client
+            .request_if_answered("fixture/next", json!({}), REQUEST_TIMEOUT)
+            .await;
+        assert_eq!(answered, Some(json!("in time")));
+        assert!(client.is_connected());
+        drop(client);
+        fixture.await.expect("fixture task");
+    }
+
+    /// A patient connection's requests wait until its moment, and once that
+    /// is near or past, as long as any other's.
+    #[tokio::test(start_paused = true)]
+    async fn a_patient_connection_waits_until_its_moment() {
+        for (patience, waits) in [(90, 90), (10, 30), (0, 30)] {
+            let root = tempfile::tempdir().expect("tempdir");
+            let socket_path = root.path().join("app.sock");
+            let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+            let fixture = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.expect("accept");
+                let mut socket = accept_async(stream).await.expect("websocket");
+                while let Some(Ok(_)) = socket.next().await {}
+            });
+            let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path)
+                .await
+                .expect("connect");
+            let asked = Instant::now();
+            let client = client.patient_until(asked + Duration::from_secs(patience));
+
+            let error = client.request("fixture/hang", json!({})).await.unwrap_err();
+
+            assert_eq!(error.code, "request_timeout");
+            assert_eq!(asked.elapsed().as_secs(), waits, "{patience} s");
+            drop(client);
+            fixture.await.expect("fixture task");
+        }
     }
 
     #[tokio::test]

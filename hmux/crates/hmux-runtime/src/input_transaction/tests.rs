@@ -99,6 +99,7 @@ fn existing_prompt(prompt: &[u8], conversation_id: &str) -> InputIntent {
                     accepts_input_while_working: false,
                     limit_hold_until_unix_ms: 0,
                     held_messages: None,
+                    own_enter_wait_ms: 0,
                 },
             )),
         })),
@@ -1272,8 +1273,10 @@ fn apply_recorded(
 
 #[test]
 fn draft_guarded_input_is_refused_without_a_byte_until_a_person_submits() {
-    // Plain shells and provider-reported sessions share the same guard.
-    for mut session in [host(true), ready_host(true)] {
+    // Plain shells and provider-reported sessions share the same guard. An
+    // agent's prompt may be gone after the Enter, so there a message also
+    // waits until the provider reports the turn it started.
+    for (mut session, of_an_agent) in [(host(true), false), (ready_host(true), true)] {
         let mut scanner = SubmitScanner::default();
         let mut writes = Vec::new();
         assert_eq!(
@@ -1299,7 +1302,7 @@ fn draft_guarded_input_is_refused_without_a_byte_until_a_person_submits() {
             InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft)
         );
         assert_eq!(writes, vec![b"and a shorter cycle (".to_vec()]);
-        assert!(session.has_unsubmitted_controller_draft(&fence()).unwrap());
+        assert!(session.unsent_text_holds_prompts(&fence()).unwrap());
 
         assert_eq!(
             apply_recorded(
@@ -1311,7 +1314,23 @@ fn draft_guarded_input_is_refused_without_a_byte_until_a_person_submits() {
             ),
             InputTransactionOutcome::Written
         );
-        assert!(!session.has_unsubmitted_controller_draft(&fence()).unwrap());
+        assert!(!session.unsent_text_holds_prompts(&fence()).unwrap());
+        if of_an_agent {
+            assert_eq!(
+                apply_recorded(
+                    &mut session,
+                    &mut scanner,
+                    PtyInput::Structured(&report),
+                    guarded_admission(&report),
+                    &mut writes,
+                ),
+                InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft)
+            );
+            assert_eq!(writes.last().unwrap(), b"10 seconds)\r");
+            let mut turn = waiting_report(AgentRuntimeAttention::None, false);
+            turn.activity = AgentRuntimeActivity::Working;
+            session.apply_agent_state_report(&fence(), turn).unwrap();
+        }
         assert_eq!(
             apply_recorded(
                 &mut session,
@@ -1328,7 +1347,7 @@ fn draft_guarded_input_is_refused_without_a_byte_until_a_person_submits() {
             "body and submit are one PTY write"
         );
         assert!(
-            !session.has_unsubmitted_controller_draft(&fence()).unwrap(),
+            !session.unsent_text_holds_prompts(&fence()).unwrap(),
             "the guarded submit leaves no draft behind"
         );
     }
@@ -1371,7 +1390,7 @@ fn draft_guarded_input_never_answers_an_open_question_or_approval() {
         let mut writes = Vec::new();
         host.apply_agent_state_report(&fence(), waiting_report(attention, false))
             .unwrap();
-        assert!(!host.has_unsubmitted_controller_draft(&fence()).unwrap());
+        assert!(!host.unsent_text_holds_prompts(&fence()).unwrap());
         assert!(
             host.input_reserved_within(
                 &fence(),
@@ -1519,7 +1538,7 @@ fn draft_guarded_keys_never_answer_a_dialog_the_program_reports_open() {
         );
         assert_eq!(writes, vec![b"\x1b[B\r".to_vec()]);
         assert!(
-            !session.has_unsubmitted_controller_draft(&fence()).unwrap(),
+            !session.unsent_text_holds_prompts(&fence()).unwrap(),
             "the batch's own Enter leaves no draft behind"
         );
     }
@@ -1573,6 +1592,7 @@ fn agent_message(prompt: &[u8], limit_hold_until_unix_ms: u64) -> InputIntent {
                     accepts_input_while_working: false,
                     limit_hold_until_unix_ms,
                     held_messages: None,
+                    own_enter_wait_ms: 0,
                 },
             )),
         })),

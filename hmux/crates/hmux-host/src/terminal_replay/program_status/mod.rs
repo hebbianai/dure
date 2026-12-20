@@ -19,13 +19,15 @@
 //!   dialog, as does a key the dialog surely took
 //!   (`TerminalReplay::dialog_awaits_its_answer`), and the program reporting
 //!   itself at rest afterwards ends that answer's wait
-//!   (`TerminalReplay::program_status_changed`);
+//!   (`TerminalReplay::program_status_changed`), as does its closing that
+//!   dialog with no turn reported in time after (`turnless_submit`);
 //! - a dialog the program reports open that nothing else reports is
 //!   published as a wait on the person, over the provider's state rather
 //!   than folded into it (see `terminal_dialog`);
 //! - an Enter that arrived while the program rested, after which it reported
 //!   itself neither working nor blocked and is back at its empty prompt,
-//!   started no turn (`turnless_submit`);
+//!   started no turn, as did one beside background work it said it worked
+//!   for, with no turn reported since (`turnless_submit`);
 //! - a fresh brief's Enter that reached the program before it reported
 //!   itself at rest, after which it rested and was never busy, was never
 //!   read, and the Host writes it again once (`brief_submit`);
@@ -47,9 +49,14 @@
 //!   its attention. The end of a turn ends it too, unless the program still
 //!   reports a dialog open (see `provider_prompt`).
 //!
+//! A `blocked` can also be a review left open at the program's own prompt.
+//! Once the provider's report says that the turn asks for nothing, the record
+//! says `done`, so every place above reads the same (see `open_review`).
+//!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).
 mod attribution;
+mod open_review;
 mod records;
 mod report;
 
@@ -60,8 +67,10 @@ use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
+pub use open_review::OpenReviewCheck;
+use open_review::OpenReviews;
 use records::ProgramStatusRecords;
-use report::ProgramStatusCommand;
+use report::{ProgramStatusCommand, RecordId};
 use std::time::Instant;
 
 const PROGRAM_STATUS: usize = 0;
@@ -85,6 +94,7 @@ const FILTERS: &[OscFilter] = &[
 
 pub(super) struct ProgramStatus {
     scanner: OscScanner,
+    open_reviews: OpenReviews,
     records: ProgramStatusRecords,
     /// The dialog the root record reports open, while it does.
     open_dialog: Option<OpenDialog>,
@@ -95,31 +105,32 @@ pub(super) struct ProgramStatus {
 }
 
 /// One dialog the program reports open: of which kind, since when, and
-/// whether a key that may have answered or dismissed it reached the terminal
-/// since the program reported it, so the program may have closed it before
-/// the Host read so.
+/// under which name.
 #[derive(Clone, Debug)]
 struct OpenDialog {
     kind: Option<ProgramStatusBlockedKind>,
     since: Instant,
-    answered: bool,
     named: NamedDialog,
 }
 
-/// The same of the name the program gives its dialog (`msg`). A program can go
-/// from one dialog to the next without closing any, and only the name then
-/// says so.
+/// The same of the name the program gives its dialog (`msg`), and how many
+/// keys that may answer or dismiss it reached the terminal since the program
+/// reported it under that name: after one, the program may have closed it
+/// before the Host read so. A program can go from one dialog to the next
+/// without closing any, and only the name then says so: two background
+/// agents that ask at once, say (#2705).
 #[derive(Clone, Debug)]
 struct NamedDialog {
     name: Option<String>,
     since: Instant,
-    answered: bool,
+    keys: u32,
 }
 
 impl Default for ProgramStatus {
     fn default() -> Self {
         Self {
             scanner: OscScanner::new(FILTERS),
+            open_reviews: OpenReviews::default(),
             records: ProgramStatusRecords::default(),
             open_dialog: None,
             busy_reports: 0,
@@ -142,6 +153,7 @@ impl ProgramStatus {
     pub(super) fn ingest(&mut self, bytes: &[u8], now: Instant) -> ProgramStatusIngest {
         let Self {
             scanner,
+            open_reviews,
             records,
             open_dialog,
             busy_reports,
@@ -181,6 +193,12 @@ impl ProgramStatus {
                     }
                     Some(ProgramStatusCommand::Query) | None => {}
                     Some(ProgramStatusCommand::Report { id, record }) => {
+                        // Only the root record speaks of the agent's turn.
+                        let record = if id == RecordId::root() {
+                            open_reviews.reported(record)
+                        } else {
+                            record
+                        };
                         let report = records.report(id, record);
                         changed(records, report);
                     }
@@ -264,14 +282,6 @@ impl ProgramStatus {
         self.open_dialog.as_ref().map(|dialog| dialog.named.since)
     }
 
-    /// Whether the program reports a dialog open that no key may have
-    /// answered or dismissed since it reported it under this name.
-    pub(super) fn named_dialog_unanswered(&self) -> bool {
-        self.open_dialog
-            .as_ref()
-            .is_some_and(|dialog| !dialog.named.answered)
-    }
-
     /// The person submitted, pressed Escape or typed a key the dialog took
     /// as its answer while the program reported a dialog open. That may have
     /// answered it, and the program may already show the next one under the
@@ -289,22 +299,23 @@ impl ProgramStatus {
     /// reports again.
     pub(super) fn dialog_may_be_answered(&mut self) {
         if let Some(dialog) = &mut self.open_dialog {
-            dialog.answered = true;
-            dialog.named.answered = true;
+            dialog.named.keys = dialog.named.keys.saturating_add(1);
         }
     }
 
     /// Whether the program reports a dialog open that no key may have
-    /// answered or dismissed since it reported it.
+    /// answered or dismissed since it reported it under the name it gives it
+    /// now.
     pub(super) fn dialog_unanswered(&self) -> bool {
         self.open_dialog
             .as_ref()
-            .is_some_and(|dialog| !dialog.answered)
+            .is_some_and(|dialog| dialog.named.keys == 0)
     }
 
     /// The agent exited and took its status along. Returns whether any
     /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
+        self.forget_turn();
         self.open_dialog = None;
         self.records.clear_all()
     }
@@ -312,7 +323,9 @@ impl ProgramStatus {
 
 /// Follows the root record after one change: the dialog it reports open,
 /// dated from its first report and from any change of kind, and its name from
-/// any change of that too. Returns whether the change closed it.
+/// any change of that too. The program read at most one of the keys that may
+/// have answered a dialog before it showed the next, so the rest may reach
+/// that one. Returns whether the change closed it.
 fn follow_blocked(
     records: &ProgramStatusRecords,
     open_dialog: &mut Option<OpenDialog>,
@@ -323,12 +336,15 @@ fn follow_blocked(
         .filter(|root| root.state == ProgramStatusState::Blocked);
     let before = open_dialog.take();
     let closed = before.is_some() && root.is_none();
+    let keys_in_flight = before
+        .as_ref()
+        .map_or(0, |open| open.named.keys.saturating_sub(1));
     *open_dialog = root.map(|root| {
         let kind = root.blocked_kind;
         let named = NamedDialog {
             name: root.message,
             since: now,
-            answered: false,
+            keys: keys_in_flight,
         };
         match before.filter(|open| open.kind == kind) {
             Some(open) if open.named.name == named.name => open,
@@ -336,7 +352,6 @@ fn follow_blocked(
             None => OpenDialog {
                 kind,
                 since: now,
-                answered: false,
                 named,
             },
         }
@@ -372,10 +387,13 @@ impl TerminalReplay {
     /// written just before the program read the Enter can settle it too. That
     /// is why only a bare Enter, with no text the Host counted, answers a
     /// dialog: had the dialog already closed, it submitted an empty prompt.
-    /// One the program goes on working from may have started a turn, and a
-    /// cleared or unchanged record says nothing, so neither settles it; such
-    /// work also ends a confirmation of a sign-in the person answered. Any
-    /// change moves the start of an agent whose brief is held (`held_brief`).
+    /// One the program goes on working from may have started a turn, so it
+    /// does not settle it at once: leaving the dialog for that work starts
+    /// the time in which that turn is reported (`turnless_submit`). A
+    /// cleared or unchanged record says nothing, so neither settles it.
+    /// Such work also ends a confirmation of a sign-in the person answered.
+    /// Any change moves the start of an agent whose brief is held
+    /// (`held_brief`).
     /// Nothing the provider reported changes, so semantic idle age stays put,
     /// unless the program shows the provider's own question or approval or
     /// is past it (`follow_provider_prompt`).
@@ -398,6 +416,8 @@ impl TerminalReplay {
         };
         if self.program_rests() {
             self.acknowledge_controller_submit(InputAcknowledgement::ProgramAtRest);
+        } else if dialog_closed && self.program_state().is_some() {
+            self.answered_dialog_left(now);
         }
         self.follow_brief_submit(now);
         Ok(projection)
@@ -608,22 +628,33 @@ mod tests {
 
     /// A key that may answer or dismiss the dialog leaves it answered until
     /// the program reports a dialog anew: the same one reported again stays
-    /// answered, another kind or one after rest is new.
+    /// answered, another name, another kind or one after rest is new. Of two
+    /// such keys the program read at most one before it showed the next
+    /// dialog, which the other may reach.
     #[test]
     fn a_dialog_stays_answered_until_the_program_reports_a_new_one() {
         let mut status = ProgramStatus::default();
         assert!(!status.dialog_unanswered(), "no dialog");
         status.dialog_may_be_answered();
-        status.ingest(b"\x1b]7501;state=blocked\x07", at());
+        status.ingest(b"\x1b]7501;state=blocked:msg=b25l\x07", at());
         assert!(status.dialog_unanswered(), "a key before it opened");
 
         status.restart_dialog(at());
         assert!(!status.dialog_unanswered(), "a submit or Escape");
-        status.ingest(b"\x1b]7501;state=blocked:msg=YWdhaW4=\x07", at());
+        status.ingest(b"\x1b]7501;state=working:id=task\x07", at());
         assert!(!status.dialog_unanswered(), "the same dialog again");
-        assert!(status.named_dialog_unanswered(), "under another name");
+        status.ingest(b"\x1b]7501;state=blocked:msg=YWdhaW4=\x07", at());
+        assert!(status.dialog_unanswered(), "under another name");
         status.dialog_may_be_answered();
-        assert!(!status.named_dialog_unanswered(), "a key under that name");
+        assert!(!status.dialog_unanswered(), "a key under that name");
+        status.dialog_may_be_answered();
+        status.ingest(b"\x1b]7501;state=blocked:msg=dGhpcmQ=\x07", at());
+        assert!(
+            !status.dialog_unanswered(),
+            "a second key may reach the next"
+        );
+        status.ingest(b"\x1b]7501;state=blocked:msg=Zm91cnRo\x07", at());
+        assert!(status.dialog_unanswered(), "the one after that");
         status.ingest(b"\x1b]7501;state=blocked:kind=permission\x07", at());
         assert!(status.dialog_unanswered(), "a dialog of another kind");
 

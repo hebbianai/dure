@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -10,9 +11,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
-import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
+import type {
+	AgentTimelineLiveTextV1,
+	AgentTimelineRowV1,
+} from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { heldLiveText } from "@/test/chatLiveTextFixture";
@@ -99,6 +102,21 @@ function session(): AgentChatSessionView {
 		loadMoreQueued: vi.fn(async () => {}),
 		dequeueMessage: vi.fn(async () => ""),
 	};
+}
+
+function reasoning(text: string): AgentTimelineLiveTextV1[] {
+	return [
+		{
+			streamId: "stream-1",
+			itemId: "live-1",
+			kind: "reasoning",
+			text,
+			turnId: null,
+			clientMessageId: null,
+			providerMessageId: "provider-live-1",
+			updatedAtMs: text.length,
+		},
+	];
 }
 
 describe("AgentChatSurface", () => {
@@ -190,24 +208,97 @@ describe("AgentChatSurface", () => {
 		).toBeTruthy();
 	});
 
+	it("shows which connector the person reconnected or declined to", () => {
+		const answered = (decision: "allow" | "deny") => {
+			const value = session();
+			if (!value.page) throw new Error("expected a timeline page");
+			value.page.rows[0].item.body = {
+				type: "pending_answer",
+				idempotencyKey: "answer-1",
+				request: {
+					interactionSessionId: "interaction-1",
+					runtime: value.page.binding.runtime,
+					request: {
+						requestId: "reconnect-1",
+						clientMessageId: "message-1",
+						turnId: null,
+						kind: "question",
+						createdAtMs: 1,
+						payload: {
+							reconnect: {
+								connector: "GitHub",
+								url: "https://chatgpt.com/apps/github/connector_1",
+							},
+						},
+					},
+				},
+				answer: { decision },
+			};
+			return render(<AgentChatSurface session={value} />).container.textContent;
+		};
+		expect(answered("allow")).toContain(
+			t("agents.chat.answer.reconnected", { connector: "GitHub" }),
+		);
+		cleanup();
+		const declined = answered("deny");
+		expect(declined).toContain(t("agents.chat.answer.declined"));
+		expect(declined).toContain(
+			t("agents.chat.reconnect.title", { connector: "GitHub" }),
+		);
+	});
+
+	it("defers hidden rows and reveals committed and live updates together", () => {
+		const visibility = vi.spyOn(document, "visibilityState", "get");
+		const show = (state: DocumentVisibilityState) => {
+			visibility.mockReturnValue(state);
+			act(() => {
+				document.dispatchEvent(new Event("visibilitychange"));
+			});
+		};
+		const value = session();
+		if (!value.page) throw new Error("expected a timeline page");
+		const message = value.page.rows[0]?.item.body;
+		if (message?.type !== "message") throw new Error("expected a message");
+		message.markdown = "Found the caller";
+		const listeners = new Set<() => void>();
+		let text = reasoning("Reading");
+		const liveText: AgentChatSessionView["liveText"] = {
+			subscribe(listener) {
+				listeners.add(listener);
+				return () => listeners.delete(listener);
+			},
+			read: () => text,
+		};
+		const initial = { ...value.page, rows: [] };
+		const view = render(
+			<AgentChatSurface session={{ ...value, page: initial, liveText }} />,
+		);
+		const log = screen.getByRole("log");
+		expect(screen.getByText("Reading")).toBeTruthy();
+		show("hidden");
+		expect(listeners.size).toBe(0);
+		text = reasoning("Checking the result");
+		view.rerender(<AgentChatSurface session={{ ...value, liveText }} />);
+		expect(screen.getByText("Reading")).toBeTruthy();
+		expect(screen.queryByText("Found the caller")).toBeNull();
+		show("visible");
+		expect(screen.getByRole("log")).toBe(log);
+		expect(screen.getByText("Found the caller")).toBeTruthy();
+		expect(screen.getByText("Checking the result")).toBeTruthy();
+		act(() => {
+			text = reasoning("Finishing");
+			for (const update of listeners) update();
+		});
+		expect(screen.getByText("Finishing")).toBeTruthy();
+	});
+
 	it("measures the list once its new rows are in place, never the rows before them", async () => {
 		const value = session();
 		const draw = (text: string) => (
 			<AgentChatSurface
 				session={{
 					...value,
-					liveText: heldLiveText([
-						{
-							streamId: "stream-1",
-							itemId: "live-1",
-							kind: "reasoning",
-							text,
-							turnId: null,
-							clientMessageId: null,
-							providerMessageId: "provider-live-1",
-							updatedAtMs: text.length,
-						},
-					]),
+					liveText: heldLiveText(reasoning(text)),
 				}}
 			/>
 		);
@@ -706,6 +797,40 @@ describe("AgentChatSurface", () => {
 		expect(screen.getByText(t("agents.chat.empty"))).toBeTruthy();
 	});
 
+	it("keeps the empty hint below hooks that don't run, until somebody speaks", () => {
+		const value = session();
+		if (!value.page) throw new Error("expected a timeline page");
+		const said = value.page.rows;
+		const hooks = {
+			cursor: { epoch: "timeline-1", sequence: 1 },
+			item: {
+				itemId: "hooks",
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				body: {
+					type: "provider_evidence" as const,
+					namespace: "provider.codex",
+					kind: "hooks_skipped",
+					value: {
+						count: 1,
+						hooks: [{ event: "Stop", source: "project", reason: "new" }],
+					},
+				},
+				createdAtMs: 1,
+			},
+		};
+		value.page = { ...value.page, rows: [hooks] };
+		const view = render(<AgentChatSurface session={value} />);
+		expect(screen.getByText(t("agents.chat.skippedHooks.one"))).toBeTruthy();
+		expect(screen.getByText(t("agents.chat.empty"))).toBeTruthy();
+
+		value.page = { ...value.page, rows: [hooks, ...said] };
+		view.rerender(<AgentChatSurface session={value} />);
+		expect(screen.getByText(t("agents.chat.skippedHooks.one"))).toBeTruthy();
+		expect(screen.queryByText(t("agents.chat.empty"))).toBeNull();
+	});
+
 	it("shows the empty hint when the timeline contains only hidden lifecycle rows", () => {
 		const value = session();
 		if (!value.page) throw new Error("expected a timeline page");
@@ -1079,20 +1204,6 @@ describe("AgentChatSurface", () => {
 				createdAtMs: sequence,
 			},
 		});
-		const launch = (switching: boolean): AgentRuntimeLaunchSelectionView => ({
-			ownerKey: "fixture-runtime",
-			loaded: true,
-			hydrationError: false,
-			model: null,
-			effort: null,
-			permissionMode: "default",
-			switching,
-			error: null,
-			switchSelection: vi.fn(),
-			dismissError: vi.fn(),
-			retryHydration: vi.fn(),
-		});
-
 		it("renders one live shimmer for an active tool burst", () => {
 			const value = session();
 			if (!value.page) throw new Error("expected a timeline page");
@@ -1282,7 +1393,7 @@ describe("AgentChatSurface", () => {
 			];
 
 			const view = render(
-				<AgentChatSurface session={value} launchSelection={launch(false)} />,
+				<AgentChatSurface session={value} replacing={false} />,
 			);
 			expect(view.container.querySelectorAll(".chat-shimmer")).toHaveLength(0);
 			expect(screen.getByText(t("agents.chat.reconnecting"))).toBeTruthy();
@@ -1301,7 +1412,7 @@ describe("AgentChatSurface", () => {
 			];
 
 			const view = render(
-				<AgentChatSurface session={value} launchSelection={launch(true)} />,
+				<AgentChatSurface session={value} replacing />,
 			);
 			const shimmers = view.container.querySelectorAll(".chat-shimmer");
 			expect(shimmers).toHaveLength(1);

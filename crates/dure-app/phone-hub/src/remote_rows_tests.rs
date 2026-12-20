@@ -78,7 +78,12 @@ impl RemoteBoxes for Scripted {
         rows
     }
 
-    fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
+    fn gateway(
+        &self,
+        _: &RemoteHost,
+        _: bool,
+        _: &crate::permission::PhonePermission,
+    ) -> Result<RemoteGateway, String> {
         Err("no gateway in these tests".to_string())
     }
 }

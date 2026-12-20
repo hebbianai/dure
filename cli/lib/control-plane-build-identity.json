@@ -32,11 +32,14 @@
       "agent_checkpoint.observe",
       "agent_checkpoint.read",
       "agent_checkpoint.write",
+      "agent_manager.servers.v1",
       "agent_manager.v1",
       "agent_mute.v1",
       "agent_read.v1",
       "agent_runtime.changes.v1",
       "agent_runtime.hibernate",
+      "agent_runtime.hibernate.wake_after_stop.v1",
+      "agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1",
       "agent_runtime.idle.configure",
       "agent_runtime.idle.inspect",
       "agent_runtime.inspect",
@@ -131,6 +134,7 @@
       "orchestration.interaction.answer_sender_v1",
       "orchestration.dispatch.deadline_v1",
       "phone_hub.v1",
+      "team.v1",
       "plugin.slack",
       "slack.connector.v1",
       "backend.scope.v1",
@@ -148,6 +152,9 @@
       "account_recovery.login_observation.v1",
       "account_recovery.boundary.v1",
       "provider_credential_profile.sign_in.v1",
+      "provider_credential_profile.clear_name.v1",
+      "provider_credential_profile.rename.v1",
+      "provider_credential_profile.servers.v1",
       "provider_launch_defaults.features.v1"
     ]
   }

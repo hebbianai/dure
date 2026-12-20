@@ -19,6 +19,8 @@ pub enum Observed {
     Waiting,
     /// The agent's process is gone.
     Exited,
+    /// The agent was removed: nothing given to it will be read again.
+    Removed,
 }
 
 /// What bringing the record in step did.
@@ -79,13 +81,17 @@ pub fn observe(facts: &dyn HomeFacts, agent: &AgentRef, observed: &Observed) -> 
             },
             turn => turn,
         },
-        Observed::Exited => {
+        Observed::Exited | Observed::Removed => {
             // Nothing that waited will be read: let all of it go.
             for held in facts.held(agent) {
                 drop_held(agent, &held, &mut moved);
             }
             match recorded.clone() {
                 Turn::Running { origin, .. } => Turn::Idle { last: origin },
+                // Nor will what is unread in a removed agent's inbox.
+                Turn::Claimed { origin, .. } if observed == &Observed::Removed => {
+                    Turn::Idle { last: origin }
+                }
                 // What is unread in its inbox still claims its next turn,
                 // unless its owner clears that while it is gone.
                 Turn::Claimed { origin, .. } => Turn::Claimed { origin, gone: true },
@@ -126,6 +132,11 @@ pub(super) fn release(
     let mut next: Option<Origin> = None;
     for held in facts.held(agent) {
         let (origin, released) = match &held {
+            // Its message went while it waited: the agent is not given it.
+            Held::Team(deliver) if facts.withdrawn(deliver) => {
+                drop_held(agent, &held, moved);
+                continue;
+            }
             // What the owner allows may have changed while it waited.
             Held::Team(deliver) => match screen(facts, deliver) {
                 Ok(origin) => {

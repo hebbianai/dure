@@ -116,6 +116,18 @@ impl ClientLinkDestinationV1 {
         (&self.host, self.port, &self.user, &self.endpoint)
     }
 
+    /// [`place`](Self::place), with what of the endpoint outlives an update of
+    /// the backend there.
+    #[must_use]
+    pub fn lasting_place(&self) -> (&str, u16, &str, &str) {
+        let endpoint = match EndpointPlace::of(&self.endpoint) {
+            EndpointPlace::GenerationSocketIn(endpoint) | EndpointPlace::Exactly(endpoint) => {
+                endpoint
+            }
+        };
+        (&self.host, self.port, &self.user, endpoint)
+    }
+
     /// Whether `other` names the same endpoint, or one that another generation
     /// of the same Dure home serves at, wherever each is.
     #[must_use]
@@ -303,7 +315,7 @@ pub struct ClientLinkRelayEndV1 {
 }
 
 impl ClientLinkRelayEndV1 {
-    fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         profile_id(&self.profile_id)?;
         self.destination.validate()?;
         hex("hostKeyPin", &self.host_key_pin, 64)
@@ -313,8 +325,8 @@ impl ClientLinkRelayEndV1 {
     /// port, user and endpoint. Two profiles of one backend are no pair to
     /// relay between. The backend each expects says nothing here: every
     /// backend names itself the same. One backend under two host names is
-    /// caught when the consent is given, by the generation each profile
-    /// expects.
+    /// caught by the generation each profile expects, when the consent is given
+    /// and each time it is honoured.
     #[must_use]
     pub fn reaches_the_backend_of(&self, other: &Self) -> bool {
         self.destination.place() == other.destination.place()
@@ -327,6 +339,22 @@ impl ClientLinkRelayEndV1 {
         self.destination
             .still_reached_at(&self.host_key_pin, destination, host_key_pin)
     }
+}
+
+/// The most agents of one server this computer keeps a manager for; past it
+/// the oldest choice is forgotten.
+pub const REMOTE_MANAGER_CHOICES_PER_SERVER_V1: u32 = 256;
+
+/// The server an SSH profile reaches, under the one ID this computer made up
+/// for it (#2823), whatever the server says of itself. Two profiles of one
+/// backend have the same ID. It holds while the profile points where `at`
+/// says and pins those keys, so through updates of that backend.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemoteServerV1 {
+    /// 128 random bits in hex, never used for another server.
+    pub server_id: String,
+    pub at: ClientLinkRelayEndV1,
+    pub recorded_at_ms: i64,
 }
 
 /// Consent that agents on the backend `from` may message agents on the

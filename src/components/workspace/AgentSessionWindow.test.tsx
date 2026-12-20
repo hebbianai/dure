@@ -25,6 +25,7 @@ import type {
 import { LargeViewReturnSourceCoordinator } from "@/lib/workspace/window/largeViewReturnSourceCoordinator";
 import { LargeViewReturnSourceTransaction } from "@/lib/workspace/window/largeViewReturnTransaction";
 import { createPendingChatHandover } from "@/lib/agents/chatHandover";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import {
 	AGENT_TOOLBAR_CONTROLS,
 	agentToolbarControlOffered,
@@ -39,6 +40,7 @@ import {
 	agentFixture,
 	managedAgentFixture,
 	managedBindingFixture,
+	stopFenceFixture,
 } from "@/test/agentFixtures";
 import { chooseSelectValue } from "@/test/select";
 import type { AccountProfile, Agent } from "@/types";
@@ -355,6 +357,8 @@ vi.mock("@/lib/workspace/window/windows", () => ({
 	restoreWindowAfterSecondaryClose: mocks.restoreWindowAfterSecondaryClose,
 	startWebviewKeyboardFocus: mocks.startWebviewKeyboardFocus,
 	startWindowSync: mocks.startWindowSync,
+	// The test renders the large window, not the main one.
+	isMainWindow: () => false,
 	useNativeShellGlass: vi.fn(),
 	useNativeTrafficLightDrop: vi.fn(),
 }));
@@ -1146,6 +1150,63 @@ describe("AgentSessionWindowRoot", () => {
 		).toBeNull();
 	});
 
+	it("shows the launch pills once: in the Conversation's composer, and over the terminal while its source pane switches (#2718)", () => {
+		const binding = managedBindingFixture({
+			sessionId: "session-1",
+			workspaceId: "workspace-1",
+			conversationIdentity: {
+				...stopFenceFixture({ terminalEpoch: "epoch-1" }),
+				schemaVersion: 1,
+				sessionId: "session-1",
+				workspaceId: "workspace-1",
+				revision: "1",
+				observedThroughOutputSeq: "1",
+				source: "provider_event",
+				providerId: "codex",
+				conversationId: "conversation-1",
+			},
+		});
+		useStore.setState({
+			agents: [{ ...target, runtimeBinding: binding, nativeView: "conversation" }],
+			sessionAgentRuntimeState: {
+				"session-1": {
+					terminalEpoch: "epoch-1",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "none",
+				},
+			},
+		});
+		render(
+			<AgentSessionWindowRoot
+				agentId="agent-1"
+				sourceWindowLabel="win-workspace-2"
+				sourcePaneOwnerId="desktop-2:agent:agent-1"
+			/>,
+		);
+		const models = () =>
+			screen.queryAllByRole("combobox", { name: t("agents.chat.modelLabel") });
+
+		expect(models()).toHaveLength(1);
+		expect(models()[0]?.closest("form")).not.toBeNull();
+
+		// A change running in the source pane gives the window its terminal, as
+		// the pane does, and the toolbar its pills, locked.
+		act(() => {
+			mocks.followLaunchPresentation?.({
+				...launchPresentation(),
+				switching: true,
+			});
+		});
+
+		expect(models()).toHaveLength(1);
+		expect(models()[0]?.closest("form")).toBeNull();
+		expect(models()[0]).toHaveProperty("disabled", true);
+	});
+
 	it("moves the Agent into Chat from the large window through its source pane", async () => {
 		mocks.requestAgentSessionViewCommand.mockResolvedValueOnce({
 			kind: "chat_handover",
@@ -1582,6 +1643,42 @@ describe("AgentSessionWindowRoot", () => {
 				expect.objectContaining({ command: { kind: "resume_runtime_repair" } }),
 			),
 		);
+	});
+
+	it("gives a Chat Agent's composer the pane's launch pills, run in its source pane (#2718)", async () => {
+		useStore.setState({ agents: [chatTarget] });
+		render(
+			<AgentSessionWindowRoot
+				agentId="agent-1"
+				sourceWindowLabel="win-workspace-2"
+				sourcePaneOwnerId="desktop-2:agent:agent-1"
+			/>,
+		);
+		const pills = () =>
+			(mocks.chatProps as { launchSelection?: AgentLaunchSelectionSurface })
+				.launchSelection;
+		expect(pills()?.presentation.model).toBe("gpt-5.5");
+
+		act(() =>
+			mocks.followLaunchPresentation?.(launchPresentation("gpt-5.5-mini")),
+		);
+		expect(pills()?.presentation.model).toBe("gpt-5.5-mini");
+
+		await act(() =>
+			pills()!.run({ kind: "select", field: "effort", value: "high" }),
+		);
+		expect(mocks.requestAgentSessionLaunchSelection).toHaveBeenCalledWith({
+			action: "launch_selection",
+			step: "run",
+			command: { kind: "select", field: "effort", value: "high" },
+			agentId: "agent-1",
+			sourceWindowLabel: "win-workspace-2",
+			sourcePaneOwnerId: "desktop-2:agent:agent-1",
+		});
+
+		// None while the pane publishes none.
+		act(() => mocks.followLaunchPresentation?.(null));
+		expect(pills()).toBeUndefined();
 	});
 
 	it("follows the Chat pane's locks and offers nothing before it publishes", () => {
