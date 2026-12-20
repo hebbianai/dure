@@ -29,7 +29,7 @@ dure schedule --help
 
 如果还使用 SSH 后端，`dure ls --all-backends` 会在一张带 `BACKEND` 列的表中列出所有已配置后端的会话。无法连接的后端会连同错误一起报告，不会影响其他后端的结果。使用 `--json` 时，每个会话都带有 `backendProfileId`。
 
-`dure ls` 和 `dure inspect` 还会在 `HOST` 列中显示每个会话的主机所运行的 Dure 版本，使用 `--json` 时位于 `hostBuild`。主机会一直运行它启动时的版本。更新 Dure 后，已经在运行的会话在迁移到新主机之前仍保持该版本，之后修复的问题在它上面依然存在：它的 `HOST` 会标出 `(older)`，表格下方的一行会说明这类会话的数量。`dure hmux rehost --name <project/agent>` 可预览迁移某个智能体。后端返回的行（`--backend`，以及配置了后端时的 `--all-backends`）会显示每个主机的版本但不加标记，因为后端不会告知它安装的是哪个版本。
+`dure ls` 和 `dure inspect` 还会在 `HOST` 列中显示每个会话的主机所运行的 Dure 版本，使用 `--json` 时位于 `hostBuild`。主机会一直运行它启动时的版本。更新 Dure 后，已经在运行的会话在迁移到新主机之前仍保持该版本，之后修复的问题在它上面依然存在：它的 `HOST` 会标出 `(older)`，表格下方的一行会说明这类会话的数量。`dure hmux rehost --name <project/agent>` 可预览迁移某个智能体，加上 `--confirm-restart` 则会在它的两轮之间把它重启到新主机上。后端返回的行（`--backend`，以及配置了后端时的 `--all-backends`）会显示每个主机的版本但不加标记，因为后端不会告知它安装的是哪个版本。
 
 ## 等待你启动的智能体
 

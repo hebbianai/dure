@@ -63,7 +63,8 @@ const isLiveOffInstalled = (session) =>
   session.liveness.state === "alive" && ["older", "other"].includes(session.hostBuild?.state);
 
 /** The command that previews moving a row's Agent to a new Host, naming it
- * when the row names exactly one Agent with a project. */
+ * when the row names exactly one Agent with a project. With
+ * `--confirm-restart` it restarts that Agent between its turns. */
 function rehostPreview(agents) {
   const [agent] = agents;
   return agents.length === 1 && agent.project && agentDisplayName(agent)
@@ -81,5 +82,5 @@ export function hostBuildNotices(sessions) {
   const preview = rehostPreview(off.length === 1 ? namingProjection(off[0]).agents : []);
   return [`${subject} a Host other than the installed Dure ${installed} (HOST). ` +
     "A Host keeps the build it started with, and its bugs, until its session moves to a new Host. " +
-    `Preview moving an agent: ${preview}`];
+    `Preview moving an agent, and add --confirm-restart to restart it between its turns: ${preview}`];
 }
