@@ -474,6 +474,13 @@ describe("the conversations with the person's agents", () => {
 		];
 		await here.tell();
 		expect(unread()).toEqual([["a", 3], ["b", 1]]);
+		// One that arrives in the conversation the person has open: read there
+		// after the list read it, and read again before its backend was told.
+		made.heardReadMark("local", "a", 4);
+		expect(unread()).toEqual([["a", 0], ["b", 1]]);
+		await here.tell();
+		expect(unread()).toEqual([["a", 0], ["b", 1]]);
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["a", "b"]);
 		stop();
 	});
 
