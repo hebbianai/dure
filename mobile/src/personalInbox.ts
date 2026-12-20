@@ -14,17 +14,11 @@ import type { RecentSource } from "@/lib/team/recentConversations";
 import type { HubSessions } from "./allSessions";
 import { createHubWatch, type HubWatch, rewatchDelay } from "./hubWatch";
 import { type personalCommands, readPersonal } from "./personalCommands";
+import { type Kept, keepLists, keptLists } from "./personalKept";
 import type { watchCommands } from "./watchCommands";
 
-const KEPT_KEY = "dure.phone.personal.v1";
 /** How many conversations are asked of one computer, and so kept of it. */
 const LISTED = 50;
-
-/** One computer's last answer, as it gave it. */
-interface Kept {
-	readonly readAtMs: number;
-	readonly answer: unknown;
-}
 
 interface Entry {
 	label: string;
@@ -57,34 +51,22 @@ function readRows(answer: unknown): readonly TeamRecentRow[] | undefined {
 	return "answer" in read && read.answer === "recent" ? read.items : undefined;
 }
 
-function loadKept(storage: Storage): Record<string, Kept> {
-	try {
-		const kept: unknown = JSON.parse(storage.getItem(KEPT_KEY) ?? "{}");
-		return typeof kept === "object" && kept !== null ? (kept as Record<string, Kept>) : {};
-	} catch {
-		return {};
-	}
-}
-
-/** @param options.changed is told when `sources()` changed. */
+/** @param options.changed is told, after a read of a computer, that
+ * `sources()` changed, and which one it was. */
 export function createPersonalInbox(options: {
 	readonly query: typeof personalCommands.hubPersonalQuery;
 	readonly watch: typeof watchCommands.hubPersonalWatch;
 	readonly storage: Storage;
-	readonly changed: () => void;
+	readonly changed: (hubId: string) => void;
 	readonly now?: () => number;
 }): PersonalInbox {
 	const now = options.now ?? Date.now;
 	const entries = new Map<string, Entry>();
-	const atStart = loadKept(options.storage);
+	const atStart = keptLists(options.storage);
 
 	function keep(): void {
-		const kept = [...entries].flatMap(([id, entry]) => (entry.kept ? [[id, entry.kept]] : []));
-		try {
-			options.storage.setItem(KEPT_KEY, JSON.stringify(Object.fromEntries(kept)));
-		} catch {
-			// A full or blocked store: the list still shows what was read now.
-		}
+		const kept = [...entries].flatMap(([id, entry]): [string, Kept][] => (entry.kept ? [[id, entry.kept]] : []));
+		keepLists(options.storage, new Map(kept));
 	}
 
 	function read(id: string, entry: Entry): void {
@@ -105,7 +87,7 @@ export function createPersonalInbox(options: {
 				entry.rows = rows;
 				keep();
 			}
-			options.changed();
+			options.changed(id);
 			if (entry.again) {
 				entry.again = false;
 				read(id, entry);
@@ -120,8 +102,8 @@ export function createPersonalInbox(options: {
 	}
 
 	function enter(id: string, label: string): Entry {
-		const kept = atStart[id];
-		const rows = kept && Number.isSafeInteger(kept.readAtMs) ? readRows(kept.answer) : undefined;
+		const kept = atStart.get(id);
+		const rows = kept && readRows(kept.answer);
 		const entry: Entry = {
 			label,
 			listed: false,
@@ -151,7 +133,7 @@ export function createPersonalInbox(options: {
 			for (const { id, label } of paired) {
 				const hub = listed[id];
 				// Not heard from since the start: what is kept of it still shows.
-				if (hub ? !hub.personal : !entries.has(id) && !atStart[id]) continue;
+				if (hub ? !hub.personal : !entries.has(id) && !atStart.has(id)) continue;
 				serving.add(id);
 				const entry = entries.get(id) ?? enter(id, label);
 				entry.label = label;

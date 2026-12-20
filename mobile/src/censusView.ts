@@ -27,6 +27,7 @@ import {
   type SentReadMarks,
 } from "./homeProjection";
 import { renderHomeSessionRow, renderSilentComputerNotice } from "./homeSessionRow";
+import { renderHomeTalks, TALKS_FOLD } from "./homeTalks";
 import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
 import { renderHomeViewMenu, type HomeMenuSection } from "./homeViewMenu";
 import { renderNeedsYou } from "./homeNeedsYou";
@@ -35,6 +36,7 @@ import type { HomeKeyAskAnswers } from "./homeKeyAskAnswer";
 import { renderRecentlyFinished } from "./homeFinished";
 import type { ApprovalAnswer } from "./chat";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import type { RecentListRow, RecentSource } from "@/lib/team/recentConversations";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
 
 export interface CensusModel {
@@ -93,6 +95,8 @@ export interface CensusModel {
   /** The read marks this phone sent its computers (`sharedReadMarks.ts`):
    * a result read through them has no card, before the next catalog. */
   readonly sentReadMarks?: SentReadMarks;
+  /** What each computer's agents said to the person (`personalInbox.ts`). */
+  readonly said?: readonly RecentSource[];
   /** The folds, by key (`HomeFold.key`), the person opened. Every other
    * fold stays closed. */
   readonly foldsOpen?: readonly string[];
@@ -102,6 +106,8 @@ export interface CensusModel {
 }
 
 export interface CensusActions extends PhoneUpdateActions {
+  /** Opens the conversation with an agent that said something. */
+  readonly openTalk?: (talk: RecentListRow) => void;
   readonly changeView?: (value: SpacesViewOptions) => void;
   readonly viewMenu?: (section: HomeMenuSection | undefined) => void;
   readonly open: (source: UnifiedSource) => void;
@@ -293,6 +299,8 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     answers: model.keyAnswers ?? {},
   });
   if (waiting) body.append(waiting);
+  const talks = renderHomeTalks(projected.talks, model.foldsOpen?.includes(TALKS_FOLD) === true, now, actions);
+  if (talks) body.append(talks);
   // Below what waits, read the same way: the results the person came for.
   actions.readFinished?.(projected.finished);
   const finished = renderRecentlyFinished(projected.finished, model.finishedAnswers ?? {}, now, actions);

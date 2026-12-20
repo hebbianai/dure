@@ -41,6 +41,7 @@ import {
   ipc,
 } from "./ipc";
 import { createHomeListing } from "./homeListing";
+import type { RecentListRow } from "@/lib/team/recentConversations";
 import {
   forgetQuestion, hubListLabel, hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
@@ -144,7 +145,7 @@ import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
-import { homeRows, type NeedsYouCard, projectHome } from "./homeProjection";
+import { type NeedsYouCard, projectHome } from "./homeProjection";
 import { createFinalResponseReader } from "./finalResponses";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
@@ -422,12 +423,9 @@ type Screen =
       view?: SessionView;
     }
   /** A chat-owned agent (#562): its chat only. It has no terminal to attach. */
-  | {
-      kind: "agent-chat";
-      source: Extract<SessionSource, { kind: "hub" }>;
-      session: RemoteSession;
-      returnTo: Screen;
-    };
+  | { kind: "agent-chat"; source: Extract<SessionSource, { kind: "hub" }>; session: RemoteSession; returnTo: Screen }
+  /** A conversation with an agent that said something to the person (#2824). */
+  | { kind: "talk"; talk: RecentListRow; returnTo: Screen };
 
 type SessionSource =
   | { kind: "ssh"; id: string; label: string }
@@ -868,7 +866,8 @@ export function startApp(root: HTMLElement): () => void {
   let chat: ChatController | undefined;
   let chatKey: string | undefined;
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
-  const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold });
+  const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
+    agent: (id) => home.agentWay(id, actionsOpenSession) });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -909,13 +908,13 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
-  const home = createHomeListing(() => state);
+  const home = createHomeListing(() => state, (hubId) => {
+    publishHome({}, true, homeVisible());
+    chatOnly.told(hubId);
+  });
   const homeListing = home.current;
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
-  const seenResults = createSharedSeenResults(
-    () => homeRows({ ...homeListing(), rests: home.rests() }, Date.now()).rows,
-    home.heldAgent,
-  );
+  const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
 
   /**
    * State without the redraw — for the one caller that must not redraw.
@@ -1193,7 +1192,7 @@ export function startApp(root: HTMLElement): () => void {
     // the visible viewport, and a document taller than that is what iOS drags
     // up and down under a finger. Set here for the same reason as `data-scan` —
     // this is the one place that knows which screen is up.
-    if (state.screen.kind === "terminal" || state.screen.kind === "agent-chat") {
+    if (["terminal", "agent-chat", "talk"].includes(state.screen.kind)) {
       document.documentElement.setAttribute("data-screen", "session");
     } else {
       document.documentElement.removeAttribute("data-screen");
@@ -1215,7 +1214,7 @@ export function startApp(root: HTMLElement): () => void {
     // Both columns exist at every width. Only CSS changes their visibility and
     // geometry, so fold/rotation/resize never replaces the terminal or its IME.
     const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
-      ["home", "sessions", "terminal", "agent-chat", "source-control", "file-diff"].includes(state.screen.kind);
+      ["home", "sessions", "terminal", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     let detail = view;
     if (hasWorkspace) {
       const home = state.screen.kind === "home" || state.screen.kind === "sessions";
@@ -1480,7 +1479,8 @@ export function startApp(root: HTMLElement): () => void {
       case "terminal":
         detail.append(renderTerminal(state.screen));
         break;
-      case "agent-chat": {
+      case "agent-chat":
+      case "talk": {
         const { returnTo } = state.screen;
         detail.append(chatOnly.render(state.screen, nativeBack.bind(() => setState({ screen: returnTo }))));
         break;
@@ -1489,7 +1489,7 @@ export function startApp(root: HTMLElement): () => void {
     // Asks for the conversation only while somebody can see it; a prompt it
     // holds is delivered whichever tab is up.
     chat?.setVisible(state.screen.kind === "terminal" && state.screen.view === "chat");
-    chatOnly.sync(state.screen.kind === "agent-chat" ? state.screen : undefined);
+    chatOnly.sync(state.screen.kind === "agent-chat" || state.screen.kind === "talk" ? state.screen : undefined);
 
     if (state.screen.kind === "terminal" && state.panel !== "none") {
       nativeBack.bind(() => openTrayPanel("none"));
@@ -2598,7 +2598,6 @@ export function startApp(root: HTMLElement): () => void {
     return renderHomeScreen(
       {
         ...homeListing(),
-        rests: home.rests(),
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
         desktop: state.desktop,
@@ -2623,6 +2622,7 @@ export function startApp(root: HTMLElement): () => void {
       },
       {
         open: actionsOpenSession,
+        openTalk: (talk) => leaveForHomeAction(() => setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } })),
         openTerminal: (source) => actionsOpenSession(source, "terminal"),
         selectDesktop: (label) => setState({ desktop: label }),
         viewMenu: (homeMenu) => setState({ homeMenu }),
@@ -4539,8 +4539,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Home as it is drawn now, for the surfaces that act on what it shows. */
   function projectedHome() {
-    return projectHome({ ...homeListing(), rests: home.rests() },
-      state.homeOptions ?? loadHomeViewOptions(), Date.now());
+    return projectHome(homeListing(), state.homeOptions ?? loadHomeViewOptions(), Date.now());
   }
 
   /** The approval sheet, as every surface that answers an approval asks it. */
@@ -4830,6 +4829,7 @@ export function startApp(root: HTMLElement): () => void {
     connectionEpoch += 1;
     sessionCensus.dispose();
     finalResponses.dispose();
+    home.dispose();
     seenResults.dispose();
     window.removeEventListener("resize", refit);
     window.visualViewport?.removeEventListener("resize", refit);

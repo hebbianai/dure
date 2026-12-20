@@ -5,6 +5,7 @@
 // What comes back is read here, once, at the boundary: a document this
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
+import { readDelivery } from "@/lib/team/client/delivery";
 import { count, each, type HostDocument, moment, record, text, texts } from "@/lib/team/client/documents";
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import {
@@ -292,6 +293,7 @@ function readMessage(value: unknown): TeamMessage | undefined {
 	const reactions = each(doc.reactions, readReaction);
 	const attachments = each(doc.attachments, readAttachment);
 	const notDelivered = each(doc.notDelivered, readNotDelivered);
+	const deliveries = each(doc.deliveries, readDelivery);
 	return {
 		id: doc.id,
 		conversation: doc.conversation,
@@ -309,6 +311,7 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		...(reactions.length ? { reactions } : {}),
 		...(attachments.length ? { attachments } : {}),
 		...(notDelivered.length ? { notDelivered } : {}),
+		...(deliveries.length ? { deliveries } : {}),
 	};
 }
 

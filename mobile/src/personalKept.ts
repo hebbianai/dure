@@ -1,0 +1,95 @@
+/**
+ * What this phone keeps of what agents said, so that a computer that can't be
+ * reached still shows its last words, with when they were read (#2824): the
+ * list of every computer, and the conversations opened last. Both are bounded,
+ * and "Forget" clears them with the rest of the store (`phoneForget.ts`).
+ *
+ * What is kept is the computer's own answer, read again by whoever shows it.
+ */
+
+/** An answer as the computer gave it, and when. */
+export interface Kept {
+	readonly readAtMs: number;
+	readonly answer: unknown;
+}
+
+interface KeptTalk extends Kept {
+	readonly hubId: string;
+	readonly conversation: string;
+}
+
+const LISTS_KEY = "dure.phone.personal.v1";
+const TALKS_KEY = "dure.phone.personal.talks.v1";
+/** How many conversations are kept: those opened last. */
+const MOST_TALKS = 10;
+/** How much of one is kept: its newest messages, in characters. */
+const MOST_CHARS = 64 * 1024;
+
+const isKept = (value: unknown): value is Kept =>
+	typeof value === "object" && value !== null && Number.isSafeInteger((value as Partial<Kept>).readAtMs);
+
+function load(storage: Storage, key: string): unknown {
+	try {
+		return JSON.parse(storage.getItem(key) ?? "null");
+	} catch {
+		return null;
+	}
+}
+
+function save(storage: Storage, key: string, value: unknown): void {
+	try {
+		storage.setItem(key, JSON.stringify(value));
+	} catch {
+		// A full or blocked store: what was read now still shows.
+	}
+}
+
+/** Each computer's list, by its ID. */
+export function keptLists(storage: Storage): ReadonlyMap<string, Kept> {
+	const lists = load(storage, LISTS_KEY);
+	return new Map(
+		Object.entries(typeof lists === "object" && lists !== null ? lists : {}).filter(
+			(entry): entry is [string, Kept] => isKept(entry[1]),
+		),
+	);
+}
+
+/** Keeps these lists and no other, and no conversation of another computer. */
+export function keepLists(storage: Storage, lists: ReadonlyMap<string, Kept>): void {
+	save(storage, LISTS_KEY, Object.fromEntries(lists));
+	const talks = keptTalks(storage);
+	const left = talks.filter((talk) => lists.has(talk.hubId));
+	if (left.length < talks.length) save(storage, TALKS_KEY, left);
+}
+
+/** Last opened first. */
+function keptTalks(storage: Storage): readonly KeptTalk[] {
+	const talks = load(storage, TALKS_KEY);
+	return Array.isArray(talks) ? talks.filter((talk): talk is KeptTalk => isKept(talk)) : [];
+}
+
+export function keptTalk(storage: Storage, hubId: string, conversation: string): Kept | undefined {
+	return keptTalks(storage).find((talk) => talk.hubId === hubId && talk.conversation === conversation);
+}
+
+export function keepTalk(storage: Storage, hubId: string, conversation: string, kept: Kept): void {
+	const others = keptTalks(storage).filter(
+		(talk) => talk.hubId !== hubId || talk.conversation !== conversation,
+	);
+	const talk: KeptTalk = { hubId, conversation, readAtMs: kept.readAtMs, answer: newest(kept.answer) };
+	save(storage, TALKS_KEY, [talk, ...others].slice(0, MOST_TALKS));
+}
+
+/** The answer with as many of its newest messages as are kept. */
+function newest(answer: unknown): unknown {
+	const page = (answer as { with?: { messages?: unknown } } | null)?.with;
+	const messages = page?.messages;
+	if (!Array.isArray(messages)) return answer;
+	let first = messages.length;
+	for (let room = MOST_CHARS; first > 0; first -= 1) {
+		room -= JSON.stringify(messages[first - 1]).length;
+		if (room < 0) break;
+	}
+	if (first === 0) return answer;
+	return { ...(answer as object), with: { ...page, messages: messages.slice(first), more: true } };
+}

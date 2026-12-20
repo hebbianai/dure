@@ -440,6 +440,34 @@ describe("the changes this device kept", () => {
 		});
 	});
 
+	it("reads what became of the person's words for each agent, and nothing of a state it has no word for", () => {
+		const message = (deliveries: unknown) => ({
+			answer: "messages",
+			with: {
+				messages: [{ id: "m", conversation: "c", seq: 1, author: "p", body: "B.", createdAtMs: 1, deliveries }],
+				more: false,
+			},
+		});
+		const read = (deliveries: unknown) => {
+			const answer = readHostAnswer(message(deliveries), () => "local");
+			return "answer" in answer && answer.answer === "messages" ? answer.messages[0].deliveries : undefined;
+		};
+		expect(
+			read([
+				{ agent: "a", state: "pending" },
+				{ agent: "b", state: "held" },
+				{ agent: "c", state: "taken" },
+				{ agent: "d", state: "dropped", reason: "removed" },
+			]),
+		).toEqual([
+			{ agent: "a", state: "waiting" },
+			{ agent: "b", state: "waiting" },
+			{ agent: "c", state: "taken" },
+			{ agent: "d", state: "undelivered", reason: "removed" },
+		]);
+		expect(read([{ agent: "a", state: "constructor" }, { state: "taken" }])).toBeUndefined();
+	});
+
 	it("reads what signing again came to", () => {
 		expect(readSignedAgain({ signed: 2 })).toEqual({ signed: 2 });
 		expect(readSignedAgain({ signed: 1, moved: true })).toEqual({ signed: 1, moved: true });

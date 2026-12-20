@@ -1,0 +1,61 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { keepLists, keepTalk, keptLists, keptTalk } from "./personalKept";
+
+const page = (...bodies: string[]) => ({
+	answer: "messages",
+	with: { messages: bodies.map((body, index) => ({ seq: index + 1, body })), more: false },
+});
+const bodies = (answer: unknown) =>
+	(answer as ReturnType<typeof page>).with.messages.map((message) => message.body.slice(0, 3));
+
+describe("personalKept", () => {
+	beforeEach(() => localStorage.clear());
+
+	it("gives back each list and conversation as it was kept", () => {
+		const list = { readAtMs: 1, answer: { answer: "recent" } };
+		const talk = { readAtMs: 2, answer: page("Hi.") };
+		keepLists(localStorage, new Map([["hub-1", list]]));
+		keepTalk(localStorage, "hub-1", "cnv-1", talk);
+		expect(keptLists(localStorage).get("hub-1")).toEqual(list);
+		expect(keptTalk(localStorage, "hub-1", "cnv-1")).toMatchObject(talk);
+		expect(keptTalk(localStorage, "hub-2", "cnv-1")).toBeUndefined();
+	});
+
+	it("keeps the ten conversations opened last", () => {
+		for (let talk = 1; talk <= 12; talk += 1) {
+			keepTalk(localStorage, "hub-1", `cnv-${talk}`, { readAtMs: talk, answer: page("Hi.") });
+			// This one is opened again and again.
+			keepTalk(localStorage, "hub-1", "cnv-1", { readAtMs: 100 + talk, answer: page("Hi.") });
+		}
+		const kept = Array.from({ length: 12 }, (_, index) => index + 1).filter((talk) =>
+			keptTalk(localStorage, "hub-1", `cnv-${talk}`),
+		);
+		expect(kept).toEqual([1, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+	});
+
+	it("keeps the newest messages of a long conversation, and says that older ones lie before", () => {
+		const long = "x".repeat(30 * 1024);
+		keepTalk(localStorage, "hub-1", "cnv-1", { readAtMs: 1, answer: page(`1: ${long}`, `2: ${long}`, `3: ${long}`) });
+		const kept = keptTalk(localStorage, "hub-1", "cnv-1")?.answer;
+		expect(bodies(kept)).toEqual(["2: ", "3: "]);
+		expect(kept).toMatchObject({ with: { more: true } });
+	});
+
+	it("lets a computer's conversations go with its list", () => {
+		const list = { readAtMs: 1, answer: {} };
+		keepTalk(localStorage, "hub-1", "cnv-1", { readAtMs: 1, answer: page("Hi.") });
+		keepTalk(localStorage, "hub-2", "cnv-2", { readAtMs: 1, answer: page("Hi.") });
+		keepLists(localStorage, new Map([["hub-2", list]]));
+		expect(keptTalk(localStorage, "hub-1", "cnv-1")).toBeUndefined();
+		expect(keptTalk(localStorage, "hub-2", "cnv-2")).toBeDefined();
+	});
+
+	it("reads a store it can't use as an empty one", () => {
+		for (const broken of ["{", "7", "[7]", JSON.stringify({ "hub-1": { readAtMs: "soon" } })]) {
+			localStorage.setItem("dure.phone.personal.v1", broken);
+			localStorage.setItem("dure.phone.personal.talks.v1", broken);
+			expect(keptLists(localStorage).size).toBe(0);
+			expect(keptTalk(localStorage, "hub-1", "cnv-1")).toBeUndefined();
+		}
+	});
+});

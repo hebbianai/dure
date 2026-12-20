@@ -21,7 +21,7 @@ export interface PersonalWire {
 type PersonalFailure = "invalid_request" | "agent_unknown" | "remote_unsupported" | "unavailable" | "unknown";
 
 /** `hub_personal_query`'s and `hub_personal_command`'s answer. */
-type PersonalOutcome = { readonly result: unknown } | { readonly failed: PersonalFailure };
+export type PersonalOutcome = { readonly result: unknown } | { readonly failed: PersonalFailure };
 
 /** What a phone may do (`PersonalCommand`). */
 export type PersonalCommand =

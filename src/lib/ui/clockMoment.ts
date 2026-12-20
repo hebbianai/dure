@@ -32,8 +32,27 @@ function localDayStart(ms: number): number {
 }
 
 /** Whole local days from `ms`'s day back from `nowMs`'s day. */
-export function daysBefore(ms: number, nowMs: number): number {
+function daysBefore(ms: number, nowMs: number): number {
 	return Math.round((localDayStart(nowMs) - localDayStart(ms)) / DAY_MS);
+}
+
+/** A day as a person reads it: the caller's words for today and yesterday, a
+ * weekday within the last week, else a date, with its year only when it is
+ * another year. */
+export function dayLabelIn(
+	language: string,
+	dayStartMs: number,
+	nowMs: number,
+	words: { today: string; yesterday: string },
+): string {
+	const days = daysBefore(dayStartMs, nowMs);
+	if (days === 0) return words.today;
+	if (days === 1) return words.yesterday;
+	if (days > 1 && days < 7) return formatMomentIn(language, "weekday", { weekday: "long" }, dayStartMs);
+	const sameYear = new Date(dayStartMs).getFullYear() === new Date(nowMs).getFullYear();
+	return sameYear
+		? formatMomentIn(language, "date", { month: "short", day: "numeric" }, dayStartMs)
+		: formatMomentIn(language, "dateYear", { year: "numeric", month: "short", day: "numeric" }, dayStartMs);
 }
 
 /** A moment beside a line that has no day line of its own (a thread's last

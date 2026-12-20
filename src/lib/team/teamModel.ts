@@ -264,6 +264,15 @@ export interface TeamNotDelivered {
 	untilMs?: number;
 }
 
+/** What became of the person's words for one agent they were for. */
+export interface TeamDelivery {
+	agent: PrincipalId;
+	/** `waiting` for the agent's turn, `taken` by it, or `undelivered`. */
+	state: "waiting" | "taken" | "undelivered";
+	/** Why it was not delivered, by the host's word. */
+	reason?: string;
+}
+
 /** A message of kind `question` (design 9.5): the one option shape and
  * answer shape Dure already uses for Decisions. */
 export interface TeamQuestion {
@@ -306,6 +315,9 @@ export interface TeamMessage {
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
+	/** What became of the person's words in their personal workspace, one per
+	 * agent they were for. */
+	deliveries?: readonly TeamDelivery[];
 	question?: TeamQuestion;
 }
 
