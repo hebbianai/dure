@@ -86,7 +86,6 @@
     "test:worktree-release": "node scripts/run-with-build-storage.mjs full -- sh scripts/qa/worktree-release-smoke.sh",
     "disk:status": "node scripts/disk-gc.mjs --status",
     "disk:gc": "node scripts/disk-gc.mjs",
-    "runner:disk": "node scripts/runner-disk-maintenance.mjs",
     "app:linux:doctor": "sh scripts/qa/linux-desktop-doctor.sh",
     "app:linux:verify": "pnpm app:linux:doctor && pnpm hmux:runtime:stage:dev && cargo check --locked --manifest-path src-tauri/Cargo.toml && pnpm verify:frontend",
     "app:linux:build": "node scripts/run-with-build-storage.mjs full -- corepack pnpm app:linux:build:implementation",
