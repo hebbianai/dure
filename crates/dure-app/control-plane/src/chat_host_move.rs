@@ -339,7 +339,7 @@ async fn close_withheld_session(
     let cursor = service
         .provider_cursor(&binding.interaction_session_id, &binding.runtime)
         .await
-        .map_err(|error| error.code)?;
+        .map_err(|error| error.to_string())?;
     let at = now_ms().map_err(|error| error.to_string())?;
     let item_id = AgentTimelineItemIdV1::new(format!(
         "query-exited-{}",
@@ -371,7 +371,7 @@ async fn close_withheld_session(
             recorded_at_ms: at,
         })
         .await
-        .map_err(|error| error.code)?;
+        .map_err(|error| error.to_string())?;
     Ok(true)
 }
 
