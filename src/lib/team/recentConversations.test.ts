@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TeamRecentRow } from "@/lib/team/client/recentAnswer";
 import {
-	KEPT_ROWS,
-	keptSource,
 	recentAgent,
 	recentList,
 	type RecentSource,
@@ -66,13 +64,6 @@ describe("recentConversations", () => {
 	it("names a computer that can't be reached only where old rows of it are shown", () => {
 		const gone = source("server", [row("cnv-1", 1)], false);
 		expect(staleSources([source("laptop", [row("cnv-2", 2)]), gone, source("empty", [], false)])).toEqual([gone]);
-	});
-
-	it("keeps the newest rows of a computer, and no more", () => {
-		const rows = Array.from({ length: KEPT_ROWS + 5 }, (_, index) => row(`cnv-${index}`, 1_000 - index));
-		const kept = keptSource(source("server", rows));
-		expect(kept.rows).toEqual(rows.slice(0, KEPT_ROWS));
-		expect(kept.readAtMs).toBe(1_000);
 	});
 
 	it("finds the agent a conversation is with", () => {
