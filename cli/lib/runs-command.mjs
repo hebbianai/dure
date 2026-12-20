@@ -26,7 +26,7 @@ import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./reco
 import { collectRunLaunch, formatRunLaunch, readRunReceipt } from "./run-launch.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
-import { sameRandomPart } from "./short-id.mjs";
+import { shortIds } from "./short-id.mjs";
 
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
@@ -551,7 +551,7 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.accountSwitch) return formatRunAccountSwitch(report.accountSwitch, reference);
   if (!report.ok) return withAgentId([
     `${report.error.remoteCode ?? report.error.code}: ${namedMessage(report.error.message ?? "Run request failed", reference)}`,
-    ...formatRunCandidates(report.error.candidates),
+    ...formatRunCandidates(report.error.candidates, { short: true }),
     ...(report.recovery?.continuation ? formatRunRecovery(report.recovery, reference) : []),
   ], reference).join("\n");
   if (report.action === "list") return [
@@ -575,10 +575,11 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
 function formatRun(report, reference, nowMs) {
   const { run, runtime, parentSelector } = report;
   const source = runtime.receipt?.authority?.authority;
-  // One ID: the Agent's. Its Session, workspace and operation get a line only
-  // where their random part is another (short-id.mjs), whole while only the
-  // Agent's ID is selected by its beginning.
-  const other = (label, id) => (sameRandomPart(id, reference.agentId) ? [] : [`${label}: ${id}`]);
+  // Sessions and workspaces are taken by their short IDs (short-id.mjs), and
+  // an operation is when its Run record is there; the Agent's ID is shown as
+  // its reference says.
+  const show = shortIds([reference.agentId, source?.binding.sessionId, source?.runtimeWorkspaceId,
+    run?.operationId, run?.parent?.sessionId, run?.parent?.workspaceId].filter((id) => id !== undefined));
   // Open, switch-account and resume act on the recorded runtime and are refused
   // without one. Its provider may still run, when only recording it failed.
   const hasRuntime = runtime.state !== "unmanaged";
@@ -588,12 +589,12 @@ function formatRun(report, reference, nowMs) {
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report),
-    ...(source ? [...other("Session", source.binding.sessionId), ...other("Workspace", source.runtimeWorkspaceId)] : []),
+    ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
     ...(run ? [
-      ...other("Operation", run.operationId),
+      `Operation: ${show(run.operationId)}`,
       ...pullRequestLines(run, nowMs),
       ...(run.parentAgent ? [`Parent agent: ${parentSelector ?? "not in the app's Agent list"}`] : []),
-      ...(run.parent ? [`Parent session: ${run.parent.sessionId} --workspace ${run.parent.workspaceId}`] : []),
+      ...(run.parent ? [`Parent session: ${show(run.parent.sessionId)} --workspace ${show(run.parent.workspaceId)}`] : []),
       ...(run.sendDelivery ? [`Send delivery: ${run.sendDelivery} (dure send uses only its durable inbox)`] : []),
     ] : ["No Run record: launched, resumed or imported by the app."]),
     ...formatAgentManager(report),

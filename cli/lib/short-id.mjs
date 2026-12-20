@@ -20,19 +20,20 @@ function randomPart(id) {
   return match ? match[2] : null;
 }
 
-/** Whether two IDs are generated with the same random part, as the Agent,
- * Session, workspace and operation of one Run are. */
-export const sameRandomPart = (left, right) => {
-  const part = randomPart(left);
-  return part !== null && part === randomPart(right);
-};
-
 /** A typed ID beginning, as `{ text, kind, part }`, or null: at least 6
  * characters of a random part, with or without its kind in front. */
 export function idBeginning(text) {
   const match = typeof text === "string" ? BEGINNING.exec(text) : null;
   return match ? { text, kind: match[1], part: match[2] } : null;
 }
+
+/** Whether `text` is typed as a beginning rather than a whole ID: a random
+ * part alone, as text shows it, or a kind with fewer characters after it than
+ * a generated ID has. */
+export const shortForm = (text) => {
+  const beginning = idBeginning(text);
+  return beginning !== null && (beginning.kind === "" || randomPart(text) === null);
+};
 
 /** Whether a generated `id` starts with `beginning` (idBeginning): its random
  * part does, or, when it was typed with its kind, the whole ID does. */

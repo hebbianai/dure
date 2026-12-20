@@ -18,6 +18,7 @@ import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-ref
 import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
 import { ambiguousSendTarget, findUnlistedTarget, sendThroughBackend } from "./send-unlisted-target.mjs";
 import { nameOrShortId } from "./short-id.mjs";
+import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -607,6 +608,11 @@ async function sendCommand(args, {
   const backendOf = named ? async () => named : targetBackend;
   // The named backend's own records name its Agents, not the app's list.
   const registry = named ? { agents: [] } : loadRegistry();
+  // A Session and workspace as `dure ls` shows them, by their beginnings.
+  const pair = opts.workspace === undefined ? null : await wholeSessionPair({ sessionId: opts.rest[0],
+    workspaceId: opts.workspace, registry, list: (keep) => sessionCensus(keep, { backend: named ?? null }) });
+  if (pair?.error) throw invalidSendArguments(`${pair.error.message}\nNothing was sent.`);
+  if (pair) [opts.rest[0], opts.workspace] = [pair.sessionId, pair.workspaceId];
   const listed = await resolveAgent(registry, opts.rest[0]);
   let text = await inputText(source, opts.rest.slice(1));
   if (!text) throw invalidSendArguments("Input text must not be empty");

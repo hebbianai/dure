@@ -50,6 +50,7 @@ import {
   versionReport,
 } from "./lib/runtime-diagnostics.mjs";
 import { hmuxCommand } from "./lib/hmux-command.mjs";
+import { sessionPairOptions } from "./lib/session-pair.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
   inspectRuntimeIdentity,
@@ -4221,6 +4222,7 @@ async function main() {
   }
   let opts;
   opts = cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest);
+  opts = await sessionPairOptions(cmd, opts, (load) => sessionQueryContext(opts, load), fail);
   if (
     cmd === "whoami" &&
     (opts.rest[0] === "help" || opts.rest[0] === "-h" || opts.rest[0] === "--help")

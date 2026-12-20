@@ -74,7 +74,7 @@ describe("dure ls canonical session projection", () => {
     });
   });
 
-  it("shows a listed Agent's Session by one short ID, longer only where 8 characters fit two, others whole (#2924)", () => {
+  it("shows each Session and workspace by its short ID, longer only where 8 characters fit two (#2924)", () => {
     const root = temporaryRoot();
     const part = (tail) => `970661a0${tail.repeat(24)}`;
     const own = { sessionId: `session-${part("b")}`, workspaceId: `workspace-${part("b")}` };
@@ -90,13 +90,13 @@ describe("dure ls canonical session projection", () => {
 
     const [header, ...rows] = runSessionCli(root, hmux, ["ls"]).stdout.trim().split("\n");
     const columns = header.split("\t");
-    expect(columns.slice(0, 2)).toEqual(["SESSION", "PROVIDER"]);
-    expect(columns).not.toContain("WORKSPACE");
-    const cells = Object.fromEntries(rows.map((row) => row.split("\t"))
-      .map((cell) => [cell[0], cell[columns.indexOf("AGENTS")]]));
-    // Only a listed Agent's Session is selected by its beginning (matchingAgents).
-    expect(cells).toEqual({ "970661a0b": "970661a0b", [`runtime-native-${part("f")}`]: "-",
-      [`managed_shell_12345678${"c".repeat(24)}`]: "-" });
+    // Scripts read the columns by position, so none moves.
+    expect(columns.slice(0, 3)).toEqual(["SESSION", "WORKSPACE", "PROVIDER"]);
+    const cells = rows.map((row) => row.split("\t")).map((cell) => [cell[0], cell[1], cell[columns.indexOf("AGENTS")]]);
+    // A workspace that is not generated, such as a project's, stays whole.
+    expect(cells).toEqual(expect.arrayContaining([["970661a0b", "970661a0b", "970661a0b"],
+      ["970661a0f", "proj-AQQ6h5bq", "-"], ["12345678", "dure-local-shells-v1", "-"]]));
+    expect(cells).toHaveLength(3);
 
     const json = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout);
     expect(json.sessions.map(({ sessionId, workspaceId }) => [sessionId, workspaceId])).toEqual(expect.arrayContaining([
@@ -1536,8 +1536,8 @@ describe("dure ls and dure inspect say that Claude stands at its folder question
       expect(row.runtime.agentRuntimeState.inputReason).toBe("terminal_dialog");
       expect(row.folderQuestion).toEqual({ agentId: "agent-local", name: "agent-local", backendProfileId: "local" });
       const table = await runSessionCliAsync(root, hmux, ["ls"]);
-      // The table shows the Session by its short ID (#2924), ACTIVITY in column 7.
-      expect(rowOf(table.stdout, shortId(generation.sessionId))[7]).toBe("folder_question");
+      // The table shows the Session by its short ID (#2924).
+      expect(rowOf(table.stdout, shortId(generation.sessionId))[8]).toBe("folder_question");
       expect(table.stdout).toContain("dure runs open agent-local --space SPACE --backend local");
       const shown = await runSessionCliAsync(root, answers(session), ["inspect", generation.sessionId, "--workspace", generation.workspaceId, "--json"]);
       expect(JSON.parse(shown.stdout).session.folderQuestion).toMatchObject({ agentId: "agent-local" });
@@ -1554,8 +1554,8 @@ describe("dure ls names the Agent of a live Session the app does not list (#1295
     "agent_runtime.projection.inspect",
     "agent_spawn.list",
   ];
-  const AGENTS = 10;
-  const ACCOUNT = 11;
+  const AGENTS = 11;
+  const ACCOUNT = 12;
 
   // A Run started without a window: the backend binds agent-run-2 to
   // session-2 and its Run record names it, while the app never registered it.
@@ -1719,9 +1719,9 @@ describe("dure ls names the Agent of a live Session the app does not list (#1295
 });
 
 describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
-  const ACTIVITY = 7;
-  const AGENTS = 10;
-  const ACCOUNT = 11;
+  const ACTIVITY = 8;
+  const AGENTS = 11;
+  const ACCOUNT = 12;
   // The Host of a Chat runtime's Session is never told a turn started: it
   // reads waiting while the runtime's conversation says it works.
   const hostWaiting = {

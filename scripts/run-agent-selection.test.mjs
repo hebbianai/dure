@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  ambiguousSelectionText, listRunRecords, listedAgentsAmbiguity, resolveRunAgent, selectRunRecord,
+  ambiguousSelectionText, formatRunCandidates, listRunRecords, listedAgentsAmbiguity, resolveRunAgent, selectRunRecord,
 } from "../cli/lib/run-agent-selection.mjs";
 import { matchingAgents } from "../cli/lib/client-registry.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
@@ -61,10 +61,11 @@ describe("a selector several Agents of the app's Agent list share", () => {
     const ambiguity = await listedAgentsAmbiguity({ selector: "970661", registry, agents, retry,
       backendOf: async (agent) => (agent === onServer ? { error: new Error("no devbox profile") } : f.backend),
       requestBackend: f.requestBackend });
+    // send carries this message in --json too, which keeps whole IDs.
     expect(ambiguousSelectionText(ambiguity, "Nothing was sent.").split("\n")).toEqual([
       "2 Agents match 970661. Retry with one of them:",
-      "  builder\tfixture\tstable", "    dure send 970661a0",
-      "  builder\tfixture\tunavailable", "    dure send 970661ff",
+      "  builder\tfixture\tstable", `    dure send ${here}`,
+      "  builder\tfixture\tunavailable", `    dure send ${there}`,
       "Nothing was sent.",
     ]);
   });
@@ -88,15 +89,20 @@ describe("the beginning of a Run's Agent or operation ID", () => {
       .toEqual(["spawn-970661", "spawn-970661a", "spawn-970661a0"]);
   });
 
-  it("selects none of several Runs it fits, and names each with the beginning that selects only it", async () => {
+  it("selects none of several Runs it fits, and names each whole, or in text by the beginning that selects only it", async () => {
     const f = sendBackend({ runs: [run("970661a0", "builder"), run("970661ff", "builder")] });
     const { error } = await resolve(f, "970661");
     expect(error.code).toBe("run_selector_ambiguous");
+    // send and wait carry this message in --json too, which keeps whole IDs.
     expect(ambiguousSelectionText(error).split("\n")).toEqual([
       "2 Runs match 970661. Retry with one of them:",
+      "  builder\tqa\tsucceeded", `    dure send agent-${part("970661a0")}`,
+      "  builder\tqa\tsucceeded", `    dure send agent-${part("970661ff")}`,
+      "No Agent was selected.",
+    ]);
+    expect(formatRunCandidates(error.candidates, { short: true })).toEqual([
       "  builder\tqa\tsucceeded", "    dure send 970661a0",
       "  builder\tqa\tsucceeded", "    dure send 970661ff",
-      "No Agent was selected.",
     ]);
   });
 
@@ -123,13 +129,28 @@ describe("the beginning of a Run's Agent or operation ID", () => {
     expect(await select("970661a0", {})).toEqual({ run: undefined });
   });
 
-  it("reads no further page for a whole ID no Run has, nor for an Agent the app's list names", async () => {
+  it("reads no further page for a whole ID no Run has, nor for a name the app's list has", async () => {
     const f = sendBackend({ runs: [run("970661a0", "builder")] });
     expect((await resolve(f, `agent-${part("abcdef12")}`)).error.code).toBe("run_not_found");
-    const agent = { id: `agent-${part("abcdef12")}`, name: "lister", sessionId: `session-${part("abcdef12")}` };
-    await resolveRunAgent({ selector: "abcdef", retry, registry: { state: "available", agents: [agent] },
+    const agent = { id: `agent-${part("abcdef12")}`, name: "abcdef12", sessionId: `session-${part("abcdef12")}` };
+    await resolveRunAgent({ selector: "abcdef12", retry, registry: { state: "available", agents: [agent] },
       backend: f.backend, requestBackend: f.requestBackend });
     expect(f.requests.filter((request) => request.body.after)).toEqual([]);
+  });
+
+  it("weighs the Agents of the app's list that a beginning fits with the Runs it fits", async () => {
+    const f = sendBackend({ runs: [run("970661a0", "builder"), run("abcdef99", "twin")] });
+    const agent = { id: `agent-${part("abcdef12")}`, name: "lister", sessionId: `session-${part("abcdef12")}` };
+    const registry = { state: "available", agents: [agent] };
+    const { error } = await resolveRunAgent({ selector: "abcdef", retry, registry,
+      backend: f.backend, requestBackend: f.requestBackend });
+    expect(error.message).toBe("2 Agents match abcdef. Retry with one of them:");
+    expect(error.candidates.map((candidate) => candidate.agentId)).toEqual([`agent-${part("abcdef99")}`, agent.id]);
+    // A Run whose name is the beginning wins over the Agent whose ID it begins.
+    const named = runOf({ agentId: `agent-${part("12345678")}`, operationId: `spawn-${part("12345678")}`, name: "abcdef12" });
+    const g = sendBackend({ runs: [named] });
+    expect((await resolveRunAgent({ selector: "abcdef12", retry, registry, backend: g.backend,
+      requestBackend: g.requestBackend })).run.agentId).toBe(named.agentId);
   });
 
   it("lets a Run named like a beginning win, and finds no Run for one nothing fits", async () => {

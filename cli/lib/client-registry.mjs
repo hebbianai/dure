@@ -40,8 +40,9 @@ function agentsCalled(agents, name) {
  * Agents share selects the one in the caller's own project when exactly one
  * there has it, as if the caller had written project/name. The caller is the
  * one registered Agent whose Session that is; otherwise every match stays,
- * and a beginning that fits several always keeps them all. */
-export function matchingAgents(registry, query, { callerSessionId } = {}) {
+ * and a beginning that fits several always keeps them all. `beginnings:
+ * false` leaves beginnings out, for a caller that weighs them with others. */
+export function matchingAgents(registry, query, { callerSessionId, beginnings = true } = {}) {
   if (!query || !Array.isArray(registry?.agents)) return [];
   const byId = registry.agents.filter((agent) => agent.id === query);
   if (byId.length) return byId;
@@ -61,7 +62,7 @@ export function matchingAgents(registry, query, { callerSessionId } = {}) {
     matches = registry.agents.filter((agent) => shown.has(agent.id));
   }
   if (matches.length === 0) {
-    const beginning = idBeginning(query);
+    const beginning = beginnings ? idBeginning(query) : null;
     return beginning ? registry.agents.filter((agent) =>
       beginsWith(agent.id, beginning) || beginsWith(agent.sessionId, beginning)) : [];
   }

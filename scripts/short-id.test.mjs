@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  beginsWith, idBeginning, nameOrShortId, sameRandomPart, shortId, shortIds,
+  beginsWith, idBeginning, nameOrShortId, shortForm, shortId, shortIds,
 } from "../cli/lib/short-id.mjs";
 
 const part = "970661a0b1c2d3e4f5a6b7c8d9e0f1a2";
@@ -31,10 +31,9 @@ describe("IDs as text shows them (#2924)", () => {
     expect(show(far)).toBe("12345678");
   });
 
-  it("tells IDs of one random part from IDs of another", () => {
-    expect(sameRandomPart(agent, `session-${part}`)).toBe(true);
-    expect(sameRandomPart(agent, "session-12345678aaaaaaaaaaaaaaaaaaaaaaaa")).toBe(false);
-    expect(sameRandomPart("agent-live", "agent-live")).toBe(false);
+  it("tells a beginning as text shows it from a whole ID", () => {
+    expect([part.slice(0, 6), part, `agent-${part.slice(0, 7)}`].map(shortForm)).toEqual([true, true, true]);
+    expect([agent, "agent-live", "worker", "12345", undefined].map(shortForm)).toEqual([false, false, false, false, false]);
   });
 
   it("shows a name short only when it is the ID itself", () => {

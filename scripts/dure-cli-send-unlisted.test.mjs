@@ -844,9 +844,10 @@ describe("dure send to the beginning of an Agent ID only its backend names (#292
   it("sends nothing to a beginning several Agents fit, and names each with the send that reaches only it", async () => {
     const { refusal, sendExactSession } = await unlisted("970661", [],
       sendBackend({ runs: [builder("970661a0"), builder("970661ff")] }));
+    // --json carries the message too, which keeps whole IDs.
     expect(refusal).toBe(["2 Runs match 970661. Retry with one of them:",
-      "  builder\tqa\tsucceeded", "    dure send 970661a0",
-      "  builder\tqa\tsucceeded", "    dure send 970661ff",
+      "  builder\tqa\tsucceeded", `    dure send agent-${part("970661a0")}`,
+      "  builder\tqa\tsucceeded", `    dure send agent-${part("970661ff")}`,
       "Nothing was sent."].join("\n"));
     expect(sendExactSession).not.toHaveBeenCalled();
   });

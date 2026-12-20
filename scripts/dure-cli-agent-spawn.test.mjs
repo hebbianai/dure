@@ -295,23 +295,25 @@ describe("agent spawn query contract", () => {
     },
   );
 
-  describe("dure run names its Agent by name and one short ID (#2924)", () => {
+  describe("dure run prints the lines dure spawn does, each ID short (#2924)", () => {
     const applied = (value) => ({ kind: "dure.agent_spawn.apply", action: "apply", found: true, receipt: value });
 
-    it("leaves out the operation, plan and Session that share the Agent's random part", () => {
+    it("keeps every line in its place, the operation and Session by their short IDs", () => {
       const value = succeededNativeReceipt();
       expect([value.operationId, value.plan.agentId, value.plan.launch.sessionId]).toEqual([
         "spawn-0123456789abcdef0123456789abcdef", "agent-0123456789abcdef0123456789abcdef",
         "session-0123456789abcdef0123456789abcdef"]);
       const presentation = { state: "opened", pane: { spaceId: "space-1", panelId: "panel-1" } };
+      const whole = formatAgentSpawnQuery(applied(value)).split("\n");
       expect(formatAgentRun(applied(value), { presentation,
         registration: { state: "failed", error: { code: "client_unreachable" } } }).split("\n")).toEqual([
-        "agent\tcodex-1", "id\t01234567", "state\tsucceeded", "account\tprovider_default", "pane\tspace-1/panel-1",
+        "operation\t01234567", `plan\t${value.plan.planToken}`, "state\tsucceeded", "agent\tcodex-1",
+        "account\tprovider_default", "session\t01234567", "pane\tspace-1/panel-1",
         "registration\tfailed (client_unreachable); inspect with dure runs show 01234567",
       ]);
       // dure spawn's next step takes the whole operation ID and plan token.
-      expect(formatAgentSpawnQuery(applied(value))).toContain(
-        `operation\t${value.operationId}\nplan\t${value.plan.planToken}\n`);
+      expect(whole).toEqual([`operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded",
+        "agent\tcodex-1", "account\tprovider_default", `session\t${value.plan.launch.sessionId}`]);
     });
 
     it("names a Session and a parent that have other random parts, short", () => {

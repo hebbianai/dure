@@ -6,7 +6,7 @@ import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/p
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { appAdoptsBackgroundRuns, registerAgentRunInBackground, runReceiptSummary } from "./run-presentation.mjs";
 import { withAgentId } from "./run-reference.mjs";
-import { sameRandomPart, shortId } from "./short-id.mjs";
+import { shortIds } from "./short-id.mjs";
 
 /** The Hmux create refusal for a conversation another managed session holds. */
 const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict";
@@ -166,6 +166,7 @@ const notChecked = (count, providerId) => `Not checked: ${count} other ${provide
 
 export function formatRunConversationResume(report) {
   const head = `${report.providerId} conversation ${report.conversationId}: ${report.state}`;
+  const show = shortIds([report.sessionId, report.agentId].filter((id) => id !== undefined));
   return withAgentId([
     head,
     ...(report.agentId ? [`Agent: ${report.agentName} in project ${report.projectId}` +
@@ -176,9 +177,8 @@ export function formatRunConversationResume(report) {
         ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
         `${report.account}. It refuses a conversation another session still holds and never stops that session.`,
     ] : []),
-    ...(report.sessionId ? [
-      ...(sameRandomPart(report.sessionId, report.agentId) ? [] : [`Session: ${report.sessionId}`]),
-      `Open: ${dureCommandLine(["runs", "open", shortId(report.agentId)])} --space <space-id>`] : []),
+    ...(report.sessionId ? [`Session: ${show(report.sessionId)}`,
+      `Open: ${dureCommandLine(["runs", "open", show(report.agentId)])} --space <space-id>`] : []),
     ...(report.registration?.state === "failed"
       ? [`Registration: failed (${report.registration.error.code}); the app lists this Agent once it is opened.`] : []),
     ...(report.error ? [`${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Resume failed"}`] : []),
@@ -190,5 +190,5 @@ export function formatRunConversationResume(report) {
       `Status: ${dureCommandLine(report.continuation.status)}`,
     ] : []),
     // A Session means its Run record is there, which selects it by its short ID.
-  ], { agentId: report.agentId, ...(report.sessionId ? { show: shortId } : {}) }).join("\n");
+  ], { agentId: report.agentId, ...(report.sessionId ? { show } : {}) }).join("\n");
 }

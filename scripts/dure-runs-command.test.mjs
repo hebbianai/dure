@@ -3101,10 +3101,10 @@ describe("Resume from a provider conversation ID", () => {
       planToken: f.planned.plan.planToken, expectedLastSequence: f.planned.lastSequence, prompt: null });
     const text = formatRunsCommand(report);
     expect(text).toContain(`Agent: ${f.planned.plan.request.agentName} in project`);
-    // One short ID (#2924): its Session has the Agent's random part, so it gets no line.
+    // Short IDs (#2924); --json keeps the whole ones.
     expect(f.planned.plan.agentId).toBe("agent-0123456789abcdef0123456789abcdef");
-    expect(text).toContain("Open: dure runs open 01234567 --space <space-id>");
-    expect(text).not.toMatch(/Session:|0123456789abcdef/u);
+    expect(text).toContain("Session: 01234567\nOpen: dure runs open 01234567 --space <space-id>");
+    expect(text).not.toMatch(/0123456789abcdef/u);
     expect(runsCommandExitCode(report)).toBe(0);
   });
 
@@ -3165,10 +3165,10 @@ describe("Resume from a provider conversation ID", () => {
       registration: { state: "failed", error: { code: "run_background_registration_failed" } } } });
     const text = formatRunsCommand(report);
     expect(text).toContain("Registration: failed (run_background_registration_failed)");
-    // One short ID (#2924): its Session has the Agent's random part, so it gets no line.
+    // Short IDs (#2924); --json keeps the whole ones.
     expect(f.planned.plan.agentId).toBe("agent-0123456789abcdef0123456789abcdef");
-    expect(text).toContain("Open: dure runs open 01234567 --space <space-id>");
-    expect(text).not.toMatch(/Session:|0123456789abcdef/u);
+    expect(text).toContain("Session: 01234567\nOpen: dure runs open 01234567 --space <space-id>");
+    expect(text).not.toMatch(/0123456789abcdef/u);
     expect(runsCommandExitCode(report)).toBe(0);
   });
 

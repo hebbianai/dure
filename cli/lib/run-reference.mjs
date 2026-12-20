@@ -33,9 +33,14 @@ export const runCommandLine = ({ selector, backendId }, action, ...options) =>
 export const namedMessage = (message, { agentId, selector }) =>
   agentId ? message.replaceAll(agentId, quoteArgument(selector)) : message;
 
+/** Whether `line` carries `agentId`: whole, or as `show` gives it as one
+ * word of a command, since a Session line shows the same short ID. */
+const carries = (line, agentId, show) => line.includes(agentId) ||
+  (line.includes("dure ") && line.split(/\s+/u).includes(show(agentId)));
+
 /** Lines about one Agent, ending with its ID as the reference's `show` gives
  * it, whole by default, unless an exact command among them already carries
  * it, whole or short. */
 export const withAgentId = (lines, { agentId, show = whole }) =>
-  !agentId || lines.some((line) => line.includes(agentId) || line.includes(show(agentId))) ? lines
+  !agentId || lines.some((line) => carries(line, agentId, show)) ? lines
     : [...lines, `ID: ${show(agentId)}`];

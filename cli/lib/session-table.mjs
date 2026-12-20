@@ -1,5 +1,7 @@
-// The `dure ls` table: one row a Session, and one ID a row, the Session's,
-// as short-id.mjs shows it. --json keeps each ID whole, and the workspace too.
+// The `dure ls` table: one row a Session, its Session and workspace IDs as
+// short-id.mjs shows them, which every command that takes them accepts
+// (session-pair.mjs). Columns keep their places, since scripts read them by
+// position. --json keeps each ID whole.
 import { formatDuration } from "./hub-run-records.mjs";
 import { continuesColumn } from "./recovery-waits.mjs";
 import { activityColumn, heldColumn } from "./session-activity.mjs";
@@ -8,26 +10,32 @@ import { namingProjection } from "./session-naming.mjs";
 import { nameOrShortId, shortIds } from "./short-id.mjs";
 
 export const SESSION_TABLE_HEADER =
-  "SESSION\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tHOST\tCONTINUES";
+  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tHOST\tCONTINUES";
 
-/** How the table of `sessions` shows its IDs (shortIds): the Session IDs and
- * the IDs of Agents it names by ID, for want of a name. */
-export const sessionTableIds = (sessions) => shortIds(sessions.flatMap((session) =>
-  [session.sessionId, ...namingProjection(session).agents.map((agent) => agent.id)]));
+/** The Agents a row names: those of the app's list, which takes each by its
+ * short ID (client-registry.mjs), or else those the backend names, whole. */
+function rowAgents(session) {
+  const named = namingProjection(session);
+  return { ...named, listed: named === session.clientProjection };
+}
 
-/** A Session as its row shows it: short where its beginning selects it again,
- * because an Agent of the app's list runs in it (matchingAgents); whole
- * otherwise, such as a shell's. */
-const sessionCell = (session, show) =>
-  (session.clientProjection.agents.length > 0 ? show(session.sessionId) : session.sessionId);
+/** How the table of `sessions` shows its IDs (shortIds): the Session and
+ * workspace IDs and the IDs of listed Agents it names by ID, for want of a
+ * name. */
+export const sessionTableIds = (sessions) => shortIds(sessions.flatMap((session) => {
+  const named = rowAgents(session);
+  return [session.sessionId, session.workspaceId, ...(named.listed ? named.agents.map((agent) => agent.id) : [])];
+}));
 
-/** An Agent as a row names it: by its name, short when it is the Agent's ID. */
+/** An Agent as a row names it: by its name, short when it is the ID of an
+ * Agent the app lists. */
 const agentCell = (agent, show) => nameOrShortId(agent.displayName ?? agent.name ?? agent.id, agent.id, show) ?? "?";
 
 export function sessionTableRow(session, show = sessionTableIds([session])) {
-  const named = namingProjection(session);
+  const named = rowAgents(session);
   return [
-    sessionCell(session, show),
+    show(session.sessionId),
+    show(session.workspaceId),
     session.provider.id,
     session.provider.pid,
     session.liveness.state,
@@ -39,7 +47,7 @@ export function sessionTableRow(session, show = sessionTableIds([session])) {
     // The age the Host measured, so the column does not grow while it is read.
     session.runtime?.semanticIdleMs ? formatDuration(Number(session.runtime.semanticIdleMs)) : "-",
     heldColumn(session),
-    named.agents.map((agent) => agentCell(agent, show)).join(",") || "-",
+    named.agents.map((agent) => agentCell(agent, named.listed ? show : (id) => id)).join(",") || "-",
     named.state === "current" ? named.agents.map((agent) => agent.accountReference ?? "unknown").join(",") : "unknown",
     session.failure
       ? `${session.failure.code} (${session.failure.correlationId})`
