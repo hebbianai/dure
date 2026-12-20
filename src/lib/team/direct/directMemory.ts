@@ -141,6 +141,12 @@ export function keptPostsOf(profile: string): KeptPosts {
 	};
 }
 
+/** Calls `listener` each time one of those posts changed, in any window. */
+export const onKeptPosts = (listener: () => void): (() => void) =>
+	useDirectMemory.subscribe((state, before) => {
+		if (state.kept !== before.kept) listener();
+	});
+
 export const rememberedServers = (): readonly string[] => Object.keys(useDirectMemory.getState().servers);
 
 export function rememberServer(profile: string): void {

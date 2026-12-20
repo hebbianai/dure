@@ -10,7 +10,13 @@ import {
 	type DirectConversations,
 	type DirectConversationsState,
 } from "@/lib/team/direct/directConversations";
-import { forgetServers, keptPostsOf, rememberedServers, rememberServer } from "@/lib/team/direct/directMemory";
+import {
+	forgetServers,
+	keptPostsOf,
+	onKeptPosts,
+	rememberedServers,
+	rememberServer,
+} from "@/lib/team/direct/directMemory";
 import { directSources } from "@/lib/team/direct/directServers";
 import { useStore } from "@/store";
 
@@ -23,6 +29,7 @@ export function directConversations(): DirectConversations {
 		calls: backendCalls,
 		openWith: openBackendConversation,
 		kept: keptPostsOf,
+		onKept: onKeptPosts,
 		personName: t("team.personal.you"),
 		shown: rememberServer,
 	});
@@ -57,13 +64,11 @@ function followSources(list: DirectConversations): () => void {
 	const unsubscribe = useStore.subscribe((state, before) => {
 		if (state.sshHosts !== before.sshHosts || !sameProfiles(noticeProfiles(state), noticeProfiles(before))) void tell();
 	});
-	/** A backend that is away now may have had its connection removed, and
-	 * connections that were not read may be there by the time one answers. */
-	let away = 0;
+	// A backend that is away may have had its connection removed, and
+	// connections that were not read may be there by now. Each try to reach it
+	// changes the list; being told the same backends again does not.
 	const unfollow = list.subscribe(() => {
-		const before = away;
-		away = list.getState().sources.filter(({ state }) => state === "unreachable").length;
-		if (none || away > before) void tell();
+		if (none || list.getState().sources.some(({ state }) => state === "unreachable")) void tell();
 	});
 	void tell();
 	return () => {

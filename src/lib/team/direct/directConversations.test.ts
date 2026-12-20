@@ -95,32 +95,42 @@ function backend(name: string, rows: Row[] = []) {
 
 type Backend = ReturnType<typeof backend>;
 
-function keeper(posts: KeptPost[] = []): KeptPosts {
-	let held = posts;
+function keeper(changed = () => {}): KeptPosts {
+	let held: KeptPost[] = [];
 	return {
 		list: () => held,
 		put: (post) => {
 			held = [...held.filter((each) => each.clientId !== post.clientId), post];
+			changed();
 		},
 		drop: (clientId) => {
 			held = held.filter((each) => each.clientId !== clientId);
+			changed();
 		},
 	};
 }
 
 function list(backends: Record<string, Backend>, extra: Partial<DirectConversationsOptions> = {}) {
 	const shown = vi.fn();
-	const keepers = new Map(Object.keys(backends).map((profile) => [profile, keeper()]));
+	const hearing = new Set<() => void>();
+	const tell = () => {
+		for (const listener of hearing) listener();
+	};
+	const keepers = new Map(Object.keys(backends).map((profile) => [profile, keeper(tell)]));
 	const made = createDirectConversations({
 		status: (profile) => backends[profile].status(),
 		calls: (profile) => backends[profile].calls,
 		openWith: (profile, agentId) => backends[profile].open(profile, agentId),
 		kept: (profile) => keepers.get(profile) ?? keeper(),
+		onKept: (listener) => {
+			hearing.add(listener);
+			return () => hearing.delete(listener);
+		},
 		personName: "You",
 		shown,
 		...extra,
 	});
-	return { made, shown, keepers };
+	return { made, shown, keepers, hearing };
 }
 
 const sources = (...profiles: string[]) =>
@@ -553,6 +563,50 @@ describe("the conversations with the person's agents", () => {
 		expect(told()).toEqual(["c-2"]);
 		made.takeBack("build", "c-2");
 		expect(told()).toEqual([]);
+		stop();
+	});
+
+	it("stop telling of an answer once it is kept no more, whoever let go of it", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made, keepers, hearing } = list({ build });
+		const post = { clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: true as const };
+		keepers.get("build")?.put({ ...post, conversation: "c" });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.getState().rows[0].notSent).toBe(true);
+		keepers.get("build")?.drop("c-1");
+		expect(made.getState().rows[0].notSent).toBe(false);
+		stop();
+		expect(hearing.size).toBe(0);
+		// What became of one meanwhile is told when the list shows again.
+		keepers.get("build")?.put({ ...post, conversation: "c" });
+		const again = made.watch();
+		expect(made.getState().rows[0].notSent).toBe(true);
+		again();
+	});
+
+	it("are asked for less and less often from a server that answers and then breaks every watch", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { watch } = build.calls;
+		build.calls.watch = (cursor, limit) => (cursor === undefined ? watch(cursor, limit) : Promise.reject(UNREACHED));
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		expect(build.status.mock.calls.length).toBeLessThan(13);
+		// Once a watch held, the next break is a first one.
+		build.calls.watch = watch;
+		await vi.advanceTimersByTimeAsync(5 * 60_000);
+		expect(made.getState().sources[0].state).toBe("ready");
+		await vi.advanceTimersByTimeAsync(60_000);
+		const asked = build.status.mock.calls.length;
+		build.down = true;
+		await build.tell();
+		build.down = false;
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(build.status).toHaveBeenCalledTimes(asked + 1);
+		expect(made.getState().sources[0].state).toBe("ready");
 		stop();
 	});
 

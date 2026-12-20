@@ -458,6 +458,45 @@ describe("a post that got no answer", () => {
 		}
 	});
 
+	it("does not go out with the others once the person took it back", async () => {
+		const there = server();
+		const posts = keeper([kept({ notSent: true }), kept({ clientId: "c-2", atMs: NOW + 1, notSent: true })]);
+		const asked = client(there.calls, posts);
+		const again = asked.tryAllAgain(ORG, []);
+		posts.drop("c-2");
+		expect(await again).toEqual({ answered: 1, refused: [], unsent: 0 });
+		expect(there.state.posted.map(({ clientId }) => clientId)).toEqual(["c-1"]);
+		expect(posts.list()).toEqual([]);
+	});
+
+	it("is looked for also when another window took it for not sent before it arrived", async () => {
+		const there = server();
+		there.state.deaf = true;
+		const posts = keeper([kept({ atMs: 5, notSent: true })]);
+		const asked = client(there.calls, posts);
+		const again = asked.tryAgain(ORG, "c-1");
+		posts.put(kept({ atMs: 5, notSent: true }));
+		expect(await again).toEqual({ refused: { reason: "not_sent" } });
+		expect(posts.list()).toEqual([kept({ atMs: 5 })]);
+	});
+
+	it("is told as not sent when the server breaks off late in every lookup", async () => {
+		const there = server();
+		there.calls.query.mockImplementation(async (query: unknown) => {
+			const { after } = (query as { range: { after: number } }).range;
+			if (after > 7) throw UNREACHED;
+			const message = { id: "m", conversation: CNV, seq: 8, author: "prn-agent", body: "x", mentions: [], clientId: "x", createdAtMs: 1 };
+			return { answer: { answer: "messages", with: { messages: [message], more: true } } };
+		});
+		const posts = keeper([kept()]);
+		const asked = client(there.calls, posts);
+		const stop = asked.watch(ORG, () => {});
+		for (let turn = 0; turn < 20; turn += 1) await there.answers();
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
+		expect(there.calls.query).toHaveBeenCalledTimes(20);
+		stop();
+	});
+
 	it("is looked for from the newest message read there, as long as that is remembered", async () => {
 		const there = server();
 		const posts = keeper();

@@ -115,7 +115,11 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 		sending.add(post.clientId);
 		try {
 			const reply = await host.post(postOf(post));
-			if (unanswered(reply)) return NOT_SENT;
+			if (unanswered(reply)) {
+				// It may have arrived, whatever another window said of it meanwhile.
+				if (heldAs(post.clientId)?.notSent) kept.put(post);
+				return NOT_SENT;
+			}
 			if (!alone || !("refused" in reply)) kept.drop(post.clientId);
 			else if (heldAs(post.clientId)) kept.put({ ...post, notSent: true });
 			return reply;
@@ -143,7 +147,8 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 				limit: PAGE,
 			});
 			if ("refused" in answer) {
-				if (answer.refused.reason === "unavailable") return "later";
+				// Out of reach from the start, it was not asked at all.
+				if (answer.refused.reason === "unavailable" && page === 0) return "later";
 				const times = (unsaid.get(post.clientId) ?? 0) + 1;
 				unsaid.set(post.clientId, times);
 				return mayYetSay(answer) && times < MOST_UNSAID ? "later" : "untold";
@@ -237,13 +242,18 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			const posts = inOrder().filter((post) => !except.includes(post.conversation));
 			const refused: { message: string; notice: TeamRefused["refused"] }[] = [];
 			let answered = 0;
-			for (const post of posts) {
-				const reply = await sendAgain(post);
+			let unsent = posts.length;
+			for (const { clientId } of posts) {
+				// The person may have taken it back while one before it went out.
+				const post = heldAs(clientId);
+				const reply = post && (await sendAgain(post));
 				if (reply === NOT_SENT) break;
-				if ("refused" in reply) refused.push({ message: post.clientId, notice: reply.refused });
+				unsent -= 1;
+				if (!reply) continue;
+				if ("refused" in reply) refused.push({ message: clientId, notice: reply.refused });
 				else answered += 1;
 			}
-			return { answered, refused, unsent: posts.length - answered - refused.length };
+			return { answered, refused, unsent };
 		},
 	};
 }

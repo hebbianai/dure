@@ -116,6 +116,49 @@ describe("this window's list of conversations with agents", () => {
 		expect(rememberedServers()).toEqual([]);
 	});
 
+	it("lets go of a server whose connection was removed while it was away already", async () => {
+		rememberServer("build");
+		const hook = shown();
+		await vi.waitFor(() =>
+			expect(hook.result.current.sources).toMatchObject([
+				{ profile: "local", state: "unreachable" },
+				{ profile: "build", state: "unreachable" },
+			]),
+		);
+		catalog = [HERE];
+		await vi.waitFor(() => expect(profiles(hook)).toEqual(["local"]), { timeout: 4_000 });
+	});
+
+	it("reads the connections no more often than a server that is away is tried", async () => {
+		rememberServer("build");
+		const answered = mocks.invoke.getMockImplementation();
+		let read = 0;
+		mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+			if (command === "dure_backend_profiles") {
+				read += 1;
+				await new Promise((resolve) => setTimeout(resolve, 1));
+			}
+			return answered?.(command, args);
+		});
+		const hook = shown();
+		await vi.waitFor(() =>
+			expect(hook.result.current.sources).toMatchObject([{ state: "unreachable" }, { state: "unreachable" }]),
+		);
+		await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+		// Once at first, and once for each backend that could not be asked.
+		expect(read).toBeLessThanOrEqual(1 + asked.length);
+	});
+
+	it("stops telling of an unsent answer once it is kept no more", async () => {
+		rememberServer("build");
+		keptPostsOf("build").put({ conversation: "c", clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: true });
+		const hook = shown();
+		const told = () => hook.result.current.sources.flatMap(({ notSent }) => notSent.map(({ clientId }) => clientId));
+		await vi.waitFor(() => expect(told()).toEqual(["c-1"]));
+		act(() => keptPostsOf("build").drop("c-1"));
+		expect(told()).toEqual([]);
+	});
+
 	it("shows this computer's while the connections can't be read, and the servers' once they can", async () => {
 		rememberServer("build");
 		catalog = undefined;

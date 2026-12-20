@@ -36,6 +36,9 @@ const PACE_MS = 1_000;
 /** How long until a backend that has nothing from its agents yet is asked
  * again. A held watch asks more often than that. */
 const FIRST_MESSAGE_MS = 10_000;
+/** How long a backend is watched until it counts as one that is there: the
+ * next time it breaks off, the pauses begin anew. */
+const STEADY_MS = 30_000;
 
 /** A backend whose conversations are in the list. */
 export interface DirectSource {
@@ -84,6 +87,9 @@ export interface DirectConversationsOptions {
 	/** Where the person's answers to that backend's agents are kept until it
 	 * answers. */
 	kept(profile: string): KeptPosts;
+	/** Tells each time one of those changed, until the returned function is
+	 * called. */
+	onKept(listener: () => void): () => void;
 	/** What the person is called. */
 	personName: string;
 	/** A server has conversations with the person, which are in the list now. */
@@ -99,6 +105,8 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 	let rows: readonly TeamRecentConversation[] = [];
 	let next: TeamRecentPlace | undefined;
 	let failures = 0;
+	/** Since when it is watched without a break. */
+	let since: number | undefined;
 	/** What runs while the list shows; another each time it shows again. */
 	let run:
 		| {
@@ -132,8 +140,10 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		mine.unwatch?.();
 		mine.unwatch = undefined;
 		clearTimeout(mine.timer);
+		if (since !== undefined && performance.now() - since >= STEADY_MS) failures = 0;
 		mine.timer = setTimeout(() => void open(), pauseMs ?? spread(backendFeedRetryDelayMs(failures)));
 		failures = pauseMs === undefined ? failures + 1 : 0;
+		since = undefined;
 		become(as);
 	};
 	/** The client of the workspace the backend says it has. */
@@ -217,7 +227,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 				end && joins ? rows.filter((row) => row.newest.atMs <= end.atMs && !inPage.has(row.conversation)) : [];
 			if (older.length === 0) next = end;
 			rows = [...items, ...older].slice(0, MOST);
-			failures = 0;
+			since ??= performance.now();
 			if (rows.length > 0) options.shown(profile);
 			become("ready");
 		});
@@ -234,6 +244,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			clearTimeout(run?.timer);
 			run = undefined;
 			failures = 0;
+			since = undefined;
 		},
 		/** Reads the page after the last one, when there is one. */
 		async more() {
@@ -272,7 +283,7 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 	/** How many lists show, and what runs for them while the window is seen. */
 	let showing = 0;
 	let running = false;
-	let stopSeeing = () => {};
+	let stopHearing = () => {};
 	let state: DirectConversationsState = { rows: [], unread: 0, asking: 0, sources: [], more: false };
 
 	const changed = () => {
@@ -336,6 +347,10 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		/** The backends in the list. One that is gone from it goes with what was
 		 * read of it. */
 		setSources(sources: readonly DirectSource[]) {
+			const was = [...lists.values()].map(({ source }) => source);
+			const same = ({ profile, server }: DirectSource, at: number) =>
+				was[at]?.profile === profile && was[at].server === server;
+			if (sources.length === was.length && sources.every(same)) return;
 			const before = new Map(lists);
 			lists.clear();
 			for (const source of sources) {
@@ -355,13 +370,19 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		watch() {
 			let over = false;
 			showing += 1;
-			if (showing === 1) stopSeeing = visibility.onChange(follow);
+			if (showing === 1) {
+				const stops = [visibility.onChange(follow), options.onKept(changed)];
+				stopHearing = () => {
+					for (const stop of stops) stop();
+				};
+				changed();
+			}
 			follow();
 			return () => {
 				if (over) return;
 				over = true;
 				showing -= 1;
-				if (showing === 0) stopSeeing();
+				if (showing === 0) stopHearing();
 				follow();
 			};
 		},
@@ -387,7 +408,6 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			const post = kept.list().find((each) => each.clientId === clientId);
 			if (!post?.notSent) return undefined;
 			kept.drop(clientId);
-			changed();
 			return post;
 		},
 	};

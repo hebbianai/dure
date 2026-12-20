@@ -88,7 +88,9 @@ impl Foreign<'_> {
                     name,
                     here: _,
                 } = party;
-                *name = name.take().and_then(|name| called(&redact(&name).text));
+                *name = name
+                    .take()
+                    .and_then(|name| called(&redact(&plain(&name)).text));
             }
             if let Some(newest) = newest {
                 let Newest {
@@ -386,6 +388,8 @@ mod tests {
         assert!(long.chars().all(|character| character == '가'));
         assert_eq!(called("\u{200b}\u{200d} \n"), None);
         assert_eq!(called(SECRET).as_deref(), Some("[redacted]"));
+        let split = SECRET.replace("ghp_", "ghp_\u{200b}");
+        assert_eq!(called(&split).as_deref(), Some("[redacted]"));
     }
 
     /// A host may say any number, and name anybody.
