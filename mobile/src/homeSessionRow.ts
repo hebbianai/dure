@@ -159,16 +159,15 @@ export function renderHomeSessionRow(
 		// The desktop's info line (SpacesRows.tsx) is words joined by a middle
 		// dot, no glyph before the branch; this row reads the same way
 		// (2026-09-15 승연: "웹에서는 이런 구조라 모바일에서도 비슷하게").
-		const server = field.field === "machine";
 		metadata.append(
 			infoText(
 				field.field === "environment"
 					? environmentLabel(field.value)
-					: server
+					: field.field === "machine"
 						? t("agents.row.runsOn", { location: field.value })
 						: field.value,
 				isMonoRowField(field.field),
-				server ? "session-row__field session-row__server" : "session-row__field",
+				"session-row__field",
 			),
 		);
 	}

@@ -14,7 +14,7 @@ import { t } from "./i18n";
 import { dureWordmark } from "./logo";
 import type { RestSighting } from "@/lib/agents/agentIdle";
 import type { TreeFold } from "@/lib/agents/relations/endedFold";
-import { EMPTY_SPACES_FILTERS, hasActiveSpacesFilters, type SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
+import { EMPTY_SPACES_FILTERS, type SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import iconList from "./assets/icon-list.svg";
 import { loadHomeViewOptions } from "./homeViewPreferences";
 import {
@@ -324,8 +324,6 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   body.append(list);
   if (!pins.length && !selected?.rows.length && !folds.length) {
     const hidden = projected.hidden > 0 ? t("세션 {count}개가 모두 사이드바 밖에 있습니다 — 노트북 앱에서 데스크탑에 올려 둔 것이 여기 보입니다", { count: projected.hidden }) : undefined;
-    const filtered = hasActiveSpacesFilters(options.filters);
-    // A filter hides nothing while no session has been read.
     const unread = !model.census.length && model.hubs.every((hub) => hub.sessions.length === 0);
     // Sessions on a computer this version can't read may be running. With no
     // other computer, an agent started there wouldn't show either.
@@ -337,9 +335,9 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
         ? awaitingBody(model, model.unread.awaiting)
         : emptyBody(
             model,
-            unreadable ? t("home.phoneUpdate.empty") : filtered ? t("home.filtered") : hidden,
+            unreadable ? t("home.phoneUpdate.empty") : projected.filteredOut ? t("home.filtered") : hidden,
             startable,
-            filtered && !unreadable
+            projected.filteredOut
               ? () => actions.changeView?.({ ...options, filters: EMPTY_SPACES_FILTERS })
               : undefined,
           ),
@@ -404,7 +402,8 @@ function foldToggle(kind: TreeFold, count: number, open: boolean, toggle: () => 
  * The second line points at the FAB, which `app.ts` draws for every home
  * screen that gets this far. It is left out (`startable`) only where every
  * paired computer lists in a format this version can't read: an agent started
- * there would not show either.
+ * there would not show either, and where the filters hide every session: the
+ * way out of them (`resetFilters`) stands in its place.
  */
 function emptyBody(
   model: CensusModel,

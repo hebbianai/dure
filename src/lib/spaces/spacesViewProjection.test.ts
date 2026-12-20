@@ -262,6 +262,13 @@ describe("Spaces facet projection", () => {
 				groupBy: "location",
 			}),
 		).toEqual([]);
+		// The heading over a row of no known folder names no machine.
+		expect(
+			visibleSpacesRowMetadata({ ...row, cwd: undefined }, [], {
+				...headings,
+				groupBy: "location",
+			}),
+		).toEqual([{ field: "machine", value: "builder" }]);
 	});
 });
 

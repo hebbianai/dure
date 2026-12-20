@@ -341,9 +341,7 @@ function axesOf(
 			facet === "repository" || facet === "location"
 				? choices[facet].map((choice) => ({
 						value: choice.value,
-						label:
-							choice.label ??
-							(choice.value === "unknown" ? t("common.unknown") : choice.value),
+						label: choice.label ?? t("common.unknown"),
 					}))
 				: facet === "status"
 					? choices.status.map((value) => ({ value, label: statusLabel(value) }))

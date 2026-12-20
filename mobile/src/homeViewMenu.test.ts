@@ -85,6 +85,19 @@ describe("mobile Show settings", () => {
 	);
 });
 
+it("shows a chosen repository that is listed no more as unknown, to uncheck", () => {
+	const value = {
+		...DEFAULT_SPACES_VIEW_OPTIONS,
+		filters: { ...DEFAULT_SPACES_VIEW_OPTIONS.filters, repository: ["project:gone"] },
+	};
+	const node = renderHomeViewMenu(value, "repository", spacesFilterChoices([], value.filters), {
+		change: vi.fn(),
+		navigate: vi.fn(),
+	});
+	const items = [...node.querySelectorAll('[data-facet="repository"] [role="menuitemcheckbox"]')];
+	expect(items.map((item) => item.textContent?.trim())).toEqual([t("common.unknown")]);
+});
+
 describe("the filters' reset", () => {
 	const render = (value = DEFAULT_SPACES_VIEW_OPTIONS, change = vi.fn()) =>
 		renderHomeViewMenu(value, "root", spacesFilterChoices([], value.filters), {
