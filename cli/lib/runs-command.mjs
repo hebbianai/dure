@@ -348,18 +348,18 @@ export async function collectRunsCommand({
     const found = await resolveRunAgent({ selector, registry, backend, requestBackend,
       retry: (agentId) => exactRunRetry({ action, agentId, opts, backendId: backend.profile.id }) });
     // Switch and resume act on the Agent's runtime, read once more where it
-    // showed none; resume asks the backend itself, as its preview did.
+    // showed none.
     const resolved = Object.hasOwn(NO_RUNTIME_CODES, action)
-      ? await runtimeToActOn({ resolved: found, backend, requestBackend, fresh: action === "resume" }) : found;
+      ? await runtimeToActOn({ resolved: found, backend, requestBackend }) : found;
     if (resolved.error) return failure(resolved.error);
     // App-launched, resumed and imported Agents have no spawn receipt; the
     // backend runtime projection still owns their account and recovery.
     const selected = resolved.run ?? resolved.agent;
-    const observed = resolved.observation;
     const owner = () => ({ ...asked, ...(resolved.run ? { run: selected } : { agent: selected }) });
+    // Only an Agent with a Run record gets here without a runtime.
     if (resolved.runtime?.result?.state === "unmanaged") {
-      return failure({ code: NO_RUNTIME_CODES[action], message: noRuntimeReason({ run: resolved.run,
-        agentId: selected.agentId, backendId: backend.profile.id }) }, owner());
+      return failure({ code: NO_RUNTIME_CODES[action],
+        message: noRuntimeReason({ run: resolved.run, backendId: backend.profile.id }) }, owner());
     }
     if (action === "notify") {
       // Only a Run started by another agent reports to anyone.
@@ -399,8 +399,8 @@ export async function collectRunsCommand({
     }
     const launch = action === "show" && resolved.run
       ? await collectRunLaunch({ run: resolved.run, backend, requestBackend }) : {};
-    const runtime = resolved.runtime ?? (observed ? { ok: true, result: observed } : await collectAgentRuntimeCommand({
-      args: ["get", selected.agentId], resolveBackend: async () => backend, requestBackend }));
+    const runtime = resolved.runtime ?? await collectAgentRuntimeCommand({
+      args: ["get", selected.agentId], resolveBackend: async () => backend, requestBackend });
     if (!runtime.ok) return failure(runtime.error, owner());
     if (action === "open" && !selected.operationId) {
       const presentation = await presentRuntime({ agent: selected, currentRuntime: runtime.result,

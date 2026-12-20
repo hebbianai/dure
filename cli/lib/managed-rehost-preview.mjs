@@ -132,8 +132,9 @@ function notEnded(state, agentId) {
  * With `onlyIfEnded` a native source that is not shown to have ended is refused.
  * `conversationId` is the conversation the caller continues: an ended source's
  * restart is fenced to it, also when nobody recorded one. `runtime` is the
- * runtime get report of the Agent the caller just read on the same backend,
- * which this then does not read again. */
+ * runtime get report of the Agent (collectAgentRuntimeCommand's, with the
+ * answering backend) that the caller just read on the same backend, which
+ * this then does not read again. */
 export async function collectManagedRehostPreview({
   opts, registry, agentId: durableAgentId, resolveBackend, requestBackend, command, run, onlyIfEnded = false, conversationId,
   runtime,

@@ -1578,10 +1578,25 @@ describe("Run account switching", () => {
       const preview = await collectRunsCommand({ ...f, opts: ACTIONS["switch-account"].opts(f, false) });
       expect(preview.accountSwitch).toMatchObject({ state: "preview", source: "running", conversationId: "conversation-1" });
       expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect", ...switchReads().slice(1)]);
-      f.requestBackend.mockClear();
-      const applied = await collectRunsCommand({ ...f, opts: ACTIONS["switch-account"].opts(f, true) });
+      const g = readsInTurn((g) => [unmanaged(g), g.runtime]);
+      const applied = await collectRunsCommand({ ...g, opts: ACTIONS["switch-account"].opts(g, true) });
       expect(applied.accountSwitch).toMatchObject({ state: "completed", conversationId: "conversation-1" });
-      expect(transitions(f)).toHaveLength(1);
+      expect(operations(g).slice(0, 3)).toEqual(READ_TWICE);
+      expect(transitions(g)).toHaveLength(1);
+    });
+
+    it("does not call a switch done when the backend answers for another conversation than the second read named", async () => {
+      const f = readsInTurn((f) => {
+        const later = structuredClone(f.runtime);
+        later.receipt.providerConversationRef = "conversation-2";
+        return [unmanaged(f), later];
+      });
+      const preview = await collectRunsCommand({ ...f, opts: ACTIONS["switch-account"].opts(f, false) });
+      expect(preview.accountSwitch).toMatchObject({ state: "preview", conversationId: "conversation-2" });
+      // This backend's receipt keeps conversation-1.
+      const applied = await collectRunsCommand({ ...f, opts: ACTIONS["switch-account"].opts(f, true) });
+      expect(applied).toMatchObject({ ok: false, accountSwitch: { state: "unconfirmed",
+        error: { code: "account_switch_receipt_mismatch" } } });
     });
 
     it.each(cases)("%s (confirm %s) reads an Agent with a runtime only once", async (action, confirmRestart) => {
@@ -1597,11 +1612,12 @@ describe("Run account switching", () => {
       ["ready_to_succeed", "goes on by itself"],
       ["inspect_before_retry", "Its launch stopped (inspect_before_retry) before it recorded one; dure runs show " +
         "{name} --backend local names the stage and the error."],
-      // A launch that stopped at its sign-in: the requested account stays as it was asked.
+      // As a launch that stopped at its sign-in: no account is read or switched to instead.
       ["retry_required", "Its launch stopped (retry_required)"],
+      ["prompt_delivery_uncertain", "Its launch stopped (prompt_delivery_uncertain)"],
       ["failed", "Its launch stopped (failed)"],
-      ["succeeded", "Its launch finished, so it may run on another backend: select that one with --backend."],
-      ["prompt_delivery_uncertain", "Its launch finished"],
+      ["manual_intervention_required", "Its launch stopped (manual_intervention_required)"],
+      ["succeeded", "Its launch succeeded, so it may run on another backend: select that one with --backend."],
     ])("refuses an Agent still unmanaged at the second read, after a launch that is %s, and changes nothing",
       async (launchState, reason) => {
         for (const [action, confirmRestart] of cases) {
@@ -1655,7 +1671,8 @@ describe("Run account switching", () => {
       });
       const report = await collectRunsCommand({ ...f, opts: ACTIONS["switch-account"].opts(f, true) });
       expect(report).toMatchObject({ ok: false, error: { code: "account_switch_source_unavailable" } });
-      expect(transitions(f)).toEqual([]);
+      expect(report.error.message).not.toContain("no runtime recorded");
+      expect(operations(f)).toEqual(READ_TWICE);
     });
 
     it("keeps the requested account when the second read finds a runtime but that account has no sign-in there", async () => {
@@ -2155,6 +2172,15 @@ describe("Agents without a Run record", () => {
       expect(operations(f).slice(0, 3)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect",
         "agent_runtime.projection.inspect"]);
       expect(operations(f).filter((operation) => operation === "agent_runtime.projection.inspect")).toHaveLength(2);
+    });
+
+  it.each([["switch-account", { account: "work" }], ["resume", {}]])(
+    "%s acts on the runtime the selection read for an Agent without a Run record, without reading it again",
+    async (action, options) => {
+      const f = appAgentFixture();
+      const report = await collectRunsCommand({ ...f, run: vi.fn(), opts: { rest: [action, "worker-resumed"], ...options } });
+      expect(report).toMatchObject({ ok: true, agent: { agentId: f.agentId } });
+      expect(operations(f).filter((operation) => operation === "agent_runtime.projection.inspect")).toHaveLength(1);
     });
 
   it.each([["switch-account", { account: "work" }], ["resume", {}]])(
