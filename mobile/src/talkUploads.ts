@@ -66,7 +66,7 @@ async function sendFile(
 ): Promise<TeamAttachment | TeamRefused> {
 	let furthest = 0;
 	let upload: string | undefined;
-	let last: "begin" | "part" | "end" = "begin";
+	let last = "begin" as "begin" | "part" | "end";
 	const stop = stopped(signal);
 	const take: TakeStep = async (step, read) => {
 		if ("upload" in step) upload = step.upload;
