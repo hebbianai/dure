@@ -18,6 +18,7 @@ import { parse as parseToml } from "smol-toml";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { REPLACED_ENTRY_STEP } from "./lib/main-merge-queue.mjs";
 import { MACOS_LABEL } from "./lib/pull-request-macos-checks.mjs";
 import { classifyChangedPaths, PUSH_GATE_SCOPES } from "./lib/push-gate-scope.mjs";
 import {
@@ -929,7 +930,8 @@ describe("public CI workflow wiring", () => {
 
   it("stops a merge queue run before it fans out, once GitHub replaced its entry", () => {
     const steps = workflow.jobs.plan.steps;
-    const step = steps.find((candidate) => candidate.name === "Stop if GitHub replaced this merge queue entry");
+    // The queue failure comment knows a run it stopped by this name.
+    const step = steps.find((candidate) => candidate.name === REPLACED_ENTRY_STEP);
     expect(step.run).toBe("node scripts/public-ci.mjs replaced");
     expect(step.if).toBe("github.event_name == 'merge_group'");
     expect(step.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
@@ -937,6 +939,35 @@ describe("public CI workflow wiring", () => {
     // Before the plan's own work: when it fails, every job below is skipped.
     expect(steps.indexOf(step)).toBeLessThan(steps.findIndex((candidate) => candidate.id === "plan"));
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
+  });
+
+  it("fails only the plan step of a replaced entry, and says why", () => {
+    const entry = "a".repeat(40);
+    const cwd = mkdtempSync(join(tmpdir(), "dure-public-ci-replaced-"));
+    fixtures.push(cwd);
+    const command = (answers) => {
+      const bin = join(cwd, `bin-${Object.keys(answers).length}-${Math.random().toString(36).slice(2)}`);
+      mkdirSync(bin);
+      const cases = Object.entries(answers)
+        .map(([route, body]) => (body === null ? `  ${route}) echo 'HTTP 502' >&2; exit 1 ;;` : `  ${route}) printf '%s' '${JSON.stringify(body)}' ;;`))
+        .join("\n");
+      writeFileSync(join(bin, "gh"), `#!/bin/sh\ncase "$2" in\n${cases}\n  *) echo "unexpected $2" >&2; exit 1 ;;\nesac\n`, { mode: 0o755 });
+      return spawnSync(process.execPath, [resolve(repositoryRoot, "scripts/public-ci.mjs"), "replaced"], {
+        cwd,
+        env: { ...withoutLocalGitOverrides(), PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: "hebbianai/dure", CI_HEAD_SHA: entry },
+        encoding: "utf8",
+      });
+    };
+    const listing = "repos/hebbianai/dure/git/matching-refs/heads/gh-readonly-queue/main/?per_page=100";
+    const compare = `repos/hebbianai/dure/compare/${entry}...main`;
+    const replaced = command({ [listing]: [], [compare]: { status: "diverged" } });
+    expect(replaced.status, replaced.stderr).toBe(1);
+    expect(replaced.stdout).toMatch(/^::error::GitHub replaced or removed this merge queue entry/);
+    const queued = command({ [listing]: [{ object: { sha: entry } }] });
+    expect(queued.status, queued.stderr).toBe(0);
+    const unreadable = command({ [listing]: null });
+    expect(unreadable.status, unreadable.stderr).toBe(0);
+    expect(unreadable.stdout).toMatch(/^Could not tell whether this entry is still in the merge queue/);
   });
 
   it("tells a replaced entry from one still queued or on main, and lets the run go on when GitHub can't be read", () => {
@@ -963,7 +994,13 @@ describe("public CI workflow wiring", () => {
     expect(verdict({ branches: [], compared: "behind" }).stop).toBe(true);
     // An entry that landed has no branch either.
     for (const status of ["ahead", "identical"]) expect(verdict({ branches: [], compared: status }).stop, status).toBe(false);
-    for (const unreadable of [{ branches: new Error("HTTP 502") }, { branches: {}, compared: "diverged" }, { branches: [], compared: new Error("timed out") }]) {
+    const unreadables = [
+      { branches: new Error("HTTP 502") },
+      { branches: {}, compared: "diverged" },
+      { branches: [], compared: new Error("timed out") },
+      { branches: [], compared: undefined },
+    ];
+    for (const unreadable of unreadables) {
       const { stop, reason } = verdict(unreadable);
       expect(stop).toBe(false);
       expect(reason).toMatch(/^Could not tell whether this entry is still in the merge queue, so its checks go on: /);

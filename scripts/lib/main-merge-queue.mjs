@@ -20,12 +20,19 @@ export function queueBranchCommits({ api, repository }) {
 
 /** Whether GitHub replaced or removed the merge queue entry on commit `entry`: it has
  * no branch among `branches` (queueBranchCommits), and it is not on main. An entry
- * that landed has no branch either; main moves before GitHub deletes it. */
+ * that landed has no branch either; main moves before GitHub deletes it. Throws when
+ * GitHub's comparison says neither. */
 export function entryReplaced({ api, repository, entry, branches }) {
   if (branches.has(entry)) return false;
-  const { status } = api(`repos/${repository}/compare/${entry}...main`);
-  return status !== "ahead" && status !== "identical";
+  const { status } = api(`repos/${repository}/compare/${entry}...main`) ?? {};
+  if (status === "ahead" || status === "identical") return false;
+  if (status === "behind" || status === "diverged") return true;
+  throw new Error(`GitHub compared ${entry} with main as ${JSON.stringify(status)}`);
 }
+
+/** The plan job's step that stops a merge queue run whose entry GitHub replaced or
+ * removed (public-repository.yml). A run it stopped says nothing about the change. */
+export const REPLACED_ENTRY_STEP = "Stop if GitHub replaced this merge queue entry";
 
 /** The number of the pull request an entry's branch is for, or null for any other branch. */
 export function mergeQueueEntryPullRequest(branch) {
