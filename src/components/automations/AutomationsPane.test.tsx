@@ -125,7 +125,7 @@ const local = {
 	target: { source: "local", hostId: "local" },
 };
 const notice =
-	"In the next version, automations with steps no longer open or run. Schedules stay.";
+	"In the next version, automations with steps no longer open or run. Schedules stay: ask an agent to make one for the same work.";
 
 /** One backend with `schedules` whose graph list holds `workflows`, or that
  * has no graph engine and answers as the backend does for any method it

@@ -79,7 +79,7 @@ export const automations: Record<string, string> = {
 	"automations.graph.version": "版本 {version}",
 	"automations.graph.stepCount": "步骤数：{count}",
 	"automations.graph.retiring":
-		"从下一个版本起，包含步骤的自动化将无法打开或运行。定时任务保持不变。",
+		"从下一个版本起，包含步骤的自动化将无法打开或运行。定时任务保持不变：可以让智能体为同样的工作创建一个定时任务。",
 	"automations.graph.manual": "手动",
 	"automations.graph.schedule": "定时",
 	"automations.graph.canvas": "工作流画布",

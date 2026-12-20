@@ -84,7 +84,7 @@ export const automations: Record<string, string> = {
 	"automations.graph.version": "Versión {version}",
 	"automations.graph.stepCount": "Pasos: {count}",
 	"automations.graph.retiring":
-		"En la próxima versión, las automatizaciones con pasos ya no se podrán abrir ni ejecutar. Las programaciones se mantienen.",
+		"En la próxima versión, las automatizaciones con pasos ya no se podrán abrir ni ejecutar. Las programaciones se mantienen: pide a un agente que cree una para el mismo trabajo.",
 	"automations.graph.manual": "Manual",
 	"automations.graph.schedule": "Programación",
 	"automations.graph.canvas": "Lienzo del flujo",

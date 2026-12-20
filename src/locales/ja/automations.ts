@@ -81,7 +81,7 @@ export const automations: Record<string, string> = {
 	"automations.graph.version": "バージョン {version}",
 	"automations.graph.stepCount": "ステップ数: {count}",
 	"automations.graph.retiring":
-		"次のバージョンから、ステップのある自動化は開くことも実行することもできなくなります。スケジュールはそのまま残ります。",
+		"次のバージョンから、ステップのある自動化は開くことも実行することもできなくなります。スケジュールはそのまま残ります。同じ作業をするスケジュールの作成をエージェントに頼んでください。",
 	"automations.graph.manual": "手動",
 	"automations.graph.schedule": "スケジュール",
 	"automations.graph.canvas": "ワークフローキャンバス",

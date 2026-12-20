@@ -83,7 +83,7 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.graph.version": "Version {version}",
 	"automations.graph.stepCount": "Steps: {count}",
 	"automations.graph.retiring":
-		"In the next version, automations with steps no longer open or run. Schedules stay.",
+		"In the next version, automations with steps no longer open or run. Schedules stay: ask an agent to make one for the same work.",
 	"automations.graph.manual": "Manual",
 	"automations.graph.schedule": "Schedule",
 	"automations.graph.canvas": "Workflow canvas",

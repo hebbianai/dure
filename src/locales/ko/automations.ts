@@ -82,7 +82,7 @@ export const automations: Record<string, string> = {
 	"automations.graph.version": "버전 {version}",
 	"automations.graph.stepCount": "단계: {count}개",
 	"automations.graph.retiring":
-		"다음 버전부터 단계가 있는 자동화는 열거나 실행할 수 없습니다. 예약은 그대로 남습니다.",
+		"다음 버전부터 단계가 있는 자동화는 열거나 실행할 수 없습니다. 예약은 그대로 남습니다. 같은 일을 하는 예약을 에이전트에게 만들어 달라고 하세요.",
 	"automations.graph.manual": "수동",
 	"automations.graph.schedule": "예약",
 	"automations.graph.canvas": "워크플로 캔버스",
