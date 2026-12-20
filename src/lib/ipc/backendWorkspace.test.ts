@@ -1,0 +1,94 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { backendCalls, backendWorkspace } from "@/lib/ipc/backendWorkspace";
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+
+const OPEN = { on: false, organizationId: "org-build", person: "prn-me" };
+const KEEPS = ["kept_notices.v1", "conversations.recent.v1"];
+const says = (personal: unknown) => mocks.invoke.mockResolvedValue({ schemaVersion: 1, personal });
+
+beforeEach(() => {
+	mocks.invoke.mockReset();
+});
+
+describe("a server's workspace", () => {
+	it("is asked as that server's, never as this computer's", async () => {
+		says({ ...OPEN, features: KEEPS });
+		await backendWorkspace("ssh-build");
+		expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("hub_personal", {
+			backend: { profile: "ssh-build" },
+			operation: "status",
+			body: {},
+		});
+	});
+
+	it("of this computer is asked over its own link, by the same rules", async () => {
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("local")).toMatchObject({ says: "open" });
+		mocks.invoke.mockResolvedValue({});
+		await backendCalls("local", "prn-me").watch(undefined, 100);
+		expect(mocks.invoke.mock.calls).toEqual([
+			["hub_personal", { backend: { profile: "local" }, operation: "status", body: {} }],
+			["hub_personal", { backend: { profile: "local" }, operation: "watch", body: { limit: 100 } }],
+		]);
+	});
+
+	it("is there once the server keeps what its agents say and lists it, whatever its Channels switch says", async () => {
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("ssh-build")).toEqual({
+			says: "open",
+			workspace: { organization: "org-build", person: "prn-me" },
+		});
+	});
+
+	it("needs an update while the server does not offer both", async () => {
+		for (const features of [[], ["kept_notices.v1"], ["conversations.recent.v1"], undefined]) {
+			says({ ...OPEN, features });
+			expect(await backendWorkspace("ssh-build")).toEqual({ says: "old" });
+		}
+	});
+
+	it("needs an update when the server does not know the request", async () => {
+		mocks.invoke.mockRejectedValue({ code: "team_hosting_failed", because: "server_update" });
+		expect(await backendWorkspace("ssh-build")).toEqual({ says: "old" });
+		mocks.invoke.mockRejectedValue({ code: "team_hosting_failed", because: "update" });
+		expect(await backendWorkspace("local")).toEqual({ says: "old" });
+	});
+
+	it("has nothing in it before its first message, which is when a backend makes one", async () => {
+		says({ on: false, features: KEEPS });
+		expect(await backendWorkspace("ssh-build")).toEqual({ says: "empty" });
+	});
+
+	it("can't be reached otherwise, and when the workspace there could not be opened", async () => {
+		mocks.invoke.mockRejectedValue({ code: "team_unreachable" });
+		expect(await backendWorkspace("ssh-build")).toEqual({ says: "unreachable" });
+		for (const unavailable of [true, "the disk is full"]) {
+			says({ on: false, features: KEEPS, unavailable });
+			expect(await backendWorkspace("ssh-build")).toEqual({ says: "unreachable" });
+		}
+	});
+
+	it("asks for no longer a page than a server may be asked for", async () => {
+		mocks.invoke.mockResolvedValue({});
+		await backendCalls("ssh-build", "prn-me").watch(undefined, 100);
+		expect(mocks.invoke.mock.calls[0]?.[1]).toMatchObject({ body: { limit: 50 } });
+	});
+
+	it("is told who the person is there with every request", async () => {
+		mocks.invoke.mockResolvedValue({});
+		const calls = backendCalls("ssh-build", "prn-me");
+		const backend = { profile: "ssh-build", person: "prn-me" };
+		await calls.query({ read: "recent" });
+		await calls.command({ do: "mark_read" });
+		await calls.watch(undefined, 50);
+		await calls.watch("k1", 50);
+		expect(mocks.invoke.mock.calls).toEqual([
+			["hub_personal", { backend, operation: "query", body: { query: { read: "recent" } } }],
+			["hub_personal", { backend, operation: "command", body: { command: { do: "mark_read" } } }],
+			["hub_personal", { backend, operation: "watch", body: { limit: 50 } }],
+			["hub_personal", { backend, operation: "watch", body: { limit: 50, cursor: "k1" } }],
+		]);
+	});
+});

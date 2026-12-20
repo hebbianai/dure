@@ -277,6 +277,32 @@ export interface TeamQuestion {
 	};
 }
 
+/** What an agent's message asks the person, and where that stands. The host
+ * keeps the state, so every client shows the same one. */
+export interface TeamAsk {
+	/** The choices or fields, in the host's own form: whoever draws them
+	 * reads them, and says so for a form this build does not know. */
+	response?: unknown;
+	/** `passed`: no answer came in time. `unknown`: a state this build has no
+	 * word for. */
+	state: "open" | "answered" | "withdrawn" | "passed" | "unknown";
+	/** The person's message that settled it. */
+	settledBy?: number;
+	settledAtMs?: number;
+	/** What the agent goes on with when no answer came by `byMs`. */
+	otherwise?: string;
+	byMs?: number;
+}
+
+/** The message this one answers: a question, or any other one before it in
+ * the same conversation. */
+export interface TeamAnswers {
+	seq: number;
+	/** What was chosen or filled in for a question, in the host's own form;
+	 * absent for an answer in words alone. */
+	value?: unknown;
+}
+
 export interface TeamMessage {
 	id: string;
 	conversation: ConversationId;
@@ -307,6 +333,41 @@ export interface TeamMessage {
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
 	question?: TeamQuestion;
+	ask?: TeamAsk;
+	answers?: TeamAnswers;
+}
+
+/** Someone in a conversation besides the one who asks. */
+export interface TeamParty {
+	principal: PrincipalId;
+	/** `unknown`: a kind this build has no word for. */
+	kind: "person" | "agent" | "unknown";
+	/** An agent's id on its own backend. */
+	agentId?: string;
+	name?: string;
+	/** False once the agent was removed from its backend. */
+	here?: boolean;
+}
+
+/** A conversation as a list shows it, by its newest message. */
+export interface TeamRecentConversation {
+	conversation: ConversationId;
+	kind: TeamConversation["kind"];
+	with: readonly TeamParty[];
+	newest: {
+		seq: number;
+		atMs: number;
+		author: PrincipalId;
+		/** The beginning of it. */
+		text: string;
+		/** How many files it carries. */
+		files: number;
+	};
+	unread: number;
+	lastReadSeq: number;
+	/** How many questions in it wait for an answer, where the host counts
+	 * them. */
+	asking?: number;
 }
 
 /** What an agent did, as members may see it (design 10): a kind from the

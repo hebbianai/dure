@@ -13,9 +13,11 @@ import {
 	type TeamAnswer,
 	type TeamCommand,
 	type TeamMark,
+	type TeamQuery,
 	type TeamRefused,
 	type TeamWatched,
 } from "@/lib/team/client/contract";
+import { createPostSettling, isPlainPost, type KeptPosts } from "@/lib/team/client/keptPosts";
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
 import type { OrganizationId, PrincipalId, TeamAgent, TeamPrincipal } from "@/lib/team/teamModel";
 
@@ -28,7 +30,9 @@ export interface PersonalCalls {
 	/** What was logged after `cursor`, or from now on without one: the
 	 * backend waits a few seconds for something before it answers. */
 	watch(cursor: string | undefined, limit: number): Promise<unknown>;
-	agents(asked: { agents: readonly string[]; principals: readonly PrincipalId[] }): Promise<unknown>;
+	/** Which of these agents are in, by their ids on the backend. Absent
+	 * where that is not asked: only those known by their principal are in. */
+	agents?(asked: { agents: readonly string[]; principals: readonly PrincipalId[] }): Promise<unknown>;
 }
 
 /** Which workspace it is, as the backend's status says. */
@@ -42,6 +46,8 @@ export interface PersonalWorkspaceFacts {
 export interface KnownAgent {
 	id: string;
 	name: string;
+	/** Who it is in the workspace, where that is known without asking. */
+	principal?: PrincipalId;
 	provider?: TeamAgent["provider"];
 	state?: TeamAgent["state"];
 }
@@ -55,6 +61,11 @@ export interface PersonalClientOptions {
 	visible?(): boolean;
 	/** Tells when the window is seen again; returns how it stops telling. */
 	onVisible?(seen: () => void): () => void;
+	/** A watch could not reach the host. It is tried again all the same. */
+	onAway?(): void;
+	/** Where the person's posts are kept until the host answers them. Without
+	 * it a post without an answer stays with whoever wrote it. */
+	kept?: KeptPosts;
 	restartMs?: number;
 	maxRestartMs?: number;
 }
@@ -153,22 +164,35 @@ export function createPersonalTeamClient(
 	const { organization, person } = workspace;
 	const mark: TeamMark = (message) => (message.author === person ? "local" : "agent");
 	const here = (asked: OrganizationId) => asked === organization;
+	const query = async (asked: TeamQuery) => {
+		const answer = await reached(
+			() => calls.query(asked),
+			(doc) => readHostAnswer(doc.answer, mark),
+		);
+		if ("answer" in answer && answer.answer === "messages") posts?.read(answer);
+		return answer;
+	};
+	const command = (change: TeamCommand) =>
+		reached(
+			() => calls.command(hostCommand(change)),
+			(doc) => readHostReply(doc.reply),
+		);
+	const posts = options.kept && createPostSettling(options.kept, { query, post: command }, person);
 
 	/** The person and the agents of this backend that are in, by the names
 	 * this app gives them. One the app no longer knows is not listed. */
 	const people = async (): Promise<TeamAnswer | TeamRefused> => {
 		const known = options.known();
-		const ids = known.map((agent) => agent.id);
+		const found = known.flatMap(({ id, principal }) => (principal === undefined ? [] : [{ agentId: id, principal }]));
+		const { agents: ask } = calls;
+		const ids = ask ? known.filter(({ principal }) => principal === undefined).map(({ id }) => id) : [];
 		// Asked in pages: this app may hold more agents than one asks about.
-		const found: { agentId: string; principal: PrincipalId }[] = [];
-		let at = 0;
-		do {
+		for (let at = 0; ask && at < ids.length; at += MOST_ASKED) {
 			const agents = ids.slice(at, at + MOST_ASKED);
-			const page = await reached(() => calls.agents({ agents, principals: [] }), readFound);
+			const page = await reached(() => ask({ agents, principals: [] }), readFound);
 			if ("refused" in page) return page;
 			found.push(...page);
-			at += MOST_ASKED;
-		} while (at < ids.length);
+		}
 		const byId = new Map(known.map((agent) => [agent.id, agent]));
 		const agents = found.flatMap(({ agentId, principal }) => {
 			const agent = byId.get(agentId);
@@ -204,20 +228,13 @@ export function createPersonalTeamClient(
 
 	return {
 		workspaces: async () => [joined],
-		query: async (asked, query) => {
+		query: async (asked, read) => {
 			if (!here(asked)) return ELSEWHERE;
-			if (query.read === "people") return people();
-			return reached(
-				() => calls.query(query),
-				(doc) => readHostAnswer(doc.answer, mark),
-			);
+			return read.read === "people" ? people() : query(read);
 		},
 		command: async (asked, change) => {
 			if (!here(asked)) return ELSEWHERE;
-			return reached(
-				() => calls.command(hostCommand(change)),
-				(doc) => readHostReply(doc.reply),
-			);
+			return posts && isPlainPost(change) ? posts.post(change) : command(change);
 		},
 		watch: (asked, onWatched) => {
 			if (!here(asked)) return () => {};
@@ -249,7 +266,9 @@ export function createPersonalTeamClient(
 					answered = await calls.watch(cursor, WATCH_LIMIT);
 				} catch {
 					running = false;
-					return later();
+					if (stopped) return;
+					later();
+					return options.onAway?.();
 				}
 				running = false;
 				if (stopped) return;
@@ -263,17 +282,23 @@ export function createPersonalTeamClient(
 					return later();
 				}
 				cursor = page.cursor;
-				const watched: TeamWatched = page.watched;
+				// The host is there: what became of a post without an answer is
+				// asked before the view reads again.
+				const settled = posts?.waits() === true && (await posts.settle());
+				if (stopped) return;
+				const watched: TeamWatched = settled ? { ...page.watched, gap: true } : page.watched;
+				for (const told of watched.events) if ("message" in told) posts?.read({ messages: [told.message] });
 				if (watched.gap || watched.events.length > 0) onWatched(watched);
 				// A first watch, or one that was away, starts with a gap. A host
 				// that answers one again and again is asked only after a while,
 				// longer each time, as after a failure. Only a page that is no
 				// gap makes the wait short again: a first gap leaves it as
 				// failures made it.
-				const again = watched.gap && gapBefore;
-				gapBefore = watched.gap;
+				const { gap } = page.watched;
+				const again = gap && gapBefore;
+				gapBefore = gap;
 				if (again) return later();
-				if (!watched.gap) wait = restartMs;
+				if (!gap) wait = restartMs;
 				void next();
 			};
 			const stopSeeing = options.onVisible?.(() => void next()) ?? (() => {});
@@ -296,9 +321,9 @@ export function createPersonalTeamClient(
 				},
 			);
 		},
-		unsent: async (asked) => (here(asked) ? [] : ELSEWHERE),
-		tryAgain: async (asked) => (here(asked) ? null : ELSEWHERE),
-		tryAllAgain: async () => NOT_HERE,
+		unsent: async (asked) => (here(asked) ? (posts?.unsent() ?? []) : ELSEWHERE),
+		tryAgain: async (asked, message) => (here(asked) ? (posts?.tryAgain(message) ?? null) : ELSEWHERE),
+		tryAllAgain: async (asked, except) => (here(asked) && posts ? posts.tryAllAgain(except) : NOT_HERE),
 		takeDown: async () => NOT_HERE,
 	};
 }

@@ -1,14 +1,17 @@
-//! The windows' way to this computer's personal workspace (#2651): its
-//! backend's `team.*` operations, passed on as they are. The backend is the
-//! workspace's host, and nobody else is in it, so there is nothing for this
-//! app to check or sign: a window reads the answers as the backend gave
-//! them. Only a full window of the app's own asks.
+//! The windows' way to the person's personal workspace (#2651), on this
+//! computer's backend or on a server's. This computer's takes the `team.*`
+//! operations as they are: it is the workspace's host, and nobody else is in
+//! it, so there is nothing for this app to check or sign, and a window reads
+//! the answers as the backend gave them. What goes to a server and comes
+//! back is checked ([`server_workspace`](super::server_workspace)). Only a
+//! full window of the app's own asks.
 
 use serde::Deserialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter as _, Webview};
 
 use super::backend_hub::BackendHub;
+use super::server_workspace::Backend;
 use crate::team::commands::{caller, TeamError};
 
 /// What every window hears after a window turned the workspace on or off:
@@ -28,7 +31,7 @@ pub enum PersonalOperation {
 }
 
 impl PersonalOperation {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Status => "team.status",
             Self::Switch => "team.personal_switch",
@@ -40,17 +43,25 @@ impl PersonalOperation {
     }
 }
 
-/// Sends `body` to the backend's `operation` and gives back its answer: a
+/// Sends `body` to the `operation` of `backend` and gives back its answer: a
 /// refusal of the workspace's rules is an answer too. A switch turned tells
 /// every window.
+///
+/// A window names the backend with every request, this computer's as well. One
+/// it forgot to name is refused: taken for this computer's, where every
+/// operation is allowed, it would do what was never checked.
 #[tauri::command]
 pub async fn hub_personal(
     app: AppHandle,
     webview: Webview,
+    backend: Backend,
     operation: PersonalOperation,
     body: Value,
 ) -> Result<Value, TeamError> {
     caller(&webview)?;
+    if !backend.is_this_computer() {
+        return backend.ask_server(&app, operation, &body).await;
+    }
     if !body.is_object() {
         return Err(TeamError::not_allowed());
     }
@@ -73,7 +84,7 @@ pub async fn hub_personal(
 /// anything else, such as a backend that is just starting to host, is tried
 /// again. Turned off and not saved, it is off all the same until the backend
 /// reads what was kept before.
-fn failed(code: &str, turning_off: bool) -> TeamError {
+pub(super) fn failed(code: &str, turning_off: bool) -> TeamError {
     match code {
         "team_personal_off" => TeamError::hosting("personal_off"),
         "team_storage_failed" | "team_personal_unavailable" => TeamError::hosting("storage"),

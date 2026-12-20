@@ -318,6 +318,8 @@ export const team: Record<string, string> = {
 	"team.notice.hostingRouteSettings": "Paramètres → Mobile",
 	"team.notice.hostingFull": "Cet ordinateur héberge déjà autant d’espaces de travail qu’il le peut.",
 	"team.notice.hostingStorage": "Cet ordinateur n’a pas pu enregistrer l’espace de travail. Vérifiez l’espace disque libre, puis réessayez.",
+	"team.notice.serverStorage": "Le serveur n’a pas pu enregistrer cela. Vérifiez son espace disque libre, puis réessayez.",
+	"team.notice.serverUpdate": "Dure doit d’abord être mis à jour sur le serveur.",
 	"team.notice.hostingSwitch": "Cet ordinateur n’a pas pu enregistrer cette modification. Réessayez.",
 	"team.notice.hostingSwitchOff": "Le chat d’équipe est désactivé, mais cet ordinateur n’a pas pu l’enregistrer. Il peut se réactiver après un redémarrage.",
 	"team.notice.hostingOff": "Le chat d’équipe est désactivé sur cet ordinateur. Vous pouvez l’activer dans Paramètres → Espaces de travail.",

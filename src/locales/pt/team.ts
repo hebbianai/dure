@@ -318,6 +318,8 @@ export const team: Record<string, string> = {
 	"team.notice.hostingRouteSettings": "Configurações → Móvel",
 	"team.notice.hostingFull": "Este computador já hospeda todos os espaços de trabalho que pode.",
 	"team.notice.hostingStorage": "Este computador não conseguiu salvar o espaço de trabalho. Verifique o espaço livre em disco e tente de novo.",
+	"team.notice.serverStorage": "O servidor não conseguiu salvar. Verifique o espaço livre em disco dele e tente de novo.",
+	"team.notice.serverUpdate": "Primeiro é preciso atualizar o Dure no servidor.",
 	"team.notice.hostingSwitch": "Este computador não conseguiu salvar essa alteração. Tente de novo.",
 	"team.notice.hostingSwitchOff": "O chat da equipe está desativado, mas este computador não conseguiu salvar isso. Ele pode voltar a ficar ativado após uma reinicialização.",
 	"team.notice.hostingOff": "O chat da equipe está desativado neste computador. Você pode ativá-lo em Configurações → Espaços de trabalho.",

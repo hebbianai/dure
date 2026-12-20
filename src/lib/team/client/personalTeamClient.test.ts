@@ -20,7 +20,7 @@ const message = (seq: number, author: string, body = "hello") => ({
 	createdAtMs: 1_000 + seq,
 });
 
-function calls(overrides: Partial<PersonalCalls> = {}): PersonalCalls {
+function calls(overrides: Partial<PersonalCalls> = {}): Required<PersonalCalls> {
 	return {
 		query: vi.fn(async () => ({ schemaVersion: 1, answer: { answer: "granted", with: [] } })),
 		command: vi.fn(async () => ({ schemaVersion: 1, reply: { reply: "done" } })),
@@ -43,6 +43,140 @@ describe("the personal workspace's client", () => {
 		const [joined, ...more] = await client(calls()).workspaces();
 		expect(more).toEqual([]);
 		expect(joined).toMatchObject({ id: "org-mine", principal: "prn-me", personal: true, founded: true, manages: true });
+	});
+
+	it("lists the newest conversations by who is in them, leaving out a kind it does not know", async () => {
+		const row = {
+			conversation: "cnv-0b",
+			kind: "dm",
+			with: [{ principal: "prn-c3", kind: "agent", agentId: "agent-login", name: "login-fix", here: true }],
+			newest: { seq: 9, atMs: 1_797_763_200_000, author: "prn-c3", text: "Two ways to fix it.", files: 1 },
+			unread: 2,
+			lastReadSeq: 7,
+		};
+		const next = { atMs: 1_797_763_200_000, conversation: "cnv-0b" };
+		const given = calls({
+			query: vi.fn(async () => ({
+				schemaVersion: 1,
+				answer: {
+					answer: "recent",
+					with: {
+						organizationId: "org-mine",
+						kinds: ["dm"],
+						items: [row, { ...row, conversation: "cnv-room", kind: "room" }, { ...row, newest: undefined }],
+						next,
+					},
+				},
+			})),
+		});
+		const asked = { read: "recent", kinds: ["dm"], limit: 50 } as const;
+		expect(await client(given).query("org-mine", asked)).toEqual({ answer: "recent", items: [row], next });
+		expect(given.query).toHaveBeenCalledWith(asked);
+	});
+
+	it("does not ask who an agent is when that is known already", async () => {
+		const given = calls();
+		const known = [
+			{ id: "agent-a", name: "login-fix", principal: "prn-a" },
+			{ id: "agent-b", name: "docs" },
+		];
+		const people = async (from: PersonalCalls) => {
+			const read = await client(from, known).query("org-mine", { read: "people" });
+			if (!("answer" in read) || read.answer !== "people") throw new Error(`no people: ${JSON.stringify(read)}`);
+			return read.people.map((each) => each.id);
+		};
+		expect(await people(given)).toEqual(["prn-me", "prn-a"]);
+		expect(given.agents).toHaveBeenCalledExactlyOnceWith({ agents: ["agent-b"], principals: [] });
+		// A server is not asked at all.
+		expect(await people({ ...given, agents: undefined })).toEqual(["prn-me", "prn-a"]);
+	});
+
+	it("counts the open questions of a conversation, and reads what a message asks and answers", async () => {
+		const ask = {
+			response: { kind: "masked" },
+			state: "answered",
+			settledBy: 2,
+			settledAtMs: 1_500,
+			otherwise: "Start fresh",
+			byMs: 9_000,
+		};
+		const answers = { seq: 1, value: { kind: "select", optionIds: ["o2"] } };
+		const row = {
+			conversation: "cnv-1",
+			kind: "dm",
+			with: [],
+			newest: { seq: 2, atMs: 5, author: "prn-me", text: "Start fresh", files: 0 },
+			unread: 0,
+			lastReadSeq: 2,
+			asking: 3,
+		};
+		const given = calls({
+			query: vi.fn(async (query: unknown) => ({
+				schemaVersion: 1,
+				answer:
+					(query as { read: string }).read === "recent"
+						? { answer: "recent", with: { items: [row] } }
+						: {
+								answer: "messages",
+								with: {
+									messages: [
+										{ ...message(1, "prn-agent"), ask },
+										{ ...message(2, "prn-me"), answers },
+										{ ...message(3, "prn-agent"), ask: { state: "paused" }, answers: { value: 1 } },
+									],
+									more: false,
+								},
+							},
+			})),
+		});
+		const list = await client(given).query("org-mine", { read: "recent", kinds: ["dm"], limit: 50 });
+		expect(list).toEqual({ answer: "recent", items: [row] });
+		const read = await client(given).query("org-mine", {
+			read: "timeline",
+			conversation: "cnv-1",
+			range: "latest",
+			limit: 50,
+		});
+		if (!("answer" in read) || read.answer !== "messages") throw new Error(`no messages: ${JSON.stringify(read)}`);
+		// A state this build has no word for is not read as a settled question.
+		expect(read.messages.map((each) => [each.ask, each.answers])).toEqual([
+			[ask, undefined],
+			[undefined, answers],
+			[{ state: "unknown" }, undefined],
+		]);
+	});
+
+	it("keeps someone in a conversation it can't name an agent by", async () => {
+		const given = calls({
+			query: vi.fn(async () => ({
+				schemaVersion: 1,
+				answer: {
+					answer: "recent",
+					with: {
+						items: [
+							{
+								conversation: "cnv-1",
+								kind: "dm",
+								with: [{ principal: "prn-c3", kind: "robot" }],
+								newest: { seq: 1, atMs: 5, author: "prn-c3", text: "" },
+							},
+						],
+					},
+				},
+			})),
+		});
+		const read = await client(given).query("org-mine", { read: "recent", kinds: ["dm"], limit: 50 });
+		if (!("answer" in read) || read.answer !== "recent") throw new Error(`no list: ${JSON.stringify(read)}`);
+		expect(read.items).toEqual([
+			{
+				conversation: "cnv-1",
+				kind: "dm",
+				with: [{ principal: "prn-c3", kind: "unknown" }],
+				newest: { seq: 1, atMs: 5, author: "prn-c3", text: "", files: 0 },
+				unread: 0,
+				lastReadSeq: 0,
+			},
+		]);
 	});
 
 	it("shows the person's messages as their own and the rest as agents', since nobody signs there", async () => {

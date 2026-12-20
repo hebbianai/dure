@@ -544,7 +544,7 @@ pub fn check_called(name: &str) -> Result<(), &'static str> {
 
 /// What Unicode says may be left undrawn, the line and paragraph separators,
 /// and the blank braille pattern. Not what [`joins_letters`].
-fn is_unseen(character: char) -> bool {
+pub(crate) fn is_unseen(character: char) -> bool {
     matches!(
         character,
         '\u{ad}'
