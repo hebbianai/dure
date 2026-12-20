@@ -10,9 +10,10 @@
 //! - **This module** gives each question and command its operation, and
 //!   carries the answer back as the backend wrote it.
 //!
-//! A file is the one answer it puts together ([`joined`]): the backend gives a
-//! file in small pieces, and each question of a phone is a connection of its
-//! own, which through the relay costs several round trips.
+//! A file is the one thing it puts together ([`joined`]) and takes apart
+//! ([`in_pieces`]): the backend gives and takes files in small pieces, and each
+//! question of a phone is a connection of its own, which through the relay
+//! costs several round trips.
 //!
 //! An agent on a server has its messages on that server's backend. They are not
 //! served here yet, and the phone is told so.
@@ -59,6 +60,12 @@ pub const WATCH_PACE: WatchPace = WatchPace {
     quiet: WatchPace::QUIET,
 };
 
+/// The most bytes of a file the backend takes at a time.
+const PIECE_BYTES: usize = 128 * 1024;
+
+/// The backend's code for a request it can't read.
+const INVALID: &str = "team_request_invalid";
+
 /// One request to the backend: its operation and the body it takes.
 type Operation = (&'static str, Value);
 
@@ -98,7 +105,35 @@ fn done(command: &PersonalCommand) -> Operation {
             "team.personal_command",
             json!({ "schemaVersion": 1, "command": command }),
         ),
+        PersonalCommand::UploadBegin {
+            conversation,
+            name,
+            client_id,
+            bytes,
+            sha256,
+        } => upload(json!({
+            "do": "begin",
+            "conversation": conversation,
+            "name": name,
+            "clientId": client_id,
+            "bytes": bytes,
+            "sha256": sha256,
+        })),
+        PersonalCommand::UploadPart {
+            upload: id,
+            offset,
+            data,
+        } => upload(json!({ "do": "part", "upload": id, "offset": offset, "data": data })),
+        PersonalCommand::UploadEnd { upload: id } => upload(json!({ "do": "end", "upload": id })),
+        PersonalCommand::UploadCancel { upload: id } => {
+            upload(json!({ "do": "cancel", "upload": id }))
+        }
     }
+}
+
+fn upload(mut step: Value) -> Operation {
+    step["schemaVersion"] = 1.into();
+    ("team.personal_upload", step)
 }
 
 /// Answer the question that followed a phone's greeting.
@@ -136,10 +171,24 @@ pub fn answer_command(
     command: Result<PersonalCommand, FrameError>,
     permission: &PhonePermission,
 ) -> HubPersonalAnswer {
+    let until = Instant::now() + ROUND_TRIP_DEADLINE;
     answer(route, command, |command| {
         let (operation, body) = done(command);
-        let asks = Asks::Writes(permission);
-        backend.request(operation, body, ROUND_TRIP_DEADLINE, asks)
+        let ask = |body| {
+            let within = until.saturating_duration_since(Instant::now());
+            backend.request(operation, body, within, Asks::Writes(permission))
+        };
+        match command {
+            PersonalCommand::UploadPart { offset, data, .. } => {
+                in_pieces(*offset, data, |offset, data| {
+                    let mut piece = body.clone();
+                    piece["offset"] = offset.into();
+                    piece["data"] = data.into();
+                    ask(piece)
+                })
+            }
+            _ => ask(body),
+        }
     })
 }
 
@@ -190,6 +239,31 @@ fn joined(
     Ok(answer)
 }
 
+/// Give the bytes `data` holds from `offset` on to the backend, as many at a
+/// time as it takes. The last answer is the phone's, and the first that says
+/// anything but how many came ends it.
+fn in_pieces(
+    offset: u64,
+    data: &str,
+    mut take: impl FnMut(u64, String) -> Result<Value, BackendFailure>,
+) -> Result<Value, BackendFailure> {
+    let bytes = STANDARD.decode(data).map_err(|_| BackendFailure {
+        code: INVALID.to_string(),
+        message: "The part is not base64".to_string(),
+    })?;
+    let (first, rest) = bytes.split_at(bytes.len().min(PIECE_BYTES));
+    let mut answer = take(offset, STANDARD.encode(first))?;
+    let mut next = offset.saturating_add(first.len() as u64);
+    for piece in rest.chunks(PIECE_BYTES) {
+        if answer.get("received").is_none() {
+            break;
+        }
+        answer = take(next, STANDARD.encode(piece))?;
+        next = next.saturating_add(piece.len() as u64);
+    }
+    Ok(answer)
+}
+
 /// The bytes a piece of a file brings. None for a refusal.
 fn bytes_of(piece: &Value) -> Option<Vec<u8>> {
     STANDARD.decode(piece.get("data")?.as_str()?).ok()
@@ -233,7 +307,8 @@ fn own_box(route: BoxRoute) -> Result<(), PersonalFailure> {
 /// What a phone is told of a request the backend gave no result for.
 fn why(failure: &BackendFailure) -> PersonalFailure {
     match failure.code.as_str() {
-        "team_request_invalid" => PersonalFailure::InvalidRequest,
+        INVALID => PersonalFailure::InvalidRequest,
+        "team_upload_unknown" => PersonalFailure::UploadUnknown,
         "team_agent_unknown" => PersonalFailure::AgentUnknown,
         _ => PersonalFailure::Unavailable,
     }

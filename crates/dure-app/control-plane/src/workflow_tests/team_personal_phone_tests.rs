@@ -7,7 +7,7 @@ use super::*;
 use crate::phone_hub::test_support::{held, offers_personal, personal_phones};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use dure_hub_protocol::personal::{PersonalOutcome, PersonalQuery};
+use dure_hub_protocol::personal::{PersonalCommand, PersonalOutcome, PersonalQuery};
 use dure_hub_protocol::watch::{Change, Changes as _};
 use dure_phone_hub::agent_chat::BackendFailure;
 use dure_phone_hub::conversation::BoxRoute;
@@ -15,6 +15,7 @@ use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::personal::{PersonalBackend, answer_command, answer_query};
 use dure_team::host::{Command, Query};
 use dure_team::id::{AttachmentId, ResourceId};
+use sha2::{Digest, Sha256};
 
 const AGENT: &str = "agent-login";
 const SOON: Duration = Duration::from_secs(10);
@@ -220,11 +221,20 @@ async fn everything_a_phone_may_ask_is_answered_here() {
     };
     let (queries, commands) = (now("queries"), now("commands"));
     assert!(!queries.is_empty() && !commands.is_empty());
-    for (document, writes) in [(queries, false), (commands, true)]
+    // The ids this backend gave: the upload coming in, and the file it became.
+    let (mut upload, mut file) = (Value::Null, Value::Null);
+    for (mut document, writes) in [(queries, false), (commands, true)]
         .into_iter()
         .flat_map(|(documents, writes)| documents.into_iter().map(move |it| (it, writes)))
     {
-        if writes && document["do"] != "open" {
+        if document.get("upload").is_some() {
+            document["upload"] = upload.clone();
+        }
+        if document.get("attachments").is_some() {
+            document["attachments"] = json!([file]);
+        }
+        let sends = document["do"].as_str().unwrap_or_default();
+        if writes && sends != "open" && !sends.starts_with("upload_") {
             let read: Command = serde_json::from_value(document.clone()).unwrap();
             assert_eq!(lost(&document, &read), [""; 0], "{document}");
         } else if !writes && document["read"] != "file" {
@@ -247,6 +257,12 @@ async fn everything_a_phone_may_ask_is_answered_here() {
         };
         let refused = ["refused", "refusedAtHome"].map(|name| result.get(name));
         assert_eq!(refused, [None, None], "{document}");
+        if let Some(begun) = result.get("upload") {
+            upload = begun.clone();
+        }
+        if let Some(kept) = result["reply"].get("attachment") {
+            file = kept.clone();
+        }
     }
 }
 
@@ -287,4 +303,62 @@ async fn a_phone_reads_a_file_whole_in_one_answer() {
     let elsewhere = ask(seq + 1, 0).await;
     assert!(elsewhere.get("refused").is_some(), "{elsewhere}");
     assert!(elsewhere.get("data").is_none(), "{elsewhere}");
+}
+
+/// A phone sends a file in long parts. The answer to one is lost, and it sends
+/// that part again: the file is whole, and an answer carries it.
+#[tokio::test]
+async fn a_phone_sends_a_file_though_an_answer_is_lost() {
+    let backend = backend().await;
+    let bytes: Vec<u8> = (0..1300 * 1024).map(|at: u32| (at % 251) as u8).collect();
+    let conversation = backend.conversation.as_str().to_string();
+    let send = async |command: PersonalCommand| {
+        let phones = Arc::clone(&backend.phones);
+        let sending = move || {
+            answer_command(
+                &*phones,
+                BoxRoute::Local,
+                Ok(command),
+                &PhonePermission::always(),
+            )
+        };
+        let answered = tokio::task::spawn_blocking(sending).await.unwrap();
+        let PersonalOutcome::Result(answer) = answered.outcome else {
+            panic!("{answered:?}");
+        };
+        answer
+    };
+    let begun = send(PersonalCommand::UploadBegin {
+        conversation: conversation.clone(),
+        name: "plan.bin".into(),
+        client_id: "c-big-f0".into(),
+        bytes: bytes.len() as u64,
+        sha256: Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    });
+    let upload = begun.await["upload"].as_str().unwrap().to_string();
+    let part = |offset: usize, to: usize| PersonalCommand::UploadPart {
+        upload: upload.clone(),
+        offset: offset as u64,
+        data: STANDARD.encode(&bytes[offset..to]),
+    };
+    const LONG: usize = 1024 * 1024;
+    for (offset, to) in [(0, LONG), (0, LONG), (LONG, bytes.len())] {
+        assert_eq!(send(part(offset, to)).await["received"], to);
+    }
+    let ended = send(PersonalCommand::UploadEnd {
+        upload: upload.clone(),
+    })
+    .await;
+    let file = ended["reply"]["attachment"].as_str().unwrap().to_string();
+    let posted = send(PersonalCommand::Post {
+        conversation,
+        body: "Here is the plan.".into(),
+        client_id: "c-big".into(),
+        read_through: None,
+        attachments: vec![file],
+    });
+    assert_eq!(posted.await["reply"]["reply"], "posted");
 }

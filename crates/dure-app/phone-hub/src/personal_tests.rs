@@ -126,6 +126,20 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
     });
     let read = json!({ "do": "mark_read", "conversation": "cnv-1", "seq": 9 });
     let file = json!({ "conversation": "cnv-1", "seq": 9, "attachment": "att-1", "offset": 7, "limit": 5 });
+    let begin = json!({
+        "conversation": "cnv-1", "name": "plan.txt", "clientId": "c-1-f0", "bytes": 9, "sha256": "0f",
+    });
+    let part = json!({ "upload": "0f1e", "offset": 7, "data": "AAAA" });
+    let named = json!({ "upload": "0f1e" });
+    // As the phone names the step, or as the backend does.
+    let step = |name: &str, of: &Value| {
+        let mut document = of.clone();
+        document["do"] = name.into();
+        if !name.starts_with("upload_") {
+            document["schemaVersion"] = 1.into();
+        }
+        document
+    };
     let with = |name: &str, value: Value| {
         let mut document = file.clone();
         document[name] = value;
@@ -167,6 +181,30 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
             read.clone(),
             "team.personal_command",
             json!({ "schemaVersion": 1, "command": read }),
+        ),
+        (
+            command(BOX_ID),
+            step("upload_begin", &begin),
+            "team.personal_upload",
+            step("begin", &begin),
+        ),
+        (
+            command(BOX_ID),
+            step("upload_part", &part),
+            "team.personal_upload",
+            step("part", &part),
+        ),
+        (
+            command(BOX_ID),
+            step("upload_end", &named),
+            "team.personal_upload",
+            step("end", &named),
+        ),
+        (
+            command(BOX_ID),
+            step("upload_cancel", &named),
+            "team.personal_upload",
+            step("cancel", &named),
         ),
     ];
     for (request, document, operation, body) in cases {
@@ -447,4 +485,108 @@ fn a_quiet_watch_is_let_go_as_the_hub_stops() {
         assert!(Instant::now() < until, "its thread sleeps on");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// A backend that takes an upload's pieces, until it answers one with `stops`.
+struct Takes {
+    pieces: Mutex<Vec<(u64, Vec<u8>)>>,
+    stops: Option<(usize, Result<Value, BackendFailure>)>,
+}
+
+impl Takes {
+    /// What a phone is answered to a part of `bytes` from `offset`, and the
+    /// pieces that came.
+    fn part(
+        stops: Option<(usize, Result<Value, BackendFailure>)>,
+        offset: u64,
+        data: String,
+    ) -> (PersonalOutcome, Vec<(u64, Vec<u8>)>) {
+        let backend = Self {
+            pieces: Mutex::default(),
+            stops,
+        };
+        let part = PersonalCommand::UploadPart {
+            upload: "0f1e".into(),
+            offset,
+            data,
+        };
+        let permission = PhonePermission::always();
+        let answer = answer_command(&backend, BoxRoute::Local, Ok(part), &permission);
+        (answer.outcome, backend.pieces.into_inner().unwrap())
+    }
+}
+
+impl PersonalBackend for Takes {
+    fn request(
+        &self,
+        operation: &str,
+        body: Value,
+        _: Duration,
+        asks: Asks<'_>,
+    ) -> Result<Value, BackendFailure> {
+        assert_eq!(operation, "team.personal_upload");
+        assert!(matches!(asks, Asks::Writes(_)));
+        let (offset, bytes) = (body["offset"].as_u64().unwrap(), bytes_of(&body).unwrap());
+        let received = offset + bytes.len() as u64;
+        let mut pieces = self.pieces.lock().unwrap();
+        pieces.push((offset, bytes));
+        match &self.stops {
+            Some((at, answer)) if *at == pieces.len() => answer.clone(),
+            _ => Ok(json!({ "schemaVersion": 1, "received": received })),
+        }
+    }
+
+    fn changes(&self, _: Duration) -> Result<ChatChanges, BackendFailure> {
+        Err(failure("team_not_hosted"))
+    }
+}
+
+/// A phone's long part reaches the backend whole and in order, as many bytes at
+/// a time as it takes. The phone hears how many came in all.
+#[test]
+fn a_long_part_reaches_the_backend_in_its_pieces() {
+    let long: Vec<u8> = (0..8 * PIECE + 5).map(|at| (at % 251) as u8).collect();
+    let from = 3 * 1024 * 1024;
+    let (answer, pieces) = Takes::part(None, from, STANDARD.encode(&long));
+    let there = from + long.len() as u64;
+    let said = json!({ "schemaVersion": 1, "received": there });
+    assert_eq!(answer, PersonalOutcome::Result(said));
+    let places: Vec<u64> = pieces.iter().map(|(at, _)| at - from).collect();
+    assert_eq!(
+        places,
+        (0..9).map(|at| at * PIECE as u64).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        pieces
+            .into_iter()
+            .flat_map(|(_, piece)| piece)
+            .collect::<Vec<_>>(),
+        long
+    );
+}
+
+/// The first piece that is not taken ends the part, and the phone hears why as
+/// the backend said it. An upload the backend no longer knows has a name of its
+/// own, since the phone begins that one again.
+#[test]
+fn a_part_ends_with_the_piece_that_is_not_taken() {
+    let long = || STANDARD.encode(vec![7; 8 * PIECE]);
+    let refused = json!({ "schemaVersion": 1, "refused": { "refused": "denied" } });
+    for (stop, told) in [
+        (Ok(refused.clone()), PersonalOutcome::Result(refused)),
+        (
+            Err(failure("team_upload_unknown")),
+            PersonalOutcome::Failed(PersonalFailure::UploadUnknown),
+        ),
+        (
+            Err(failure("team_upload_busy")),
+            PersonalOutcome::Failed(PersonalFailure::Unavailable),
+        ),
+    ] {
+        let (answer, pieces) = Takes::part(Some((3, stop)), 0, long());
+        assert_eq!((answer, pieces.len()), (told, 3));
+    }
+    let (answer, pieces) = Takes::part(None, 0, "not base64".into());
+    let invalid = PersonalOutcome::Failed(PersonalFailure::InvalidRequest);
+    assert_eq!((answer, pieces.len()), (invalid, 0));
 }
