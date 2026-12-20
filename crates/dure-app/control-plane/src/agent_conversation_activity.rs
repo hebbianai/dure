@@ -35,6 +35,7 @@ use crate::agent_conversation_outcome::{
     ChatRuntime, ConversationAttention, ConversationOutcome, chat_runtime, latest_turn_completed,
     read_tail,
 };
+use crate::structured_provider_runtime::StructuredProviderRuntimeRegistry;
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
 pub const SUBSCRIBE_OPERATION: &str = "agent_conversation.activity.subscribe";
@@ -81,6 +82,38 @@ pub(crate) struct AgentActivityV1 {
     /// The row of the newest finished turn, as a decimal; `0` before the
     /// first. It grows exactly when a turn finishes.
     pub(crate) turn_completed_sequence: String,
+    /// Whether work its provider started, such as a shell or a subagent,
+    /// still runs after the turn ended, once a reader asked the provider
+    /// ([`Self::add_background_work`]). The conversation alone can't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) background_work: Option<bool>,
+}
+
+impl AgentActivityV1 {
+    /// Adds what its provider reports about work it started that still runs
+    /// after the turn ended, in a Host's shape: such work keeps the Agent
+    /// `working`, so a reader that doesn't know the field takes it for busy
+    /// (#2723). Only a turn that ended with nothing to answer can leave such
+    /// work, as a Host allows it only at a ready prompt, so no provider is
+    /// asked otherwise. The field stays absent then, and when the provider
+    /// doesn't report it, can't say or hasn't answered by `deadline`.
+    pub(crate) async fn add_background_work(
+        &mut self,
+        runtimes: &Arc<StructuredProviderRuntimeRegistry>,
+        binding: &AgentInteractionBindingV1,
+        deadline: Instant,
+    ) {
+        if self.lifecycle != ActivityLifecycle::Running
+            || self.activity != "waiting"
+            || self.attention != ConversationAttention::None.as_str()
+        {
+            return;
+        }
+        self.background_work = runtimes.source_background_work(binding, deadline).await;
+        if self.background_work == Some(true) {
+            self.activity = "working";
+        }
+    }
 }
 
 /// What a subscriber is sent after its snapshot.
@@ -364,6 +397,7 @@ async fn activity(
         attention_id,
         timeline_epoch: binding.timeline_epoch,
         turn_completed_sequence: completed.to_string(),
+        background_work: None,
     })
 }
 
@@ -454,6 +488,7 @@ mod tests {
             attention_id: Some("permission-1".into()),
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
+            background_work: None,
         };
         assert_eq!(
             event_body("request-1", ActivityEvent::Snapshot(vec![activity.clone()])),

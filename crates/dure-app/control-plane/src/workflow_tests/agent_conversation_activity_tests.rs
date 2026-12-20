@@ -83,6 +83,7 @@ fn reading(
         attention_id: attention_id.map(str::to_owned),
         timeline_epoch: binding.timeline_epoch.clone(),
         turn_completed_sequence: turn_completed_sequence.into(),
+        background_work: None,
     }
 }
 
@@ -425,6 +426,7 @@ async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
             session: relay.clone(),
             binding: binding.clone(),
             recorded_relay: None,
+            activity: ProviderActivity::Unreported,
         },
     );
     let mut successor = relay.clone();
@@ -470,6 +472,83 @@ async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
     );
 }
 
+/// The `chatRuntime` `attach` adds to the live row of `relay`.
+async fn listed_chat_runtime(state: &ServiceState, relay: &WorkflowSessionGenerationV1) -> Value {
+    let mut rows = vec![session_row(relay, "healthy")];
+    crate::session_chat_runtime::attach(state, &mut rows).await;
+    rows[0]["chatRuntime"].take()
+}
+
+/// A Chat row whose turn ended reads background work its provider reports
+/// still running as a terminal row's Host reads it: working, with
+/// backgroundWork beside it, so `dure ls` shows waiting+background. A
+/// provider that says none leaves it plain waiting; one that can't say, one
+/// that doesn't report the fact and one that doesn't answer in time leave the
+/// field out, and the listing never waits on a provider past its deadline.
+/// During a turn no provider is asked (#2723).
+#[tokio::test]
+async fn a_chat_row_carries_the_background_work_its_provider_reports() {
+    let ChatAgent {
+        _root,
+        mut state,
+        binding,
+        ..
+    } = chat_agent().await;
+    let relay = relay_of(&binding);
+    let answering = |activity| HostingChatRuntime {
+        session: relay.clone(),
+        binding: binding.clone(),
+        recorded_relay: None,
+        activity,
+    };
+    let reports = |background_work| {
+        ProviderActivity::Reports(Some(
+            crate::hmux_session_inspection::AgentActivityEvidence {
+                background_work,
+                ..Default::default()
+            },
+        ))
+    };
+    for (provider, activity, shown) in [
+        (reports(Some(true)), "working", Some(true)),
+        (reports(Some(false)), "waiting", Some(false)),
+        (reports(None), "waiting", None),
+        (ProviderActivity::Reports(None), "waiting", None),
+        (ProviderActivity::Unreported, "waiting", None),
+        (ProviderActivity::Hangs, "waiting", None),
+    ] {
+        host_chat_runtime(&mut state, answering(provider));
+        let mut expected = chat_runtime_row(&binding, activity);
+        if let Some(shown) = shown {
+            expected["backgroundWork"] = json!(shown);
+        }
+        let listed =
+            tokio::time::timeout(Duration::from_secs(5), listed_chat_runtime(&state, &relay))
+                .await
+                .expect("a listing doesn't wait on a provider past its deadline");
+        assert_eq!(listed, expected);
+    }
+
+    host_chat_runtime(&mut state, answering(reports(Some(true))));
+    let mut conversation = ChatConversation {
+        binding: binding.clone(),
+        sequence: 0,
+    };
+    conversation
+        .commit(
+            &state,
+            vec![
+                conversation.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+                conversation.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            ],
+        )
+        .await;
+    assert_eq!(
+        listed_chat_runtime(&state, &relay).await,
+        chat_runtime_row(&binding, "working")
+    );
+}
+
 /// A row whose conversation waits on a failed turn says why it failed, as a
 /// terminal row's Host does, and when the limit it stopped at resets (#2672).
 /// The next turn clears both.
@@ -488,6 +567,7 @@ async fn a_chat_row_stopped_at_its_providers_limit_says_so_and_when_it_resets() 
             session: relay.clone(),
             binding: binding.clone(),
             recorded_relay: None,
+            activity: ProviderActivity::Unreported,
         },
     );
     let mut conversation = ChatConversation {
@@ -547,6 +627,7 @@ async fn a_relay_whose_chat_runtime_is_not_attached_yet_names_its_agent() {
             session: attached_elsewhere,
             binding: binding.clone(),
             recorded_relay: Some(relay.session_id.clone()),
+            activity: ProviderActivity::Unreported,
         },
     );
     let mut unrecorded = relay.clone();

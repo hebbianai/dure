@@ -624,27 +624,6 @@ async fn seed_dispatch_stop_with_runtime(
     }
 }
 
-fn install_runtime(
-    state: &mut ServiceState,
-    provider_id: ProviderIdV1,
-    stop_error: Option<structured_provider_runtime::StructuredProviderRuntimeErrorKindV1>,
-) -> Arc<AtomicUsize> {
-    let stop_count = Arc::new(AtomicUsize::new(0));
-    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
-    runtimes
-        .register(
-            provider_id,
-            Arc::new(BusyStructuredRuntime {
-                stop_count: Arc::clone(&stop_count),
-                attach_count: Arc::new(AtomicUsize::new(0)),
-                stop_error,
-            }),
-        )
-        .unwrap();
-    state.structured_runtimes = Arc::new(runtimes);
-    stop_count
-}
-
 fn retain_native_runtime(state: &mut ServiceState) {
     let runtime = &state.hmux_identity.runtime_executable_path;
     for (suffix, response) in [

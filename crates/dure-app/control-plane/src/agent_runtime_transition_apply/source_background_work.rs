@@ -217,7 +217,7 @@ pub(crate) async fn refuse_busy_structured_source(
     source: &AgentRuntimeSelectionV1,
     binding: &AgentInteractionBindingV1,
 ) -> Result<(), crate::BackendDispatchError> {
-    let Some(reason) = structured_source_busy_reason(state, source, binding).await else {
+    let Some(reason) = structured_source_busy_reason(state, binding).await else {
         return Ok(());
     };
     // The binding last changed when its current provider process attached.
@@ -238,16 +238,12 @@ pub(crate) async fn refuse_busy_structured_source(
 /// busy names it (#2662).
 pub(crate) async fn structured_source_busy_reason(
     state: &ServiceState,
-    source: &AgentRuntimeSelectionV1,
     binding: &AgentInteractionBindingV1,
 ) -> Option<AgentBusyReason> {
     state
         .structured_runtimes
-        .resolve(&source.provider_id)?
         .source_activity(binding)
-        .await
-        .ok()
-        .flatten()?
+        .await?
         .busy_reason()
 }
 

@@ -1017,6 +1017,37 @@ describe("Dure Agent runtime client", () => {
 		},
 	);
 
+	it.each([
+		["agent_runtime_source_busy", "agent_working", t("agents.runtime.sourceActive")],
+		["agent_runtime_source_retained", "agent_working", t("agents.runtime.sourceRetained")],
+		[
+			"agent_runtime_source_retained",
+			"managed_provider_credential_stale",
+			t("agents.runtime.sourceKeptLogin", {
+				reason: t("agents.runtime.keptLogin.stale"),
+			}),
+		],
+		["agent_runtime_source_retained", undefined, t("agents.runtime.sourceRetained")],
+	])("a %s source (%s) says what kept it, when it was its own login (#2662)", (code, reasonCode, message) => {
+		const error = new DureAgentRuntimeSourceActiveError(
+			new DureBackendRequestError(
+				code,
+				"kept",
+				{ kind: "operation", disposition: "terminal" } as never,
+				reasonCode ? { reasonCode } : undefined,
+			),
+		);
+		expect(error.message).toBe(message);
+		const login = reasonCode === "managed_provider_credential_stale";
+		expect(error.loginFailure).toBe(
+			login ? t("agents.runtime.keptLogin.stale") : undefined,
+		);
+		// Only the login has words of its own; the others keep their code.
+		expect(agentRuntimeTransitionFailure(error)).toEqual(
+			login ? { sentence: message } : { code, reason: reasonCode ?? message },
+		);
+	});
+
 	it("presents structured runtime unavailability without exposing the protocol code", async () => {
 		const source = envelope();
 		const client = createDureAgentRuntimeClient({
