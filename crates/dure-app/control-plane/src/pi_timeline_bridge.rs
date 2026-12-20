@@ -14,7 +14,7 @@ use crate::agent_conversation::{
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::json_rpc_socket_client::JsonRpcSocketIncoming;
 use crate::managed_provider_connection::{
-    ActivityFuture, AttachedProviderConnection, ManagedProviderConnection,
+    ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
 };
 use crate::pi_session_client::{Entries, HistoryWindowBounds, PiSessionClient};
 use crate::provider_timeline_journal::{
@@ -60,10 +60,11 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     binding: &AgentInteractionBindingV1,
     endpoint: &Path,
     cwd: &Path,
+    login: AttachLogin<'_>,
     settings: &ProviderTurnSettings,
     service: Arc<AgentConversationService<S>>,
 ) -> Result<AttachedProviderConnection, StructuredProviderRuntimeErrorV1> {
-    attach_inner(binding, endpoint, cwd, settings, service)
+    attach_inner(binding, endpoint, cwd, login, settings, service)
         .await
         .map_err(|error| {
             StructuredProviderRuntimeErrorV1::new(
@@ -78,10 +79,12 @@ async fn attach_inner<S: AgentTimelineStore + 'static>(
     binding: &AgentInteractionBindingV1,
     endpoint: &Path,
     cwd: &Path,
+    login: AttachLogin<'_>,
     settings: &ProviderTurnSettings,
     service: Arc<AgentConversationService<S>>,
 ) -> Result<AttachedProviderConnection, Error> {
     let (client, events) = PiSessionClient::connect(endpoint, cwd, binding).await?;
+    let client = client.with_patience(login.patience());
     let state = client.state().await?;
     if let Some(model) = &settings.model {
         let actual = format!(

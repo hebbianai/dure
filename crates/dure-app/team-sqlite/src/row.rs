@@ -6,6 +6,7 @@
 use dure_team::admission::{Counter, CounterKey, Limit, LimitPlace};
 use dure_team::audit::{AuditEntry, AuditRecord, Denial};
 use dure_team::conversation::{Conversation, Message};
+use dure_team::file::{Attachment, Upload};
 use dure_team::host::LogEntry;
 use dure_team::id::{InvalidToken, PrincipalId, ResourceId};
 use dure_team::policy::{RelationRow, SetRef, Subject};
@@ -221,11 +222,38 @@ pub(crate) fn message(row: &Row<'_>) -> Result<Message, StoreError> {
         replies: row.get("replies")?,
         not_delivered: decoded(row, "not_delivered")?,
         reactions: decoded(row, "reactions")?,
-        // No file is kept, so no message that carries one was stored.
+        // Read from their own rows, by whoever reads the message
+        // ([`crate::upload::with_files`]).
         attachments: Vec::new(),
         device: maybe_token(row, "device")?,
         sent_at_ms: maybe_decoded(row, "sent_at_ms")?,
         signed: maybe_decoded(row, "signed")?,
+    })
+}
+
+/// A file as a message carries it.
+pub(crate) fn attachment(row: &Row<'_>) -> Result<Attachment, StoreError> {
+    Ok(Attachment {
+        id: token(row, "id")?,
+        name: row.get("name")?,
+        media_type: row.get("media_type")?,
+        bytes: number(row, "bytes")?,
+        sha256: row.get("sha256")?,
+    })
+}
+
+/// A file received for a conversation, and the message that carries it
+/// once one does.
+pub(crate) fn upload(row: &Row<'_>) -> Result<Upload, StoreError> {
+    let attached_to: Option<i64> = row.get("attached_to")?;
+    Ok(Upload {
+        file: attachment(row)?,
+        conversation: token(row, "conversation")?,
+        uploader: token(row, "uploader")?,
+        member: token(row, "member")?,
+        client_id: token(row, "client_id")?,
+        created_at_ms: row.get("created_at_ms")?,
+        attached_to: attached_to.map(counted).transpose()?,
     })
 }
 

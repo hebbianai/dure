@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	keptChange,
 	readAgain,
 	readHostAnswer,
 	readNews,
@@ -529,5 +530,18 @@ describe("the changes this device kept", () => {
 		expect(readSignedAgain({ signed: 0, unsigned: "notAnOwner" })).toEqual({ signed: 0, unsigned: "notAnOwner" });
 		expect(readSignedAgain({ signed: 0, unsigned: "elsewhere" })).toEqual({ signed: 0 });
 		expect(readSignedAgain({ signed: 1, stopped: { code: "team_refused", refusal: { refused: "key_in_use" } } }).stopped).toBeTruthy();
+	});
+});
+
+describe("what is kept of a post without an answer", () => {
+	it("is all of it: what it answers and its files too", () => {
+		const said = {
+			conversation: "cnv-1",
+			body: "The plan.",
+			mentions: ["prn-a"],
+			answers: { seq: 4, value: { kind: "text", text: "B" } },
+			attachments: [{ id: "att-1", name: "plan.md", mediaType: "text/markdown", bytes: 9, sha256: "ab" }],
+		} as const;
+		expect(keptChange({ do: "post", clientId: "c-1", ...said })).toEqual({ change: "post", message: "c-1", ...said });
 	});
 });

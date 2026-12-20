@@ -1642,6 +1642,56 @@ async fn pushed_terminal_event_converges_pending_before_releasing_the_query_reco
     );
 }
 
+/// A close Dure asked for, at a switch or an idle stop, ends the session
+/// cleanly, whatever status Claude Code exited with on it; an end Dure did
+/// not ask for keeps its status (#2790).
+#[tokio::test]
+async fn a_close_dure_asked_for_ends_the_session_cleanly() {
+    for (payload, detail) in [
+        (json!({ "reason": "closed" }), None),
+        (
+            json!({ "code": 1, "signal": null }),
+            Some(r#"{"code":1,"signal":null}"#),
+        ),
+    ] {
+        let temp_dir = TempDir::new().unwrap();
+        let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+        let transport = FakeTransport::new(
+            Arc::clone(&store),
+            [],
+            [json!({
+                "observedThroughSequence": 1,
+                "requests": []
+            })],
+        );
+        let bridge = ClaudeTimelineBridge::new(
+            Arc::new(AgentConversationService::new(Arc::clone(&store))),
+            transport,
+            AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+            identity(),
+        )
+        .unwrap();
+        bridge
+            .ingest_pushed(&ClaudeDch1EventFrame {
+                identity: identity(),
+                event: ClaudeDch1ProviderEvent {
+                    sequence: 1,
+                    kind: "query_exited".into(),
+                    payload,
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            tail(&store).await.rows[0].item.body,
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::SessionExited,
+                detail: detail.map(str::to_owned),
+            }
+        );
+    }
+}
+
 #[tokio::test]
 async fn dch1_gap_is_explicit_and_the_first_retained_event_follows_it() {
     let temp_dir = TempDir::new().unwrap();

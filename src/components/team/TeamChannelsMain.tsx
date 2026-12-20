@@ -87,8 +87,8 @@ function ConversationHeader({
 }
 
 /** What an empty channel of the personal workspace (#2651) says: how its
- * agents post there, and that an agent gets what names it with @ once its
- * turn ends, while the rest stays in the channel for it to read. */
+ * agents post there, and that an agent gets what names it with @, while the
+ * rest stays in the channel for it to read. */
 function PersonalEmptyHint() {
 	const [before, after] = tAround("team.personal.conversation.emptyHintMention", "command");
 	return (

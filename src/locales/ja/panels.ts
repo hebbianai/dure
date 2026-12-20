@@ -149,7 +149,7 @@ export const panels: Record<string, string> = {
 	"panels.fileViewer.binaryNoPreview": "バイナリファイル（{size}）— プレビューには対応していません",
 	"panels.fileViewer.deletedOnRemote": "ファイルはリモートサーバーから削除されました",
 	"panels.fileViewer.editSource": "ソースを編集",
-	"panels.fileViewer.fileGone": "ファイルが見つかりません — 出力後に削除・移動された可能性があります",
+	"panels.fileViewer.fileGone": "このファイルはもうありません — 移動または削除された可能性があります",
 	"panels.fileViewer.htmlScriptsBlocked": "このプレビューではスクリプトを実行しないため、操作できる部分が動かない場合があります",
 	"panels.fileViewer.mediaPreviewCap": "プレビュー上限(25MB)を超えているため、全体を再生できない場合があります",
 	"panels.fileViewer.openInDefaultApp": "既定のアプリで開く",
