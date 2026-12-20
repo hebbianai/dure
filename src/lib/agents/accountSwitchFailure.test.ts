@@ -8,7 +8,7 @@ import {
 	sharingUnsupported,
 } from "@/lib/agents/accountSwitchFailure";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -175,44 +175,45 @@ describe("why an account switch did not happen (#2046)", () => {
 			`the account folder has its own ${entries} where Dure links the shared ones from the provider's home; move them out of the folder and try again`;
 		// From the backend's switch, which keeps the registry's code, and from
 		// a switch this computer prepares itself, which has the check's own.
-		for (const [error, entries] of [
+		for (const [error, names] of [
 			[
 				new DureBackendRequestError(
 					"provider_credential_profile_unavailable",
 					`credential_overlay_wrong_type: ${own("skills")}`,
 					{ kind: "operation", disposition: "retry_same" },
 				),
-				"skills",
+				["skills"],
 			],
 			[
 				new Error(
 					`credential_overlay_wrong_target: ${own("sessions and history.jsonl")}`,
 				),
-				"sessions and history.jsonl",
+				["sessions", "history.jsonl"],
+			],
+			[
+				new Error(
+					`credential_overlay_wrong_type: ${own("rules, skills and 3 more")}`,
+				),
+				[
+					"rules",
+					"skills",
+					t("agents.accountSwitch.moreEntries", { count: 3 }),
+				],
 			],
 		] as const) {
 			const said = unchanged(
-				t("agents.accountSwitch.accountFolder", { entries }),
+				t("agents.accountSwitch.accountFolder", { entries: listOf(names) }),
 			);
 			expect(await word(error)).toBe(error);
 			expect(accountSwitchFailureSentence(error)).toBe(said);
 			expect(credentialSwitchFailureDescription(error.message)).toBe(said);
-			expect(said).toContain(entries);
 		}
-		// Another check the backend names is said in its words.
-		const exposed =
-			"This account's sign-in can be read by other users of this computer";
+		// Any other check is left as it is.
 		expect(
 			accountSwitchFailureSentence(
-				new Error(`provider_account_login_exposed: ${exposed}.`),
-			),
-		).toBe(
-			unchanged(t("agents.accountSwitch.accountCheck", { check: exposed })),
-		);
-		// A check with a path stays on its host.
-		expect(
-			accountSwitchFailureSentence(
-				new Error("credential_overlay_io: inspect /home/someone/.dure: denied"),
+				new Error(
+					"credential_overlay_wrong_type: managed replacement destination must be a regular file",
+				),
 			),
 		).toBeUndefined();
 		expect(inspect).not.toHaveBeenCalled();

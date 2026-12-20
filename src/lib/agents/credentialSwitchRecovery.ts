@@ -1,11 +1,11 @@
 import type { AccountProfile, Provider } from "@/types";
+import { accountFolderEntries } from "../../../cli/lib/contracts/account-preparation-check.mjs";
 
-/** A folder whose own entries block the shared links is no reason for a
- * replacement account: moving them out is the fix, and the switch's failure
- * names them (#2733). */
 const RECOVERABLE_PROFILE_CODES = new Set([
 	"credential_directory_untrusted",
 	"credential_file_untrusted",
+	"credential_overlay_wrong_target",
+	"credential_overlay_wrong_type",
 ]);
 
 export interface CredentialProfileRecovery {
@@ -42,6 +42,10 @@ export function credentialProfileRecovery(
 	if (!account) return undefined;
 	const errorCode = credentialSwitchErrorCode(error);
 	if (!errorCode || !RECOVERABLE_PROFILE_CODES.has(errorCode)) return undefined;
+	// Entries of the folder's own where Dure links shared ones are no reason
+	// for a replacement account: moving them out is the fix, and the switch's
+	// failure names them (#2733).
+	if (accountFolderEntries(errorText(error))) return undefined;
 	const name = account.name.trim() || account.provider;
 	return {
 		kind: "create_replacement_profile",

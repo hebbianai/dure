@@ -109,7 +109,7 @@ export function integrationRefusalDetails(details) {
 export function remoteRefusalDetails(profile, error) {
   const { disposition, reasonCode, throughProfileId } = error.details ?? {};
   // Remote text stays private but for sentences a reviewed contract reads.
-  const remoteMessage = sharingRefusalSentence(error) ?? accountFolderSentence(error.message);
+  const remoteMessage = sharingRefusalSentence(error) ?? accountFolderSentence(error);
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
   return {

@@ -402,37 +402,6 @@ async fn a_move_whose_login_its_launch_refuses_moves_nothing_until_it_works() {
     }
 }
 
-/// A move refused because the agent's account folder holds an entry of its
-/// own where the launch links a shared one names that entry and what to do,
-/// as a start and a switch do (#2733).
-#[tokio::test]
-async fn a_move_refused_for_its_account_folder_names_what_to_move() {
-    let (root, _destination, state, runtime) = fixture("codex", false, false).await;
-    let plan = preview(&state, "structured-own-skills").await.unwrap()["plan"].clone();
-    let own_skills = root.path().join("accounts/codex-move/skills/own");
-    fs::create_dir_all(&own_skills).unwrap();
-    fs::write(own_skills.join("SKILL.md"), "kept by hand").unwrap();
-
-    let error = apply(&state, plan.clone()).await.unwrap_err();
-
-    assert_eq!(error.code, "provider_credential_profile_unavailable");
-    assert_eq!(
-        error.message,
-        "credential_overlay_wrong_type: the account folder has its own skills where Dure links \
-         the shared ones from the provider's home; move them out of the folder and try again"
-    );
-    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
-    let intent: dure_app::AgentRuntimeTransitionIntentV1 = serde_json::from_value(plan).unwrap();
-    assert!(
-        state
-            .store
-            .agent_runtime_transition(&intent.operation_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-}
-
 #[tokio::test]
 async fn structured_move_source_repair_keeps_failed_destination_and_exact_lineage() {
     for provider in ["codex", "claude"] {

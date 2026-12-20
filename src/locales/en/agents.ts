@@ -472,7 +472,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.accountSwitch.stateUnknown": "Dure can't tell yet whether the agent is idle, because it has reported nothing since it started. Send it a message, and switch once it has answered.",
 	"agents.accountSwitch.accountFolder":
 		"The new account's folder has its own {entries} where Dure links the shared ones. Move them out of the folder, then switch again.",
-	"agents.accountSwitch.accountCheck": "The new account can't be used yet: {check}.",
+	"agents.accountSwitch.moreEntries": "{count} more",
 	"agents.accountSwitch.unchanged": "{reason} Nothing was changed.",
 	"agents.accountSwitch.stopped": "{reason} The agent has stopped. Resume brings it back on its previous account.",
 	"agents.accountSharing.oldFolders": "Sign-ins and project permissions stay with their accounts. Old folders stay as they were:",

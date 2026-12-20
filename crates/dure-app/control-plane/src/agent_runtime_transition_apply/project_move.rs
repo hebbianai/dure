@@ -94,15 +94,15 @@ pub(crate) async fn apply(
         // the account folder, and a refusal there after admission left the
         // move admitted, for recovery to finish once the login worked. So the
         // login is prepared, as the drive uses it, before anything is
-        // journaled (#2662). The refusal names the check a start names (#2733).
+        // journaled (#2662).
         let prepared = state
             .credential_profiles
-            .prepare_for_launch_with_detail(
+            .prepare_for_launch(
                 &body.plan.source.provider_id,
                 &body.plan.target_execution_profile,
             )
             .await
-            .map_err(crate::BackendDispatchError::from)?;
+            .map_err(|error| error.code().to_owned())?;
         // Retain legacy checkout ownership through the shared lifecycle owner
         // before stopping. A retry resolves the same normalized Agent claim.
         crate::agent_runtime_checkout::ensure(

@@ -471,8 +471,8 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.unfinished": "No se pudo completar el cambio de cuenta.",
 	"agents.accountSwitch.stateUnknown": "Dure aún no puede saber si el agente está inactivo, porque no ha informado de nada desde que se inició. Envíale un mensaje y cambia de cuenta cuando haya respondido.",
 	"agents.accountSwitch.accountFolder":
-		"La carpeta de la cuenta nueva tiene {entries} propios donde Dure enlaza los compartidos. Muévelos fuera de la carpeta y vuelve a cambiar de cuenta.",
-	"agents.accountSwitch.accountCheck": "La cuenta nueva aún no se puede usar: {check}.",
+		"La carpeta de la cuenta nueva ya tiene {entries} donde Dure enlaza lo compartido. Saca esos elementos de la carpeta y vuelve a cambiar de cuenta.",
+	"agents.accountSwitch.moreEntries": "{count} más",
 	"agents.accountSwitch.unchanged": "{reason} No se cambió nada.",
 	"agents.accountSwitch.stopped": "{reason} El agente se ha detenido. Al reanudarlo, vuelve con su cuenta anterior.",
 	"agents.accountSharing.oldFolders": "Los inicios de sesión y los permisos de los proyectos siguen en sus cuentas. Las carpetas antiguas quedan como estaban:",

@@ -3474,6 +3474,13 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
          links the shared ones from the provider's home; move them out of the folder and \
          try again"
     );
+    // The CLI and the desktop app read the folder's entries from these words.
+    let contract = include_str!("../../../../cli/lib/contracts/account-preparation-check.mjs");
+    let (_, check) = preparation_error.message.split_once(": ").unwrap();
+    let (own, rest) = check.split_once("skills").unwrap();
+    for words in [own, rest] {
+        assert!(contract.contains(&format!("\"{words}\"")), "{words}");
+    }
     assert!(launcher.requests().is_empty());
     assert!(!stop_calls_path.exists());
     // The target login is prepared before the switch is admitted, so its

@@ -32,15 +32,12 @@ const ACCOUNT_REFUSALS = {
     "start the provider with it. Remove the account with dure accounts remove and add it again.",
 };
 
-const BLOCKED_LINKS = new Set(["credential_overlay_wrong_type", "credential_overlay_wrong_target"]);
-
 /** Only reviewed codes select advice. The remote `message` stays private,
  * but for the entries of the account folder that block its shared links,
  * which a start names as a switch does (#1319, #2733). */
 export function accountRefusal(code, message) {
   if (!Object.hasOwn(ACCOUNT_REFUSALS, code)) return undefined;
-  const named = BLOCKED_LINKS.has(code) ? accountFolderSentence(message) : undefined;
-  return { message: named ?? ACCOUNT_REFUSALS[code] };
+  return { message: accountFolderSentence({ code, message }) ?? ACCOUNT_REFUSALS[code] };
 }
 
 /** The text for a spawn request the backend refused with `error`. */

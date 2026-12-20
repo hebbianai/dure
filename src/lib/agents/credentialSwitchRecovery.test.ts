@@ -31,7 +31,9 @@ describe("credential switch recovery", () => {
 	it("builds a replacement profile recovery without changing the legacy path", () => {
 		expect(
 			credentialProfileRecovery(
-				new Error("credential_file_untrusted: credential is shared"),
+				new Error(
+					"credential_overlay_wrong_target: shared state points elsewhere",
+				),
 				account,
 			),
 		).toMatchObject({
@@ -39,11 +41,11 @@ describe("credential switch recovery", () => {
 			accountId: "account-legacy",
 			profileDirectory: "/profiles/claude-work",
 			suggestedName: "work-new",
-			errorCode: "credential_file_untrusted",
+			errorCode: "credential_overlay_wrong_target",
 		});
 	});
 
-	it("leaves a folder whose own entries block the shared links to the failure, which names them", () => {
+	it("leaves a folder whose own entries block the shared links to the failure, which names them (#2733)", () => {
 		for (const code of [
 			"credential_overlay_wrong_type",
 			"credential_overlay_wrong_target",
@@ -68,7 +70,7 @@ describe("credential switch recovery", () => {
 			runCredentialSwitchWithFeedback({
 				execute: () =>
 					Promise.reject(
-						"credential_directory_untrusted: profile path must be UTF-8",
+						"credential_overlay_wrong_type: legacy directory blocks overlay",
 					),
 				account,
 				onRecovery,
