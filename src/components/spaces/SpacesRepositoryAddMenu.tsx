@@ -13,39 +13,41 @@ import { Plus, SlidersHorizontal } from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { memo } from "react";
 import { ProviderGlyph, TerminalGlyph } from "@/components/agents/ProviderLogo";
+import { RepositoryPlaceLabel } from "@/components/spaces/RepositoryPlaceLabel";
 import {
 	DropdownMenuItem,
 	DropdownMenuSeparator,
+	DropdownMenuSub,
+	DropdownMenuSubContent,
+	DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HoverMenuButton } from "@/components/ui/hover-menu-button";
 import { t } from "@/lib/i18n";
 import type { RepositoryQuickAddTarget } from "@/lib/spaces/repositoryQuickAdd";
-import { PROVIDERS, type Provider } from "@/types";
+import { PROVIDERS, type Provider, type SshHostConfig } from "@/types";
 
 export const SpacesRepositoryAddMenu = memo(function SpacesRepositoryAddMenu({
-	target,
+	targets,
+	sshHosts,
 	providers,
 	busy,
 	onAddTerminal,
 	onStartAgent,
 	onAddAgentWithOptions,
 }: {
-	target: RepositoryQuickAddTarget;
+	/** Where a session can start, at least one; several ask which first. */
+	targets: readonly RepositoryQuickAddTarget[];
+	sshHosts: readonly SshHostConfig[];
 	/** Every provider that can be started — the inline row shows a prefix. */
 	providers: readonly Provider[];
 	/** A start is in flight; the row's spinner lives on this trigger. */
 	busy: boolean;
 	onAddTerminal(target: RepositoryQuickAddTarget): void;
-	onStartAgent(provider: Provider): void;
+	onStartAgent(target: RepositoryQuickAddTarget, provider: Provider): void;
 	onAddAgentWithOptions(target: RepositoryQuickAddTarget): void;
 }) {
-	return (
-		<HoverMenuButton
-			title={t("spaces.repository.addTo", { name: target.label })}
-			icon={busy ? <DureLoader decorative /> : <Plus />}
-			triggerClassName="-my-[3px] shrink-0"
-			contentClassName="w-56"
-		>
+	const itemsFor = (target: RepositoryQuickAddTarget) => (
+		<>
 			<DropdownMenuItem onSelect={() => onAddTerminal(target)}>
 				<TerminalGlyph className="size-3.5" />
 				<span className="text-xs">{t("common.openTerminal")}</span>
@@ -58,7 +60,7 @@ export const SpacesRepositoryAddMenu = memo(function SpacesRepositoryAddMenu({
 					// repository; a second one would race it onto the same name.
 					// The spinner on the trigger says why.
 					disabled={busy}
-					onSelect={() => onStartAgent(provider)}
+					onSelect={() => onStartAgent(target, provider)}
 				>
 					<ProviderGlyph provider={provider} />
 					<span className="text-xs">
@@ -73,6 +75,27 @@ export const SpacesRepositoryAddMenu = memo(function SpacesRepositoryAddMenu({
 				<SlidersHorizontal />
 				<span className="text-xs">{t("spaces.repository.addWithOptions")}</span>
 			</DropdownMenuItem>
+		</>
+	);
+	return (
+		<HoverMenuButton
+			title={t("spaces.repository.addTo", { name: targets[0].label })}
+			icon={busy ? <DureLoader decorative /> : <Plus />}
+			triggerClassName="-my-[3px] shrink-0"
+			contentClassName="w-56"
+		>
+			{targets.length === 1
+				? itemsFor(targets[0])
+				: targets.map((target) => (
+						<DropdownMenuSub key={`${target.hostId} ${target.path}`}>
+							<DropdownMenuSubTrigger>
+								<RepositoryPlaceLabel {...target} sshHosts={sshHosts} />
+							</DropdownMenuSubTrigger>
+							<DropdownMenuSubContent className="w-56">
+								{itemsFor(target)}
+							</DropdownMenuSubContent>
+						</DropdownMenuSub>
+					))}
 		</HoverMenuButton>
 	);
 });

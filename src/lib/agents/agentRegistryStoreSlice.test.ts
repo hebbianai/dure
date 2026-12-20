@@ -96,9 +96,9 @@ describe("agentRegistryStoreSlice", () => {
 		expect(host.state.agents).toEqual([]);
 		expect(host.state.agentActivity).toEqual({});
 	});
-	it.each(["add", "adopt"] as const)(
-		"does not acknowledge %s before its registration is durable",
-		async (operation) => {
+	it(
+		"does not acknowledge add before its registration is durable",
+		async () => {
 			const bytes = new Map<string, string>([
 				["agent-ide", JSON.stringify({ state: { agents: [] }, version: 8 })],
 			]);
@@ -151,21 +151,12 @@ describe("agentRegistryStoreSlice", () => {
 				),
 			);
 			let acknowledged = false;
-			const registration = (
-				operation === "add"
-					? registry.getState().addAgent({
-							projectId: "p1",
-							name: "durability",
-							provider: "claude",
-							useWorktree: false,
-						})
-					: registry.getState().adoptAgent({
-							projectId: "p1",
-							provider: "claude",
-							worktreePath: "/repo/p1",
-							branch: "main",
-						})
-			).then((agent) => {
+			const registration = registry.getState().addAgent({
+				projectId: "p1",
+				name: "durability",
+				provider: "claude",
+				useWorktree: false,
+			}).then((agent) => {
 				acknowledged = true;
 				return agent;
 			});
@@ -216,28 +207,6 @@ describe("agentRegistryStoreSlice", () => {
 		expect(host.state.stats.agentsStarted).toBe(1);
 	});
 
-	it("adoptAgent는 기본으로 세션 이어받기(started)로 시작하고 resume:false면 새 대화로 시작한다", async () => {
-		const host = harness();
-		host.state.projects = [project("p1")];
-		const adopted = await host.state.adoptAgent({
-			projectId: "p1",
-			provider: "codex",
-			worktreePath: "/repo/p1/.worktrees/x",
-			branch: "x",
-		});
-		expect(adopted.started).toBe(true);
-		expect(adopted.runtimeBinding?.runtime).toBe("hmux_managed_v1");
-		const fresh = await host.state.adoptAgent({
-			projectId: "p1",
-			provider: "codex",
-			worktreePath: "/repo/p1/.worktrees/y",
-			branch: "y",
-			resume: false,
-		});
-		expect(fresh.started).toBe(false);
-		expect(host.state.stats.agentsStarted).toBe(2);
-	});
-
 	it("an SSH Agent keeps the launch features turned on when it is registered", async () => {
 		const host = harness();
 		host.state.projects = [
@@ -259,18 +228,18 @@ describe("agentRegistryStoreSlice", () => {
 			},
 			providerLaunchDefaultsProfileId: "local",
 		});
-		const remote = await host.state.adoptAgent({
+		const remote = await host.state.addAgent({
 			projectId: "p1",
+			name: "remote",
 			provider: "claude",
-			worktreePath: "/repo/p1",
-			branch: "main",
+			useWorktree: false,
 		});
 		expect(remote.launchFeatures).toEqual(["experimental_code_mode"]);
-		const local = await host.state.adoptAgent({
+		const local = await host.state.addAgent({
 			projectId: "p2",
+			name: "local",
 			provider: "claude",
-			worktreePath: "/repo/p2",
-			branch: "main",
+			useWorktree: false,
 		});
 		expect("launchFeatures" in local).toBe(false);
 	});

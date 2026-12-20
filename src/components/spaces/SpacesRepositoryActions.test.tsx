@@ -42,7 +42,8 @@ function renderActions(
 		vi.fn<(target: RepositoryQuickAddTarget) => void>();
 	render(
 		<SpacesRepositoryActions
-			target={TARGET}
+			targets={[TARGET]}
+			sshHosts={[]}
 			onAddTerminal={onAddTerminal}
 			onAddAgent={onAddAgent}
 			onAddAgentWithOptions={onAddAgentWithOptions}

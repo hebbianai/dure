@@ -1753,6 +1753,7 @@ mod tests {
                         unreachable: vec![],
                         ssh_key_asks: Vec::new(),
                         ssh_key_answer: false,
+                        personal: None,
                     }
                 }
             }

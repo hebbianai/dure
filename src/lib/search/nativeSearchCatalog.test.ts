@@ -33,17 +33,6 @@ function input(
 				sessionKind: "pty",
 			},
 		],
-		detected: {
-			"project-1": [
-				{
-					path: "/repo/.worktrees/external",
-					branch: "external",
-					isMain: false,
-					claudeSessions: 1,
-					codexSessions: 0,
-				},
-			],
-		},
 		sshHosts: [],
 		agentActivity: { "agent-1": "working" },
 		agentDisplayStates: {},
@@ -168,35 +157,11 @@ describe("buildNativeSearchCatalog", () => {
 		).toBe("exited");
 	});
 
-	it("keeps external worktrees searchable without pretending they are live agents", () => {
-		const external = buildNativeSearchCatalog(input()).find(
-			({ id }) => id === "worktree:local::/repo/.worktrees/external",
-		);
-		expect(external).toMatchObject({
-			title: "external",
-			status: undefined,
-			action: { type: "open-worktree", path: "/repo/.worktrees/external" },
-		});
-	});
 });
 
 describe("nativeSearchFileContexts", () => {
-	it("deduplicates project roots already represented by a main worktree", () => {
-		const contexts = nativeSearchFileContexts(
-			input({
-				detected: {
-					"project-1": [
-						{
-							path: "/repo",
-							branch: "main",
-							isMain: true,
-							claudeSessions: 0,
-							codexSessions: 0,
-						},
-					],
-				},
-			}),
-		);
+	it("lists each agent worktree and project root once", () => {
+		const contexts = nativeSearchFileContexts(input());
 		expect(contexts.map(({ root }) => root)).toEqual([
 			"/repo/.worktrees/search",
 			"/repo",

@@ -81,6 +81,16 @@ impl<'a> HomeRecords<'a> {
     pub fn dropped(&self, item: &InboxRef) -> bool {
         self.found(dropped(self.connection, item), None) == Some(true)
     }
+
+    /// The name this backend last knew the agent by
+    /// ([`HomeChange::Named`]).
+    pub fn name(&self, agent: &AgentRef) -> Option<String> {
+        let read = |row: &Row<'_>| Ok(row.get::<_, String>("name")?);
+        self.found(
+            sql::NAMED.one(self.connection, [agent.as_str()], read),
+            None,
+        )
+    }
 }
 
 /// Whether the item was seen, and if so whether it was let go unread.
@@ -127,6 +137,9 @@ pub(crate) fn write(connection: &Connection, change: &HomeChange) -> Result<(), 
             let (kind, id) = key(item);
             sql::SEE.write(connection, [kind, id]).map(drop)
         }
+        HomeChange::Named { agent, name } => sql::NAME
+            .write(connection, [agent.as_str(), name.as_str()])
+            .map(drop),
     }
 }
 

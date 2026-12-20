@@ -134,9 +134,10 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 	 * not say which checkout the agent works in (a Space's status card). */
 	readonly branch?: string;
 	readonly spaceName?: string;
-	/** Where the agent runs, in words, when that is another backend than the
-	 * one the agent it is listed under runs on ("on build-box", and whether
-	 * that backend can be reached). */
+	/** Where the agent runs, in words, when the row's surroundings leave that
+	 * open: on another backend than the agent it is listed under, or on a
+	 * server while its repository has copies on other computers ("on
+	 * build-box", and whether that backend can be reached). */
 	readonly location?: string;
 	/** Titles of the agents above this one, outermost first. */
 	readonly path?: readonly string[];
@@ -173,8 +174,8 @@ export interface AgentRowModel extends AgentRecoveryNote {
 	};
 	readonly status?: AgentRowStatus;
 	readonly sinceMs?: number;
-	/** Where the agent is, in reading order: the backend it runs on when its
-	 * manager runs elsewhere, project, branch, then Space. */
+	/** Where the agent is, in reading order: the server it runs on when its
+	 * surroundings leave that open, project, branch, then Space. */
 	readonly context: readonly string[];
 	readonly path?: readonly string[];
 	readonly managed?: AgentRowManagedSummary;

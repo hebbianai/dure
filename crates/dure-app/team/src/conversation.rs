@@ -77,6 +77,35 @@ pub struct Conversation {
     pub purged_through: u64,
 }
 
+/// The beginning of a text, as an alert or a list shows one that may be
+/// longer: the whole text when it has at most `most` characters, otherwise
+/// what fits of it cut at a word, with "…" in place of the rest. A text with
+/// no space in the second half of what fits, such as one in a script
+/// written without spaces, is cut where the room ends.
+#[must_use]
+pub fn beginning(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let mut characters = text.chars();
+    let fits: String = characters.by_ref().take(most.saturating_sub(1)).collect();
+    // What fits ends where a word does.
+    if characters.next().is_some_and(char::is_whitespace) {
+        return format!("{}…", fits.trim_end());
+    }
+    // Counted in characters, as the command's copy of this counts them.
+    let half = fits.chars().count() / 2;
+    let word_ends = fits
+        .char_indices()
+        .enumerate()
+        .filter(|(_, (_, character))| character.is_whitespace())
+        .last()
+        .filter(|(position, _)| *position >= half)
+        .map(|(_, (at, _))| at);
+    let kept = word_ends.map_or(fits.as_str(), |at| &fits[..at]);
+    format!("{}…", kept.trim_end())
+}
+
 /// One message. Its place is `(conversation, seq)` and never changes: an
 /// edit or a delete keeps the sequence number.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -562,6 +591,24 @@ pub fn looks_like(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_beginning_is_cut_at_a_word_and_never_longer_than_its_room() {
+        assert_eq!(beginning("short", 280), "short");
+        let words = "word ".repeat(100);
+        let cut = beginning(&words, 20);
+        assert_eq!(cut, "word word word word…");
+        assert!(cut.chars().count() <= 20);
+        assert_eq!(beginning(&words, 22), "word word word word…");
+        assert_eq!(beginning("one two three", 11), "one two…");
+        let unspaced = "가".repeat(30);
+        let cut = beginning(&unspaced, 10);
+        assert_eq!(cut, format!("{}…", "가".repeat(9)));
+        // Its second half is counted in characters, not bytes, as the
+        // command's copy in `cli/lib/notify-command.mjs` counts it.
+        assert_eq!(beginning("가나다라 bcdefgh", 11), "가나다라 bcdef…");
+        assert_eq!(beginning("가나다라마 bcdefgh", 11), "가나다라마…");
+    }
 
     /// A mark says that a message was there, and what its replies name it by.
     #[test]

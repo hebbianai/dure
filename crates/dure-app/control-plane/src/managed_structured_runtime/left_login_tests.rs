@@ -705,4 +705,30 @@ fn login_failure_codes_are_the_clients_list() {
         .map(|failure| failure.code.as_str())
         .collect();
     assert_eq!(codes, listed);
+
+    // A change that restarts the session on its own login is refused by the
+    // account registry before anything stops; the clients word that refusal
+    // as the failure this runtime maps it to.
+    let map = module
+        .split_once("OWN_LOGIN_REFUSALS = Object.freeze({")
+        .and_then(|(_, rest)| rest.split_once("});"))
+        .expect("the map the CLI and the app read")
+        .0;
+    let mapped: Vec<&str> = map
+        .split(['"', ':', ',', ' ', '\n'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    let expected: Vec<String> = [
+        ProviderCredentialProfileErrorV1::Unavailable,
+        ProviderCredentialProfileErrorV1::StaleGeneration,
+    ]
+    .into_iter()
+    .flat_map(|refusal| {
+        [
+            refusal.code().to_owned(),
+            super::super::map_credential_error(refusal).code.to_string(),
+        ]
+    })
+    .collect();
+    assert_eq!(mapped, expected);
 }

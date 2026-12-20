@@ -39,7 +39,6 @@ describe("local Project repository reconciliation", () => {
 				projects: [worktreeProject, primaryProject],
 				agents: [source],
 				pinnedProjects: [worktreeProject.id, primaryProject.id],
-				detected: {},
 			},
 			new Map([
 				[
@@ -65,6 +64,29 @@ describe("local Project repository reconciliation", () => {
 		expect(result.changed).toBe(true);
 	});
 
+	it("refreshes the repository key, and keeps it when the origin could not be read", () => {
+		const keyOf = (project: Project, repositoryKey?: string | null) => {
+			const { projects, changed } = reconcileLocalProjectState(
+				{ projects: [project], agents: [], pinnedProjects: [] },
+				new Map([
+					[project.id, { path: project.path, name: project.name, repositoryKey }],
+				]),
+			);
+			return [projects[0].repositoryKey, changed];
+		};
+		const keyed = { ...primaryProject, repositoryKey: "git.example.com/o/old" };
+		expect(keyOf(primaryProject, "git.example.com/o/app")).toEqual([
+			"git.example.com/o/app",
+			true,
+		]);
+		expect(keyOf(keyed, "git.example.com/o/app")).toEqual([
+			"git.example.com/o/app",
+			true,
+		]);
+		expect(keyOf(keyed, null)).toEqual([undefined, true]);
+		expect(keyOf(keyed, undefined)).toEqual(["git.example.com/o/old", false]);
+	});
+
 	it("keeps unrelated local and SSH repositories separate", () => {
 		const otherLocal: Project = {
 			id: "project-other",
@@ -86,7 +108,6 @@ describe("local Project repository reconciliation", () => {
 				projects: [worktreeProject, otherLocal, remote],
 				agents: [],
 				pinnedProjects: [],
-				detected: {},
 			},
 			new Map([
 				[

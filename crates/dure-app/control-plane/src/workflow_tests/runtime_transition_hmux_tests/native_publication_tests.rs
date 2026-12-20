@@ -80,6 +80,7 @@ async fn exact_resume_during_admitted_transition_uses_real_hmux() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -472,6 +473,7 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();

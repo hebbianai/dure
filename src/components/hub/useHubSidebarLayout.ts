@@ -72,6 +72,7 @@ import {
 } from "@/lib/agents/chat/conversationPresentationState";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
+import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { selectUnopenedAgents } from "@/lib/workspace/layout/agentPaneLocations";
 import {
 	agentRowActivityAt,
@@ -213,12 +214,15 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 			spaces.flatMap((space) => (space.kind === "agent" && space.agentId ? [space.agentId] : [])),
 		);
 		return selectUnopenedAgents(agents, open).map((agent) => {
-			const project = projects.find((candidate) => candidate.id === agent.projectId);
+			const index = projectIndexFor(projects);
+			const project = index.byId.get(agent.projectId);
+			// As its row has it once open: every copy of a repository has one name.
+			const projectName = index.copiesOf(agent.projectId)[0]?.name;
 			return {
 				hmuxSessionId: paneHmuxSessionId({ kind: "agent" }, agent),
 				chatAgent: chatOwnedAgent(agent),
 				branch: branchOf(agent.id),
-				projectName: project?.name ?? pathBasename(agent.worktreePath),
+				projectName: projectName ?? pathBasename(agent.worktreePath),
 				title: resolveUnopenedAgentPresentation({
 					agent,
 					liveConversationTitle: conversationTitle(agent.id),
@@ -228,7 +232,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				hostId: project?.sshHostId,
 				presentation: sessionPresentation({
 					kind: "agent", provider: agent.provider,
-					projectId: project?.id, projectName: project?.name,
+					projectId: project?.id, projectName,
 					cwd: agent.worktreePath, hostId: project?.sshHostId,
 					hostLabel: sshHosts.find(host => host.id === project?.sshHostId)?.name,
 					displayState: presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),

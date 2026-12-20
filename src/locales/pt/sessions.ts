@@ -87,8 +87,6 @@ export const sessions: Record<string, string> = {
 	"sessions.launch.recoveryRefused": "A recuperação segura foi recusada, portanto nenhum painel novo foi criado. A sessão original não foi alterada. Atualize as Sessões recentes e tente novamente ou consulte os diagnósticos em Recuperação de sessão. Motivo: {reason}",
 	"sessions.list.searchEmpty": "Nenhuma sessão de trabalho corresponde à pesquisa",
 	"sessions.list.searchPlaceholder": "Buscar por nome da sessão, ID ou pasta",
-	"sessions.list.showAll": "Mostrar tudo",
-	"sessions.list.truncated": "Mostrando os primeiros {shown}; refine com a busca ({total} no total).",
 	"sessions.placement.desktopNewPane": "{desktop} · novo painel",
 	"sessions.placement.opensIn": "Abre em",
 	"sessions.placement.thisDesktop": "Esta área de trabalho",

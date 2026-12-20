@@ -367,6 +367,7 @@ fn structured_profile_replacement_can_stop_before_starting_native_cli() {
         workspace_move: None,
         requested_at_ms: 11,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     })
     .unwrap();
 
@@ -435,6 +436,7 @@ fn selection_only_replacement_admits_the_new_launch_selection() {
         workspace_move: None,
         requested_at_ms: 11,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     })
     .unwrap();
     let stopped = dure_app::advance_agent_runtime_transition_v1(
@@ -534,6 +536,7 @@ fn lazy_reopen_projects_only_the_latest_committed_structured_authority() {
         workspace_move: None,
         requested_at_ms: 11,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     let admitted = AgentRuntimeTransitionRecordV1::admitted(intent).unwrap();
     let stopped = advance_agent_runtime_transition_v1(
@@ -661,6 +664,7 @@ fn lazy_reopen_projects_only_the_latest_committed_structured_authority() {
         workspace_move: None,
         requested_at_ms: 15,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     let second_admitted = AgentRuntimeTransitionRecordV1::admitted(second_intent).unwrap();
     let second_stopped = advance_agent_runtime_transition_v1(

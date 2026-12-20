@@ -399,3 +399,18 @@ fn a_phone_follow_is_told_of_appends_and_ends_when_dropped() {
     drop(follow);
     assert_eq!(followed_path(conversation("phone")), None);
 }
+
+/// A phone's watch sleeps on its follow. Whoever stops the hub ends the follow
+/// from another thread, and the watch doesn't sleep on.
+#[cfg(feature = "hub")]
+#[test]
+fn a_phone_follow_ends_for_the_watch_that_waits_on_it() {
+    use dure_hub_protocol::watch::{Change, Changes as _};
+    let (_directory, path) = transcript("stopped.jsonl");
+    let follow = follow_for_phone(path, conversation("stopped")).unwrap();
+    let end = follow.ender();
+    let waits = std::thread::spawn(move || follow.next(Duration::from_secs(60)));
+    end();
+    assert_eq!(waits.join().unwrap(), Change::Ended);
+    end();
+}

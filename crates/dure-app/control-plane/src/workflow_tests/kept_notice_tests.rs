@@ -1,0 +1,377 @@
+//! What an agent says to the person is kept (#2651): `dure notify` from one
+//! of this backend's agents becomes its message in their direct
+//! conversation, on any backend, with or without a phone or an app, and the
+//! person answers there.
+
+use std::sync::Weak;
+
+use dure_team::conversation::beginning;
+
+use super::child_result_delivery_tests::chat_coordinator;
+use super::native_session_lookup_tests::seed_native_owner;
+use super::*;
+use crate::phone_hub::notices::{self, Notices};
+
+const LEAD: &str = "lead-agent";
+const WORKSPACE: &str = "lead-workspace";
+
+/// A backend whose notices are on, as every build's are, not hosting yet.
+async fn backend() -> (TempDir, ServiceState) {
+    let (root, mut state) = goal_runtime_fixture().await;
+    state.phone_hub.notices = Notices::new(root.path(), true);
+    // A notice waits for its receipts in one request slot while the receipts
+    // come in others, as on a running backend.
+    state.request_slots = Arc::new(Semaphore::new(crate::MAX_ACTIVE_REQUESTS));
+    (root, state)
+}
+
+/// A backend that hosts its personal workspace, as each does.
+async fn hosting() -> (TempDir, Arc<ServiceState>) {
+    let (root, state) = backend().await;
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    (root, Arc::new(state))
+}
+
+async fn notify(state: &Arc<ServiceState>, body: Value) -> Value {
+    request_over_test_connection(Arc::clone(state), notices::NOTIFY, "phone_hub.v1", body).await
+}
+
+fn from(agent: &str, text: &str) -> Value {
+    json!({ "schemaVersion": 1, "text": text, "sender": { "agentId": agent } })
+}
+
+/// One of the personal workspace's operations, as a client sends it.
+async fn personal(
+    state: &ServiceState,
+    operation: &str,
+    body: Value,
+) -> Result<Value, BackendDispatchError> {
+    let mut wire = orchestration_backend_request(state, operation, "", Value::Null);
+    wire.operation = operation.into();
+    wire.expected.required_capabilities = vec!["team.v1".into()];
+    wire.body = body;
+    dispatch(state, &wire).await
+}
+
+async fn recent(state: &ServiceState) -> Value {
+    let body = json!({
+        "schemaVersion": 1,
+        "query": { "read": "recent", "kinds": ["dm"], "limit": 50 },
+    });
+    let answered = personal(state, "team.personal_query", body).await.unwrap();
+    assert_eq!(answered["answer"]["answer"], "recent", "{answered}");
+    answered["answer"]["with"].clone()
+}
+
+async fn timeline(state: &ServiceState, conversation: &Value) -> Vec<Value> {
+    let body = json!({
+        "schemaVersion": 1,
+        "query": { "read": "timeline", "conversation": conversation, "range": "latest", "limit": 50 },
+    });
+    let answered = personal(state, "team.personal_query", body).await.unwrap();
+    answered["answer"]["with"]["messages"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn code(result: Result<Value, BackendDispatchError>) -> String {
+    backend_error_body(result.unwrap_err())["code"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Until `reached`, giving the hub several of its paces on a loaded machine.
+async fn until(what: &str, mut reached: impl AsyncFnMut() -> bool) {
+    for _ in 0..1200 {
+        if reached().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("never: {what}");
+}
+
+/// The lead's first check on #2651: a backend on a server, with no phone
+/// paired and no app connected, hosts its personal workspace by itself and
+/// keeps what its agent says. Its switch stays off, as nobody turned it on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_with_no_phone_and_no_app_keeps_what_its_agent_says() {
+    let (_root, state) = backend().await;
+    let state = Arc::new(state);
+    let hub = tokio::spawn(crate::phone_hub::host_when_active(Arc::clone(&state)));
+    until("the backend hosts", async || {
+        state.phone_hub.kept_layout().await.is_some()
+    })
+    .await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let long = "word ".repeat(1_000).trim_end().to_string();
+
+    let answer = notify(&state, from(LEAD, &long)).await;
+    let result = &answer["result"];
+    assert_eq!(result["status"], "kept", "{answer}");
+    assert_eq!(result["alerted"], false, "{answer}");
+    assert_eq!(
+        result["desktop"],
+        json!({ "status": "not_sent", "reason": "no_app" })
+    );
+    assert_eq!(
+        result["phone"],
+        json!({ "status": "not_sent", "reason": "no_phone" })
+    );
+    let kept = result["kept"].clone();
+    assert_eq!(kept["seq"], 1, "{answer}");
+    let conversation = kept["conversation"].clone();
+    assert_eq!(
+        result["notice"],
+        format!("{}:1", conversation.as_str().unwrap())
+    );
+
+    let page = recent(&state).await;
+    assert_eq!(page["organizationId"], kept["organizationId"], "{page}");
+    assert_eq!(page["kinds"], json!(["dm"]));
+    let row = &page["items"][0];
+    assert_eq!(row["conversation"], conversation, "{page}");
+    assert_eq!(row["kind"], "dm");
+    assert_eq!(
+        row["with"],
+        json!([{
+            "principal": row["with"][0]["principal"],
+            "kind": "agent",
+            "agentId": LEAD,
+            "name": LEAD,
+            "here": true,
+        }]),
+        "{page}"
+    );
+    assert_eq!(row["newest"]["seq"], 1);
+    assert_eq!(row["newest"]["text"], beginning(&long, 280));
+    assert_eq!(row["newest"]["files"], 0);
+    assert_eq!(row["unread"], 1);
+    assert_eq!(row["lastReadSeq"], 0);
+    let messages = timeline(&state, &conversation).await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["body"], long.as_str(), "kept whole");
+
+    let status = personal(&state, "team.status", json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let personal_status = &status["personal"];
+    assert_eq!(personal_status["on"], false, "{status}");
+    assert_eq!(personal_status["organizationId"], kept["organizationId"]);
+    let features = personal_status["features"].as_array().unwrap();
+    for feature in ["kept_notices.v1", "conversations.recent.v1"] {
+        assert!(features.contains(&json!(feature)), "{status}");
+    }
+
+    state.phone_hub.close();
+    hub.await.unwrap();
+}
+
+/// This computer's pace and day hold back only the alert: past them an
+/// agent's notice is kept all the same, and the agent is told. The sender's
+/// own budget still refuses, with nothing kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() {
+    let (root, state) = hosting().await;
+    let agents = ["agent-one", "agent-two", "agent-three"];
+    for agent in agents {
+        seed_native_owner(&state, agent, &format!("{agent}-session"), WORKSPACE).await;
+    }
+    // Three each, nine in all: past the six this computer alerts at once.
+    let mut answers = Vec::new();
+    for round in 0..3 {
+        for agent in agents {
+            let answer = notify(&state, from(agent, &format!("{agent} {round}"))).await;
+            answers.push(answer["result"].clone());
+        }
+    }
+    for (index, result) in answers.iter().enumerate() {
+        assert_eq!(result["status"], "kept", "{index}: {result}");
+        assert_eq!(result["alerted"], false, "{index}: {result}");
+        assert!(result["kept"]["seq"].is_u64(), "{index}: {result}");
+        let reason = if index < 6 {
+            "no_app"
+        } else {
+            "computer_limit"
+        };
+        assert_eq!(result["desktop"]["reason"], reason, "{index}: {result}");
+    }
+    assert_eq!(
+        answers[8]["phone"],
+        json!({ "status": "not_sent", "reason": "computer_limit" })
+    );
+    let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
+    assert!(day.contains("\"count\":6"), "{day}");
+
+    let spent = notify(&state, from("agent-one", "a fourth")).await;
+    let result = &spent["result"];
+    assert_eq!(result["status"], "rate_limited", "{spent}");
+    assert_eq!(result["kept"], Value::Null);
+    assert_eq!(result["notKept"], "rate_limited");
+    assert!(result["retryAfterMs"].as_u64().unwrap() > 0);
+    let page = recent(&state).await;
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{page}");
+    for item in items {
+        assert_eq!(item["unread"], 3, "{page}");
+    }
+}
+
+/// A command's notice is shown as before and kept nowhere, so nothing of
+/// the workspace is written for it. Its text keeps today's limit; an
+/// agent's may be as long as a message, and what alerts and the feed carry
+/// is its beginning, with what looks like a secret taken out there and in
+/// what is kept. An app that has alerts turned off leaves it kept, unalerted.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_agents_notice_is_kept_and_its_alert_carries_the_beginning() {
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+
+    let command = notify(
+        &state,
+        json!({ "schemaVersion": 1, "text": "from a script" }),
+    )
+    .await;
+    let result = &command["result"];
+    assert_eq!(result["kept"], Value::Null, "{command}");
+    assert_eq!(result["notKept"], "not_an_agent");
+    assert!(result["notice"].as_str().unwrap().starts_with("n."));
+    let place = state.home.join("team").join("personal");
+    assert!(!place.exists(), "{}", place.display());
+    let too_long = notify(
+        &state,
+        json!({ "schemaVersion": 1, "text": "x".repeat(281) }),
+    )
+    .await;
+    assert_eq!(too_long["error"]["details"]["reason"], "too_long");
+    let past_a_message = notify(&state, from(LEAD, &"x".repeat(16 * 1024 + 1))).await;
+    assert_eq!(past_a_message["error"]["details"]["reason"], "too_long");
+
+    let secret = format!("sk-{}", "a1B2c3D4".repeat(4));
+    let said = format!("{} the key is {secret} and more", "word ".repeat(100));
+    let (subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+    let app = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move {
+            let event = events.recv().await.unwrap();
+            let receipt = json!({
+                "schemaVersion": 1,
+                "notice": event.id,
+                "subscriber": subscriber,
+                "desktop": { "status": "disabled" },
+            });
+            request_over_test_connection(state, notices::RECEIPT, "phone_hub.v1", receipt).await;
+            event
+        }
+    });
+    let answer = notify(&state, from(LEAD, &said)).await;
+    let event = app.await.unwrap();
+    let result = &answer["result"];
+    assert_eq!(result["status"], "kept", "{answer}");
+    assert_eq!(result["desktop"], json!({ "status": "disabled" }));
+    assert_eq!(event.id, result["notice"].as_str().unwrap());
+    assert!(event.text.chars().count() <= 280, "{}", event.text);
+    assert!(event.text.ends_with('…'), "{}", event.text);
+    assert!(!event.text.contains(&secret));
+    // An app the feed does not reach is given the same.
+    assert_eq!(result["shown"], event.text.as_str());
+    let kept = event.kept.expect("the feed says where it is kept");
+    assert_eq!(json!(kept.conversation), result["kept"]["conversation"]);
+    let messages = timeline(&state, &result["kept"]["conversation"]).await;
+    let body = messages[0]["body"].as_str().unwrap();
+    assert!(body.contains(" the key is "), "{body}");
+    assert!(!body.contains(&secret), "{body}");
+}
+
+/// While the person's workspace can't be had, an agent's notice is not
+/// kept. One longer than an alert carries is then shown nowhere rather than
+/// in part, and costs nothing: neither the agent's budget nor this
+/// computer's day. A short one is shown as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_that_could_not_be_kept_is_shown_whole_or_not_at_all() {
+    let (root, state) = backend().await;
+    let state = Arc::new(state);
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let long = "word ".repeat(100);
+    let tries = (0..4).map(|_| notify(&state, from(LEAD, &long)));
+    for answer in futures_util::future::join_all(tries).await {
+        let result = &answer["result"];
+        assert_eq!(result["status"], "not_delivered", "{answer}");
+        assert_eq!(result["kept"], Value::Null, "{answer}");
+        assert_eq!(result["notKept"], "store_unavailable", "{answer}");
+        assert_eq!(result["desktop"]["reason"], "not_kept", "{answer}");
+        assert_eq!(result["phone"]["reason"], "not_kept", "{answer}");
+    }
+    // Four charged would have spent the three it may send at once.
+    let short = notify(&state, from(LEAD, "the build is green")).await;
+    let result = &short["result"];
+    assert_eq!(result["kept"], Value::Null, "{short}");
+    assert_ne!(result["status"], "rate_limited", "{short}");
+    assert_eq!(result["shown"], "the build is green");
+    let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
+    assert!(day.contains("\"count\":1"), "{day}");
+}
+
+/// The person writes to an agent first with one request, which this backend
+/// answers from its own records: the same conversation each time, and the
+/// one the agent's notices are kept in. An agent it does not run is refused.
+/// Once the agent is removed, the list still names it, by the name it last
+/// had, and says it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_opens_an_agents_conversation_which_stays_once_it_is_gone() {
+    let (_root, state) = hosting().await;
+    let (chat, _) = chat_coordinator(&state).await;
+    let agent = chat.binding.agent_id.to_string();
+    let open = |agent: &str| json!({ "schemaVersion": 1, "agentId": agent });
+
+    let opened = personal(&state, "team.personal_open", open(&agent))
+        .await
+        .unwrap();
+    let conversation = opened["conversation"].clone();
+    assert!(conversation.is_string(), "{opened}");
+    assert!(opened["principal"].is_string(), "{opened}");
+    let again = personal(&state, "team.personal_open", open(&agent))
+        .await
+        .unwrap();
+    assert_eq!(again, opened);
+    for unknown in ["agent-elsewhere", "Not:An:Agent"] {
+        let refused = personal(&state, "team.personal_open", open(unknown)).await;
+        assert_eq!(code(refused), "team_agent_unknown", "{unknown}");
+    }
+    // Opened, and nothing said yet: it is not listed.
+    assert_eq!(recent(&state).await["items"], json!([]));
+
+    let answer = notify(&state, from(&agent, "Which one?")).await;
+    assert_eq!(answer["result"]["kept"]["conversation"], conversation);
+    let page = recent(&state).await;
+    let party = &page["items"][0]["with"][0];
+    assert_eq!(party["agentId"], agent.as_str(), "{page}");
+    assert_eq!(party["name"], "Chat coordinator");
+    assert_eq!(party["here"], true);
+
+    let close = chat.stop(&state).await;
+    let intent = state
+        .store
+        .agent_runtime_close(&close)
+        .await
+        .unwrap()
+        .unwrap()
+        .intent;
+    let plan = dure_app::AgentRuntimeRemovalPlanV1 {
+        checkout: None,
+        managed_roots: Vec::new(),
+    };
+    state
+        .store
+        .admit_agent_runtime_removal(&intent, &plan)
+        .await
+        .unwrap();
+    let page = recent(&state).await;
+    let party = &page["items"][0]["with"][0];
+    assert_eq!(party["here"], false, "{page}");
+    assert_eq!(party["name"], "Chat coordinator", "its last name stays");
+    let refused = personal(&state, "team.personal_open", open(&agent)).await;
+    assert_eq!(code(refused), "team_agent_unknown");
+}

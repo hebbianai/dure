@@ -70,7 +70,9 @@ mod live_states;
 mod local_box;
 mod mutes;
 pub(crate) mod notices;
+mod personal_direct;
 pub(crate) mod personal_ops;
+mod personal_phones;
 pub(crate) mod personal_route;
 mod reads;
 mod recorded_conversations;
@@ -1527,6 +1529,11 @@ impl PhoneHubService {
         let reads = Arc::clone(&own_chats);
         // And holds their mutes.
         let mutes = Arc::clone(&own_chats);
+        // And keeps what they say to the person.
+        let personal = Arc::new(personal_phones::PersonalPhones::new(
+            Arc::clone(&own_chats),
+            Arc::clone(&hosting.personal),
+        ));
         let chats = Arc::new(ChatsByProfile::new(
             Arc::clone(&own_chats),
             Arc::clone(&screen.link),
@@ -1589,6 +1596,12 @@ impl PhoneHubService {
         // Dark until `notices.v1`: a phone's question reads as unknown.
         let services = if self.notices.on() {
             services.keeping_notices(Arc::clone(&self.notices.store))
+        } else {
+            services
+        };
+        // Dark until this backend keeps what its agents say to the person.
+        let services = if personal_phones::kept() {
+            services.serving_personal(personal)
         } else {
             services
         };

@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod admission;
+pub mod ask;
 pub mod audit;
 pub mod conversation;
 pub mod file;

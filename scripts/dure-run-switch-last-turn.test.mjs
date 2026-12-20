@@ -4,7 +4,8 @@ import { collectRunsCommand, formatRunsCommand } from "../cli/lib/runs-command.m
 import { runOf, runtimeOf, sendBackend, sessionRow, SHOW } from "./fixtures/send-backend.mjs";
 
 // An account switch keeps the conversation, not the work its last turn failed
-// on (#2676): the switch says so and names the command that continues it.
+// on (#2676): the switch says so and names the command that continues it,
+// unless the backend told the new session to continue (#2790).
 
 const AGENTS = {
   chat: { agentId: "agent-chat", interactionProfile: "structured_protocol" },
@@ -15,16 +16,20 @@ const NOT_RESENT = "and the switch does not send its last turn again.";
 const LIMIT = `This Agent stopped at its provider's limit, ${NOT_RESENT}`;
 const TEXT = "You were stopped before you could go on; continue any work you have not finished.";
 /** The command that continues `agentId`'s work, as a person runs it. */
-const continueLine = (agentId, backendId = "local") =>
-  `After the switch, continue it with: dure send --backend ${backendId} ${agentId} '${TEXT}'`;
+const sendLine = (agentId, backendId = "local") => `dure send --backend ${backendId} ${agentId} '${TEXT}'`;
+const continueLine = (agentId, backendId = "local") => `After the switch, continue it with: ${sendLine(agentId, backendId)}`;
+/** Before a switch to a Terminal session lands, only the backend knows
+ * whether it tells the new session to continue. */
+const unlessContinued = (agentId) => "This Agent stopped at its provider's limit.\n" +
+  `If the switch does not tell its new session to continue, continue it with: ${sendLine(agentId)}`;
 /** How a Terminal's Host reports a turn that failed for `reason`. */
 const failedState = (reason) => ({ attention: "error", attention_id: "error-1", turn_failure: reason });
 
 /** A backend with one Run, `worker`, in Chat or a terminal, whose last turn
  * failed for `failure` (null when it did not fail); a Terminal's Host reports
  * it as `hostState`. It runs on `account`, and each Apply is refused with the
- * next of `transitions`, then admitted. */
-function worker(mode, failure, { transitions = [], answers = {}, account = WORK, hostState = failedState } = {}) {
+ * next of `transitions`, then admitted with a receipt that also says `told`. */
+function worker(mode, failure, { transitions = [], answers = {}, account = WORK, hostState = failedState, told = {} } = {}) {
   const { agentId, ...agent } = AGENTS[mode];
   const turn = { failure };
   const runtime = (selection = {}) => {
@@ -46,7 +51,7 @@ function worker(mode, failure, { transitions = [], answers = {}, account = WORK,
           source: "provider_event", turn_completed_count: "0",
           ...(turn.failure ? hostState(turn.failure) : {}) } } }),
       "agent_runtime.transition": ({ body }) => transitions.shift() ?? { schemaVersion: 1,
-        receipt: runtime({ selectionRevision: 2, executionProfile: body.targetExecutionProfile }).receipt },
+        receipt: runtime({ selectionRevision: 2, executionProfile: body.targetExecutionProfile, ...told }).receipt },
       ...answers,
     },
   });
@@ -61,10 +66,12 @@ describe("an account switch after a failed turn", () => {
     const f = worker(mode, "rate_limit");
     const { agentId } = AGENTS[mode];
     const lastTurnFailure = { reason: "rate_limit", continueWith: ["send", "--backend", "local", agentId, TEXT] };
-    for (const [confirmRestart, state] of [[false, "preview"], [true, "completed"]]) {
+    const completed = `${LIMIT}\n${continueLine(agentId)}`;
+    for (const [confirmRestart, state, lines] of [[false, "preview", mode === "terminal" ? unlessContinued(agentId) : completed],
+      [true, "completed", completed]]) {
       const report = await f.switchAccount({ confirmRestart });
       expect(report).toMatchObject({ ok: true, accountSwitch: { state, lastTurnFailure } });
-      expect(formatRunsCommand(report)).toContain(`${LIMIT}\n${continueLine(agentId)}`);
+      expect(formatRunsCommand(report)).toContain(lines);
     }
     // It only says so: the switch itself sends nothing.
     expect(f.writes()).toEqual([]);
@@ -122,6 +129,23 @@ describe("an account switch after a failed turn", () => {
     const report = await f.switchAccount({ confirmRestart: true });
     expect(report.accountSwitch.state).toBe("waiting");
     expect(formatRunsCommand(report)).toContain(`${LIMIT}\n${continueLine("agent-chat")}`);
+  });
+
+  it("says that the new session continues a terminal agent's work when the backend told it to", async () => {
+    for (const read of ["rate_limit", null]) {
+      const f = worker("terminal", read, { told: { continuesTurnStoppedBy: "rate_limit" } });
+      const report = await f.switchAccount({ confirmRestart: true });
+      // The receipt says what the backend did, also when the Host could not be read.
+      expect(report.accountSwitch).toMatchObject({ state: "completed", lastTurnFailure: { reason: "rate_limit",
+        continued: true, continueWith: ["send", "--backend", "local", "agent-terminal", TEXT] } });
+      // It says what the backend sent, not that the provider took it, so the command stays.
+      expect(formatRunsCommand(report)).toContain(
+        "This Agent stopped at its provider's limit, and the switch told its new session to continue its work.\n" +
+        `If it does not go on, continue it with: ${sendLine("agent-terminal")}`);
+      expect(formatRunsCommand(report)).not.toContain(NOT_RESENT);
+      // The switch itself sends nothing.
+      expect(f.writes()).toEqual([]);
+    }
   });
 
   it.each(Object.keys(AGENTS))("never waits long for a %s agent's failure, and Ctrl-C ends the read", async (mode) => {
