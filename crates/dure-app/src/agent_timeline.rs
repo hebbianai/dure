@@ -947,8 +947,11 @@ pub enum AgentTimelineMutationV1 {
     /// A turn its provider began by itself, such as Claude's on what a
     /// background task returned. The store appends `item`, a `TurnStarted`
     /// lifecycle row naming the turn and its client message, unless a turn
-    /// is active: a prompt's turn that began a moment earlier then holds the
-    /// provider's, and that turn's end is the one recorded.
+    /// is active: a prompt's turn that began a moment earlier then holds what
+    /// the provider says. A provider that took the prompt into its own turn
+    /// ends that turn as the prompt's. One that had already ended its own
+    /// turn before the prompt reached it records that end inside the
+    /// prompt's turn, which stays active until its own end.
     StartTurn {
         item: AgentTimelineItemDraftV1,
     },

@@ -513,7 +513,7 @@ async fn a_chat_row_carries_the_background_work_its_provider_reports() {
     ));
     for (provider, activity, shown) in [
         (reports(Some(true)), "working", Some(true)),
-        (own_turn, "working", Some(true)),
+        (own_turn, "working", None),
         (reports(Some(false)), "waiting", Some(false)),
         (reports(None), "waiting", None),
         (ProviderActivity::Reports(None), "waiting", None),

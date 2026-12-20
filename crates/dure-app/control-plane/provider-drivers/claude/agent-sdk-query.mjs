@@ -999,14 +999,26 @@ export function createClaudeAgentSdkQueryFactory({
 		// listed them. The level is per process: this query's process starts
 		// with none, and every membership change replaces the whole set.
 		let backgroundTaskCount = 0;
-		// A background task reported back to Claude at rest, and Claude has
-		// not begun its turn on the report yet: until it does, the task still
-		// counts as running, so the agent never reads waiting in between
-		// (#2836). A report that begins no turn counts for the grace at most.
+		// A background task reported back to Claude, and Claude has not begun
+		// a turn on the report yet: until it does, the task still counts as
+		// running, so the agent never reads waiting in between (#2836). Claude
+		// begins that turn at once at rest, or right after the turn the report
+		// came in, so the grace runs from then. A report that begins no turn,
+		// or that Claude took into the running turn, counts for the grace at
+		// most. Null while the turn the report came in runs.
 		let reportedTask;
 		const settleReportedTask = () => {
 			clearTimeout(reportedTask);
 			reportedTask = undefined;
+		};
+		const holdReportedTask = () => {
+			settleReportedTask();
+			if (activeTurn) {
+				reportedTask = null;
+				return;
+			}
+			reportedTask = setTimeout(settleReportedTask, reportedTaskGraceMs);
+			reportedTask.unref?.();
 		};
 		// What set off the compaction whose summary comes next: Claude
 		// streams the boundary, then the summary as a synthetic user message.
@@ -1147,15 +1159,8 @@ export function createClaudeAgentSdkQueryFactory({
 				}
 				return;
 			}
-			if (
-				message.type === "system" &&
-				message.subtype === "task_notification" &&
-				!activeTurn &&
-				promptSent
-			) {
-				settleReportedTask();
-				reportedTask = setTimeout(settleReportedTask, reportedTaskGraceMs);
-				reportedTask.unref?.();
+			if (message.type === "system" && message.subtype === "task_notification" && promptSent) {
+				holdReportedTask();
 			}
 			if (message.type === "system" && message.subtype === "background_tasks_changed") {
 				// Replace, never pair task_started/task_notification edges: a
@@ -1368,6 +1373,7 @@ export function createClaudeAgentSdkQueryFactory({
 					return;
 				}
 				activeTurn = undefined;
+				if (reportedTask !== undefined) holdReportedTask();
 				emit("provider_turn_result", summary);
 				if (summary.isError) {
 					turn.reject(

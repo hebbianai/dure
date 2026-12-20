@@ -1263,6 +1263,56 @@ test("a task's report at rest counts as work until Claude's turn on it begins", 
 	await controller.close();
 });
 
+test("a task's report during a turn counts as work from that turn's end until Claude's turn on it begins", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	let output;
+	let prompt;
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (stream, inputs) => {
+			output = stream;
+			prompt = inputs.at(-1).uuid;
+			stream.push(commandLifecycle(prompt, "queued"));
+			stream.push(commandLifecycle(prompt, "started"));
+			stream.push(backgroundLevel(1));
+		}),
+		{ reportedTaskGraceMs: 50 },
+	);
+	const reported = () =>
+		observed.events.filter(({ payload }) => payload?.subtype === "task_notification").length;
+	// The task ends after the turn's last tool call: Claude reports it while
+	// it writes the turn's answer.
+	const reportDuring = async (clientMessageId) => {
+		const turn = controller.startTurn({ clientMessageId, input: "build" });
+		await waitForCondition(() => controller.backgroundTaskCount() === 1);
+		const before = reported();
+		output.push(taskReport());
+		output.push(backgroundLevel(0));
+		await waitForCondition(() => reported() === before + 1);
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		pushAssistantMessage(output, { delta: "the build runs", providerMessageId: "message-1" });
+		output.push(successResult(prompt, "the build runs"));
+		await turn;
+	};
+
+	// Claude begins a turn on the report right after that turn.
+	await reportDuring("turn-report-message-1");
+	assert.equal(controller.backgroundTaskCount(), 1, "the grace runs from the turn's end");
+	pushOwnTurn(output, prepared, "the build passed");
+	await waitForCondition(() => observed.ownTurns[0]?.outcome !== undefined);
+	assert.equal(controller.backgroundTaskCount(), 0);
+
+	// A report Claude took into the turn counts for the grace after it.
+	await reportDuring("turn-report-message-2");
+	assert.equal(controller.backgroundTaskCount(), 1);
+	await waitForCondition(() => controller.backgroundTaskCount() === 0);
+	assert.equal(observed.ownTurns.length, 1);
+	assert.deepEqual(observed.terminals, []);
+	await controller.close();
+});
+
 test("Claude's own turn after its shell changed directory leaves the Query open", async () => {
 	const prepared = binding();
 	const observed = observations(prepared);
