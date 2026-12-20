@@ -2366,3 +2366,19 @@ CREATE TABLE IF NOT EXISTS provider_credential_profile_names (
 
 -- step 86 -> 87 (oldest reader 53, oldest writer 53)
 ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn_json TEXT;
+
+-- step 87 -> 88 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS remote_servers (
+    profile_id TEXT PRIMARY KEY NOT NULL,
+    server_id TEXT NOT NULL,
+    destination_json TEXT NOT NULL,
+    host_key_pin TEXT NOT NULL,
+    recorded_at_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS remote_manager_choices (
+    server_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    manager_agent_id TEXT NOT NULL,
+    chosen_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, agent_id)
+);

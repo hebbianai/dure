@@ -58,18 +58,51 @@ export function withReportedAgentManagerLinks<A extends ManagerLinkedAgent>(
 	return changed ? next : agents;
 }
 
-/** These Agents without the choice of those named, which their backend
- * refused to hold; the same array when none of them records one. */
-export function withoutAgentManagerChoices<A extends ManagerLinkedAgent>(
-	agents: readonly A[],
-	agentIds: ReadonlySet<string>,
-): readonly A[] {
-	if (!agents.some((agent) => agentIds.has(agent.id) && agent.managerChoice)) {
-		return agents;
-	}
-	return agents.map((agent) => {
-		if (!agentIds.has(agent.id) || !agent.managerChoice) return agent;
-		const { managerChoice: _dropped, ...rest } = agent;
-		return rest as A;
-	});
+/** The facts of `link` whose manager passes `test`: the Agent it names, if it
+ * names one. */
+function factsWhere(
+	link: AgentManagerLinkV1 | undefined,
+	test: (managerId: string | undefined) => boolean,
+): AgentManagerLinkV1 {
+	const { runParent, managerChoice } = link ?? {};
+	const started =
+		runParent &&
+		("agentId" in runParent ? runParent.agentId : runParent.leadAgentId);
+	const chosen =
+		managerChoice && "agentId" in managerChoice
+			? managerChoice.agentId
+			: undefined;
+	return {
+		...(runParent && test(started) ? { runParent } : {}),
+		...(managerChoice && test(chosen) ? { managerChoice } : {}),
+	};
+}
+
+/** The link of an Agent a server runs (#2823). What this computer's backend
+ * recorded of it (`here`) stands over what the server says, whose word never
+ * puts it under an agent that runs elsewhere (`elsewhere`): the server can
+ * only mean one of its own with the same ID. Until this computer's backend
+ * answered, the Agent stays under the one of this computer's it is shown
+ * under. */
+export function serverAgentManagerLink(
+	agent: ManagerLinkedAgent,
+	server: AgentManagerLinkV1 | undefined,
+	here: AgentManagerLinkV1 | "unanswered" | undefined,
+	elsewhere: (managerId: string) => boolean,
+): AgentManagerLinkV1 {
+	const runsElsewhere = (managerId: string | undefined) =>
+		managerId !== undefined && elsewhere(managerId);
+	return {
+		...factsWhere(server, (managerId) => !runsElsewhere(managerId)),
+		...(here === "unanswered" ? factsWhere(agent, runsElsewhere) : here),
+	};
+}
+
+/** `facts` with this choice, or without one. */
+export function withManagerChoice<T extends AgentManagerLinkV1>(
+	facts: T,
+	managerChoice: AgentManagerChoiceV1 | undefined,
+): T {
+	const { managerChoice: _replaced, ...rest } = facts;
+	return (managerChoice ? { ...rest, managerChoice } : rest) as T;
 }

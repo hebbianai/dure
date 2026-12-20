@@ -1,5 +1,10 @@
 use tokio::time::Duration;
 
+use dure_backend_client::test_support::{local_profile, remote_profile, replace_catalog_profiles};
+
+use super::client_link_tests::{
+    GPU, HOST, HOST_KEY, OTHER_KEY, pin_keys, pinned, profiles_on_two_hosts, record_removals,
+};
 use super::*;
 use crate::agent_change_feed::AgentChangeEvent;
 
@@ -357,4 +362,257 @@ async fn crossing_moves_sent_at_once_never_store_a_loop() {
         backend_error_body(refusal)["code"],
         json!("agent_manager_manager_below")
     );
+}
+
+/// The links this computer keeps of `agent_ids`, which run on the server
+/// `profile` reaches.
+pub(super) async fn server_links(state: &ServiceState, profile: &str, agent_ids: &[&str]) -> Value {
+    let body = json!({ "schemaVersion": 1, "profileId": profile, "agentIds": agent_ids });
+    let read = manager_request(state, "agent_manager.links", body).await;
+    read.unwrap()["links"].clone()
+}
+
+async fn move_on_server(
+    state: &ServiceState,
+    profile: &str,
+    agent_id: &str,
+    choice: Value,
+) -> Result<Value, BackendDispatchError> {
+    manager_request(
+        state,
+        "agent_manager.choose",
+        json!({
+            "schemaVersion": 1,
+            "profileId": profile,
+            "agentIds": [agent_id],
+            "managerChoice": choice,
+        }),
+    )
+    .await
+}
+
+/// Whether this computer has the server's agent `worker` under its own agent
+/// `lead`, by `profile`.
+async fn nested(state: &ServiceState, profile: &str) -> bool {
+    let links = server_links(state, profile, &["worker"]).await;
+    let lead = json!([{ "agentId": "worker", "managerChoice": { "agentId": "lead" } }]);
+    assert!(links == lead || links == json!([]), "{links}");
+    links == lead
+}
+
+async fn nest(state: &ServiceState, profile: &str) {
+    move_on_server(state, profile, "worker", json!({ "agentId": "lead" }))
+        .await
+        .unwrap();
+}
+
+const HOME: &str = "/tmp/d.1000/b.aaaaaaaaaaaaaaaa";
+
+/// `remote-a` and `remote-b`, two hosts' profiles, pinned to a backend of
+/// `home` each as `[generation of a, generation of b]`.
+fn pin_servers(state: &ServiceState, home: &str, [a, b]: [&str; 2]) {
+    let mut other = remote_profile("remote-b", false);
+    other["transport"]["host"] = json!(GPU);
+    // Every backend names itself alike.
+    let profile = |mut profile: Value, generation: &str| {
+        profile["expected"]["backendId"] = json!("dure-local");
+        pinned(profile, home, generation)
+    };
+    replace_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            profile(remote_profile("remote-a", false), a),
+            profile(other, b),
+        ],
+    );
+}
+
+/// This computer with an agent `lead`, and two servers' profiles.
+async fn with_servers() -> (tempfile::TempDir, ServiceState) {
+    let (root, state, _, _) = fixture(Vec::new()).await;
+    known_agent(&state, "lead", "project-one").await;
+    profiles_on_two_hosts(&state);
+    (root, state)
+}
+
+/// Issue #2823: an agent of a server goes under one of this computer's and
+/// out again, by this computer's record, which its clients are told of. The
+/// manager has to be an agent here, and the server keeps its own top level.
+#[tokio::test]
+async fn an_agent_of_a_server_goes_under_one_of_this_computers() {
+    let (_root, state) = with_servers().await;
+    let mut changes = state
+        .agent_manager_changes
+        .feed_with_coalesce(Duration::ZERO);
+    let moved = move_on_server(&state, "remote-a", "worker", json!({ "agentId": "lead" }));
+    assert_eq!(
+        moved.await.unwrap(),
+        json!({
+            "schemaVersion": 1,
+            "managerChoice": { "agentId": "lead" },
+            "agents": [{ "agentId": "worker", "changed": true }],
+        })
+    );
+    let worker = AgentChangeEvent::Changed(vec![AgentIdV1::new("worker").unwrap()]);
+    assert_eq!(changes.next().await.unwrap(), worker);
+    assert!(nested(&state, "remote-a").await && !nested(&state, "remote-b").await);
+
+    for (choice, code) in [
+        (
+            json!({ "agentId": "nobody-here" }),
+            "agent_manager_manager_not_found",
+        ),
+        (json!({ "topLevel": true }), "agent_manager_request_invalid"),
+    ] {
+        let refusal = refused(move_on_server(&state, "remote-a", "worker", choice).await);
+        assert_eq!(refusal, code);
+    }
+    for (profile, code) in [
+        ("local", "client_link_profile_not_remote"),
+        ("nowhere", "client_link_profile_unavailable"),
+    ] {
+        let choice = json!({ "agentId": "lead" });
+        assert_eq!(
+            refused(move_on_server(&state, profile, "worker", choice).await),
+            code
+        );
+    }
+    assert!(nested(&state, "remote-a").await);
+
+    for changed in [true, false] {
+        let back = move_on_server(&state, "remote-a", "worker", json!({ "runParent": true }));
+        assert_eq!(back.await.unwrap()["agents"][0]["changed"], changed);
+    }
+    assert!(!nested(&state, "remote-a").await);
+}
+
+/// A server can have an agent with the ID of one here: what is recorded of
+/// the one changes nothing of the other.
+#[tokio::test]
+async fn a_servers_agent_with_an_id_of_this_computers_changes_nothing_here() {
+    let (_root, state) = with_servers().await;
+    known_agent(&state, "worker", "project-one").await;
+    choose(&state, &["worker"], json!({ "topLevel": true }))
+        .await
+        .unwrap();
+    nest(&state, "remote-a").await;
+    let here = async || {
+        let body = json!({ "schemaVersion": 1, "agentIds": ["worker"] });
+        let read = manager_request(&state, "agent_manager.links", body).await;
+        read.unwrap()["links"].clone()
+    };
+    let top = json!([{ "agentId": "worker", "managerChoice": { "topLevel": true } }]);
+    assert_eq!(here().await, top);
+    let worker = AgentIdV1::new("worker").unwrap();
+    let manager = crate::agent_manager::manager_of(&state.store, &worker).await;
+    assert_eq!(manager.unwrap(), None);
+    choose(&state, &["worker"], json!({ "runParent": true }))
+        .await
+        .unwrap();
+    assert!(nested(&state, "remote-a").await);
+}
+
+/// An update serves a new generation at a socket of its own name, and the
+/// profile is pinned to that: it keeps the server's ID and what is under it.
+/// Pointed at another Dure home or host, or pinning another key, it loses
+/// both, also once it points back.
+#[tokio::test]
+async fn a_move_outlives_an_update_of_the_server_and_no_other_move_of_its_profile() {
+    let (_root, state) = with_servers().await;
+    let generation = || random_generation().unwrap();
+    let (before, after, other) = (generation(), generation(), generation());
+    let server_id = async || {
+        let servers = state.store.remote_servers().await.unwrap();
+        servers.first().map(|server| server.server_id.clone())
+    };
+    pin_servers(&state, HOME, [&before, &other]);
+    for elsewhere in ["another home", "another key", "another host"] {
+        nest(&state, "remote-a").await;
+        let first = server_id().await;
+        pin_servers(&state, HOME, [&after, &other]);
+        assert!(nested(&state, "remote-a").await, "{elsewhere}");
+        assert_eq!(server_id().await, first);
+        match elsewhere {
+            "another home" => {
+                let home = "/tmp/d.1000/b.bbbbbbbbbbbbbbbb";
+                pin_servers(&state, home, [&after, &other]);
+            }
+            "another key" => pin_keys(&state, "remote-a", HOST, &[OTHER_KEY]),
+            _ => {
+                let mut moved = remote_profile("remote-a", false);
+                moved["transport"]["host"] = json!("other.example.test");
+                replace_catalog_profiles(&state.home, vec![moved]);
+            }
+        }
+        assert!(!nested(&state, "remote-a").await, "{elsewhere}");
+        assert_eq!(server_id().await, None);
+        pin_keys(&state, "remote-a", HOST, &[HOST_KEY]);
+        pin_servers(&state, HOME, [&before, &other]);
+        assert!(!nested(&state, "remote-a").await, "{elsewhere}");
+    }
+}
+
+/// A profile that was removed and added again, pointing where it did, has
+/// none of what was kept for it, whether this backend ran meanwhile or not.
+#[tokio::test]
+async fn a_removed_profile_takes_its_moves_along() {
+    let (_root, state) = with_servers().await;
+    nest(&state, "remote-a").await;
+    record_removals(&state.home, &["remote-a"]);
+    assert!(!nested(&state, "remote-a").await);
+    assert_eq!(state.store.remote_servers().await.unwrap(), []);
+}
+
+/// Two profiles of one backend show the same moves. They are of one only when
+/// each's server proves itself to the other and serves it: not two Dure homes
+/// of one account, and not where one pins a key the other doesn't.
+#[tokio::test]
+async fn profiles_of_one_server_share_its_moves() {
+    const BOTH: [(&str, &str); 2] = [HOST_KEY, OTHER_KEY];
+    let one = random_generation().unwrap();
+    let two = random_generation().unwrap();
+    for (generations, keys, shared) in [
+        ([&one, &one], &BOTH[..1], true),
+        ([&one, &two], &BOTH[..1], false),
+        ([&one, &one], &BOTH[1..], false),
+        ([&one, &one], &BOTH[..], false),
+    ] {
+        let (_root, state) = with_servers().await;
+        pin_keys(&state, "remote-b", GPU, keys);
+        pin_servers(&state, HOME, [&generations[0][..], &generations[1][..]]);
+        nest(&state, "remote-a").await;
+        assert_eq!(nested(&state, "remote-b").await, shared);
+        // A move by the second profile joins the ID or makes another, and the
+        // first's is left as it was.
+        move_on_server(&state, "remote-b", "other", json!({ "agentId": "lead" }))
+            .await
+            .unwrap();
+        let servers = state.store.remote_servers().await.unwrap();
+        assert_eq!(servers[0].server_id == servers[1].server_id, shared);
+        assert!(nested(&state, "remote-a").await);
+        // It stays with the profile that is left, which one added again for
+        // the same server joins, and goes with the last of them.
+        if shared {
+            record_removals(&state.home, &["remote-a"]);
+            assert!(nested(&state, "remote-a").await && nested(&state, "remote-b").await);
+            record_removals(&state.home, &["remote-a", "remote-b"]);
+            assert!(!nested(&state, "remote-a").await && !nested(&state, "remote-b").await);
+            assert_eq!(state.store.remote_servers().await.unwrap(), []);
+        }
+    }
+}
+
+/// An app of the version before asks this backend for the recorded Runs by
+/// an operation that is gone. It reads that refusal as a backend that keeps
+/// none, and leaves each nested Run where it last showed it (#2823).
+#[tokio::test]
+async fn an_app_of_the_version_before_is_told_the_old_read_is_unsupported() {
+    let (_root, state) = with_servers().await;
+    let mut wire = orchestration_backend_request(&state, "client_link.runs", "", Value::Null);
+    wire.operation = "client_link.runs".into();
+    wire.expected.required_capabilities = vec!["client_link.v1".into()];
+    wire.body = json!({ "schemaVersion": 1, "agentIds": ["worker"] });
+    let refusal = dispatch(&state, &wire).await;
+    assert_eq!(refused(refusal), "backend_operation_unsupported");
 }

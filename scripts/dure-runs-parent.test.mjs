@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { AGENT_MANAGER_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
+import { AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 
@@ -174,5 +174,68 @@ describe("dure runs parent", () => {
     const { report } = await runsParent(args, fixture);
     expect(report).toMatchObject({ ok: false, error: { code: "runs_request_invalid" } });
     expect(fixture.requestBackend).not.toHaveBeenCalled();
+  });
+});
+
+describe("dure runs parent for an agent of a server", () => {
+  const placed = (entry, backendProfileId) =>
+    ({ ...entry, interactionProfile: { kind: "structured_protocol", backendProfileId } });
+  const registry = { state: "available", agents: [
+    placed(agent("agent-here", "lead-here", "dure"), "local"),
+    placed(agent("agent-there", "lead-there", "dure-server"), "build-box"),
+    placed(agent("agent-w1", "worker", "dure-server"), "build-box"),
+  ] };
+  const server = { profile: { id: "build-box", transport: { kind: "ssh" },
+    expected: { capabilities: [AGENT_MANAGER_CAPABILITY] } } };
+
+  /** Who was asked to record what, with this computer's backend declaring
+   * `capabilities`, or missing when there is none. */
+  async function move(args, { capabilities = [AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY],
+    here = { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } } }, on = server,
+    unchanged } = {}) {
+    const requestBackend = vi.fn(async (profile, { body }) => ({ result: { schemaVersion: 1,
+      managerChoice: body.managerChoice,
+      agents: body.agentIds.map((agentId) => ({ agentId, changed: profile.id !== unchanged })) } }));
+    const opts = parseRunsOptions(["parent", "worker", ...args]);
+    const report = await collectRunsCommand({ opts, resolveBackend: async () => on,
+      resolveAppBackend: async () => here, requestBackend, loadRegistry: () => registry });
+    return { report, asked: requestBackend.mock.calls.map(([profile, { body, requiredCapabilities }]) =>
+      [profile.id, requiredCapabilities, body.profileId, body.managerChoice]) };
+  }
+  const letGo = ["local", [AGENT_MANAGER_SERVERS_CAPABILITY], "build-box", { runParent: true }];
+
+  it("goes under an agent of this computer by this computer's record alone", async () => {
+    const { report, asked } = await move(["--parent", "lead-here"]);
+    expect(asked).toEqual([["local", [AGENT_MANAGER_SERVERS_CAPABILITY], "build-box", { agentId: "agent-here" }]]);
+    expect(report).toMatchObject({ ok: true, agents: [{ agentId: "agent-w1", changed: true }] });
+    expect(formatRunsCommand(report)).toContain("worker: now under lead-here");
+    // The server isn't asked, so it may be too old to record a move itself.
+    const old = { profile: { ...server.profile, expected: { capabilities: [] } } };
+    expect((await move(["--parent", "lead-here"], { on: old })).report.ok).toBe(true);
+  });
+
+  it("is let go of here when it goes anywhere on its server", async () => {
+    for (const [args, choice] of [
+      [["--parent", "lead-there"], { agentId: "agent-there" }],
+      [["--no-parent"], { topLevel: true }],
+      [["--run-parent"], { runParent: true }],
+    ]) {
+      const { report, asked } = await move(args, { unchanged: "build-box" });
+      expect(asked).toEqual([["build-box", [AGENT_MANAGER_CAPABILITY], undefined, choice], letGo]);
+      // The server already had it there, but it was shown under one here.
+      expect(report.agents[0].changed).toBe(true);
+    }
+  });
+
+  it("moves on its server as before where this computer has no such record", async () => {
+    for (const older of [{ capabilities: [AGENT_MANAGER_CAPABILITY] }, { here: { error: new Error("no backend") } }]) {
+      const { report, asked } = await move(["--no-parent"], older);
+      expect(report.ok).toBe(true);
+      expect(asked.map(([backend]) => backend)).toEqual(["build-box"]);
+    }
+    const { report, asked } = await move(["--parent", "lead-here"], { capabilities: [AGENT_MANAGER_CAPABILITY] });
+    expect(asked).toEqual([]);
+    expect(report).toMatchObject({ ok: false, error: { code: "backend_capability_missing",
+      message: expect.stringContaining("Backend local can't record") } });
   });
 });

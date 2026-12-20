@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	type AgentManagerLinkV1,
-	withoutAgentManagerChoices,
 	withReportedAgentManagerLinks,
 } from "@/lib/agents/relations/agentManagerLink";
 import { managedAgentFixture } from "@/test/agentFixtures";
@@ -42,15 +41,5 @@ describe("withReportedAgentManagerLinks", () => {
 		expect(next[2]).toEqual({ ...unreported, runParent: session });
 		expect(withReportedAgentManagerLinks(next, reported)).toBe(next);
 		expect(withReportedAgentManagerLinks(agents, new Map())).toBe(agents);
-	});
-
-	it("drops only the named choices", () => {
-		const chosen = agent("work-1", { managerChoice: { topLevel: true } });
-		const other = agent("work-2", { managerChoice: { agentId: "work-1" } });
-		const agents = [chosen, other];
-		const next = withoutAgentManagerChoices(agents, new Set(["work-1"]));
-		expect(next[0]).not.toHaveProperty("managerChoice");
-		expect(next[1]).toBe(other);
-		expect(withoutAgentManagerChoices(next, new Set(["work-1"]))).toBe(next);
 	});
 });

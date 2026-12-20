@@ -6,6 +6,7 @@ import {
 import { useNowTick } from "@/components/spaces/useNowTick";
 import {
 	ContextMenuItem,
+	ContextMenuLabel,
 	ContextMenuRadioGroup,
 	ContextMenuRadioItem,
 	ContextMenuSeparator,
@@ -23,9 +24,10 @@ import { formatRelativeAge } from "@/lib/ui/relativeAge";
  * project, at the top level, or back under the parent each one's Run
  * recorded, all in one change: the person names both sides, and the backend
  * that runs them records it. Likely managers come first; a manager they all
- * share carries the one-of-N mark. Mount it in the menu's content, which
- * Radix mounts only while the menu is open, so a list of rows pays nothing
- * until a right-click. */
+ * share carries the one-of-N mark. A server's agents can also go under this
+ * computer's, which only changes where they are listed, and the menu says so.
+ * Mount it in the menu's content, which Radix mounts only while the menu is
+ * open, so a list of rows pays nothing until a right-click. */
 export function AgentManagerMenuItems({
 	agentIds,
 	onMoved,
@@ -34,7 +36,7 @@ export function AgentManagerMenuItems({
 	/** After the agents moved. */
 	onMoved?: () => void;
 }) {
-	const { moving, manager, topLevel, overridden, likely, rest } =
+	const { moving, manager, topLevel, overridden, likely, rest, here } =
 		useAgentManagerOptions(agentIds);
 	const now = useNowTick();
 	const many = moving.length > 1;
@@ -54,7 +56,9 @@ export function AgentManagerMenuItems({
 	return (
 		<>
 			<ContextMenuSub>
-				<ContextMenuSubTrigger disabled={likely.length + rest.length === 0}>
+				<ContextMenuSubTrigger
+					disabled={likely.length + rest.length + here.length === 0}
+				>
 					<span className="min-w-0 flex-1 truncate">
 						{many
 							? t("agents.manager.moveManyUnder", { n: moving.length })
@@ -72,6 +76,18 @@ export function AgentManagerMenuItems({
 						{likely.map(option)}
 						{likely.length > 0 && rest.length > 0 && <ContextMenuSeparator />}
 						{rest.map(option)}
+						{here.length > 0 && (
+							<>
+								{likely.length + rest.length > 0 && <ContextMenuSeparator />}
+								<ContextMenuLabel>
+									{t("common.backend.thisComputer")}
+									<span className="block font-normal text-muted-foreground">
+										{t("agents.manager.listedOnly")}
+									</span>
+								</ContextMenuLabel>
+								{here.map(option)}
+							</>
+						)}
 					</ContextMenuRadioGroup>
 				</ContextMenuSubContent>
 			</ContextMenuSub>

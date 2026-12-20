@@ -24,14 +24,15 @@ use dure_app::{
     AgentRuntimeTransitionRecordV1, AgentSpawnJournalEventBodyV1, AgentSpawnJournalReceiptV1,
     AgentStartTurnIntentV1, AgentTimelineCommitReceiptV1, AgentTimelineItemBodyV1,
     BrowserProfileSpecV1, ChildResultNoticeV1, ChildResultPolicyV1, ClientLinkConsentV1,
-    ClientLinkRelayConsentV1, ClientOutboxEntryV1, ClientViewPresentationV1,
-    GitCheckoutRemovalReceiptV1, OperationEventBodyV1, PluginApplyJournalEventBodyV2,
-    PluginApplyJournalReceiptV2, PluginNativeOwnershipLedgerEventBodyV2,
-    PluginNativeOwnershipReceiptV2, ProviderIdV1, ProviderLaunchDefaultV1,
-    ProviderLaunchDefaultsPutReceiptV1, ProviderLaunchDefaultsPutRequestV1,
-    ProviderLaunchFeatureIdV1, ProviderRecoveryPolicyV1, PullRequestEventV1, ScheduleRecordV1,
-    ScheduleRunTemplateV1, SessionCheckoutBindingV1, SessionCheckoutIdentityV1, WorkClaimRecordV1,
-    WorkflowPromptDeliveryEvidenceV1, WorkflowSessionGenerationV1, WorkflowSessionLaunchRequestV1,
+    ClientLinkDestinationV1, ClientLinkRelayConsentV1, ClientOutboxEntryV1,
+    ClientViewPresentationV1, GitCheckoutRemovalReceiptV1, OperationEventBodyV1,
+    PluginApplyJournalEventBodyV2, PluginApplyJournalReceiptV2,
+    PluginNativeOwnershipLedgerEventBodyV2, PluginNativeOwnershipReceiptV2, ProviderIdV1,
+    ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutReceiptV1,
+    ProviderLaunchDefaultsPutRequestV1, ProviderLaunchFeatureIdV1, ProviderRecoveryPolicyV1,
+    PullRequestEventV1, ScheduleRecordV1, ScheduleRunTemplateV1, SessionCheckoutBindingV1,
+    SessionCheckoutIdentityV1, WorkClaimRecordV1, WorkflowPromptDeliveryEvidenceV1,
+    WorkflowSessionGenerationV1, WorkflowSessionLaunchRequestV1,
 };
 use serde_json::Value;
 
@@ -180,6 +181,10 @@ const READS: &[(&str, Read)] = &[
     (
         "client_link_relay_consents.record_json",
         read::<ClientLinkRelayConsentV1>,
+    ),
+    (
+        "remote_servers.destination_json",
+        read::<ClientLinkDestinationV1>,
     ),
     (
         "client_outbox_entries.record_json",

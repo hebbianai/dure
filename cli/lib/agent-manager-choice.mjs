@@ -1,11 +1,14 @@
 // Each Agent's one manager link, as the backend that runs it keeps it
 // (#1288): where a person put it (`dure runs parent`, the Work view's Move
 // under) and the parent its Run recorded. `dure runs parent` records the
-// choice; `dure runs show` reads the link.
+// choice; `dure runs show` reads the link. Which of this computer's agents a
+// server's agent is under, only this computer's backend knows (#2823): it is
+// asked with the server's profile, and the server never is.
 import { randomUUID } from "node:crypto";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
-import { agentDisplayName } from "./client-registry.mjs";
+import { APP_BACKEND_ID } from "./app-control-location.mjs";
+import { agentDisplayName, agentPlacement, backendProfileId } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 import { exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
@@ -13,13 +16,15 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { registryAgent } from "./run-parent.mjs";
 
 export const AGENT_MANAGER_CAPABILITY = "agent_manager.v1";
+export const AGENT_MANAGER_SERVERS_CAPABILITY = "agent_manager.servers.v1";
 const CHOOSE_OPERATION = "agent_manager.choose";
 const LINKS_OPERATION = "agent_manager.links";
 
 /** What each of the backend's refusals means to the person who asked. */
 const REFUSALS = {
   agent_manager_agent_not_found: "An agent to move is not on this backend. Select the backend that runs it with --backend.",
-  agent_manager_manager_not_found: "The manager is not on this backend. A manager runs on the same backend as its agents.",
+  agent_manager_manager_not_found: "The manager is not on this backend. A manager runs on the same backend as its " +
+    "agents, or, for a server's agents, on this computer and in the app's Agent list.",
   agent_manager_manager_is_moving: "An agent can't be put under itself.",
   agent_manager_manager_below:
     "The manager is below an agent being moved, which would close a loop. Move the manager out from under it first.",
@@ -33,7 +38,28 @@ class AgentManagerError extends Error {
   }
 }
 
-const keepsManagerLinks = (backend) => backend?.profile?.expected?.capabilities?.includes(AGENT_MANAGER_CAPABILITY);
+const keeps = (backend, capability) => backend?.profile?.expected?.capabilities?.includes(capability);
+
+/** One request about Agents: to the backend that runs them, or, with the
+ * profile of their `server`, to this computer's. */
+async function managerRequest(operation, body, { backend, server, requestBackend }) {
+  const response = await requestBackend(backend.profile, {
+    requestId: randomUUID(),
+    operation,
+    requiredCapabilities: [server ? AGENT_MANAGER_SERVERS_CAPABILITY : AGENT_MANAGER_CAPABILITY],
+    body: { schemaVersion: 1, ...(server ? { profileId: server } : {}), ...body },
+  }, backend.transportOptions);
+  return response?.result;
+}
+
+/** This computer's backend as the one to ask about the Agents of a server's
+ * `backend`; undefined for Agents of its own, and where there is none that
+ * keeps such a record. */
+async function askedHere(backend, resolveAppBackend) {
+  const server = backendProfileId(backend);
+  const here = server === APP_BACKEND_ID ? undefined : await resolveAppBackend?.();
+  return keeps(here, AGENT_MANAGER_SERVERS_CAPABILITY) ? { backend: here, server } : undefined;
+}
 
 /** The Agent a selector names, as `dure run --parent` names a parent: by
  * Agent name, project/name, Session ID or Agent ID through the app's last
@@ -49,6 +75,7 @@ function namedAgent(selector, registry, code) {
     throw new AgentManagerError(error.code, error.message);
   }
   return { agentId: agent.id, name: agentDisplayName(agent) ?? agent.id, project: agent.project,
+    here: agentPlacement(agent) === APP_BACKEND_ID,
     ...(registry?.state === "available" ? { listed: registry.agents.includes(agent) } : {}) };
 }
 
@@ -73,51 +100,61 @@ function receiptAgents(result, agentIds, managerChoice) {
  * view shows it for the agents the app's Agent list holds; the receipt marks
  * each side that list does not hold (`listed: false`). The backend checks
  * that the choice can hold; the Work view's same-project rule is checked
- * here when the app's Agent list names both sides. Each Run keeps the parent
- * it was started with.
+ * here when the app's Agent list names both sides. A server's agents also go
+ * under one of this computer's, by this computer's record alone; that list
+ * doesn't say which projects are copies of one repository, so there the rule
+ * is the person's. Each Run keeps the parent it was started with.
  */
 export async function collectAgentManagerChoice({ selectors, parent, runParent = false, registry, backend,
-  requestBackend }) {
+  resolveAppBackend, requestBackend }) {
   try {
-    if (!keepsManagerLinks(backend)) {
-      throw new AgentManagerError("backend_capability_missing",
-        `Backend ${backend.profile.id} can't record where agents go (${AGENT_MANAGER_CAPABILITY}). ` +
-          `${backendUpdateAdvice(backend.profile)}.`);
-    }
     const named = new Map();
     for (const selector of selectors) {
       const agent = namedAgent(selector, registry, "agent");
       named.set(agent.agentId, agent);
     }
     const manager = parent === undefined ? null : namedAgent(parent, registry, "manager");
+    const server = backendProfileId(backend);
+    const managerHere = server !== APP_BACKEND_ID && manager?.here === true;
+    const keeper = managerHere ? { backend: await resolveAppBackend(), server } : { backend };
+    if (keeper.backend.error) throw keeper.backend.error;
+    const capability = managerHere ? AGENT_MANAGER_SERVERS_CAPABILITY : AGENT_MANAGER_CAPABILITY;
+    if (!keeps(keeper.backend, capability)) {
+      throw new AgentManagerError("backend_capability_missing",
+        `Backend ${keeper.backend.profile.id} can't record where agents go (${capability}). ` +
+          `${backendUpdateAdvice(keeper.backend.profile)}.`);
+    }
     // The Work view offers only a manager of the agents' own project; the
     // app's Agent list names the projects when it names both sides.
-    if (manager?.project && [...named.values()].some((agent) => agent.project && agent.project !== manager.project)) {
+    if (!managerHere && manager?.project &&
+      [...named.values()].some((agent) => agent.project && agent.project !== manager.project)) {
       throw new AgentManagerError("manager_other_project",
         "The manager works in another project. An agent goes only under another agent of its project.");
     }
     const managerChoice = manager ? { agentId: manager.agentId } : runParent ? { runParent: true } : { topLevel: true };
     const agentIds = [...named.keys()];
-    let response;
-    try {
-      response = await requestBackend(backend.profile, {
-        requestId: randomUUID(),
-        operation: CHOOSE_OPERATION,
-        requiredCapabilities: [AGENT_MANAGER_CAPABILITY],
-        body: { schemaVersion: 1, agentIds, managerChoice },
-      }, backend.transportOptions);
-    } catch (error) {
-      const refusal = REFUSALS[error?.details?.code];
-      throw refusal ? new AgentManagerError(error.details.code, refusal) : error;
-    }
+    const choose = async (choice, asked) => {
+      try {
+        return receiptAgents(await managerRequest(CHOOSE_OPERATION, { agentIds, managerChoice: choice },
+          { ...asked, requestBackend }), agentIds, choice);
+      } catch (error) {
+        const refusal = REFUSALS[error?.details?.code];
+        throw refusal ? new AgentManagerError(error.details.code, refusal) : error;
+      }
+    };
+    const agents = await choose(managerChoice, keeper);
+    // Anywhere else, none of this computer's agents has them any more.
+    const here = managerHere ? undefined : await askedHere(backend, resolveAppBackend);
+    const letGo = here ? await choose({ runParent: true }, here) : [];
     const shown = (agent) => agent && { agentId: agent.agentId, name: agent.name,
       ...(agent.listed === undefined ? {} : { listed: agent.listed }) };
     return {
       ok: true,
       managerChoice,
       parent: shown(manager),
-      agents: receiptAgents(response.result, agentIds, managerChoice).map((entry) => ({
-        ...shown(named.get(entry.agentId)), changed: entry.changed, manager: shown(manager),
+      agents: agents.map((entry, index) => ({
+        ...shown(named.get(entry.agentId)), changed: entry.changed || letGo[index]?.changed === true,
+        manager: shown(manager),
       })),
     };
   } catch (error) {
@@ -185,17 +222,15 @@ function answeredLink(result, agentId) {
  * An Agent's manager link as its backend reads it now: the person's choice
  * (`managerChoice`) and the parent its Run recorded (`runParent`), each only
  * when recorded. Undefined when the backend predates manager links, or can't
- * read the Agent's Run record now.
+ * read the Agent's Run record now. What this computer records of a server's
+ * Agent stands over what the server says.
  */
-async function readAgentManagerLink({ agentId, backend, requestBackend }) {
-  if (!keepsManagerLinks(backend)) return undefined;
-  const response = await requestBackend(backend.profile, {
-    requestId: randomUUID(),
-    operation: LINKS_OPERATION,
-    requiredCapabilities: [AGENT_MANAGER_CAPABILITY],
-    body: { schemaVersion: 1, agentIds: [agentId] },
-  }, backend.transportOptions);
-  return answeredLink(response?.result, agentId);
+async function readAgentManagerLink({ agentId, backend, resolveAppBackend, requestBackend }) {
+  const read = async (asked) => answeredLink(
+    await managerRequest(LINKS_OPERATION, { agentIds: [agentId] }, { ...asked, requestBackend }), agentId);
+  const own = keeps(backend, AGENT_MANAGER_CAPABILITY) ? await read({ backend }) : undefined;
+  const here = await askedHere(backend, resolveAppBackend);
+  return here ? { ...own, ...await read(here) } : own;
 }
 
 /**
@@ -220,10 +255,10 @@ function currentAgentManager({ managerChoice, runParent }) {
  * Nothing from a backend that predates manager links or can't read the
  * Agent's Run record now.
  */
-export async function collectAgentManager({ agentId, backend, requestBackend, named }) {
+export async function collectAgentManager({ agentId, backend, resolveAppBackend, requestBackend, named }) {
   let managerLink;
   try {
-    managerLink = await readAgentManagerLink({ agentId, backend, requestBackend });
+    managerLink = await readAgentManagerLink({ agentId, backend, resolveAppBackend, requestBackend });
   } catch (error) {
     return { managerLinkError: error instanceof AgentManagerError ? { code: error.code, message: error.message }
       : backendRequestFailure(error, backend.profile) };
