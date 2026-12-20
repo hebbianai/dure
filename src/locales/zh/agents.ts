@@ -327,6 +327,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.pickRestarts": "会重启代理；对话会继续",
 	"agents.runtime.pickRestartsAgent": "会重启代理",
 	"agents.runtime.optionRestarts": "重启",
+	"agents.runtime.optionRestartsEffort": "没有 {effort}，推理强度会回到自动，代理会重启。",
 	"agents.runtime.applySettingsNow": "中断并立即应用",
 	"agents.runtime.cancelPendingSettings": "取消待应用的更改",
 	"agents.runtime.pendingSettingsFailed": "无法应用设置。请重新选择或取消。",

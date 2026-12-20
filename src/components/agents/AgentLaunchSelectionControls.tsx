@@ -85,6 +85,8 @@ function SelectionPill({
 		/** In a menu whose `effect` is taken without a restart, this pick
 		 * restarts the agent. */
 		restarts?: true;
+		/** Why, where a person can't see it, said in the option's tooltip. */
+		restartsBecause?: string;
 	}[];
 	disabled: boolean;
 	onSelect: (next: string | null) => void;
@@ -140,7 +142,11 @@ function SelectionPill({
 				</p>
 			)}
 			{effect && (
-				<p className="px-2 py-1 text-xs text-muted-foreground">{effect}</p>
+				// As wide as the options, never wider, and never so narrow that
+				// it wraps word by word.
+				<p className="min-w-64 px-2 py-1 text-xs text-muted-foreground [contain:inline-size]">
+					{effect}
+				</p>
 			)}
 			{options.map((option) => (
 				<SelectOption
@@ -153,6 +159,11 @@ function SelectionPill({
 					className={option.tone === "danger" ? "text-destructive" : undefined}
 					disabled={option.unavailableReason !== undefined}
 					description={option.unavailableReason}
+					title={
+						option.restarts && option.unavailableReason === undefined
+							? option.restartsBecause
+							: undefined
+					}
 					trailing={
 						option.restarts && option.unavailableReason === undefined
 							? t("agents.runtime.optionRestarts")
@@ -389,9 +400,25 @@ export function AgentLaunchSelectionSurfaceControls({
 				? { restarts: true as const }
 				: {}),
 	});
+	const selectedEffort = effortOptions.find(
+		(option) => option.value === selection.effort,
+	);
+	const selectedEffortLabel = selectedEffort?.label ?? selection.effort;
+	// A named model restarts a runtime that takes the others from its next
+	// turn only when it has no option for the effort it runs at, which then
+	// goes back to Auto (`inPlace`).
 	const selectableModelOptions = [
 		auto(t("agents.quickDispatch.autoModel"), selection.model),
-		...modelOptions,
+		...modelOptions.map((option) =>
+			option.restarts && selectedEffortLabel !== null
+				? {
+						...option,
+						restartsBecause: t("agents.runtime.optionRestartsEffort", {
+							effort: selectedEffortLabel,
+						}),
+					}
+				: option,
+		),
 	];
 	const selectableEffortOptions = [
 		auto(t("agents.quickDispatch.autoEffort"), selection.effort),
@@ -425,9 +452,6 @@ export function AgentLaunchSelectionSurfaceControls({
 
 	const selectedModel = modelOptions.find(
 		(option) => option.value === selection.model,
-	);
-	const selectedEffort = effortOptions.find(
-		(option) => option.value === selection.effort,
 	);
 	const pickUnconfirmed =
 		nextTurn !== undefined && (nextTurn.modelWaiting || nextTurn.effortWaiting);

@@ -327,6 +327,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.pickRestarts": "エージェントを再起動します。会話はそのまま続きます",
 	"agents.runtime.pickRestartsAgent": "エージェントを再起動します",
 	"agents.runtime.optionRestarts": "再起動",
+	"agents.runtime.optionRestartsEffort": "{effort} がないため、推論の強さが自動に戻り、エージェントが再起動します。",
 	"agents.runtime.applySettingsNow": "中断して今すぐ適用",
 	"agents.runtime.cancelPendingSettings": "保留中の変更をキャンセル",
 	"agents.runtime.pendingSettingsFailed": "設定を適用できませんでした。再選択するかキャンセルしてください。",

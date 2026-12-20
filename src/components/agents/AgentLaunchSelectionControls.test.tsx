@@ -461,9 +461,14 @@ describe("AgentLaunchSelectionControls", () => {
 					.getAllByRole("option")
 					.map((option) => [option.dataset.value ?? "", option.textContent]),
 			);
+			const titles = Object.fromEntries(
+				screen
+					.getAllByRole("option")
+					.map((option) => [option.dataset.value ?? "", option.getAttribute("title")]),
+			);
 			const notes = [...listbox.querySelectorAll("p")].map((row) => row.textContent);
 			fireEvent.keyDown(listbox, { key: "Escape" });
-			return { rows, notes };
+			return { rows, titles, notes };
 		};
 		const next = t("agents.runtime.pickAppliesNextTurn");
 		const restartsNote = t("agents.runtime.pickRestarts");
@@ -490,6 +495,14 @@ describe("AgentLaunchSelectionControls", () => {
 		});
 		const effort = menu(t("agents.chat.effortLabel"));
 		expect(effort.notes).toEqual([next]);
+		// Luna's reason can't be seen, so its tooltip says it; Auto's can.
+		expect(model.titles).toEqual({
+			"": null,
+			"gpt-5.6-sol": null,
+			"gpt-5.6-luna": t("agents.runtime.optionRestartsEffort", {
+				effort: effort.rows.ultra ?? "",
+			}),
+		});
 		expect(effort.rows[""]).toBe(`${t("agents.quickDispatch.autoEffort")}${restarts}`);
 		expect(Object.values(effort.rows).filter((row) => row?.endsWith(restarts)))
 			.toHaveLength(1);

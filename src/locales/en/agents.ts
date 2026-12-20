@@ -326,6 +326,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.runtime.pickRestarts": "Restarts the agent; the conversation continues",
 	"agents.runtime.pickRestartsAgent": "Restarts the agent",
 	"agents.runtime.optionRestarts": "Restarts",
+	"agents.runtime.optionRestartsEffort": "Has no {effort}, so the effort goes back to Auto and the agent restarts.",
 	"agents.runtime.applySettingsNow": "Interrupt and apply now",
 	"agents.runtime.cancelPendingSettings": "Cancel pending changes",
 	"agents.runtime.pendingSettingsFailed": "Could not apply settings. Select again or cancel.",
