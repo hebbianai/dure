@@ -43,6 +43,27 @@ describe("the personal workspace's client beside the team link's", () => {
 		expect(team.watch).not.toHaveBeenCalled();
 	});
 
+	it("lets go of a kept post where it is kept, and nowhere for a client that keeps none", async () => {
+		const letGo = vi.fn(async () => {});
+		const mine = { ...fakeClient(["org-mine"], "mine"), letGo };
+		const both = withPersonalTeamClient({ organization: "org-mine", client: mine }, fakeClient(["org-harbor"], "team"));
+		await both.letGo?.("org-mine", "c-1");
+		await both.letGo?.("org-harbor", "c-2");
+		expect(letGo.mock.calls).toEqual([["org-mine", "c-1"]]);
+	});
+
+	it("hears of unsent posts where they are kept, and of none from a client that keeps none", () => {
+		const stop = vi.fn();
+		const onUnsent = vi.fn(() => stop);
+		const mine = { ...fakeClient(["org-mine"], "mine"), onUnsent };
+		const both = withPersonalTeamClient({ organization: "org-mine", client: mine }, fakeClient(["org-harbor"], "team"));
+		const listener = () => {};
+		both.onUnsent?.("org-mine", listener)();
+		both.onUnsent?.("org-harbor", listener)();
+		expect(onUnsent.mock.calls).toEqual([["org-mine", listener]]);
+		expect(stop).toHaveBeenCalledTimes(1);
+	});
+
 	it("holds nothing else without team chat", async () => {
 		const mine = fakeClient(["org-mine"], "mine");
 		const alone = withPersonalTeamClient({ organization: "org-mine", client: mine });

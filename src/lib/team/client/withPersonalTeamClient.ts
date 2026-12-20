@@ -36,6 +36,8 @@ export function withPersonalTeamClient(
 		unsent: (organization) => of(organization)?.unsent(organization) ?? elsewhere(),
 		tryAgain: (organization, message) => of(organization)?.tryAgain(organization, message) ?? elsewhere(),
 		tryAllAgain: (organization, except) => of(organization)?.tryAllAgain(organization, except) ?? elsewhere(),
+		letGo: async (organization, message) => of(organization)?.letGo?.(organization, message),
+		onUnsent: (organization, listener) => of(organization)?.onUnsent?.(organization, listener) ?? (() => {}),
 		takeDown: (organization, message) => of(organization)?.takeDown(organization, message) ?? elsewhere(),
 	};
 	// Team chat off is still off: nothing of the team link's alerts.
