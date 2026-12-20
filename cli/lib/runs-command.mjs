@@ -58,10 +58,10 @@ IDs and commands.
 Rename gives the Agent a name in plain words, such as "Phone messages": any language,
 spaces allowed, 1 to 60 characters. Its backend keeps it, and list and show print it
 (givenName in --json). Its worktree, branch, ID and the handle its Run started with
-(name) stay as they were and still select it. A person may rename any agent; from an
-agent's own shell the agent renames only itself and the agents under it, and never a
-name a person gave. Until the app reads names from the backend, it goes on showing
-its own name for the agent.
+(name) stay as they were and still select it. Only a person changes a name a person
+gave; from an agent's own shell the rename is that agent's. A server can't tell an
+agent's shell here from a person's, so there a rename counts as a person's. Until the
+app reads names from the backend, it goes on showing its own name for the agent.
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 List and show add the pull requests the backend observed on each Run's own branch
@@ -560,6 +560,10 @@ export function runsCommandExitCode(report) {
     managedRecoveryExitCode({ ok: report.ok, state: (accountSwitch ?? recovery)?.state }, 2);
 }
 
+/** A listed Run's name, with the handle that selects it beside a given name. */
+const listedName = (entry) => entry.givenName === undefined ? entry.selector ?? entry.name
+  : `${entry.givenName} (${entry.selector ?? entry.name})`;
+
 export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.conversationResume) return report.conversationResume.keepsAgent
     ? formatConversationAgentResume(report.conversationResume) : formatRunConversationResume(report.conversationResume);
@@ -574,8 +578,7 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.action === "list") return [
     "NAME\tPROVIDER\tLAUNCH STATE (not liveness)\tPULL REQUEST",
     ...report.runs.map((entry) =>
-      `${entry.givenName ?? entry.selector ?? entry.name}\t${entry.providerId}\t${entry.launchState}\t` +
-        pullRequestCell(entry)),
+      `${listedName(entry)}\t${entry.providerId}\t${entry.launchState}\t${pullRequestCell(entry)}`),
     ...pullRequestObservationLines(report.pullRequestObservation, nowMs),
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),
   ].join("\n");

@@ -118,7 +118,7 @@ async fn an_agent_never_changes_a_name_a_person_gave() {
     );
     assert_eq!(
         rename(&store, "agent-a", "Phone messages", PERSON).await,
-        AgentRenameV1::Renamed { changed: true },
+        AgentRenameV1::Renamed { changed: false },
         "the same words, now a person's"
     );
     assert_eq!(

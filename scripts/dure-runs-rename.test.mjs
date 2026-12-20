@@ -70,7 +70,7 @@ describe("dure runs rename", () => {
 
     const listed = await f.run(["list"]);
     expect(formatRunsCommand(listed).split("\n").slice(1).map((row) => row.split("\t")[0]))
-      .toEqual(["서버 메시지", "codex-2"]);
+      .toEqual(["서버 메시지 (codex-1)", "codex-2"]);
     // Its handle still selects it.
     const shown = await f.run(["show", "codex-1"]);
     expect(shown).toMatchObject({ ok: true, run: { agentId: "agent-one", givenName: "서버 메시지" } });
@@ -94,9 +94,7 @@ describe("dure runs rename", () => {
 
   it.each([
     ["agent_name_named_by_person", "A person named this agent codex-1, and only a person renames it. " +
-      "Nothing was changed."],
-    ["agent_name_not_under_caller", "An agent renames only itself and the agents under it, and codex-1 is " +
-      "neither. Nothing was changed. Ask the person to rename it in the app or from their own terminal."],
+      "Nothing was changed. Ask the person to rename it in the app or from their own terminal."],
     ["agent_name_invalid", "A name is one line of 1 to 60 characters. Nothing was changed."],
   ])("says why the backend refused a rename (%s)", async (code, message) => {
     const f = fixture({ refuse: code, environment: { DURE_AGENT_ID: "agent-lead" } });

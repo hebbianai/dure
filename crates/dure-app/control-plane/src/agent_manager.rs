@@ -272,28 +272,6 @@ pub(crate) async fn manager_of(
         .and_then(RowManager::agent))
 }
 
-/// Whether `manager` manages `agent_id` now, itself or through the managers
-/// it manages ([`manager_of`] all the way up). A loop recorded before, or a
-/// chain longer than [`MAX_MANAGER_DEPTH`], ends the walk without it.
-pub(crate) async fn is_under(
-    store: &SqliteDomainStore,
-    agent_id: &AgentIdV1,
-    manager: &AgentIdV1,
-) -> Result<bool, BackendDispatchError> {
-    let mut seen = BTreeSet::from([agent_id.clone()]);
-    let mut above = manager_of(store, agent_id).await?;
-    while let Some(current) = above {
-        if current == *manager {
-            return Ok(true);
-        }
-        if !seen.insert(current.clone()) || seen.len() > MAX_MANAGER_DEPTH {
-            return Ok(false);
-        }
-        above = manager_of(store, &current).await?;
-    }
-    Ok(false)
-}
-
 /// Refuses with `missing` an Agent this backend has no record of.
 async fn known(
     store: &SqliteDomainStore,

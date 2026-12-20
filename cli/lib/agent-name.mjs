@@ -8,9 +8,7 @@ import { localBackend } from "./run-parent.mjs";
 /** The refusals of a rename, worded for `name`, what the Agent is called now. */
 const RENAME_REFUSALS = Object.freeze({
   agent_name_named_by_person: (name) => `A person named this agent ${name}, and only a person renames it. ` +
-    "Nothing was changed.",
-  agent_name_not_under_caller: (name) => `An agent renames only itself and the agents under it, and ${name} ` +
-    "is neither. Nothing was changed. Ask the person to rename it in the app or from their own terminal.",
+    "Nothing was changed. Ask the person to rename it in the app or from their own terminal.",
   agent_name_invalid: () => "A name is one line of 1 to 60 characters. Nothing was changed.",
   agent_name_agent_not_found: (name) => `The backend has no agent ${name} to rename, or it was removed. ` +
     "Nothing was changed.",

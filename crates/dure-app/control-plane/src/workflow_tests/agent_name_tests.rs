@@ -1,4 +1,3 @@
-use super::agent_manager_tests::choose;
 use super::*;
 
 /// One request over the backend wire, as a client sends it.
@@ -70,80 +69,35 @@ async fn a_person_names_an_agent_in_plain_words() {
     assert_eq!(record.display_name, "agent-a");
 }
 
-/// An agent may rename itself and the Agents under it, never another agent's
-/// or a name a person gave.
+/// An agent renames itself and other Agents, whoever manages them, but
+/// never a name a person gave.
 #[tokio::test]
-async fn an_agent_renames_itself_and_the_agents_under_it() {
+async fn an_agent_renames_agents_but_never_a_name_a_person_gave() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
-    for agent in ["agent-lead", "agent-worker", "agent-helper", "agent-other"] {
+    for agent in ["agent-lead", "agent-worker", "agent-other"] {
         known_agent(&state, agent, "project-one").await;
     }
-    choose(
-        &state,
-        &["agent-worker"],
-        json!({ "agentId": "agent-lead" }),
-    )
-    .await
-    .unwrap();
-    choose(
-        &state,
-        &["agent-helper"],
-        json!({ "agentId": "agent-worker" }),
-    )
-    .await
-    .unwrap();
     let lead = || agent_caller("agent-lead");
     for (agent, name) in [
         ("agent-lead", "Release lead"),
-        ("agent-worker", "Phone messages"),
-        ("agent-helper", "Phone message tests"),
+        ("agent-other", "Phone messages"),
     ] {
         rename(&state, agent, name, lead()).await.unwrap();
         assert_eq!(given(&state, agent).await.as_deref(), Some(name));
     }
-    assert_eq!(
-        refused(rename(&state, "agent-other", "Not mine", lead()).await),
-        "agent_name_not_under_caller"
-    );
-    assert_eq!(
-        refused(
-            rename(
-                &state,
-                "agent-lead",
-                "Above me",
-                agent_caller("agent-worker")
-            )
-            .await
-        ),
-        "agent_name_not_under_caller",
-        "a worker doesn't rename its lead"
-    );
-    assert_eq!(
-        refused(
-            rename(
-                &state,
-                "agent-worker",
-                "Not yours",
-                agent_caller("agent-nobody")
-            )
-            .await
-        ),
-        "agent_name_not_under_caller",
-        "an agent this backend doesn't know manages none of its Agents"
-    );
-
-    rename(&state, "agent-worker", "Phone messages", None)
+    rename(&state, "agent-worker", "Phone message tests", None)
         .await
         .unwrap();
-    assert_eq!(
-        refused(rename(&state, "agent-worker", "Something else", lead()).await),
-        "agent_name_named_by_person"
-    );
+    for caller in [lead(), agent_caller("agent-worker")] {
+        assert_eq!(
+            refused(rename(&state, "agent-worker", "Something else", caller).await),
+            "agent_name_named_by_person"
+        );
+    }
     assert_eq!(
         given(&state, "agent-worker").await.as_deref(),
-        Some("Phone messages")
+        Some("Phone message tests")
     );
-    assert_eq!(given(&state, "agent-other").await, None);
 }
 
 /// A Dure terminal pane names its Session, which no Agent is bound to: a

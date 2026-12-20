@@ -80,8 +80,9 @@ impl SqliteDomainStore {
         if by == AgentNamedByV1::Agent && held_by == Some(AgentNamedByV1::Person.as_str()) {
             return Ok(AgentRenameV1::NamedByPerson);
         }
-        let changed = held.as_deref() != Some(name.as_str()) || held_by != Some(by.as_str());
-        if changed {
+        // A person giving an agent's words again only takes them over.
+        let changed = held.as_deref() != Some(name.as_str());
+        if changed || held_by != Some(by.as_str()) {
             // `updated_at_ms` stays the registration's: upsert refuses a
             // registration older than it.
             sqlx::query("UPDATE agents SET given_name = ?2, named_by = ?3 WHERE agent_id = ?1")

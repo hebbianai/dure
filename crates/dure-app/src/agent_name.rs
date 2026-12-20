@@ -57,8 +57,7 @@ impl AgentNameInputV1 {
 /// What a rename did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentRenameV1 {
-    /// The Agent has the name now; `changed` says whether it, or who gave it,
-    /// changed.
+    /// The Agent has the name now; `changed` says whether its words changed.
     Renamed { changed: bool },
     /// A person named the Agent, and an agent asked.
     NamedByPerson,

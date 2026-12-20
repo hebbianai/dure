@@ -1,8 +1,8 @@
-//! `agent_name.set` (#1978, `agent_name.v1`) renames an Agent. A person may
-//! rename any Agent; an agent, itself and the Agents under it, and never a
-//! name a person gave. Who asks is what the request says, as for the
-//! `dure send` header: this keeps agents from undoing a person's choice by
-//! mistake, and is no security check.
+//! `agent_name.set` (#1978, `agent_name.v1`) renames an Agent. Anybody may,
+//! but only a person changes a name a person gave. Who asks is what the
+//! request says, as for the `dure send` header: this keeps agents from
+//! undoing a person's choice by mistake, and is no security check. Who
+//! manages an Agent grants nothing (`agent_manager`).
 use std::collections::BTreeMap;
 
 use dure_app::{AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1};
@@ -10,7 +10,6 @@ use dure_app_sqlite::SqliteDomainStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::agent_manager;
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::{BackendDispatchError, ServiceState};
 
@@ -43,20 +42,8 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
         .map_err(|_| BackendDispatchError::terminal("agent_name_invalid"))?;
     // A Session no Agent is bound to is a person in a Dure terminal pane.
     let by = match &body.caller {
-        Some(caller) => match caller.agent(state).await {
-            Some(caller) => {
-                if caller != body.agent_id
-                    && !agent_manager::is_under(&state.store, &body.agent_id, &caller).await?
-                {
-                    return Err(BackendDispatchError::terminal(
-                        "agent_name_not_under_caller",
-                    ));
-                }
-                AgentNamedByV1::Agent
-            }
-            None => AgentNamedByV1::Person,
-        },
-        None => AgentNamedByV1::Person,
+        Some(caller) if caller.agent(state).await.is_some() => AgentNamedByV1::Agent,
+        _ => AgentNamedByV1::Person,
     };
     match state.store.rename_agent(&body.agent_id, &name, by).await {
         Ok(AgentRenameV1::Renamed { changed }) => {
