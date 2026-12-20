@@ -76,6 +76,9 @@ export interface TeamClient {
 	/** For a client that also keeps the posts that did not go out: lets go of
 	 * the one under the client id `message`. */
 	letGo?(organization: OrganizationId, message: string): Promise<void>;
+	/** Calls `listener` each time what `unsent` lists changed, in any window,
+	 * until the returned function is called. */
+	onUnsent?(organization: OrganizationId, listener: () => void): () => void;
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt: the one the view shows, named by
 	 * its author and client id, in the thread it shows it in. */

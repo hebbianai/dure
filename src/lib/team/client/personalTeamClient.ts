@@ -353,6 +353,7 @@ export function createPersonalTeamClient(
 		letGo: async (asked, message) => {
 			if (here(asked)) posts?.letGo(message);
 		},
+		onUnsent: (asked, listener) => (here(asked) && options.kept?.onChange(listener)) || (() => {}),
 		takeDown: async () => NOT_HERE,
 	};
 }

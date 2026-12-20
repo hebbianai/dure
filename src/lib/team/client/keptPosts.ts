@@ -28,8 +28,8 @@ const MOST_REMEMBERED = 1_000;
 
 const NOT_SENT: TeamRefused = { refused: { reason: "not_sent" } };
 /** Why a post goes out by itself no more that the host did not refuse: it was
- * not confirmed while it was new, */
-export const NOT_CONFIRMED: TeamNotice = { reason: "not_confirmed" };
+ * not there, and is too old by now, */
+const NOT_CONFIRMED: TeamNotice = { reason: "not_confirmed" };
 /** or a file of it is gone. */
 const FILE_GONE: TeamNotice = { reason: "unknown_attachment" };
 /** What a request comes to when no answer can be read for it: whether a post
@@ -72,10 +72,14 @@ export interface KeptPost {
 	after: number;
 	/** When the person wrote it, by this computer's clock. */
 	atMs: number;
-	/** Why it did not go out, and does not by itself any more: the host was
-	 * asked and does not have it, or would not say, or it refused it. Its words
-	 * wait here for the person. */
+	/** Why it did not go out, and does not by itself any more: the host does
+	 * not have it, and it is too old or was refused. Its words wait here for
+	 * the person. */
 	notSent?: TeamNotice;
+	/** The host won't say whether it has it: it may be there, so its words are
+	 * not handed back. The person can send it again under its client id, where
+	 * it stands once. */
+	untold?: true;
 	/** One of its files can't be read here any more: it may be there whole, so
 	 * it is looked for, and never goes out without that file. */
 	incomplete?: true;
@@ -87,7 +91,13 @@ export interface KeptPosts {
 	/** Keeps `post`, in place of one with the same client id. */
 	put(post: KeptPost): void;
 	drop(clientId: string): void;
+	/** Calls `listener` each time what is kept changed, in any window, until
+	 * the returned function is called. */
+	onChange(listener: () => void): () => void;
 }
+
+/** Whether `post` goes out only at the person's word. */
+export const waitsForPerson = ({ notSent, untold }: KeptPost): boolean => notSent !== undefined || untold === true;
 
 interface Host {
 	query(query: TeamQuery): Promise<TeamAnswer | TeamRefused>;
@@ -120,10 +130,11 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 	const inOrder = () => [...kept.list()].sort((a, b) => a.atMs - b.atMs);
 	const heldAs = (clientId: string) => kept.list().find((each) => each.clientId === clientId);
 
-	/** Sends `post` and lets go of it once the host answered. `alone`: its
-	 * words are in no composer any more, so those of one that is refused stay
-	 * here, unless the person took them back meanwhile. */
-	const send = async (post: KeptPost, alone = false): Promise<TeamReply | TeamRefused> => {
+	/** Sends `post` and lets go of it once the host answered. `before`: what
+	 * the host said of it when it was asked; none for one that comes from a
+	 * composer, which holds its words until it is out. Those of another that
+	 * is refused stay here, unless the person took them back meanwhile. */
+	const send = async (post: KeptPost, before?: "missing" | "untold"): Promise<TeamReply | TeamRefused> => {
 		sending.add(post.clientId);
 		try {
 			const reply = await host.post(postOf(post));
@@ -132,17 +143,18 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 				if (heldAs(post.clientId)?.notSent) kept.put(post);
 				return NOT_SENT;
 			}
-			if (!alone || !("refused" in reply)) kept.drop(post.clientId);
-			else if (heldAs(post.clientId)) kept.put({ ...post, notSent: reply.refused });
+			if (!before || !("refused" in reply)) kept.drop(post.clientId);
+			else if (heldAs(post.clientId))
+				kept.put({ ...post, ...(before === "missing" ? { notSent: reply.refused } : { untold: true as const }) });
 			return reply;
 		} finally {
 			sending.delete(post.clientId);
 		}
 	};
 
-	/** Whether the host has `post`: `later` while it may yet say, `untold`
-	 * when it will not. */
-	const lookUp = async (post: KeptPost): Promise<"there" | "missing" | "later" | "untold"> => {
+	/** Whether the host has `post`: `away` when it can't be asked, `later`
+	 * while it may yet say, `untold` when it will not. */
+	const lookUp = async (post: KeptPost): Promise<"there" | "missing" | "away" | "later" | "untold"> => {
 		let after = post.after;
 		for (let page = 0; page < MOST_PAGES; page += 1) {
 			const answer = await host.query({
@@ -153,7 +165,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			});
 			if ("refused" in answer) {
 				// Out of reach from the start, it was not asked at all.
-				if (answer.refused.reason === "unavailable" && page === 0) return "later";
+				if (answer.refused.reason === "unavailable" && page === 0) return "away";
 				const times = (unsaid.get(post.clientId) ?? 0) + 1;
 				unsaid.set(post.clientId, times);
 				return mayYetSay(answer) && times < MOST_UNSAID ? "later" : "untold";
@@ -168,11 +180,11 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 		return "untold";
 	};
 
-	const open = () => inOrder().filter((post) => !post.notSent && !sending.has(post.clientId));
+	const open = () => inOrder().filter((post) => !waitsForPerson(post) && !sending.has(post.clientId));
 
 	const settleOne = async (asked: KeptPost): Promise<boolean> => {
 		const found = await lookUp(asked);
-		if (found === "later") return false;
+		if (found === "away" || found === "later") return false;
 		unsaid.delete(asked.clientId);
 		// Meanwhile the person may have taken it back, or sent it themselves.
 		const post = open().find((each) => each.clientId === asked.clientId);
@@ -184,24 +196,37 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 		const age = Date.now() - post.atMs;
 		// One from a later time than now was written by a clock that was wrong.
 		const isNew = age >= 0 && age < RESEND_WITHIN_MS;
-		if (found === "missing" && isNew && !post.incomplete) return (await send(post, true)) !== NOT_SENT;
-		kept.put({ ...post, notSent: post.incomplete ? FILE_GONE : NOT_CONFIRMED });
+		if (found === "untold") kept.put({ ...post, untold: true });
+		else if (isNew && !post.incomplete) return (await send(post, "missing")) !== NOT_SENT;
+		else kept.put({ ...post, notSent: post.incomplete ? FILE_GONE : NOT_CONFIRMED });
 		return true;
 	};
 
-	/** Sends `asked` because the person says so. It may arrive without an
-	 * answer, so from here on it is looked for like any other. One that lost a
-	 * file is only looked for: `null` when it is there. */
-	const sendAgain = async (asked: KeptPost): Promise<TeamReply | TeamRefused | null> => {
-		if (!asked.incomplete) {
-			const { notSent: _notSent, ...post } = asked;
-			kept.put(post);
-			return send(post, true);
+	/** Sends the post kept under `clientId` because the person says so, once
+	 * the host was asked whether it has it: `null` when it does, or when
+	 * nothing is kept any more. It may arrive without an answer, so from here
+	 * on it is looked for like any other. One that lost a file is only looked
+	 * for. */
+	const sendAgain = async (clientId: string): Promise<TeamReply | TeamRefused | null> => {
+		const asked = heldAs(clientId);
+		const found = asked && (await lookUp(asked));
+		if (found === "away") return NOT_SENT;
+		unsaid.delete(clientId);
+		// Meanwhile the person may have taken it back.
+		const held = heldAs(clientId);
+		if (!held) return null;
+		if (found === "there") {
+			kept.drop(clientId);
+			return null;
 		}
-		await settleOne(asked);
-		const post = heldAs(asked.clientId);
-		if (!post) return null;
-		return post.notSent ? { refused: post.notSent } : NOT_SENT;
+		const { notSent: _notSent, untold: _untold, ...post } = held;
+		if (post.incomplete) {
+			if (found !== "missing") return NOT_SENT;
+			kept.put({ ...post, notSent: FILE_GONE });
+			return { refused: FILE_GONE };
+		}
+		kept.put(post);
+		return send(post, found === "missing" ? "missing" : "untold");
 	};
 
 	return {
@@ -258,8 +283,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 				...(notSent ? { notSent } : {}),
 			})),
 		async tryAgain(message: string): Promise<TeamReply | TeamRefused | null> {
-			const post = heldAs(message);
-			return post ? sendAgain(post) : null;
+			return sendAgain(message);
 		},
 		/** Those that did not go out wait for the person one by one. */
 		async tryAllAgain(except: readonly ConversationId[]): Promise<TeamAgain> {
@@ -268,9 +292,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			let answered = 0;
 			let unsent = posts.length;
 			for (const { clientId } of posts) {
-				// The person may have taken it back while one before it went out.
-				const post = heldAs(clientId);
-				const reply = post && (await sendAgain(post));
+				const reply = await sendAgain(clientId);
 				if (reply === NOT_SENT) break;
 				unsent -= 1;
 				if (!reply) continue;

@@ -114,6 +114,7 @@ function keeper(changed = () => {}): KeptPosts {
 			held = held.filter((each) => each.clientId !== clientId);
 			changed();
 		},
+		onChange: () => () => {},
 	};
 }
 
@@ -597,6 +598,17 @@ describe("the conversations with the person's agents", () => {
 		expect(told()).toEqual(["c-2"]);
 		keepers.get("build")?.drop("c-2");
 		expect(told()).toEqual([]);
+		stop();
+	});
+
+	it("tell of an answer the server won't speak about, as of one that did not go out", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made, keepers } = list({ build });
+		keepers.get("build")?.put({ conversation: "c", clientId: "c-1", body: "B, please.", after: 0, atMs: 1, untold: true });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.getState().rows[0].notSent).toBe(true);
 		stop();
 	});
 
