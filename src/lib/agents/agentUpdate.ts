@@ -321,7 +321,7 @@ const WAITS_FOR_PERSON: ReadonlySet<AgentUpdateWaitReason | null> =
 	]);
 
 /** A row that waits for the person, not for its agent to rest. */
-export function waitsForPerson(state: AgentUpdateRowState): boolean {
+function waitsForPerson(state: AgentUpdateRowState): boolean {
 	return state.kind === "waiting" && WAITS_FOR_PERSON.has(state.reason);
 }
 

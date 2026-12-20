@@ -182,7 +182,7 @@ export function useAgentUpdateRows(
 }
 
 /** Whether "Update agents after each update" is on, and how to set it. */
-export function useAgentUpdateAutomatic(): [boolean, (on: boolean) => void] {
+function useAgentUpdateAutomatic(): [boolean, (on: boolean) => void] {
 	const on = useStore((state) => state.uiPrefs.agentUpdateAutomatic === true);
 	const setUiPrefs = useStore((state) => state.setUiPrefs);
 	return [on, (next) => setUiPrefs({ agentUpdateAutomatic: next })];
@@ -191,7 +191,7 @@ export function useAgentUpdateAutomatic(): [boolean, (on: boolean) => void] {
 /** Whether the backend on this computer can restart agents so that their
  * scheduled tasks hold them, as the main window's backend watch last read
  * it; null until it has read this computer's backend. */
-export function useAutomaticAgentUpdateSupport(): boolean | null {
+function useAutomaticAgentUpdateSupport(): boolean | null {
 	const profiles = useBackendCompatibilityStore((state) => state.profiles);
 	return automaticAgentUpdateSupported(profiles);
 }
