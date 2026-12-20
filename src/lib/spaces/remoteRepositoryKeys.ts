@@ -1,7 +1,7 @@
 // Keeps the repository key of server projects as their origin is now, as
 // localProjectReconciliation does at every start for this computer's. It
 // never goes looking for a server: each project is read once per app session,
-// after another read found that its server answers.
+// after the server's backend check found that it answers.
 import { remoteProjectDirectory } from "@/lib/ipc";
 import { sshHostOfProfile } from "@/lib/ipc/dureBackendProfiles";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -9,15 +9,12 @@ import {
 	repositoryOriginFacts,
 	withRepositoryKey,
 } from "@/lib/spaces/projectAdd";
-import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { useStore } from "@/store";
 import type { Project } from "@/types";
 
-/** The Hosts whose backend's last check reported its release, or where git
- * status was last read for one of their agents. */
+/** The Hosts whose backend's last check reported its release. */
 function answeringHosts(): ReadonlySet<string | undefined> {
-	const { agents, projects, sshHosts, gitStatuses, gitStatusErrors } =
-		useStore.getState();
+	const { sshHosts } = useStore.getState();
 	const { backends, profiles } = useBackendCompatibilityStore.getState();
 	// Any other status can come from this computer's own records.
 	const heard = backends.flatMap((backend) =>
@@ -25,13 +22,9 @@ function answeringHosts(): ReadonlySet<string | undefined> {
 			? profiles.filter(({ id }) => id === backend.profileId)
 			: [],
 	);
-	const { byId } = projectIndexFor(projects);
-	return new Set([
-		...heard.map((it) => sshHostOfProfile(it, profiles, sshHosts)?.id),
-		...agents
-			.filter(({ id }) => id in gitStatuses && !(id in gitStatusErrors))
-			.map(({ projectId }) => byId.get(projectId)?.sshHostId),
-	]);
+	return new Set(
+		heard.map((it) => sshHostOfProfile(it, profiles, sshHosts)?.id),
+	);
 }
 
 async function readKey(read: Project): Promise<void> {
@@ -72,12 +65,7 @@ export function installRemoteRepositoryKeys(): () => void {
 	follow();
 	const stops = [
 		useStore.subscribe((state, previous) => {
-			if (
-				state.projects !== previous.projects ||
-				state.gitStatuses !== previous.gitStatuses
-			) {
-				follow();
-			}
+			if (state.projects !== previous.projects) follow();
 		}),
 		useBackendCompatibilityStore.subscribe(follow),
 	];

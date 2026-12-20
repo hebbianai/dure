@@ -2776,7 +2776,7 @@ describe("media capture scenarios", () => {
     ]);
     expect(capture).toContain("__DURE_DOCK__");
     expect(capture).toContain("__DURE_STORE__");
-    expect(capture).toContain('/src/lib/scm/status/diffBadgesStore.ts');
+    expect(capture).not.toContain('/src/lib/scm/status/diffBadgesStore.ts');
     expect(capture).toContain('/src/lib/agents/agentAttentionStore.ts');
     expect(capture).toContain('new PointerEvent("pointerdown"');
     expect(capture).toContain('closest(".dv-tab")');
@@ -2803,7 +2803,7 @@ describe("media capture scenarios", () => {
       "{ ...dock, ...dockRegistry, ...fileViewerPane, ...standaloneShellTerminal, ...terminalOpen }",
     );
     expect(qaGlobals).toContain("globals.__DURE_DOCK__ = dock");
-    expect(qaGlobals).toContain("globals.__DURE_DIFF_BADGES__ = diffBadges");
+    expect(qaGlobals).not.toContain("__DURE_DIFF_BADGES__");
     expect(qaGlobals).not.toContain("__HEBBIAN_");
   });
 });

@@ -48,7 +48,8 @@ function session(
 			cwd: `/repo/${id}`,
 			detail: `Detail ${id}`,
 			displayState: id === "two" ? "blocked" : "working",
-			git: { worktree: 51, committed: 2, ahead: 0, behind: 6 },
+			// An older desktop still sends the Git marks the rows lost (#2906).
+			...{ git: { worktree: 51, committed: 2, ahead: 0, behind: 6 } },
 		},
 	};
 }
@@ -307,7 +308,7 @@ it("defaults to Space and changes the chip axis through the menu, persisting the
 	expect(titles()).toEqual(["one", "two"]);
 });
 
-it("orders by observed activity and lets Show hide branch, details, Git, and age", () => {
+it("orders by observed activity, draws no Git marks, and lets Show hide branch, details and age", () => {
 	model = {
 		...model,
 		viewOptions: {
@@ -318,11 +319,9 @@ it("orders by observed activity and lets Show hide branch, details, Git, and age
 	};
 	draw();
 	expect(titles()).toEqual(["two", "one"]);
-	expect(document.querySelector(".session-row__git")?.textContent).toBe(
-		"C2W51↓6",
-	);
+	expect(document.body.textContent).not.toMatch(/W51|↓6/);
 	click(t("spaces.pane.viewOptions"));
-	for (const key of ["branch", "details", "gitStatus", "updated"])
+	for (const key of ["branch", "details", "updated"])
 		clickIn("show", t(`spaces.pane.${key}`));
 	expect(document.querySelector(".session-row__stats")).toBeNull();
 	expect(document.querySelector(".session-row__meta")?.textContent).toBe(

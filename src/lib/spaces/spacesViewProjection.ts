@@ -434,7 +434,6 @@ export function spacesFieldsPresent(
 		if (facets.branch) present.add("branch");
 		if (facets.machine.label) present.add("machine");
 		if (row.detail) present.add("details");
-		if (row.kind === "agent") present.add("gitStatus");
 	}
 	return present;
 }

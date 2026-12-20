@@ -5,21 +5,16 @@ import { useGitAvailability } from "@/components/scm/useGitAvailability";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { t } from "@/lib/i18n";
-import { normalizeDiffBadge } from "@/lib/scm/status/diffBadges";
-import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
-import { cn } from "@/lib/utils";
 import {
   openAgentDiffWindow,
   openSourceControlWindow,
 } from "@/lib/workspace/window/windows";
 import type { Agent, Project } from "@/types";
-import { useAgentRepositoryUsable } from "./useAgentPanelState";
 
 interface AgentPanelWindowActionsProps {
   agent: Agent;
   project: Project | undefined;
-  /** Interface-mode / hidden-control gating resolved by the caller — this
-   * component also consumes the existing Git observations below. */
+  /** Interface-mode / hidden-control gating resolved by the caller. */
   presentation?: AgentToolbarGroupPresentation<
     "diff-window" | "source-control-window"
   >;
@@ -40,26 +35,12 @@ export function AgentPanelWindowActions({
       : presentation.hidden.has(id)
         ? null
         : presentation.slot(id, node);
-  const repositoryUsable = useAgentRepositoryUsable(agent.id, project);
+  const repositoryUsable = project?.isRepo ?? false;
   const git = useGitAvailability(
     project?.kind === "ssh" ? (project.sshHostId ?? "") : null,
     Boolean(project) && repositoryUsable,
   );
-  const storedBadge = useDiffBadges((state) => state.badges[agent.id]);
   if (!project || !repositoryUsable || git.state.status !== "available") return null;
-  const badge = storedBadge ? normalizeDiffBadge(storedBadge) : undefined;
-  const committedFiles = badge?.committed.files ?? 0;
-  const worktreeFiles = badge?.worktree.files ?? 0;
-  const ahead = badge?.ahead ?? 0;
-  const behind = badge?.behind ?? 0;
-  const hasDiffSummary = committedFiles > 0 || worktreeFiles > 0;
-  const hasBranchSummary = ahead > 0 || behind > 0;
-  const diffTitle = `${t("panels.agent.window.openDiff")}${
-    hasDiffSummary ? ` · C${committedFiles} W${worktreeFiles}` : ""
-  }`;
-  const branchTitle = `${t("panels.agent.window.openSourceControl")}${
-    hasBranchSummary ? ` · ↑${ahead} ↓${behind}` : ""
-  }`;
 
   return (
     <div
@@ -69,66 +50,20 @@ export function AgentPanelWindowActions({
       {slot(
         "diff-window",
         <ToolbarControl
-          label={diffTitle}
+          label={t("panels.agent.window.openDiff")}
           data-agent-pane-status="diff"
-          icon={
-            <FileDiff
-              className={cn(
-                "size-3.5 shrink-0",
-                // At the tightest widths the counters carry the state and
-                // the glyph yields (the pre-unification rule, re-requested
-                // 2026-08-31): counts only when narrow, icon + counts when
-                // there is room.
-                hasDiffSummary && "@max-[280px]/agent-panel-toolbar:hidden",
-              )}
-            />
-          }
+          icon={<FileDiff className="size-3.5 shrink-0" />}
           onClick={() => void openAgentDiffWindow(agent.id, agentDisplayName(agent))}
-          status={
-            hasDiffSummary ? (
-              <>
-                {committedFiles > 0 && (
-                  <span className="font-mono text-meta leading-none text-vcs-added">
-                    C{committedFiles}
-                  </span>
-                )}
-                {worktreeFiles > 0 && (
-                  <span className="font-mono text-meta leading-none text-vcs-modified">
-                    W{worktreeFiles}
-                  </span>
-                )}
-              </>
-            ) : null
-          }
         />,
       )}
       {slot(
         "source-control-window",
         <ToolbarControl
-          label={branchTitle}
-        data-agent-pane-status="branch"
-        icon={
-          <GitBranch
-            className={cn(
-              "size-3.5 shrink-0",
-              hasBranchSummary && "@max-[280px]/agent-panel-toolbar:hidden",
-            )}
-          />
-        }
-        onClick={() => void openSourceControlWindow()}
-        status={
-          hasBranchSummary ? (
-            <>
-              {ahead > 0 && (
-                <span className="font-mono text-meta leading-none">↑{ahead}</span>
-              )}
-              {behind > 0 && (
-                <span className="font-mono text-meta leading-none">↓{behind}</span>
-              )}
-            </>
-          ) : null
-        }
-      />,
+          label={t("panels.agent.window.openSourceControl")}
+          data-agent-pane-status="branch"
+          icon={<GitBranch className="size-3.5 shrink-0" />}
+          onClick={() => void openSourceControlWindow()}
+        />,
       )}
     </div>
   );

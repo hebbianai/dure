@@ -65,7 +65,6 @@ export interface HomeRow extends SpacesFacetSource {
 	readonly detail?: string;
 	/** Where the detail came from, as its computer says. */
 	readonly detailSource?: string;
-	readonly git?: SessionPresentation["git"];
 	/** The computer's Agent this row shows, and its display manager: an
 	 * Agent, or the plain shell row by its session. */
 	readonly agentId?: string;

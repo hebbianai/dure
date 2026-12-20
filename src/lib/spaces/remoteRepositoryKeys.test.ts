@@ -9,7 +9,7 @@ vi.mock("@/lib/ipc", async (original) => ({
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { installRemoteRepositoryKeys } from "@/lib/spaces/remoteRepositoryKeys";
 import { useStore } from "@/store";
-import type { Agent, GitStatus, Project, SshHostConfig } from "@/types";
+import type { Agent, Project, SshHostConfig } from "@/types";
 
 const host = (id: string): SshHostConfig => ({
 	id,
@@ -29,10 +29,24 @@ const project = (id: string, sshHostId?: string): Project => ({
 });
 const agentOf = (projectId: string) =>
 	({ id: `agent-${projectId}`, projectId }) as Agent;
-const answers = (projectId: string) =>
-	useStore
-		.getState()
-		.setGitStatus(`agent-${projectId}`, { isRepo: true } as GitStatus);
+/** These servers' backends reported their release. */
+const reported = new Set<string>();
+const reports = (hostId: string) => {
+	reported.add(hostId);
+	const ids = [...reported];
+	useBackendCompatibilityStore.setState({
+		profiles: ids.map((id) => ({
+			id: `box-${id}`,
+			target: { source: "ssh", remote: host(id), appHostId: id },
+		})) as never,
+		backends: ids.map((id) => ({
+			profileId: `box-${id}`,
+			remote: null,
+			kind: "current",
+			version: "1.0.0",
+		})) as never,
+	});
+};
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const readPaths = () =>
 	remoteProjectDirectory.mock.calls.map(([, path]) => path);
@@ -60,22 +74,16 @@ describe("installRemoteRepositoryKeys", () => {
 	});
 	afterEach(() => {
 		stop();
-		useStore.setState({
-			projects: [],
-			sshHosts: [],
-			agents: [],
-			gitStatuses: {},
-			gitStatusErrors: {},
-		});
+		useStore.setState({ projects: [], sshHosts: [], agents: [] });
 		useBackendCompatibilityStore.setState({ backends: [], profiles: [] });
+		reported.clear();
 	});
 
-	it("reads a server only after its git status came back, and keeps only the key", async () => {
+	it("reads a server only after its backend reported, and keeps only the key", async () => {
 		start([project("a", "one"), project("b", "two")]);
-		useStore.getState().setGitStatusError("agent-b", "timed out");
 		await settle();
 		expect(readPaths()).toEqual([]);
-		answers("a");
+		reports("one");
 		await settle();
 		expect(keys()).toEqual({ a: "git.example.com/o/app", b: undefined });
 		expect(JSON.stringify(useStore.getState().projects)).not.toContain(
@@ -120,7 +128,7 @@ describe("installRemoteRepositoryKeys", () => {
 			};
 		});
 		start(["moved", "removed", "folder", "silent"].map(keyed));
-		answers("moved");
+		reports("one");
 		await settle();
 		expect(keys()).toEqual({
 			moved: "git.example.com/o/app",
@@ -141,9 +149,9 @@ describe("installRemoteRepositoryKeys", () => {
 			project("no-origin", "one"),
 			project("old", "one"),
 		]);
-		answers("old");
+		reports("one");
 		await settle();
-		answers("gone");
+		reports("one");
 		await settle();
 		expect(readPaths()).toEqual(["/srv/gone", "/srv/no-origin", "/srv/old"]);
 		expect(keys()).toEqual({

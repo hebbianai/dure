@@ -2196,9 +2196,6 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
 .session-row__path,
 .session-row__managed { overflow: hidden; color: var(--muted-foreground); font: calc(11 * var(--type))/1.364 var(--font-ui); text-overflow: ellipsis; white-space: nowrap; }
 .session-row__stats { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; color: var(--muted-foreground); font: calc(12 * var(--type-chrome))/1.3334 var(--font-mono); }
-.session-row__git { display: flex; gap: 5px; }
-.session-row__committed { color: var(--status-run); }
-.session-row__dirty { color: var(--status-warn); }
 .session-row__updated { font-size: calc(11 * var(--type-chrome)); line-height: 1.364; margin-top: auto; white-space: nowrap; }
 /* ── 보기 옵션: the Home list's view menu, on the tray sheet ─────────────────
  *

@@ -191,20 +191,6 @@ export function renderHomeSessionRow(
 	} else open.addEventListener("click", () => actions.open(row.source));
 	open.append(body);
 	const stats = element("span", "session-row__stats");
-	const git = element("span", "session-row__git");
-	if (options.visibleFields.includes("gitStatus") && view.git) {
-		const dirty = view.git.worktree;
-		if (view.git.committed)
-			git.append(
-				element("span", "session-row__committed", `C${view.git.committed}`),
-			);
-		if (dirty) git.append(element("span", "session-row__dirty", `W${dirty}`));
-		if (view.git.ahead)
-			git.append(element("span", undefined, `↑${view.git.ahead}`));
-		if (view.git.behind)
-			git.append(element("span", undefined, `↓${view.git.behind}`));
-	}
-	if (git.childElementCount) stats.append(git);
 	// The desktop hides the age while the agent is working — the breathing
 	// mark in the lead says "now" — and shows it once the session is waiting.
 	if (

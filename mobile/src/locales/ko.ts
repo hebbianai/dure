@@ -154,7 +154,6 @@ export const ko: Record<string, string> = {
   "spaces.pane.environmentLocal": "로컬",
   "spaces.pane.environmentSsh": "SSH",
   "spaces.pane.filters": "필터",
-  "spaces.pane.gitStatus": "Git 상태",
   "spaces.pane.groupByRepository": "저장소",
   "spaces.pane.grouping": "그룹",
   "spaces.pane.location": "위치",

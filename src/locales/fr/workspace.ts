@@ -28,7 +28,6 @@ export const workspace: Record<string, string> = {
 	"workspace.quickCommands.enterFailed": "Le texte a été inséré, mais Entrée n’a pas été envoyé. Vérifiez le panneau avant l’envoi.",
 	"workspace.paneClose.pinnedConfirm": "Le volet « {name} » est épinglé. Le fermer ?",
 	"workspace.desktopClose.confirm": "Fermer le bureau '{name}' ?",
-	"workspace.pane.gitStatusRefreshFailed": "Échec de l'actualisation du statut Git : {error}",
 	"workspace.runtime.hmuxSession": "Session Hmux",
 	"workspace.paneMenu.copyTranscript": "Copier la transcription",
 	"workspace.paneMenu.copyTranscriptLastEntries": "{count} dernières entrées",
