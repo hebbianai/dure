@@ -1911,6 +1911,39 @@ describe("PaneChrome", () => {
     expect(buildRehostMocks.rehostManagedBuild).not.toHaveBeenCalled();
   });
 
+  it("gives a server's agent the run refused its build rehost back, since it has no Refresh", async () => {
+    const binding = remoteHmuxManagedBinding(
+      "remote-refused", "ws-remote", "host-1", "bridge-1",
+      undefined, undefined, undefined, undefined, "build",
+    );
+    const agent = remoteRehostAgent(binding);
+    useBackendCompatibilityStore.setState({
+      backends: [{ profileId: "build", remote: null, kind: "current", version: "0.2.151" }],
+      profiles: [testDureBackendProfile("build", "ssh")],
+    });
+    useStore.setState({
+      agents: [agent],
+      projects: [{
+        id: "project-remote", name: "Remote", path: "/srv/repo",
+        kind: "ssh", sshHostId: "host-1", isRepo: true,
+      }],
+    });
+    seedAgentHostBuild(agent, "0.2.142", "build");
+    updateMocks.update.mockResolvedValueOnce({ kind: "refused", message: "no" });
+    renderAgentPane(agent);
+
+    fireEvent.click(await findUpdateMenuItem());
+    await waitFor(() =>
+      expect(getAgentUpdateRun().rows).toEqual([
+        expect.objectContaining({ state: expect.objectContaining({ kind: "refused" }) }),
+      ]),
+    );
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    fireEvent.click(await findRehostMenuItem());
+    await waitFor(() => expect(buildRehostMocks.rehostManagedBuild).toHaveBeenCalledOnce());
+    expect(updateMocks.update).toHaveBeenCalledOnce();
+  });
+
   it.each(["local", "ssh"] as const)(
     "shows Host replacement progress across the %s pane's temporary disconnect",
     async (source) => {

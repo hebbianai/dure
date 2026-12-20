@@ -103,11 +103,15 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 	// An agent moves to the release its backend installed through the Update
 	// agents run, offered while it runs an older one and the run doesn't have
 	// it in hand already; Refresh restarts a local one now. The named action
-	// still answers with the row while the run has it. Other SSH agents and
-	// plain terminals keep the build rehost.
+	// still answers with the row while the run has it. An SSH agent the run
+	// refused has no Refresh, so it keeps the build rehost, as other SSH
+	// agents and plain terminals do.
 	const paneUpdate = usePaneAgentUpdate(agent?.id);
-	const updateCandidate = paneUpdate.offer;
-	const handoff = paneUpdate.offer ?? paneUpdate.held;
+	const handoff =
+		localAgent || paneUpdate.refused === undefined
+			? (paneUpdate.offer ?? paneUpdate.held)
+			: undefined;
+	const updateCandidate = handoff && paneUpdate.offer;
 	// While the run restarts it, Refresh would race that restart.
 	const runRestarts = paneUpdate.held?.state.kind === "updating";
 	const buildRehostSource = localAgent
