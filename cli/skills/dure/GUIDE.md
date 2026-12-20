@@ -291,6 +291,12 @@ also across a backend restart. Only a parent whose managed Session is still
 running and enrolled in the inbox receives Messages; a parent that restarted
 into a new Session is not covered yet.
 
+Stopping a child at rest after a turn the parent already heard sends no
+second notice. The stop still appears in `dure runs show` and counts as a
+new outcome for `dure wait --children next`. A stop during work, with an
+open question or approval, or without a confirmed report of that turn
+still reaches the parent under the Run's notification policy.
+
 Links in an answer are what the child says. What GitHub says comes from the
 backend: it watches the branch of each Run started with its own worktree for 30
 days, with the `gh` sign-in on the backend's host, and records when a pull
@@ -473,7 +479,11 @@ dure transcript AGENT_ID --backend ID           # a chat agent's conversation
 `dure send` reaches it once the app lists it, and
 `dure send --backend ID AGENT_ID TEXT` reaches it before that. Either way the
 message names the agent that sends it as `SENDER_ID on client COMPUTER_ID`
-there, and introduces that agent to that backend once it took the message. An
+there, and introduces that agent to that backend once it took the message. It
+ends with the send that answers it from there,
+`dure send --to-client SENDER_ID --client COMPUTER_ID TEXT`, unless messages
+from that backend are off on this computer or the line would take the message
+over 64 KiB, which `dure send` tells you instead. An
 agent on that backend reaches an agent on this computer only while that consent
 holds: it sends with `dure send --to-client AGENT TEXT`, to the computer whose
 agent started it, and the message arrives as untrusted text. If you run
@@ -1511,8 +1521,10 @@ have, the name of the Run that started it, when this computer's backend has one.
 There is no way to turn it off. `--from NAME` adds a self-chosen ` · label NAME`
 inside it, for example when a script or a bot on another machine sends on
 someone's behalf. A `--track` message carries the header as its title and keeps
-its body exact. A provider command such as `/compact`, input whose first word is
-`/name`, is sent without the header and cannot take `--from`.
+its body exact, but for the line that says how to answer a sender on another
+computer (Runs on another backend). A provider command such as `/compact`, input
+whose first word is `/name`, is sent without the header and cannot take
+`--from`.
 
 A current backend also records who sent a `--track` message: the Agent the
 backend resolves from the Session the CLI runs in, and the `--from` label apart

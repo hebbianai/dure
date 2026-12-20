@@ -465,7 +465,8 @@ shell, and `[dure send · unregistered]` anywhere else. AGENT is the name the ap
 Agent list shows; for an Agent the list does not have, it is the name of the Run
 that started it, when this computer's backend has one. It cannot be turned off;
 `--from NAME` only adds a self-chosen ` · label NAME` inside it. A `--track` message
-carries the header as its title and keeps its body exact. A provider command
+carries the header as its title and keeps its body exact; to an agent on a remote
+backend, its body ends with the send that answers the sender. A provider command
 such as `/compact`, input whose first word is `/name`, is sent exactly as
 written, without the header, and refuses `--from`. Terminal and chat input stay within 64 KiB including the
 header.

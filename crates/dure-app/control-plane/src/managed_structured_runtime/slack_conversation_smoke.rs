@@ -115,7 +115,10 @@ async fn real_codex_task_continues_through_the_slack_adapter() {
         .await
         .unwrap()
         .unwrap();
-    assert!(manager.stop_binding(&current, false).await.unwrap());
+    assert_eq!(
+        manager.stop_binding(&current, false).await.unwrap().outcome,
+        hmux_client::ManagedStopOutcome::Stopped
+    );
     wait_for_descriptor_absence(&descriptors);
     println!("slack-real-conversation: owned runtime stopped");
     assert!(

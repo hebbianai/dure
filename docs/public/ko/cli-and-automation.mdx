@@ -209,7 +209,7 @@ Mac에서는 내 컴퓨터의 백엔드가 시스템 프롬프트(Touch ID 또�
 
 내 컴퓨터는 프로필이 고정한 SSH 호스트 키로 서버를 구분합니다. 호스트 키까지 그대로 복사한 서버는 같은 백엔드로 보일 수 있습니다. 그러면 한쪽의 메시지만 도착할 수 있고, 한쪽에서 `off`를 실행하면 둘 다 꺼집니다. 복사한 서버에는 SSH 호스트 키를 새로 만들고 프로필을 다시 추가하세요.
 
-메시지에는 내 에이전트가 답하는 명령이 적혀 있습니다: `dure send --backend <ID> <agent-id> <text>`. 이 명령은 `dure send --track`처럼 원격 에이전트의 내구성 있는 받은편지함이나 채팅 에이전트의 대화로 보냅니다. 내 에이전트가 그곳의 에이전트에게 `--backend`로든 앱 목록의 이름으로든 보내면, 메시지는 내 에이전트를 `<Agent ID> on client <computer ID>`로 표시하고(`dure send --to-client <Agent ID> --client <computer ID>`로 답할 수 있습니다) 내 에이전트를 그 백엔드에 소개합니다.
+메시지에는 내 에이전트가 답하는 명령이 적혀 있습니다: `dure send --backend <ID> <agent-id> <text>`. 이 명령은 `dure send --track`처럼 원격 에이전트의 내구성 있는 받은편지함이나 채팅 에이전트의 대화로 보냅니다. 내 에이전트가 그곳의 에이전트에게 `--backend`로든 앱 목록의 이름으로든 보내면, 메시지는 내 에이전트를 `<Agent ID> on client <computer ID>`로 표시하고(`dure send --to-client <Agent ID> --client <computer ID>`로 답할 수 있습니다) 내 에이전트를 그 백엔드에 소개합니다. 메시지 끝에는 그 명령이 붙어 있어서, 그곳의 에이전트는 따로 찾아보지 않고 답할 수 있습니다. 내 컴퓨터에서 그 백엔드의 메시지가 꺼져 있으면 명령은 빠지고, `dure send`는 `dure profiles messages <ID> on`을 실행하기 전에는 답이 닿지 않는다고 내 에이전트에게 알립니다.
 
 내 에이전트가 `dure run --backend <ID>`로 시작한 그곳의 에이전트는 컴퓨터를 지정하지 않아도 내 컴퓨터에 메시지를 남기고, `dure send --to-client --parent <text>`로 자신을 시작한 내 에이전트에게 에이전트 ID로 보냅니다.
 

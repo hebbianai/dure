@@ -1,7 +1,9 @@
 import { agentProgress } from "./agent-progress.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
 import { sessionHostBuild } from "./session-host-build.mjs";
-export const SESSION_QUERY_SCHEMA_VERSION = 1;
+import { SESSION_QUERY_SCHEMA_VERSION } from "./contracts/sessions-list.mjs";
+
+export { SESSION_QUERY_SCHEMA_VERSION };
 const MAX_ID_BYTES = 512;
 const MAX_PATH_BYTES = 4_096;
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/;

@@ -71,6 +71,7 @@
 		"schedule.occurrences": "schedule.occurrences",
 		"schedule.put": "schedule.put",
 		"schedule.run_once": "schedule.run_once",
+		"sessions.list": "sessions.list",
 		"slack.connector": "slack.connector.v1",
 		"workflow.delegate_once": "workflow.delegate_once",
 		"workspace_environment.invoke": "workspace_environment.v1"

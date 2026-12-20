@@ -145,18 +145,23 @@ function reason(code: string, { details, account, holderOf }: RefusalFacts) {
 	}
 }
 
-/** Words a switch refused for a busy agent that can't wait for it either: the
+/** Words a switch the agent's state refused, when waiting won't help: the
  * agent reported nothing since it started, as Antigravity after a restart, so
- * nothing would tell when it is idle. Another busy agent's is returned as it
- * is. */
+ * nothing would tell when it is idle; or its own account failed, so the stop
+ * the switch needed kept it on that account (#2662). Another refusal is
+ * returned as it is. */
 export function unqueuedSwitchFailure(
 	error: DureAgentRuntimeSourceActiveError,
 ): Error {
-	return error.requestError.details?.reasonCode === "agent_state_unavailable"
-		? new AccountSwitchFailure(
-				"account_switch_state_unknown",
-				unchanged(t("agents.accountSwitch.stateUnknown")),
-			)
+	if (error.requestError.details?.reasonCode === "agent_state_unavailable") {
+		return new AccountSwitchFailure(
+			"account_switch_state_unknown",
+			unchanged(t("agents.accountSwitch.stateUnknown")),
+		);
+	}
+	const login = error.loginFailure;
+	return login
+		? new AccountSwitchFailure("account_switch_current_login_failed", unchanged(login))
 		: error;
 }
 

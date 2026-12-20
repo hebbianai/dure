@@ -1,5 +1,3 @@
-#[cfg(feature = "terminal-state-stream")]
-use crate::connection::ConnectionRecord;
 mod create_chain;
 mod host_compatibility;
 #[cfg(unix)]
@@ -18,13 +16,9 @@ use crate::{
 use hmux_host::provider_epoch::process_session_cleanup_is_incomplete;
 use hmux_runtime_contract::{
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedStopBrokerResponse, ManagedStopConversationFence, ManagedStopQuiescenceFence,
-    ManagedStopReceipt, ManagedStopReconcileRequest, ManagedStopRequest,
-};
-#[cfg(feature = "terminal-state-stream")]
-use hmux_runtime_contract::{
-    TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
-    TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+    ManagedStopBrokerResponse, ManagedStopConversationFence, ManagedStopOutcome,
+    ManagedStopQuiescenceFence, ManagedStopReceipt, ManagedStopReconcileRequest,
+    ManagedStopRequest,
 };
 use hmux_session_protocol::{
     FrameBody, MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
@@ -32,7 +26,8 @@ use hmux_session_protocol::{
     MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
     ManagedProviderStop, ManagedProviderStopConversationFence, ManagedProviderStopQuiescenceFence,
     ManagedProviderStopReceiptState, OperationReceiptReason,
-    PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+    PROVIDER_CONVERSATION_IDENTITY_CAPABILITY, SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
+    ScreenSnapshotProfile,
 };
 use host_compatibility::HostStopConversationAuthority;
 use std::fmt;
@@ -202,7 +197,9 @@ impl ManagedSessionStopper {
         Ok(*receipt)
     }
 
-    fn reconcile_stop(
+    /// Finish an existing stop by its exact identity. Unlike `stop`, a
+    /// missing intent never admits a new stop.
+    pub fn reconcile_stop(
         &self,
         request: &ManagedStopRequest,
     ) -> Result<Option<ManagedStopReceipt>, ClientError> {
@@ -310,41 +307,27 @@ impl LocalSession {
             None,
             None,
         )
+        .map(|(descriptor, _)| descriptor)
     }
 
-    pub fn stop_managed_quiescent_with_proof(
+    /// A generation can exit before the Host accepts this request. The
+    /// broker must preserve that distinction when it records the retirement.
+    pub fn stop_managed_request_with_proof(
         &self,
         catalog: &LocalSessionCatalog,
         authorization_proof_reference: String,
         timeout: Duration,
-        expected: &ManagedStopQuiescenceFence,
-    ) -> Result<SessionDescriptor, ClientError> {
-        expected.validate().map_err(protocol_error)?;
+        request: &ManagedStopRequest,
+    ) -> Result<ManagedStopOutcome, ClientError> {
+        request.validate().map_err(protocol_error)?;
         self.stop_managed_with_proof_inner(
             catalog,
             authorization_proof_reference,
             timeout,
-            Some(expected),
-            None,
+            request.expected_quiescence(),
+            request.expected_conversation(),
         )
-    }
-
-    pub fn stop_managed_fenced_with_proof(
-        &self,
-        catalog: &LocalSessionCatalog,
-        authorization_proof_reference: String,
-        timeout: Duration,
-        expected_conversation: &ManagedStopConversationFence,
-        expected_quiescence: Option<&ManagedStopQuiescenceFence>,
-    ) -> Result<SessionDescriptor, ClientError> {
-        expected_conversation.validate().map_err(protocol_error)?;
-        self.stop_managed_with_proof_inner(
-            catalog,
-            authorization_proof_reference,
-            timeout,
-            expected_quiescence,
-            Some(expected_conversation),
-        )
+        .map(|(_, outcome)| outcome)
     }
 
     fn stop_managed_with_proof_inner(
@@ -354,7 +337,7 @@ impl LocalSession {
         timeout: Duration,
         expected_quiescence: Option<&ManagedStopQuiescenceFence>,
         expected_conversation: Option<&ManagedStopConversationFence>,
-    ) -> Result<SessionDescriptor, ClientError> {
+    ) -> Result<(SessionDescriptor, ManagedStopOutcome), ClientError> {
         let descriptor = self.descriptor();
         if descriptor.session_class != SessionClass::Managed {
             return Err(ClientError::managed_stop_refused(
@@ -376,7 +359,7 @@ impl LocalSession {
         }
         if descriptor.lifecycle == SessionLifecycle::Exited {
             ensure_cleanup_complete(descriptor)?;
-            return Ok(descriptor.clone());
+            return Ok((descriptor.clone(), ManagedStopOutcome::AlreadyExited));
         }
         if !descriptor
             .capabilities
@@ -392,7 +375,9 @@ impl LocalSession {
                     },
                 });
             }
-            return self.stop_legacy_managed(catalog, timeout);
+            return self
+                .stop_legacy_managed(catalog, timeout)
+                .map(|exited| (exited, ManagedStopOutcome::Stopped));
         }
 
         if expected_quiescence.is_some()
@@ -411,6 +396,7 @@ impl LocalSession {
         let mut optional_capabilities = vec![
             MANAGED_PROVIDER_STOP_CAPABILITY,
             MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
+            SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
         ];
         if expected_quiescence.is_some() {
             optional_capabilities.push(MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY);
@@ -421,48 +407,15 @@ impl LocalSession {
         if conversation_authority.requests_identity_projection() {
             optional_capabilities.push(PROVIDER_CONVERSATION_IDENTITY_CAPABILITY);
         }
+        // A terminal failure retires live viewport attachments, possibly
+        // between stop admission and the Host's receipt. An observer needs
+        // only the initial snapshot for legacy conversation identity.
         let options = ConnectionOptions::new(
             LocalAttachRole::Observer,
             Some(authorization_proof_reference),
         )
-        .with_optional_capabilities(&optional_capabilities);
-        #[cfg(feature = "terminal-state-stream")]
-        let options = if descriptor
-            .capabilities
-            .iter()
-            .any(|capability| capability == TERMINAL_STATE_BINARY_CAPABILITY)
-            && descriptor
-                .capabilities
-                .iter()
-                .any(|capability| capability == TERMINAL_VIEWPORT_PROJECTION_CAPABILITY)
-            && descriptor
-                .capabilities
-                .iter()
-                .any(|capability| capability == TERMINAL_VIEWPORT_MULTIPART_CAPABILITY)
-        {
-            options
-                .with_terminal_viewport_projection()
-                .with_terminal_viewport_multipart()
-        } else {
-            // The client crate's feature set says what it can consume; the
-            // discovered Host capabilities decide what this generation can
-            // serve. Rolling no-stream Hosts retain the legacy control path.
-            options
-        };
-        // The viewport is only a cheaper seed than a raw snapshot here; stop
-        // never renders it. A Host that cannot seed its viewport must still be
-        // stoppable, so attach again without the projection.
-        #[cfg(feature = "terminal-state-stream")]
-        let mut connection = match self.connect_with_options(options.clone()) {
-            Err(error)
-                if options.requests_terminal_viewport_projection()
-                    && error.is_terminal_viewport_seed_refusal() =>
-            {
-                self.connect_with_options(options.without_terminal_viewport_projection())?
-            }
-            result => result?,
-        };
-        #[cfg(not(feature = "terminal-state-stream"))]
+        .with_optional_capabilities(&optional_capabilities)
+        .with_initial_snapshot_profile(Some(ScreenSnapshotProfile::ViewportOnly));
         let mut connection = self.connect_with_options(options)?;
         if !connection.supports(MANAGED_PROVIDER_STOP_CAPABILITY) {
             return Err(ClientError::MissingCapability {
@@ -504,7 +457,7 @@ impl LocalSession {
             }))?;
 
         let receipt_started = Instant::now();
-        loop {
+        let outcome = loop {
             let elapsed = receipt_started.elapsed();
             if elapsed >= STOP_RECEIPT_TIMEOUT {
                 let error = ClientError::transport(
@@ -515,16 +468,6 @@ impl LocalSession {
                 return converge_after_stop_receipt_loss(catalog, descriptor, timeout, error);
             }
             connection.set_read_timeout(Some(STOP_RECEIPT_TIMEOUT.saturating_sub(elapsed)))?;
-            #[cfg(feature = "terminal-state-stream")]
-            let body = match connection.read_record() {
-                Ok(ConnectionRecord::Control(body)) => *body,
-                Ok(ConnectionRecord::TerminalState(_)) => continue,
-                Err(error) => {
-                    connection.shutdown();
-                    return converge_after_stop_receipt_loss(catalog, descriptor, timeout, error);
-                }
-            };
-            #[cfg(not(feature = "terminal-state-stream"))]
             let body = match connection.read_body() {
                 Ok(body) => body,
                 Err(error) => {
@@ -536,27 +479,7 @@ impl LocalSession {
                 FrameBody::ManagedProviderStopReceipt(receipt)
                     if receipt.request_id == request_id =>
                 {
-                    match receipt.state {
-                        ManagedProviderStopReceiptState::Accepted => break,
-                        ManagedProviderStopReceiptState::Refused => {
-                            return Err(ClientError::managed_stop_refused(
-                                receipt.reason,
-                                "the exact Hmux Host refused managed provider stop",
-                            ));
-                        }
-                        ManagedProviderStopReceiptState::Failed => {
-                            if receipt.reason == Some(OperationReceiptReason::HostExiting) {
-                                break;
-                            }
-                            return Err(ClientError::transport(
-                                "hmux_managed_stop_failed",
-                                format!(
-                                    "the exact Hmux Host could not determine managed provider stop ({:?})",
-                                    receipt.reason
-                                ),
-                            ));
-                        }
-                    }
+                    break stop_outcome(receipt.state, receipt.reason)?;
                 }
                 FrameBody::ManagedProviderStopReceipt(_) => {
                     return Err(ClientError::transport(
@@ -567,12 +490,12 @@ impl LocalSession {
                 FrameBody::OutputDelta(_)
                 | FrameBody::ScreenSnapshot(_)
                 | FrameBody::AgentRuntimeState(_) => {}
-                FrameBody::Exit(_) => break,
+                FrameBody::Exit(_) => break ManagedStopOutcome::AlreadyExited,
                 _ => {}
             }
-        }
+        };
         connection.shutdown();
-        wait_for_exited(catalog, descriptor, timeout)
+        wait_for_exited(catalog, descriptor, timeout).map(|exited| (exited, outcome))
     }
 
     #[cfg(unix)]
@@ -648,16 +571,6 @@ impl LocalSession {
 fn initial_provider_conversation_identity(
     connection: &crate::LocalConnection,
 ) -> Option<(&str, &str)> {
-    #[cfg(feature = "terminal-state-stream")]
-    let identity = connection
-        .initial_terminal_state()
-        .and_then(|initial| initial.provider_conversation_identity())
-        .or_else(|| {
-            connection
-                .initial_snapshot()
-                .and_then(|snapshot| snapshot.provider_conversation_identity.as_deref())
-        });
-    #[cfg(not(feature = "terminal-state-stream"))]
     let identity = connection
         .initial_snapshot()
         .and_then(|snapshot| snapshot.provider_conversation_identity.as_deref());
@@ -702,16 +615,41 @@ fn wait_for_exited(
     }
 }
 
+fn stop_outcome(
+    state: ManagedProviderStopReceiptState,
+    reason: Option<OperationReceiptReason>,
+) -> Result<ManagedStopOutcome, ClientError> {
+    match state {
+        ManagedProviderStopReceiptState::Accepted => Ok(ManagedStopOutcome::Stopped),
+        ManagedProviderStopReceiptState::Refused => Err(ClientError::managed_stop_refused(
+            reason,
+            "the exact Hmux Host refused managed provider stop",
+        )),
+        ManagedProviderStopReceiptState::Failed => {
+            if reason == Some(OperationReceiptReason::HostExiting) {
+                return Ok(ManagedStopOutcome::AlreadyExited);
+            }
+            Err(ClientError::transport(
+                "hmux_managed_stop_failed",
+                format!(
+                    "the exact Hmux Host could not determine managed provider stop ({:?})",
+                    reason
+                ),
+            ))
+        }
+    }
+}
+
 fn converge_after_stop_receipt_loss(
     catalog: &LocalSessionCatalog,
     target: &SessionDescriptor,
     timeout: Duration,
     receipt_error: ClientError,
-) -> Result<SessionDescriptor, ClientError> {
+) -> Result<(SessionDescriptor, ManagedStopOutcome), ClientError> {
     // A post-send transport failure proves nothing by itself. The existing
     // exact-generation Exited tombstone is the only compatible success path.
     match wait_for_exited(catalog, target, timeout) {
-        Ok(exited) => Ok(exited),
+        Ok(exited) => Ok((exited, ManagedStopOutcome::AlreadyExited)),
         Err(_) => Err(receipt_error),
     }
 }
@@ -752,6 +690,25 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn only_host_acceptance_confirms_the_stop_fence() {
+        use ManagedProviderStopReceiptState::*;
+        assert_eq!(
+            stop_outcome(Accepted, None).unwrap(),
+            ManagedStopOutcome::Stopped
+        );
+        assert_eq!(
+            stop_outcome(Failed, Some(OperationReceiptReason::HostExiting)).unwrap(),
+            ManagedStopOutcome::AlreadyExited
+        );
+        assert!(
+            stop_outcome(Refused, Some(OperationReceiptReason::AgentRuntimeChanged))
+                .unwrap_err()
+                .is_definitive_managed_stop_refusal()
+        );
+        assert!(stop_outcome(Failed, None).is_err());
+    }
 
     fn write_broker_frame(path: &std::path::Path, response: &ManagedStopBrokerResponse) {
         let payload = serde_json::to_vec(response).unwrap();
