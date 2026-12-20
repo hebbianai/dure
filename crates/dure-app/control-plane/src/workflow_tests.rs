@@ -331,6 +331,19 @@ enum ProviderActivity {
     Hangs,
 }
 
+impl ProviderActivity {
+    /// It reports background work, and answers whether such work runs;
+    /// `None` can't say now.
+    fn background_work(runs: Option<bool>) -> Self {
+        Self::Reports(Some(
+            crate::hmux_session_inspection::AgentActivityEvidence {
+                background_work: runs,
+                ..Default::default()
+            },
+        ))
+    }
+}
+
 impl HostingChatRuntime {
     /// Runs an Agent no test reads in `session`.
     fn new(session: WorkflowSessionGenerationV1) -> Self {

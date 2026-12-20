@@ -6,7 +6,11 @@
 //!
 //! Only committed facts count: the running turn, queued input, open requests,
 //! the goal and committed rows. Streamed text belongs to the active turn and is
-//! never evidence on its own.
+//! never evidence on its own. Work the provider started that outlasts a turn
+//! leaves no row, so a reader that must not take such a turn for finished
+//! asks the provider ([`ConversationOutcome::hold_for_background_work`]).
+use std::sync::Arc;
+
 use dure_app::{
     AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
     AgentInteractionRequestIdV1, AgentPendingRequestKindV1, AgentRuntimeBindingAuthorityV1,
@@ -17,9 +21,11 @@ use dure_app::{
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::structured_provider_runtime::StructuredProviderRuntimeRegistry;
 
 /// How much of a conversation one outcome reading takes. A finished turn's
 /// row is the newest; its answer is usually just before it.
@@ -156,6 +162,30 @@ impl ConversationOutcome {
                 .map(|failure| failure.item_id.clone()),
             provider_exit: provider_exit(page),
         }
+    }
+
+    /// Asks its provider whether work it started, such as a shell or a
+    /// subagent, still runs after a turn that ended with nothing to answer,
+    /// which the conversation alone can't say (#2723). Such work may go on
+    /// with the conversation by itself, so while it runs the conversation is
+    /// not quiescent, as a Host with background work isn't. Returns whether
+    /// it runs. A provider that doesn't report the fact, can't say or hasn't
+    /// answered by `deadline` leaves the reading as the conversation gives it.
+    pub(crate) async fn hold_for_background_work(
+        &mut self,
+        runtimes: &Arc<StructuredProviderRuntimeRegistry>,
+        binding: &AgentInteractionBindingV1,
+        deadline: Instant,
+    ) -> bool {
+        if self.provider_exit.is_some()
+            || !self.activity.quiescent
+            || self.activity.attention != ConversationAttention::None
+        {
+            return false;
+        }
+        let runs = runtimes.source_background_work(binding, deadline).await == Some(true);
+        self.activity.quiescent = !runs;
+        runs
     }
 
     /// What a client polling the conversation is told, such as `dure wait`.
