@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use dure_app::AgentInteractionBindingV1;
+use tokio::time::{Duration, Instant};
 
 use crate::agent_conversation::AgentProviderCommands;
 use crate::hmux_session_inspection::AgentActivityEvidence;
@@ -66,6 +67,43 @@ pub(crate) trait ManagedProviderConnection: AgentProviderCommands {
     }
 }
 
+/// How long a request to a provider usually waits for its answer.
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a provider that was already running has to answer an attach that
+/// serves its Chat. One that is busy with a turn can take longer than a
+/// request usually waits, and a recovery that gives up on it stops it, turn
+/// and all (#2512). The attach waits on rather than trying again: a Codex
+/// connection has taken the messages the connection driver kept, and the next
+/// one would miss them. One that says nothing for this long counts as hung. The
+/// recovery is answered for up to twice as long, which leaves time to replace
+/// it.
+const RUNNING_PROVIDER_PATIENCE: Duration = Duration::from_secs(90);
+
+/// How long a connection's requests wait for their answers.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RequestPatience {
+    /// Until when they wait, if longer than they usually do.
+    until: Option<Instant>,
+}
+
+impl RequestPatience {
+    /// Requests have until `until` to be answered, all of them together, and
+    /// each at least its usual time.
+    pub(crate) fn until(until: Instant) -> Self {
+        Self { until: Some(until) }
+    }
+
+    /// How long a request made now waits for its answer.
+    pub(crate) fn request_timeout(self) -> Duration {
+        self.until.map_or(REQUEST_TIMEOUT, |until| {
+            until
+                .saturating_duration_since(Instant::now())
+                .max(REQUEST_TIMEOUT)
+        })
+    }
+}
+
 /// What an attach confirms of the login its provider runs on.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum AttachLogin<'a> {
@@ -83,6 +121,20 @@ pub(crate) enum AttachLogin<'a> {
     /// and the history up to there, from the login's own folder `home`,
     /// which no other home stands in for.
     StopsOnly { home: &'a Path },
+}
+
+impl AttachLogin<'_> {
+    /// How long the requests of an attach that starts now wait.
+    pub(crate) fn patience(&self) -> RequestPatience {
+        match self {
+            Self::Serves { running: true, .. } => {
+                RequestPatience::until(Instant::now() + RUNNING_PROVIDER_PATIENCE)
+            }
+            Self::Serves { running: false, .. } | Self::StopsOnly { .. } => {
+                RequestPatience::default()
+            }
+        }
+    }
 }
 
 pub(crate) struct AttachedProviderConnection {
