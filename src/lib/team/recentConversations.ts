@@ -1,5 +1,6 @@
 // The list of what agents say to the person (#2651, #2824): one row per
-// conversation, of every computer that keeps some, the newest message first.
+// conversation, of every computer that keeps some. What waits for the person
+// is on top, then the newest message first.
 // The desktop's Work screen and the phone draw it from here.
 //
 // A computer that can't be reached keeps the rows it last gave, with when
@@ -34,7 +35,12 @@ export function recentList(sources: readonly RecentSource[]): readonly RecentLis
 		.flatMap((source) =>
 			source.rows.map((row) => ({ key: JSON.stringify([source.id, row.conversation]), source, row })),
 		)
-		.sort((a, b) => b.row.newest.atMs - a.row.newest.atMs || (a.key < b.key ? -1 : 1));
+		.sort(
+			(a, b) =>
+				Number(waitsForPerson(b.row)) - Number(waitsForPerson(a.row)) ||
+				b.row.newest.atMs - a.row.newest.atMs ||
+				(a.key < b.key ? -1 : 1),
+		);
 }
 
 /** How many conversations wait for the person: something in them is unread, or

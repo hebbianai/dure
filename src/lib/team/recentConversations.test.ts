@@ -38,6 +38,14 @@ describe("recentConversations", () => {
 		expect(new Set(list.map((each) => each.key)).size).toBe(3);
 	});
 
+	it("puts what waits for the person on top, and the newest first among both", () => {
+		const list = recentList([
+			source("laptop", [row("cnv-new", 90), row("cnv-unread", 10, { unread: 1 }), row("cnv-old", 5)]),
+			source("server", [row("cnv-asks", 20, { asking: 1 })]),
+		]);
+		expect(list.map((each) => each.row.conversation)).toEqual(["cnv-asks", "cnv-unread", "cnv-new", "cnv-old"]);
+	});
+
 	it("keeps the order of two messages of the same moment, whichever computer answers first", () => {
 		const laptop = source("laptop", [row("cnv-1", 10)]);
 		const server = source("server", [row("cnv-9", 10)]);
