@@ -123,11 +123,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for ResumingChatRunt
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        hmux_client::ManagedStopOutcome,
-    > {
-        Box::pin(async { Ok(hmux_client::ManagedStopOutcome::Stopped) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 

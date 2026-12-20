@@ -27,7 +27,7 @@ use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
     StructuredProviderOpenRequestV1, StructuredProviderRuntime,
     StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
-    StructuredProviderRuntimeFuture, StructuredProviderWorkspaceOpenReceiptV1,
+    StructuredProviderRuntimeFuture, StructuredProviderWorkspaceOpenReceiptV1, StructuredStop,
     replacement_provider_conversation_ref, runs_session_generation,
     transition_owns_structured_source,
 };
@@ -1089,12 +1089,15 @@ where
         &self,
         binding: &AgentInteractionBindingV1,
         require_idle: bool,
-    ) -> Result<ManagedStopOutcome, Error> {
+    ) -> Result<StructuredStop, Error> {
         let stopped = self
             .stop_binding_preserving_files(binding, require_idle)
             .await?;
         cleanup_runtime_files(&stopped.files);
-        Ok(stopped.outcome)
+        Ok(StructuredStop::new(
+            stopped.outcome,
+            stopped.descriptor.as_ref(),
+        ))
     }
 
     async fn stop_binding_preserving_files(

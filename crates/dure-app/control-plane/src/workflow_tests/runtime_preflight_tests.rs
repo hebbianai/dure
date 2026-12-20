@@ -78,12 +78,9 @@ impl structured_provider_runtime::StructuredProviderRuntime for PreflightCountin
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        hmux_client::ManagedStopOutcome,
-    > {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(hmux_client::ManagedStopOutcome::Stopped) })
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 

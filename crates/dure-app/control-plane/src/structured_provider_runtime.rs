@@ -16,7 +16,7 @@ use crate::claude_structured_runtime::{
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_extension::StructuredSessionSource;
 use dure_app_sqlite::SqliteDomainStore;
-use hmux_client::{ProviderStateEnvironment, SessionDescriptor};
+use hmux_client::{ManagedStopOutcome, ProviderStateEnvironment, SessionDescriptor};
 
 /// Names the Dure Agent a Chat agent's own tool processes run for, so a
 /// `dure run` started from one of its tool shells can record that Agent as
@@ -140,6 +140,33 @@ impl StructuredProviderRuntimeErrorV1 {
 
 pub(crate) type StructuredProviderRuntimeFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, StructuredProviderRuntimeErrorV1>> + Send + 'a>>;
+
+/// Identifies the Host on the exact generation that the adapter stopped.
+/// An absent generation has no Host to attest to the stop.
+#[derive(Debug)]
+pub(crate) struct StructuredStop {
+    pub outcome: ManagedStopOutcome,
+    pub host_build_version: Option<String>,
+}
+
+impl StructuredStop {
+    pub(crate) fn new(outcome: ManagedStopOutcome, session: Option<&SessionDescriptor>) -> Self {
+        Self {
+            outcome,
+            host_build_version: session.map(|session| session.host_build_version.clone()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            outcome: ManagedStopOutcome::Stopped,
+            host_build_version: Some("fixture-host".into()),
+        }
+    }
+}
+
+pub(crate) type StructuredStopFuture<'a> = StructuredProviderRuntimeFuture<'a, StructuredStop>;
 
 pub(crate) fn transition_owns_structured_source(
     transition: &AgentRuntimeTransitionRecordV1,
@@ -326,7 +353,7 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, hmux_client::ManagedStopOutcome>;
+    ) -> StructuredStopFuture<'a>;
 }
 
 /// Bindings read per page, and in all, for Sessions no live Chat runtime
@@ -701,7 +728,7 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, hmux_client::ManagedStopOutcome> {
+    ) -> StructuredStopFuture<'a> {
         Box::pin(async move {
             ClaudeStructuredRuntimeManager::stop_terminal(self, binding)
                 .await
@@ -803,8 +830,8 @@ mod tests {
         fn stop_current<'a>(
             &'a self,
             _binding: &'a AgentInteractionBindingV1,
-        ) -> StructuredProviderRuntimeFuture<'a, hmux_client::ManagedStopOutcome> {
-            Box::pin(async { Ok(hmux_client::ManagedStopOutcome::Stopped) })
+        ) -> StructuredStopFuture<'a> {
+            Box::pin(async { Ok(StructuredStop::fixture()) })
         }
     }
 

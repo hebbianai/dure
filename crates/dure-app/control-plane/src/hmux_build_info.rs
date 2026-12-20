@@ -24,10 +24,16 @@ impl BuildInfo {
     pub(crate) fn lists(&self, capability: &str) -> bool {
         self.capabilities.iter().any(|listed| listed == capability)
     }
+}
 
-    pub(crate) fn matches_host(&self, host_build: &str) -> bool {
-        !host_build.is_empty() && self.build_id.as_deref() == Some(host_build)
-    }
+/// An older broker can report a stop after losing its receipt. An older
+/// Host can accept another stop after its own retirement has started.
+pub(crate) async fn confirms_stop(state: &ServiceState, host_build: &str) -> bool {
+    !host_build.is_empty()
+        && pinned(state).await.is_some_and(|info| {
+            info.lists(hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY)
+                && info.build_id.as_deref() == Some(host_build)
+        })
 }
 
 pub(crate) async fn pinned(state: &ServiceState) -> Option<Arc<BuildInfo>> {

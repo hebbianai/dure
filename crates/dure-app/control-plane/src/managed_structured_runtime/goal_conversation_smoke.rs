@@ -267,7 +267,7 @@ async fn run_goal_phase(previous: Option<GoalPhase>) -> GoalPhase {
         .unwrap();
     if restarted || !matches!(&outcome, Ok(Ok(()))) {
         assert_eq!(
-            manager.stop_binding(&current, false).await.unwrap(),
+            manager.stop_binding(&current, false).await.unwrap().outcome,
             hmux_client::ManagedStopOutcome::Stopped
         );
         wait_for_descriptor_absence(&descriptors);

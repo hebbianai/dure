@@ -502,6 +502,7 @@ fn run() -> Result<()> {
                         MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
                         MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
                         hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
+                        hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
                     ],
                 }),
             )?;
@@ -3240,7 +3241,11 @@ impl ServerState {
         // never through socket I/O. Taking it before the state transition makes
         // attach admission and termination one linearizable boundary.
         let _attach = lock_attach_gate(&self.attach_gate);
-        if self.termination_requested.load(Ordering::Acquire) {
+        // A standalone request may join an existing termination. A managed
+        // stop must win admission itself, even without a quiescence fence.
+        if request == ProviderTermination::StandaloneClientRequest
+            && self.termination_requested.load(Ordering::Acquire)
+        {
             drop(_attach);
             drop(_transition);
             let _barrier = self.termination_barrier.lock();

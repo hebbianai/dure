@@ -2,6 +2,28 @@ use super::super::inbox_digest_tests::worker_read;
 use super::*;
 use crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1;
 
+const ACCEPTANCE: &[&str] = &[hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY];
+
+fn pin_broker(state: &mut ServiceState, build: &str, capabilities: &[&str], replies: &str) {
+    let info = json!({ "buildId": build, "capabilities": capabilities });
+    let runtime = &state.hmux_identity.runtime_executable_path;
+    write_fixture_executable(
+        runtime,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = hmux-build-info ]; then echo '{info}'; exit 0; fi
+{replies}
+"#
+        ),
+    );
+    state.hmux_identity = resolve_hmux_toolchain_identity(
+        &state.hmux_identity.executable_path,
+        runtime,
+        &state.hmux_identity.discovery_root,
+    )
+    .unwrap();
+}
+
 fn stop_body(agent: &AgentIdV1) -> AgentRuntimeStopBodyV1 {
     AgentRuntimeStopBodyV1 {
         schema_version: 1,
@@ -29,7 +51,47 @@ async fn finish_chat_turn(state: &mut ServiceState, agent: &AgentIdV1) -> ChatCo
     )
     .await;
     install_runtime(state, chat.binding.provider_id.clone(), None);
+    pin_broker(state, "fixture-host", ACCEPTANCE, "");
     chat
+}
+
+#[tokio::test]
+async fn an_older_broker_or_self_retiring_host_cannot_quiet_a_chat_stop() {
+    for (build, capabilities) in [("fixture-host", &[][..]), ("newer", ACCEPTANCE)] {
+        let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+        let busy = BusyCoordinator::start(&state).await;
+        let agent = &busy.authority.binding.agent_id;
+        finish_chat_turn(&mut state, agent).await;
+        let mut deliveries = ChildResultDeliveries::new(&state);
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(busy.provider.steered().len(), 1);
+
+        // The old Host can acknowledge a request after its own retirement
+        // started. The conversation and the reported outcome stay the same.
+        pin_broker(&mut state, build, capabilities, "");
+        stop(&state, agent).await;
+        let close = state
+            .store
+            .effective_agent_runtime_close(agent)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(close.state, AgentRuntimeCloseStateV1::Stopped);
+        assert_eq!(
+            state
+                .store
+                .resting_turn_at_close(&close.intent.operation_id)
+                .await
+                .unwrap(),
+            None
+        );
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert!(busy.provider.steered()[1].contains("was stopped"));
+    }
 }
 
 #[tokio::test]
@@ -45,7 +107,12 @@ async fn a_chat_reading_lapses_when_the_conversation_moves_before_stop() {
         vec![chat.lifecycle("resumed", AgentTimelineLifecycleStateV1::TurnStarted)],
     )
     .await;
-    assert!(turn.confirm(&state, &chat.binding).await.is_none());
+    let stopped = crate::structured_provider_runtime::StructuredStop::fixture();
+    assert!(
+        turn.confirm(&state, &chat.binding, &stopped)
+            .await
+            .is_none()
+    );
     assert!(
         child_result_delivery::resting_chat(&state, &chat.binding)
             .await
@@ -263,6 +330,7 @@ async fn after_restart_only_a_turn_delivered_to_the_other_computer_quiets_the_st
 enum Boundary {
     Resting,
     Unfenced,
+    OlderBroker,
     Resumed,
     Exited,
 }
@@ -290,7 +358,7 @@ async fn stop_terminal(
     let idle = ManagedStopQuiescenceFence::new(&authority.terminal_epoch, 3, 9).unwrap();
     let expected = match boundary {
         Boundary::Resting | Boundary::Exited => vec![Some(&idle)],
-        Boundary::Unfenced => vec![None],
+        Boundary::Unfenced | Boundary::OlderBroker => vec![None],
         Boundary::Resumed => vec![Some(&idle), None],
     };
     assert_eq!(
@@ -375,11 +443,12 @@ fn install_stop_broker(
         &root.join(first),
         &root.join("accepted"),
     );
-    let runtime = &state.hmux_identity.runtime_executable_path;
-    write_fixture_executable(runtime, script);
-    state.hmux_identity =
-        resolve_hmux_toolchain_identity(&state.hmux_identity.executable_path, runtime, root)
-            .unwrap();
+    let capabilities = if boundary == Boundary::OlderBroker {
+        &[][..]
+    } else {
+        ACCEPTANCE
+    };
+    pin_broker(state, "fixture-host", capabilities, &script);
     calls.with_extension("requests")
 }
 
@@ -391,6 +460,7 @@ async fn a_chat_lead_hears_only_stops_that_add_news_after_a_restart() {
         ("waiting", ("none", None), "2", Resting, false),
         ("waiting", ("none", None), "1", Resumed, false),
         ("waiting", ("none", None), "1", Exited, false),
+        ("waiting", ("none", None), "1", OlderBroker, false),
         ("working", ("none", None), "1", Unfenced, false),
         (
             "waiting",

@@ -104,11 +104,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for TransientAttachR
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        hmux_client::ManagedStopOutcome,
-    > {
-        Box::pin(async { Ok(hmux_client::ManagedStopOutcome::Stopped) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -178,10 +175,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for LostWakeBarrierR
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        hmux_client::ManagedStopOutcome,
-    > {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         let is_startup_agent = binding.agent_id == self.startup_agent_id;
         let is_wake_scan_agent = binding.agent_id == self.wake_scan_agent_id;
         let startup_entered = Arc::clone(&self.skipped_agent_stop_entered);
@@ -198,7 +192,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for LostWakeBarrierR
                 wake_scan_entered.wait().await;
                 wake_scan_release.wait().await;
             }
-            Ok(hmux_client::ManagedStopOutcome::Stopped)
+            Ok(crate::structured_provider_runtime::StructuredStop::fixture())
         })
     }
 }

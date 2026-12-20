@@ -163,8 +163,8 @@ impl StructuredProviderRuntime for WorkspaceRuntime {
     fn stop_current<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, hmux_client::ManagedStopOutcome> {
-        Box::pin(async { Ok(hmux_client::ManagedStopOutcome::Stopped) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 

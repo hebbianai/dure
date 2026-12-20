@@ -45,7 +45,7 @@ use crate::provider_credential_profile::{
     ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
 use crate::structured_provider_runtime::{
-    StructuredProviderTargetQuiescenceV1, replacement_provider_conversation_ref,
+    StructuredProviderTargetQuiescenceV1, StructuredStop, replacement_provider_conversation_ref,
     replacement_target_conversation_matches, runs_session_generation,
     transition_owns_structured_source,
 };
@@ -871,7 +871,7 @@ where
         cwd: &Path,
         runtime_directory: &Path,
         journal: &mut ClaudeRuntimeLaunchJournalV1,
-    ) -> Result<ManagedStopOutcome, ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<StructuredStop, ClaudeStructuredRuntimeErrorV1> {
         let mut outcome = ManagedStopOutcome::AlreadyExited;
         match journal.state() {
             ClaudeRuntimeLaunchStateV1::StopCleanupPending => {
@@ -901,9 +901,10 @@ where
             self.release_terminal_predecessor(journal).await?;
             journal.consume_provider_predecessor();
         }
+        let stopped = StructuredStop::new(outcome, journal.descriptor());
         journal.stopped();
         write_journal(runtime_directory, journal)?;
-        Ok(outcome)
+        Ok(stopped)
     }
 
     async fn begin_prepared_stop_cleanup(
@@ -2441,7 +2442,7 @@ where
     pub(crate) async fn stop_terminal(
         &self,
         binding: &AgentInteractionBindingV1,
-    ) -> Result<ManagedStopOutcome, ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<StructuredStop, ClaudeStructuredRuntimeErrorV1> {
         self.stop_runtime(
             &binding.interaction_session_id,
             &binding.runtime.runtime_generation,
@@ -2460,7 +2461,7 @@ where
         expected_binding: Option<&AgentInteractionBindingV1>,
         require_idle: bool,
         allowed_target: Option<ClaudeDch1QueryIdentity>,
-    ) -> Result<Option<ManagedStopOutcome>, ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<Option<StructuredStop>, ClaudeStructuredRuntimeErrorV1> {
         if !safe_token(runtime_generation) {
             return Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid);
         }

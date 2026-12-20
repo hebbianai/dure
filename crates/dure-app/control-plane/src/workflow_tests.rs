@@ -412,10 +412,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        hmux_client::ManagedStopOutcome,
-    > {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 
@@ -515,11 +512,13 @@ impl structured_provider_runtime::StructuredProviderRuntime for CountingStructur
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        hmux_client::ManagedStopOutcome,
-    > {
-        Box::pin(async { Ok(hmux_client::ManagedStopOutcome::AlreadyExited) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async {
+            Ok(crate::structured_provider_runtime::StructuredStop::new(
+                ManagedStopOutcome::AlreadyExited,
+                None,
+            ))
+        })
     }
 }
 
@@ -580,10 +579,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BusyStructuredRu
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        hmux_client::ManagedStopOutcome,
-    > {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
         let stop_error = self.stop_error;
         Box::pin(async move {
@@ -594,7 +590,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BusyStructuredRu
                         "busy_structured_runtime_source_busy",
                     ),
                 ),
-                None => Ok(hmux_client::ManagedStopOutcome::Stopped),
+                None => Ok(crate::structured_provider_runtime::StructuredStop::fixture()),
             }
         })
     }
@@ -706,11 +702,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for RepairableReplac
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        hmux_client::ManagedStopOutcome,
-    > {
-        Box::pin(async { Ok(hmux_client::ManagedStopOutcome::Stopped) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -896,11 +889,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        hmux_client::ManagedStopOutcome,
-    > {
-        Box::pin(async { Ok(hmux_client::ManagedStopOutcome::Stopped) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -3061,7 +3051,8 @@ fn decode_frames<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Vec<T> {
 /// answers: one that exits first breaks the client's request write, which reads
 /// as an unknown stop outcome, so the stop runs again.
 fn fake_stop_runtime_script(reconcile: &Path, stop_calls: &Path, stopped: &Path) -> String {
-    fake_stop_runtime_replies(reconcile, stop_calls, stopped, stopped)
+    let replies = fake_stop_runtime_replies(reconcile, stop_calls, stopped, stopped);
+    format!("#!/bin/sh\n{replies}")
 }
 
 /// Records the request frames beside the call count. A rejected first
@@ -3073,9 +3064,7 @@ fn fake_stop_runtime_replies(
     later: &Path,
 ) -> String {
     format!(
-        r#"#!/bin/sh
-if [ "$1" = hmux-build-info ]; then echo '{{"buildId":"fixture-host"}}'; exit 0; fi
-case "$2" in
+        r#"case "$2" in
   {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat >/dev/null; exec cat '{reconcile}' ;;
   {MANAGED_STOP_BROKER_SUBCOMMAND})
     cat >> '{requests}'

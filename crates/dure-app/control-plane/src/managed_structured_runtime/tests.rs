@@ -2202,7 +2202,7 @@ async fn run_phase(
     if policy.stop_after_measurement {
         for binding in &bindings {
             assert_eq!(
-                manager.stop_binding(binding, false).await.unwrap(),
+                manager.stop_binding(binding, false).await.unwrap().outcome,
                 hmux_client::ManagedStopOutcome::Stopped
             );
         }

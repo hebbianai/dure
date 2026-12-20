@@ -89,11 +89,10 @@ pub(super) async fn drive_locked(
                 .ok_or_else(|| retry("agent_runtime_stop_runtime_unavailable"))?;
             let resting = crate::child_result_delivery::resting_chat(state, binding).await;
             match runtime.stop_current(binding).await {
-                Ok(hmux_client::ManagedStopOutcome::Stopped) => match resting {
-                    Some(turn) => turn.confirm(state, binding).await,
+                Ok(stopped) => match resting {
+                    Some(turn) => turn.confirm(state, binding, &stopped).await,
                     None => None,
                 },
-                Ok(hmux_client::ManagedStopOutcome::AlreadyExited) => None,
                 Err(error) if error.retains_source() => {
                     return retain_source(state, close, Some(error.code)).await;
                 }

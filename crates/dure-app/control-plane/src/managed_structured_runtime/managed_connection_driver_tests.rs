@@ -308,7 +308,7 @@ async fn stop_after_advance_response_loss_claims_and_stops_the_exact_successor_w
     );
 
     assert_eq!(
-        manager.stop_binding(&binding, false).await.unwrap(),
+        manager.stop_binding(&binding, false).await.unwrap().outcome,
         hmux_client::ManagedStopOutcome::Stopped
     );
 

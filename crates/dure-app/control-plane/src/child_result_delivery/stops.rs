@@ -2,6 +2,8 @@
 //! neither the last poll nor a finished turn alone proves the child rested.
 
 use super::*;
+use crate::hmux_build_info::confirms_stop;
+use crate::structured_provider_runtime::StructuredStop;
 use dure_app::{
     AgentRuntimeSelectionV1, AgentSpawnJournalStore, AgentTimelineCursorV1, ClientOutboxStateV1,
 };
@@ -32,12 +34,7 @@ pub(crate) async fn resting_terminal(
     let (run, parent) = parent_of(state, &source.agent_id).await?;
     let inspection = inspect_terminal(state, source, authority).await.ok()??;
     let (fence, turn) = idle_stop(&inspection)?;
-    // A Unix Host left running by an earlier build can acknowledge a
-    // competing stop without checking this request's idle fence.
-    if !crate::hmux_build_info::pinned(state)
-        .await?
-        .matches_host(&inspection.host_build_version)
-    {
+    if !confirms_stop(state, &inspection.host_build_version).await {
         return None;
     }
     let heard_turn = heard_at_stop(state, &run, &parent, &turn).await;
@@ -92,7 +89,13 @@ impl RestingChat {
         self,
         state: &ServiceState,
         binding: &AgentInteractionBindingV1,
+        stopped: &StructuredStop,
     ) -> Option<RestingTurn> {
+        if stopped.outcome != hmux_client::ManagedStopOutcome::Stopped
+            || !confirms_stop(state, stopped.host_build_version.as_deref()?).await
+        {
+            return None;
+        }
         let (page, outcome) = read_chat(state, binding).await.ok()??;
         (page.final_cursor == self.cursor && outcome?.marker == self.resting.turn)
             .then_some(self.resting)
