@@ -1,6 +1,7 @@
 //! Channels and direct conversations: creating, joining and leaving them.
 
 use super::decide::Draft;
+use super::feature::FILES;
 use super::{Change, Refusal, Reply};
 use crate::admission::MEMBER_CHANNELS;
 use crate::conversation::{Conversation, ConversationKind, Visibility, check_name, dm_parties};
@@ -194,6 +195,7 @@ impl Draft<'_> {
                     self.place_again(party, &dm)?;
                 }
             }
+            self.let_own_agent_upload(&parties, &dm)?;
             return Ok(Reply::Conversation { id: existing });
         }
         let peer = self
@@ -228,7 +230,7 @@ impl Draft<'_> {
             kind: ConversationKind::Dm,
             visibility: Visibility::Private,
             name: None,
-            parties: Some(parties),
+            parties: Some(parties.clone()),
             last_seq: 0,
             purged_through: 0,
         }));
@@ -247,7 +249,29 @@ impl Draft<'_> {
         } else {
             return Err(Refusal::NotAddressable);
         }
+        self.let_own_agent_upload(&parties, &dm)?;
         Ok(Reply::Conversation { id: id.clone() })
+    }
+
+    /// Lets an agent add files to its direct conversation with its own
+    /// person, where the host keeps files (#2651): what it sends them is
+    /// theirs as much as what it says. Anywhere else an agent adds files
+    /// only where its owner gives it that role.
+    fn let_own_agent_upload(
+        &mut self,
+        parties: &[PrincipalId; 2],
+        dm: &ResourceRef,
+    ) -> Result<(), Refusal> {
+        if !self.host.features.contains(&FILES) {
+            return Ok(());
+        }
+        for (agent, person) in [(&parties[0], &parties[1]), (&parties[1], &parties[0])] {
+            let own = self.host.owner_of(agent).as_ref() == Some(person);
+            if own && !self.holds(agent, role::AGENT_UPLOADER, dm) {
+                self.grant_to(agent, role::AGENT_UPLOADER, dm)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn join(
