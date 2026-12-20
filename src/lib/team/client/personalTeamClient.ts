@@ -13,9 +13,11 @@ import {
 	type TeamAnswer,
 	type TeamCommand,
 	type TeamMark,
+	type TeamQuery,
 	type TeamRefused,
 	type TeamWatched,
 } from "@/lib/team/client/contract";
+import { createPostSettling, type KeptPosts } from "@/lib/team/client/keptPosts";
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
 import type { OrganizationId, PrincipalId, TeamAgent, TeamPrincipal } from "@/lib/team/teamModel";
 
@@ -59,6 +61,9 @@ export interface PersonalClientOptions {
 	visible?(): boolean;
 	/** Tells when the window is seen again; returns how it stops telling. */
 	onVisible?(seen: () => void): () => void;
+	/** Where the person's posts are kept until the host answers them. Without
+	 * it a post without an answer stays with whoever wrote it. */
+	kept?: KeptPosts;
 	restartMs?: number;
 	maxRestartMs?: number;
 }
@@ -157,6 +162,20 @@ export function createPersonalTeamClient(
 	const { organization, person } = workspace;
 	const mark: TeamMark = (message) => (message.author === person ? "local" : "agent");
 	const here = (asked: OrganizationId) => asked === organization;
+	const query = async (asked: TeamQuery) => {
+		const answer = await reached(
+			() => calls.query(asked),
+			(doc) => readHostAnswer(doc.answer, mark),
+		);
+		if ("answer" in answer && answer.answer === "messages") posts?.read(answer);
+		return answer;
+	};
+	const command = (change: TeamCommand) =>
+		reached(
+			() => calls.command(hostCommand(change)),
+			(doc) => readHostReply(doc.reply),
+		);
+	const posts = options.kept && createPostSettling(options.kept, { query, post: command }, person);
 
 	/** The person and the agents of this backend that are in, by the names
 	 * this app gives them. One the app no longer knows is not listed. */
@@ -207,20 +226,13 @@ export function createPersonalTeamClient(
 
 	return {
 		workspaces: async () => [joined],
-		query: async (asked, query) => {
+		query: async (asked, read) => {
 			if (!here(asked)) return ELSEWHERE;
-			if (query.read === "people") return people();
-			return reached(
-				() => calls.query(query),
-				(doc) => readHostAnswer(doc.answer, mark),
-			);
+			return read.read === "people" ? people() : query(read);
 		},
 		command: async (asked, change) => {
 			if (!here(asked)) return ELSEWHERE;
-			return reached(
-				() => calls.command(hostCommand(change)),
-				(doc) => readHostReply(doc.reply),
-			);
+			return posts && change.do === "post" ? posts.post(change) : command(change);
 		},
 		watch: (asked, onWatched) => {
 			if (!here(asked)) return () => {};
@@ -266,17 +278,23 @@ export function createPersonalTeamClient(
 					return later();
 				}
 				cursor = page.cursor;
-				const watched: TeamWatched = page.watched;
+				// The host is there: what became of a post without an answer is
+				// asked before the view reads again.
+				const settled = posts?.waits() === true && (await posts.settle());
+				if (stopped) return;
+				const watched: TeamWatched = settled ? { ...page.watched, gap: true } : page.watched;
+				for (const told of watched.events) if ("message" in told) posts?.read({ messages: [told.message] });
 				if (watched.gap || watched.events.length > 0) onWatched(watched);
 				// A first watch, or one that was away, starts with a gap. A host
 				// that answers one again and again is asked only after a while,
 				// longer each time, as after a failure. Only a page that is no
 				// gap makes the wait short again: a first gap leaves it as
 				// failures made it.
-				const again = watched.gap && gapBefore;
-				gapBefore = watched.gap;
+				const { gap } = page.watched;
+				const again = gap && gapBefore;
+				gapBefore = gap;
 				if (again) return later();
-				if (!watched.gap) wait = restartMs;
+				if (!gap) wait = restartMs;
 				void next();
 			};
 			const stopSeeing = options.onVisible?.(() => void next()) ?? (() => {});
@@ -299,9 +317,9 @@ export function createPersonalTeamClient(
 				},
 			);
 		},
-		unsent: async (asked) => (here(asked) ? [] : ELSEWHERE),
-		tryAgain: async (asked) => (here(asked) ? null : ELSEWHERE),
-		tryAllAgain: async () => NOT_HERE,
+		unsent: async (asked) => (here(asked) ? (posts?.unsent() ?? []) : ELSEWHERE),
+		tryAgain: async (asked, message) => (here(asked) ? (posts?.tryAgain(message) ?? null) : ELSEWHERE),
+		tryAllAgain: async (asked, except) => (here(asked) && posts ? posts.tryAllAgain(except) : NOT_HERE),
 		takeDown: async () => NOT_HERE,
 	};
 }

@@ -907,6 +907,9 @@ export interface TeamUnsentChange {
 	body?: string;
 	/** Whom a post mentions. */
 	mentions?: readonly PrincipalId[];
+	/** The host was asked since and does not have it: only the person's word
+	 * sends it now. */
+	notSent?: true;
 }
 
 /** What the device keeps of a change until the host answers it: nothing of
