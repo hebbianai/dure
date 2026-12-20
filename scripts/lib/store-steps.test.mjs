@@ -58,13 +58,14 @@ describe("store steps", () => {
     expect(splitStatements("SELECT 'it''s'; SELECT x->>'$.a'")).toEqual(["select 'it''s'", "select x ->> '$.a'"]);
   });
 
-  it("calls a new table, an index and a column that may be empty or has a default additive", () => {
+  it("calls a new table, an index and a column that may be empty or has a constant default additive", () => {
     for (const sql of [
       "CREATE TABLE IF NOT EXISTS marks (agent TEXT NOT NULL REFERENCES agents (id), at INTEGER NOT NULL);\nCREATE UNIQUE INDEX marks_by_agent ON marks (agent);",
       "CREATE INDEX IF NOT EXISTS agents_by_name ON main.agents (name);",
       "ALTER TABLE agents ADD COLUMN muted INTEGER;",
-      "ALTER TABLE agents ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat', 'run'));",
-      "ALTER TABLE agents ADD seen_at INTEGER CHECK (CAST(seen_at AS INTEGER) >= 0);",
+      "ALTER TABLE agents ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat' COLLATE NOCASE;",
+      "ALTER TABLE agents ADD rank INTEGER NOT NULL DEFAULT -1;",
+      "ALTER TABLE agents ADD COLUMN parent TEXT REFERENCES agents (id) ON DELETE SET NULL;",
     ]) {
       expect(kindOf(sql), sql).toMatchObject({ kind: ADDITIVE, reasons: [] });
     }
@@ -72,13 +73,27 @@ describe("store steps", () => {
 
   it.each([
     ["ALTER TABLE agents RENAME TO agents_old;\nCREATE TABLE agents (id TEXT PRIMARY KEY);\nINSERT INTO agents SELECT id FROM agents_old;\nDROP TABLE agents_old;", ["makes table agents again"]],
-    ["CREATE TABLE agents_again (id TEXT PRIMARY KEY);\nINSERT INTO agents_again SELECT id FROM agents;\nDROP INDEX notes_by_id;\nDROP TABLE agents;\nALTER TABLE agents_again RENAME TO agents;\nCREATE INDEX notes_by_id ON notes (id);", ["makes table agents again"]],
+    ["CREATE TABLE agents_again (id TEXT PRIMARY KEY);\nINSERT INTO agents_again SELECT id FROM agents;\nDROP INDEX agents_by_name;\nDROP TABLE agents;\nALTER TABLE agents_again RENAME TO agents;\nCREATE INDEX agents_by_name ON agents (id);", ["makes table agents again"]],
     ["CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, body TEXT);", ["creates table notes, which exists already"]],
     ["ALTER TABLE notes RENAME TO memos;", ["renames table notes to memos"]],
     ["DROP TABLE IF EXISTS notes;", ["drops table notes"]],
     ["DROP INDEX notes_by_id;", ["drops index notes_by_id"]],
+    // An index made again on a table that keeps its rows may lose what it held to.
+    ["DROP INDEX notes_by_id;\nCREATE INDEX notes_by_id ON notes (body);", ["drops index notes_by_id"]],
+    ["CREATE INDEX IF NOT EXISTS notes_by_id ON notes (body);\nDROP INDEX notes_by_id;", ["drops index notes_by_id"]],
+    // A table this list can't see made still holds rows.
+    ["DROP TABLE agent_search;", ["drops table agent_search"]],
+    ["ALTER TABLE agent_search RENAME TO search;", ["renames table agent_search to search"]],
+    ["CREATE UNIQUE INDEX search_by_id ON agent_search (id);", ["adds unique index search_by_id to table agent_search, whose rows may repeat already"]],
     ["CREATE UNIQUE INDEX agents_by_name ON agents (name);", ["adds unique index agents_by_name to table agents, whose rows may repeat already"]],
     ["ALTER TABLE agents ADD COLUMN kind TEXT NOT NULL;", ["adds column agents.kind, which may not be empty and has no default"]],
+    ["ALTER TABLE agents ADD COLUMN kind TEXT NOT NULL DEFAULT NULL;", ["adds column agents.kind, which may not be empty and has no default"]],
+    ["ALTER TABLE agents ADD COLUMN owner TEXT NOT NULL REFERENCES agents (id) ON DELETE SET DEFAULT;", ["adds column agents.owner, which may not be empty and has no default"]],
+    // SQLite refuses these on a table that has rows the column doesn't fit.
+    ["ALTER TABLE agents ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('run'));", ["can't tell what adding column agents.kind does"]],
+    ["ALTER TABLE agents ADD COLUMN owner TEXT DEFAULT 'me' REFERENCES agents (id);", ["can't tell what adding column agents.owner does"]],
+    ["ALTER TABLE agents ADD COLUMN seen_at TEXT DEFAULT CURRENT_TIMESTAMP;", ["can't tell what adding column agents.seen_at does"]],
+    ["ALTER TABLE agents ADD COLUMN seen_at INTEGER DEFAULT (unixepoch());", ["can't tell what adding column agents.seen_at does"]],
     ["ALTER TABLE agents ADD COLUMN upper_name TEXT GENERATED ALWAYS AS (upper(name)) VIRTUAL;", ["can't tell what adding column agents.upper_name does"]],
     ["ALTER TABLE agents DROP COLUMN name;", ["drops column agents.name"]],
     ["ALTER TABLE agents RENAME name TO label;", ["renames column agents.name to label"]],
@@ -148,6 +163,7 @@ describe("store steps", () => {
     ["the starting store that changed", [[START[0], "CREATE TABLE agents (id TEXT PRIMARY KEY, name TEXT, kind TEXT);"], MAIN[1], MAIN[2]], "The store the first step starts from (`-- version 1`) changed."],
     // Two changes that took the same number, merged in the queue: the second is refused.
     ["a new step whose number main took", [...MAIN, ["-- step 2 -> 3 (oldest reader 1, oldest writer 1)", "CREATE TABLE marks (id TEXT);"]], "This change's step 2 -> 3 must be 3 -> 4, the next free one. Step 2 -> 3 is taken on main."],
+    ["two new steps with one number", [...MAIN, step3("CREATE TABLE marks (id TEXT);"), step3("CREATE TABLE tags (id TEXT);")], "This change's step 3 -> 4 must be 4 -> 5, the next free one. A step before it here takes 3 -> 4."],
     ["a new step that skips a number", [...MAIN, ["-- step 4 -> 5 (oldest reader 1, oldest writer 1)", "CREATE TABLE marks (id TEXT);"]], "This change's step 4 -> 5 must be 3 -> 4, the next free one."],
     ["a new step that moves two versions", [...MAIN, ["-- step 3 -> 5 (oldest reader 1, oldest writer 1)", "CREATE TABLE marks (id TEXT);"]], "This change's step 3 -> 5 must be 3 -> 4, the next free one."],
   ])("refuses %s", (_, head, problem) => {

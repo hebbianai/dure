@@ -223,16 +223,7 @@ function effect(statement) {
     if (accept("add")) {
       accept("column");
       const column = name();
-      const definition = tokens.slice(at);
-      const words = definition.map((token) => token.word);
-      const notNull = words.some((each, index) => each === "not" && words[index + 1] === "null");
-      let depth = 0;
-      const unsure = definition.some((token) => {
-        if (token.text === "(") depth += 1;
-        if (token.text === ")") depth -= 1;
-        return ["primary", "unique", "generated"].includes(token.word) || (depth === 0 && token.word === "as");
-      });
-      return { type: "addColumn", table, column, unsure, required: notNull && !words.includes("default") };
+      return { type: "addColumn", table, column, ...addedColumn(tokens.slice(at)) };
     }
     if (accept("drop")) {
       accept("column");
@@ -264,6 +255,26 @@ function effect(statement) {
   return unknown;
 }
 
+// SQLite adds a column to a table that has rows only when the column may be
+// empty or has a constant default, and checks the table's rows against it:
+// a CHECK they fail, or a REFERENCES with a default other than NULL, refuses
+// to open the store. `unsure` is a column the step can't be sure to add.
+function addedColumn(definition) {
+  const words = definition.map((token) => token.word);
+  // `ON DELETE SET DEFAULT` names no default.
+  const at = words.findIndex((word, index) => word === "default" && words[index - 1] !== "set");
+  const value = at === -1 ? null : definition.slice(at + 1).find((token) => token.text !== "+" && token.text !== "-");
+  const empty = !value || value.word === "null";
+  const constant = !value || (value.text !== "(" && !["current_time", "current_date", "current_timestamp"].includes(value.word));
+  // `AS` makes a generated column; elsewhere it stands only inside a CHECK or
+  // a default in parentheses, which are unsure anyway.
+  const constrained = words.some((word) => ["primary", "unique", "generated", "as", "check"].includes(word));
+  return {
+    unsure: constrained || !constant || (words.includes("references") && !empty),
+    required: words.some((word, index) => word === "not" && words[index + 1] === "null") && empty,
+  };
+}
+
 /** The tables of a store at the start of its list. */
 export function startingTables(list) {
   return tablesAfter(new Set(), list.start?.statements ?? []);
@@ -287,22 +298,32 @@ function tablesAfter(tables, statements) {
  * are the store's tables after it. `tables` are those before it, and
  * `previous` the step before it, if any. A step is additive only when every
  * statement adds a table, an index that can't refuse rows already stored, or
- * a column that may be empty or has a default.
+ * a column that SQLite adds to a table whatever rows it holds.
  */
 export function classifyStep(step, tables, previous = null) {
   const effects = step.statements.map(effect);
   const reasons = [];
   const present = new Set(tables);
+  // Tables the step makes that the store did not have, such as a passing copy.
+  const made = new Set();
   const remade = new Set();
   // A table made under a passing name and renamed to one the store had: the
   // new form of that table.
   const intoRemade = new Set();
+  // Where a table the step renamed came from.
+  const renamedFrom = new Map();
   const later = [];
+  // A table the step may drop or rename: one it made, or the old or new form
+  // of one it makes again. Any other holds rows of the store, even one this
+  // list can't see made.
+  const passing = (table) =>
+    made.has(table) || remade.has(table) || intoRemade.has(table) || remade.has(renamedFrom.get(table));
   for (const each of effects) {
     switch (each.type) {
       case "createTable":
         if (present.has(each.table)) reasons.push(`creates table ${each.table}, which exists already`);
         else if (tables.has(each.table)) remade.add(each.table);
+        else made.add(each.table);
         present.add(each.table);
         if (each.fromRows) later.push(() => writes(each.table));
         break;
@@ -313,29 +334,32 @@ export function classifyStep(step, tables, previous = null) {
           intoRemade.add(each.table);
         }
         present.add(each.to);
+        renamedFrom.set(each.to, each.table);
         later.push(() => {
-          if (!remade.has(each.table) && tables.has(each.table) && !intoRemade.has(each.table)) {
-            reasons.push(`renames table ${each.table} to ${each.to}`);
-          }
+          if (!passing(each.table)) reasons.push(`renames table ${each.table} to ${each.to}`);
         });
         break;
       case "dropTable":
         present.delete(each.table);
         later.push(() => {
-          if (tables.has(each.table) && !remade.has(each.table)) reasons.push(`drops table ${each.table}`);
+          if (!passing(each.table)) reasons.push(`drops table ${each.table}`);
         });
         break;
       case "createIndex":
         later.push(() => {
-          if (each.unique && tables.has(each.table) && !remade.has(each.table)) {
+          if (each.unique && !made.has(each.table) && !remade.has(each.table)) {
             reasons.push(`adds unique index ${each.index} to table ${each.table}, whose rows may repeat already`);
           }
         });
         break;
       case "dropIndex":
-        if (!effects.some((other) => other.type === "createIndex" && other.index === each.index)) {
-          reasons.push(`drops index ${each.index}`);
-        }
+        // Only the index of a table the step makes again comes back with it.
+        later.push(() => {
+          const back = effects.some(
+            (other) => other.type === "createIndex" && other.index === each.index && remade.has(other.table),
+          );
+          if (!back) reasons.push(`drops index ${each.index}`);
+        });
         break;
       case "addColumn":
         if (each.unsure) reasons.push(`can't tell what adding column ${each.table}.${each.column} does`);
@@ -441,7 +465,11 @@ export function compareStoreSteps({ base, head }) {
   let previous = head.steps[shipped - 1] ?? null;
   for (const step of head.steps.slice(shipped)) {
     if (step.from !== expected || step.to !== expected + 1) {
-      const taken = step.from < expected ? ` Step ${stepName(step)} is taken on main.` : "";
+      const taken = step.from >= expected
+        ? ""
+        : base.steps.some((kept) => kept.from === step.from)
+          ? ` Step ${stepName(step)} is taken on main.`
+          : ` A step before it here takes ${stepName(step)}.`;
       problems.push(`This change's step ${stepName(step)} must be ${expected} -> ${expected + 1}, the next free one.${taken}`);
     }
     const kind = classifyStep(step, tables, previous);
