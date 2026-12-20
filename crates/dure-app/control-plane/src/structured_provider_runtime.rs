@@ -15,6 +15,7 @@ use crate::claude_structured_runtime::{
 };
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_extension::StructuredSessionSource;
+use crate::provider_turn_settings::ProviderTurnSettings;
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{ProviderStateEnvironment, SessionDescriptor};
 
@@ -301,6 +302,28 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         _binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, Option<AgentActivityEvidence>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Whether `binding`'s exact live runtime, attached by this backend,
+    /// takes a pick of its model and effort from its next turn, without a
+    /// restart (#2718). `false` when it can't say: a pick replaces it.
+    fn takes_turn_settings<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// Starts every later turn of `binding`'s exact live runtime with
+    /// `settings`' model and effort, after their selection is committed in
+    /// place. `false` when that runtime no longer runs here: its next launch
+    /// reads the committed selection.
+    fn take_turn_settings<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _settings: &'a ProviderTurnSettings,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
     }
 
     /// The binding of the live Chat runtime of this adapter that runs in this

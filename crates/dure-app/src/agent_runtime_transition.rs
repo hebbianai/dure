@@ -190,6 +190,26 @@ pub struct AgentRuntimeSelectionV1 {
 }
 
 impl AgentRuntimeSelectionV1 {
+    /// Whether moving this Chat selection to the target changes only its
+    /// model and effort, each to a named value, on the same account and with
+    /// the same permissions ([`AgentRuntimeTransitionIntentV1::changes_only_turn_settings`]).
+    pub fn changes_only_turn_settings_to(
+        &self,
+        target_interaction_profile: AgentInteractionProfileV1,
+        target_execution_profile: &AgentExecutionProfileV1,
+        launch: &AgentRuntimeLaunchSelectionV1,
+        permission_mode: &ProviderPermissionModeV1,
+    ) -> bool {
+        let structured = AgentInteractionProfileV1::StructuredProtocol;
+        self.interaction_profile == structured
+            && target_interaction_profile == structured
+            && &self.execution_profile == target_execution_profile
+            && &self.permission_mode == permission_mode
+            && (launch.model.is_some() || launch.model == self.model)
+            && (launch.effort.is_some() || launch.effort == self.effort)
+            && (launch.model != self.model || launch.effort != self.effort)
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         if self.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
             return Err(invalid(
@@ -633,22 +653,18 @@ impl AgentRuntimeTransitionIntentV1 {
     /// value must be named. A move back to Auto is not such a change, since a
     /// turn that names no value keeps the one the conversation runs at.
     pub fn changes_only_turn_settings(&self) -> bool {
-        let launch = self.effective_launch_selection();
-        let structured = AgentInteractionProfileV1::StructuredProtocol;
-        self.source.interaction_profile == structured
-            && self.target_interaction_profile == structured
-            && matches!(
-                self.source_authority,
-                AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
-            )
-            && self.source.execution_profile == self.target_execution_profile
-            && self.effective_permission_mode() == self.source.permission_mode
-            && self.source_stop_policy.is_preserve()
+        matches!(
+            self.source_authority,
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+        ) && self.source_stop_policy.is_preserve()
             && self.workspace_move.is_none()
             && self.pending_scheduled_prompts.is_none()
-            && (launch.model.is_some() || launch.model == self.source.model)
-            && (launch.effort.is_some() || launch.effort == self.source.effort)
-            && self.launch_selection_changed()
+            && self.source.changes_only_turn_settings_to(
+                self.target_interaction_profile,
+                &self.target_execution_profile,
+                &self.effective_launch_selection(),
+                &self.effective_permission_mode(),
+            )
     }
 
     pub fn target_selection_at(
@@ -2204,9 +2220,15 @@ mod tests {
 
         assert_eq!(record.state, AgentRuntimeTransitionStateV1::Committed);
         assert_eq!(record.journal_revision, 1);
-        assert_eq!(record.target_authority.as_ref(), Some(&change.source_authority));
+        assert_eq!(
+            record.target_authority.as_ref(),
+            Some(&change.source_authority)
+        );
         assert!(record.is_committed_in_place());
-        let target = record.intent.target_selection_at(record.updated_at_ms).unwrap();
+        let target = record
+            .intent
+            .target_selection_at(record.updated_at_ms)
+            .unwrap();
         assert_eq!(target.revision, 2);
         assert_eq!(
             serde_json::to_value(&target).unwrap()["model"],

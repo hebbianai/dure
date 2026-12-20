@@ -152,7 +152,9 @@ async fn a_request_admitted_to_replace_its_runtime_does_not_replay_in_place() {
     store.admit_agent_runtime_transition(&change).await.unwrap();
 
     assert!(matches!(
-        store.commit_agent_runtime_transition_in_place(&change).await,
+        store
+            .commit_agent_runtime_transition_in_place(&change)
+            .await,
         Err(DomainStoreErrorV1::IdentityConflict { .. })
     ));
 }

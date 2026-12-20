@@ -6,6 +6,7 @@ use dure_app::AgentInteractionBindingV1;
 
 use crate::agent_conversation::AgentProviderCommands;
 use crate::hmux_session_inspection::AgentActivityEvidence;
+use crate::provider_turn_settings::ProviderTurnSettings;
 
 /// What a connection reports its provider doing ([`ManagedProviderConnection::activity`]).
 pub(crate) type ActivityFuture<'a> =
@@ -24,6 +25,19 @@ pub(crate) trait ManagedProviderConnection: AgentProviderCommands {
     /// idle drain still refuses a busy source when the stop comes.
     fn activity(&self) -> ActivityFuture<'_> {
         Box::pin(async { None })
+    }
+
+    /// Whether the provider takes a model and effort with each turn it
+    /// starts, so a pick of them reaches its next turn without a restart
+    /// (#2718). A connection that can't is replaced for a pick.
+    fn takes_turn_settings(&self) -> bool {
+        false
+    }
+
+    /// Starts every later turn with `settings`' model and effort. `false`
+    /// when the connection can't ([`Self::takes_turn_settings`]).
+    fn take_turn_settings(&self, _settings: &ProviderTurnSettings) -> bool {
+        false
     }
 
     /// The provider process of this attached connection has just started,

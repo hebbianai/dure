@@ -146,7 +146,9 @@ pub(crate) async fn commit_in_place(
             ));
         }
         let committed = AgentRuntimeTransitionRecordV1::committed_in_place(intent.clone())?;
-        let target = committed.intent.target_selection_at(committed.updated_at_ms)?;
+        let target = committed
+            .intent
+            .target_selection_at(committed.updated_at_ms)?;
         insert_transition(&mut connection, &committed).await?;
         update_selection(&mut connection, &intent.source, &target).await?;
         Ok(committed)

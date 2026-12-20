@@ -5,7 +5,7 @@ use crate::agent_conversation::AgentConversationService;
 use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, supports_thread_attach, thread_attach_params,
 };
-use crate::codex_timeline_bridge::CodexTimelineBridge;
+use crate::codex_timeline_bridge::{CodexThreadSettings, CodexTimelineBridge};
 use crate::json_rpc_socket_client::{
     JsonRpcSocketClient, JsonRpcSocketClientError, MAX_MESSAGE_BYTES,
 };
@@ -193,6 +193,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .await
             .map_err(|_| unavailable())?,
         );
+        let thread_settings = CodexThreadSettings::from_thread_answer(&response);
         let history = bridge
             .reconcile_history(response, reply.incoming_before)
             .await
@@ -202,7 +203,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .await
             .map_err(|_| unavailable())?;
         bridge
-            .record_session_ready()
+            .record_session_ready(thread_settings)
             .await
             .map_err(|_| unavailable())?;
         let binding = conversation_service
@@ -262,6 +263,13 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for CodexTimelin
     }
     fn provider_started(self: Arc<Self>) {
         tokio::spawn(async move { self.record_skipped_hooks().await });
+    }
+    fn takes_turn_settings(&self) -> bool {
+        true
+    }
+    fn take_turn_settings(&self, settings: &ProviderTurnSettings) -> bool {
+        self.set_turn_settings(settings);
+        true
     }
     fn detach(
         &self,

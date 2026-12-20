@@ -113,6 +113,7 @@ mod runtime_transition_conversation_tests;
 mod runtime_transition_deferred_tests;
 mod runtime_transition_fresh_tests;
 mod runtime_transition_hmux_tests;
+mod runtime_transition_in_place_tests;
 mod runtime_transition_noop_tests;
 mod runtime_transition_repair_tests;
 mod runtime_transition_resume_tests;

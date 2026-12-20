@@ -132,6 +132,25 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         })
     }
 
+    fn takes_turn_settings<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            Ok(ManagedStructuredRuntimeManager::takes_turn_settings(self, binding).await)
+        })
+    }
+
+    fn take_turn_settings<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        settings: &'a ProviderTurnSettings,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            Ok(ManagedStructuredRuntimeManager::take_turn_settings(self, binding, settings).await)
+        })
+    }
+
     fn hosted_binding<'a>(
         &'a self,
         session: &'a WorkflowSessionGenerationV1,

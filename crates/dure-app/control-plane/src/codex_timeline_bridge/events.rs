@@ -246,6 +246,9 @@ where
             "thread/started" | "thread/status/changed" | "thread/tokenUsage/updated" => {
                 return Ok(());
             }
+            "thread/settings/updated" => {
+                mutations.extend(self.settings_update_mutation(params, observed_at_ms)?);
+            }
             "thread/name/updated" => {
                 if let Some(title) = params
                     .get("threadName")
@@ -400,6 +403,9 @@ where
                 if let Some(turn_id) = turn_id.as_ref() {
                     projection.observe_turn_lifecycle(turn_id, state, provider_turn.as_ref());
                 }
+                // What the turn ran at, where Codex didn't say it as it began.
+                let recorded = self.recorded_turn_settings().await;
+                mutations.extend(self.thread_settings_mutation(recorded, observed_at_ms)?);
             }
             method if TEXT_DELTA_METHODS.contains(&method) => {
                 let item_id = field_string(params, "itemId")?;
