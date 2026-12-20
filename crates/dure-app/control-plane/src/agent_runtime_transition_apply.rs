@@ -57,8 +57,8 @@ mod workspace;
 use admission::{load_or_admit, validate_replay};
 use replacement::corrected_successor_intent;
 use source_background_work::{
-    only_scheduled_prompts, refuse_busy_structured_source, source_busy_refusal,
-    structured_source_busy_reason,
+    only_scheduled_prompts, refuse_busy_structured_source, refuse_pending_scheduled_prompts,
+    source_busy_refusal, structured_source_busy_reason,
 };
 pub(crate) use workspace::{
     RuntimeWorkspaceError, WORKSPACE_UNAVAILABLE, is_workspace_unavailable, runtime_workspace,

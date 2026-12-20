@@ -842,6 +842,7 @@ pub(super) async fn hibernate_and_stay_asleep(
                 agent_id: binding.agent_id.clone(),
                 expected_source_revision: 1,
                 wake_after_stop: false,
+                scheduled_work_holds: false,
                 expected_idle: None,
             },
         )
