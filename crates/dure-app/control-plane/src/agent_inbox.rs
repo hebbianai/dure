@@ -92,6 +92,10 @@ pub(crate) enum Hearing {
     /// approval waits for an answer. For text Dure didn't write, which must
     /// never answer one.
     OwnTurn,
+    /// As [`Self::OwnTurn`], and as the person's own input: text the person
+    /// wrote for this agent elsewhere, such as a channel message that
+    /// mentions it (#2651). It lifts a pause of theirs as their typing does.
+    PersonsTurn,
 }
 
 /// The IDs one Message takes in each kind of inbox.
@@ -306,7 +310,15 @@ async fn give_input(
     let intent = input_intent(binding, id, input)?;
     let given = match hearing {
         Hearing::NextStep => state.agent_conversations.deliver_input(&intent).await,
-        Hearing::OwnTurn => state.agent_conversations.queue_input(&intent, from).await,
+        Hearing::OwnTurn => {
+            let queued = state.agent_conversations.queue_input(&intent, from, None);
+            queued.await
+        }
+        Hearing::PersonsTurn => {
+            let person = Some(dure_app::AgentInputOriginV1::Person);
+            let queued = state.agent_conversations.queue_input(&intent, from, person);
+            queued.await
+        }
     };
     given.map_err(|error| error.code().into())
 }

@@ -23,10 +23,9 @@ export async function runPaneRehost<Result>(
 	}
 }
 
-/** Rehosts the managed runtime a pane presents on the current Hmux build,
- * carrying its conversation over: the pane menu's Rehost on current build,
- * which an Agent's composer also offers while its Host predates what the
- * person asked for. */
+/** Rehosts the managed runtime an SSH pane presents on the current Hmux
+ * build, carrying its conversation over: the pane menu's Rehost on current
+ * build. A local agent moves through the Update agents run instead. */
 export async function rehostPaneOnCurrentBuild(
 	source: string | RemoteHmuxManagedPaneBindingV1,
 	paneId: string,

@@ -76,7 +76,9 @@ record it needs a Terminal Agent and an app that supports it, and reattaches a
 live Session after the app lost its panes. Resume previews exact local recovery; add
 --confirm-restart to execute and publish it. A confirmed stopped source waiting
 for a deferred target, as a hibernated terminal or Chat Agent is, uses backend
-wake; an existing native source uses native rehost; a closed, stopped Agent
+wake. A running terminal Agent restarts between turns with its conversation; while
+it works the backend refuses and nothing waits, and Restart now stops its step. An
+older backend restarts it at once. An ended native source uses native rehost; a closed, stopped Agent
 restarts through the app's backend transition.
 A Chat Agent uses the same backend recover as the app: it relaunches a provider
 that ended and leaves a running one as it is, so repeating it is safe. An Agent
@@ -171,9 +173,12 @@ An unregistered account must first be prepared on that backend through Dure's
 account settings. Busy work is retained, never interrupted or silently resent.
 A busy refusal names its reason (a running turn, background work, a pending
 approval or unsent input) and changes nothing; retry the same command when idle.
+A session the backend could not stop safely is kept as it was, and the refusal
+(agent_runtime_source_retained) names why when the backend can say; that
+changes nothing either.
 For Claude it also lists the background work still running in the session.
---when-idle waits instead: it sends the same request again until the backend
-admits it or answers otherwise, for up to --timeout SECONDS (default 86400).
+--when-idle waits instead: it tries again until the backend admits it or answers
+otherwise, for up to --timeout SECONDS (default 86400).
 Nothing changes while it waits. The backend decides when the session is idle, as
 for any switch, so it waits only for work the session reports. Stderr names what
 it waits on, and again when the reason or the amount of work it names changes

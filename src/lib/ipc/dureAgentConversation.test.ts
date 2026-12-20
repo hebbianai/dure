@@ -1,3 +1,4 @@
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { describe, expect, it, vi } from "vitest";
 import type {
 	AgentInteractionBindingV1,
@@ -568,6 +569,7 @@ describe("Dure agent conversation client", () => {
 	});
 
 	it("uses a dedicated subscription command and closes only that observer", async () => {
+		const before = pageWork.current.backendSubscriptions;
 		const channel = { onmessage: (_message: unknown) => {} };
 		const invokeCommand = vi.fn(async (command: string) => {
 			if (command === "dure_backend_subscribe") {
@@ -631,8 +633,10 @@ describe("Dure agent conversation client", () => {
 			},
 		]);
 
+		expect(pageWork.current.backendSubscriptions).toBe(before + 1);
 		await subscription.close();
 		await subscription.close();
+		expect(pageWork.current.backendSubscriptions).toBe(before);
 		expect(invokeCommand).toHaveBeenCalledTimes(2);
 		expect(invokeCommand.mock.calls[1]).toEqual([
 			"dure_backend_unsubscribe",

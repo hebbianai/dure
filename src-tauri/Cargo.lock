@@ -1419,6 +1419,7 @@ dependencies = [
  "dirs",
  "dure-agent-transcripts",
  "dure-app",
+ "dure-app-protocol",
  "dure-app-sqlite",
  "dure-backend-client",
  "dure-git-checkout",

@@ -5,6 +5,11 @@ use std::sync::Arc;
 use dure_app::AgentInteractionBindingV1;
 
 use crate::agent_conversation::AgentProviderCommands;
+use crate::hmux_session_inspection::AgentActivityEvidence;
+
+/// What a connection reports its provider doing ([`ManagedProviderConnection::activity`]).
+pub(crate) type ActivityFuture<'a> =
+    Pin<Box<dyn Future<Output = Option<AgentActivityEvidence>> + Send + 'a>>;
 
 /// Provider-owned liveness and admission on one exact managed generation.
 /// Process retirement remains the managed runtime's responsibility.
@@ -12,6 +17,14 @@ pub(crate) trait ManagedProviderConnection: AgentProviderCommands {
     fn is_connected(&self) -> bool;
     fn begin_idle_drain(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
     fn cancel_drain(&self);
+
+    /// What the provider is doing now, read without draining, so an
+    /// idle-only transition refuses a busy source before admission with the
+    /// reason it shows (#2662). `None` when the connection can't say: its
+    /// idle drain still refuses a busy source when the stop comes.
+    fn activity(&self) -> ActivityFuture<'_> {
+        Box::pin(async { None })
+    }
 
     /// The provider process of this attached connection has just started,
     /// where an attach may also find one that runs since an earlier backend.

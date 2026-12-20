@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { requestAppControl } from "../../cli/lib/app-control-client.mjs";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
 import { readDescriptor, requestDevLaunchRestart } from "../lib/dev-launch-client.mjs";
+import { restartNow } from "./lib/cli-restart-now.mjs";
 import { observeRestartApp } from "./pane-app-restart-client.mjs";
 const root = fs.realpathSync(process.env.DURE_QA_STATE_ROOT);
 const home = fs.realpathSync(process.env.HOME);
@@ -84,8 +85,9 @@ assert.equal(new Set(opened.map((pane) => pane.panelId)).size, 1);
 // Repeated presentation must neither deliver the initial prompt nor create a provider.
 const shown = cli("runs", "show", agentId);
 assert.equal(shown.runtime.receipt.authority.authority.binding.sessionId, originalSession);
-const recovery = cli("runs", "resume", agentId, "--confirm-restart");
-assert.equal(recovery.recovery.publication, "published");
+// Restart now: the new Session must not wait for the fake provider to rest.
+const recovery = restartNow(cli("runs", "resume", agentId).recovery.continuation, cli);
+assert.equal(recovery.publication, "published");
 const after = cli("runs", "show", agentId);
 const successor = after.runtime.receipt.authority.authority.binding.sessionId;
 assert.notEqual(successor, originalSession);

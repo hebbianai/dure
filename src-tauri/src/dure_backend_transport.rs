@@ -324,7 +324,7 @@ impl DureBackendTransportState {
 
     /// One request on `route`. `input_origin` marks turn input as the
     /// person's own, which reaches a backend that reads the mark.
-    async fn request(
+    pub(crate) async fn request(
         &self,
         root: &Path,
         route: &DureBackendRouteV1,

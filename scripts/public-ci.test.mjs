@@ -45,6 +45,7 @@ const workflow = parse(
 );
 // Code job result -> the plan output that selects that job.
 const codeResults = {
+  STORE_STEPS_RESULT: "RUN_CODE_CHECKS",
   FRONTEND_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_VITEST_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_GROUPED_RESULT: "RUN_CODE_CHECKS",
@@ -759,6 +760,18 @@ describe("public CI workflow wiring", () => {
       expect(workflow.jobs.plan.outputs[output]).toBe(`\${{ steps.plan.outputs.${output} }}`);
       expect(summaryEnvironment[plan]).toBe(`\${{ needs.plan.outputs.${output} }}`);
     }
+  });
+
+  it("compares the stores' steps with the commit the plan compared against, as pnpm store:check does (#2774)", () => {
+    const job = workflow.jobs["store-steps"];
+    expect([job.needs].flat()).toEqual(["plan"]);
+    expect(job.if).toBe("${{ needs.plan.outputs.run_code_checks == 'true' }}");
+    // The list on that commit is read from Git.
+    expect(job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with["fetch-depth"]).toBe(0);
+    const check = job.steps.at(-1);
+    expect(check.run).toBe(packageScripts["store:check"]);
+    expect(check.env).toEqual({ DURE_STORE_STEPS_BASE: "${{ needs.plan.outputs.comparison_base }}" });
+    expect(workflow.jobs.plan.outputs.comparison_base).toBe("${{ steps.plan.outputs.comparison_base }}");
   });
 
   it.each([

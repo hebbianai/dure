@@ -108,9 +108,10 @@ pub(crate) fn delivery(connection: &Connection, id: &DeliveryId) -> Found<Option
 pub(crate) fn pending_deliveries(
     connection: &Connection,
     home: &HomeId,
+    after: Option<&DeliveryId>,
     limit: usize,
 ) -> Found<Vec<Delivery>> {
-    let values = params![home.as_str(), bound(limit)];
+    let values = params![home.as_str(), after.map(DeliveryId::as_str), bound(limit)];
     sql::PENDING_DELIVERIES.many(connection, values, read_delivery)
 }
 

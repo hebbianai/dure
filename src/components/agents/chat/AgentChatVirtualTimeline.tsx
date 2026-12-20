@@ -1,3 +1,4 @@
+import { useMountedCount } from "@/components/common/usePageWork";
 import {
 	defaultRangeExtractor,
 	measureElement,
@@ -233,6 +234,8 @@ export function AgentChatVirtualTimeline({
 		scrollToFn: (offset, { adjustments = 0 }) =>
 			deviation.scrollTo(offset + adjustments),
 	});
+	const mountedRows = virtualizer.getVirtualItems();
+	useMountedCount("transcriptRows", mountedRows.length);
 	const contentLayerRef = useCallback(
 		(node: HTMLDivElement | null) => {
 			contentRef.current = node;
@@ -321,7 +324,7 @@ export function AgentChatVirtualTimeline({
 					>
 						{header}
 					</div>
-					{virtualizer.getVirtualItems().map((item) => (
+					{mountedRows.map((item) => (
 						<div
 							key={item.key}
 							ref={virtualizer.measureElement}

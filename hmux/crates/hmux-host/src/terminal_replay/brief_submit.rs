@@ -47,7 +47,7 @@
 use std::time::{Duration, Instant};
 
 use super::TerminalReplay;
-use super::agent_runtime::{PendingControllerInput, SubmittedInput};
+use super::agent_runtime::PendingControllerInput;
 use super::turnless_submit::{Standing, SubmitNote};
 use crate::local_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle};
 
@@ -221,8 +221,10 @@ impl TerminalReplay {
     fn unacknowledged_standing(&self) -> Option<&Standing> {
         let note = self.submit_note.as_ref()?;
         (note.busy_reports == self.program_status.busy_reports()
-            && self.pending_controller_input
-                == PendingControllerInput::Submitted(SubmittedInput::Prompt))
+            && matches!(
+                self.pending_controller_input,
+                PendingControllerInput::Submitted(submit) if submit.may_be_a_prompt()
+            ))
         .then_some(&note.standing)
     }
 }

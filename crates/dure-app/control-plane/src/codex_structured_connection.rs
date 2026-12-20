@@ -9,7 +9,9 @@ use crate::codex_timeline_bridge::CodexTimelineBridge;
 use crate::json_rpc_socket_client::{
     JsonRpcSocketClient, JsonRpcSocketClientError, MAX_MESSAGE_BYTES,
 };
-use crate::managed_provider_connection::{AttachedProviderConnection, ManagedProviderConnection};
+use crate::managed_provider_connection::{
+    ActivityFuture, AttachedProviderConnection, ManagedProviderConnection,
+};
 use crate::managed_structured_runtime::{conflict, error, launch_failed, safe_token, unavailable};
 use crate::provider_credential_profile::provider_state_directory;
 use crate::provider_turn_settings::ProviderTurnSettings;
@@ -254,6 +256,9 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for CodexTimelin
     }
     fn cancel_drain(&self) {
         self.cancel_drain();
+    }
+    fn activity(&self) -> ActivityFuture<'_> {
+        Box::pin(async move { Some(self.activity().await) })
     }
     fn provider_started(self: Arc<Self>) {
         tokio::spawn(async move { self.record_skipped_hooks().await });
