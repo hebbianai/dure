@@ -1,14 +1,17 @@
 //! Writing what the rules decided. Nothing is decided here: a change that
 //! does not fit what is stored fails, and the transaction with it.
 
+use std::cell::RefCell;
+
 use dure_team::ask::{Ask, AskState};
 use dure_team::audit::{AuditEntry, Denial, verify};
 use dure_team::conversation::{Conversation, Message, SignedAs, set_reaction};
+use dure_team::file::Upload;
 use dure_team::host::{Change, Happened, log_keeps};
-use dure_team::id::{DeviceId, HomeId, OrgId, PrincipalId, ResourceId};
+use dure_team::id::{AttachmentId, DeviceId, HomeId, OrgId, PrincipalId, ResourceId};
 use dure_team::policy::{RelationRow, Subject};
 use dure_team::resource::{ResourceRef, Scope};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Params, params};
 
 use crate::agent;
 use crate::error::StoreError;
@@ -17,21 +20,26 @@ use crate::member;
 use crate::row::{self, bound};
 use crate::statement as sql;
 
+/// Writes `changes`, and says which files' rows went: their bytes go once
+/// the transaction is committed ([`crate::upload`]).
 pub(crate) fn apply(
     connection: &Connection,
     organization: &OrgId,
     changes: &[Change],
-) -> Result<(), StoreError> {
+) -> Result<Vec<AttachmentId>, StoreError> {
     let writer = Writer {
         connection,
         organization,
+        gone: RefCell::new(Vec::new()),
     };
-    changes.iter().try_for_each(|change| writer.write(change))
+    changes.iter().try_for_each(|change| writer.write(change))?;
+    Ok(writer.gone.into_inner())
 }
 
 struct Writer<'a> {
     connection: &'a Connection,
     organization: &'a OrgId,
+    gone: RefCell<Vec<AttachmentId>>,
 }
 
 impl Writer<'_> {
@@ -146,8 +154,11 @@ impl Writer<'_> {
             | Change::AddInvite { .. }
             | Change::PutInvite(_)
             | Change::SetJoin { .. }
-            | Change::TurnAway(_)
-            | Change::Forget(_) => member::write(self.connection, self.organization, change),
+            | Change::TurnAway(_) => member::write(self.connection, self.organization, change),
+            Change::Forget(person) => {
+                self.drop_files(sql::FORGET_UPLOADS, params![person.as_str()])?;
+                member::write(self.connection, self.organization, change)
+            }
             Change::Freeze { number } => {
                 // One more than the last: no organization is frozen 2^63 times.
                 let number = i64::try_from(*number).unwrap_or(i64::MAX);
@@ -164,7 +175,13 @@ impl Writer<'_> {
             | Change::SetManagers { .. }
             | Change::AddDelivery(_)
             | Change::SettleDelivery { .. } => agent::write(self.connection, change),
-            Change::PutUpload(_) | Change::DropUpload { .. } => Err(StoreError::NotKept("files")),
+            Change::PutUpload(upload) => self.put_upload(upload),
+            Change::DropUpload { conversation, id } => {
+                let values = [conversation.as_str(), id.as_str()];
+                sql::DROP_UPLOAD.write_one(self.connection, values)?;
+                self.gone.borrow_mut().push(id.clone());
+                Ok(())
+            }
             Change::SetNotifications { .. } | Change::Mute { .. } => {
                 Err(StoreError::NotKept("notification choices"))
             }
@@ -234,9 +251,6 @@ impl Writer<'_> {
     }
 
     fn append(&self, message: &Message) -> Result<(), StoreError> {
-        if !message.attachments.is_empty() {
-            return Err(StoreError::NotKept("files"));
-        }
         let place = params![
             message.conversation.as_str(),
             bound(message.seq),
@@ -270,6 +284,16 @@ impl Writer<'_> {
             message.answers.as_ref().map(row::json).transpose()?,
         ];
         sql::ADD_MESSAGE.write_one(self.connection, values)?;
+        // Each file it carries is one that waited for it, in its order.
+        for (position, file) in message.attachments.iter().enumerate() {
+            let values = params![
+                message.conversation.as_str(),
+                file.id.as_str(),
+                bound(message.seq),
+                bound(position)
+            ];
+            sql::ATTACH_UPLOAD.write_one(self.connection, values)?;
+        }
         if message.ask.is_some() {
             self.keep_open(&message.conversation, message.seq, message.ask.as_ref())?;
         }
@@ -296,6 +320,9 @@ impl Writer<'_> {
         let values = params![conversation.as_str(), bound(seq), deleted_at_ms, signed];
         sql::DELETE_MESSAGE.write_one(self.connection, values)?;
         self.keep_open(conversation, seq, None)?;
+        // What it carried goes with it.
+        let values = params![conversation.as_str(), bound(seq)];
+        self.drop_files(sql::DROP_FILES_OF_MESSAGE, values)?;
         agent::forget_text(self.connection, conversation, seq)?;
         home::forget_text(self.connection, conversation, seq)
     }
@@ -316,6 +343,37 @@ impl Writer<'_> {
             }
             None => sql::CLOSE_ASK.write(self.connection, place).map(drop),
         }
+    }
+
+    /// Keeps a file that was received. It is attached to no message yet, and
+    /// its bytes are in their place before this is committed
+    /// ([`crate::upload::place`]).
+    fn put_upload(&self, upload: &Upload) -> Result<(), StoreError> {
+        if upload.attached_to.is_some() {
+            return Err(StoreError::Conflict("upload"));
+        }
+        let file = &upload.file;
+        let values = params![
+            file.id.as_str(),
+            upload.conversation.as_str(),
+            upload.uploader.as_str(),
+            upload.member.as_str(),
+            upload.client_id.as_str(),
+            file.name,
+            file.media_type,
+            bound(file.bytes),
+            file.sha256,
+            upload.created_at_ms,
+        ];
+        sql::ADD_UPLOAD.write_one(self.connection, values)
+    }
+
+    /// Drops the rows of files a statement names, and keeps their ids for
+    /// their bytes to go.
+    fn drop_files(&self, statement: sql::Statement, values: impl Params) -> Result<(), StoreError> {
+        let gone = statement.many(self.connection, values, row::id)?;
+        self.gone.borrow_mut().extend(gone);
+        Ok(())
     }
 
     /// Appends what happened, and drops what no watcher goes on from any more.

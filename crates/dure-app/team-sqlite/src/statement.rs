@@ -109,6 +109,17 @@ macro_rules! message_where {
     };
 }
 
+macro_rules! upload_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT id, conversation, uploader, member, client_id, name, media_type, bytes, sha256,
+                    created_at_ms, attached_to
+             FROM upload WHERE ",
+            $condition
+        )
+    };
+}
+
 macro_rules! relation_where {
     ($condition:literal) => {
         concat!(
@@ -284,6 +295,48 @@ statements! {
     /// One no longer does.
     CLOSE_ASK = "DELETE FROM open_ask WHERE conversation = ?1 AND seq = ?2";
     SET_REACTIONS = "UPDATE message SET reactions = ?3 WHERE conversation = ?1 AND seq = ?2";
+
+    /// A file received for a conversation, by its id there, or by the
+    /// request its uploader sent it with.
+    UPLOAD = upload_where!("conversation = ?1 AND id = ?2");
+    UPLOAD_BY_CLIENT = upload_where!("uploader = ?1 AND client_id = ?2");
+    ADD_UPLOAD =
+        "INSERT INTO upload (id, conversation, uploader, member, client_id, name, media_type,
+                             bytes, sha256, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
+    /// Only a file that no message carries yet is attached to one.
+    ATTACH_UPLOAD =
+        "UPDATE upload SET attached_to = ?3, position = ?4
+         WHERE conversation = ?1 AND id = ?2 AND attached_to IS NULL";
+    /// The files a message carries, in its order.
+    FILES_OF_MESSAGE =
+        "SELECT id, name, media_type, bytes, sha256 FROM upload
+         WHERE conversation = ?1 AND attached_to = ?2 ORDER BY position";
+    /// Takes the files a message carries with it, and says which they were.
+    DROP_FILES_OF_MESSAGE =
+        "DELETE FROM upload WHERE conversation = ?1 AND attached_to = ?2 RETURNING id";
+    /// Only a file that no message carries goes for having waited.
+    DROP_UPLOAD = "DELETE FROM upload WHERE conversation = ?1 AND id = ?2 AND attached_to IS NULL";
+    /// The files of a conversation that no message carries and that came
+    /// before a time, oldest first.
+    STALE_UPLOADS =
+        "SELECT id FROM upload
+         WHERE conversation = ?1 AND attached_to IS NULL AND created_at_ms < ?2
+         ORDER BY created_at_ms LIMIT ?3";
+    /// The next conversation after one that holds a file no message
+    /// carries: one step for each such conversation, whatever else is kept.
+    UNATTACHED_AFTER =
+        "SELECT conversation FROM upload INDEXED BY upload_unattached
+         WHERE attached_to IS NULL AND conversation > ?1 ORDER BY conversation LIMIT 1";
+    /// What a member keeps, in kibibytes counted file by file. A file whose
+    /// bytes made room for newer ones counts no more.
+    STORED_KIBIBYTES =
+        "SELECT COALESCE(SUM((bytes + 1023) / 1024), 0) FROM upload
+         WHERE member = ?1 AND made_room_at_ms IS NULL";
+    /// Drops what someone forgotten received that no message carries.
+    FORGET_UPLOADS = "DELETE FROM upload WHERE member = ?1 AND attached_to IS NULL RETURNING id";
+    /// Whether a file's row is kept. Its bytes are kept only with it.
+    UPLOAD_KEPT = "SELECT 1 FROM upload WHERE id = ?1";
 
     MENTIONS_AFTER =
         "SELECT COUNT(*) FROM (

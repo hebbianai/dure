@@ -13,7 +13,7 @@ use super::*;
 const TEAM: &str = "team.v1";
 
 /// One request over the backend wire, as a client sends it.
-async fn request(
+pub(super) async fn request(
     state: &ServiceState,
     operation: &str,
     body: Value,
@@ -25,7 +25,7 @@ async fn request(
     dispatch(state, &wire).await
 }
 
-fn refused(result: Result<Value, BackendDispatchError>) -> String {
+pub(super) fn refused(result: Result<Value, BackendDispatchError>) -> String {
     backend_error_body(result.unwrap_err())["code"]
         .as_str()
         .unwrap()
@@ -69,7 +69,7 @@ pub(super) async fn query(
 }
 
 /// The backend, hosting, with its person's workspace on.
-async fn turned_on() -> (TempDir, ServiceState) {
+pub(super) async fn turned_on() -> (TempDir, ServiceState) {
     let (root, state, _, _) = fixture(Vec::new()).await;
     state.phone_hub.host(Weak::new()).await.unwrap();
     assert_eq!(switch(&state, true).await["personal"]["on"], true);
@@ -91,7 +91,7 @@ pub(super) async fn notes(state: &ServiceState) -> ResourceId {
     serde_json::from_value(made["reply"]["id"].clone()).unwrap()
 }
 
-fn register(agent: &str) -> Command {
+pub(super) fn register(agent: &str) -> Command {
     Command::RegisterAgent {
         agent: AgentRef::new(agent).unwrap(),
         managers: Vec::new(),

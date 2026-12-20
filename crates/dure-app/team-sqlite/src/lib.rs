@@ -8,9 +8,10 @@
 //! It keeps what people in a team need to talk: who they are and what they
 //! may do, conversations, messages and threads, what each has read, limits,
 //! the log watchers follow, and the audit log; and the agents of a personal
-//! workspace with the messages on their way to them (#2651). It keeps no
-//! files, search index, notification choices or retention yet. A request
-//! that would store one of those fails whole ([`StoreError::NotKept`]).
+//! workspace with the messages on their way to them, and the files that go
+//! between them and their person (#2651). It keeps no search index,
+//! notification choices or retention yet. A request that would store one
+//! of those fails whole ([`StoreError::NotKept`]).
 
 #![forbid(unsafe_code)]
 
@@ -28,7 +29,9 @@ mod statement;
 mod store;
 #[cfg(test)]
 mod tests;
+mod upload;
 
 pub use error::StoreError;
 pub use home::HomeRecords;
 pub use store::{Ports, Stored, TeamStore};
+pub use upload::{Incoming, Staged};

@@ -15,7 +15,7 @@ use super::support::{Both, NOW, UNDO_13, caller, look};
 const STEP_12: &str = "PRAGMA user_version = 12;";
 
 /// The person, through their own backend, at `now_ms`.
-fn local(person: &PrincipalId, now_ms: i64) -> Caller {
+pub(super) fn local(person: &PrincipalId, now_ms: i64) -> Caller {
     Caller {
         principal: person.clone(),
         device: None,
@@ -28,7 +28,8 @@ fn local(person: &PrincipalId, now_ms: i64) -> Caller {
     }
 }
 
-fn acting(person: &PrincipalId, agent: &PrincipalId, now_ms: i64) -> Caller {
+/// One of the person's agents, through their backend, at `now_ms`.
+pub(super) fn acting(person: &PrincipalId, agent: &PrincipalId, now_ms: i64) -> Caller {
     Caller {
         acting: Some(Acting {
             agent: agent.clone(),
@@ -53,7 +54,11 @@ fn post(conversation: &ResourceId, body: &str) -> Command {
 }
 
 /// Makes the person's agent `name` known and opens their conversation.
-async fn own_agent(both: &mut Both, mina: &PrincipalId, name: &str) -> (PrincipalId, ResourceId) {
+pub(super) async fn own_agent(
+    both: &mut Both,
+    mina: &PrincipalId,
+    name: &str,
+) -> (PrincipalId, ResourceId) {
     let register = Command::RegisterAgent {
         agent: AgentRef::new(name).expect("an agent ref"),
         managers: Vec::new(),

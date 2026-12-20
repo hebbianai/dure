@@ -5,9 +5,10 @@
 mod support;
 
 use dure_team::conversation::{Range, Visibility};
+use dure_team::file::Received;
 use dure_team::host::feature::{AGENTS, JOIN, MEMBERS, PERSONAL_FEATURES, SIGNATURES};
 use dure_team::host::{Acting, Answer, Caller, Command, Query, Refusal, Reply};
-use dure_team::id::{ClientId, LimitKind, PrincipalId};
+use dure_team::id::{AttachmentId, ClientId, LimitKind, PrincipalId, ResourceId};
 use dure_team::identity::PublicKey;
 use dure_team::memory::MemoryHost;
 use dure_team::policy::{Attested, Context, DenyReason, Policy, PolicyFacts};
@@ -304,4 +305,73 @@ fn agents_that_only_answer_each_other_pause_after_four() {
     let posted = host.run(&policy, &local(&mina), &post("carry on", "c-mina-1"));
     assert!(matches!(posted, Ok(Reply::Posted { .. })), "{posted:?}");
     assert_eq!(answer(&mut host, &reviewer, &lead, "c-run-5"), []);
+}
+
+/// Files go both ways between the person and their agent in their own
+/// conversation. In a channel the agent is only seated in, it adds none: there
+/// its person gives it that role, or nobody does.
+#[test]
+fn an_agent_and_its_person_send_each_other_files_in_their_conversation() {
+    let (policy, mut host, mina) = founded();
+    let lead = with_agent(&policy, &mut host, &mina);
+    let open = Command::OpenDm {
+        with: lead.clone(),
+        via: None,
+    };
+    let Ok(Reply::Conversation { id: dm }) = host.run(&policy, &local(&mina), &open) else {
+        panic!("their conversation opens");
+    };
+    let upload = |conversation: &ResourceId, id: &str| Command::Upload {
+        conversation: conversation.clone(),
+        name: "plan.png".to_string(),
+        received: Received {
+            media_type: "image/png".to_string(),
+            bytes: 2_048,
+            sha256: "ab".repeat(32),
+        },
+        client_id: client(id),
+    };
+    let carrying = |file: AttachmentId, id: &str| Command::Post {
+        conversation: dm.clone(),
+        thread: None,
+        body: "the plan".to_string(),
+        mentions: Vec::new(),
+        attachments: vec![file],
+        client_id: client(id),
+        ask: None,
+        answers: None,
+        signed: None,
+    };
+    let fetch = |seq: u64, file: &AttachmentId| Query::Attachment {
+        conversation: dm.clone(),
+        seq,
+        attachment: file.clone(),
+    };
+    let acting = as_agent(&mina, &lead);
+    for (sender, reader, id) in [
+        (&acting, &local(&mina), "lead"),
+        (&local(&mina), &acting, "mina"),
+    ] {
+        let sent = host.run(&policy, sender, &upload(&dm, &format!("u-{id}")));
+        let Ok(Reply::Uploaded { attachment }) = sent else {
+            panic!("{id} sends a file: {sent:?}");
+        };
+        let posted = host.run(
+            &policy,
+            sender,
+            &carrying(attachment.clone(), &format!("c-{id}")),
+        );
+        let Ok(Reply::Posted { seq, .. }) = posted else {
+            panic!("{id} posts it: {posted:?}");
+        };
+        let fetched = host.ask(&policy, reader, &fetch(seq, &attachment));
+        assert!(matches!(fetched, Ok(Answer::Attachment(_))), "{fetched:?}");
+    }
+
+    // Opening it again gives nothing twice.
+    let again = host.run(&policy, &local(&mina), &open);
+    assert_eq!(again, Ok(Reply::Conversation { id: dm.clone() }));
+
+    let in_notes = host.run(&policy, &acting, &upload(&conversation("notes"), "u-notes"));
+    assert_eq!(in_notes, Err(Refusal::Denied(DenyReason::NoGrant)));
 }

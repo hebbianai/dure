@@ -70,7 +70,9 @@ pub const FEATURES: &[&str] = &[
 /// talks with their own agents there. Nobody joins and nobody signs, so there
 /// is no membership log, no invite and no signature; agents come nowhere
 /// else yet, since in a team workspace another person's app would need to
-/// tell an agent's message from one its host made up (#1486).
+/// tell an agent's message from one its host made up (#1486). Files go
+/// between the person and their agents there, and nowhere else yet: no
+/// store of a team workspace keeps their bytes.
 pub const PERSONAL_FEATURES: &[&str] = &[
     CONVERSATIONS_READ,
     CONVERSATIONS_MANAGE,
@@ -86,6 +88,7 @@ pub const PERSONAL_FEATURES: &[&str] = &[
     MESSAGES_READ,
     AGENTS,
     CONVERSATIONS_RECENT,
+    FILES,
     CONVERSATIONS_ASK,
 ];
 

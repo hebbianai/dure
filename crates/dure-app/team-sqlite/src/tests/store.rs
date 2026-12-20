@@ -1,7 +1,6 @@
 use dure_team::admission::{Limit, LimitPlace};
 use dure_team::audit::{Broken, seal, verify};
 use dure_team::conversation::Message;
-use dure_team::file::Received;
 use dure_team::host::{
     Answer, Change, Command, Disk, Happened, Query, Refusal, Reply, Served, serve_command,
 };
@@ -193,16 +192,6 @@ async fn a_request_for_what_is_not_kept_fails_and_stores_nothing() {
     // Managing the organization needs her there, and she is.
     at_home.context.attested = Attested::Present;
     let commands = [
-        Command::Upload {
-            conversation: general.clone(),
-            name: "plan.png".to_string(),
-            received: Received {
-                media_type: "image/png".to_string(),
-                bytes: 1,
-                sha256: "0".repeat(64),
-            },
-            client_id: ClientId::new("u-1").expect("an id"),
-        },
         Command::SetNotifications {
             conversation: None,
             to: Some(NotificationPref::default()),

@@ -450,7 +450,8 @@ pub enum DeliveryState {
     /// The host withdrew it: the sender or the agent lost their place.
     Cancelled,
     /// The home keeps it until the agent's current turn ends: that turn is
-    /// someone else's request.
+    /// someone else's request. What the agent's owner sends it in a
+    /// workspace their own backend hosts is never held.
     Held,
     /// The home let it go unread: the agent was gone, or its owner had
     /// closed it to the sender by the time its turn ended.

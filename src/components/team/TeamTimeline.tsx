@@ -1,5 +1,5 @@
 import { CircleSlash } from "lucide-react";
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -39,6 +39,13 @@ function RuleLine({ label, tone }: { label: string; tone: "quiet" | "unread" }) 
 	);
 }
 
+/** One more row on a timeline: above the message `beforeSeq`, or last. */
+export interface TimelineExtraRow {
+	key: string;
+	beforeSeq?: number;
+	content: ReactNode;
+}
+
 /** The rows of a conversation or a thread on the chat timeline every Dure
  * conversation uses: windowed, following the newest row, keeping its place
  * when older rows arrive above, and saying whether the newest is on screen. */
@@ -50,6 +57,7 @@ export function TeamTimeline({
 	onOpenThread,
 	onLatestShown,
 	rowsAtEnd = false,
+	extra,
 }: {
 	conversation: ConversationKey;
 	rows: readonly TimelineRow[];
@@ -60,6 +68,8 @@ export function TeamTimeline({
 	onLatestShown?: (shown: boolean) => void;
 	/** A few messages sit above the box they are answered in. */
 	rowsAtEnd?: boolean;
+	/** Shown only while its message is among the rows, when it names one. */
+	extra?: TimelineExtraRow;
 }) {
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
@@ -128,5 +138,12 @@ export function TeamTimeline({
 			};
 		});
 	}, [conversation, rows, granted, inThread, onOpenThread, dayStart]);
-	return <AgentChatVirtualTimeline items={items} layout="start" rowsAtEnd={rowsAtEnd} onAtEndChange={onLatestShown} />;
+	const shown = useMemo(() => {
+		if (!extra) return items;
+		const row = { key: extra.key, content: extra.content };
+		if (extra.beforeSeq === undefined) return [...items, row];
+		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq);
+		return at < 0 ? items : [...items.slice(0, at), row, ...items.slice(at)];
+	}, [items, rows, extra]);
+	return <AgentChatVirtualTimeline items={shown} layout="start" rowsAtEnd={rowsAtEnd} onAtEndChange={onLatestShown} />;
 }

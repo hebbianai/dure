@@ -7,7 +7,7 @@ use dure_team::conversation::Visibility;
 use dure_team::host::feature::{EVERY, PERSONAL_FEATURES};
 use dure_team::host::{
     Answer, Caller, Change, Command, Host, HostFacts, IdSource, Query, Refusal, Reply, Route,
-    Served, found_personal, freeze,
+    Served, found_personal, freeze, serve_command,
 };
 use dure_team::id::KeystoreClass;
 use dure_team::id::{
@@ -570,6 +570,39 @@ impl Both {
         expected
     }
 
+    /// Uploads `bytes` as `name` for `conversation`, in both: the store
+    /// keeps the bytes that came in, and the in-memory host what they are
+    /// said to be.
+    pub(super) async fn upload(
+        &mut self,
+        caller: &Caller,
+        conversation: &ResourceId,
+        name: &str,
+        bytes: &[u8],
+        client_id: &str,
+    ) -> Result<Reply, Refusal> {
+        let mut incoming = self.store.incoming().expect("bytes come in");
+        incoming.write(bytes).expect("written");
+        let staged = incoming.finish().expect("on the disk");
+        let command = Command::Upload {
+            conversation: conversation.clone(),
+            name: name.to_string(),
+            received: staged.received().clone(),
+            client_id: ClientId::new(client_id).expect("a client id"),
+        };
+        let expected = self.memory.run(&self.policy, caller, &command);
+        let (asked, uploaded) = (caller.clone(), command.clone());
+        let answer = self
+            .store
+            .serve_home_keeping(staged, move |host, _, ids| {
+                (serve_command(host, ids, &asked, &uploaded), Vec::new())
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{command:?} by {caller:?}: {error}"));
+        assert_eq!(answer, expected, "{command:?} by {caller:?}");
+        expected
+    }
+
     pub(super) async fn ask(&self, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
         let expected = self.memory.ask(&self.policy, caller, query);
         let answer = self
@@ -649,7 +682,8 @@ pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
 }
 
 /// What step 13 (#2651) made, taken away again: first in what takes a file
-/// back to any version before it.
+/// back to any version before it. Step 14's indexes go with the table they
+/// are on.
 pub(super) const UNDO_13: &str = "
     DROP TABLE open_ask;
     ALTER TABLE message DROP COLUMN answers;

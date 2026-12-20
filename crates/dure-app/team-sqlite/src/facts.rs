@@ -31,6 +31,7 @@ use crate::error::StoreError;
 use crate::member;
 use crate::row::{self, bound};
 use crate::statement as sql;
+use crate::upload;
 
 /// One organization as one transaction sees it.
 ///
@@ -41,7 +42,7 @@ use crate::statement as sql;
 /// all away if a lookup had failed.
 ///
 /// What this store has no tables for was never stored, so a lookup for it
-/// truthfully finds nothing: files, notification choices and retention.
+/// truthfully finds nothing: notification choices and retention.
 /// [`apply`](crate::apply) refuses to write them.
 pub(crate) struct Facts<'a> {
     connection: &'a Connection,
@@ -98,7 +99,15 @@ impl<'a> Facts<'a> {
         if !self.holds(&resource.scope) || resource.kind.as_str() != kind::MESSAGE {
             return None;
         }
-        self.found(sql::MESSAGE_BY_ID.one(self.connection, [resource.id.as_str()], row::message))
+        let found = sql::MESSAGE_BY_ID.one(self.connection, [resource.id.as_str()], row::message);
+        self.found(found.and_then(|message| self.with_files(message)))
+    }
+
+    /// A message read, with the files it carries.
+    fn with_files(&self, message: Option<Message>) -> Result<Option<Message>, StoreError> {
+        message
+            .map(|message| upload::with_files(self.connection, message))
+            .transpose()
     }
 
     /// The first objects after `after` that someone's own rows are on, and
@@ -197,7 +206,11 @@ impl<'a> Facts<'a> {
                 statement.many(self.connection, values, row::message)
             }
         };
-        let mut messages = self.found(found);
+        let found = found.and_then(|messages| {
+            let with_files = |message| upload::with_files(self.connection, message);
+            messages.into_iter().map(with_files).collect()
+        });
+        let mut messages: Vec<Message> = self.found(found);
         if newest_first {
             messages.reverse();
         }
@@ -467,7 +480,8 @@ impl HostFacts for Facts<'_> {
 
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message> {
         let values = params![conversation.as_str(), bound(seq)];
-        self.found(sql::MESSAGE.one(self.connection, values, row::message))
+        let found = sql::MESSAGE.one(self.connection, values, row::message);
+        self.found(found.and_then(|message| self.with_files(message)))
     }
 
     fn open_asks(&self, conversation: &ResourceId, limit: usize) -> Vec<u64> {
@@ -478,7 +492,8 @@ impl HostFacts for Facts<'_> {
 
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message> {
         let values = [author.as_str(), client_id.as_str()];
-        self.found(sql::MESSAGE_BY_CLIENT.one(self.connection, values, row::message))
+        let found = sql::MESSAGE_BY_CLIENT.one(self.connection, values, row::message);
+        self.found(found.and_then(|message| self.with_files(message)))
     }
 
     fn messages(
@@ -533,16 +548,20 @@ impl HostFacts for Facts<'_> {
         self.found(agent::queued(self.connection, agent, limit))
     }
 
-    fn upload(&self, _conversation: &ResourceId, _id: &AttachmentId) -> Option<Upload> {
-        None
+    fn upload(&self, conversation: &ResourceId, id: &AttachmentId) -> Option<Upload> {
+        let values = [conversation.as_str(), id.as_str()];
+        self.found(sql::UPLOAD.one(self.connection, values, row::upload))
     }
 
-    fn upload_by_client(&self, _uploader: &PrincipalId, _client_id: &ClientId) -> Option<Upload> {
-        None
+    fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload> {
+        let values = [uploader.as_str(), client_id.as_str()];
+        self.found(sql::UPLOAD_BY_CLIENT.one(self.connection, values, row::upload))
     }
 
-    fn stored_kibibytes(&self, _member: &PrincipalId) -> u32 {
-        0
+    fn stored_kibibytes(&self, member: &PrincipalId) -> u32 {
+        let kept = sql::STORED_KIBIBYTES.number(self.connection, [member.as_str()]);
+        let kept = self.found(kept);
+        u32::try_from(kept.max(0)).unwrap_or(u32::MAX)
     }
 
     fn disk(&self) -> Disk {
@@ -603,11 +622,12 @@ impl HostFacts for Facts<'_> {
 
     fn stale_uploads(
         &self,
-        _conversation: &ResourceId,
-        _at_ms: i64,
-        _limit: usize,
+        conversation: &ResourceId,
+        at_ms: i64,
+        limit: usize,
     ) -> Vec<AttachmentId> {
-        Vec::new()
+        let values = params![conversation.as_str(), at_ms, bound(limit)];
+        self.found(sql::STALE_UPLOADS.many(self.connection, values, row::id))
     }
 
     fn audit_tail(&self) -> Option<AuditEntry> {

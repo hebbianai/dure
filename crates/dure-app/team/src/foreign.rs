@@ -214,7 +214,7 @@ fn is_shown(reaction: &Reaction) -> bool {
 }
 
 /// Whether a file is one this build's host would have kept.
-fn is_file(file: &Attachment) -> bool {
+pub fn is_file(file: &Attachment) -> bool {
     let received = Received {
         media_type: file.media_type.clone(),
         bytes: file.bytes,
