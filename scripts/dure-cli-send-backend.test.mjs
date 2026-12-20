@@ -14,7 +14,9 @@ import { refusal, runOf, sendBackend } from "./fixtures/send-backend.mjs";
 // agents may message this computer's agents, it names the sender as that
 // backend's `dure send --to-client` reaches it, and introduces the sender
 // once that backend took the message (#1799). A send to an Agent that the
-// app's list places on such a backend does the same (#2803).
+// app's list places on such a backend does the same (#2803). The message
+// ends with the send that answers the sender from there, unless this
+// computer takes no messages from there (#2807).
 
 const homes = [];
 afterEach(() => {
@@ -32,6 +34,9 @@ const CALLER = { sessionId: "session-lead", workspaceId: "workspace-lead" };
 const CALLER_ENV = { HMUX_SESSION_ID: CALLER.sessionId, HMUX_WORKSPACE_ID: CALLER.workspaceId };
 const CLIENT = { clientId: "computer-0123456789", agentId: "agent-coordinator" };
 const FROM_CLIENT = "[dure send · from agent-coordinator on client computer-0123456789]";
+const ANSWER = "To answer it, run `dure send --to-client agent-coordinator --client computer-0123456789 <text>`.";
+/** `text` as a message from CLIENT reads on the remote backend. */
+const answerable = (text) => `${text}\n\n${ANSWER}`;
 
 /** A backend whose `worker` (agent-term) runs in a terminal and `chatty`
  * (agent-chat) in Chat, each started by a Run. */
@@ -57,11 +62,13 @@ const ACCEPTED = { sessionId: "session-term", workspaceId: "workspace-term",
 const TYPED = { sessionId: "session-term", workspaceId: "workspace-term", receipt: {} };
 
 /** runSendCommand where `--backend` selects `named` (build-box over `f` by
- * default), the app's list holds `listed`, each Agent of it on `placed`, and
- * this computer's backend names the calling agent `client`. */
+ * default), the app's list holds `listed`, each Agent of it on `placed`,
+ * this computer's backend names the calling agent `client`, and says whether
+ * messages from the remote backend are on (`messagesOn`, undefined when it
+ * can't say). */
 async function command(args, { f = headless(), named = remote(f), environment = {}, client = CLIENT,
   sendTracked = vi.fn(async () => ACCEPTED), send = vi.fn(async () => TYPED), introduced = client,
-  requestBackend = f.requestBackend, listed = [], placed = null, here = null } = {}) {
+  requestBackend = f.requestBackend, listed = [], placed = null, here = null, messagesOn = true } = {}) {
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   const failures = [];
@@ -71,7 +78,7 @@ async function command(args, { f = headless(), named = remote(f), environment = 
     send, sendExactSession: vi.fn(), sendTracked, sendDelivery: vi.fn(async () => null),
     targetBackend: vi.fn(async () => placed), callerBackend: async () => here,
     namedBackend: vi.fn(async () => named), identify: vi.fn(async () => client), introduce: vi.fn(async () => introduced),
-    requestBackend, fail: (message) => failures.push(message), environment,
+    messagesFrom: vi.fn(async () => messagesOn), requestBackend, fail: (message) => failures.push(message), environment,
   };
   await runSendCommand(args, c);
   return { ...c, named, failures, f, printed: stdout.mock.calls.join(""), warned: stderr.mock.calls.join("") };
@@ -159,15 +166,17 @@ describe("dure send --backend from an agent of this computer to a remote backend
     expect(c.identify).toHaveBeenCalledWith({ caller: { session: CALLER } });
     const opts = c.sendTracked.mock.calls[0][2];
     expect(opts.messageTitle).toBe("[dure send · from agent-coordinator on client computer-0123456789 · label release]");
+    expect(c.sendTracked.mock.calls[0][1]).toBe(answerable("hello"));
     expect(opts.messageSender).toEqual({ label: "release", replaceKey: undefined });
     expect(c.introduce).toHaveBeenCalledWith({ profileId: "build-box", caller: { agentId: "agent-coordinator" } });
     expect(c.introduce.mock.invocationCallOrder[0]).toBeGreaterThan(c.sendTracked.mock.invocationCallOrder[0]);
+    expect(c.warned).toBe("");
   });
 
   it("names the sender to a Chat agent there too, and introduces it once its conversation took the message", async () => {
     const c = await command(["--backend", "build-box", "chatty", "hello"], { environment: { ...CALLER_ENV, ...scratchHome() } });
     expect(c.failures).toEqual([]);
-    expect(c.f.writes()[0].body.input).toBe(`${FROM_CLIENT} hello`);
+    expect(c.f.writes()[0].body.input).toBe(`${FROM_CLIENT} ${answerable("hello")}`);
     expect(c.introduce).toHaveBeenCalledWith({ profileId: "build-box", caller: { agentId: "agent-coordinator" } });
   });
 
@@ -199,6 +208,8 @@ describe("dure send --backend from an agent of this computer to a remote backend
       const opts = c.sendTracked.mock.calls[0][2];
       // This fixture's own backend names no Run either, so nothing names the sender.
       expect(opts.messageTitle).toBe("[dure send · unregistered]");
+      expect(c.sendTracked.mock.calls[0][1]).toBe("hello");
+      expect(c.messagesFrom).not.toHaveBeenCalled();
       expect(opts.messageSender.session).toBeUndefined();
       expect(c.introduce).not.toHaveBeenCalled();
     }
@@ -306,6 +317,7 @@ describe("dure send --backend from an agent of this computer to a remote backend
     expect(opened).toHaveLength(1);
     expect(opened[0].sender).toEqual({ label: "release" });
     expect(opened[0].title).toBe("[dure send · from agent-coordinator on client computer-0123456789 · label release]");
+    expect(opened[0].descriptionMarkdown).toBe(answerable("hello"));
     expect(opened[0].session.sessionId).toBe("session-term");
     for (const caller of [CALLER.sessionId, CALLER.workspaceId]) expect(JSON.stringify(opened[0])).not.toContain(caller);
   });
@@ -338,7 +350,7 @@ describe("dure send to an Agent the app's list places on a remote backend", () =
     expect(c.identify).toHaveBeenCalledWith({ caller: { session: CALLER } });
     expect(c.send).toHaveBeenCalledTimes(1);
     expect(c.send.mock.calls[0][1]).toBe(LISTED);
-    expect(c.send.mock.calls[0][2]).toBe(`${FROM_CLIENT} hello`);
+    expect(c.send.mock.calls[0][2]).toBe(`${FROM_CLIENT} ${answerable("hello")}`);
     expect(c.introduce).toHaveBeenCalledWith({ profileId: "build-box", caller: { agentId: "agent-coordinator" } });
     expect(c.introduce.mock.invocationCallOrder[0]).toBeGreaterThan(c.send.mock.invocationCallOrder[0]);
   });
@@ -349,6 +361,7 @@ describe("dure send to an Agent the app's list places on a remote backend", () =
     const [agent, , opts, backend] = c.sendTracked.mock.calls[0];
     expect(agent).toBe(LISTED);
     expect(backend.profile.id).toBe("build-box");
+    expect(c.sendTracked.mock.calls[0][1]).toBe(answerable("hello"));
     expect(opts.messageTitle).toBe("[dure send · from agent-coordinator on client computer-0123456789 · label release]");
     expect(opts.messageSender).toEqual({ label: "release", replaceKey: undefined });
     expect(c.introduce).toHaveBeenCalledWith({ profileId: "build-box", caller: { agentId: "agent-coordinator" } });
@@ -369,12 +382,12 @@ describe("dure send to an Agent the app's list places on a remote backend", () =
     const environment = { ...CALLER_ENV, ...scratchHome() };
     const c = await listedRemote(["chatty", "hello"], { listed: [chatty], environment });
     expect(c.failures).toEqual([]);
-    expect(c.f.writes()[0].body.input).toBe(`${FROM_CLIENT} hello`);
+    expect(c.f.writes()[0].body.input).toBe(`${FROM_CLIENT} ${answerable("hello")}`);
     expect(c.introduce).toHaveBeenCalledWith({ profileId: "build-box", caller: { agentId: "agent-coordinator" } });
 
     const draft = await listedRemote(["chatty", "--no-enter", "hello"], { listed: [chatty], environment });
     expect(draft.failures).toEqual([]);
-    expect(draft.send.mock.calls[0][2]).toBe(`${FROM_CLIENT} hello`);
+    expect(draft.send.mock.calls[0][2]).toBe(`${FROM_CLIENT} ${answerable("hello")}`);
     expect(draft.send.mock.calls[0][3]).toBe(false);
     expect(draft.introduce).not.toHaveBeenCalled();
   });
@@ -403,4 +416,69 @@ describe("dure send to an Agent the app's list places on a remote backend", () =
     expect(c.sendTracked.mock.calls[0][2].messageSender).toEqual({ session: CALLER, label: undefined, replaceKey: undefined });
     expect(c.introduce).not.toHaveBeenCalled();
   });
+});
+
+describe("a message from an agent of this computer to an agent on a remote backend says how to answer it", () => {
+  const OFF = "Sent, but messages from agents on build-box are off on this computer, so the message doesn't say how " +
+    "to answer it: answers can't reach agent-coordinator until the person here runs dure profiles messages build-box on.";
+
+  it("asks this computer's backend whether messages from there are on, before anything is sent", async () => {
+    const c = await command(["--backend", "build-box", "worker", "hello"], { environment: CALLER_ENV });
+    expect(c.failures).toEqual([]);
+    expect(c.messagesFrom).toHaveBeenCalledWith("build-box");
+    expect(c.messagesFrom.mock.invocationCallOrder[0]).toBeLessThan(c.sendTracked.mock.invocationCallOrder[0]);
+  });
+
+  it("leaves the line out while messages from there are off, and tells the sender once that backend took the " +
+    "message", async () => {
+    const tracked = await command(["--backend", "build-box", "worker", "hello"], { environment: CALLER_ENV, messagesOn: false });
+    expect(tracked.failures).toEqual([]);
+    expect(tracked.sendTracked.mock.calls[0][1]).toBe("hello");
+    expect(tracked.sendTracked.mock.calls[0][2].messageTitle).toBe(FROM_CLIENT);
+    expect(tracked.warned).toBe(`${OFF}\n`);
+    expect(tracked.printed).toContain("Message accepted: message.1");
+    // Introduced all the same, so that turning messages on with scope introduced lets its answers through.
+    expect(tracked.introduce).toHaveBeenCalledWith({ profileId: "build-box", caller: { agentId: "agent-coordinator" } });
+
+    const chat = await command(["--backend", "build-box", "chatty", "hello"], {
+      environment: { ...CALLER_ENV, ...scratchHome() }, messagesOn: false });
+    expect(chat.failures).toEqual([]);
+    expect(chat.f.writes()[0].body.input).toBe(`${FROM_CLIENT} hello`);
+    expect(chat.warned).toContain(`${OFF}\n`);
+  });
+
+  it("tells the sender nothing when the message wasn't sent, or is a draft", async () => {
+    const refused = new SendFailure("message_submission_refused", "The backend refused the message. Nothing was stored.");
+    const c = await command(["--backend", "build-box", "worker", "hello"], { environment: CALLER_ENV, messagesOn: false,
+      sendTracked: vi.fn(async () => { throw refused; }) });
+    expect(c.failures).toEqual(["The backend refused the message. Nothing was stored."]);
+    expect(c.warned).not.toContain("are off");
+
+    const LISTED = { id: "agent-term", name: "worker", runtimeBinding: { source: "ssh", backendProfileId: "build-box",
+      sessionId: "session-term", workspaceId: "workspace-term" } };
+    const f = headless();
+    const draft = await command(["worker", "--no-enter", "hello"], { f, listed: [LISTED], placed: remote(f),
+      environment: CALLER_ENV, messagesOn: false });
+    expect(draft.failures).toEqual([]);
+    expect(draft.send.mock.calls[0][2]).toBe(`${FROM_CLIENT} hello`);
+    expect(draft.warned).not.toContain("are off");
+  });
+
+  it("keeps the line when this computer's backend can't say whether messages from there are on", async () => {
+    const c = await command(["--backend", "build-box", "worker", "hello"], { environment: CALLER_ENV, messagesOn: undefined });
+    expect(c.failures).toEqual([]);
+    expect(c.sendTracked.mock.calls[0][1]).toBe(answerable("hello"));
+    expect(c.warned).toBe("");
+  });
+
+  it("says nothing of answers when the agent this computer's backend names couldn't be answered by --to-client",
+    async () => {
+      const c = await command(["--backend", "build-box", "worker", "hello"], { environment: CALLER_ENV,
+        client: { clientId: "computer-0123456789", agentId: "agent:with:colons" } });
+      expect(c.failures).toEqual([]);
+      expect(c.warned).toBe("");
+      expect(c.sendTracked.mock.calls[0][2].messageTitle)
+        .toBe("[dure send · from agent:with:colons on client computer-0123456789]");
+      expect(c.sendTracked.mock.calls[0][1]).toBe("hello");
+    });
 });

@@ -5,6 +5,7 @@ import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable } from "./send-failure.mjs";
 import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-session.mjs";
@@ -13,7 +14,7 @@ import { callerAgent } from "./caller-agent.mjs";
 import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendProfileQueryContext } from "./backend-query-context.mjs";
-import { callerAsClient, identifyCaller, introduceCaller } from "./client-introduction.mjs";
+import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesFromBackend } from "./client-introduction.mjs";
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
 import { ambiguousSendTarget, findUnlistedTarget, sendThroughBackend } from "./send-unlisted-target.mjs";
@@ -127,7 +128,8 @@ for an Agent the list does not have, the name of the Run that started it, when t
 computer's backend has one.
 There is no option to leave it off. --from adds " · label NAME" inside the header; NAME
 is chosen by the sender. A tracked message carries the header as its title and keeps its
-body exact. A provider command such as "/compact" (input whose first word is /name, as the
+body exact, but for the line that says how to answer a sender on another computer (see
+--backend). A provider command such as "/compact" (input whose first word is /name, as the
 chat composer reads it) is sent exactly as written, without the header, and cannot take --from.
 The header marks input that an agent or script sent through dure send. It is not a
 security control: a missing header does not prove that a person typed the text. Approvals
@@ -174,10 +176,14 @@ backend's own records as above and never in the app's list, and the message is t
 as with --track. From an agent of this computer to an Agent on a remote backend whose
 agents may message this computer's agents, named with --backend or placed there by the
 app's list, the header names the sender as dure send --to-client reaches it there,
-'<Agent ID> on client <computer ID>'. Once that backend took the message, this computer
-records that the agent wrote there, so that while the person here consents with scope
-introduced (dure profiles messages), answers from that backend reach it. --replaces works
-only on this computer's own backend.
+'<Agent ID> on client <computer ID>', and the message ends with the line that answers it
+from there: "To answer it, run \`dure send --to-client <Agent ID> --client <computer ID>
+<text>\`." When this computer's backend says that messages from agents there are off, the
+line is left out, and the sender is told on stderr that answers can't reach it until the
+person here runs dure profiles messages <ID> on. Once that backend took the message, this
+computer records that the agent wrote there, so that while the person here consents with
+scope introduced (dure profiles messages), answers from that backend reach it. --replaces
+works only on this computer's own backend.
 --to-client, as the first option, leaves a plain-text message (up to 16 KiB) for an agent
 on a computer that uses this backend, named as on that computer (an Agent ID or a name). It waits in this
 backend until that computer reads it over the backend profile it holds and puts it in its
@@ -565,7 +571,7 @@ async function sendCommand(args, {
   requestBackend = performBackendProfileRequest, environment = process.env,
   resolveAgent = (registry, query) => sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }),
   namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
-  identify = identifyCaller, introduce = introduceCaller, callerBackend,
+  identify = identifyCaller, introduce = introduceCaller, messagesFrom = messagesFromBackend, callerBackend,
 }) {
   const target = await fromInput(() => extractToClient(args));
   if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient });
@@ -645,7 +651,9 @@ async function sendCommand(args, {
     throw invalidSendArguments("--from cannot label a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
   }
   // An inbox message carries the header as its title and keeps its body
-  // exact; a provider command goes without one, and names no sender there.
+  // exact, but for the line that says how to answer an agent of this
+  // computer from that backend; a provider command goes without either, and
+  // names no sender there.
   const client = remote && !command ? await callerAsClient(backend, { environment, identify }) : undefined;
   const header = command ? undefined : formatDureSendHeader({
     agentName: client ? `${client.agentId} on client ${client.clientId}`
@@ -654,17 +662,30 @@ async function sendCommand(args, {
     label: sender,
   });
   opts.messageTitle = header;
+  // The message ends with the send that answers the sender from there, as
+  // the header names it, unless no answer could reach the sender now.
+  const answer = await answerRoute(backend, client, { messagesFrom });
+  if (answer.line) text = `${text}\n\n${answer.line}`;
   // A tracked message also names its sender as data: the backend resolves the
   // Session to its Agent, and keeps the label and replace key apart from it.
   opts.messageSender = { ...(remote ? {} : { session: callerSession(environment) }), label: sender, replaceKey };
   // Once that backend took the message, this computer records that the
-  // sender wrote there, so that its agents' answers may reach the sender. A
-  // draft (--no-enter) may never be sent, and introduces nobody.
-  const introduced = async () => {
-    if (!client || !opts.enter || await introduce({ profileId: backend.profile.id, caller: { agentId: client.agentId } })) return;
-    process.stderr.write(`Sent, but this computer's backend didn't record that ${client.agentId} wrote to ` +
-      `${backend.profile.id}: answers from there reach it only while consent there has scope any ` +
-      "(dure profiles messages).\n");
+  // sender wrote there, so that its agents' answers may reach the sender, and
+  // tells the sender when none can reach it now. A draft (--no-enter) may
+  // never be sent, and introduces nobody.
+  const afterSending = async () => {
+    if (!client || !opts.enter) return;
+    const profileId = backend.profile.id;
+    if (!await introduce({ profileId, caller: { agentId: client.agentId } })) {
+      process.stderr.write(`Sent, but this computer's backend didn't record that ${client.agentId} wrote to ` +
+        `${profileId}: answers from there reach it only while consent there has scope any ` +
+        "(dure profiles messages).\n");
+    }
+    if (answer.off) {
+      process.stderr.write(`Sent, but messages from agents on ${profileId} are off on this computer, so the ` +
+        `message doesn't say how to answer it: answers can't reach ${client.agentId} until the person here runs ` +
+        `${dureCommandLine(["profiles", "messages", profileId, "on"])}.\n`);
+    }
   };
   // Terminal input with an inbox form: no terminal-only option, no provider command.
   opts.trackable = !terminalOnly.length && !command;
@@ -677,7 +698,7 @@ async function sendCommand(args, {
       // A tracked message stays a durable message with its tracking file.
       successor: (current) => sendTracked(current.sessionId, text, { ...opts, workspace: current.workspaceId }, backend),
     }, following);
-    await introduced();
+    await afterSending();
     printDelivery(typeof agent === "string" ? { name: agent } : agent, input, opts);
     return;
   }
@@ -694,7 +715,7 @@ async function sendCommand(args, {
       backend, requestBackend, sendExactSession, environment,
     });
     if (sent.refusal) throw sent.refusal;
-    await introduced();
+    await afterSending();
     printDelivery(sent.agent, sent.input, opts);
     return;
   }
@@ -706,7 +727,7 @@ async function sendCommand(args, {
       ...opts, workspace: current.workspaceId, windowLabel: undefined,
     }),
   }, following);
-  await introduced();
+  await afterSending();
   printDelivery(agent, input, opts);
 }
 

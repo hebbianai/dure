@@ -97,6 +97,17 @@ export function toClientCommand(name, { backend, environment = process.env }) {
     ? dureCommandLine(["send", "--to-client", name]) : null;
 }
 
+/** The line that ends a message an agent of a computer that uses this
+ * backend sends to an agent here: the send that answers it, built from the
+ * computer's and its agent's IDs (`client`), as the computer's backend names
+ * them (client-introduction.mjs). Undefined when --to-client couldn't take
+ * them. */
+export function toClientAnswerLine({ agentId, clientId }) {
+  return AGENT.test(agentId ?? "") && CLIENT_ID.test(clientId ?? "")
+    ? `To answer it, run \`${dureCommandLine(["send", "--to-client", agentId, "--client", clientId])} <text>\`.`
+    : undefined;
+}
+
 function refusal(message, code) {
   return new SendFailure(code, `${message} Nothing was sent.`);
 }

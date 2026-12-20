@@ -1,9 +1,9 @@
 import { appBackendContext } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
+import { CLIENT_OUTBOX_CAPABILITY, toClientAnswerLine } from "./client-outbox-send.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
-import { CLIENT_LINK_CAPABILITY } from "./profile-messages-command.mjs";
+import { CLIENT_LINK_CAPABILITY, messagesOn } from "./profile-messages-command.mjs";
 
 // An agent of this computer as the remote backends this computer uses know
 // it (#1799): this computer's client ID there and the agent's own ID, as this
@@ -14,7 +14,9 @@ import { CLIENT_LINK_CAPABILITY } from "./profile-messages-command.mjs";
 // that backend's agents. A Run it starts there is recorded on this computer
 // before it starts (`client_link.record_run`), so that its child's results
 // reach that agent, from the first. Only this CLI introduces or records; a
-// remote backend can't.
+// remote backend can't. A message it sends there ends with the send that
+// answers it from there, unless this computer takes no messages from there
+// (answerRoute).
 
 /** Whether `backend` is a remote backend whose agents may message this
  * computer's agents: one reached over SSH that keeps a client outbox. */
@@ -37,7 +39,28 @@ export async function callerAsClient(backend, { environment = process.env, ident
  * computer's own backend names them: `{ clientId, agentId }`, or undefined
  * when it can't. Nothing is recorded. */
 export async function identifyCaller({ caller }, local = {}) {
-  return askLocalBackend("client_link.client", { schemaVersion: 1, agent: caller }, local);
+  return asClient(await askLocalBackend("client_link.client", { schemaVersion: 1, agent: caller }, local));
+}
+
+/** Whether this computer's backend lets agents on the backend `profileId`
+ * reaches message this computer's agents now (dure profiles messages):
+ * true or false, or undefined when it can't say. */
+export async function messagesFromBackend(profileId, local = {}) {
+  const result = await askLocalBackend("client_link.consents", { schemaVersion: 1 }, local);
+  return Array.isArray(result?.consents) ? messagesOn(profileId, result.consents) : undefined;
+}
+
+/** How an agent on `backend` answers `client`, the agent of this computer
+ * that sends to it (callerAsClient): `{ line }`, the line the message ends
+ * with, or `{ off: true }` when this computer's backend says that no
+ * message from there reaches its agents now, so that no line points at a
+ * send that can't arrive. When it can't say, the line stays. Without a
+ * client, nothing. */
+export async function answerRoute(backend, client, { messagesFrom = messagesFromBackend } = {}) {
+  if (!client) return {};
+  if (await messagesFrom(backend.profile.id) === false) return { off: true };
+  const line = toClientAnswerLine(client);
+  return line ? { line } : {};
 }
 
 /** Introduces an agent of this computer to the backend `profileId` reaches,
@@ -45,7 +68,7 @@ export async function identifyCaller({ caller }, local = {}) {
  * a message. `{ clientId, agentId }`, or undefined when this computer's
  * backend can't. */
 export async function introduceCaller({ profileId, caller }, local = {}) {
-  return askLocalBackend("client_link.introduce", { schemaVersion: 1, profileId, agent: caller }, local);
+  return asClient(await askLocalBackend("client_link.introduce", { schemaVersion: 1, profileId, agent: caller }, local));
 }
 
 /** Records a Run an agent of this computer is about to start on the backend
@@ -53,9 +76,11 @@ export async function introduceCaller({ profileId, caller }, local = {}) {
  * child Agent IDs), before it starts. It introduces nobody. `{ clientId,
  * agentId }`, or undefined when this computer's backend can't. */
 export async function recordRunParent({ profileId, caller, run }, local = {}) {
-  return askLocalBackend("client_link.record_run", { schemaVersion: 1, profileId, agent: caller, run }, local);
+  return asClient(await askLocalBackend("client_link.record_run", { schemaVersion: 1, profileId, agent: caller, run }, local));
 }
 
+/** What this computer's backend answers `operation`, or undefined when it
+ * can't. */
 async function askLocalBackend(operation, body, { backend = appBackendContext, request = performBackendProfileRequest } = {}) {
   const local = await backend();
   if (local.error || !(local.profile?.expected?.capabilities ?? []).includes(CLIENT_LINK_CAPABILITY)) return undefined;
@@ -65,9 +90,15 @@ async function askLocalBackend(operation, body, { backend = appBackendContext, r
       requiredCapabilities: [CLIENT_LINK_CAPABILITY],
       body,
     }, local.transportOptions);
-    const client = { clientId: result?.clientId, agentId: result?.agentId };
-    return validSpawnParentClient(client) ? client : undefined;
+    return result;
   } catch {
     return undefined;
   }
+}
+
+/** The computer and agent `result` names, or undefined when it names no
+ * valid pair. */
+function asClient(result) {
+  const client = { clientId: result?.clientId, agentId: result?.agentId };
+  return validSpawnParentClient(client) ? client : undefined;
 }

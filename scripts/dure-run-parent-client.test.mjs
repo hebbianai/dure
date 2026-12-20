@@ -3,7 +3,7 @@ import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { spawnParentRequestFields } from "../cli/lib/contracts/spawn-parent.mjs";
 import { CLIENT_LINK_CAPABILITY } from "../cli/lib/profile-messages-command.mjs";
 import { collectAgentRun } from "../cli/lib/agent-run.mjs";
-import { identifyCaller, introduceCaller, recordRunParent } from "../cli/lib/client-introduction.mjs";
+import { answerRoute, identifyCaller, introduceCaller, messagesFromBackend, recordRunParent } from "../cli/lib/client-introduction.mjs";
 import { resolveRunParentAcrossBackends } from "../cli/lib/run-parent.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
@@ -199,5 +199,63 @@ describe("naming and introducing the calling agent through this computer's backe
       .resolves.toBeUndefined();
     await expect(introduceCaller(caller, { backend: local(), request: async () => ({ result: { clientId: "NOT VALID", agentId: "a" } }) }))
       .resolves.toBeUndefined();
+  });
+});
+
+describe("how an agent on a remote backend answers an agent of this computer (#2807)", () => {
+  const local = (capabilities = [CLIENT_LINK_CAPABILITY]) => async () => ({
+    profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } },
+    transportOptions: {},
+  });
+  const consent = (profileId, holds, rest = {}) => ({ consent: { profileId, scope: "introduced" }, holds, ...rest });
+  const consents = (...entries) => vi.fn(async () => ({ result: { schemaVersion: 1, keyUsable: true, consents: entries } }));
+  const ANSWER = "To answer it, run `dure send --to-client agent-coordinator --client computer-0123456789 <text>`.";
+
+  it("reads whether messages from that backend are on from this computer's consents", async () => {
+    const request = consents(consent("remote-a", true, { alsoFor: [] }));
+    await expect(messagesFromBackend("remote-a", { backend: local(), request })).resolves.toBe(true);
+    expect(request.mock.calls[0][1]).toEqual({ operation: "client_link.consents",
+      requiredCapabilities: [CLIENT_LINK_CAPABILITY], body: { schemaVersion: 1 } });
+    // Another profile of the same backend holds it on for this one too.
+    await expect(messagesFromBackend("remote-a", { backend: local(),
+      request: consents(consent("remote-b", true, { alsoFor: ["remote-a"] })) })).resolves.toBe(true);
+  });
+
+  it("says they are off with no consent for that backend, or one that no longer holds", async () => {
+    for (const request of [consents(), consents(consent("remote-b", true, { alsoFor: [] })),
+      consents(consent("remote-a", false, { lapsed: "moved" }))]) {
+      await expect(messagesFromBackend("remote-a", { backend: local(), request })).resolves.toBe(false);
+    }
+  });
+
+  it("can't say when this computer's backend can't, refuses, or answers what it shouldn't", async () => {
+    const request = consents(consent("remote-a", true));
+    await expect(messagesFromBackend("remote-a", { backend: local([]), request })).resolves.toBeUndefined();
+    await expect(messagesFromBackend("remote-a", { backend: async () => ({ error: new Error("down") }), request }))
+      .resolves.toBeUndefined();
+    expect(request).not.toHaveBeenCalled();
+    await expect(messagesFromBackend("remote-a", { backend: local(), request: async () => { throw new Error("refused"); } }))
+      .resolves.toBeUndefined();
+    await expect(messagesFromBackend("remote-a", { backend: local(), request: async () => ({ result: {} }) }))
+      .resolves.toBeUndefined();
+  });
+
+  it("ends the message with the send that answers the sender, unless messages from there are off", async () => {
+    const remoteA = backend();
+    const on = vi.fn(async () => true);
+    await expect(answerRoute(remoteA, CLIENT, { messagesFrom: on })).resolves.toEqual({ line: ANSWER });
+    expect(on).toHaveBeenCalledWith("remote-a");
+    await expect(answerRoute(remoteA, CLIENT, { messagesFrom: async () => undefined })).resolves.toEqual({ line: ANSWER });
+    await expect(answerRoute(remoteA, CLIENT, { messagesFrom: async () => false })).resolves.toEqual({ off: true });
+  });
+
+  it("has nothing to say without a sender this computer names, or one --to-client can't take", async () => {
+    const messagesFrom = vi.fn(async () => true);
+    await expect(answerRoute(backend(), undefined, { messagesFrom })).resolves.toEqual({});
+    expect(messagesFrom).not.toHaveBeenCalled();
+    for (const client of [{ ...CLIENT, agentId: "agent:with:colons" }, { ...CLIENT, agentId: `a${"b".repeat(64)}` },
+      { ...CLIENT, clientId: "Computer-0123456789" }]) {
+      await expect(answerRoute(backend(), client, { messagesFrom })).resolves.toEqual({});
+    }
   });
 });
