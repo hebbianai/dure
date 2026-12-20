@@ -20,18 +20,24 @@ impl AgentRuntimeTransitionIntentV1 {
     /// This restart, continuing the turn its source stopped on for `stopped`
     /// when it can: when moving to another account continues that turn, and
     /// this is a requested restart of a terminal session in place that moves
-    /// its conversation to another account. Nothing for any other.
+    /// its conversation to another account. Nothing for any other. The
+    /// policy is applied here, where the intent is made, never when a stored
+    /// one is read.
     #[must_use]
     pub fn continuing_turn_stopped_by(mut self, stopped: Option<AgentTurnFailureReasonV1>) -> Self {
-        self.continues_turn_stopped_by = stopped.filter(|reason| self.continues(*reason));
+        self.continues_turn_stopped_by = stopped.filter(|reason| {
+            reason.account_recovery_cause().is_some()
+                && self.moves_account()
+                && self.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve
+                && self.restarts_a_terminal_in_place()
+        });
         self
     }
 
-    fn continues(&self, reason: AgentTurnFailureReasonV1) -> bool {
-        reason.account_recovery_cause().is_some()
-            && self.moves_account()
-            && self.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve
-            && self.workspace_move.is_none()
+    /// The shape of a change that can tell its target to continue: a terminal
+    /// session restarted as one, with no workspace move.
+    fn restarts_a_terminal_in_place(&self) -> bool {
+        self.workspace_move.is_none()
             && self.target_interaction_profile == AgentInteractionProfileV1::NativeCli
             && matches!(
                 self.source_authority,
@@ -40,14 +46,16 @@ impl AgentRuntimeTransitionIntentV1 {
     }
 }
 
+/// Refuses only a wrong shape, so a stored change stays readable whatever
+/// later becomes of the policy that recorded it.
 pub(super) fn validate_continued_turn(
     intent: &AgentRuntimeTransitionIntentV1,
 ) -> Result<(), DomainStoreErrorV1> {
-    match intent.continues_turn_stopped_by {
-        Some(reason) if !intent.continues(reason) => Err(invalid(
+    if intent.continues_turn_stopped_by.is_some() && !intent.restarts_a_terminal_in_place() {
+        return Err(invalid(
             FIELD,
-            "only a move of a terminal session to another account continues a turn its account stopped",
-        )),
-        _ => Ok(()),
+            "only a terminal session restarted in place continues the turn it stopped",
+        ));
     }
+    Ok(())
 }

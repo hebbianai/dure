@@ -1817,33 +1817,53 @@ mod tests {
             runtime_revision: 3,
             observed_through_output_seq: 9,
         };
-        for (case, other, reason) in [
+        // The policy drops each when the intent is made. A stored one that
+        // carries the field anyway stays readable unless its shape is wrong,
+        // so a later change to the policy never hides a recorded switch.
+        for (case, other, reason, shape_wrong) in [
             (
                 "full context",
                 moved.clone(),
                 AgentTurnFailureReasonV1::ContextWindowExceeded,
+                false,
             ),
             (
                 "provider error",
                 moved,
                 AgentTurnFailureReasonV1::ProviderError,
+                false,
             ),
             (
                 "renewed login",
                 renewed,
                 AgentTurnFailureReasonV1::RateLimit,
+                false,
             ),
-            ("to chat", to_chat, AgentTurnFailureReasonV1::RateLimit),
             (
                 "observed stop",
                 observed,
                 AgentTurnFailureReasonV1::RateLimit,
+                false,
+            ),
+            (
+                "to chat",
+                to_chat,
+                AgentTurnFailureReasonV1::RateLimit,
+                true,
             ),
         ] {
             let mut forced = other.clone().continuing_turn_stopped_by(Some(reason));
             assert_eq!(forced.continues_turn_stopped_by, None, "{case}");
             forced.continues_turn_stopped_by = Some(reason);
-            assert!(forced.validate().is_err(), "{case}");
+            assert_eq!(forced.validate().is_err(), shape_wrong, "{case}");
+            if !shape_wrong {
+                let stored = serde_json::to_value(&forced).unwrap();
+                assert_eq!(
+                    serde_json::from_value::<AgentRuntimeTransitionIntentV1>(stored).unwrap(),
+                    forced,
+                    "{case}"
+                );
+            }
         }
     }
 
