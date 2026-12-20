@@ -101,7 +101,6 @@ pub(super) fn failed(code: &str, turning_off: bool) -> TeamError {
         "team_switch_not_kept" => TeamError::hosting("switch"),
         "team_agent_unknown" => TeamError::hosting("agent_unknown"),
         "team_upload_busy" => TeamError::hosting("upload_busy"),
-        "team_upload_too_large" => TeamError::hosting("upload_too_large"),
         "team_upload_unknown" | "team_upload_part_invalid" | "team_upload_mismatch" => {
             TeamError::hosting("upload_lost")
         }
@@ -164,7 +163,6 @@ mod tests {
         assert_eq!(because("team_switch_not_kept"), Some("switch"));
         assert_eq!(because("team_agent_unknown"), Some("agent_unknown"));
         assert_eq!(because("team_upload_busy"), Some("upload_busy"));
-        assert_eq!(because("team_upload_too_large"), Some("upload_too_large"));
         for code in [
             "team_upload_unknown",
             "team_upload_part_invalid",

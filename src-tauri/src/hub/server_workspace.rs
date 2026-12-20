@@ -25,7 +25,7 @@ use tauri::AppHandle;
 
 use dure_phone_hub::host::LOCAL_PROFILE;
 use dure_team::conversation::{ConversationKind, Range};
-use dure_team::file::{check_file, Attachment, Received};
+use dure_team::file::{check_file, Attachment, Received, MAX_PART_BYTES};
 use dure_team::foreign::{is_file, Foreign};
 use dure_team::frame::Cursor;
 use dure_team::home::HomeRefusal;
@@ -118,15 +118,11 @@ fn server_failed(operation: PersonalOperation, code: &str) -> TeamError {
     }
 }
 
-/// The most bytes of a file in one request, and in one answer: in base64 they
-/// fit in a request of the link.
-const MOST_PART_BYTES: usize = 128 * 1024;
-
 /// Whether `data` is a part of a file: base64, of no more than a part holds.
 fn is_part(data: &str) -> bool {
     STANDARD
         .decode(data)
-        .is_ok_and(|bytes| bytes.len() <= MOST_PART_BYTES)
+        .is_ok_and(|bytes| bytes.len() <= MAX_PART_BYTES)
 }
 
 /// The body to send for what a window asked of a server. A field beyond
@@ -182,7 +178,7 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
         }
         PersonalOperation::File => {
             let mut asked: FileAsked = strictly(body.clone())?;
-            asked.limit = asked.limit.min(MOST_PART_BYTES);
+            asked.limit = asked.limit.min(MAX_PART_BYTES);
             Ok(json!(asked))
         }
         // A server's workspace is turned on or off on that server, and its
@@ -614,18 +610,18 @@ mod tests {
             (PersonalOperation::Upload, part(PLAN)),
             (
                 PersonalOperation::Upload,
-                part(&STANDARD.encode(vec![0; MOST_PART_BYTES])),
+                part(&STANDARD.encode(vec![0; MAX_PART_BYTES])),
             ),
             (
                 PersonalOperation::Upload,
                 json!({ "do": "end", "upload": "0f1e" }),
             ),
-            (PersonalOperation::File, file_asked(MOST_PART_BYTES)),
+            (PersonalOperation::File, file_asked(MAX_PART_BYTES)),
         ] {
             assert_eq!(sent(operation, &body), Ok(body.clone()), "{operation:?}");
         }
         let longer = sent(PersonalOperation::File, &file_asked(1 << 30)).expect("it goes");
-        assert_eq!(longer["limit"], MOST_PART_BYTES);
+        assert_eq!(longer["limit"], MAX_PART_BYTES);
     }
 
     /// Its name can say more than the person means to send, such as a path.
@@ -668,7 +664,7 @@ mod tests {
             none,
             agents,
             path,
-            part(&STANDARD.encode(vec![0; MOST_PART_BYTES + 1])),
+            part(&STANDARD.encode(vec![0; MAX_PART_BYTES + 1])),
             json!({ "do": "end" }),
             json!({ "do": "no_such_step", "upload": "0f1e" }),
         ] {
@@ -921,7 +917,6 @@ mod tests {
         for (code, because) in [
             ("team_upload_busy", "upload_busy"),
             ("team_upload_mismatch", "upload_lost"),
-            ("team_upload_too_large", "upload_too_large"),
             ("team_storage_failed", "server_storage"),
         ] {
             let told = Scripted::new(Err(code)).ask(PersonalOperation::Upload, &begin());
@@ -1095,7 +1090,7 @@ mod tests {
             ),
             (
                 PersonalOperation::File,
-                file_given("plan.md", &STANDARD.encode(vec![0; MOST_PART_BYTES + 1])),
+                file_given("plan.md", &STANDARD.encode(vec![0; MAX_PART_BYTES + 1])),
             ),
             (PersonalOperation::Query, file_given("plan.md", PLAN)),
             (

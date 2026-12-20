@@ -119,7 +119,6 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	// A file on its way to either.
 	["hosting.upload_busy", "team.notice.uploadBusy"],
 	["hosting.upload_lost", "team.notice.uploadLost"],
-	["hosting.upload_too_large", "team.notice.fileTooLarge"],
 	// What this computer's backend, as the home of its agents, would not do.
 	["home.unknown_agent", "team.notice.agentUnknown"],
 	["hosting.agent_unknown", "team.notice.agentUnknown"],
