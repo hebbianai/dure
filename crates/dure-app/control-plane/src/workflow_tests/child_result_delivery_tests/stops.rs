@@ -147,6 +147,15 @@ async fn a_chat_child_whose_background_work_still_runs_is_not_resting() {
             .await
             .is_some()
     );
+
+    // One that can't say leaves it resting, also under the stop's own lock.
+    run_chat_provider(&mut state, &chat.binding, ProviderActivity::Reports(None));
+    let _stop = state.agent_operations.acquire(&chat.binding.agent_id).await;
+    assert!(
+        child_result_delivery::resting_chat(&state, &chat.binding)
+            .await
+            .is_some()
+    );
 }
 
 #[tokio::test]
