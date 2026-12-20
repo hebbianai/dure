@@ -853,15 +853,17 @@ first.
 - A step that is on main never changes, moves or goes away. A change to what it
   made is another step.
 - Each store's `store_steps` test fails while its list and its code differ, and
-  prints the sections the list lacks. `DURE_STORE_STEPS=write cargo test -p
-  dure-app-sqlite store_steps` (or `-p dure-team-sqlite`) writes the list.
-- `pnpm store:check` compares the lists with the fetched upstream main, as the
-  architecture check does, and names the next free number. It says whether each
-  new step is `additive` (a new table, an index that can't refuse rows already
-  stored, a new column that may be empty or has a default) or `needs the lead`,
-  and why. CI runs it on every pull request and again in the merge queue,
-  against the entry ahead, so of two changes that took one number the second is
-  refused there. `DURE_STORE_STEPS_BASE` names another commit to compare with.
+  prints the sections the list lacks. `pnpm store:write` runs both tests and
+  writes the lists.
+- `pnpm store:check` compares the lists with the fetched upstream main and names
+  the next free number. It says whether each new step is `additive` (a new
+  table, an index that can't refuse rows already stored, a new column that
+  SQLite adds whatever rows the table holds) or `needs the lead`, and why. CI
+  runs it on every pull request and in the merge queue, against what the change
+  merges into. `DURE_STORE_STEPS_BASE` names another commit to compare with.
+- Two changes that take one number both add to the end of the list, so the
+  merge queue can't merge the second. Once its author merges main, the check
+  names the number its step takes instead.
 
 ## Branches and releases
 

@@ -130,7 +130,7 @@ describe("check-store-steps", () => {
     fs.rmSync(path.join(root, TEAM.steps));
     const { status, output } = check(root, { DURE_STORE_STEPS_BASE: main });
     expect(output).toContain(
-      "Team store: crates/dure-app/team-sqlite/store-steps.sql is missing. The store's tests write it: DURE_STORE_STEPS=write cargo test -p dure-team-sqlite store_steps",
+      "Team store: crates/dure-app/team-sqlite/store-steps.sql is missing. The store's tests write it: pnpm store:write",
     );
     expect(status).toBe(1);
   });

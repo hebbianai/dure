@@ -233,6 +233,7 @@
     "hmux:provision": "node scripts/provision-hmux-remote.mjs",
     "architecture:check": "node scripts/check-architecture-fitness.mjs",
     "store:check": "node scripts/check-store-steps.mjs",
+    "store:write": "node scripts/write-store-steps.mjs",
     "architecture:ratchet": "node scripts/ratchet-architecture-fitness.mjs",
     "contracts:check": "cargo run --locked --quiet --manifest-path crates/dure-app/Cargo.toml --bin export-extension-contracts -- --check",
     "contracts:write": "cargo run --locked --quiet --manifest-path crates/dure-app/Cargo.toml --bin export-extension-contracts -- --write",

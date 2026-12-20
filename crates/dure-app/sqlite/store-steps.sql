@@ -1,10 +1,9 @@
 -- The steps that take this store from one version to the next, oldest
 -- first, each with the SQL it runs on a store that every step before it
--- made. The store's tests write this file and fail while it differs from
--- the code:
---   DURE_STORE_STEPS=write cargo test -p dure-app-sqlite store_steps
--- A step that is on main never changes: `pnpm store:check` compares this
--- file with main's, numbers new steps and says which need the lead.
+-- made. The store's tests fail while this file differs from the code,
+-- and `pnpm store:write` writes it. A step that is on main never changes:
+-- `pnpm store:check` compares this file with main's, numbers new steps
+-- and says which need the lead.
 
 -- version 1
 CREATE TABLE IF NOT EXISTS store_metadata (
@@ -2362,3 +2361,5 @@ CREATE TABLE IF NOT EXISTS provider_credential_profile_names (
         REFERENCES provider_credential_profiles(provider_id, profile_directory_name)
         ON DELETE CASCADE
 );
+
+-- step 85 -> 86 (oldest reader 53, oldest writer 53)

@@ -5,15 +5,15 @@
 // step whether it is additive or needs the lead.
 //
 // Public CI names the commit in DURE_STORE_STEPS_BASE: on a pull request the
-// main it merges into, in the merge queue the entry ahead of it (or main), so
-// the second of two changes that take the same number is refused there. An
+// main it merges into, in the merge queue the entry ahead of it (or main). An
 // empty value means the run has no base, and only the change's own numbering
 // is checked. Unset, as in a contributor's checkout, the base is the fetched
-// upstream main.
+// upstream main's tip, so a branch behind main is told to merge it.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { resolveComparisonBase } from "./lib/comparison-base.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import {
   compareStoreSteps,
@@ -21,15 +21,11 @@ import {
   STORES,
   storeReport,
   storeSummary,
-  writeCommand,
+  WRITE_COMMAND,
 } from "./lib/store-steps.mjs";
-import { upstreamMainRef } from "./lib/upstream-main.mjs";
+import { upstreamMainTip } from "./lib/upstream-main.mjs";
 
 const BASE_VARIABLE = "DURE_STORE_STEPS_BASE";
-const FULL_SHA = /^[0-9a-f]{40}$/i;
-// A ref reaches Git after --end-of-options, and still may not look like an
-// option or carry whitespace or control characters.
-const UNSAFE_REF = /^-|[\0-\x20\x7f]/;
 
 function git(root, args) {
   const result = spawnSync("git", args, { cwd: root, encoding: "utf8", env: withoutLocalGitOverrides() });
@@ -41,18 +37,10 @@ function git(root, args) {
 
 /** The commit to compare with: `{ sha, from }`, or `{ sha: null, reason }`. */
 export function resolveBase(root, environment = process.env) {
-  let value = environment[BASE_VARIABLE];
-  let from = BASE_VARIABLE;
-  if (value === undefined) {
-    value = upstreamMainRef(root, { environment });
-    if (!value) return { sha: null, reason: "no fetched upstream main" };
-    from = value;
-  }
-  if (value === "" || /^0+$/.test(value)) return { sha: null, reason: `${BASE_VARIABLE} names no base` };
-  if (UNSAFE_REF.test(value)) throw new Error(`${BASE_VARIABLE} is not a commit SHA or ref`);
-  const sha = git(root, ["rev-parse", "--verify", "--end-of-options", `${value}^{commit}`]).trim();
-  if (!FULL_SHA.test(sha)) throw new Error(`${from} did not resolve to a commit`);
-  return { sha: sha.toLowerCase(), from };
+  const value = environment[BASE_VARIABLE];
+  if (value !== undefined) return resolveComparisonBase(root, { variable: BASE_VARIABLE, value, check: "store steps" });
+  const tip = upstreamMainTip(root, { environment });
+  return tip.sha ? { sha: tip.sha, from: tip.ref } : { sha: null, reason: `${tip.reason}; set ${BASE_VARIABLE} to compare` };
 }
 
 // A store's list at a commit, or null when the commit has none.
@@ -90,7 +78,7 @@ function main() {
     console.log("");
     if (missing) {
       refused = true;
-      console.log(`${store.name}: ${store.steps} is missing. The store's tests write it: ${writeCommand(store)}`);
+      console.log(`${store.name}: ${store.steps} is missing. The store's tests write it: ${WRITE_COMMAND}`);
       summary.push(`- **Refused:** ${store.steps} is missing.`, "");
       continue;
     }

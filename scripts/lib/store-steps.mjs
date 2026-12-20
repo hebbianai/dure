@@ -18,8 +18,18 @@ export const STORES = Object.freeze([
 export const ADDITIVE = "additive";
 export const NEEDS_THE_LEAD = "needs the lead";
 
-/** How a store's list is written again from its code. */
-export const writeCommand = (store) => `DURE_STORE_STEPS=write cargo test -p ${store.crate} store_steps`;
+/** Writes every store's list from its code (scripts/write-store-steps.mjs). */
+export const WRITE_COMMAND = "pnpm store:write";
+
+/** The cargo arguments that run the stores' `store_steps` tests. */
+export const storeStepsTestArgs = (manifest) => [
+  "test",
+  "--manifest-path",
+  manifest,
+  ...STORES.flatMap((store) => ["-p", store.crate]),
+  "--lib",
+  "store_steps",
+];
 
 const HEADER = /^-- (?:version (\d+)|step (\d+) -> (\d+)(?: \(oldest reader (\d+), oldest writer (\d+)\))?)$/;
 

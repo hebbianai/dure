@@ -9,6 +9,7 @@ import {
   parseStoreSteps,
   splitStatements,
   STORES,
+  storeStepsTestArgs,
 } from "./store-steps.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -161,7 +162,7 @@ describe("store steps", () => {
     ["a step on main that is gone", [START, MAIN[1]], "Step 2 -> 3 is on main but not here: a step on main is never removed. If this branch is behind main, merge main into it."],
     ["a renumbered step on main", [START, MAIN[1], ["-- step 3 -> 4 (oldest reader 1, oldest writer 1)", MAIN[2][1]]], "Main's step 2 -> 3 is step 3 -> 4 here: steps on main keep their numbers and their order."],
     ["the starting store that changed", [[START[0], "CREATE TABLE agents (id TEXT PRIMARY KEY, name TEXT, kind TEXT);"], MAIN[1], MAIN[2]], "The store the first step starts from (`-- version 1`) changed."],
-    // Two changes that took the same number, merged in the queue: the second is refused.
+    // A change that took a number main has since taken, after it merged main.
     ["a new step whose number main took", [...MAIN, ["-- step 2 -> 3 (oldest reader 1, oldest writer 1)", "CREATE TABLE marks (id TEXT);"]], "This change's step 2 -> 3 must be 3 -> 4, the next free one. Step 2 -> 3 is taken on main."],
     ["two new steps with one number", [...MAIN, step3("CREATE TABLE marks (id TEXT);"), step3("CREATE TABLE tags (id TEXT);")], "This change's step 3 -> 4 must be 4 -> 5, the next free one. A step before it here takes 3 -> 4."],
     ["a new step that skips a number", [...MAIN, ["-- step 4 -> 5 (oldest reader 1, oldest writer 1)", "CREATE TABLE marks (id TEXT);"]], "This change's step 4 -> 5 must be 3 -> 4, the next free one."],
@@ -180,6 +181,23 @@ describe("store steps", () => {
     expect(compare(null, [["-- step 1 -> 2", "CREATE TABLE marks (id TEXT);"]]).problems).toEqual([
       "Step 1 -> 2 should be 0 -> 1: each step follows the one before it by one.",
     ]);
+  });
+
+  it("writes the lists with the store_steps test of each store", () => {
+    expect(storeStepsTestArgs("Cargo.toml")).toEqual([
+      "test",
+      "--manifest-path",
+      "Cargo.toml",
+      "-p",
+      "dure-app-sqlite",
+      "-p",
+      "dure-team-sqlite",
+      "--lib",
+      "store_steps",
+    ]);
+    for (const test of ["crates/dure-app/sqlite/src/schema/migration/steps.rs", "crates/dure-app/team-sqlite/src/tests/steps.rs"]) {
+      expect(readFileSync(path.join(repositoryRoot, test), "utf8")).toContain("fn store_steps_lists_what_every_step_runs()");
+    }
   });
 
   it.each(STORES)("reads the $name's list, which numbers its steps one by one from its start", (store) => {

@@ -8,11 +8,8 @@
 use std::fmt::Write as _;
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/store-steps.sql");
-const WRITE: &str = concat!(
-    "DURE_STORE_STEPS=write cargo test -p ",
-    env!("CARGO_PKG_NAME"),
-    " store_steps"
-);
+// It runs the stores' tests with DURE_STORE_STEPS=write.
+const WRITE: &str = "pnpm store:write";
 const HEADERS: [&str; 2] = ["-- version ", "-- step "];
 
 pub(crate) struct StoreSteps {
@@ -60,7 +57,12 @@ impl StoreSteps {
             );
             section.push('\n');
             section.push_str(statement);
-            if !statement.ends_with(';') {
+            // A `;` after a `--` comment would be part of it, and the next
+            // statement would read as part of this one.
+            let last_line = statement.lines().last().unwrap_or_default();
+            if last_line.contains("--") {
+                section.push_str("\n;");
+            } else if !statement.ends_with(';') {
                 section.push(';');
             }
         }
@@ -68,16 +70,13 @@ impl StoreSteps {
     }
 
     fn text(&self) -> String {
-        let mut text = String::from(
+        let mut text = format!(
             "-- The steps that take this store from one version to the next, oldest\n\
              -- first, each with the SQL it runs on a store that every step before it\n\
-             -- made. The store's tests write this file and fail while it differs from\n\
-             -- the code:\n",
-        );
-        writeln!(text, "--   {WRITE}").unwrap();
-        text.push_str(
-            "-- A step that is on main never changes: `pnpm store:check` compares this\n\
-             -- file with main's, numbers new steps and says which need the lead.\n",
+             -- made. The store's tests fail while this file differs from the code,\n\
+             -- and `{WRITE}` writes it. A step that is on main never changes:\n\
+             -- `pnpm store:check` compares this file with main's, numbers new steps\n\
+             -- and says which need the lead.\n",
         );
         for section in &self.sections {
             text.push('\n');
@@ -119,9 +118,14 @@ impl StoreSteps {
                 .get(index)
                 .map(|section| section.trim_end().to_owned())
         };
-        let first = (0..kept.len().max(written.len()))
+        let Some(first) = (0..kept.len().max(written.len()))
             .find(|&index| section(&kept, index) != section(&written, index))
-            .unwrap_or(0);
+        else {
+            panic!(
+                "{FILE} differs from what the code's steps run only in spacing at the \
+                 end of a section. Write it again with `{WRITE}`."
+            );
+        };
         let Some(rest) = written.get(first..).filter(|rest| !rest.is_empty()) else {
             panic!(
                 "{FILE} lists steps the code does not run, from `{}` on. A step that \

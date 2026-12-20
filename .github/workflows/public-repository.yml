@@ -157,8 +157,7 @@ jobs:
         run: node scripts/check-contributor-docs.mjs
 
   # Each store's list of steps against main's (#2774): on a pull request the
-  # main it merges into, in the merge queue the entry ahead of it, so the
-  # second of two changes that take one version number is refused there.
+  # main it merges into, in the merge queue the entry ahead of it.
   store-steps:
     name: Store steps
     needs: plan
