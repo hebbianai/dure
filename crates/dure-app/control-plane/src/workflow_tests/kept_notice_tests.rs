@@ -375,3 +375,49 @@ async fn the_person_opens_an_agents_conversation_which_stays_once_it_is_gone() {
     let refused = personal(&state, "team.personal_open", open(&agent)).await;
     assert_eq!(code(refused), "team_agent_unknown");
 }
+
+/// An agent sends its person files with `dure notify --file`: the backend
+/// reads each where it lies on this computer and keeps it with the message.
+/// A file named by a relative path, one that is no file, or one sent by a
+/// command that is no agent's is refused before anything is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_notice_carries_the_files_it_names() {
+    let (root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let plan = root.path().join("plan.png");
+    std::fs::write(&plan, super::team_personal_files_tests::PLAN).unwrap();
+    let notes = root.path().join("notes.md");
+    std::fs::write(&notes, "# Notes\n").unwrap();
+
+    let mut body = from(LEAD, "The plan and my notes");
+    body["files"] = json!([plan, notes]);
+    let answer = notify(&state, body).await;
+    let result = &answer["result"];
+    assert_eq!(result["status"], "kept", "{answer}");
+    let messages = timeline(&state, &result["kept"]["conversation"]).await;
+    let files = messages[0]["attachments"].as_array().unwrap();
+    let named: Vec<_> = files.iter().map(|file| &file["name"]).collect();
+    assert_eq!(named, [&json!("plan.png"), &json!("notes.md")], "{answer}");
+    assert_eq!(files[0]["mediaType"], "image/png");
+    assert_eq!(files[1]["mediaType"], "text/plain");
+    assert_eq!(files[1]["bytes"], 8);
+
+    let empty = root.path().join("empty.txt");
+    std::fs::write(&empty, "").unwrap();
+    for files in [
+        json!(["plan.png"]),
+        json!([root.path()]),
+        json!([root.path().join("gone.png")]),
+        json!([empty]),
+    ] {
+        let mut body = from(LEAD, "one more");
+        body["files"] = files;
+        let refused = notify(&state, body).await;
+        assert_eq!(refused["error"]["details"]["reason"], "files", "{refused}");
+    }
+    let unsigned = json!({ "schemaVersion": 1, "text": "from a script", "files": [plan] });
+    let refused = notify(&state, unsigned).await;
+    assert_eq!(refused["error"]["details"]["reason"], "files", "{refused}");
+    let messages = timeline(&state, &result["kept"]["conversation"]).await;
+    assert_eq!(messages.len(), 1, "nothing more is kept");
+}

@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { requestAppControl } from "./app-control-client.mjs";
 import { BACKEND_ADMISSION_REFUSALS } from "./backend-admission.mjs";
@@ -31,7 +33,12 @@ const MAX_CODE_POINTS = 280;
  *  conversation with it, where this host's backend keeps it (#2651). */
 const MAX_KEPT_BYTES = 16 * 1024;
 const MAX_SESSION_ID_LENGTH = 512;
-const NOTIFY_HELP = `dure notify <message...> [--json]
+/** The most files an agent's message carries, and the most bytes each may
+ *  be (`MAX_ATTACHMENTS` and `MAX_FILE_BYTES` in
+ *  crates/dure-app/team/src/file.rs). */
+const MAX_FILES = 10;
+const MAX_FILE_BYTES = 32 * 1024 * 1024;
+const NOTIFY_HELP = `dure notify <message...> [--file PATH]... [--json]
 
 Send the person one short message through this host's Dure backend. The Dure
 app shows it as a desktop notification, and paired phones get it too when
@@ -47,6 +54,10 @@ person in Dure until they read it, and they can answer there. It may be up to
 16 KiB; the notification shows its beginning. Over this computer's limits, or
 with notifications off, it is kept without a notification. A message from
 anywhere else is shown and not kept.
+
+--file PATH sends a file with an agent's message, up to 10 files. Each is a
+file on this host of at most 32 MiB, which this host's Dure backend reads and
+keeps with the message; the person opens it there.
 
 Words are joined with spaces. A message that is not kept is 1 to 280
 characters; line breaks are kept, and other control characters, invisible
@@ -89,6 +100,24 @@ function noticeTextProblem(text, { kept = false } = {}) {
  *  refuses, and keeps U+0085, which it counts as white space. */
 function trimWhiteSpace(text) {
   return text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
+/** Why the files given with --file can't go with the message, or null. This
+ *  host's backend reads each where it lies, and checks them again. */
+function filesProblem(files) {
+  if (files.length > MAX_FILES) return `A message carries at most ${MAX_FILES} files.`;
+  for (const file of files) {
+    let found;
+    try {
+      found = statSync(file);
+    } catch {
+      return `No file can be read at ${file}.`;
+    }
+    if (!found.isFile()) return `${file} is not a file.`;
+    if (found.size === 0) return `${file} is empty.`;
+    if (found.size > MAX_FILE_BYTES) return `${file} is larger than 32 MiB.`;
+  }
+  return null;
 }
 
 /** Characters nobody sees or that reorder text: the set of
@@ -179,7 +208,7 @@ function beginning(text, most) {
  * process cannot reach (`unreachable`), or one that is busy (`busy`). The
  * backend names the sender from the agent this process runs as.
  */
-async function noticeFromBackend({ loadBackend, message, environment, requestBackend }) {
+async function noticeFromBackend({ loadBackend, message, files, environment, requestBackend }) {
   // Reading the recorded profile neither starts nor fails: no backend is null.
   const backend = await loadBackend?.();
   if (!backend?.profile?.expected?.capabilities?.includes(PHONE_HUB_CAPABILITY)) return { aside: { why: "none" } };
@@ -187,7 +216,7 @@ async function noticeFromBackend({ loadBackend, message, environment, requestBac
   try {
     const response = await requestBackend(backend.profile, {
       operation: "phone_hub.notify",
-      body: { schemaVersion: 1, text: message, ...(sender ? { sender } : {}) },
+      body: { schemaVersion: 1, text: message, ...(sender ? { sender } : {}), ...(files.length > 0 ? { files } : {}) },
       requiredCapabilities: [PHONE_HUB_CAPABILITY],
     }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS });
     // A receipt reads as the app's does.
@@ -202,13 +231,16 @@ async function noticeFromBackend({ loadBackend, message, environment, requestBac
     if (code === undefined) return { aside: { why: "unreachable", code: error?.code } };
     if (code === "backend_operation_unsupported") return { aside: { why: "unsupported", code } };
     if (BACKEND_STEPS_ASIDE.has(code)) return { aside: { why: "busy", code } };
-    // A backend from before keeps nothing and takes 280 characters.
+    // A backend from before keeps nothing and takes 280 characters, and
+    // one from before Dure kept files takes none.
     const tooLongBefore = code === "phone_hub_notice_invalid" && [...message].length > MAX_CODE_POINTS;
     throw Object.assign(new Error(code !== "phone_hub_notice_invalid"
       ? `This host's backend could not take the message (${code}). Nothing was shown.`
       : tooLongBefore
         ? `This host's backend refused the message: one from before Dure kept messages takes at most ${MAX_CODE_POINTS} characters. Nothing was shown.`
-        : "This host's backend refused the message. Nothing was shown."), { code });
+        : files.length > 0
+          ? "This host's backend refused the message or its files: a backend from before Dure kept files takes none. Nothing was shown."
+          : "This host's backend refused the message. Nothing was shown."), { code });
   }
 }
 
@@ -273,7 +305,7 @@ export async function runNotifyCommand(args, {
   let positionals;
   try {
     ({ values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-      json: { type: "boolean" }, help: { type: "boolean", short: "h" },
+      json: { type: "boolean" }, help: { type: "boolean", short: "h" }, file: { type: "string", multiple: true },
     } }));
   } catch (error) {
     stderr(`${error.message}\n\n${NOTIFY_HELP}\n`);
@@ -293,20 +325,38 @@ export async function runNotifyCommand(args, {
     return 2;
   }
   const message = trimWhiteSpace(positionals.join(" "));
-  const problem = noticeTextProblem(message, { kept: Boolean(callerClaim(environment)) });
+  const agent = Boolean(callerClaim(environment));
+  const problem = noticeTextProblem(message, { kept: agent });
   if (problem) {
     refuse("notify_message_invalid", problem.message, { reason: problem.reason });
+    return 2;
+  }
+  // The backend reads each file where it lies: by its whole path.
+  const files = (values.file ?? []).map((file) => resolve(file));
+  if (files.length > 0 && !agent) {
+    refuse("notify_usage", "Only an agent's message carries files: run dure notify --file in an agent's pane.");
+    return 2;
+  }
+  const fileProblem = filesProblem(files);
+  if (fileProblem) {
+    refuse("notify_file_invalid", fileProblem);
     return 2;
   }
   let fromBackend;
   let aside = { why: "none" };
   try {
-    const answer = await noticeFromBackend({ loadBackend, message, environment, requestBackend });
+    const answer = await noticeFromBackend({ loadBackend, message, files, environment, requestBackend });
     if (answer?.aside) aside = answer.aside;
     else fromBackend = answer;
   } catch (error) {
     refuse(error.code, error.message);
     return error.code === "phone_hub_notice_invalid" ? 2 : 1;
+  }
+  // Only this host's backend keeps files; the app shows words.
+  if (!fromBackend && files.length > 0) {
+    refuse("notify_files_unsent", `Files go only through this host's Dure backend, and ${backendAside(aside)}. `
+      + "Nothing was shown.");
+    return 1;
   }
   const print = (receipt) => {
     stdout(`${values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt)}\n`);

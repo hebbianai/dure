@@ -127,6 +127,7 @@ mod spawn_parent_claim_tests;
 mod spawn_send_delivery_tests;
 mod storage_tests;
 mod storage_warning_tests;
+mod team_personal_files_tests;
 mod team_personal_phone_tests;
 mod team_personal_route_tests;
 mod team_personal_tests;

@@ -40,6 +40,7 @@ use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
 use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, SenderBudgets};
 use dure_team::conversation::{MAX_BODY_BYTES, beginning};
+use dure_team::file::{MAX_ATTACHMENTS, MAX_FILE_BYTES};
 use dure_team::host::RECENT_TEXT_CHARACTERS;
 use dure_team::redact::redact;
 use serde::{Deserialize, Serialize};
@@ -222,6 +223,10 @@ struct NotifyRequest {
     sender: Option<CallerAgentClaimV1>,
     #[serde(default)]
     origin: Option<Origin>,
+    /// Files on this computer that go with an agent's notice, by their
+    /// paths: read here, and kept with it (#2651).
+    #[serde(default)]
+    files: Vec<PathBuf>,
 }
 
 /// Its `Debug` leaves the text out.
@@ -232,6 +237,7 @@ impl std::fmt::Debug for NotifyRequest {
             .field("schema_version", &self.schema_version)
             .field("sender", &self.sender)
             .field("origin", &self.origin)
+            .field("files", &self.files.len())
             .finish_non_exhaustive()
     }
 }
@@ -810,8 +816,14 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
     if request.text.len() > MAX_BODY_BYTES {
         return Err(invalid("too_long"));
     }
+    let files = request.files;
+    if files.len() > MAX_ATTACHMENTS || files.iter().any(|file| !file.is_absolute()) {
+        return Err(invalid("files"));
+    }
     match (request.sender, request.origin) {
         (Some(_), Some(_)) => Err(invalid("request")),
+        // Only a notice that is kept carries files.
+        (None, Some(_)) if !files.is_empty() => Err(invalid("files")),
         (None, Some(origin)) => {
             check_short(&request.text)?;
             let answer = relay(state, request.text, origin).await?;
@@ -824,6 +836,9 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
                 None => None,
             };
             let Some(sender) = sender else {
+                if !files.is_empty() {
+                    return Err(invalid("files"));
+                }
                 check_short(&request.text)?;
                 let answer = send(state, request.text, "command".to_string(), None, None).await?;
                 return Ok(with_keeping(
@@ -833,9 +848,25 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
             };
             check_kept_notice_text(&request.text, MAX_BODY_BYTES)
                 .map_err(|refusal| invalid(refusal_name(refusal)))?;
-            from_agent(state, request.text, sender).await
+            if !carried(&files).await {
+                return Err(invalid("files"));
+            }
+            from_agent(state, request.text, files, sender).await
         }
     }
+}
+
+/// Whether each file an agent names is one a message can carry: a file
+/// on this computer, not empty, and no larger than the workspace keeps. Its
+/// bytes are read once it is kept.
+async fn carried(files: &[PathBuf]) -> bool {
+    for file in files {
+        match tokio::fs::metadata(file).await {
+            Ok(found) if found.is_file() && (1..=MAX_FILE_BYTES).contains(&found.len()) => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// The rules for a notice that is not kept: a command's, or one relayed
@@ -856,6 +887,7 @@ fn check_short(text: &str) -> Result<(), BackendDispatchError> {
 async fn from_agent(
     state: &ServiceState,
     text: String,
+    files: Vec<PathBuf>,
     sender: Sender,
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
@@ -872,7 +904,7 @@ async fn from_agent(
     let redacted = redact(&text).text;
     let shown = beginning(&redacted, RECENT_TEXT_CHARACTERS);
     let whole = shown == redacted;
-    let keeping = keep_notice(state, &sender, text).await;
+    let keeping = keep_notice(state, &sender, text, files).await;
     let mut answer = match &keeping {
         Keeping::Kept(at) => {
             notices.spend_sender(&key, now);

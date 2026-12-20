@@ -455,6 +455,54 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(appOnly.appRequests).toEqual([]);
   });
 
+  it("sends an agent's files by their whole paths, and checks each first", async () => {
+    const root = mkdtempSync(join(tmpdir(), "dure-notify-files-"));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const plan = join(root, "plan.png");
+    writeFileSync(plan, "the plan");
+    const notes = join(root, "notes.md");
+    writeFileSync(notes, "# Notes");
+    const answered = { status: "kept", kept, agent: builder, desktop: notSent("no_app"), phone: notSent("no_phone") };
+    const sent = withBackend({ answer: () => ({ result: answered }) });
+    expect(await sent.run(["The plan", "--file", plan, "--file", notes], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(sent.backendRequests[0].body).toEqual({
+      schemaVersion: 1, text: "The plan", sender: { agentId: "agent-1" }, files: [plan, notes],
+    });
+
+    const empty = join(root, "empty.txt");
+    writeFileSync(empty, "");
+    for (const [files, says] of [
+      [[join(root, "gone.png")], "No file can be read at"],
+      [[root], "is not a file"],
+      [[empty], "is empty"],
+      [Array.from({ length: 11 }, () => plan), "at most 10 files"],
+    ]) {
+      const refused = withBackend({ answer: () => ({ result: answered }) });
+      const args = ["The plan", "--json", ...files.flatMap((file) => ["--file", file])];
+      expect(await refused.run(args, { DURE_AGENT_ID: "agent-1" })).toBe(2);
+      const error = JSON.parse(refused.output.stderr).error;
+      expect(error.code).toBe("notify_file_invalid");
+      expect(error.message).toContain(says);
+      expect(refused.backendRequests).toEqual([]);
+    }
+    // Only an agent's message is kept, and so carries files.
+    const command = withBackend({ answer: () => ({ result: answered }) });
+    expect(await command.run(["The plan", "--file", plan])).toBe(2);
+    expect(command.output.stderr).toContain("Only an agent's message carries files");
+    expect(command.backendRequests).toEqual([]);
+
+    // The app shows words only: with no backend to keep them, nothing goes.
+    const appOnly = withBackend({ answer: refusedBy("backend_operation_unsupported"), app: APP });
+    expect(await appOnly.run(["The plan", "--file", plan, "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(1);
+    const unsent = JSON.parse(appOnly.output.stderr).error;
+    expect(unsent.code).toBe("notify_files_unsent");
+    expect(unsent.message).toContain("this host's Dure backend does not take messages");
+    expect(appOnly.appRequests).toEqual([]);
+    const before = withBackend({ answer: refusedBy("phone_hub_notice_invalid"), app: APP });
+    expect(await before.run(["The plan", "--file", plan], { DURE_AGENT_ID: "agent-1" })).toBe(2);
+    expect(before.output.stderr).toContain("a backend from before Dure kept files takes none");
+  });
+
   it("lets an app from before the notice feed show the beginning of what was kept", async () => {
     const long = "word ".repeat(100).trim();
     const told = { status: "kept", notice: "cnv-1:9", kept, alerted: false, agent: builder,

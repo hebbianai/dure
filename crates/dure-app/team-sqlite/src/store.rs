@@ -328,6 +328,18 @@ impl TeamStore {
         upload::read(&self.directory, file, offset, limit)
     }
 
+    /// Copies a file the rules said may be fetched to `to`, whole or not at
+    /// all: for an agent to open it where it runs.
+    pub fn copy_file(&self, file: &AttachmentId, to: &Path) -> Result<(), StoreError> {
+        upload::copy(&self.directory, file, to)
+    }
+
+    /// Whether the bytes of `file` are kept here: once the file goes, they
+    /// do too.
+    pub fn keeps_file(&self, file: &AttachmentId) -> bool {
+        upload::kept(&self.directory, file).is_ok_and(|path| path.is_file())
+    }
+
     /// Drops the files that waited a day for a message to carry them, as
     /// the core's sweep of each conversation that holds some decides
     /// ([`swept`]), and says how many went. Whoever runs the organization

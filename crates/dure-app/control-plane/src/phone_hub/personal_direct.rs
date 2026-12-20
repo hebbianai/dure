@@ -10,6 +10,7 @@
 //!   agents ([`name_parties`]).
 //! - [`keep_notice`]: an agent's notice, kept as its message to the person.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -161,7 +162,12 @@ pub(crate) enum Keeping {
 /// its message in their direct conversation, opened first if it must be.
 /// While this backend does not host the workspace, as for a moment at an
 /// update, it waits a little for it.
-pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, text: String) -> Keeping {
+pub(crate) async fn keep_notice(
+    state: &ServiceState,
+    sender: &Sender,
+    text: String,
+    files: Vec<PathBuf>,
+) -> Keeping {
     let unavailable = Keeping::NotKept("store_unavailable", None);
     let Ok(agent) = AgentRef::new(sender.agent_id.as_str()) else {
         return Keeping::NotKept("not_an_agent", None);
@@ -183,7 +189,7 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, text: Str
         return unavailable;
     };
     let said = opened
-        .say(&home, agent, sender.name.clone(), text, client_id)
+        .say(&home, agent, sender.name.clone(), text, files, client_id)
         .await;
     match said {
         Ok(Decided::Done((conversation, seq))) => Keeping::Kept(KeptAt {

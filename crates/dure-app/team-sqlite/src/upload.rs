@@ -142,6 +142,20 @@ pub(crate) fn read(
     Ok(bytes)
 }
 
+/// Copies a kept file's bytes to `to`, whole or not at all: they are
+/// written beside it first, and take its name once they all are.
+pub(crate) fn copy(directory: &Path, id: &AttachmentId, to: &Path) -> Result<(), StoreError> {
+    let from = kept(directory, id)?;
+    let folder = to.parent().ok_or(StoreError::Conflict("file copy"))?;
+    fs::create_dir_all(folder)?;
+    let written = folder.join(format!(".{}.part", id.as_str()));
+    let mut partial = Waiting(Some(written.clone()));
+    fs::copy(&from, &written)?;
+    fs::rename(&written, to)?;
+    partial.0 = None;
+    Ok(())
+}
+
 /// A file's bytes as they come in, before anybody says what they are. They
 /// are removed unless a request keeps them.
 #[derive(Debug)]
