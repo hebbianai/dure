@@ -622,6 +622,10 @@ impl ManagedProviderConnection for BusyConnection {
 
     fn cancel_drain(&self) {}
 
+    fn activity(&self) -> crate::managed_provider_connection::ActivityFuture<'_> {
+        Box::pin(async { None })
+    }
+
     fn detach(
         &self,
     ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>> {
