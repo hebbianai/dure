@@ -8,10 +8,12 @@
 // if that release went out without it, the next one does. What an older
 // reader can't read, and the words for it, live in cli/lib/older-readers.mjs,
 // which `dure doctor` shares; a change that makes a release unreadable for an
-// older reader adds its note here.
+// older reader adds its note here. A note can also read the release's version,
+// for news that a version says first.
 import { spawnSync } from "node:child_process";
 import { OLDER_READER_LIMITS, OLDER_READER_NOTICES } from "../../cli/lib/older-readers.mjs";
-import { RELEASE_REPOSITORY, listReleases } from "./public-release-contract.mjs";
+import { RELEASE_REPOSITORY, listReleases, releaseVersion } from "./public-release-contract.mjs";
+import { compareVersions } from "./release-version.mjs";
 
 const BUILD_IDENTITY_PATH = "cli/lib/control-plane-build-identity.json";
 
@@ -27,14 +29,24 @@ const COMPATIBILITY_NOTES = Object.freeze([
     appliesTo: (source) => source.advertisedCapabilities() > OLDER_READER_LIMITS.capabilities,
     text: OLDER_READER_NOTICES.capabilities,
   },
+  {
+    // #2969: 0.3.0 announces that Dure Tag goes in a later version. The pull
+    // request that removes it replaces this note with what its release says.
+    appliesTo: (_source, version) => compareVersions(version, "0.3.0") >= 0,
+    text:
+      "Dure Tag (the Slack connection) is removed in a following version: talk with your agents in Work or " +
+      "Channels instead, and if your team depends on it, tell us with Send feedback in the app or at " +
+      "https://github.com/hebbianai/dure/issues.",
+  },
 ]);
 
-/** The compatibility notes a release of `source` says: those that apply to it
- * and that none of `publishedNotes`, the notes of the releases already
- * published, says. */
-export function releaseCompatibilityNotes(source, publishedNotes) {
+/** The compatibility notes the release `version` (plain semver, such as 0.3.0)
+ * of `source` says: those that apply to it and that none of `publishedNotes`,
+ * the notes of the releases already published, says. A version that isn't
+ * plain semver throws rather than leave a note out. */
+export function releaseCompatibilityNotes(source, publishedNotes, version) {
   return COMPATIBILITY_NOTES.filter(
-    (note) => note.appliesTo(source) && !publishedNotes.some((notes) => notes.includes(note.text)),
+    (note) => note.appliesTo(source, version) && !publishedNotes.some((notes) => notes.includes(note.text)),
   ).map((note) => note.text);
 }
 
@@ -90,7 +102,11 @@ export function draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification,
   const signing = linux
     ? "The macOS app is Developer ID signed, notarized and stapled. The Linux AppImage and Debian packages, and the backend archives that dure backend install sends to Linux hosts, carry the same updater signature as the macOS archive; they are not signed by a Linux distribution."
     : "Developer ID signed; the app is notarized and stapled.";
-  const compatibility = releaseCompatibilityNotes(releaseSource(sourceSha, { env }), publishedReleaseNotes(read))
+  const compatibility = releaseCompatibilityNotes(
+    releaseSource(sourceSha, { env }),
+    publishedReleaseNotes(read),
+    releaseVersion(tag),
+  )
     .map((note) => `- ${note}\n`)
     .join("");
   return `Dure ${tag} Public Beta for ${platforms}.\n\nBasic and Beta interfaces. ${signing} Installation and restart require your explicit action.\n\n${compatibility && `Compatibility:\n${compatibility}\n`}${notice}\n\nCorresponding source: https://github.com/${RELEASE_REPOSITORY}/tree/${tagSha}\nBuild: https://github.com/${RELEASE_REPOSITORY}/actions/runs/${proof.runId}\nProtected workflow: https://github.com/${RELEASE_REPOSITORY}/tree/${proof.workflowSha}\n\n<!-- dure-release-v2 ${JSON.stringify(proof)} -->`;
