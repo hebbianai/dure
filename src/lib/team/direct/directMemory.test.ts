@@ -47,23 +47,37 @@ describe("what the app keeps of the conversations with agents", () => {
 		expect(keptPostsOf("other").list()).toEqual([post("c-1", { body: "there" })]);
 	});
 
-	it("keeps why a post did not go out, and reads one from before it kept that as not confirmed", async () => {
+	it("keeps why a post did not go out, and looks again for one without a reason", async () => {
 		const why = { reason: "agent.incoming", untilMs: 9, retryAfterMs: 8, count: 7 };
-		const keptAs = (id: string, notSent: unknown) => ({ profile: "build", post: { ...post(id), notSent } });
+		const keptAs = (id: string, more: object) => ({ profile: "build", post: { ...post(id), ...more } });
 		const state = {
 			servers: {},
-			kept: { a: keptAs("c-1", why), b: keptAs("c-2", true), c: keptAs("c-3", { reason: 3 }), d: keptAs("c-4", false) },
+			kept: {
+				a: keptAs("c-1", { notSent: why, againMs: 2_000 }),
+				// From before a reason was kept: it may have arrived.
+				b: keptAs("c-2", { notSent: true }),
+				c: keptAs("c-3", { notSent: { reason: 3 }, againMs: "soon" }),
+			},
 		};
 		localStorage.setItem(KEY, JSON.stringify({ state, version: 1 }));
 		await useDirectMemory.persist.rehydrate();
-		const late = { reason: "not_confirmed" };
 		expect(keptPostsOf("build").list()).toEqual([
-			post("c-1", { notSent: why }),
-			post("c-2", { notSent: late }),
-			// Whatever it says: it did not go out, and does not by itself now.
-			post("c-3", { notSent: late }),
-			post("c-4"),
+			post("c-1", { notSent: why, againMs: 2_000 }),
+			post("c-2"),
+			post("c-3"),
 		]);
+	});
+
+	it("tells of a change another window made to the posts", async () => {
+		keptPostsOf("build").put(post("c-1"));
+		await expect.poll(() => Object.keys(stored()?.kept ?? {})).toEqual(["build c-1"]);
+		const heard = vi.fn();
+		const stop = keptPostsOf("build").onChange(heard);
+		localStorage.setItem(KEY, JSON.stringify({ state: { servers: {}, kept: {} }, version: 1 }));
+		window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+		await vi.waitFor(() => expect(keptPostsOf("build").list()).toEqual([]));
+		expect(heard).toHaveBeenCalled();
+		stop();
 	});
 
 	it("keeps which message a post answers through a restart, and a post whose answer can't be read without it", async () => {

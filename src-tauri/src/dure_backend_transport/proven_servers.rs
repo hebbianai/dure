@@ -269,7 +269,8 @@ mod tests {
         let over_it = "#!/bin/sh\nfor word in \"$@\"; do case \"$word\" in\n\
                        ProxyCommand=*) sh -c \"${word#ProxyCommand=}\" ;;\nesac; done\n";
         let script = std::fs::read_to_string(&ssh).unwrap();
-        std::fs::write(&ssh, script.replacen("#!/bin/sh\n", over_it, 1)).unwrap();
+        std::fs::remove_file(&ssh).unwrap();
+        write_owner_file(&ssh, script.replacen("#!/bin/sh\n", over_it, 1).as_bytes(), true);
         state.config.ssh_reference_profile_override = None;
         state.config.known_hosts_override = None;
         state.config.route_command = Some(hmux);

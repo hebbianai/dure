@@ -27,10 +27,11 @@ function made(posts: KeptPost[]) {
 		drop: (clientId: string) => {
 			posts = posts.filter((each) => each.clientId !== clientId);
 		},
+		onChange: () => () => {},
 	};
 	const settling = createPostSettling(
 		keeper,
-		{ post, query: async () => ({ refused: { reason: "unavailable" } }) },
+		{ post, query: async () => ({ answer: "messages", messages: [], more: false }) },
 		"prn-me",
 	);
 	let held: WorkspaceState = emptyWorkspace({ id: ORG, name: "Build", principal: "prn-me" });
@@ -46,7 +47,7 @@ function made(posts: KeptPost[]) {
 			held = change(held);
 		},
 	);
-	return { unsent, held: () => held, posts: () => posts };
+	return { unsent, held: () => held, posts: () => posts, keeper };
 }
 
 describe("an answer its client keeps although it did not go out", () => {
@@ -86,6 +87,33 @@ describe("an answer its client keeps although it did not go out", () => {
 		await vi.waitFor(() => expect(posts()).toEqual([]));
 		await unsent.read(ORG);
 		expect(held().refused).toEqual([]);
+	});
+
+	it("follows what another window did with it", async () => {
+		const { unsent, held, keeper } = made([kept({ notSent: LATE }), kept({ clientId: "c-2", atMs: 2 })]);
+		await unsent.read(ORG);
+		// Edited there: its words are in that window's box, and in no other.
+		keeper.drop("c-1");
+		await unsent.heard(ORG);
+		expect(held().refused).toEqual([]);
+		// Told as not sent by whoever asked the host first.
+		keeper.put(kept({ clientId: "c-2", atMs: 2, notSent: LATE }));
+		await unsent.heard(ORG);
+		expect(held().unsent).toEqual([]);
+		expect(held().refused).toMatchObject([{ message: "c-2", notice: LATE }]);
+		// Sent again there, it is on its way here too.
+		keeper.put(kept({ clientId: "c-2", atMs: 2 }));
+		await unsent.heard(ORG);
+		expect(held().unsent).toMatchObject([{ message: "c-2" }]);
+		expect(held().refused).toEqual([]);
+	});
+
+	it("is not told as without an answer while it goes out for the first time", async () => {
+		const { unsent, held, keeper } = made([]);
+		await unsent.read(ORG);
+		keeper.put(kept());
+		await unsent.heard(ORG);
+		expect(held().unsent).toEqual([]);
 	});
 
 	it("hands the view what Edit puts back, and nothing of how it is kept", async () => {

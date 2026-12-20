@@ -18,7 +18,7 @@ import {
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import { readAnswers } from "@/lib/team/client/askContract";
 import { readAttachment } from "@/lib/team/client/contract";
-import { type KeptPost, type KeptPosts, NOT_CONFIRMED } from "@/lib/team/client/keptPosts";
+import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
 import { count, each, moment } from "@/lib/team/client/wireReaders";
 import type { TeamNotice } from "@/lib/team/teamModel";
 
@@ -38,12 +38,11 @@ type DirectMemory = {
 
 const keyOf = (profile: string, clientId: string) => `${profile} ${clientId}`;
 
-/** Why a post did not go out. Whatever can't be read as a reason, as from
- * before one was kept, still says that it did not. */
+/** Why a post did not go out. Without a reason, as from before one was kept,
+ * it may have arrived: it is looked for again. */
 function readNotSent(value: unknown): TeamNotice | undefined {
-	if (value === undefined || value === null || value === false) return undefined;
 	const doc = asRecord(value);
-	if (!doc || typeof doc.reason !== "string") return NOT_CONFIRMED;
+	if (!doc || typeof doc.reason !== "string") return undefined;
 	return {
 		reason: doc.reason,
 		...(moment(doc.untilMs) ? { untilMs: doc.untilMs } : {}),
@@ -71,6 +70,7 @@ function readPost(value: unknown): KeptPost | undefined {
 		...(attachments.length ? { attachments } : {}),
 		after: doc.after,
 		atMs: doc.atMs,
+		...(moment(doc.againMs) ? { againMs: doc.againMs } : {}),
 		...(notSent ? { notSent } : {}),
 		...(doc.incomplete === true || lostOne ? { incomplete: true as const } : {}),
 	};
@@ -158,6 +158,7 @@ export function keptPostsOf(profile: string): KeptPosts {
 			const { kept } = useDirectMemory.getState();
 			if (key in kept) useDirectMemory.setState({ kept: without(kept, key) });
 		},
+		onChange: onKeptPosts,
 	};
 }
 

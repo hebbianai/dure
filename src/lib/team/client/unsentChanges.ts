@@ -17,8 +17,12 @@ export function createUnsentChanges(
 ) {
 	/** Counts the refusals, to name each. */
 	let refusals = 0;
-	/** What the device keeps now. Says whether it could be read. */
-	const read = async (organization: OrganizationId) => {
+	/** What the device keeps now, or of it only what `told` takes. Says
+	 * whether it could be read. */
+	const read = async (
+		organization: OrganizationId,
+		told: (change: TeamUnsentChange, held: WorkspaceState) => boolean = () => true,
+	) => {
 		let unsent: Awaited<ReturnType<TeamClient["unsent"]>>;
 		try {
 			unsent = await client.unsent(organization);
@@ -27,15 +31,18 @@ export function createUnsentChanges(
 		}
 		if ("refused" in unsent) return false;
 		const all = unsent;
-		// Named by its message, so that it stays the same one when read again.
-		const kept = all.flatMap((change) =>
-			change.notSent ? [{ ...change, id: `kept-${change.message}`, notice: change.notSent }] : [],
-		);
-		update(organization, (held) => ({
-			...held,
-			unsent: all.filter((change) => !change.notSent),
-			refused: [...held.refused.filter((change) => !change.notSent), ...kept],
-		}));
+		update(organization, (held) => {
+			const shown = all.filter((change) => told(change, held));
+			// Named by its message, so that it stays the same one when read again.
+			const kept = shown.flatMap((change) =>
+				change.notSent ? [{ ...change, id: `kept-${change.message}`, notice: change.notSent }] : [],
+			);
+			return {
+				...held,
+				unsent: shown.filter((change) => !change.notSent),
+				refused: [...held.refused.filter((change) => !change.notSent), ...kept],
+			};
+		});
 		return true;
 	};
 	/** The host refused what was kept for these messages: where the device
@@ -77,6 +84,14 @@ export function createUnsentChanges(
 	};
 	return {
 		read,
+		/** What the device keeps changed, here or in another window. A post that
+		 * just goes out is kept too, and is no change without an answer yet. */
+		heard: (organization: OrganizationId) =>
+			read(
+				organization,
+				({ notSent, message }, { unsent, refused }) =>
+					notSent !== undefined || [...unsent, ...refused].some((each) => each.message === message),
+			),
 		/** After `command` got `reply`. One the host did not answer is kept, and
 		 * leaves the field it was written in for the list of those: it is there
 		 * before that lets go of it, also when the device's list can't be read. */

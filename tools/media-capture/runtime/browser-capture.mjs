@@ -243,8 +243,7 @@ async function applyFixture(page, scenario, pageErrors) {
         ...interfacePreferences,
         theme: "dark",
         onboardingDismissed: fixture.onboardingDismissed ?? true,
-        showClaudeUsage: false,
-        showCodexUsage: false,
+        hiddenUsageProviders: ["claude", "codex"],
         paneInactiveOpacity: 0.92,
       },
       terminalPrefs: {

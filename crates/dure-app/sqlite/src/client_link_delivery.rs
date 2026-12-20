@@ -10,10 +10,12 @@ use dure_app::{
     DomainStoreErrorV1, OperationIdV1,
 };
 use sqlx::SqliteConnection;
+use std::collections::BTreeMap;
 
 use crate::SqliteDomainStore;
 use crate::error::map_sqlx;
 use crate::records::agent_from_row;
+use crate::remote_servers::{agent_ids_json, agent_pairs, forget_ended_servers};
 
 /// The first string after every string that starts with `prefix`, for a
 /// range that an index serves: `prefix` with its last byte one higher. Every
@@ -101,24 +103,29 @@ pub(crate) async fn forget_client_link_runs(
     Ok(())
 }
 
-/// Forget what is kept for a profile beside its consent, who was introduced to
-/// its backend and the Runs started there. For each `[profile, until]` in
-/// `?1`: what was kept until then, or after `?2`, which is now: by a clock
-/// that was ahead, and no telling when.
-const FORGET_REMOVED: [&str; 2] = [
+/// Forget what is kept for a profile beside its consent: who was introduced to
+/// its backend, the Runs started there and the ID of its server. For each
+/// `[profile, until]` in `?1`: what was kept until then, or after `?2`, which
+/// is now: by a clock that was ahead, and no telling when.
+const FORGET_REMOVED: [&str; 3] = [
     "DELETE FROM client_link_introductions WHERE EXISTS ( \
        SELECT 1 FROM json_each(?1) WHERE json_extract(value, '$[0]') = profile_id \
          AND (introduced_at_ms <= json_extract(value, '$[1]') OR introduced_at_ms > ?2))",
     "DELETE FROM client_link_runs WHERE EXISTS ( \
        SELECT 1 FROM json_each(?1) WHERE json_extract(value, '$[0]') = profile_id \
          AND (recorded_at_ms <= json_extract(value, '$[1]') OR recorded_at_ms > ?2))",
+    "DELETE FROM remote_servers WHERE EXISTS ( \
+       SELECT 1 FROM json_each(?1) WHERE json_extract(value, '$[0]') = profile_id \
+         AND (recorded_at_ms <= json_extract(value, '$[1]') OR recorded_at_ms > ?2))",
 ];
 
 /// The same, for every profile that isn't in `?1`.
-const FORGET_OTHERS: [&str; 2] = [
+const FORGET_OTHERS: [&str; 3] = [
     "DELETE FROM client_link_introductions \
      WHERE profile_id NOT IN (SELECT value FROM json_each(?1))",
     "DELETE FROM client_link_runs \
+     WHERE profile_id NOT IN (SELECT value FROM json_each(?1))",
+    "DELETE FROM remote_servers \
      WHERE profile_id NOT IN (SELECT value FROM json_each(?1))",
 ];
 
@@ -196,7 +203,7 @@ impl SqliteDomainStore {
 
     async fn forget_profiles(
         &self,
-        forget: [&'static str; 2],
+        forget: [&'static str; 3],
         which: &impl serde::Serialize,
         now_ms: Option<i64>,
     ) -> Result<(), DomainStoreErrorV1> {
@@ -211,6 +218,7 @@ impl SqliteDomainStore {
             }
             query.execute(&mut *transaction).await.map_err(failed)?;
         }
+        forget_ended_servers(&mut transaction).await?;
         transaction.commit().await.map_err(failed)
     }
 
@@ -295,46 +303,26 @@ impl SqliteDomainStore {
         }))
     }
 
-    /// The Runs recorded with any of `children` as their child agent, on any
-    /// profile.
-    pub async fn client_link_runs_of_children(
+    /// Which of `children` a Run started on `profile_id`'s backend while the
+    /// profile expected `backend_id`, each with the agent that started it.
+    pub async fn client_link_run_parents(
         &self,
+        (profile_id, backend_id): (&str, &str),
         children: &[AgentIdV1],
-    ) -> Result<Vec<ClientLinkRunV1>, DomainStoreErrorV1> {
-        let ids =
-            serde_json::to_string(&children.iter().map(AgentIdV1::as_str).collect::<Vec<_>>())
-                .map_err(|error| crate::error::serialization("client link run children", error))?;
-        let rows = sqlx::query_as::<_, (String, String, String, String, String, i64)>(
-            "SELECT profile_id, backend_id, operation_id, parent_agent_id, child_agent_id, \
-             recorded_at_ms FROM client_link_runs \
-             WHERE child_agent_id IN (SELECT value FROM json_each(?1)) \
-             ORDER BY profile_id, backend_id, operation_id",
+    ) -> Result<BTreeMap<AgentIdV1, AgentIdV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT child_agent_id, parent_agent_id FROM client_link_runs \
+             WHERE profile_id = ?1 AND backend_id = ?2 \
+               AND child_agent_id IN (SELECT value FROM json_each(?3)) \
+             ORDER BY recorded_at_ms, operation_id",
         )
-        .bind(ids)
+        .bind(profile_id)
+        .bind(backend_id)
+        .bind(agent_ids_json(children)?)
         .fetch_all(&self.pool)
         .await
         .map_err(|error| map_sqlx("read_client_link_runs", error))?;
-        let invalid = |field: &'static str| DomainStoreErrorV1::InvalidRecord {
-            field,
-            reason: "is not what was recorded".into(),
-        };
-        rows.into_iter()
-            .map(
-                |(profile_id, backend_id, operation, parent, child, recorded_at_ms)| {
-                    Ok(ClientLinkRunV1 {
-                        profile_id,
-                        backend_id,
-                        operation_id: OperationIdV1::new(operation)
-                            .map_err(|_| invalid("operationId"))?,
-                        parent_agent_id: AgentIdV1::new(parent)
-                            .map_err(|_| invalid("parentAgentId"))?,
-                        child_agent_id: AgentIdV1::new(child)
-                            .map_err(|_| invalid("childAgentId"))?,
-                        recorded_at_ms,
-                    })
-                },
-            )
-            .collect()
+        agent_pairs(rows)
     }
 
     /// Whether `agent_id` was introduced to `profile_id`'s backend while the

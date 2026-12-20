@@ -114,6 +114,7 @@ function keeper(changed = () => {}): KeptPosts {
 			held = held.filter((each) => each.clientId !== clientId);
 			changed();
 		},
+		onChange: () => () => {},
 	};
 }
 
