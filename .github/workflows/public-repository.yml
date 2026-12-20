@@ -156,6 +156,33 @@ jobs:
       - name: Check the commands and repository map in the contributor guides
         run: node scripts/check-contributor-docs.mjs
 
+  # Each store's list of steps against main's (#2774): on a pull request the
+  # main it merges into, in the merge queue the entry ahead of it.
+  store-steps:
+    name: Store steps
+    needs: plan
+    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Compare the stores' steps with main's
+        env:
+          # Empty when the plan could not compare: then only each list's own
+          # numbering is checked.
+          DURE_STORE_STEPS_BASE: ${{ needs.plan.outputs.comparison_base }}
+        run: node scripts/check-store-steps.mjs
+
   frontend:
     name: Frontend checks (shard ${{ matrix.shard }})
     needs: plan
@@ -915,6 +942,7 @@ jobs:
     needs:
       - plan
       - documentation
+      - store-steps
       - frontend
       - scripts-vitest
       - scripts-grouped
@@ -964,6 +992,7 @@ jobs:
           MACOS_IN_QUEUE: ${{ needs.plan.outputs.macos_in_queue }}
           RUN_LINUX_LINTS: ${{ needs.plan.outputs.run_linux_lints }}
           DOCUMENTATION_RESULT: ${{ needs.documentation.result }}
+          STORE_STEPS_RESULT: ${{ needs.store-steps.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           SCRIPTS_VITEST_RESULT: ${{ needs.scripts-vitest.result }}
           SCRIPTS_GROUPED_RESULT: ${{ needs.scripts-grouped.result }}

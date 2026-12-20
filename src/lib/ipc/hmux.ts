@@ -405,7 +405,6 @@ export const hmux = {
 		workspaceId: string;
 		expectedSourceFence?: HmuxManagedStopFenceV1;
 		requireSocketOwnerAbsent?: true;
-		sourceOwnerId?: string;
 		expectedTargetBuildId?: string;
 		conversationId?: string;
 		adapterSupportsExplicitResume: boolean;
@@ -416,7 +415,6 @@ export const hmux = {
 			request: {
 				...request,
 				expectedSourceFence: request.expectedSourceFence ?? null,
-				sourceOwnerId: request.sourceOwnerId ?? null,
 				expectedTargetBuildId: request.expectedTargetBuildId ?? null,
 				conversationId: request.conversationId ?? null,
 				managedLaunch: request.managedLaunch

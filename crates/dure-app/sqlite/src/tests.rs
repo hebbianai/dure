@@ -154,7 +154,7 @@ async fn fixture_connection(path: &Path) -> SqliteConnection {
         .unwrap()
 }
 
-async fn create_v1_fixture(path: &Path, with_events: bool) {
+pub(crate) async fn create_v1_fixture(path: &Path, with_events: bool) {
     let mut connection = fixture_connection(path).await;
     execute_statements(&mut connection, V1_SCHEMA_STATEMENTS, "test_fixture")
         .await

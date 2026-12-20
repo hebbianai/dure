@@ -1,12 +1,13 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
+import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
 /** Guidance for a busy source. The backend sends a typed `reasonCode`
  * naming its Host evidence and, when the provider's records show it, the
  * background work still running or scheduled; this CLI owns the copy. Its
- * keys are the backend's whole busy vocabulary.
+ * keys are the backend's whole busy vocabulary (contracts/agent-busy-reasons).
  * `agent_runtime_source_busy` comes before admission: nothing was stopped or
  * switched, and the same exact command can be retried once the session is
  * idle, which retryWhileSourceBusy does for a command that waits. An idle-only
@@ -58,16 +59,15 @@ export function isSourceRetained(error) {
 /** A refusal because the source is busy: before admission, or from the
  * idle-only stop, which then names the same reasons. */
 export function isSourceBusyRefusal(error) {
-  return (error?.remoteCode ?? error?.code) === "agent_runtime_source_busy" ||
-    (isSourceRetained(error) && Object.hasOwn(REASONS, error.reasonCode ?? ""));
+  return isBusyRefusal(error?.remoteCode ?? error?.code, error?.reasonCode);
 }
 
-/** What the person can do about a busy source: run the same command again
- * later, or, while the command itself waits, go on sooner. */
 /** A kept source's answer ended its request: an idempotency key or move
  * plan only repeats it. */
 const AS_NEW_REQUEST = "as a new request: repeating this one only repeats this answer.";
 
+/** What the person can do about a busy source: run the same command again
+ * later, or, while the command itself waits, go on sooner. */
 const NEXT_STEPS = {
   retry: "Wait for that work to finish, or finish, answer or stop it inside the session, then run the same command again.",
   renew: `Wait for that work to finish, or finish, answer or stop it inside the session, then make the change again ${AS_NEW_REQUEST}`,

@@ -6,7 +6,9 @@
 // Usage: node scripts/qa/account-switch-acceptance.mjs <backend bundle> [case...]
 //   <backend bundle>: a Dure_backend_<version>_<os>_<arch>.tar.gz, or the
 //   folder it unpacks to (the one holding dure-cli/).
-//   case: claude-terminal, claude-chat, codex-terminal, codex-chat (default all).
+//   case: claude-terminal, claude-chat, codex-terminal, codex-chat, and
+//   claude-terminal-limit and claude-chat-limit, where the old account reaches
+//   its usage limit as the job ends (default all).
 // Reads DURE_QA_CLAUDE_BIN and DURE_QA_CODEX_BIN (default: claude and codex on
 // PATH), DURE_QA_CLAUDE_CHAT_RUNTIME (a Dure home whose runtimes/claude-code
 // holds the runtime the bundle pins; without it the backend downloads it), and
@@ -46,14 +48,20 @@ const FIRST_WAIT_SECONDS = 60;
 /** How long a case still watches once the switch and the task have ended,
  * for anything delivered twice. */
 const SETTLE_SECONDS = 45;
+/** How often a `dure run` that failed before its receipt is tried. */
+const RUN_ATTEMPTS = 4;
 const FROM = "ada";
 const TO = "bea";
 
+/** `limit`: the old account reaches its usage limit when the job ends, so the
+ * turn that would read the job's result stops there. */
 const CASES = Object.freeze([
   { name: "claude-terminal", provider: "claude", runtime: "terminal" },
   { name: "claude-chat", provider: "claude", runtime: "chat" },
   { name: "codex-terminal", provider: "codex", runtime: "terminal" },
   { name: "codex-chat", provider: "codex", runtime: "chat" },
+  { name: "claude-terminal-limit", provider: "claude", runtime: "terminal", limit: true },
+  { name: "claude-chat-limit", provider: "claude", runtime: "chat", limit: true },
 ]);
 
 class Stop extends Error {
@@ -196,13 +204,16 @@ function dureCommand(context) {
     const json = jsonOf(result.stdout);
     context.log({ dure: args.slice(0, 3), code: result.code,
       ...(result.code === 0 ? {} : { stdout: result.stdout.slice(-3000), stderr: result.stderr.slice(-3000) }) });
-    if (result.code !== 0 && !allowFailure) {
-      const error = json?.error ?? json?.summary?.error;
-      throw new Stop(error ? `${error.message ?? error.detail} [${error.remoteCode ?? error.code}]`
-        : result.stderr.trim() || result.stdout.trim() || `dure ${args[0]} exited ${result.code}`);
-    }
+    if (result.code !== 0 && !allowFailure) throw failure(args, { ...result, json });
     return { ...result, json };
   };
+}
+
+/** What Dure said when `dure args` failed, as a Stop. */
+function failure(args, { code, stdout, stderr, json }) {
+  const error = json?.error ?? json?.summary?.error;
+  return new Stop(error ? `${error.message ?? error.detail} [${error.remoteCode ?? error.code}]`
+    : stderr.trim() || stdout.trim() || `dure ${args[0]} exited ${code}`);
 }
 
 /** Sets up one case's home: the bundle installed as a person installs it,
@@ -254,14 +265,23 @@ async function prepareCase(spec, context, setup) {
 }
 
 /** Starts an agent of the case's provider and runtime on the first account;
- * with `parent`, as that agent's own `dure run` does. */
+ * with `parent`, as that agent's own `dure run` does. A request that failed
+ * before a receipt (exit 2) is tried again with its key, as `dure run` says;
+ * exit 3 is a Run that started without a pane, which a headless case has. */
 async function startAgent(spec, context, name, parent, prompt) {
   const args = ["run", "--project", "qa", "--provider", spec.provider, "--runtime", spec.runtime, "--name", name,
     "--account", `${spec.provider}-${FROM}`, "--permission-override", PROVIDERS[spec.provider].permission,
+    "--idempotency-key", `qa-${name}-${randomUUID().slice(0, 8)}`,
     ...(parent ? [] : ["--no-parent"]), ...(spec.runtime === "terminal" ? ["--send-delivery", "inbox"] : []), prompt];
-  const { json } = await context.dure(args, { caller: parent });
-  const agentId = json?.summary?.agentId;
-  if (!agentId) throw new Stop(json?.summary?.error?.detail ?? `dure run ${name} named no agent`);
+  let result;
+  for (let attempt = 1; ; attempt += 1) {
+    result = await context.dure(args, { caller: parent, allowFailure: true });
+    if (result.code !== 2 || attempt === RUN_ATTEMPTS) break;
+    await delay(2000);
+  }
+  if (result.code !== 0 && result.code !== 3) throw failure(args, result);
+  const agentId = result.json?.summary?.agentId;
+  if (!agentId) throw new Stop(result.json?.summary?.error?.detail ?? `dure run ${name} named no agent`);
   return agentId;
 }
 
@@ -288,7 +308,7 @@ function bareError(error) {
  * how it ended, while it runs. `waited` resolves when it first says it waits. */
 function startSwitch(context, agent, account) {
   const started = Date.now();
-  const watch = { state: "waiting", said: "", bare: false, exit: null, seconds: 0 };
+  const watch = { state: "waiting", said: "", bare: false, waitedFor: null, waitedSaying: "", exit: null, seconds: 0 };
   let waits;
   watch.waited = new Promise((resolve) => { waits = resolve; });
   const child = spawn(path.join(context.home, ".local/bin/dure"), ["runs", "switch-account", agent, "--account", account,
@@ -304,7 +324,11 @@ function startSwitch(context, agent, account) {
   child.stderr.on("data", (bytes) => {
     for (const line of String(bytes).split("\n").filter((text) => text.trim())) {
       watch.said = said(line);
-      if (jsonOf(line)?.kind === "dure.runs.switch_account.waiting") waits();
+      const event = jsonOf(line);
+      if (event?.kind === "dure.runs.switch_account.waiting") {
+        Object.assign(watch, { waitedFor: event.error?.reasonCode ?? null, waitedSaying: watch.said });
+        waits();
+      }
       context.log({ switching: line.slice(0, 1000) });
     }
   });
@@ -344,12 +368,14 @@ async function runCase(spec, setup) {
     log: (entry) => fs.appendFileSync(reportFile, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`),
   };
   const provider = PROVIDERS[spec.provider];
+  const jobResult = path.join(context.project, `.qa-job-${nonce}.out`);
   context.agent = new ScriptedAgent({ marks, polls: provider.polls, onStep: (step) => context.log({ step }),
-    commands: jobCommands(marks, path.join(context.project, `.qa-job-${nonce}.out`), { seconds: JOB_SECONDS, detached: provider.detached }) });
+    commands: jobCommands(marks, jobResult, { seconds: JOB_SECONDS, detached: provider.detached }),
+    limit: spec.limit ? { account: FROM, after: () => fs.existsSync(jobResult) } : null });
   context.dure = dureCommand(context);
   const observation = {
     accounts: { from: FROM, to: TO }, stopped: null, switch: { state: "waiting", seconds: 0, said: "" },
-    finalAccount: null, done: null, steps: [], reads: { message: 0, task: 0 },
+    finalAccount: null, done: null, steps: [], reads: { message: 0, task: 0 }, limit: null,
     links: { managerKept: false, childKept: false },
   };
   let stage = "setup";
@@ -398,9 +424,13 @@ async function runCase(spec, setup) {
     observation.stopped = { stage, said: error.said ?? String(error?.message ?? error) };
   } finally {
     await move?.stop();
-    if (move) observation.switch = { state: move.state, seconds: move.seconds, said: move.said, bare: move.bare };
+    if (move) {
+      const { state, seconds, said, bare, waitedFor, waitedSaying } = move;
+      observation.switch = { state, seconds, said, bare, waitedFor, waitedSaying };
+    }
     // What the agent did by now; stopping its agents below may wake it again.
     observation.steps = [...context.agent.steps];
+    if (spec.limit) observation.limit = { hits: observation.steps.filter((step) => step.kind === "limit").length };
     const done = observation.steps.find((step) => step.kind === "finish");
     observation.done = done ? { account: done.account } : null;
     for (const step of observation.steps) {

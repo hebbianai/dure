@@ -1,0 +1,38 @@
+{
+  "target": {
+    "hostId": "host-1",
+    "host": "server.example",
+    "port": 22,
+    "user": "developer",
+    "auth": "key",
+    "secretId": null,
+    "keyPath": "/does/not/exist",
+    "hostKeyFingerprints": ["SHA256:abcdefghijklmnop"],
+    "sshConfigAlias": null,
+    "knownHostsName": null,
+    "routeDigest": null
+  },
+  "operationId": "remote_rehost_1",
+  "sourceSessionId": "session-1",
+  "sourceWorkspaceId": "workspace-1",
+  "sourceFence": {
+    "runnerPrincipal": "principal-1",
+    "runnerInstance": "runner-1",
+    "channelEpoch": "1",
+    "hostInstanceId": "host-1",
+    "terminalEpoch": "terminal-1"
+  },
+  "providerId": "claude",
+  "conversationId": null,
+  "freshSourceGuard": { "runtimeRevision": "7", "outputSequence": "19" },
+  "expectedTargetBuildId": "build-1",
+  "permissionMode": "default",
+  "cwd": "/repo/worktree",
+  "initialRows": 24,
+  "initialColumns": 80,
+  "terminalEnvironment": { "NO_COLOR": null },
+  "targetCredentialId": "credential-1",
+  "targetCredentialProfileDirectory": ".dure/accounts/claude-1",
+  "bridgeNonce": "bridge-1",
+  "launchFeatures": ["experimental_code_mode"]
+}

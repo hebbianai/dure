@@ -19,7 +19,8 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { ambiguousSelectionText, listRunRecords, listedAgentsAmbiguity, selectRunRecord } from "./run-agent-selection.mjs";
 import { callerParent, registryParent } from "./run-parent.mjs";
 import { childrenObserver } from "./run-children.mjs";
-import { CHILDREN_WAIT_MODES, childrenCondition, parseChildrenCursor } from "./children-wait.mjs";
+import { parseChildrenCursor } from "./children-cursor.mjs";
+import { CHILDREN_WAIT_MODES, childrenCondition } from "./children-wait.mjs";
 
 const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
 
@@ -27,7 +28,7 @@ const WAIT_HELP = `dure wait — Observe one completion condition without contro
   dure wait --message RECEIPT_PATH [--until observed|acknowledged|turn_started]
   dure wait --operation-id ID
   dure wait --task ID --dispatch ID --generation N
-  dure wait --children all|any|next [--after CURSOR] [<parent-agent-or-session> [--workspace ID]]
+  dure wait --children next|any|all [--after CURSOR] [<parent-agent-or-session> [--workspace ID]]
 
 Options: --backend ID, --timeout SECONDS (default 600), --deadline-ms N (default 2500), --json
 --timeout 0 observes once and reports the current state without waiting: exit 0
@@ -65,12 +66,13 @@ Children: waits for the Runs this agent started (recorded by dure run as their p
 Without a parent argument, the parent is the agent running this command: its terminal,
 or the Chat agent whose tool shell runs it.
 A child is settled when it finished a turn and is idle, exited, needs input or approval,
-or its launch failed or stopped short. all waits for every child, any for the first.
-A child stays settled, so any returns at once while one is. next returns when a child
+or its launch failed or stopped short. next returns when a child
 reaches an outcome the wait hasn't seen: a finished turn, question, approval, error or
-exit. Every children result carries observation.cursor; next --after CURSOR starts from
-that result instead of its own first observation, so a child that settled in between
-counts. A backend that names outcomes (outcomeId) tells a second question in one turn
+exit. Pass observation.cursor to next --after CURSOR to include outcomes between
+calls. Resume large cursors in the same Dure home with a writable private cache.
+Use any for a one-time wait. It returns immediately if a child is already settled.
+Use all to wait for every child.
+A backend that names outcomes (outcomeId) tells a second question in one turn
 from the first; with an older one a child counts again once the wait saw it working.
 Exit 1 when a child the wait returns for needs action. A backend with
 agent_spawn.children.v1 says where each child stands, by the rule its result Messages use.
@@ -112,7 +114,7 @@ export function parseWaitArguments(args) {
       (subject === "children" ? positionals.length > 1 : positionals.length !== (subject === "response" ? 1 : 0))) invalid("Choose exactly one wait target. See dure wait --help.");
   if (subject === "children" && (!CHILDREN_WAIT_MODES.includes(values.children) ||
       (positionals[0] !== undefined && !boundedString(positionals[0])) ||
-      (values.workspace !== undefined && (positionals[0] === undefined || !boundedString(values.workspace))))) invalid("Use --children all, any or next; --workspace needs a parent Session ID.");
+      (values.workspace !== undefined && (positionals[0] === undefined || !boundedString(values.workspace))))) invalid("Use --children next, any or all; --workspace needs a parent Session ID.");
   const childrenAfter = values.after === undefined ? undefined : parseChildrenCursor(values.after);
   if (childrenAfter === null || (childrenAfter && values.children !== "next")) invalid("--after takes observation.cursor from an earlier --children result, with --children next.");
   if (!["response", "message", "children"].includes(subject) && selectedFields[subject].some((key) => !boundedString(values[key]))) invalid("The exact wait target is incomplete.");
@@ -313,7 +315,8 @@ export async function collectWait(options, {
   let lastError;
   let diagnostic;
   const result = (state, exitCode, code, message) => ({
-    apiVersion: "dure.wait/v1", subject, state, target, observation,
+    apiVersion: "dure.wait/v1", subject, state, target,
+    ...(subject === "children" && observation ? observation() : { observation }),
     ...(waitBackend()?.profile ? { backendId: waitBackend().profile.id } : {}),
     durationMs: Math.max(0, Math.round(now() - startedAt)), exitCode,
     ...(diagnostic && state !== "completed" ? { diagnostic } : {}),
@@ -350,7 +353,7 @@ export async function collectWait(options, {
     if (subject === "children") {
       observeChildren = childrenObserver({ parent: target.parent, backend: runs, sessionBackend: backend, hmuxCommand,
         read: readChildren, listRuns, observeRun, querySession });
-      judgeChildren = childrenCondition(target.mode, options.childrenAfter);
+      judgeChildren = childrenCondition(target.mode, options.childrenAfter, environment);
     }
     // The first observation always runs, with a whole request deadline when
     // no time remains: --timeout 0 reports the current state once.
@@ -375,7 +378,7 @@ export async function collectWait(options, {
           return result("unknown", 2, "wait_children_not_found", "No Run records name this agent as their parent. Runs started with --no-parent, by an older Dure, or on another backend are not linked.");
         }
         const judged = judgeChildren(states);
-        observation = { children: states, cursor: judged.cursor };
+        observation = judged.report;
         if (judged.met) {
           return judged.actionRequired
             ? result("failed", 1, "wait_children_action_required", "A child needs input or approval, or its launch failed or stopped short. See observation.children.")
