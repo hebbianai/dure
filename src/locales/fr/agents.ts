@@ -783,4 +783,13 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "Mettre à jour les agents après chaque mise à jour",
 	"agents.update.auto.desc": "Après une mise à jour de Dure, les agents redémarrent sur la nouvelle version dès qu’ils sont au repos. Un agent qui a des tâches planifiées, du texte non envoyé ou une question vous attend.",
 	"agents.update.auto.needsBackend": "Nécessite un backend Dure plus récent sur cet ordinateur.",
+	"agents.update.cardBodyOneServer": "Dure {version} est installé sur {server}, mais cet agent a démarré avant et n’a pas encore ses correctifs.",
+	"agents.update.cardBodyReleases": "Une version plus récente de Dure est installée, mais ces agents ont démarré avant et n’ont pas encore ses correctifs.",
+	"agents.update.lineReleases": "Chaque agent redémarre sur le Dure installé là où il tourne dès qu’il est au repos, un à la fois, et reprend la même conversation. Son compte, son modèle et ses permissions restent les mêmes.",
+	"agents.update.doneLineReleases": "Ils sont tous à jour maintenant.",
+	"agents.update.settings.doneReleases": "Tous les agents sont à jour.",
+	"agents.update.uncheckedOne": "{server} n’a pas été vérifié.",
+	"agents.update.uncheckedMany": "{count} serveurs n’ont pas été vérifiés.",
+	"agents.update.autoCardTitleReleases": "Mise à jour des agents vers une version plus récente de Dure",
+	"agents.update.rowServer": "sur {server}",
 };

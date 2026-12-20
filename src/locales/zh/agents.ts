@@ -784,4 +784,13 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "每次更新后也更新代理",
 	"agents.update.auto.desc": "Dure 更新后，代理会在空闲时于新版本上重启。有计划任务、未发送文本或问题的代理会等你处理。",
 	"agents.update.auto.needsBackend": "需要这台电脑上更新的 Dure 后端。",
+	"agents.update.cardBodyOneServer": "{server} 上已安装 Dure {version}，但这个代理在此之前启动，还没有它的修复。",
+	"agents.update.cardBodyReleases": "已安装新版 Dure，但这些代理在此之前启动，还没有它的修复。",
+	"agents.update.lineReleases": "每个代理在空闲时逐个在其运行位置安装的 Dure 上重启，并继续同一个对话。它的账户、模型和权限保持不变。",
+	"agents.update.doneLineReleases": "现在它们都是最新的。",
+	"agents.update.settings.doneReleases": "所有代理都是最新的。",
+	"agents.update.uncheckedOne": "未检查 {server}。",
+	"agents.update.uncheckedMany": "有 {count} 台服务器未检查。",
+	"agents.update.autoCardTitleReleases": "正在将代理更新到新版 Dure",
+	"agents.update.rowServer": "在 {server} 上",
 };

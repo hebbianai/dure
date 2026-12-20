@@ -1,8 +1,8 @@
 import {
 	useAgentUpdateAutomaticSwitch,
 	useAgentUpdateRun,
-	useInstalledDureVersion,
 	useOlderAgents,
+	useUncheckedServers,
 } from "@/components/agents/useAgentUpdate";
 import { SettingRow } from "@/components/settings/SettingsSection";
 import { Button } from "@/components/ui/button";
@@ -12,31 +12,39 @@ import {
 	isAgentUpdateRunning,
 	openAgentUpdate,
 } from "@/lib/agents/agentUpdateRun";
-import { agentUpdateProgressText } from "@/lib/agents/agentUpdateText";
+import {
+	agentUpdateDoneText,
+	agentUpdateProgressText,
+} from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 
 /** Settings' way to "Update agents", while some agent runs an older Dure or
  * a run goes on: how far it is, and the list; once a run updated every
- * agent, that they all run this Dure. The run lives in the main window, so
- * only that window shows this. */
+ * agent, that they are up to date, or which server wasn't checked, with
+ * Settings › Backends behind Show. The run lives in the main window, so only
+ * that window shows this. */
 export function AgentUpdateSettingRow() {
 	const run = useAgentUpdateRun();
 	const older = useOlderAgents();
-	const version = useInstalledDureVersion();
+	const unchecked = useUncheckedServers();
 	const running = isAgentUpdateRunning(run);
 	const done =
 		!running &&
 		older.length === 0 &&
 		run.rows.length > 0 &&
 		run.rows.every((row) => row.state.kind === "updated");
-	if (version === null || (!running && older.length === 0 && !done))
-		return null;
+	if (!running && older.length === 0 && !done) return null;
 	const stopped = run.rows.find((row) => row.agentId === run.stoppedAt);
+	const backends = done && unchecked.length > 0;
 	const desc =
 		stopped?.state.kind === "start_failed"
-			? t("agents.update.settings.stopped", { name: stopped.name, version })
+			? t("agents.update.settings.stopped", {
+					name: stopped.name,
+					version: stopped.toVersion,
+				})
 			: done
-				? t("agents.update.settings.done", { version })
+				? agentUpdateDoneText(run.rows, unchecked, "settings")
 				: running
 					? agentUpdateProgressText(
 							agentUpdateCounts(run.rows.map((row) => row.state)),
@@ -50,7 +58,13 @@ export function AgentUpdateSettingRow() {
 			desc={desc}
 			align="center"
 		>
-			<Button type="button" variant="outline" onClick={openAgentUpdate}>
+			<Button
+				type="button"
+				variant="outline"
+				onClick={
+					backends ? () => openSettingsPage("backends") : openAgentUpdate
+				}
+			>
 				{running || done ? t("agents.update.show") : t("agents.update.open")}
 			</Button>
 		</SettingRow>

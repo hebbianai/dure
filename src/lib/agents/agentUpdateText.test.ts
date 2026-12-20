@@ -5,6 +5,7 @@ import {
 	agentUpdatePaneText,
 	agentUpdateProgressText,
 	agentUpdateRowText,
+	agentUpdateDoneText,
 	agentUpdateStatusText,
 } from "@/lib/agents/agentUpdateText";
 import { sentences, t } from "@/lib/i18n";
@@ -38,9 +39,9 @@ describe("Update agents texts", () => {
 		}
 		// A reason this client does not know is the backend's own words.
 		expect(waits(null, "Busy elsewhere")).toBe("Busy elsewhere");
-		expect(
-			agentUpdatePaneText({ kind: "updating" }, versions),
-		).toBe(t("agents.update.state.updating"));
+		expect(agentUpdatePaneText({ kind: "updating" }, versions)).toBe(
+			t("agents.update.state.updating"),
+		);
 		// While the run stops at another agent it asks nothing, and says so.
 		expect(
 			agentUpdatePaneText(
@@ -53,7 +54,10 @@ describe("Update agents texts", () => {
 		expect(
 			agentUpdatePaneText({ kind: "refused", message: "offline" }, versions),
 		).toBe(
-			t("agents.update.state.refused", { message: "offline.", version: "0.2.142" }),
+			t("agents.update.state.refused", {
+				message: "offline.",
+				version: "0.2.142",
+			}),
 		);
 	});
 
@@ -198,6 +202,7 @@ describe("Update agents texts", () => {
 			agentId,
 			sessionId: `session-${agentId}`,
 			name: agentId,
+			profileId: "local",
 			fromVersion: "0.2.142",
 			toVersion: "0.2.150",
 			state,
@@ -211,9 +216,9 @@ describe("Update agents texts", () => {
 			agentUpdateStatusText(
 				{ rows, stoppedAt },
 				running,
-				olderCount,
-				"0.2.150",
-			);
+				Array.from({ length: olderCount }, () => ({ toVersion: "0.2.150" })),
+				[],
+			).text;
 		const waiting = row("b", {
 			kind: "waiting",
 			reason: "agent_working",
@@ -250,5 +255,59 @@ describe("Update agents texts", () => {
 		expect(status([row("a", { kind: "updated" })], false, 0)).toBe(
 			t("agents.update.doneLine", { version: "0.2.150" }),
 		);
+	});
+
+	it("says the agents are up to date when they went to more than one release, and names a server that wasn't checked in place of that", () => {
+		const updated = (agentId: string, toVersion: string): AgentUpdateRow => ({
+			agentId,
+			sessionId: `session-${agentId}`,
+			name: agentId,
+			profileId: agentId === "a" ? "local" : "build",
+			fromVersion: "0.2.142",
+			toVersion,
+			state: { kind: "updated" },
+		});
+		const run = {
+			rows: [updated("a", "0.2.153"), updated("b", "0.2.150")],
+			stoppedAt: null,
+		};
+
+		// Before a run, with agents on two releases.
+		expect(
+			agentUpdateStatusText(
+				{ rows: [], stoppedAt: null },
+				false,
+				[{ toVersion: "0.2.153" }, { toVersion: "0.2.150" }],
+				[],
+			),
+		).toEqual({ text: t("agents.update.lineReleases"), uncheckedShown: false });
+		expect(agentUpdateStatusText(run, false, [], [])).toEqual({
+			text: t("agents.update.doneLineReleases"),
+			uncheckedShown: false,
+		});
+		expect(agentUpdateDoneText(run.rows, [], "settings")).toBe(
+			t("agents.update.settings.doneReleases"),
+		);
+		expect(agentUpdateDoneText([updated("a", "0.2.153")], [], "settings")).toBe(
+			t("agents.update.settings.done", { version: "0.2.153" }),
+		);
+
+		// No line claims them all while a server with agents wasn't checked.
+		expect(agentUpdateStatusText(run, false, [], ["build-01"])).toEqual({
+			text: t("agents.update.uncheckedOne", { server: "build-01" }),
+			uncheckedShown: true,
+		});
+		expect(
+			agentUpdateDoneText(run.rows, ["build-01", "gpu-02"], "settings"),
+		).toBe(t("agents.update.uncheckedMany", { count: 2 }));
+		// Until it is done, the line says how far it is.
+		expect(
+			agentUpdateStatusText(
+				{ rows: [updated("a", "0.2.153")], stoppedAt: null },
+				true,
+				[],
+				["build-01"],
+			).uncheckedShown,
+		).toBe(false);
 	});
 });

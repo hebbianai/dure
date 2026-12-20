@@ -783,4 +783,13 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "업데이트할 때마다 에이전트도 업데이트",
 	"agents.update.auto.desc": "Dure를 업데이트하면 에이전트는 쉬는 때에 새 릴리스로 다시 시작합니다. 예약된 작업, 보내지 않은 텍스트, 질문이 있는 에이전트는 직접 처리할 때까지 기다립니다.",
 	"agents.update.auto.needsBackend": "이 컴퓨터에 더 새로운 Dure 백엔드가 필요합니다.",
+	"agents.update.cardBodyOneServer": "{server}에 Dure {version} 버전이 설치됐지만, 이 에이전트는 그 전에 시작해 아직 그 수정 사항이 없습니다.",
+	"agents.update.cardBodyReleases": "새 Dure가 설치됐지만, 이 에이전트들은 그 전에 시작해 아직 그 수정 사항이 없습니다.",
+	"agents.update.lineReleases": "각 에이전트는 쉬는 때에 하나씩, 실행 중인 곳에 설치된 Dure로 다시 시작해 같은 대화를 이어 갑니다. 계정, 모델, 권한은 그대로입니다.",
+	"agents.update.doneLineReleases": "이제 모두 최신 상태입니다.",
+	"agents.update.settings.doneReleases": "모든 에이전트가 최신 상태입니다.",
+	"agents.update.uncheckedOne": "{server} 서버를 확인하지 못했습니다.",
+	"agents.update.uncheckedMany": "서버 {count}개를 확인하지 못했습니다.",
+	"agents.update.autoCardTitleReleases": "에이전트를 새 Dure로 업데이트하는 중",
+	"agents.update.rowServer": "{server}에서",
 };

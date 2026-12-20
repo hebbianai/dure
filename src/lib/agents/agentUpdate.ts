@@ -12,6 +12,8 @@ import {
 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
+import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { isNewerVersion } from "@/lib/updates/version";
 import type { Agent, HmuxManagedStopFenceV1 } from "@/types";
 
@@ -94,6 +96,10 @@ export interface AgentUpdateCandidate {
 	/** The session counted as older; another one runs a newer Host. */
 	sessionId: string;
 	name: string;
+	/** The backend that owns the agent, which restarts it. */
+	profileId: string;
+	/** The SSH Host the agent runs on; absent on this computer. */
+	hostId?: string;
 	/** The release the agent's Host runs, as a person knows it. */
 	fromVersion: string;
 	/** The release a restart starts it on: the installed one when it was
@@ -142,16 +148,16 @@ export function buildRelease(buildId: string): string {
 }
 
 /** The session Update agents asks `agent`'s backend about, with that
- * backend's profile and the agent's Host generation: a terminal agent on this
- * computer that the backend can restart. */
+ * backend's profile, the SSH Host it runs on, and the agent's Host
+ * generation: a terminal agent, on this computer or a server, that its
+ * backend can restart. */
 export function agentHostAsk(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
-): { profileId: string; ask: AgentHostAsk } | undefined {
+): { profileId: string; hostId?: string; ask: AgentHostAsk } | undefined {
 	const binding = agent.runtimeBinding;
 	if (
 		binding?.runtime !== "hmux_managed_v1" ||
-		binding.source !== "local" ||
 		binding.sessionId !== agent.sessionId ||
 		agent.interactionProfile !== undefined
 	) {
@@ -161,6 +167,7 @@ export function agentHostAsk(
 	return route
 		? {
 				profileId: route.backendProfileId,
+				...(binding.source === "ssh" ? { hostId: binding.hostId } : {}),
 				ask: {
 					agentId: agent.id,
 					sessionId: binding.sessionId,
@@ -202,9 +209,86 @@ export function olderAgent(
 		agentId: agent.id,
 		sessionId: owner.ask.sessionId,
 		name: agent.name.trim() || agent.id,
+		profileId: owner.profileId,
+		...(owner.hostId === undefined ? {} : { hostId: owner.hostId }),
 		fromVersion: read.build.release,
 		toVersion,
 	};
+}
+
+/** What a backend declares when Update agents can read which Dure its
+ * agents' Hosts run, asking for their sessions first, and restart them on
+ * its own release. */
+export const AGENT_UPDATE_CAPABILITIES: readonly string[] = [
+	"sessions.list",
+	"sessions.list.bounded_catalog_v1",
+	"agent_runtime.hibernate.wake_after_stop.v1",
+];
+
+/** The release each backend starts Hosts on, by backend profile, for the
+ * backends a restart reaches it on: this computer's while it is current
+ * with this app; a server's while it reports its release, current or behind
+ * this app, and declares what Update agents asks of it (`profiles`). */
+export function agentUpdateReleases(
+	local: BackendStatus | null,
+	servers: readonly BackendStatus[],
+	profiles: readonly DureBackendProfileSummary[],
+): Record<string, string> {
+	const releases: Record<string, string> = {};
+	if (local?.kind === "current") releases[local.profileId] = local.version;
+	for (const server of servers) {
+		if (server.kind !== "current" && server.kind !== "behind") continue;
+		const profile = profiles.find((one) => one.id === server.profileId);
+		if (
+			profile?.protocolSupported &&
+			AGENT_UPDATE_CAPABILITIES.every(
+				(capability) => !profile.missingCapabilities.includes(capability),
+			)
+		) {
+			releases[server.profileId] = server.version;
+		}
+	}
+	return releases;
+}
+
+/** The SSH Hosts of the servers that own an agent Update agents could
+ * restart, but whose agents it can't count now: the server has no release a
+ * restart reaches (as while it is unreachable, waiting, replaced or not
+ * pinned), or its last read failed, left an agent unprobed or hasn't
+ * answered yet. Their agents count as neither older nor up to date. Each
+ * Host once, in the order of `agents`. */
+export function uncheckedServers(
+	agents: readonly Agent[],
+	projects: readonly AgentRuntimeProjectionProjectV1[],
+	reads: Readonly<Record<string, BackendHostReads>>,
+	releases: Readonly<Record<string, string>>,
+): string[] {
+	const hosts = new Set<string>();
+	for (const agent of agents) {
+		const owner = agentHostAsk(
+			agent,
+			projects.find((project) => project.id === agent.projectId),
+		);
+		if (owner?.hostId === undefined) continue;
+		const read = reads[owner.profileId];
+		if (
+			releases[owner.profileId] === undefined ||
+			read === undefined ||
+			read.readAgain
+		) {
+			hosts.add(owner.hostId);
+		}
+	}
+	return [...hosts];
+}
+
+/** The release each of `rows` goes to, when it is the same one; null when
+ * they go to more than one, or there are none. */
+export function oneRelease(
+	rows: readonly Pick<AgentUpdateCandidate, "toVersion">[],
+): string | null {
+	const releases = new Set(rows.map((row) => row.toVersion));
+	return releases.size === 1 ? ([...releases][0] ?? null) : null;
 }
 
 /** The agents `olderAgent` counts, by name. */

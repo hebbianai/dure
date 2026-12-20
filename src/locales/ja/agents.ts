@@ -784,4 +784,13 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "更新のたびにエージェントも更新",
 	"agents.update.auto.desc": "Dure を更新すると、エージェントは手が空いたときに新しいリリースで再起動します。予定済みのタスク、送信されていないテキスト、質問があるエージェントはあなたを待ちます。",
 	"agents.update.auto.needsBackend": "このコンピューターに新しい Dure バックエンドが必要です。",
+	"agents.update.cardBodyOneServer": "{server} に Dure {version} がインストール済みですが、このエージェントはそれより前に起動したため、その修正はまだ入っていません。",
+	"agents.update.cardBodyReleases": "新しい Dure がインストール済みですが、これらのエージェントはそれより前に起動したため、その修正はまだ入っていません。",
+	"agents.update.lineReleases": "各エージェントは手が空いたときに 1 件ずつ、動いている場所にインストールされた Dure で再起動し、同じ会話を続けます。アカウント、モデル、権限は変わりません。",
+	"agents.update.doneLineReleases": "すべて最新の状態です。",
+	"agents.update.settings.doneReleases": "すべてのエージェントが最新の状態です。",
+	"agents.update.uncheckedOne": "{server} は確認できませんでした。",
+	"agents.update.uncheckedMany": "{count} 台のサーバーを確認できませんでした。",
+	"agents.update.autoCardTitleReleases": "エージェントを新しい Dure に更新しています",
+	"agents.update.rowServer": "{server} 上",
 };

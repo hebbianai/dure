@@ -1,9 +1,11 @@
 import {
+	type AgentUpdateCandidate,
 	type AgentUpdateCounts,
 	type AgentUpdateRowState,
 	type AgentUpdateStopCause,
 	type AgentUpdateWaitReason,
 	agentUpdateCounts,
+	oneRelease,
 } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateRunState } from "@/lib/agents/agentUpdateRun";
 import { sentences, t } from "@/lib/i18n";
@@ -119,23 +121,64 @@ export function agentUpdateProgressText({
 	]);
 }
 
+/** What stands for "every agent is up to date", in the list's words or
+ * Settings' (`where`): the one release all of `rows` run now, or that they
+ * are up to date when they went to more than one. While a server with agents
+ * wasn't checked (`unchecked`, by name) no line may claim that: the line
+ * names the server instead, or says how many. */
+export function agentUpdateDoneText(
+	rows: readonly Pick<AgentUpdateCandidate, "toVersion">[],
+	unchecked: readonly string[],
+	where: "list" | "settings",
+): string {
+	const [server] = unchecked;
+	if (server !== undefined) {
+		return unchecked.length === 1
+			? t("agents.update.uncheckedOne", { server })
+			: t("agents.update.uncheckedMany", { count: unchecked.length });
+	}
+	const version = oneRelease(rows);
+	if (where === "settings") {
+		return version === null
+			? t("agents.update.settings.doneReleases")
+			: t("agents.update.settings.done", { version });
+	}
+	return version === null
+		? t("agents.update.doneLineReleases")
+		: t("agents.update.doneLine", { version });
+}
+
 /** The line under the list's title, where things stand: what an update
- * does before a run; how far it is; where it stopped; or that it's done.
- * `olderCount` is how many agents run an older Dure now. */
+ * does before a run, while some agents run an older Dure (`older`); how far
+ * it is; where it stopped; or that it's done. `unchecked` names the servers
+ * with agents that weren't checked; `uncheckedShown` says the line names
+ * them, so Settings › Backends can say why. */
 export function agentUpdateStatusText(
 	run: Pick<AgentUpdateRunState, "rows" | "stoppedAt">,
 	running: boolean,
-	olderCount: number,
-	version: string,
-): string {
+	older: readonly Pick<AgentUpdateCandidate, "toVersion">[],
+	unchecked: readonly string[],
+): { text: string; uncheckedShown: boolean } {
+	const line = (text: string) => ({ text, uncheckedShown: false });
 	const stopped = run.rows.find((row) => row.agentId === run.stoppedAt);
 	if (stopped?.state.kind === "start_failed") {
-		return t("agents.update.stoppedLine", { name: stopped.name });
+		return line(t("agents.update.stoppedLine", { name: stopped.name }));
 	}
 	const counts = agentUpdateCounts(run.rows.map((row) => row.state));
-	if (running) return agentUpdateProgressText(counts);
-	if (olderCount > 0) return t("agents.update.line", { version });
-	return counts.updated < counts.total
-		? agentUpdateProgressText(counts)
-		: t("agents.update.doneLine", { version });
+	if (running) return line(agentUpdateProgressText(counts));
+	if (older.length > 0) {
+		const version = oneRelease(older);
+		return line(
+			version === null
+				? t("agents.update.lineReleases")
+				: t("agents.update.line", { version }),
+		);
+	}
+	if (counts.updated < counts.total) {
+		return line(agentUpdateProgressText(counts));
+	}
+	return {
+		text: agentUpdateDoneText(run.rows, unchecked, "list"),
+		uncheckedShown: unchecked.length > 0,
+	};
 }

@@ -34,6 +34,9 @@ import {
 	managedBindingFixture,
 } from "@/test/agentFixtures";
 import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
+import type { Agent } from "@/types";
 
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 	agentUpdateBackend: {
@@ -195,6 +198,7 @@ describe("Update agents", () => {
 					agentId: "agent-0",
 					sessionId: "session-0",
 					name: "Builder",
+					profileId: "local",
 					fromVersion: "0.2.142",
 					toVersion: "0.2.150",
 				},
@@ -590,5 +594,207 @@ describe("Update agents after each update", () => {
 		expect(switchDisabled(supported)).toBe(false);
 		fireEvent.click(supported);
 		expect(useStore.getState().uiPrefs.agentUpdateAutomatic).toBe(true);
+	});
+});
+
+describe("Update agents for agents on servers", () => {
+	const SERVER = "build-server-in-the-basement.example.internal";
+
+	/** Builder on this computer, 0.2.142 → 0.2.153, and Indexer on a server
+	 * that installed 0.2.150, its Host on 0.2.148. `gpu` adds a server the
+	 * watch can't reach, with an agent of its own. */
+	function seedServers({ gpu = false }: { gpu?: boolean } = {}) {
+		useBackendCompatibilityStore.setState({
+			localBackend: {
+				profileId: "local",
+				remote: null,
+				kind: "current",
+				version: "0.2.153",
+			},
+			backends: [
+				{ profileId: "build", remote: null, kind: "current", version: "0.2.150" },
+				...(gpu
+					? [{ profileId: "gpu", remote: null, kind: "unreachable" as const }]
+					: []),
+			],
+			profiles: [
+				...localBackendProfile([]),
+				testDureBackendProfile("build", "ssh"),
+				testDureBackendProfile("gpu", "ssh"),
+			],
+		});
+		const onServer = (id: string, name: string, hostId: string, profileId: string) =>
+			managedAgentFixture({
+				id,
+				name,
+				projectId: `project-${hostId}`,
+				sessionId: `session-${id}`,
+				runtimeBinding: {
+					...managedBindingFixture({
+						sessionId: `session-${id}`,
+						workspaceId: "workspace-1",
+					}),
+					source: "ssh",
+					hostId,
+					backendProfileId: profileId,
+					commandBridgeNonce: "nonce-1",
+				} as unknown as Agent["runtimeBinding"],
+			});
+		const builder = managedAgentFixture({
+			id: "agent-0",
+			name: "Builder",
+			sessionId: "session-agent-0",
+			runtimeBinding: managedBindingFixture({
+				sessionId: "session-agent-0",
+				workspaceId: "workspace-1",
+			}),
+		});
+		const indexer = onServer("agent-s", "Indexer", "host-build", "build");
+		const trainer = onServer("agent-g", "Trainer", "host-gpu", "gpu");
+		const remote = (hostId: string) => ({
+			id: `project-${hostId}`,
+			name: "repo",
+			path: "/srv/repo",
+			kind: "ssh" as const,
+			sshHostId: hostId,
+			isRepo: true,
+		});
+		useStore.setState({
+			agents: [builder, indexer, ...(gpu ? [trainer] : [])],
+			projects: [
+				{ id: "project-1", name: "repo", path: "/repo", kind: "local", isRepo: true },
+				remote("host-build"),
+				remote("host-gpu"),
+			],
+			sshHosts: [
+				{ id: "host-build", name: SERVER, host: "build.example", port: 22, user: "dev", auth: "auto" },
+				{ id: "host-gpu", name: "gpu-01", host: "gpu.example", port: 22, user: "dev", auth: "auto" },
+			],
+		});
+		seedAgentHostBuild(builder, "0.2.142");
+		seedAgentHostBuild(indexer, "0.2.148", "build");
+		return { builder, indexer };
+	}
+
+	function renderAll() {
+		return render(
+			<>
+				<AgentUpdateNotice />
+				<AgentUpdateDialog />
+				<AgentUpdateSettingRow />
+			</>,
+		);
+	}
+	/** The corner card, which Settings' row of the same name isn't. */
+	const card = (count: number) =>
+		screen.findByRole("region", {
+			name:
+				count === 1
+					? t("agents.update.cardTitleOne")
+					: t("agents.update.cardTitleMany", { count }),
+		});
+
+	it("lists a server's agent with its server, each agent going to the Dure installed where it runs", async () => {
+		seedServers();
+		renderAll();
+
+		const offer = await card(2);
+		expect(within(offer).getByText(t("agents.update.cardBodyReleases"))).toBeTruthy();
+		fireEvent.click(within(offer).getByRole("button", { name: t("agents.update.open") }));
+		const list = screen.getByRole("dialog", { name: t("agents.update.title") });
+		expect(within(list).getByText(t("agents.update.lineReleases"))).toBeTruthy();
+		// This computer's row has no place; the server's names it whole.
+		expect(within(list).getByText("0.2.142 → 0.2.153")).toBeTruthy();
+		expect(within(list).getByText("0.2.148 → 0.2.150")).toBeTruthy();
+		expect(
+			within(list).getByText(
+				`${t("agents.update.rowServer", { server: SERVER })} ·`,
+			),
+		).toBeTruthy();
+	});
+
+	it("names the server when the one agent offered runs there, and Not now holds until a newer release", async () => {
+		const { builder } = seedServers();
+		seedAgentHostBuild(builder, "0.2.153");
+		renderAll();
+
+		const offer = await card(1);
+		expect(
+			within(offer).getByText(
+				t("agents.update.cardBodyOneServer", { version: "0.2.150", server: SERVER }),
+			),
+		).toBeTruthy();
+		fireEvent.click(within(offer).getByRole("button", { name: t("agents.update.notNow") }));
+		expect(useStore.getState().uiPrefs.agentUpdateNotNow).toBe("0.2.150");
+		cleanup();
+		resetAgentUpdateRunForTest();
+
+		// Next app session: the same release stays answered.
+		renderAll();
+		expect(screen.queryByRole("region")).toBeNull();
+		cleanup();
+
+		// The server installs a newer release: its agent is offered again.
+		useBackendCompatibilityStore.setState({
+			backends: [
+				{ profileId: "build", remote: null, kind: "current", version: "0.2.151" },
+			],
+		});
+		renderAll();
+		expect(
+			await screen.findByText(
+				t("agents.update.cardBodyOneServer", { version: "0.2.151", server: SERVER }),
+			),
+		).toBeTruthy();
+	});
+
+	it("says they are up to date once done across two releases, or names the server that wasn't checked in place of that", async () => {
+		const run = async () => {
+			vi.mocked(agentUpdateBackend.update).mockImplementation(
+				async ({ agentId }) => {
+					const agent = useStore.getState().agents.find((one) => one.id === agentId)!;
+					if (agentId === "agent-0") seedAgentHostBuild(agent, "0.2.153");
+					else seedAgentHostBuild(agent, "0.2.150", "build");
+					return { kind: "updated" };
+				},
+			);
+			renderAll();
+			fireEvent.click(
+				within(await card(2)).getByRole("button", { name: t("agents.update.open") }),
+			);
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("agents.update.startMany", { count: 2 }),
+				}),
+			);
+		};
+		seedServers();
+		await run();
+		const list = screen.getByRole("dialog", { name: t("agents.update.title") });
+		expect(
+			await within(list).findByText(t("agents.update.doneLineReleases")),
+		).toBeTruthy();
+		expect(screen.getByText(t("agents.update.settings.doneReleases"))).toBeTruthy();
+		cleanup();
+		resetAgentUpdateRunForTest();
+
+		// gpu-01 is unreachable: no line may claim all agents.
+		seedServers({ gpu: true });
+		const opened: (string | undefined)[] = [];
+		const stop = onOpenSettings((page) => opened.push(page));
+		await run();
+		const unchecked = t("agents.update.uncheckedOne", { server: "gpu-01" });
+		await waitFor(() => expect(screen.getAllByText(unchecked)).toHaveLength(2));
+		expect(screen.queryByText("Trainer")).toBeNull();
+		expect(screen.queryByText(t("agents.update.doneLineReleases"))).toBeNull();
+		fireEvent.click(
+			within(screen.getByRole("dialog", { name: t("agents.update.title") })).getByRole(
+				"button",
+				{ name: t("agents.update.show") },
+			),
+		);
+		expect(opened).toEqual(["backends"]);
+		expect(screen.queryByRole("dialog")).toBeNull();
+		stop();
 	});
 });

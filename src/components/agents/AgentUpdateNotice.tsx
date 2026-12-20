@@ -3,14 +3,15 @@ import {
 	useAgentUpdateRun,
 	useAgentHostBuildReads,
 	useAutomaticAgentUpdate,
-	useInstalledDureVersion,
 	useOlderAgents,
+	useServerName,
 } from "@/components/agents/useAgentUpdate";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
 	agentUpdateCounts,
 	automaticAgentUpdateStage,
+	oneRelease,
 } from "@/lib/agents/agentUpdate";
 import {
 	answerAgentUpdateCard,
@@ -20,6 +21,7 @@ import {
 } from "@/lib/agents/agentUpdateRun";
 import { agentUpdateStatusText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
+import { isNewerVersion } from "@/lib/updates/version";
 
 /** In the main window: the reads of which Dure each agent's Host runs, and
  * "Update agents after each update". It shows nothing. */
@@ -33,54 +35,86 @@ export function AgentUpdateAutomatic() {
  * far it is, and how many it left to the person once only those are left;
  * otherwise the offer to update the agents that run an older Dure. Either
  * stays away once answered in this session, and the offer also once "Not
- * now" was said for this version. A run that updated every agent by itself
- * shows no card. */
+ * now" was said for the newest release it offered, until an agent can go to
+ * a newer one. A run that updated every agent by itself shows no card.
+ * `version` is the one release its agents go to; null when there are more. */
 export type AgentUpdateCard =
 	| {
 			kind: "automatic";
-			version: string;
+			version: string | null;
 			line: string;
 			/** How many agents the run left to the person, once only those are
 			 * left; null while it goes on. */
 			left: number | null;
 	  }
-	| { kind: "offer"; version: string; count: number };
+	| {
+			kind: "offer";
+			version: string | null;
+			/** The newest release offered, which "Not now" is said for. */
+			newest: string;
+			count: number;
+			/** The server of the one agent offered, when it runs on one. */
+			server?: string;
+	  };
 
 export function useAgentUpdateCard(): AgentUpdateCard | null {
 	const run = useAgentUpdateRun();
-	const version = useInstalledDureVersion();
 	const older = useOlderAgents();
 	const [notNow] = useAgentUpdateNotNow();
-	if (run.automaticVersion !== null) {
+	// Agents the run doesn't have: one a pane handed over is not asked about.
+	const outside = older.filter(
+		(candidate) => !agentUpdateRowInHand(candidate.agentId, run),
+	);
+	const server = useServerName(
+		outside.length === 1 ? outside[0]?.hostId : undefined,
+	);
+	if (run.automatic) {
 		const states = run.rows.map((row) => row.state);
 		const stage = automaticAgentUpdateStage(states);
 		if (run.cardAnswered || stage === "done") return null;
 		const counts = agentUpdateCounts(states);
 		return {
 			kind: "automatic",
-			version: run.automaticVersion,
-			line: agentUpdateStatusText(
-				run,
-				isAgentUpdateRunning(run),
-				0,
-				run.automaticVersion,
-			),
+			version: oneRelease(run.rows),
+			line: agentUpdateStatusText(run, isAgentUpdateRunning(run), [], []).text,
 			left: stage === "left" ? counts.total - counts.updated : null,
 		};
 	}
-	// Agents the run doesn't have: one a pane handed over is not asked about.
-	const outside = older.filter(
-		(candidate) => !agentUpdateRowInHand(candidate.agentId, run),
-	).length;
+	const newest = outside.reduce<string | null>(
+		(found, candidate) =>
+			found === null || isNewerVersion(candidate.toVersion, found)
+				? candidate.toVersion
+				: found,
+		null,
+	);
 	if (
-		version === null ||
-		outside === 0 ||
+		newest === null ||
 		run.cardAnswered ||
-		notNow === version
+		(notNow !== undefined && !isNewerVersion(newest, notNow))
 	) {
 		return null;
 	}
-	return { kind: "offer", version, count: outside };
+	return {
+		kind: "offer",
+		version: oneRelease(outside),
+		newest,
+		count: outside.length,
+		...(server === undefined ? {} : { server }),
+	};
+}
+
+/** What the offer says of its agents: the release they go to, and the
+ * server of the one agent that runs on one. */
+function offerBody(card: Extract<AgentUpdateCard, { kind: "offer" }>): string {
+	if (card.version === null) return t("agents.update.cardBodyReleases");
+	if (card.count > 1)
+		return t("agents.update.cardBodyMany", { version: card.version });
+	return card.server === undefined
+		? t("agents.update.cardBodyOne", { version: card.version })
+		: t("agents.update.cardBodyOneServer", {
+				version: card.version,
+				server: card.server,
+			});
 }
 
 /** After an update, the agents that were running keep the build they started
@@ -96,7 +130,9 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 			<AutomaticAgentUpdateCard
 				title={
 					card.left === null
-						? t("agents.update.autoCardTitle", { version: card.version })
+						? card.version === null
+							? t("agents.update.autoCardTitleReleases")
+							: t("agents.update.autoCardTitle", { version: card.version })
 						: card.left === 1
 							? t("agents.update.cardTitleOne")
 							: t("agents.update.cardTitleMany", { count: card.left })
@@ -116,11 +152,7 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 						? t("agents.update.cardTitleOne")
 						: t("agents.update.cardTitleMany", { count: card.count })}
 				</h2>
-				<p className="mt-3 text-sm text-muted-foreground">
-					{card.count === 1
-						? t("agents.update.cardBodyOne", { version: card.version })
-						: t("agents.update.cardBodyMany", { version: card.version })}
-				</p>
+				<p className="mt-3 text-sm text-muted-foreground">{offerBody(card)}</p>
 				<div className="mt-4 flex flex-wrap items-center gap-2">
 					<Button type="button" size="sm" onClick={openAgentUpdate}>
 						{t("agents.update.open")}
@@ -131,7 +163,7 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 						variant="outline"
 						onClick={() => {
 							answerAgentUpdateCard();
-							answerNotNow(card.version);
+							answerNotNow(card.newest);
 						}}
 					>
 						{t("agents.update.notNow")}

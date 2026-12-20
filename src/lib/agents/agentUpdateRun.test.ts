@@ -35,6 +35,7 @@ const candidate = (agentId: string) => ({
 	agentId,
 	sessionId: `session-${agentId}`,
 	name: agentId,
+	profileId: "local",
 	fromVersion: "0.2.142",
 	toVersion: "0.2.150",
 });
@@ -549,7 +550,7 @@ describe("Update agents after each update", () => {
 			["a", true],
 			["b", true],
 		]);
-		expect(getAgentUpdateRun().automaticVersion).toBe("0.2.150");
+		expect(getAgentUpdateRun().automatic).toBe(true);
 		expect(getAgentUpdateRun().cardAnswered).toBe(false);
 
 		// A row that ended is not taken again; a new release is.
@@ -562,7 +563,6 @@ describe("Update agents after each update", () => {
 		);
 		await settled();
 		expect(backend.calls).toEqual(["a", "b", "a"]);
-		expect(getAgentUpdateRun().automaticVersion).toBe("0.2.151");
 	});
 
 	it("leaves an agent a person or its pane handed over as it was asked", async () => {
