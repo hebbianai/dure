@@ -503,9 +503,11 @@ fn coalesce(
 }
 
 /// Hand the event to `runtime`'s broker, which decides it with the
-/// provider-owned rules and delivers it to the exact Host generation.
+/// provider-owned rules and delivers it to the exact Host generation. `root`,
+/// the app root if there is one, keeps the coalescing stamps.
 async fn report_to_broker(
     runtime: PathBuf,
+    root: Option<descriptor::AppRoot>,
     fence: hmux_client::SessionFence,
     headers: HeaderMap,
     sequence: u64,
@@ -513,7 +515,6 @@ async fn report_to_broker(
     raw: Vec<u8>,
 ) -> Result<(), HookFailure> {
     let input = bounded_body(raw)?;
-    let root = descriptor::app_root();
     let Ok(stamp) = coalesce(root.as_ref(), &input, &headers) else {
         return Ok(());
     };
@@ -663,11 +664,11 @@ pub async fn run() -> Result<(), HookFailure> {
         let _ = writeln!(stdout, "{output}").and_then(|()| stdout.flush());
     }
     let delivered = match (runtime, descriptor::app_root()) {
-        (Some(runtime), _) => {
+        (Some(runtime), root) => {
             let fence = session_fence(&environment)?;
             tokio::time::timeout_at(
                 expires,
-                report_to_broker(runtime, fence, headers, sequence, parent_process, raw),
+                report_to_broker(runtime, root, fence, headers, sequence, parent_process, raw),
             )
             .await
             .map_err(|_| HookFailure::Timeout)
