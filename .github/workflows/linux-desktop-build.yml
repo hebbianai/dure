@@ -27,6 +27,11 @@ on:
         required: false
         default: false
         type: boolean
+      release-dependencies:
+        description: Start from the compiled dependencies the last release of main kept, and keep this build's; only a release of main does
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -42,6 +47,10 @@ jobs:
     # executable. Build them here for both Linux architectures.
     runs-on: macos-15
     timeout-minutes: 150
+    permissions:
+      contents: read
+      # To read the compiled dependencies the last release run kept.
+      actions: read
     outputs:
       sha: ${{ steps.source.outputs.sha }}
     steps:
@@ -61,6 +70,34 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # The third-party crates the last release of main compiled for this job
+      # (#2866), as in the release's macOS build: only an artifact that a
+      # release of main itself kept, and Cargo compiles every crate without
+      # one or when any of this fails.
+      - name: Find the compiled dependencies of the last release
+        id: dependencies
+        if: inputs.release-dependencies
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-dependencies.mjs find release-dependencies-linux-supply
+      - name: Download the compiled dependencies
+        id: dependencies-download
+        if: steps.dependencies.outputs.artifact-id != ''
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.dependencies.outputs.artifact-id }}
+          run-id: ${{ steps.dependencies.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/release-dependencies-in
+      - name: Unpack the compiled dependencies
+        if: steps.dependencies-download.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: node scripts/release-dependencies.mjs unpack "$RUNNER_TEMP/release-dependencies-in/dependencies.tar" hmux crates/dure-app
       - name: Restore the pinned Ghostty VT build inputs
         # The proof script hash-checks these inputs on every run; the cache only
         # saves the anonymous release download.
@@ -80,6 +117,24 @@ jobs:
           path: ${{ runner.temp }}/linux-supply.tar.gz
           if-no-files-found: error
           retention-days: 7
+      - name: Pack the compiled dependencies for the next release
+        id: dependencies-pack
+        if: inputs.release-dependencies
+        continue-on-error: true
+        timeout-minutes: 10
+        run: node scripts/release-dependencies.mjs pack "$RUNNER_TEMP/release-dependencies/dependencies.tar" hmux crates/dure-app
+      - name: Keep the compiled dependencies for the next release
+        if: steps.dependencies-pack.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dependencies-linux-supply
+          path: ${{ runner.temp }}/release-dependencies/dependencies.tar
+          if-no-files-found: ignore
+          retention-days: 14
+          compression-level: 1
+          overwrite: true
 
   package:
     name: Linux package (${{ matrix.arch }})
@@ -96,6 +151,9 @@ jobs:
             runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -118,6 +176,32 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # As in the supply job, for the CLI and the app of this architecture.
+      - name: Find the compiled dependencies of the last release
+        id: dependencies
+        if: inputs.release-dependencies
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: release-dependencies-linux-package-${{ matrix.arch }}
+        run: node scripts/release-dependencies.mjs find "$ARTIFACT"
+      - name: Download the compiled dependencies
+        id: dependencies-download
+        if: steps.dependencies.outputs.artifact-id != ''
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.dependencies.outputs.artifact-id }}
+          run-id: ${{ steps.dependencies.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/release-dependencies-in
+      - name: Unpack the compiled dependencies
+        if: steps.dependencies-download.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: node scripts/release-dependencies.mjs unpack "$RUNNER_TEMP/release-dependencies-in/dependencies.tar" crates/dure-app src-tauri
       - name: Install pinned dependencies
         run: |
           # A build of a commit from before this script only enables it.
@@ -186,3 +270,21 @@ jobs:
           path: ${{ runner.temp }}/linux-smoke
           if-no-files-found: ignore
           retention-days: 14
+      - name: Pack the compiled dependencies for the next release
+        id: dependencies-pack
+        if: inputs.release-dependencies
+        continue-on-error: true
+        timeout-minutes: 10
+        run: node scripts/release-dependencies.mjs pack "$RUNNER_TEMP/release-dependencies/dependencies.tar" crates/dure-app src-tauri
+      - name: Keep the compiled dependencies for the next release
+        if: steps.dependencies-pack.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dependencies-linux-package-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release-dependencies/dependencies.tar
+          if-no-files-found: ignore
+          retention-days: 14
+          compression-level: 1
+          overwrite: true

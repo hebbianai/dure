@@ -82,12 +82,9 @@ discarded after the job and shares its volume with no other build. A
 50 GiB full-build reservation used on a shared build host (see
 [Build and install a local app](../../CONTRIBUTING.md#build-and-install-a-local-app)),
 but well above what the release build uses.
-After uploading the signed files, the build job removes the outputs it left in
-its own release checkout (`git clean -ffdx` in `source/`, about 8 GiB), even when
-an earlier step failed. It does not touch the runner-owned Cargo target
-generations under `_hebbian-ci-targets-v1` or anything else outside that checkout.
-A cleanup failure only warns; it never fails a build that already uploaded its
-signed files.
+The build job leaves its outputs in place: the VM is discarded with them, after
+its [compiled dependencies](#compiled-dependencies) are packed from its Cargo
+targets.
 The hosted version job uses its scoped `GITHUB_TOKEN` to create only the release
 branch/tag and request exact-tag CI; it does not need a private-repository deploy
 key or a main-branch protection bypass.
@@ -261,17 +258,24 @@ Release again:
 gh workflow run public-repository.yml --repo hebbianai/dure --ref main
 ```
 
-`verification=full` is the default and requires remote `pnpm verify:release`.
-An explicitly authorized `emergency-0.2` selection is confined to beta versions
-`0.2.x`; its public notes disclose that full regression is deferred. It does not
-waive source CI, normal admission, Apple signing/notarization, updater signature,
-artifact integrity, packaged acceptance or cleanup, and cannot admit `0.3.x`.
-Each emergency run needs fresh maintainer authorization for its selected version;
-the option does not reuse a historical exception for a later release.
+`verification` names what a version passes before publication (#2865):
+
+- `beta` is the short check, the rule for every Beta version, whatever its
+  number. It needs no authorization of its own. It skips only the full
+  regression, and the public notes say so and that the full regression comes
+  before a version reaches Stable. Source CI, normal admission, Apple signing
+  and notarization, the updater signature, artifact integrity, packaged
+  acceptance and cleanup all still apply.
+- `full`, the default, adds the full regression, remote `pnpm verify:release`.
+  A version needs it before it reaches Stable.
+
+Releases of 0.2.x made before this rule recorded the short check as
+`emergency-0.2`. The release tooling still reads those records and notes, and
+a new dispatch can no longer select it.
 
 No version ref is created before the `macos-release` environment has been
 approved. In full mode the verification job waits for that approval on a
-`macos-15` runner. In emergency mode a `host-preflight` job runs there instead:
+`macos-15` runner. With `beta` a `host-preflight` job runs there instead:
 it waits for the approval and checks that the runner is arm64 with a Finder
 session. It receives no publisher credentials or signing secrets. Both jobs
 first check that the certificate secrets are set. A rejected or cancelled
@@ -573,26 +577,34 @@ directly; it uploads unsigned packages as run artifacts for 14 days:
 gh workflow run linux-desktop.yml --repo hebbianai/dure --ref main
 ```
 
-## Rehearse the release build
+## Compiled dependencies
 
-On a hosted runner, the signed macOS build is most of a release: about 55 of
-its 70 minutes are nine sequential release Cargo builds (#836). To measure a
-build change before it enters the release path, dispatch the
-[release build rehearsal](../../.github/workflows/release-build-rehearsal.yml).
-It runs the release's toolchain setup and build command without signing or
-any secret, and builds three times from clean outputs, one job after another:
-- `source_ref` without a compile cache;
-- `cache_ref` (for example the previous release's source) with an empty
-  sccache compile cache, which it keeps as a run artifact;
-- `source_ref` again, starting from that artifact.
+On a hosted runner the signed macOS build is most of a release, and most of
+that build is compiling Rust (#836, #2866). A release of `main` therefore hands
+the third-party crates it compiled to the next release of `main`
+(`scripts/release-dependencies.mjs`). The macOS build, the Linux supply and each
+Linux package keep the Cargo outputs that their own crates were built from as a
+`release-dependencies-…` artifact of their run, for 14 days. Cargo's
+fingerprints say which outputs those are, so a version that an update replaced,
+or everything an earlier toolchain compiled, is left behind. The same job of
+the next release starts from the newest one. Cargo then compiles the release's
+own crates, which change with every version, and the dependencies that changed.
 
-It is a measurement, not release work. Each build first waits its hosted macOS
-turn, so main CI and releases go first, also between builds. Its summary
-compares the times and cache hits. It fails if the two builds of `source_ref`
-staged different bytes, because a cache may only save time:
+The artifact never passes through a cache: any job that runs on `main` can
+write the repository's caches, and only the jobs of a release run write its
+artifacts. A release uses only an artifact of a `release.yml` dispatch on
+`main` whose workflow commit is in protected `main`'s history, and whose
+release-selection record says it built that commit itself. A release of
+another source neither uses nor keeps one. Without one, or when any of these
+steps fails, Cargo compiles every crate, as before.
+
+To start from nothing, delete every `release-dependencies-…` artifact (a
+release takes the newest one any earlier run still has), then dispatch again:
 
 ```sh
-gh workflow run release-build-rehearsal.yml --repo hebbianai/dure --ref main -f cache_ref=<previous release source>
+gh api --paginate 'repos/hebbianai/dure/actions/artifacts?per_page=100' \
+  --jq '.artifacts[] | select(.name | startswith("release-dependencies-")) | .id' |
+  while read -r id; do gh api -X DELETE "repos/hebbianai/dure/actions/artifacts/$id"; done
 ```
 
 ## Homebrew cask

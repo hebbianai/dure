@@ -203,14 +203,20 @@ describe("merge queue cleanup workflow", () => {
     expect(workflow.concurrency).toEqual({ group: "merge-queue-cleanup", "cancel-in-progress": false });
   });
 
-  it("may cancel runs and read the repository, nothing else", () => {
+  it("may write to actions and read the repository, nothing else", () => {
     expect(workflow.permissions).toEqual({ contents: "read" });
     const jobs = Object.values(workflow.jobs);
     expect(jobs).toHaveLength(1);
     expect(jobs[0].permissions).toEqual({ actions: "write", contents: "read" });
     expect(jobs[0]["runs-on"]).toBe("ubuntu-24.04");
-    expect(jobs[0].steps.at(-1).run).toBe("node scripts/merge-queue-cleanup.mjs");
-    expect(jobs[0].steps.at(-1).env).toEqual({ GH_TOKEN: "${{ github.token }}" });
+    const commands = jobs[0].steps.filter((step) => step.run);
+    expect(commands.map((step) => [step.run, step.if])).toEqual([
+      ["node scripts/merge-queue-cleanup.mjs", undefined],
+      // A run that could not be cancelled does not keep the caches from being trimmed.
+      ["node scripts/public-ci.mjs trim-caches", "${{ !cancelled() }}"],
+    ]);
+    for (const step of commands) expect(step.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
+    expect(jobs[0].steps.slice(-2)).toEqual(commands);
     expect(jobs[0].steps[0].with).toMatchObject({ "persist-credentials": false, "sparse-checkout": "scripts" });
   });
 });

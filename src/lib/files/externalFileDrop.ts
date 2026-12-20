@@ -181,22 +181,54 @@ export function describeExternalFileDropError(
   }
 }
 
-/** Paths returned by local saves and remote uploads must remain literal file
- * references when pasted into a terminal or appended to an agent prompt. */
-export function preparedFilePaths(value: unknown, count: number): string[] {
+/** Who answers with the paths of saved files. This computer names them in its
+ * own form, and also names the copies its Hmux made on the server its
+ * terminal runs SSH to, which are POSIX paths. A server is a POSIX computer:
+ * an SSH Host, or the computer a phone reaches. */
+type SavedPathsFrom = "this_computer" | "server";
+
+/** An absolute Windows path in a form Windows saves a file under: on a drive
+ * (`C:\…`) or a share (`\\server\share\…`), each also in its long form
+ * (`\\?\C:\…`, `\\?\UNC\server\share\…`). */
+const WINDOWS_ABSOLUTE_PATH =
+  /^(?:(?:\\\\\?\\)?[A-Za-z]:\\|\\\\\?\\UNC\\[^\\]+\\[^\\]+|\\\\[^\\?.][^\\]*\\[^\\]+)/i;
+
+/** Whether `path` is an absolute Windows path rather than a POSIX one. */
+export function isWindowsFilePath(path: string): boolean {
+  return WINDOWS_ABSOLUTE_PATH.test(path);
+}
+
+/** Whether `path` stays one literal file reference when typed into a
+ * terminal or appended to an agent's prompt. A server's path must start with
+ * `/`. This computer's may also be a Windows one without a `"`: Windows
+ * allows none in a name, and no quoting that both Windows shells read could
+ * keep one. */
+function isLiteralFilePath(path: unknown, from: SavedPathsFrom): boolean {
+  return (
+    typeof path === "string" &&
+    (path.startsWith("/") ||
+      (from === "this_computer" &&
+        isWindowsFilePath(path) &&
+        !path.includes('"'))) &&
+    path.length <= 4096 &&
+    Array.from(path).every(
+      (character) =>
+        character.charCodeAt(0) > 0x1f && character.charCodeAt(0) !== 0x7f,
+    )
+  );
+}
+
+/** The paths a save answered, `count` of them, one per file it was given,
+ * each a literal file reference (`isLiteralFilePath`). */
+export function preparedFilePaths(
+  value: unknown,
+  count: number,
+  from: SavedPathsFrom,
+): string[] {
   if (
     !Array.isArray(value) ||
     value.length !== count ||
-    !value.every(
-      (path) =>
-        typeof path === "string" &&
-        path.startsWith("/") &&
-        path.length <= 4096 &&
-        Array.from(path).every(
-          (character) =>
-            character.charCodeAt(0) > 0x1f && character.charCodeAt(0) !== 0x7f,
-        ),
-    )
+    !value.every((path) => isLiteralFilePath(path, from))
   )
     throw new ExternalFileDropError("invalid_backend_result");
   return value;

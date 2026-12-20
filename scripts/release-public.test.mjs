@@ -1010,6 +1010,17 @@ test.each(["version", "stage"])("refuses a non-admin rerun of privileged %s", (c
   expect(writes(value)).toEqual([]);
 });
 
+test("a Beta draft's notes say it had the short check and that the full regression comes before Stable (#2865)", () => {
+  const value = fixture();
+  success(value.run(script, "stage", "v0.2.29", value.original, value.sourceSha, "beta"));
+  const body = value.state().release.body;
+  expect(body).toContain("Beta: this version had the short check every Beta version gets");
+  expect(body).toContain("The full regression comes before a version reaches Stable");
+  expect(body).not.toContain("Full release regression completed.");
+  expect(body).not.toMatch(/emergency|DEFERRED/i);
+  expect(body).toContain('"verification":"beta"');
+});
+
 describe("promoting to Stable (#2865)", () => {
   const DAY = 24 * 60 * 60 * 1000;
   const feedOf = (entry) => entry && JSON.parse(Buffer.from(entry.content, "base64"));

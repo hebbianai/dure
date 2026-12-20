@@ -11,7 +11,6 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type {
 	AgentTimelineLiveTextV1,
@@ -1205,22 +1204,6 @@ describe("AgentChatSurface", () => {
 				createdAtMs: sequence,
 			},
 		});
-		const launch = (switching: boolean): AgentRuntimeLaunchSelectionView => ({
-			ownerKey: "fixture-runtime",
-			loaded: true,
-			hydrationError: false,
-			model: null,
-			effort: null,
-			permissionMode: "default",
-			switching,
-			error: null,
-			switchSelection: vi.fn<
-				AgentRuntimeLaunchSelectionView["switchSelection"]
-			>(async () => ({ outcome: "applied" })),
-			dismissError: vi.fn(),
-			retryHydration: vi.fn(),
-		});
-
 		it("renders one live shimmer for an active tool burst", () => {
 			const value = session();
 			if (!value.page) throw new Error("expected a timeline page");
@@ -1410,7 +1393,7 @@ describe("AgentChatSurface", () => {
 			];
 
 			const view = render(
-				<AgentChatSurface session={value} launchSelection={launch(false)} />,
+				<AgentChatSurface session={value} replacing={false} />,
 			);
 			expect(view.container.querySelectorAll(".chat-shimmer")).toHaveLength(0);
 			expect(screen.getByText(t("agents.chat.reconnecting"))).toBeTruthy();
@@ -1429,7 +1412,7 @@ describe("AgentChatSurface", () => {
 			];
 
 			const view = render(
-				<AgentChatSurface session={value} launchSelection={launch(true)} />,
+				<AgentChatSurface session={value} replacing />,
 			);
 			const shimmers = view.container.querySelectorAll(".chat-shimmer");
 			expect(shimmers).toHaveLength(1);

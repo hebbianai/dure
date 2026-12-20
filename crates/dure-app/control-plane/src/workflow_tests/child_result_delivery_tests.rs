@@ -3,8 +3,10 @@ mod stops;
 use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
 use super::*;
 use crate::agent_conversation::{AgentProviderCommandFuture, AgentProviderCommands};
+use crate::agent_inbox::AgentInbox;
 use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
 use crate::host_pass::{HostPass, HostReader};
+use crate::run_links::{ChildRuntime, child_runtime};
 use dure_app::{
     AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionRequestIdV1,
     AgentPendingRequestDraftV1, AgentPendingRequestKindV1, AgentProviderEventCommitV1,
@@ -1037,6 +1039,20 @@ async fn a_chat_childs_parent_hears_its_turn_once_its_background_work_ends() {
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
+    assert!(prompt_deliverer.requests().is_empty());
+
+    // Neither does one that a restarted backend still attaches to.
+    run_chat_provider(&mut state, &binding, ProviderActivity::Reports(None));
+    let attach = state.agent_operations.acquire(&binding.agent_id).await;
+    deliveries.minutes_later(1);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        child_result_delivery::tick(&state, &mut deliveries),
+    )
+    .await
+    .expect("the pass waits for no attach")
+    .unwrap();
+    drop(attach);
     assert!(prompt_deliverer.requests().is_empty());
 
     run_chat_provider(
@@ -2281,6 +2297,179 @@ async fn a_lead_hears_its_children_once_it_runs_again(gone: Value) {
         prompt_deliverer.requests()[0].session.session_id,
         session["sessionId"]
     );
+}
+
+/// One pass hands on every child's result, so it waits for no operation on an
+/// Agent, such as an attach to a provider that is slow to answer (#2512). A
+/// terminal child's own result waits for its operation, which may be
+/// replacing that terminal.
+#[tokio::test]
+async fn a_busy_agent_holds_up_no_other_childs_result() {
+    let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    let coordinator = manage_coordinator(&state).await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let _repository = register_child_project(&state).await;
+    let mut children = Vec::new();
+    for name in ["busy", "free"] {
+        let child = spawn_registered_child(
+            &state,
+            json!({
+                "parentAgent": { "agentId": coordinator.as_str() },
+                "agentName": name,
+                "idempotencyKey": format!("child-result-{name}"),
+            }),
+        )
+        .await;
+        let authority = state
+            .store
+            .agent_checkpoint_binding_authority(&child.plan.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+        let message = child_result_delivery::interaction_id(
+            &child.operation_id,
+            &ChildParent::Agent {
+                agent_id: coordinator.clone(),
+                session: None,
+            },
+            &format!("turn_completed:{}:1", authority.terminal_epoch),
+        );
+        children.push((child.plan.agent_id.clone(), message));
+    }
+    let _lead_operation = state.agent_operations.acquire(&coordinator).await;
+    let child_operation = state.agent_operations.acquire(&children[0].0).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+
+    let sent = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer),
+    )
+    .await
+    .expect("the pass waits for no operation");
+    assert_eq!(sent, 1);
+    assert_eq!(
+        parent_message(&state, &context, &children[1].1).await["common"]["title"],
+        "free finished a turn"
+    );
+    parent_reads_inbox(&state, &context, "read-free").await;
+
+    drop(child_operation);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        2
+    );
+    assert_eq!(
+        parent_message(&state, &context, &children[0].1).await["common"]["title"],
+        "busy finished a turn"
+    );
+}
+
+/// No Agent reads as gone, nor its terminal as its own, before that is sure: a
+/// launch and a restart record the runtime last, and a removal's stop can
+/// still be refused.
+#[tokio::test]
+async fn an_agent_reads_as_gone_only_once_it_is() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let running = child.plan.agent_id.clone();
+    let launching = AgentIdV1::new("agent-launching").unwrap();
+    let read = async |agent: &AgentIdV1| {
+        let recipient = ChildParent::Agent {
+            agent_id: agent.clone(),
+            session: None,
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            (
+                child_runtime(&state, agent).await.unwrap(),
+                AgentInbox::of(&state, &recipient).await,
+            )
+        })
+        .await
+        .expect("the reads wait for no operation")
+    };
+
+    let launch = state.agent_operations.acquire(&launching).await;
+    assert!(matches!(
+        read(&launching).await,
+        (ChildRuntime::Changing, Err(_))
+    ));
+    drop(launch);
+    assert!(matches!(
+        read(&launching).await,
+        (ChildRuntime::Gone, Ok(None))
+    ));
+
+    let restart = state.agent_operations.acquire(&running).await;
+    assert!(matches!(read(&running).await.0, ChildRuntime::Changing));
+    drop(restart);
+    assert!(matches!(read(&running).await.0, ChildRuntime::Terminal(..)));
+
+    super::agent_stake_tests::remove(&state, &running).await;
+    let removal = state.agent_operations.acquire(&running).await;
+    assert!(matches!(
+        read(&running).await,
+        (ChildRuntime::Changing, Err(_))
+    ));
+    drop(removal);
+    // Its stop failed and is tried again later.
+    assert!(matches!(
+        read(&running).await,
+        (ChildRuntime::Changing, Err(_))
+    ));
+    super::agent_stake_tests::finish_stop(&state, &running).await;
+    assert!(matches!(
+        read(&running).await,
+        (ChildRuntime::Stopped { .. }, Ok(None))
+    ));
+}
+
+/// The same for a lead in Chat that a restarted backend still attaches to: its
+/// provider isn't registered yet, so the result waits in its queue.
+#[tokio::test]
+async fn a_result_is_queued_for_a_chat_lead_that_is_still_attaching() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = BusyCoordinator::start(&state).await;
+    let lead = busy.coordinator.binding.clone();
+    assert!(
+        state
+            .agent_conversation_runtimes
+            .retire(&lead.interaction_session_id, &lead.runtime)
+            .unwrap()
+    );
+    report_child(
+        &state,
+        &busy.authority,
+        "ready",
+        "waiting",
+        ("none", None),
+        "1",
+    );
+
+    let attach = state.agent_operations.acquire(&lead.agent_id).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state)),
+    )
+    .await
+    .expect("the pass waits for no attach")
+    .unwrap();
+
+    let queue = busy.queue(&state).await;
+    assert_eq!(queue.len(), 1);
+    assert!(
+        queue[0]
+            .preview
+            .starts_with("Your child Run **fix-12** finished a turn")
+    );
+    assert!(busy.provider.steered().is_empty());
+    drop(attach);
 }
 
 #[tokio::test]

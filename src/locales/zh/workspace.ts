@@ -28,7 +28,6 @@ export const workspace: Record<string, string> = {
 	"workspace.quickCommands.enterFailed": "文本已插入，但未发送 Enter。请检查窗格后再提交。",
 	"workspace.paneClose.pinnedConfirm": "面板 '{name}' 已固定。要关闭吗？",
 	"workspace.desktopClose.confirm": "要关闭桌面“{name}”吗？",
-	"workspace.pane.gitStatusRefreshFailed": "刷新 Git 状态失败：{error}",
 	"workspace.runtime.hmuxSession": "Hmux 会话",
 	"workspace.paneMenu.copyTranscript": "复制对话记录",
 	"workspace.paneMenu.copyTranscriptLastEntries": "最近 {count} 条",
