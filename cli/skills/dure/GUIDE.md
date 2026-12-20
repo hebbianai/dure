@@ -712,9 +712,9 @@ exact source, destination, conversation and credential reference, then use the r
 command with its `--move-plan` and `--confirm-restart`. Retain the exact plan and
 backend for retries. The shared runtime journal owns the workspace handoff; project
 files and original launch provenance are preserved. It does not migrate hosts.
-An apply the backend refused before anything stopped reports `state: "refused"`:
-its plan runs again once the Agent's own login can be used, and after any other
-refusal it returns only `continuation.preview`, a new preview.
+An apply refused before anything stopped because the source was busy, kept or
+changed since the preview reports `state: "refused"` and returns only
+`continuation.preview`: that plan is spent, so preview again.
 
 A live source requires a preview of its exact idle revision and output position.
 Any activity after preview refuses the move; preview again only after the source

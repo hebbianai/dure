@@ -1,30 +1,26 @@
 import { randomUUID } from "node:crypto";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
-import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
-import { isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
+import { endsAgentProjectMovePlan, isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
-import { isSourceBusyRefusal, isSourceRetained, refusalLabel, withOwnLoginGuidance,
-  withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { refusalLabel, withOwnLoginGuidance, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
-/** Why the backend refused a plan whose source changed since its preview. */
-const STALE_PLAN = "The session changed since this move was previewed (an account switch or a resume), so the " +
-  "plan no longer matches it. Nothing was stopped or moved. Preview the move again.";
+/** Why the backend refused a plan that no longer matches its source or its
+ * destination. */
+const STALE_PLAN = "The session or the destination changed since this move was previewed, so the plan no longer " +
+  "matches them. Nothing was stopped or moved. Preview the move again.";
 
-/** An apply the backend refused before anything stopped, in words, and
- * whether its plan can run again; undefined when the move's outcome is
- * unknown (#2662). The agent's own login is checked before the stop, so its
- * plan runs again once that login can be used. A busy or kept source, or one
- * changed since the preview, needs a new preview: a kept source's answer
- * ends its plan, and a Terminal's plan holds the exact idle position that
- * any work moves on from. */
+/** An apply the backend refused before anything stopped with an answer that
+ * ended its plan, in words; undefined for any other failure, whose outcome
+ * the CLI can't know (#2662). That includes the agent's own login: the
+ * backend checks it before the stop, but also after it admitted the move,
+ * which it then finishes on its own once that login can be used. */
 function refusedApply(failure, { providerId, interactionProfile }) {
   const code = failure.remoteCode ?? failure.code;
-  if (ownLoginFailure(code)) return { error: withOwnLoginGuidance(failure, "moved"), previewAgain: false };
-  if (code === "agent_project_move_preview_stale") return { error: { ...failure, message: STALE_PLAN }, previewAgain: true };
-  if (!isSourceRetained(failure) && !isSourceBusyRefusal(failure)) return undefined;
-  return { error: withSourceBusyGuidance(failure, providerId, interactionProfile, "preview"), previewAgain: true };
+  if (!endsAgentProjectMovePlan(code)) return undefined;
+  return code === "agent_project_move_preview_stale" ? { ...failure, message: STALE_PLAN }
+    : withSourceBusyGuidance(failure, providerId, interactionProfile, "preview");
 }
 
 /** The backend previews and journals the move. This adapter carries the exact
@@ -73,23 +69,23 @@ export async function collectAgentProjectMove({ agentId, projectId, movePlan, co
     const failure = backendRequestFailure(error, backend.profile);
     // Refused before any plan was sent.
     if (!prepared) {
-      return { ...(prepared ?? base), ok: false, state: "refused", execution: "not_requested",
-        error: withOwnLoginGuidance(withSourceBusyGuidance(failure), "moved") };
+      return { ...base, ok: false, state: "refused",
+        error: withOwnLoginGuidance(withSourceBusyGuidance(failure), "Nothing was stopped or moved.") };
     }
     const refused = refusedApply(failure, prepared.plan.source);
-    if (!refused) return { ...prepared, ok: false, state: "unconfirmed", execution: "unconfirmed", error: failure };
-    return { ...prepared, ok: false, state: "refused", execution: "refused", error: refused.error,
-      ...(refused.previewAgain
-        ? { continuation: { preview: ["runs", "move", agentId, "--project", projectId, "--backend", backend.profile.id, "--json"] } }
-        : {}) };
+    if (!refused) {
+      return { ...prepared, ok: false, state: "unconfirmed", execution: "unconfirmed", error: withOwnLoginGuidance(failure) };
+    }
+    return { ...prepared, ok: false, state: "refused", execution: "refused", error: refused,
+      continuation: { preview: ["runs", "move", agentId, "--project", projectId, "--backend", backend.profile.id, "--json"] } };
   }
 }
 
-/** What to run next: after a refusal only a step that can work, which its
- * message names; while the outcome may be unknown, the exact plan. */
+/** What to run next: after an answer that ended the plan, a new preview;
+ * while the outcome may be unknown, the exact plan. */
 function nextSteps(report, reference) {
   const { continuation } = report;
-  if (report.state === "refused") return continuation.preview ? [`Preview again: ${dureCommandLine(continuation.preview)}`] : [];
+  if (continuation.preview) return [`Preview again: ${dureCommandLine(continuation.preview)}`];
   // The exact plan names its Agent, so a command that carries it stays exact.
   return [`Apply/retry: ${dureCommandLine(continuation.apply)}`,
     `Status: ${runCommandLine(reference, "show")}`,

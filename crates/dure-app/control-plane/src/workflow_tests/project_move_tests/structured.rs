@@ -289,7 +289,9 @@ async fn a_move_refused_for_its_own_login_stops_nothing_and_answers_the_registry
 async fn a_move_whose_source_changed_since_its_preview_is_stale_and_stops_nothing() {
     let (_root, _destination, state, runtime) = fixture("codex", false, false).await;
     let plan = preview(&state, "structured-changed-source").await.unwrap()["plan"].clone();
-    // The Chat's account is switched between the move's preview and its apply.
+    // The Chat's account is switched between the move's preview and its
+    // apply, a moment later, as a person would.
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     agent_runtime_transition_apply::apply(&state, "switch-after-preview", chat_account_switch())
         .await
         .unwrap();

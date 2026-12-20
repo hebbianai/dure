@@ -125,14 +125,14 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
 }
 
 /** Replace the transport's generic text when a change that restarts the
- * session on its own login was refused because that login can't be used; the
- * check comes before the stop, so `done` names what didn't happen, such as
- * "moved". Other errors pass (#2662). */
-export function withOwnLoginGuidance(error, done) {
+ * session on its own login was refused because that login can't be used.
+ * The check comes before the stop; `known` says what else the caller knows
+ * didn't happen. Other errors pass (#2662). */
+export function withOwnLoginGuidance(error, known = "Nothing was stopped.") {
   const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
   if (!failure) return error;
   const next = Object.hasOwn(OWN_LOGIN_NEXT, failure) ? [OWN_LOGIN_NEXT[failure]] : [];
-  return { ...error, message: [LOGIN_FAILURES[failure], `Nothing was stopped or ${done}.`, ...next].join(" ") };
+  return { ...error, message: [LOGIN_FAILURES[failure], known, ...next].join(" ") };
 }
 
 /** The Host holds a turn's limit until the session's next turn, not until

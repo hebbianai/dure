@@ -65,6 +65,19 @@ pub(crate) async fn apply(
         }
         existing
     } else {
+        // A source changed since its preview (an account switch, a resume)
+        // is no longer the plan's, and only a new preview describes it: its
+        // re-plan would fail the intent's own check as an invalid request
+        // (#2662).
+        if state
+            .store
+            .agent_runtime_selection(&body.plan.source.agent_id)
+            .await
+            .map_err(store_error)?
+            .is_some_and(|selection| selection != body.plan.source)
+        {
+            return Err("agent_project_move_preview_stale".into());
+        }
         let movement = body.plan.workspace_move.as_ref().unwrap();
         let current = plan(
             state,
@@ -132,12 +145,6 @@ async fn plan(
         .await?
         .into_explicit_successor_source()
         .map_err(|_| "agent_project_move_source_unavailable".to_string())?;
-    // A source changed since its preview (an account switch, a resume) is no
-    // longer the plan's: only a new preview describes it. The intent's own
-    // check would refuse it as an invalid request (#2662).
-    if source.selection.updated_at_ms > requested_at_ms {
-        return Err("agent_project_move_preview_stale".into());
-    }
     let (source_stop_policy, conversation, source_authority) = match &source.authority {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
             // An unreachable generation cannot grant a new launch.

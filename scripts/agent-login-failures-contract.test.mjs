@@ -32,9 +32,10 @@ test("a refusal of the session's own login before anything stops names one of th
     expect(AGENT_LOGIN_FAILURES, code).toContain(failure);
     expect(ownLoginFailure(code), code).toBe(failure);
     const message = withOwnLoginGuidance({ code: "backend_transport_remote_error", remoteCode: code,
-      message: "the backend rejected the request" }, "moved").message;
+      message: "the backend rejected the request" }).message;
     expect(message, code).not.toBe("the backend rejected the request");
-    expect(message, code).toContain("Nothing was stopped or moved.");
+    // The check comes before the stop; the caller adds what else it knows.
+    expect(message, code).toContain("Nothing was stopped.");
   }
   for (const other of ["provider_credential_profile_conflict", "toString", "", undefined]) {
     expect(ownLoginFailure(other), String(other)).toBeUndefined();
