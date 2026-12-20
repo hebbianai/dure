@@ -15,6 +15,8 @@ const CAPABILITIES_NOTE =
   "An agent session or app older than 0.2.94 stops reaching this backend until it is restarted or updated.";
 const CATALOG_NOTE =
   "An agent session or app older than 0.2.94 on a computer with many backend profiles stops reading them until it is restarted or updated.";
+const DURE_TAG_NOTE =
+  "Dure Tag (the Slack connection) is removed in a following version: talk with your agents in Work or Channels instead, and if your team depends on it, tell us with Send feedback in the app or at https://github.com/hebbianai/dure/issues.";
 
 /** A source as the notes read it: whether it has #1812's catalog writer, and
  * how many capabilities it advertises. */
@@ -44,6 +46,21 @@ describe("release compatibility notes", () => {
   it("says every note that applies when no release has said any", () => {
     const current = source({ catalogWriter: true, capabilities: OLDER_READER_LIMITS.capabilities + 1 });
     expect(releaseCompatibilityNotes(current, [])).toEqual([CATALOG_NOTE, CAPABILITIES_NOTE]);
+    expect(releaseCompatibilityNotes(current, [], "0.3.0")).toEqual([CATALOG_NOTE, CAPABILITIES_NOTE, DURE_TAG_NOTE]);
+  });
+
+  it("says from 0.3.0 on, once, that Dure Tag is removed in a following version (#2969)", () => {
+    const published = [said(CATALOG_NOTE)];
+    const notes = (version, already = published) =>
+      releaseCompatibilityNotes(source({ catalogWriter: true }), already, version);
+    expect(notes("0.2.156")).toEqual([]);
+    expect(notes("0.3.0-beta.1")).toEqual([]);
+    expect(notes(undefined)).toEqual([]);
+    expect(notes("not a version")).toEqual([]);
+    expect(notes("0.3.0")).toEqual([DURE_TAG_NOTE]);
+    // A 0.3.0 that went out without it leaves it to the next release.
+    expect(notes("0.3.1")).toEqual([DURE_TAG_NOTE]);
+    expect(notes("0.3.1", [...published, said(DURE_TAG_NOTE)])).toEqual([]);
   });
 });
 
