@@ -880,6 +880,13 @@ first.
   column without a sample at the last version the store has it, what a step
   says it does and doesn't, and a step the rows can't pass, such as a column
   they can't fill or a CHECK they fail.
+- A sample of a column holding JSON is what the app writes there, and every
+  older store's JSON, once this build opened the store, is read with the type
+  this build reads that column with. Each store lists those types in
+  `old_stores/stored_json.rs` beside its test; a column holding a JSON object
+  or array that it doesn't list is refused. A type that can no longer read
+  what was stored, such as one with a new field it requires without a
+  default, fails from the first version that stored it.
 - The sample rows of a step on main never change either: the stores main made
   hold them. `pnpm store:check` refuses a change to them. New rows, and what a
   new step does to older ones, go under the new step.

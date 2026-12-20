@@ -1,8 +1,8 @@
 //! The type this build reads each JSON column of the app store with
 //! (#2774). Every older store's JSON, as this build opened the store, is read
 //! with these: a type that can no longer read what an older version stored,
-//! such as one with a new field it requires, fails there. A new JSON column
-//! (one named `…_json`) is listed here, or that test names it.
+//! such as one with a new field it requires, fails there. A column holding a
+//! JSON object or array is listed here, or that test names it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,19 +31,10 @@ use dure_app::{
     ScheduleRunTemplateV1, SessionCheckoutBindingV1, SessionCheckoutIdentityV1, WorkClaimRecordV1,
     WorkflowPromptDeliveryEvidenceV1, WorkflowSessionGenerationV1, WorkflowSessionLaunchRequestV1,
 };
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use super::store_rows::{Read, read};
 use crate::agent_dispatch_stop::StoredStopPlanTailV1;
-
-/// Reads a column's text as its type, or says why it can't.
-pub(super) type Read = fn(&str) -> Result<(), String>;
-
-fn read<T: DeserializeOwned>(text: &str) -> Result<(), String> {
-    serde_json::from_str::<T>(text)
-        .map(drop)
-        .map_err(|error| error.to_string())
-}
 
 /// What a workflow definition's write returned: the definition's record, or
 /// the run a manual start made.
@@ -308,18 +299,3 @@ pub(super) const KEPT_AS_TEXT: &[&str] = &[
     "agent_goal_mutations.request_json",
     "provider_recovery_mutations.request_json",
 ];
-
-/// What reads `column` (`table.column`): its read, `Ok(None)` for one kept
-/// as text, or an error for a JSON column this file doesn't list.
-pub(super) fn read_of(column: &str) -> Result<Option<Read>, String> {
-    if KEPT_AS_TEXT.contains(&column) {
-        return Ok(None);
-    }
-    let read = READS.iter().find(|(name, _)| *name == column);
-    match read {
-        Some((_, read)) => Ok(Some(*read)),
-        None => Err(format!(
-            "column {column} holds JSON and no type reads it in old_stores/stored_json.rs"
-        )),
-    }
-}

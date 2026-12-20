@@ -12,6 +12,7 @@ use crate::file;
 
 #[path = "../../../sqlite/tests/support/store_rows.rs"]
 mod store_rows;
+mod stored_json;
 
 use store_rows::{Rows, Samples, Table, Tables};
 
@@ -147,6 +148,7 @@ fn opened(rows: &Rows, directory: &Path, version: usize) -> Vec<String> {
     };
     let after = tables(&connection);
     let mut wrong = store_rows::differences(rows, version as u32, &before, &after);
+    wrong.extend(store_rows::unreadable(&after, stored_json::READS, &[]));
     let reached: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
@@ -205,4 +207,19 @@ fn every_table_and_column_has_a_sample() {
     }
     let newest = u32::try_from(file::MIGRATIONS.len()).unwrap();
     store_rows::assert_sampled(&rows, newest, &samples, &[]);
+}
+
+#[test]
+fn every_column_stored_json_lists_is_one_the_file_has() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut builder = Builder::new(directory.path());
+    while builder.version < file::MIGRATIONS.len() {
+        builder.take(&Rows::default()).unwrap();
+    }
+    let unlisted = store_rows::unlisted(&tables(&builder.connection), stored_json::READS, &[]);
+    assert_eq!(
+        unlisted,
+        [] as [&str; 0],
+        "stored_json.rs lists columns the file doesn't have"
+    );
 }

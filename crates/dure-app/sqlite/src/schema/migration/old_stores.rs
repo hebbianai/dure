@@ -216,7 +216,11 @@ async fn opened(rows: &Rows, path: &Path, version: u32) -> Vec<String> {
         tables.remove("store_metadata");
     }
     let mut wrong = store_rows::differences(rows, version, &before, &after);
-    wrong.extend(unreadable(&after));
+    wrong.extend(store_rows::unreadable(
+        &after,
+        stored_json::READS,
+        stored_json::KEPT_AS_TEXT,
+    ));
     let reached: i64 = sqlx::query_scalar("SELECT schema_version FROM store_metadata")
         .fetch_one(&mut *connection)
         .await
@@ -233,40 +237,6 @@ async fn opened(rows: &Rows, path: &Path, version: u32) -> Vec<String> {
     }
     drop(connection);
     store.close().await;
-    wrong
-}
-
-/// What JSON the store holds that this build's types can't read, and each
-/// JSON column (`…_json`) that no type in `stored_json` reads.
-fn unreadable(tables: &Tables) -> Vec<String> {
-    let mut wrong = Vec::new();
-    for (name, table) in tables {
-        for (at, column) in table.columns.iter().enumerate() {
-            if !column.ends_with("_json") {
-                continue;
-            }
-            let qualified = format!("{name}.{column}");
-            let read = match stored_json::read_of(&qualified) {
-                Ok(Some(read)) => read,
-                Ok(None) => continue,
-                Err(error) => {
-                    wrong.push(error);
-                    continue;
-                }
-            };
-            for value in table
-                .rows
-                .iter()
-                .filter_map(|row| store_rows::text(&row[at]))
-            {
-                if let Err(error) = read(&value) {
-                    wrong.push(format!(
-                        "{qualified} holds JSON this build can't read: {error}"
-                    ));
-                }
-            }
-        }
-    }
     wrong
 }
 
@@ -381,19 +351,9 @@ async fn every_column_stored_json_lists_is_one_the_store_has() {
     let tables = tables(&mut connection).await;
     drop(connection);
     store.close().await;
-    let has = |name: &str| {
-        let (table, column) = name.split_once('.').unwrap();
-        tables
-            .get(table)
-            .is_some_and(|table| table.columns.iter().any(|held| held == column))
-    };
-    let listed = stored_json::READS.iter().map(|(name, _)| *name);
-    let stale: Vec<&str> = listed
-        .chain(stored_json::KEPT_AS_TEXT.iter().copied())
-        .filter(|name| !has(name))
-        .collect();
+    let unlisted = store_rows::unlisted(&tables, stored_json::READS, stored_json::KEPT_AS_TEXT);
     assert_eq!(
-        stale,
+        unlisted,
         [] as [&str; 0],
         "stored_json.rs lists columns the store doesn't have"
     );
