@@ -56,6 +56,7 @@ export function NativeAgentChatView({
 		terminalEpoch: record.terminalEpoch,
 		turnCompletedCount: runtime.turnCompletedCount,
 		working: record.working,
+		busy: runtime.activity === "working",
 		shown,
 		pending: livePending,
 	});

@@ -15,7 +15,8 @@ import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { PANEL_REPLACES_CONVERSATION } from "@/components/team/TeamSidePanel";
 import { TeamThreadPanel } from "@/components/team/TeamThreadPanel";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
-import { useChannelsSelection, useReadingMark } from "@/components/team/useChannelsSelection";
+import { useChannelsSelection } from "@/components/team/useChannelsSelection";
+import { useReadingMark } from "@/components/team/useReadingMark";
 import { useAgentState } from "@/components/team/usePersonalAgents";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { Button } from "@/components/ui/button";
@@ -87,8 +88,8 @@ function ConversationHeader({
 }
 
 /** What an empty channel of the personal workspace (#2651) says: how its
- * agents post there, and that an agent gets what names it with @ once its
- * turn ends, while the rest stays in the channel for it to read. */
+ * agents post there, and that an agent gets what names it with @, while the
+ * rest stays in the channel for it to read. */
 function PersonalEmptyHint() {
 	const [before, after] = tAround("team.personal.conversation.emptyHintMention", "command");
 	return (
@@ -125,7 +126,6 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 	}, [panel]);
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { conversation, key } = listed;
-	const readMark = useReadingMark(listed);
 	// Whether the newest message, and the open thread's newest reply, are on
 	// screen: a person scrolled up to older ones is not looking at a new one,
 	// nor is one whose side panel took the conversation's place.
@@ -134,11 +134,12 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 	const section = useRef<HTMLElement>(null);
 	const conversationShown = useElementShown(section);
 	const thread = panel?.kind === "thread" ? panel.root : undefined;
-	useTellChatView({
+	const told = useTellChatView({
 		...conversationOf(key),
 		latest: latest && conversationShown,
 		...(thread === undefined ? {} : { thread: { root: thread, latest: threadLatest } }),
 	});
+	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
 	const milestones = snapshot.milestones.get(key);

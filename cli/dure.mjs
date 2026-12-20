@@ -3568,8 +3568,8 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Send exact UTF-8 text; JSON describes delivery, not task completion
                                       --idempotency-key applies to the running app broker path
                                       Uncertain app-independent delivery is not retried automatically
-  dure notify <message...> [--json] Send the person a message: desktop notification and phone
-                                      Rate limited; exit 1 unless shown or queued for a phone
+  dure notify <message...> [--file PATH]... [--json]
+                                      Send the person a message, and an agent's files: alert and phone
   dure enter <name> [--draft-wait SECONDS] [--ignore-draft]
                                       Send Enter to submit the current prompt; waits like dure send
                                       while the user has a draft or the agent shows a question or dialog

@@ -43,6 +43,7 @@ export const work: Record<string, string> = {
 	"work.conversations.showAll": "全部显示 · {count}",
 	"work.conversations.yours": "你：{text}",
 	"work.conversations.files": "有文件",
+	"work.conversations.unread": "{count} 条未读",
 	"work.conversation.showWork": "查看其工作",
 	"work.conversation.nothingYet": "这里还没有内容。此智能体发给你的消息会显示在这里。",
 	"work.conversation.reading": "正在读取…",
