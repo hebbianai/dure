@@ -47,6 +47,11 @@ pub struct CodexRateLimitUsage {
 #[serde(rename_all = "camelCase")]
 pub struct AccountUsageSnapshot<R> {
     pub credential_id: Option<String>,
+    /// The name of the account's profile folder at its last check, by which a
+    /// backend that registered the login under another ID finds this reading
+    /// (#2859). Absent for the provider's default login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_directory_name: Option<String>,
     /// 마지막 성공 시각. 실패한 probe는 이 값과 reading을 보존한다.
     pub captured_at: Option<u64>,
     pub attempted_at: Option<u64>,

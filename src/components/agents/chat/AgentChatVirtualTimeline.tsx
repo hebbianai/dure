@@ -81,11 +81,15 @@ export function AgentChatVirtualTimeline({
 	items,
 	header,
 	layout = "centered",
+	rowsAtEnd = false,
 	onAtEndChange,
 }: {
 	items: readonly ChatTimelineContent[];
 	header?: ReactNode;
 	layout?: ChatColumnLayout;
+	/** Rows that don't fill the view sit at its end, above what is written
+	 * below, as in a conversation; by default they start at its top. */
+	rowsAtEnd?: boolean;
 	/** Told whether the newest row is on screen, the same test that hides
 	 * the scroll-to-latest button, whenever that changes. */
 	onAtEndChange?: (atEnd: boolean) => void;
@@ -312,11 +316,11 @@ export function AgentChatVirtualTimeline({
 		>
 			<div
 				ref={scrollRef}
-				className="h-full overflow-y-auto [overflow-anchor:none]"
+				className={`h-full overflow-y-auto [overflow-anchor:none] ${rowsAtEnd ? "flex flex-col" : ""}`}
 			>
 				<div
 					ref={contentLayerRef}
-					className={`relative ${COLUMN[layout].column}`}
+					className={`relative ${COLUMN[layout].column} ${rowsAtEnd ? "mt-auto shrink-0" : ""}`}
 				>
 					<div
 						ref={headerRef}

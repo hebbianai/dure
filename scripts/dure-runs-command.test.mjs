@@ -15,7 +15,7 @@ import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 import { retryWhileSourceBusy, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
-import { AGENT_MANAGER_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
+import { AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
 
 function fixture() {
   const receipt = succeededNativeReceipt();
@@ -3360,6 +3360,22 @@ describe("dure runs show prints the agent's manager", () => {
     const report = await collectRunsCommand(managed({ link }));
     expect(report).toMatchObject({ ok: true, managerLink: link ?? {}, manager });
     expect(formatRunsCommand(report).split("\n")).toContain(line);
+  });
+
+  it("puts what this computer records of a server's agent over the server's own word", async () => {
+    const f = managed({ link: { managerChoice: { topLevel: true }, runParent: { agentId: "agent-there" } } });
+    Object.assign(f.backend.profile, { id: "build-box", transport: { kind: "ssh" } });
+    const here = { profile: { id: "local", transport: { kind: "local" },
+      expected: { capabilities: [AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY] } } };
+    const server = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => profile === here.profile
+      ? { result: { schemaVersion: 1, unread: [],
+        links: [{ agentId: request.body.agentIds[0], managerChoice: { agentId: "agent-lead" } }] } }
+      : server(profile, request));
+    const report = await collectRunsCommand({ ...f, resolveAppBackend: async () => here });
+    expect(linkRequests(f).map(({ body }) => body.profileId)).toEqual([undefined, "build-box"]);
+    expect(report).toMatchObject({ ok: true, manager: { agentId: "agent-lead" },
+      managerLink: { managerChoice: { agentId: "agent-lead" }, runParent: { agentId: "agent-there" } } });
   });
 
   it("prints no manager when the backend can't read the Run record now or predates manager links", async () => {

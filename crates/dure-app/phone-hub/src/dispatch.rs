@@ -89,7 +89,8 @@ pub(super) fn serve(
                     hub.box_route(box_id) == conversation::BoxRoute::Local
                 });
             }
-            catalog.personal = hub.personal.map(|_| HubPersonal::SERVED);
+            let personal = hub.personal.filter(|backend| backend.has_any());
+            catalog.personal = personal.map(|_| HubPersonal::SERVED);
             write_frame(&mut tls, catalog::encode(&catalog), "the session list");
         }
 
