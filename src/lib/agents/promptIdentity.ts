@@ -1,16 +1,12 @@
+import { sha256Hex } from "@/lib/platform/sha256";
+
 export interface PromptIdentity {
 	promptDigest: string;
 	promptLen: number;
 }
 
 export async function computeTextDigest(value: string): Promise<string> {
-	const encoded = new TextEncoder().encode(value);
-	const digest = new Uint8Array(
-		await globalThis.crypto.subtle.digest("SHA-256", encoded),
-	);
-	return `sha256:${[...digest]
-		.map((byte) => byte.toString(16).padStart(2, "0"))
-		.join("")}`;
+	return `sha256:${await sha256Hex(new TextEncoder().encode(value))}`;
 }
 
 export async function computePromptIdentity(

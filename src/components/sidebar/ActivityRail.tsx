@@ -24,6 +24,7 @@ import { PluginMark } from "@/components/plugins/PluginMark";
 import { usePluginPermissionWorkspace } from "@/components/plugins/usePluginPermissionWorkspace";
 import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useRailViews } from "@/components/sidebar/useRailViews";
+import { needYouOnly } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import {
 	ContextMenu,
@@ -66,7 +67,7 @@ import {
 } from "@/lib/updates/updateNotice";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { showToast } from "@/lib/toast";
-import { turnWorkPreview } from "@/lib/work/workPreview";
+import { turnWorkPreview, useWorkPreview } from "@/lib/work/workPreview";
 import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -224,28 +225,46 @@ export function ActivityRail({
 	// The same needs-person map as Next up, the Dock badge and the Spaces
 	// rollups, so the count never disagrees with the list it leads to: Work's
 	// Needs you. Without Work (another window) it stays on Spaces.
-	const attentionCount = useNeedsPerson().size;
-	// Unread direct messages and mentions: what alerts the person in
-	// Channels, counted where they are elsewhere.
-	const channelsUnread = useTeamUnread((state) => state.count);
+	const needsPerson = useNeedsPerson();
 	// Work belongs to the main window, like Next up: it reveals agents into
 	// that window's Spaces, and only it observes attention for notifications.
 	const attentionTab: RailViewId = isMainWindow() ? "work" : "spaces";
-	const waiting = new Set<RailViewId>();
-	if (attentionCount > 0) waiting.add(attentionTab);
-	if (channelsUnread > 0) waiting.add("channels");
-	const views = useRailViews({ pluginContainers, waiting });
+	// Unread direct messages and mentions: what alerts the person in
+	// Channels, counted where they are elsewhere. What their agents told them
+	// counts on Work, where the new screen reads it (#2970); without it, on
+	// Channels. On Work an agent counts once: as unread when its words wait
+	// unread, else as needing the person.
+	const teamUnread = useTeamUnread();
+	const workPreview = useWorkPreview();
+	const agentsOnWork = attentionTab === "work" && workPreview;
+	const attentionCount = agentsOnWork
+		? needYouOnly(needsPerson.keys(), teamUnread)
+		: needsPerson.size;
+	const workUnread = agentsOnWork ? teamUnread.agents : 0;
+	const channelsUnread = teamUnread.channels + (agentsOnWork ? 0 : teamUnread.agents);
 	// What each tab counts for the person, in its badge and its name.
 	const railCounts: Partial<Record<RailViewId, { count: number; label: string }>> = {
 		[attentionTab]: {
-			count: attentionCount,
-			label: t("spaces.rail.needsAttention", { n: attentionCount }),
+			count: attentionCount + workUnread,
+			label: [
+				attentionCount > 0 && t("spaces.rail.needsAttention", { n: attentionCount }),
+				workUnread > 0 && t("team.rail.unread", { count: workUnread }),
+			]
+				.filter(Boolean)
+				.join(", "),
 		},
 		channels: {
 			count: channelsUnread,
 			label: t("team.rail.unread", { count: channelsUnread }),
 		},
 	};
+	// A view that counts something for the person keeps its icon on the rail.
+	const waiting = new Set(
+		RAIL_VIEWS.filter((view) => (railCounts[view.id]?.count ?? 0) > 0).map(
+			(view) => view.id,
+		),
+	);
+	const views = useRailViews({ pluginContainers, waiting });
 	const language = useStore((state) => state.language);
 	const lang = resolveLang(language);
 	const updateNotices = useUpdateNoticeSnapshot();
