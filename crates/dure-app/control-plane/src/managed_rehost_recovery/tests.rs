@@ -46,6 +46,32 @@ impl PendingRehostResumer for ScriptedResumer {
     }
 }
 
+/// The store's answer for every operation: whether its conversation went on.
+struct ScriptedRecords {
+    went_on: bool,
+    calls: AtomicUsize,
+}
+
+impl ScriptedRecords {
+    fn answering(went_on: bool) -> Self {
+        Self {
+            went_on,
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl ConversationRecords for ScriptedRecords {
+    fn went_on<'a>(
+        &'a self,
+        operation: &'a PendingManagedRehostOperation,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        assert_eq!(operation.operation_id, OPERATION_ID);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Ok(self.went_on)))
+    }
+}
+
 fn discovery_root() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -96,7 +122,15 @@ fn pending(root: &Path) -> usize {
 }
 
 async fn sweep_now(root: &Path, resumer: Arc<ScriptedResumer>) -> SweepReport {
-    sweep(root.to_path_buf(), resumer, Duration::ZERO)
+    sweep_with(root, resumer, &ScriptedRecords::answering(false)).await
+}
+
+async fn sweep_with(
+    root: &Path,
+    resumer: Arc<ScriptedResumer>,
+    records: &ScriptedRecords,
+) -> SweepReport {
+    sweep(root.to_path_buf(), resumer, records, Duration::ZERO)
         .await
         .unwrap()
 }
@@ -187,20 +221,72 @@ async fn recorded_progress_is_never_expired() {
 }
 
 #[tokio::test]
+async fn a_conversation_writer_ends_an_operation_whose_source_already_stopped() {
+    let root = discovery_root();
+    strand(root.path(), true);
+    let resumer = ScriptedResumer::refusing(MANAGED_CONVERSATION_WRITER_CONFLICT_CODE);
+
+    let report = sweep_now(root.path(), Arc::clone(&resumer)).await;
+
+    assert_eq!(resumer.calls(), 1);
+    assert_eq!(
+        report,
+        SweepReport {
+            ended: 1,
+            ..SweepReport::default()
+        }
+    );
+    assert_eq!(pending(root.path()), 0);
+    assert!(matches!(
+        resolution(root.path()),
+        ManagedRehostResolutionLookup::NotFound
+    ));
+}
+
+#[tokio::test]
+async fn an_operation_whose_conversation_went_on_never_runs_once_the_writer_is_gone() {
+    let root = discovery_root();
+    strand(root.path(), true);
+    // Nothing writes the conversation any more: resuming would succeed.
+    let resumer = ScriptedResumer::new(Ok(()));
+    let records = ScriptedRecords::answering(true);
+
+    let report = sweep_with(root.path(), Arc::clone(&resumer), &records).await;
+
+    assert_eq!(resumer.calls(), 0, "it must not start the conversation");
+    assert_eq!(
+        report,
+        SweepReport {
+            ended: 1,
+            ..SweepReport::default()
+        }
+    );
+    assert_eq!(pending(root.path()), 0);
+    assert_eq!(
+        sweep_with(root.path(), Arc::clone(&resumer), &records).await,
+        SweepReport::default()
+    );
+    assert_eq!(resumer.calls(), 0);
+}
+
+#[tokio::test]
 async fn young_reservations_stay_with_the_client_that_admitted_them() {
     let root = discovery_root();
     strand(root.path(), false);
     let resumer = ScriptedResumer::refusing("hmux_managed_rehost_source_changed");
+    let records = ScriptedRecords::answering(true);
 
     let report = sweep(
         root.path().to_path_buf(),
         Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
+        &records,
         Duration::from_secs(60 * 60),
     )
     .await
     .unwrap();
 
     assert_eq!(resumer.calls(), 0);
+    assert_eq!(records.calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         report,
         SweepReport {
@@ -281,6 +367,14 @@ fn disposition_forfeits_only_refusals_of_the_journaled_intent() {
         "hmux_managed_rehost_request_invalid",
         "hmux_managed_rehost_refused",
     ] {
-        assert_eq!(disposition(&failure(code)), Disposition::Expire, "{code}");
+        assert_eq!(
+            disposition(&failure(code)),
+            Disposition::Retire(ManagedRehostExpiryCause::Refused),
+            "{code}"
+        );
     }
+    assert_eq!(
+        disposition(&failure(MANAGED_CONVERSATION_WRITER_CONFLICT_CODE)),
+        Disposition::Retire(ManagedRehostExpiryCause::ConversationWentOn)
+    );
 }

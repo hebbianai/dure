@@ -10,15 +10,20 @@
 //! source then stays unattachable forever (hebbianai/dure#309).
 //!
 //! This module gives a supervisor the two primitives it needs. Listing exposes
-//! every pending rehost with whether it recorded progress past admission.
-//! Expiry removes one reserved record only when the record itself proves that
+//! every pending rehost with whether it recorded progress past admission and
+//! the conversation it resumes. Expiry removes one reserved record. After a
+//! refused resumption it does so only when the record itself proves that
 //! nothing destructive happened: no source stop receipt, no replacement
-//! receipt and no resume checkpoint. The source then resolves to `not_found`
-//! again and the operation identity is free for a fresh admission. An
-//! operation that recorded progress can only be finished by reconciliation.
+//! receipt and no resume checkpoint. When the conversation went on in another
+//! session, a recorded source stop is no reason to keep it either (#2958):
+//! the operation could only start a second writer of that conversation, or
+//! take it from its writer once that one ends. A replacement it created still
+//! keeps it. The source then resolves to `not_found` again and the operation
+//! identity is free for a fresh admission. Any other operation that recorded
+//! progress can only be finished by reconciliation.
 
 use super::*;
-use hmux_runtime_contract::ManagedRehostReconcileRequest;
+use hmux_runtime_contract::{ManagedRehostReconcileRequest, ProviderConversationIdentitySeed};
 use managed_rehost_observation::{prepared_identity, with_recovery_directory};
 
 #[cfg(test)]
@@ -36,6 +41,9 @@ pub struct PendingManagedRehostOperation {
     /// a replacement receipt or a resume checkpoint. Its destructive boundary
     /// may have been crossed, so only reconciliation may finish it.
     pub progress_checkpointed: bool,
+    /// The provider conversation its replacement resumes, when the journaled
+    /// payload names a valid one.
+    pub conversation: Option<ProviderConversationIdentitySeed>,
 }
 
 impl PendingManagedRehostOperation {
@@ -56,6 +64,19 @@ impl PendingManagedRehostOperation {
     }
 }
 
+/// Why a supervisor retires a reserved operation, which decides what the
+/// record may already have done.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManagedRehostExpiryCause {
+    /// Resuming it was refused. Only a record that proves nothing destructive
+    /// happened goes.
+    Refused,
+    /// Its conversation went on in another session: one writes it now, or was
+    /// bound to it after the source. A record whose only progress is its
+    /// source stop goes too; one with a replacement or resume checkpoint stays.
+    ConversationWentOn,
+}
+
 /// Outcome of one expiry attempt. Only `Expired` changed the journal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ManagedRehostExpiry {
@@ -65,8 +86,8 @@ pub enum ManagedRehostExpiry {
     Busy,
     /// No reserved record exists for this operation: it is absent or completed.
     NotPending,
-    /// The operation recorded progress past admission; only reconciliation may
-    /// finish it.
+    /// The operation recorded progress that its cause may not forfeit; only
+    /// reconciliation may finish it.
     ProgressCheckpointed,
     /// The reservation is younger than the caller's minimum age.
     TooRecent,
@@ -109,6 +130,7 @@ pub fn pending_managed_rehost_operations(
                 resume_checkpoint.as_ref(),
                 operation_checkpoint.as_ref(),
             ),
+            conversation: journaled_conversation(operation_checkpoint.as_ref()),
             source_session_id: record.source_session_id,
             source_workspace_id: record.source_workspace_id,
             created_unix_ms: record.created_unix_ms,
@@ -122,27 +144,29 @@ pub fn pending_managed_rehost_operations(
     Ok(pending)
 }
 
-/// Retire one reserved managed rehost operation that never crossed its
-/// destructive boundary.
+/// Retire one reserved managed rehost operation whose progress `cause` may
+/// forfeit.
 ///
 /// The record is removed under the journal admission lock while holding its
 /// operation lock non-blockingly, exactly like completion acknowledgement. A
-/// held operation lock, recorded progress or a reservation younger than
-/// `minimum_age` leaves the journal untouched. Callers should attempt
-/// reconciliation first: a resumable operation finishes with its receipt,
-/// and only a refused one is worth forfeiting.
+/// held operation lock, progress the cause may not forfeit or a reservation
+/// younger than `minimum_age` leaves the journal untouched. After a refusal,
+/// callers should attempt reconciliation first: a resumable operation
+/// finishes with its receipt, and only a refused one is worth forfeiting.
 pub fn expire_pending_managed_rehost(
     discovery_root: &Path,
     request: &ManagedRehostReconcileRequest,
     minimum_age: Duration,
+    cause: ManagedRehostExpiryCause,
 ) -> Result<ManagedRehostExpiry, String> {
-    expire_pending_managed_rehost_at(discovery_root, request, minimum_age, unix_time_ms())
+    expire_pending_managed_rehost_at(discovery_root, request, minimum_age, cause, unix_time_ms())
 }
 
 fn expire_pending_managed_rehost_at(
     discovery_root: &Path,
     request: &ManagedRehostReconcileRequest,
     minimum_age: Duration,
+    cause: ManagedRehostExpiryCause,
     now_unix_ms: u64,
 ) -> Result<ManagedRehostExpiry, String> {
     request
@@ -169,7 +193,18 @@ fn expire_pending_managed_rehost_at(
         else {
             return Ok(ManagedRehostExpiry::NotPending);
         };
-        if progress_checkpointed(resume_checkpoint.as_ref(), operation_checkpoint.as_ref()) {
+        let forfeitable = match cause {
+            ManagedRehostExpiryCause::Refused => {
+                !progress_checkpointed(resume_checkpoint.as_ref(), operation_checkpoint.as_ref())
+            }
+            ManagedRehostExpiryCause::ConversationWentOn => {
+                resume_checkpoint.is_none()
+                    && operation_checkpoint
+                        .as_ref()
+                        .is_none_or(|checkpoint| checkpoint.replacement_receipt.is_none())
+            }
+        };
+        if !forfeitable {
             return Ok(ManagedRehostExpiry::ProgressCheckpointed);
         }
         if !old_enough(now_unix_ms, record.created_unix_ms, minimum_age) {
@@ -181,6 +216,26 @@ fn expire_pending_managed_rehost_at(
         Ok(ManagedRehostExpiry::Expired)
     })
     .map(|expiry| expiry.unwrap_or(ManagedRehostExpiry::NotPending))
+}
+
+/// The conversation the journaled replacement resumes. A payload that names
+/// none, or one this reader can't decode, is `None`.
+fn journaled_conversation(
+    checkpoint: Option<&RecoveryOperationCheckpoint>,
+) -> Option<ProviderConversationIdentitySeed> {
+    #[derive(Deserialize)]
+    struct Payload {
+        replacement: Replacement,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Replacement {
+        conversation_identity: Option<ProviderConversationIdentitySeed>,
+    }
+    let payload: Payload = serde_json::from_str(&checkpoint?.canonical_payload).ok()?;
+    let conversation = payload.replacement.conversation_identity?;
+    conversation.validate().ok()?;
+    Some(conversation)
 }
 
 fn progress_checkpointed(

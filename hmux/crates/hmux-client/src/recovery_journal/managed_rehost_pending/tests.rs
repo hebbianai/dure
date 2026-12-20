@@ -121,7 +121,21 @@ fn resolve(root: &Path) -> ManagedRehostResolutionLookup {
 }
 
 fn expire_at(root: &Path, now_unix_ms: u64) -> ManagedRehostExpiry {
-    expire_pending_managed_rehost_at(root, &request(), FIVE_MINUTES, now_unix_ms).unwrap()
+    expire_for(root, ManagedRehostExpiryCause::Refused, now_unix_ms)
+}
+
+fn expire_for(
+    root: &Path,
+    cause: ManagedRehostExpiryCause,
+    now_unix_ms: u64,
+) -> ManagedRehostExpiry {
+    expire_pending_managed_rehost_at(root, &request(), FIVE_MINUTES, cause, now_unix_ms).unwrap()
+}
+
+fn stop_source(reservation: &mut RecoveryReservation) {
+    reservation
+        .checkpoint_source_stop_receipt(json!({ "kind": "managed_stop_fixture" }).to_string())
+        .unwrap();
 }
 
 #[test]
@@ -136,6 +150,10 @@ fn a_reboot_stranded_rehost_is_listed_and_fails_closed_until_expired() {
     assert_eq!(operation.source_session_id, SOURCE_SESSION);
     assert_eq!(operation.source_workspace_id, WORKSPACE);
     assert!(!operation.progress_checkpointed);
+    assert_eq!(
+        operation.conversation,
+        Some(ProviderConversationIdentitySeed::new("claude", CONVERSATION).unwrap())
+    );
     assert_eq!(operation.reconcile_request().unwrap(), request());
     assert!(matches!(
         resolve(root.path()),
@@ -213,12 +231,10 @@ fn expiry_frees_the_operation_identity_for_a_fresh_admission() {
 }
 
 #[test]
-fn an_operation_that_recorded_progress_is_never_expired() {
+fn a_refusal_never_expires_an_operation_that_recorded_progress() {
     let root = private_root();
     let mut reservation = strand(root.path());
-    reservation
-        .checkpoint_source_stop_receipt(json!({ "kind": "managed_stop_fixture" }).to_string())
-        .unwrap();
+    stop_source(&mut reservation);
     drop(reservation);
 
     let pending = pending_managed_rehost_operations(root.path()).unwrap();
@@ -226,6 +242,70 @@ fn an_operation_that_recorded_progress_is_never_expired() {
     assert!(pending[0].progress_checkpointed);
     assert_eq!(
         expire_at(root.path(), pending[0].created_unix_ms + ELEVEN_HOURS_MS),
+        ManagedRehostExpiry::ProgressCheckpointed
+    );
+    assert_eq!(
+        pending_managed_rehost_operations(root.path()).unwrap(),
+        pending
+    );
+    assert!(matches!(
+        resolve(root.path()),
+        ManagedRehostResolutionLookup::RetryRequired { .. }
+    ));
+}
+
+#[test]
+fn a_conversation_that_went_on_ends_an_operation_whose_only_progress_is_its_source_stop() {
+    let root = private_root();
+    let mut reservation = strand(root.path());
+    stop_source(&mut reservation);
+    drop(reservation);
+    let created = pending_managed_rehost_operations(root.path()).unwrap()[0].created_unix_ms;
+    let went_on = ManagedRehostExpiryCause::ConversationWentOn;
+
+    // The client that admitted it still owns a young reservation.
+    assert_eq!(
+        expire_for(root.path(), went_on, created + 1_000),
+        ManagedRehostExpiry::TooRecent
+    );
+    assert_eq!(
+        expire_for(root.path(), went_on, created + ELEVEN_HOURS_MS),
+        ManagedRehostExpiry::Expired
+    );
+    assert!(
+        pending_managed_rehost_operations(root.path())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        resolve(root.path()),
+        ManagedRehostResolutionLookup::NotFound
+    ));
+    let RecoveryReservationState::Pending(readmitted) =
+        reserve_prepared(root.path(), identity(), Some(stranded_payload())).unwrap()
+    else {
+        panic!("an ended operation id must admit a fresh reservation")
+    };
+    assert!(!readmitted.was_existing());
+}
+
+#[test]
+fn a_created_replacement_keeps_the_operation_although_its_conversation_went_on() {
+    let root = private_root();
+    let mut reservation = strand(root.path());
+    stop_source(&mut reservation);
+    reservation
+        .checkpoint_replacement_receipt(json!({ "kind": "managed_create_fixture" }).to_string())
+        .unwrap();
+    drop(reservation);
+    let pending = pending_managed_rehost_operations(root.path()).unwrap();
+
+    assert_eq!(
+        expire_for(
+            root.path(),
+            ManagedRehostExpiryCause::ConversationWentOn,
+            pending[0].created_unix_ms + ELEVEN_HOURS_MS
+        ),
         ManagedRehostExpiry::ProgressCheckpointed
     );
     assert_eq!(
@@ -320,8 +400,14 @@ fn expiry_refuses_an_identity_that_names_another_source() {
     )
     .unwrap();
 
-    let error = expire_pending_managed_rehost_at(root.path(), &other, FIVE_MINUTES, u64::MAX / 2)
-        .unwrap_err();
+    let error = expire_pending_managed_rehost_at(
+        root.path(),
+        &other,
+        FIVE_MINUTES,
+        ManagedRehostExpiryCause::Refused,
+        u64::MAX / 2,
+    )
+    .unwrap_err();
 
     assert!(error.contains("belongs to another request"), "{error}");
     assert_eq!(
