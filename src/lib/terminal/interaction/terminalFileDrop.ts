@@ -11,6 +11,7 @@ import {
 	isWindowsFilePath,
 	prepareDroppedFilePayloads,
 } from "@/lib/files/externalFileDrop";
+import { shellQuote } from "@/lib/platform/shell";
 
 /**
  * Puts the dropped files where the session's shell can open them and answers
@@ -35,13 +36,12 @@ interface TerminalFileDragEvent {
 
 /** A saved file's path as one word of the shell that reads it, which the
  * path's form tells. A Windows path is read by cmd.exe or PowerShell on this
- * computer and gets double quotes, which both read and neither escapes
- * inside; a `%` or `$` in it can still be expanded, and no quoting keeps
- * those literal in both. A POSIX path, here or on a server, gets single
- * quotes. */
+ * computer and gets double quotes, which both read as one word. Inside them
+ * cmd.exe still expands `%…%`, and PowerShell `$` and a backtick, and no
+ * quoting keeps those literal in both; a dropped file's own name holds none
+ * of them. A POSIX path, here or on a server, gets single quotes. */
 export function quoteTerminalFilePath(path: string): string {
-	if (isWindowsFilePath(path)) return `"${path}"`;
-	return `'${path.split("'").join("'\\''")}'`;
+	return isWindowsFilePath(path) ? `"${path}"` : shellQuote(path);
 }
 
 export async function prepareTerminalFileDrop(

@@ -88,7 +88,7 @@ try {
   await eventually("the terminal's Host ends with its shell", async () =>
     !hostProcesses().includes(HOST_PROGRAM),
   );
-  console.log("a local terminal opened, ran a command and ended");
+  console.log("a local terminal opened, ran a command, opened a dropped file by its typed path and ended");
 } catch (error) {
   console.error(`The window's errors:\n${errors.join("\n")}`);
   console.error(`The terminal's screen: ${JSON.stringify(await screen())}`);

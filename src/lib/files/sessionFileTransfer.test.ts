@@ -326,6 +326,13 @@ it.each([
 		await expect(saveSessionFiles(host.id, files, session)).rejects.toThrow(
 			expect.objectContaining({ code: "invalid_backend_result" }),
 		);
+		await expect(
+			saveTerminalSessionAttachments(
+				{ source: "local", hostId: "local", sessionId: "shell", workspaceId: "workspace" },
+				"epoch",
+				files,
+			),
+		).rejects.toThrow(expect.objectContaining({ code: "invalid_backend_result" }));
 		mocks.chat.mockReset().mockResolvedValue(answer);
 		await expect(
 			saveChatSessionAttachments({ kind: "this_computer" }, "interaction-1", files),
