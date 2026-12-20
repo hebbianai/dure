@@ -16,11 +16,12 @@ use dure_app::{
 use serde::Serialize;
 use serde_json::Value;
 
-use tokio::time::{Duration, Instant};
+use tokio::time::Instant;
 
 use crate::agent_conversation_activity::{AgentActivityV1, observe};
 use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
 use crate::limit_stop::chat_limit_stop;
+use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
 use crate::{ServiceState, now_ms};
 
 /// The row field that carries it.
@@ -29,14 +30,6 @@ const FIELD: &str = "chatRuntime";
 /// catalog bound still fits what clients read of a listing (that bound and
 /// 128 KiB more). A row adds a few hundred bytes; rows past it carry none.
 const MAX_ADDED_BYTES: usize = 96 * 1024;
-/// How long one answer waits, in all, on what the rows' providers report
-/// about their background work. A row whose provider hasn't answered by then
-/// leaves the fact out.
-const PROVIDER_READS: Duration = if cfg!(test) {
-    Duration::from_millis(200)
-} else {
-    Duration::from_secs(1)
-};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,7 +67,9 @@ pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
         .hosted_bindings(&state.store, &sessions)
         .await;
     let mut added = 0;
-    let deadline = Instant::now() + PROVIDER_READS;
+    // One answer waits on its rows' providers for one read's time in all; a
+    // row whose provider hasn't answered by then leaves the fact out.
+    let deadline = Instant::now() + BACKGROUND_WORK_READ;
     for (index, binding) in indices.into_iter().zip(bindings) {
         let Some(binding) = binding else {
             continue;

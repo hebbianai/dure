@@ -12,11 +12,14 @@ use crate::schema::V1_SCHEMA_STATEMENTS;
 #[path = "../../../tests/support/store_steps.rs"]
 mod store_steps;
 
-struct Ran {
-    from: u32,
-    to: u32,
-    statements: Vec<&'static str>,
-    after: StoreSchemaInfoV1,
+/// A step as the migration ran it.
+pub(super) struct Ran {
+    pub(super) from: u32,
+    pub(super) to: u32,
+    pub(super) statements: Vec<&'static str>,
+    /// Whether it ran with references unchecked until its end.
+    pub(super) rebuilds: bool,
+    pub(super) after: StoreSchemaInfoV1,
 }
 
 thread_local! {
@@ -25,21 +28,28 @@ thread_local! {
 }
 
 /// A step ran its statements and left the store at `after`.
-pub(super) fn ran(from: u32, to: u32, statements: &[&'static str], after: StoreSchemaInfoV1) {
+pub(super) fn ran(
+    from: u32,
+    to: u32,
+    statements: &[&'static str],
+    rebuilds: bool,
+    after: StoreSchemaInfoV1,
+) {
     RAN.with_borrow_mut(|ran| {
         if let Some(ran) = ran {
             ran.push(Ran {
                 from,
                 to,
                 statements: statements.to_vec(),
+                rebuilds,
                 after,
             });
         }
     });
 }
 
-#[tokio::test]
-async fn store_steps_lists_what_every_step_runs() {
+/// Every step, as the migration runs it on the oldest store.
+pub(super) async fn record() -> Vec<Ran> {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("domain.sqlite");
     crate::tests::create_v1_fixture(&path, false).await;
@@ -49,9 +59,15 @@ async fn store_steps_lists_what_every_step_runs() {
     let ran = RAN.take().unwrap();
     assert_eq!(
         ran.last().map(|step| step.to),
-        Some(CURRENT_STORE_SCHEMA_VERSION)
+        Some(CURRENT_STORE_SCHEMA_VERSION),
+        "the migration ran on this thread, from version 1 to the newest"
     );
+    ran
+}
 
+#[tokio::test]
+async fn store_steps_lists_what_every_step_runs() {
+    let ran = record().await;
     let mut steps = store_steps::StoreSteps::new(Some((1, V1_SCHEMA_STATEMENTS)));
     for step in &ran {
         let oldest = (step.after.min_reader_version, step.after.min_writer_version);

@@ -702,6 +702,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.confirm": "重启并移动",
 	"agents.projectMove.partial": "仅显示部分项目列表。",
 	"agents.projectMove.failed": "无法准备移动。",
+	"agents.projectMove.loginRefused": "{reason}未移动任何内容。",
 	"agents.projectMove.sourceBusy":
 		"此对话仍在工作中。请在其完成或停止后再移动。",
 	"agents.projectMove.unconfirmed":

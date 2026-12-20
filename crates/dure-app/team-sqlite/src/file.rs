@@ -24,7 +24,7 @@ use crate::statement as sql;
 const FILE: &str = "team.sqlite3";
 
 /// What marks a SQLite file as one of these: `DrTm`.
-const APPLICATION_ID: i64 = 0x4472_546d;
+pub(crate) const APPLICATION_ID: i64 = 0x4472_546d;
 
 /// What takes the file from each version to the next. A new file runs all
 /// of them. One that has shipped is never changed: the next change to the
@@ -162,7 +162,7 @@ fn keep_private(_path: &Path) -> Result<(), StoreError> {
 /// tries is told at once. Until the file is known to be one of ours
 /// ([`take`]), closing it does not write into it what a host that crashed
 /// had left beside it.
-fn connect(path: &Path) -> Result<Connection, StoreError> {
+pub(crate) fn connect(path: &Path) -> Result<Connection, StoreError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(path, flags)?;
     // SQLite opens a file it may not write to for reading, and fails later

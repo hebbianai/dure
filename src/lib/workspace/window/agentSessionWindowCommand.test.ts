@@ -478,6 +478,27 @@ describe("large-view source command routing", () => {
 		stop();
 	});
 
+	it("carries the backend's reason for a kept source across the bridge (#2662)", async () => {
+		const backend = transport();
+		const stop = subscribeAgentSessionWindowCommands(async () => {
+			throw Object.assign(new Error("agent_runtime_source_retained"), {
+				code: "agent_runtime_source_retained",
+				details: { reasonCode: "managed_provider_credential_stale" },
+			});
+		}, backend);
+		await vi.waitFor(() =>
+			expect(backend.listenCommand).toHaveBeenCalledOnce(),
+		);
+
+		await expect(
+			agentSessionWindowProjectMovePort(sourceRoute, backend).prepare(),
+		).rejects.toMatchObject({
+			code: "agent_runtime_source_retained",
+			details: { reasonCode: "managed_provider_credential_stale" },
+		});
+		stop();
+	});
+
 	it("rejects a project move receipt whose plan the contract refuses as uncertain", async () => {
 		const backend = transport();
 		const stop = subscribeAgentSessionWindowCommands(
