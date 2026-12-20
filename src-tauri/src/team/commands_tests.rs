@@ -248,14 +248,17 @@ fn a_refusal_reaches_a_window_as_its_typed_reason_alone() {
     );
 
     // A window finds its sentence by the limit's name, so a limit this app
-    // doesn't know is a plain limit.
+    // doesn't know is a plain limit. When it ends is still told.
     let unnamed = failed(ClientError::Refused(json!({
         "refused": "limited",
-        "why": { "limit": "already_taken_down", "digest": false, "untilMs": null },
+        "why": { "limit": "already_taken_down", "digest": false, "untilMs": 600000 },
     })));
     assert_eq!(
         serde_json::to_value(&unnamed).unwrap(),
-        json!({ "code": "team_refused", "refusal": { "refused": "limited" } })
+        json!({
+            "code": "team_refused",
+            "refusal": { "refused": "limited", "why": { "digest": false, "untilMs": 600000 } },
+        })
     );
 
     // A reason this build does not know is only that.

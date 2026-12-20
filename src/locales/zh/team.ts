@@ -320,6 +320,7 @@ export const team: Record<string, string> = {
 	"team.notice.hostingStorage": "这台电脑无法保存该工作区。请检查可用磁盘空间，然后重试。",
 	"team.notice.serverStorage": "服务器无法保存。请检查服务器的可用磁盘空间，然后重试。",
 	"team.notice.serverUpdate": "请先更新服务器上的 Dure。",
+	"team.notice.serverAgentUnknown": "这个代理已不在服务器上。",
 	"team.notice.hostingSwitch": "这台电脑无法保存该更改。请重试。",
 	"team.notice.hostingSwitchOff": "团队聊天已关闭，但这台电脑无法保存该更改。重新启动后可能会再次打开。",
 	"team.notice.hostingOff": "这台电脑上的团队聊天已关闭。你可以在 设置 → 工作区 中打开。",

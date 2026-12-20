@@ -258,6 +258,152 @@ describe("a post that got no answer", () => {
 		stop();
 	});
 
+	it("is kept when the server's reply to it can't be read, since it may have arrived", async () => {
+		for (const code of ["team_host_error", "team_unreachable"]) {
+			const there = server();
+			const posts = keeper();
+			there.calls.command.mockRejectedValueOnce({ code });
+			expect(await client(there.calls, posts).command(ORG, { ...POST })).toEqual({ refused: { reason: "not_sent" } });
+			expect(posts.list()).toEqual([kept({ after: 0 })]);
+		}
+	});
+
+	it("is told as not sent once the server refuses to say, and not looked for again", async () => {
+		const there = server();
+		there.calls.query.mockResolvedValue({ refused: { refused: "denied" } } as never);
+		const posts = keeper([kept()]);
+		const asked = client(there.calls, posts);
+		const stop = asked.watch(ORG, () => {});
+		await there.answers();
+		await there.answers();
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
+		expect(there.calls.query).toHaveBeenCalledTimes(1);
+		expect(there.calls.command).not.toHaveBeenCalled();
+		stop();
+	});
+
+	it("stays as it is while the server is busy or its own storage fails", async () => {
+		for (const error of [
+			{ code: "team_refused", refusal: { refused: "busy", why: { retryAfterMs: 5 } } },
+			{ code: "team_hosting_failed", because: "server_storage" },
+			{ code: "team_host_error" },
+		]) {
+			const there = server();
+			there.calls.query.mockRejectedValueOnce(error);
+			const posts = keeper([kept()]);
+			const stop = client(there.calls, posts).watch(ORG, () => {});
+			await there.answers();
+			expect(posts.list()).toEqual([kept()]);
+			expect(there.calls.command).not.toHaveBeenCalled();
+			stop();
+		}
+	});
+
+	it("is told as not sent when a server that is there goes on not saying", async () => {
+		const there = server();
+		there.calls.query.mockRejectedValue({ code: "team_host_error" });
+		const posts = keeper([kept()]);
+		const asked = client(there.calls, posts);
+		const stop = asked.watch(ORG, () => {});
+		for (let turn = 0; turn < 9; turn += 1) await there.answers();
+		expect(posts.list()).toEqual([kept()]);
+		for (let turn = 0; turn < 20; turn += 1) await there.answers();
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
+		expect(there.calls.query).toHaveBeenCalledTimes(10);
+		expect(there.calls.command).not.toHaveBeenCalled();
+		stop();
+	});
+
+	it("waits for as long as the server is out of reach", async () => {
+		const there = server();
+		there.calls.query.mockRejectedValue(UNREACHED);
+		const posts = keeper([kept()]);
+		const stop = client(there.calls, posts).watch(ORG, () => {});
+		for (let turn = 0; turn < 30; turn += 1) await there.answers();
+		expect(posts.list()).toEqual([kept()]);
+		stop();
+	});
+
+	it("is looked for on a bounded number of pages, whatever the server goes on naming", async () => {
+		const there = server();
+		there.calls.query.mockImplementation(async (query: unknown) => {
+			const { range } = query as { range: { after: number } };
+			const message = { id: "msg", conversation: CNV, seq: range.after + 1, author: "prn-agent", body: "x", mentions: [], clientId: "x", createdAtMs: 1 };
+			return { answer: { answer: "messages", with: { messages: [message], more: true } } };
+		});
+		const posts = keeper([kept()]);
+		const asked = client(there.calls, posts);
+		const stop = asked.watch(ORG, () => {});
+		await there.answers();
+		await there.answers();
+		expect(there.calls.query.mock.calls.length).toBeLessThanOrEqual(20);
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
+		stop();
+	});
+
+	describe("while the server is asked for it", () => {
+		/** A lookup that answers only when told: the server does not have it. */
+		const lookup = (there: ReturnType<typeof server>) => {
+			let answer = () => {};
+			there.calls.query.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						answer = () => resolve({ answer: { answer: "messages", with: { messages: [], more: false } } });
+					}),
+			);
+			return async () => {
+				answer();
+				await vi.advanceTimersByTimeAsync(0);
+			};
+		};
+
+		it("does not go out once the person took it back", async () => {
+			const there = server();
+			const says = lookup(there);
+			const posts = keeper([kept()]);
+			const stop = client(there.calls, posts).watch(ORG, () => {});
+			await there.answers();
+			posts.drop("c-1");
+			await says();
+			expect(there.calls.command).not.toHaveBeenCalled();
+			expect(posts.list()).toEqual([]);
+			stop();
+		});
+
+		it("is not told as not sent once the person sent it themselves", async () => {
+			const there = server();
+			const says = lookup(there);
+			const posts = keeper([kept({ atMs: 5 })]);
+			const asked = client(there.calls, posts);
+			const stop = asked.watch(ORG, () => {});
+			await there.answers();
+			expect(await asked.tryAgain(ORG, "c-1")).toMatchObject({ reply: "posted" });
+			await says();
+			expect(posts.list()).toEqual([]);
+			expect(there.calls.command).toHaveBeenCalledTimes(1);
+			stop();
+		});
+	});
+
+	it("stays with the person who took it back while it went out, when the server refuses it", async () => {
+		const there = server();
+		let refuse = () => {};
+		there.calls.command.mockImplementationOnce(
+			() =>
+				new Promise((_, reject) => {
+					refuse = () => reject({ code: "team_refused", refusal: { refused: "denied" } });
+				}),
+		);
+		const posts = keeper([kept()]);
+		const stop = client(there.calls, posts).watch(ORG, () => {});
+		await there.answers();
+		posts.drop("c-1");
+		refuse();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(posts.list()).toEqual([]);
+		stop();
+	});
+
 	it("has the view read again once something became of it", async () => {
 		const there = server();
 		const posts = keeper([kept()]);
@@ -291,6 +437,80 @@ describe("a post that got no answer", () => {
 		expect(there.calls.command).toHaveBeenLastCalledWith({ ...POST });
 		expect(posts.list()).toEqual([]);
 		expect(await asked.tryAgain(ORG, "c-1")).toBeNull();
+	});
+
+	it("sent again by the person is looked for like any other when its answer is lost", async () => {
+		for (const again of ["one", "all"]) {
+			const there = server();
+			there.state.deaf = true;
+			const posts = keeper([kept({ atMs: 5, notSent: true })]);
+			const asked = client(there.calls, posts);
+			if (again === "one") await asked.tryAgain(ORG, "c-1");
+			else await asked.tryAllAgain(ORG, []);
+			// It may be there: it is not told as not sent.
+			expect(posts.list()).toEqual([kept({ atMs: 5 })]);
+			there.state.deaf = false;
+			const stop = asked.watch(ORG, () => {});
+			await there.answers();
+			expect(posts.list()).toEqual([]);
+			expect(there.state.posted).toHaveLength(1);
+			stop();
+		}
+	});
+
+	it("does not go out with the others once the person took it back", async () => {
+		const there = server();
+		const posts = keeper([kept({ notSent: true }), kept({ clientId: "c-2", atMs: NOW + 1, notSent: true })]);
+		const asked = client(there.calls, posts);
+		const again = asked.tryAllAgain(ORG, []);
+		posts.drop("c-2");
+		expect(await again).toEqual({ answered: 1, refused: [], unsent: 0 });
+		expect(there.state.posted.map(({ clientId }) => clientId)).toEqual(["c-1"]);
+		expect(posts.list()).toEqual([]);
+	});
+
+	it("is looked for also when another window took it for not sent before it arrived", async () => {
+		const there = server();
+		there.state.deaf = true;
+		const posts = keeper([kept({ atMs: 5, notSent: true })]);
+		const asked = client(there.calls, posts);
+		const again = asked.tryAgain(ORG, "c-1");
+		posts.put(kept({ atMs: 5, notSent: true }));
+		expect(await again).toEqual({ refused: { reason: "not_sent" } });
+		expect(posts.list()).toEqual([kept({ atMs: 5 })]);
+	});
+
+	it("is told as not sent when the server breaks off late in every lookup", async () => {
+		const there = server();
+		there.calls.query.mockImplementation(async (query: unknown) => {
+			const { after } = (query as { range: { after: number } }).range;
+			if (after > 7) throw UNREACHED;
+			const message = { id: "m", conversation: CNV, seq: 8, author: "prn-agent", body: "x", mentions: [], clientId: "x", createdAtMs: 1 };
+			return { answer: { answer: "messages", with: { messages: [message], more: true } } };
+		});
+		const posts = keeper([kept()]);
+		const asked = client(there.calls, posts);
+		const stop = asked.watch(ORG, () => {});
+		for (let turn = 0; turn < 20; turn += 1) await there.answers();
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
+		expect(there.calls.query).toHaveBeenCalledTimes(20);
+		stop();
+	});
+
+	it("is looked for from the newest message read there, as long as that is remembered", async () => {
+		const there = server();
+		const posts = keeper();
+		const asked = client(there.calls, posts);
+		there.calls.query.mockImplementation(async (query: unknown) => {
+			const { conversation } = query as { conversation: string };
+			const message = { id: "m", conversation, seq: 41, author: "prn-agent", body: "x", mentions: [], clientId: "x", createdAtMs: 1 };
+			return { answer: { answer: "messages", with: { messages: [message], more: false } } };
+		});
+		for (let at = 0; at <= 1_000; at += 1)
+			await asked.query(ORG, { read: "timeline", conversation: `cnv-${at}`, range: { after: 0 }, limit: 50 });
+		there.state.down = true;
+		for (const at of [0, 1, 1_000]) await asked.command(ORG, { ...POST, conversation: `cnv-${at}`, clientId: `c-${at}` });
+		expect(posts.list().map(({ after }) => after)).toEqual([0, 41, 41]);
 	});
 
 	it("goes out with the others in the order they were written, up to one that gets no answer", async () => {

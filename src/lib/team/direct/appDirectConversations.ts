@@ -3,14 +3,20 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { noticeProfiles } from "@/lib/agents/agentNoticeFeed";
 import { t } from "@/lib/i18n";
-import { backendCalls, backendWorkspace } from "@/lib/ipc/backendWorkspace";
+import { backendCalls, backendWorkspace, openBackendConversation } from "@/lib/ipc/backendWorkspace";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import {
 	createDirectConversations,
 	type DirectConversations,
 	type DirectConversationsState,
 } from "@/lib/team/direct/directConversations";
-import { forgetServers, keptPostsOf, rememberedServers, rememberServer } from "@/lib/team/direct/directMemory";
+import {
+	forgetServers,
+	keptPostsOf,
+	onKeptPosts,
+	rememberedServers,
+	rememberServer,
+} from "@/lib/team/direct/directMemory";
 import { directSources } from "@/lib/team/direct/directServers";
 import { useStore } from "@/store";
 
@@ -21,7 +27,9 @@ export function directConversations(): DirectConversations {
 	made ??= createDirectConversations({
 		status: backendWorkspace,
 		calls: backendCalls,
+		openWith: openBackendConversation,
 		kept: keptPostsOf,
+		onKept: onKeptPosts,
 		personName: t("team.personal.you"),
 		shown: rememberServer,
 	});
@@ -32,17 +40,17 @@ export function directConversations(): DirectConversations {
  * is called. */
 function followSources(list: DirectConversations): () => void {
 	let turn = 0;
+	/** No connection was read the last time. */
+	let none = false;
 	const tell = async () => {
 		const mine = ++turn;
-		let profiles: Awaited<ReturnType<typeof listDureBackendProfilesIfAny>>;
-		try {
-			profiles = await listDureBackendProfilesIfAny();
-		} catch {
-			// Not read, so nothing is known to be gone: the list stays as it is.
-			return;
-		}
+		// None at all is also what connections that can't be opened come to, so
+		// no server is known to be gone then.
+		const profiles = await listDureBackendProfilesIfAny().catch(() => []);
 		if (mine !== turn) return;
-		forgetServers(new Set(profiles.map(({ id }) => id)));
+		none = profiles.length === 0;
+		if (none && list.getState().sources.length > 0) return;
+		if (!none) forgetServers(new Set(profiles.map(({ id }) => id)));
 		const state = useStore.getState();
 		list.setSources(
 			directSources({
@@ -56,9 +64,16 @@ function followSources(list: DirectConversations): () => void {
 	const unsubscribe = useStore.subscribe((state, before) => {
 		if (state.sshHosts !== before.sshHosts || !sameProfiles(noticeProfiles(state), noticeProfiles(before))) void tell();
 	});
+	// A backend that is away may have had its connection removed, and
+	// connections that were not read may be there by now. Each try to reach it
+	// changes the list; being told the same backends again does not.
+	const unfollow = list.subscribe(() => {
+		if (none || list.getState().sources.some(({ state }) => state === "unreachable")) void tell();
+	});
 	void tell();
 	return () => {
 		turn += 1;
+		unfollow();
 		unsubscribe();
 	};
 }

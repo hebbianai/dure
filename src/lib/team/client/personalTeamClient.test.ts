@@ -464,6 +464,111 @@ describe("the personal workspace's watch", () => {
 		stop();
 	});
 
+	it("asks no more often than its pace, whatever a host answers at once, and at once after a wait", async () => {
+		vi.useFakeTimers();
+		let cursor = 0;
+		const watch = vi.fn(async () => {
+			cursor += 1;
+			return cursor === 1 ? page("k1", { gap: true }) : page(`k${cursor}`);
+		});
+		const stop = client(calls({ watch }), [], { paceMs: 1_000 }).watch("org-mine", () => {});
+		await vi.advanceTimersByTimeAsync(0);
+		// The gap that begins it is followed at once.
+		expect(watch).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(watch).toHaveBeenCalledTimes(12);
+		watch.mockImplementation(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 6_000));
+			return page(`k${++cursor}`);
+		});
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(watch).toHaveBeenCalledTimes(13);
+		await vi.advanceTimersByTimeAsync(6_000);
+		expect(watch).toHaveBeenCalledTimes(14);
+		stop();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(watch).toHaveBeenCalledTimes(14);
+	});
+
+	it("goes on at once after a window seen again cut a pause short", async () => {
+		vi.useFakeTimers();
+		let again: () => void = () => {};
+		let down = true;
+		const watch = vi.fn(async () => {
+			if (down) throw { code: "team_unreachable" };
+			return watch.mock.calls.length > 5 ? new Promise<unknown>(() => {}) : page("k1", { gap: true });
+		});
+		const stop = client(calls({ watch }), [], {
+			restartMs: 1_000,
+			maxRestartMs: 30_000,
+			onVisible: (told: () => void) => {
+				again = told;
+				return () => {};
+			},
+		}).watch("org-mine", () => {});
+		// Failed at 0, 1, 3 and 7 s: the next pause is 8 s.
+		await vi.advanceTimersByTimeAsync(7_000);
+		expect(watch).toHaveBeenCalledTimes(4);
+		down = false;
+		again();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(watch).toHaveBeenCalledTimes(6);
+		// And what was left of that pause starts no watch beside it.
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(watch).toHaveBeenCalledTimes(6);
+		stop();
+	});
+
+	it("keeps its pace also when what is done with a page takes longer than that", async () => {
+		vi.useFakeTimers();
+		let cursor = 0;
+		const watch = vi.fn(async () => page(`k${++cursor}`, { events: [{ event: "posted", ...message(cursor, "prn-agent") }] }));
+		const stop = client(calls({ watch }), [], { paceMs: 1_000 }).watch(
+			"org-mine",
+			() => new Promise((resolve) => setTimeout(resolve, 2_000)),
+		);
+		await vi.advanceTimersByTimeAsync(29_999);
+		expect(watch).toHaveBeenCalledTimes(10);
+		stop();
+	});
+
+	it("is taken up again only once what it told of was taken in", async () => {
+		const watch = vi.fn((cursor: string | undefined) =>
+			cursor === undefined ? Promise.resolve(page("k1", { gap: true })) : new Promise<unknown>(() => {}),
+		);
+		let taken = () => {};
+		const stop = client(calls({ watch })).watch(
+			"org-mine",
+			() =>
+				new Promise<void>((resolve) => {
+					taken = resolve;
+				}),
+		);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(watch).toHaveBeenCalledTimes(1);
+		taken();
+		await vi.waitFor(() => expect(watch).toHaveBeenCalledTimes(2));
+		stop();
+	});
+
+	it("tells that the host is away when it refuses a watch from now on, not when a place in it expired", async () => {
+		vi.useFakeTimers();
+		const refused = { schemaVersion: 1, refused: { refused: "cursor_expired" } };
+		const answers: unknown[] = [page("k1"), refused, page("k2")];
+		const watch = vi.fn(async () => answers.shift() ?? refused);
+		const onAway = vi.fn();
+		const stop = client(calls({ watch }), [], { restartMs: 100, onAway }).watch("org-mine", () => {});
+		await vi.advanceTimersByTimeAsync(99);
+		expect(onAway).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		// Its new place expired as well, and then nothing could be watched.
+		expect(watch).toHaveBeenCalledTimes(4);
+		expect(onAway).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(onAway).toHaveBeenCalledTimes(1);
+		stop();
+	});
+
 	it("watches no other workspace", () => {
 		const watch = vi.fn(() => new Promise<unknown>(() => {}));
 		client(calls({ watch })).watch("org-other", () => {})();

@@ -4,11 +4,14 @@
 // while a window shows the list, and holds no copy of its own beyond it.
 //
 // Nothing here runs on a timer while a backend is there: one watch is held
-// for each, and only while the list shows in a window somebody sees. One that can't be reached, or is
-// from before it kept what its agents say, is asked again with growing pauses.
+// for each, and only while the list shows in a window somebody sees. One that
+// can't be reached, or is from before it kept what its agents say, is asked
+// again with growing pauses, and one that has nothing from them yet with
+// steady ones.
 import { backendFeedRetryDelayMs } from "@/lib/agents/backendProfileFeedWatch";
-import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
+import type { OpenedConversation, WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import type { TeamRefused } from "@/lib/team/client/contract";
 import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
 import { spread } from "@/lib/team/client/pacing";
 import {
@@ -25,6 +28,19 @@ import type { TeamRecentConversation } from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
 const PAGE = 50;
+/** The most conversations of one backend the list holds. A server may go on
+ * naming new ones for as long as it is asked. */
+const MOST = 1_000;
+/** The least time from one watch of a backend to the next. */
+const PACE_MS = 1_000;
+/** How long until a backend that has nothing from its agents yet is asked
+ * again. A held watch asks more often than that. */
+const FIRST_MESSAGE_MS = 10_000;
+/** How long a backend is watched until it counts as one that is there: the
+ * next time it breaks off, the pauses begin anew. Longer than it holds a
+ * watch, and shorter than a request may take: one that only answers too late
+ * is there. */
+const STEADY_MS = 8_000;
 
 /** A backend whose conversations are in the list. */
 export interface DirectSource {
@@ -53,7 +69,9 @@ export interface DirectConversationsState {
 	/** The unread messages and the open questions in what was read. */
 	unread: number;
 	asking: number;
-	sources: readonly (DirectSource & { state: DirectSourceState })[];
+	/** `notSent`: the person's answers that did not go out and whose
+	 * conversation is not among the rows. */
+	sources: readonly (DirectSource & { state: DirectSourceState; notSent: readonly KeptPost[] })[];
 	/** Older ones can be read. */
 	more: boolean;
 }
@@ -66,9 +84,14 @@ interface DirectWorkspace extends PersonalWorkspaceFacts {
 export interface DirectConversationsOptions {
 	status(profile: string): Promise<WorkspaceStatus>;
 	calls(profile: string, person: string): PersonalCalls;
+	/** Opens the person's conversation with one of that backend's agents. */
+	openWith(profile: string, agentId: string): Promise<OpenedConversation | TeamRefused>;
 	/** Where the person's answers to that backend's agents are kept until it
 	 * answers. */
 	kept(profile: string): KeptPosts;
+	/** Tells each time one of those changed, until the returned function is
+	 * called. */
+	onKept(listener: () => void): () => void;
 	/** What the person is called. */
 	personName: string;
 	/** A server has conversations with the person, which are in the list now. */
@@ -84,8 +107,19 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 	let rows: readonly TeamRecentConversation[] = [];
 	let next: TeamRecentPlace | undefined;
 	let failures = 0;
+	/** Since when it is watched without a break. */
+	let since: number | undefined;
 	/** What runs while the list shows; another each time it shows again. */
-	let run: { timer?: ReturnType<typeof setTimeout>; unwatch?: () => void; turn: Promise<void>; queued: boolean } | undefined;
+	let run:
+		| {
+				timer?: ReturnType<typeof setTimeout>;
+				unwatch?: () => void;
+				/** The reads of the list, one after another. */
+				turn: Promise<void>;
+				/** How often its status was asked: only the last word counts. */
+				asked: number;
+		  }
+		| undefined;
 
 	const become = (to: DirectSourceState) => {
 		state = to;
@@ -98,56 +132,73 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			),
 		);
 
-	/** Starts again from the backend's status after a while. */
-	const retry = (as: DirectSourceState) => {
+	const hasMore = () => next !== undefined && rows.length < MOST;
+
+	/** Starts again from the backend's status after `pauseMs`, or without it
+	 * after a while that grows each time. */
+	const retry = (as: DirectSourceState, pauseMs?: number) => {
 		const mine = run;
 		if (!mine) return;
 		mine.unwatch?.();
 		mine.unwatch = undefined;
 		clearTimeout(mine.timer);
-		mine.timer = setTimeout(() => void open(), spread(backendFeedRetryDelayMs(failures)));
-		failures += 1;
+		if (since !== undefined && performance.now() - since >= STEADY_MS) failures = 0;
+		mine.timer = setTimeout(() => void open(), pauseMs ?? spread(backendFeedRetryDelayMs(failures)));
+		failures = pauseMs === undefined ? failures + 1 : 0;
+		since = undefined;
 		become(as);
+	};
+	/** The client of the workspace the backend says it has. */
+	const enter = ({ organization, person }: PersonalWorkspaceFacts): DirectWorkspace => {
+		if (workspace?.organization === organization && workspace.person === person) return workspace;
+		// Another workspace than before: nothing read of that one is in it.
+		rows = [];
+		next = undefined;
+		heard.clear();
+		const client = createPersonalTeamClient({ organization, person }, options.calls(profile, person), {
+			known: agents,
+			personName: options.personName,
+			kept: options.kept(profile),
+			paceMs: PACE_MS,
+			onAway: () => retry("unreachable"),
+		});
+		workspace = { organization, person, client };
+		return workspace;
 	};
 	const open = async () => {
 		const mine = run;
+		if (!mine) return;
+		clearTimeout(mine.timer);
+		mine.asked += 1;
+		const turn = mine.asked;
 		const word = await options.status(profile);
-		if (!mine || mine !== run) return;
+		if (mine !== run || turn !== mine.asked) return;
 		if (word.says === "empty") {
 			workspace = undefined;
 			rows = [];
 			next = undefined;
-			return retry("ready");
+			return retry("ready", FIRST_MESSAGE_MS);
 		}
 		if (word.says !== "open") return retry(word.says);
-		const { organization, person } = word.workspace;
-		if (workspace?.organization !== organization || workspace.person !== person) {
-			// Another workspace than before: nothing read of that one is in it.
-			rows = [];
-			next = undefined;
-			heard.clear();
-			const client = createPersonalTeamClient(word.workspace, options.calls(profile, person), {
-				known: agents,
-				personName: options.personName,
-				kept: options.kept(profile),
-				onAway: () => retry("unreachable"),
-			});
-			workspace = { organization, person, client };
-		}
-		// It starts with a gap, so the list is read at once.
-		mine.unwatch = workspace.client.watch(organization, () => read());
+		const { client, organization } = enter(word.workspace);
+		// It starts with a gap, so the list is read at once. It is held again
+		// once that is done: a connection serves one request at a time.
+		mine.unwatch = client.watch(organization, () => read());
 	};
 	const ask = async (after?: TeamRecentPlace) => {
 		const mine = run;
-		if (!workspace) return undefined;
-		const { client, organization } = workspace;
+		const asked = workspace;
+		if (!mine || !asked) return undefined;
+		const { client, organization } = asked;
 		const answer = await client.query(organization, {
 			read: "recent",
 			kinds: ["dm"],
 			...(after ? { after } : {}),
 			limit: PAGE,
 		});
-		if (!mine || mine !== run) return undefined;
+		// What a workspace says that is not this backend's any more is not for
+		// this list.
+		if (mine !== run || asked !== workspace) return undefined;
 		if ("answer" in answer && answer.answer === "recent") return answer;
 		retry(notServed(answer) ? "old" : "unreachable");
 		return undefined;
@@ -170,33 +221,34 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		if (seq === undefined || seq <= row.lastReadSeq) return row;
 		return { ...row, lastReadSeq: seq, unread: seq >= row.newest.seq ? 0 : row.unread };
 	};
-	/** Reads the newest page, one read at a time: what changes while one is
-	 * under way takes one more. */
-	const read = () => {
+	/** Reads the newest page. */
+	const read = async () => {
 		const mine = run;
-		if (!mine || mine.queued) return;
-		mine.queued = true;
+		if (!mine) return;
 		mine.turn = mine.turn.then(async () => {
-			mine.queued = false;
 			const page = await ask();
 			if (!page) return;
 			const items = page.items.map(asFirstSeen).map(asHeard);
 			const end = page.next;
 			const inPage = new Set(items.map((item) => item.conversation));
-			// Beyond the page, what was read before still stands.
-			const older = end
-				? rows.filter((row) => row.newest.atMs <= end.atMs && !inPage.has(row.conversation))
-				: [];
+			// What changed stands above what did not. So beyond a page with a
+			// conversation that is as it was, what was read before still stands;
+			// beyond any other there may be more that is new.
+			const newest = new Map(rows.map((row) => [row.conversation, row.newest.seq]));
+			const joins = items.some((item) => newest.get(item.conversation) === item.newest.seq);
+			const older =
+				end && joins ? rows.filter((row) => row.newest.atMs <= end.atMs && !inPage.has(row.conversation)) : [];
 			if (older.length === 0) next = end;
-			rows = [...items, ...older];
-			failures = 0;
+			rows = [...items, ...older].slice(0, MOST);
+			since ??= performance.now();
 			if (rows.length > 0) options.shown(profile);
 			become("ready");
 		});
+		await mine.turn;
 	};
 	return {
 		start() {
-			run = { turn: Promise.resolve(), queued: false };
+			run = { turn: Promise.resolve(), asked: 0 };
 			if (state !== "ready") become("reading");
 			void open();
 		},
@@ -205,22 +257,23 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			clearTimeout(run?.timer);
 			run = undefined;
 			failures = 0;
+			since = undefined;
 		},
 		/** Reads the page after the last one, when there is one. */
 		async more() {
 			const mine = run;
-			if (!mine || !next) return;
+			if (!mine || !hasMore()) return;
 			mine.turn = mine.turn.then(async () => {
-				const page = next && (await ask(next));
+				const page = hasMore() && (await ask(next));
 				if (!page) return;
 				const held = new Set(rows.map((row) => row.conversation));
-				rows = [...rows, ...page.items.filter((item) => !held.has(item.conversation))];
+				rows = [...rows, ...page.items.filter((item) => !held.has(item.conversation))].slice(0, MOST);
 				next = page.next;
 				changed();
 			});
 			await mine.turn;
 		},
-		read: () => ({ state, rows, next: state === "ready" ? next : undefined }),
+		read: () => ({ state, rows, more: state === "ready" && hasMore() }),
 		workspace: () => workspace,
 		/** The person read `conversation` up to `seq` here. */
 		heardReadMark(conversation: string, seq: number) {
@@ -228,6 +281,14 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			heard.set(conversation, seq);
 			rows = rows.map(asHeard);
 			changed();
+		},
+		/** Asks for the workspace now, when there was none: the backend makes it
+		 * with the first conversation. */
+		async reach() {
+			if (workspace) return;
+			if (run) return open();
+			const word = await options.status(profile);
+			if (word.says === "open") enter(word.workspace);
 		},
 	};
 }
@@ -242,18 +303,19 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 	/** How many lists show, and what runs for them while the window is seen. */
 	let showing = 0;
 	let running = false;
-	let stopSeeing = () => {};
+	let stopHearing = () => {};
 	let state: DirectConversationsState = { rows: [], unread: 0, asking: 0, sources: [], more: false };
 
 	const changed = () => {
-		const held = [...lists.values()].map(({ source, list }) => ({ source, ...list.read() }));
-		const rows = held.flatMap(({ source, rows: own }) => {
-			const notSent = new Set(
-				options
-					.kept(source.profile)
-					.list()
-					.flatMap((post) => (post.notSent ? [post.conversation] : [])),
-			);
+		const held = [...lists.values()].map(({ source, list }) => {
+			const notSent = options
+				.kept(source.profile)
+				.list()
+				.filter((post) => post.notSent);
+			return { source, notSent, ...list.read() };
+		});
+		const rows = held.flatMap(({ source, rows: own, notSent: posts }) => {
+			const notSent = new Set(posts.map((post) => post.conversation));
 			return own.map(
 				(row): DirectConversation => ({
 					...row,
@@ -263,15 +325,15 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 				}),
 			);
 		});
-		// A backend with more may still hold one that belongs above an older
-		// row of another's, so those wait until it was read that far.
-		const readDownTo = Math.max(...held.map(({ next }) => next?.atMs ?? Number.NEGATIVE_INFINITY));
 		state = {
-			rows: rows.filter((row) => row.newest.atMs >= readDownTo).sort((a, b) => b.newest.atMs - a.newest.atMs),
+			rows: rows.sort((a, b) => b.newest.atMs - a.newest.atMs),
 			unread: rows.reduce((all, row) => all + row.unread, 0),
 			asking: rows.reduce((all, row) => all + (row.asking ?? 0), 0),
-			sources: held.map(({ source, state: is }) => ({ ...source, state: is })),
-			more: held.some(({ next }) => next !== undefined),
+			sources: held.map(({ source, state: is, rows: own, notSent }) => {
+				const inSight = new Set(own.map((row) => row.conversation));
+				return { ...source, state: is, notSent: notSent.filter((post) => !inSight.has(post.conversation)) };
+			}),
+			more: held.some(({ more }) => more),
 		};
 		for (const listener of listeners) listener();
 	};
@@ -305,6 +367,10 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		/** The backends in the list. One that is gone from it goes with what was
 		 * read of it. */
 		setSources(sources: readonly DirectSource[]) {
+			const was = [...lists.values()].map(({ source }) => source);
+			const same = ({ profile, server }: DirectSource, at: number) =>
+				was[at]?.profile === profile && was[at].server === server;
+			if (sources.length === was.length && sources.every(same)) return;
 			const before = new Map(lists);
 			lists.clear();
 			for (const source of sources) {
@@ -324,13 +390,19 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		watch() {
 			let over = false;
 			showing += 1;
-			if (showing === 1) stopSeeing = visibility.onChange(follow);
+			if (showing === 1) {
+				const stops = [visibility.onChange(follow), options.onKept(changed)];
+				stopHearing = () => {
+					for (const stop of stops) stop();
+				};
+				changed();
+			}
 			follow();
 			return () => {
 				if (over) return;
 				over = true;
 				showing -= 1;
-				if (showing === 0) stopSeeing();
+				if (showing === 0) stopHearing();
 				follow();
 			};
 		},
@@ -345,14 +417,22 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		heardReadMark(profile: string, conversation: string, seq: number) {
 			lists.get(profile)?.list.heardReadMark(conversation, seq);
 		},
+		/** The person's conversation with an agent, for them to write first: the
+		 * same one each time, or why there is none. Once it resolves,
+		 * `workspaceOf` has its client. */
+		async openWith(profile: string, agentId: string): Promise<OpenedConversation | TeamRefused> {
+			const opened = await options.openWith(profile, agentId);
+			if (!("refused" in opened)) await lists.get(profile)?.list.reach();
+			return opened;
+		},
 		/** Lets go of an answer that did not go out, and gives it back for the
-		 * box: its words, and the message it answers. */
+		 * box: its words, and the message it answers. One that may have arrived
+		 * is not given back: written again, it would stand twice. */
 		takeBack(profile: string, clientId: string): KeptPost | undefined {
 			const kept = options.kept(profile);
 			const post = kept.list().find((each) => each.clientId === clientId);
-			if (!post) return undefined;
+			if (!post?.notSent) return undefined;
 			kept.drop(clientId);
-			changed();
 			return post;
 		},
 	};

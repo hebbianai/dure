@@ -7,13 +7,18 @@
 
 use crate::admission::MAX_WINDOW_MS;
 use crate::conversation::{
-    MAX_BODY_BYTES, Message, NotDelivered, Reaction, check_called, check_name, check_reaction,
-    is_unseen,
+    MAX_BODY_BYTES, MAX_NAME_BYTES, Message, NotDelivered, Reaction, beginning, check_called,
+    check_name, check_reaction, is_unseen,
 };
 use crate::file::{Attachment, MAX_ATTACHMENTS, Received, check_file};
-use crate::host::Event;
+use crate::host::{Event, Newest, Party, RECENT_TEXT_CHARACTERS, Recent, RecentPage};
 use crate::id::PrincipalId;
 use crate::redact::redact;
+
+/// The most unread messages a row says it has: a screen shows no higher count.
+const MOST_UNREAD: u64 = 9_999;
+/// The most of those in a conversation that a row names.
+const MOST_IN_A_ROW: usize = 50;
 
 /// Who is shown what another host says, and when.
 #[derive(Clone, Copy, Debug)]
@@ -49,13 +54,7 @@ impl Foreign<'_> {
             sent_at_ms,
             signed: _,
         } = message;
-        let mut words = plain(body);
-        if self.person != Some(&*author) {
-            // Before the cut, which could leave half a secret that no longer
-            // looks like one.
-            words = redact(&words).text;
-        }
-        *body = cut(words, MAX_BODY_BYTES);
+        *body = cut(self.words(author, body), MAX_BODY_BYTES);
         *created_at_ms = self.past(*created_at_ms);
         *edited_at_ms = edited_at_ms.map(|at_ms| self.past(at_ms));
         *deleted_at_ms = deleted_at_ms.map(|at_ms| self.past(at_ms));
@@ -65,6 +64,46 @@ impl Foreign<'_> {
         reactions.retain(is_shown);
         attachments.retain(is_file);
         attachments.truncate(MAX_ATTACHMENTS);
+    }
+
+    /// Makes every row of `page` one that may be shown. Every field is named,
+    /// as a message's are.
+    pub fn recent(&self, page: &mut RecentPage) {
+        for row in &mut page.items {
+            let Recent {
+                conversation: _,
+                kind: _,
+                with,
+                newest,
+                unread,
+                last_read_seq: _,
+            } = row;
+            *unread = (*unread).min(MOST_UNREAD);
+            with.truncate(MOST_IN_A_ROW);
+            for party in with {
+                let Party {
+                    principal: _,
+                    kind: _,
+                    agent_id: _,
+                    name,
+                    here: _,
+                } = party;
+                *name = name
+                    .take()
+                    .and_then(|name| called(&redact(&plain(&name)).text));
+            }
+            if let Some(newest) = newest {
+                let Newest {
+                    seq: _,
+                    at_ms,
+                    author,
+                    text,
+                    files: _,
+                } = newest;
+                *at_ms = self.past(*at_ms);
+                *text = beginning(&self.words(author, text), RECENT_TEXT_CHARACTERS);
+            }
+        }
     }
 
     /// Makes `event` one that may be shown.
@@ -85,6 +124,18 @@ impl Foreign<'_> {
             | Event::Left { .. }
             | Event::Members
             | Event::Unknown => {}
+        }
+    }
+
+    /// What `author` wrote, as it may be shown. What looks like a secret goes
+    /// before any cut, which could leave half of one that no longer looks like
+    /// it.
+    fn words(&self, author: &PrincipalId, text: &str) -> String {
+        let words = plain(text);
+        if self.person == Some(author) {
+            words
+        } else {
+            redact(&words).text
         }
     }
 
@@ -121,6 +172,20 @@ fn plain(text: &str) -> String {
                 || !character.is_control() && (!is_unseen(character) || picks_a_form(character))
         })
         .collect()
+}
+
+/// `name` as one line that shows what it holds, or none when nothing of it
+/// does.
+fn called(name: &str) -> Option<String> {
+    let drawn: String = name
+        .chars()
+        .filter(|&character| {
+            character.is_whitespace() || !character.is_control() && !is_unseen(character)
+        })
+        .collect();
+    let line = drawn.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = cut(line, MAX_NAME_BYTES).trim_end().to_owned();
+    check_called(&line).is_ok().then_some(line)
 }
 
 /// The beginning of `text` that is at most `bytes` long, cut between two
@@ -266,6 +331,84 @@ mod tests {
             )
         );
         assert_eq!(at(i64::MIN, 0), (0, Some(0), Some(0), Some(0), Some(0)));
+    }
+
+    /// The one row of a page, whose newest message and agent's name have
+    /// `newest` and `name` in them.
+    fn row(newest: Value, name: &str) -> Recent {
+        let mut row = json!({
+            "conversation": "cnv-1", "kind": "dm",
+            "with": [{ "principal": "prn-agent", "kind": "agent", "agentId": "agent-1",
+                "name": name, "here": true }],
+            "newest": { "seq": 4, "atMs": NOW - 1_000, "author": "prn-agent", "text": "Done.",
+                "files": 0 },
+            "unread": 1, "lastReadSeq": 3,
+        });
+        for (field, value) in newest.as_object().expect("fields") {
+            row["newest"][field] = value.clone();
+        }
+        let page = json!({ "organizationId": "org-1", "kinds": ["dm"], "items": [row] });
+        let mut page: RecentPage = serde_json::from_value(page).expect("a page");
+        let person = PrincipalId::new("prn-me").expect("an id");
+        Foreign {
+            person: Some(&person),
+            now_ms: NOW,
+        }
+        .recent(&mut page);
+        page.items.remove(0)
+    }
+
+    /// A row shows the beginning of a message before it is opened, so what
+    /// holds for the message holds there.
+    #[test]
+    fn a_row_shows_its_newest_message_as_the_message_is_shown() {
+        let newest = |fields: Value| row(fields, "Builder").newest.expect("a message");
+        let body = format!("Ready\u{202e} to ship.\nUse {SECRET}");
+        let late = newest(json!({ "text": body, "atMs": NOW + 60_000 }));
+        assert_eq!(late.text, "Ready to ship.\nUse [redacted]");
+        assert_eq!(late.at_ms, NOW);
+        let own = newest(json!({ "text": SECRET, "author": "prn-me" }));
+        assert_eq!(own.text, SECRET);
+        assert_eq!(own.at_ms, NOW - 1_000);
+        let long = newest(json!({ "text": "word ".repeat(400) })).text;
+        assert!(long.chars().count() <= RECENT_TEXT_CHARACTERS);
+        assert!(long.ends_with("word…"), "{long}");
+    }
+
+    #[test]
+    fn an_agent_goes_by_a_name_of_one_line_that_shows_what_it_holds() {
+        let called = |name: &str| row(json!({}), name).with.remove(0).name;
+        assert_eq!(called("Builder").as_deref(), Some("Builder"));
+        assert_eq!(
+            called(" Build\u{202e}er\n\tof  the\u{7} docs ").as_deref(),
+            Some("Builder of the docs")
+        );
+        let long = called(&"가".repeat(100)).expect("a name");
+        assert!(long.len() <= MAX_NAME_BYTES);
+        assert!(long.chars().all(|character| character == '가'));
+        assert_eq!(called("\u{200b}\u{200d} \n"), None);
+        assert_eq!(called(SECRET).as_deref(), Some("[redacted]"));
+        let split = SECRET.replace("ghp_", "ghp_\u{200b}");
+        assert_eq!(called(&split).as_deref(), Some("[redacted]"));
+    }
+
+    /// A host may say any number, and name anybody.
+    #[test]
+    fn a_row_counts_and_names_no_more_than_a_row_shows() {
+        let mut page: RecentPage = serde_json::from_value(json!({
+            "organizationId": "org-1", "kinds": ["dm"], "items": [{
+                "conversation": "cnv-1", "kind": "dm", "unread": u64::MAX, "lastReadSeq": 3,
+                "with": vec![json!({ "principal": "prn-agent", "kind": "agent" }); 5_000],
+            }],
+        }))
+        .expect("a page");
+        let reader = Foreign {
+            person: None,
+            now_ms: NOW,
+        };
+        reader.recent(&mut page);
+        assert_eq!(page.items[0].unread, MOST_UNREAD);
+        assert_eq!(page.items[0].with.len(), MOST_IN_A_ROW);
     }
 
     /// A limit does end later than now.
