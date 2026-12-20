@@ -71,6 +71,11 @@ async fn part(
     request(state, "team.personal_upload", body).await
 }
 
+async fn cancel(state: &ServiceState, upload: &Value) -> Value {
+    let body = json!({ "schemaVersion": 1, "do": "cancel", "upload": upload });
+    request(state, "team.personal_upload", body).await.unwrap()
+}
+
 async fn end(state: &ServiceState, upload: &Value) -> Result<Value, BackendDispatchError> {
     let body = json!({ "schemaVersion": 1, "do": "end", "upload": upload });
     request(state, "team.personal_upload", body).await
@@ -227,9 +232,9 @@ async fn the_person_and_an_agent_send_each_other_files() {
     assert_eq!(elsewhere.get("data"), None, "{elsewhere}");
 }
 
-/// An upload goes on only as its beginning said: in order, no more bytes
-/// than it named, and the bytes it named. Anything else is refused, and it
-/// ends with nothing kept.
+/// An upload goes on only as its beginning said: a name and a size the
+/// rules take, in order, no more bytes than it named, and the bytes it
+/// named. Anything else is refused, and it ends with nothing kept.
 #[tokio::test]
 async fn an_upload_is_kept_only_as_its_beginning_said() {
     let (_root, state) = turned_on().await;
@@ -246,7 +251,18 @@ async fn an_upload_is_kept_only_as_its_beginning_said() {
         "sha256": sha256(b""),
     });
     let refused_huge = request(&state, "team.personal_upload", huge.clone()).await;
-    assert_eq!(refused(refused_huge), "team_upload_too_large");
+    let refused_huge = refused_huge.unwrap();
+    assert_eq!(
+        refused_huge["refused"]["refused"], "invalid_file",
+        "{refused_huge}"
+    );
+    assert_eq!(
+        refused_huge["refused"]["why"], "too_large",
+        "{refused_huge}"
+    );
+    let named = begin(&state, None, Some(&direct), "../plan.png", PLAN, "u-path").await;
+    let named = named.unwrap();
+    assert_eq!(named["refused"]["why"], "path", "{named}");
     huge["sha256"] = json!("not a hash");
     let unread = request(&state, "team.personal_upload", huge).await;
     assert_eq!(refused(unread), "team_request_invalid");
@@ -271,16 +287,56 @@ async fn an_upload_is_kept_only_as_its_beginning_said() {
     let late = part(&state, id, 0, PLAN).await;
     assert_eq!(refused(late), "team_upload_unknown");
 
-    // What the rules refuse is their answer, as for any command.
-    let begun = begin(&state, None, Some(&direct), "../plan.png", PLAN, "u-2")
-        .await
-        .unwrap();
-    let id = &begun["upload"];
-    part(&state, id, 0, PLAN).await.unwrap();
-    let ended = end(&state, id).await.unwrap();
-    assert_eq!(ended["refused"]["refused"], "invalid_file", "{ended}");
-    assert_eq!(ended["refused"]["why"], "path", "{ended}");
+    // Eight come in at once, and one let go of makes room for the next.
+    let mut coming = Vec::new();
+    for at in 0..8 {
+        let id = format!("u-at-{at}");
+        let begun = begin(&state, None, Some(&direct), "plan.png", PLAN, &id).await;
+        coming.push(begun.unwrap()["upload"].clone());
+    }
+    let ninth = begin(&state, None, Some(&direct), "plan.png", PLAN, "u-ninth").await;
+    assert_eq!(refused(ninth), "team_upload_busy");
+    part(&state, &coming[0], 0, PLAN).await.unwrap();
+    assert_eq!(cancel(&state, &coming[0]).await["cancelled"], true);
+    assert_eq!(cancel(&state, &coming[0]).await["cancelled"], false);
+    let gone = part(&state, &coming[0], PLAN.len(), b"").await;
+    assert_eq!(refused(gone), "team_upload_unknown");
+    let ninth = begin(&state, None, Some(&direct), "plan.png", PLAN, "u-ninth").await;
+    coming[0] = ninth.unwrap()["upload"].clone();
+    for upload in &coming {
+        cancel(&state, upload).await;
+    }
+
+    // Begun again with the same client id, as after a break, it takes the
+    // place of the one before.
+    let before = begin(&state, None, Some(&direct), "plan.png", PLAN, "u-2").await;
+    let before = before.unwrap()["upload"].clone();
+    let again = begin(&state, None, Some(&direct), "plan.png", PLAN, "u-2").await;
+    let again = again.unwrap()["upload"].clone();
+    assert_ne!(before, again);
+    let gone = part(&state, &before, 0, PLAN).await;
+    assert_eq!(refused(gone), "team_upload_unknown");
+    // Only the one still coming in holds bytes: the one it replaced let go.
     let opened = crate::phone_hub::personal_ops::opened_at_home(&state).await;
     let kept = kept_files(&opened);
-    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(
+        kept[0]
+            .parent()
+            .is_some_and(|folder| folder.ends_with("incoming"))
+    );
+
+    // The part that came last, sent again, is answered alike and not written
+    // twice: the upload still ends with the bytes it named.
+    let (head, tail) = PLAN.split_at(PLAN.len() / 2);
+    let first = part(&state, &again, 0, head).await.unwrap();
+    assert_eq!(first["received"], head.len());
+    let repeated = part(&state, &again, 0, head).await.unwrap();
+    assert_eq!(repeated["received"], head.len());
+    let across = part(&state, &again, 1, head).await;
+    assert_eq!(refused(across), "team_upload_part_invalid");
+    part(&state, &again, head.len(), tail).await.unwrap();
+    let ended = end(&state, &again).await.unwrap();
+    assert_eq!(ended["reply"]["reply"], "uploaded", "{ended}");
+    assert_eq!(kept_files(&opened).len(), 1);
 }

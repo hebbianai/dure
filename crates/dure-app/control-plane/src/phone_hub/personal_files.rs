@@ -11,6 +11,12 @@
 //!     128 KiB, in base64 and in order, and answers `{"received"}`;
 //!   - `{"do":"end","upload"}` answers the core's `uploaded` reply with the
 //!     file's id, or its refusal. Its bytes are kept with it, or go.
+//!   - `{"do":"cancel","upload"}` lets go of one that will not end, and
+//!     answers `{"cancelled"}`: whether one was coming in.
+//!
+//!   An agent's file for its person is refused while that agent may send
+//!   its person nothing more for a while, as `dure notify` would refuse its
+//!   words: nothing is kept that no message will carry.
 //! - `team.personal_file`: `{"conversation","seq","attachment","offset",
 //!   "limit"}` answers `{"file","data","more"}`: the file as the message
 //!   carries it, at most 128 KiB of its bytes from `offset` in base64, and
@@ -18,17 +24,18 @@
 //!
 //! A file's media type is what its bytes say, never what its sender wrote.
 
+use std::time::Instant;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use dure_team::file::MAX_PART_BYTES;
 use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, ResourceId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::personal_ops::{Versioned, decided, opened, parse, personal_error, who};
 use crate::caller_agent_claim::CallerAgentClaimV1;
-use crate::team::{
-    Beginning, Carried, Decided, MOST_READ_BYTES, Opened, PersonalWorkspace, UploadError, Who,
-};
+use crate::team::{Beginning, Carried, Decided, Opened, PersonalWorkspace, UploadError, Who};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const UPLOAD: &str = "team.personal_upload";
@@ -75,8 +82,11 @@ async fn upload(
                 bytes: request.bytes,
                 sha256: request.sha256,
             };
-            let upload = opened.begin_upload(beginning).map_err(upload_error)?;
-            Ok(json!({ "schemaVersion": 1, "upload": upload }))
+            let begun = opened.begin_upload(beginning).map_err(upload_error)?;
+            Ok(decided(
+                begun,
+                |upload| json!({ "schemaVersion": 1, "upload": upload }),
+            ))
         }
         Some("part") => {
             let request: Part = parse(body)?;
@@ -99,6 +109,11 @@ async fn upload(
                 |reply| json!({ "schemaVersion": 1, "reply": reply }),
             ))
         }
+        Some("cancel") => {
+            let request: End = parse(body)?;
+            let cancelled = opened.cancel_upload(&request.upload);
+            Ok(json!({ "schemaVersion": 1, "cancelled": cancelled }))
+        }
         _ => Err(BackendDispatchError::terminal("team_request_invalid")),
     }
 }
@@ -116,7 +131,7 @@ async fn file(
         seq: request.seq,
         attachment: request.attachment,
     };
-    let limit = request.limit.min(MOST_READ_BYTES);
+    let limit = request.limit.min(MAX_PART_BYTES);
     let read = opened
         .read_file(&home, who, file, request.offset, limit)
         .await
@@ -160,6 +175,14 @@ async fn to_person(
     let (Some(sender), Some(agent)) = (sender, agent) else {
         return Err(BackendDispatchError::terminal("team_agent_unknown"));
     };
+    // Its notice would not be taken now: neither are its files.
+    let notices = &state.phone_hub.notices;
+    if !notices
+        .sender_wait(sender.agent_id.as_str(), Instant::now())
+        .is_zero()
+    {
+        return Err(BackendDispatchError::terminal("team_upload_rate_limited"));
+    }
     let direct = opened
         .open_with(home, agent.clone(), sender.name)
         .await
@@ -183,7 +206,6 @@ fn sha256(text: &str) -> bool {
 fn upload_error(error: UploadError) -> BackendDispatchError {
     let code = match error {
         UploadError::TooMany => "team_upload_busy",
-        UploadError::TooLarge => "team_upload_too_large",
         UploadError::Unknown => "team_upload_unknown",
         UploadError::BadPart => "team_upload_part_invalid",
         UploadError::Mismatch => "team_upload_mismatch",
@@ -222,6 +244,7 @@ struct Part {
     data: String,
 }
 
+/// An end, or a cancel: either names only the upload.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct End {

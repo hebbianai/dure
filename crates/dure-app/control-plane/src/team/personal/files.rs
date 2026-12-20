@@ -2,30 +2,31 @@
 //! parts and in order, kept once the rules keep the file; and the bytes of
 //! a file read through the message that carries it.
 //!
-//! An upload nobody finishes within [`UPLOAD_LASTS`] is dropped, and at most
-//! [`MOST_AT_ONCE`] come in at a time: whatever sends them is on this
-//! computer, and its disk is the person's.
+//! An upload whose next part doesn't come within [`UPLOAD_WAITS`] is
+//! dropped, and at most [`MOST_AT_ONCE`] come in at a time: whatever sends
+//! them is on this computer, and its disk is the person's. One begun again
+//! by its sender, for its conversation under its client ID, takes the place
+//! of the one still coming in.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use dure_team::file::{Attachment, MAX_FILE_BYTES, MAX_FILE_NAME_BYTES};
+use dure_team::file::{Attachment, MAX_FILE_NAME_BYTES, MAX_PART_BYTES, check_named};
 use dure_team::host::{
-    Answer, Caller, Command, Host, IdSource, Query, Reply, serve_command, serve_query,
+    Answer, Caller, Command, Host, IdSource, Query, Refusal, Reply, serve_command, serve_query,
 };
 use dure_team::id::{AttachmentId, ClientId, HomeId, ResourceId};
 use dure_team_sqlite::{Incoming, StoreError, TeamStore};
 
 use super::{Decided, Opened, PersonalError, Who};
 
-/// The most bytes one part brings, and one read gives.
-pub(crate) const MOST_READ_BYTES: usize = 128 * 1024;
 /// The folder beside the store where an agent finds the files its person
 /// sent it.
 pub(super) const RECEIVED: &str = "received";
-/// How long an upload may take from its beginning to its end.
-const UPLOAD_LASTS: Duration = Duration::from_secs(10 * 60);
+/// How long an upload waits for its next part, or its end: a slow link
+/// takes as long as it needs, part by part.
+const UPLOAD_WAITS: Duration = Duration::from_secs(60);
 /// How many uploads come in at once.
 const MOST_AT_ONCE: usize = 8;
 
@@ -42,9 +43,7 @@ pub(crate) struct Carried {
 pub(crate) enum UploadError {
     /// More than [`MOST_AT_ONCE`] come in already.
     TooMany,
-    /// Larger than any file the workspace keeps.
-    TooLarge,
-    /// No upload is coming in under that id: it ended, or took too long.
+    /// No upload is coming in under that id: it ended, or waited too long.
     Unknown,
     /// A part that does not come next, or that is larger than a part may be.
     BadPart,
@@ -60,10 +59,10 @@ pub(crate) enum UploadError {
 pub(crate) struct Uploads(BTreeMap<String, Coming>);
 
 impl Uploads {
-    /// Drops what took too long.
+    /// Drops what waited too long.
     fn expire(&mut self, now: Instant) {
         self.0
-            .retain(|_, coming| now.duration_since(coming.began) < UPLOAD_LASTS);
+            .retain(|_, coming| now.duration_since(coming.last) < UPLOAD_WAITS);
     }
 }
 
@@ -76,7 +75,8 @@ struct Coming {
     client_id: ClientId,
     bytes: u64,
     sha256: String,
-    began: Instant,
+    /// When it began, or its last part came.
+    last: Instant,
 }
 
 /// What a beginning says of a file before its bytes come.
@@ -90,13 +90,25 @@ pub(crate) struct Beginning {
 }
 
 impl Opened {
-    /// Begins an upload, and says the id its parts and its end name.
-    pub(crate) fn begin_upload(&self, beginning: Beginning) -> Result<String, UploadError> {
-        if beginning.bytes > MAX_FILE_BYTES {
-            return Err(UploadError::TooLarge);
+    /// Begins an upload, and says the id its parts and its end name. A name
+    /// or a size the rules refuse is refused before any byte comes.
+    pub(crate) fn begin_upload(
+        &self,
+        beginning: Beginning,
+    ) -> Result<Decided<String>, UploadError> {
+        if let Err(why) = check_named(&beginning.name, beginning.bytes) {
+            return Ok(Decided::Refused(Refusal::InvalidFile(why.into())));
         }
         let mut uploads = self.uploads();
         uploads.expire(Instant::now());
+        // Begun again, as after a break: it takes the place of the one before.
+        let again = uploads.0.iter().find_map(|(id, coming)| {
+            let same = same_sender(&coming.who, &beginning.who)
+                && coming.conversation == beginning.conversation
+                && coming.client_id == beginning.client_id;
+            same.then(|| id.clone())
+        });
+        let before = again.and_then(|id| uploads.0.remove(&id));
         if uploads.0.len() >= MOST_AT_ONCE {
             return Err(UploadError::TooMany);
         }
@@ -120,30 +132,53 @@ impl Opened {
             client_id,
             bytes,
             sha256,
-            began: Instant::now(),
+            last: Instant::now(),
         };
         uploads.0.insert(id.clone(), coming);
-        Ok(id)
+        drop(uploads);
+        // Its bytes go once the list is let go of.
+        drop(before);
+        Ok(Decided::Done(id))
     }
 
     /// Adds the part of an upload that comes next, at `offset`, and says how
-    /// many of its bytes came so far.
+    /// many of its bytes came so far. The part that came last, sent again
+    /// as after a broken connection, is answered alike and not written
+    /// twice: the bytes' hash at the end still says whether it was the same.
     pub(crate) fn upload_part(
         &self,
         upload: &str,
         offset: u64,
         data: &[u8],
     ) -> Result<u64, UploadError> {
+        let now = Instant::now();
         let mut uploads = self.uploads();
-        uploads.expire(Instant::now());
+        uploads.expire(now);
         let coming = uploads.0.get_mut(upload).ok_or(UploadError::Unknown)?;
+        if data.len() > MAX_PART_BYTES {
+            return Err(UploadError::BadPart);
+        }
         let more = u64::try_from(data.len()).unwrap_or(u64::MAX);
-        let fits = coming.incoming.bytes().saturating_add(more) <= coming.bytes;
-        if offset != coming.incoming.bytes() || data.len() > MOST_READ_BYTES || !fits {
+        let received = coming.incoming.bytes();
+        let again = offset < received && offset.saturating_add(more) == received;
+        if again {
+            coming.last = now;
+            return Ok(received);
+        }
+        if offset != received || received.saturating_add(more) > coming.bytes {
             return Err(UploadError::BadPart);
         }
         coming.incoming.write(data).map_err(UploadError::Store)?;
+        coming.last = now;
         Ok(coming.incoming.bytes())
+    }
+
+    /// Lets go of an upload that will not end, and of what came of it: says
+    /// whether one was coming in under that id.
+    pub(crate) fn cancel_upload(&self, upload: &str) -> bool {
+        // Its bytes go once the list is let go of.
+        let coming = self.uploads().0.remove(upload);
+        coming.is_some()
     }
 
     /// Ends an upload: the file is kept as the rules decide, or its bytes go.
@@ -207,7 +242,7 @@ impl Opened {
             Decided::RefusedAtHome(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
         };
         let (store, id) = (self.store.clone(), file.id.clone());
-        let limit = limit.min(MOST_READ_BYTES);
+        let limit = limit.min(MAX_PART_BYTES);
         let read = tokio::task::spawn_blocking(move || store.read_file(&id, offset, limit))
             .await
             .map_err(|_| PersonalError::Store(StoreError::Failed))?
@@ -322,6 +357,16 @@ pub(crate) fn local_name(name: &str) -> String {
         local.pop();
     }
     local
+}
+
+/// Whether two requests come from the same sender: the person, whichever
+/// agents are here, or one agent.
+fn same_sender(one: &Who, other: &Who) -> bool {
+    match (one, other) {
+        (Who::Person { .. }, Who::Person { .. }) => true,
+        (Who::Agent(one), Who::Agent(other)) => one == other,
+        _ => false,
+    }
 }
 
 /// Removes the copies agents were given of files the workspace keeps no

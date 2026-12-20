@@ -242,6 +242,7 @@ const uploads = (steps) => {
     }
     if (step === "begin") return { result: { schemaVersion: 1, upload: `upload-${++begun}` } };
     if (step === "part") return { result: { schemaVersion: 1, received: request.body.offset } };
+    if (step === "cancel") return { result: { schemaVersion: 1, cancelled: true } };
     const id = request.body.upload.replace("upload", "file");
     return { result: { schemaVersion: 1, reply: { reply: "uploaded", attachment: id } } };
   };
@@ -557,6 +558,21 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     const nobody = withBackend({ capabilities: both, answer: uploads({ begin: refusedBy("team_agent_unknown") }) });
     expect(await nobody.run(["The plan", "--file", plan], agent)).toBe(1);
     expect(nobody.output.stderr).toContain("runs no agent here");
+    const waits = withBackend({ capabilities: both, answer: uploads({ begin: refusedBy("team_upload_rate_limited") }) });
+    expect(await waits.run(["The plan", "--file", plan], agent)).toBe(1);
+    expect(waits.output.stderr).toContain("Rate limited");
+
+    // An upload that fails partway is let go of, not left to take room.
+    const broken = withBackend({ capabilities: both, answer: uploads({ part: refusedBy("team_upload_part_invalid") }) });
+    expect(await broken.run(["The plan", "--file", plan, "--json"], agent)).toBe(1);
+    expect(JSON.parse(broken.output.stderr).error.code).toBe("team_upload_part_invalid");
+    expect(broken.backendRequests.map((request) => request.body.do ?? request.operation))
+      .toEqual(["begin", "part", "cancel"]);
+    expect(broken.backendRequests.at(-1).body.upload).toBe("upload-1");
+    const unteamed = withBackend({ capabilities: ["phone_hub.v1"], answer: uploads({}), app: APP });
+    expect(await unteamed.run(["The plan", "--file", plan], agent)).toBe(1);
+    expect(unteamed.output.stderr).toContain("does not take files yet");
+    expect(unteamed.backendRequests).toEqual([]);
 
     // The app shows words only: with no backend to keep them, nothing goes.
     const appOnly = withBackend({ answer: uploads({}), app: APP });

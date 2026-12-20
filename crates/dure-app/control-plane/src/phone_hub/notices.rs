@@ -403,7 +403,7 @@ impl Notices {
 
     /// How long the sender must wait before its own budget takes another
     /// notice: zero when it takes one now. Nothing is charged.
-    fn sender_wait(&self, key: &str, now: Instant) -> Duration {
+    pub(crate) fn sender_wait(&self, key: &str, now: Instant) -> Duration {
         let mut admission = self
             .admission
             .lock()

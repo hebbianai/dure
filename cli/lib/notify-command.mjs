@@ -42,7 +42,8 @@ const MAX_FILE_BYTES = 32 * 1024 * 1024;
 /** The personal workspace's operations, where an agent's files go
  *  (crates/dure-app/control-plane/src/phone_hub/personal_files.rs). */
 const TEAM_CAPABILITY = "team.v1";
-/** The most bytes one part of an upload brings. */
+/** The most bytes one part of an upload brings (`MAX_PART_BYTES` in
+ *  crates/dure-app/team/src/file.rs). */
 const UPLOAD_PART_BYTES = 128 * 1024;
 /** How long one request of an upload may take. */
 const UPLOAD_DEADLINE_MS = 30_000;
@@ -194,6 +195,7 @@ async function uploadForPerson({ backend, requestBackend, sender, paths }) {
     if (read.problem) throw failed("notify_file_invalid", read.problem);
     const bytes = read.value;
     const name = basename(path);
+    let upload;
     try {
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       const begun = await send({
@@ -203,19 +205,28 @@ async function uploadForPerson({ backend, requestBackend, sender, paths }) {
       if (refusedAtStart !== undefined || typeof begun?.upload !== "string") {
         throw failed("notify_file_refused", `Dure refused ${name} (${refusalWords(refusedAtStart)}).`);
       }
+      upload = begun.upload;
       for (let offset = 0; offset < bytes.length; offset += UPLOAD_PART_BYTES) {
         const data = bytes.subarray(offset, offset + UPLOAD_PART_BYTES).toString("base64");
-        await send({ do: "part", upload: begun.upload, offset, data });
+        await send({ do: "part", upload, offset, data });
       }
-      const ended = await send({ do: "end", upload: begun.upload });
+      // Ended, it is the backend's: kept or gone.
+      const ending = upload;
+      upload = undefined;
+      const ended = await send({ do: "end", upload: ending });
       if (ended?.reply?.reply === "uploaded" && typeof ended.reply.attachment === "string") {
         attachments.push(ended.reply.attachment);
         continue;
       }
       throw failed("notify_file_refused", `Dure refused ${name} (${refusalWords(ended?.refused ?? ended?.refusedAtHome)}).`);
     } catch (error) {
+      // One that will not end leaves no room taken.
+      if (upload !== undefined) await send({ do: "cancel", upload }).catch(() => undefined);
       if (!(error instanceof BackendTransportError)) throw error;
       const code = backendRefusalCode(error) ?? error.code;
+      if (code === "team_upload_rate_limited") {
+        throw failed(code, "Rate limited: this agent may send the person nothing more for a while, files included.");
+      }
       if (UPLOADS_UNKNOWN.has(code)) {
         throw failed(code, "This host's Dure backend does not take files yet: update Dure on this host.");
       }
@@ -456,8 +467,13 @@ export async function runNotifyCommand(args, {
   if (paths.length > 0) {
     const backend = await loadBackend?.();
     const capabilities = backend?.profile?.expected?.capabilities ?? [];
-    if (!capabilities.includes(PHONE_HUB_CAPABILITY) || !capabilities.includes(TEAM_CAPABILITY)) {
+    if (!capabilities.includes(PHONE_HUB_CAPABILITY)) {
       refuse("notify_files_unsent", `Files go only through this host's Dure backend, and ${backendAside({ why: "none" })}. `
+        + "Nothing was shown.");
+      return 1;
+    }
+    if (!capabilities.includes(TEAM_CAPABILITY)) {
+      refuse("notify_files_unsent", "This host's Dure backend does not take files yet: update Dure on this host. "
         + "Nothing was shown.");
       return 1;
     }

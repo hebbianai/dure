@@ -39,7 +39,7 @@ mod direct;
 mod files;
 mod route;
 
-pub(crate) use files::{Beginning, Carried, MOST_READ_BYTES, UploadError};
+pub(crate) use files::{Beginning, Carried, UploadError};
 pub(crate) use route::{Mention, Planned, Reading};
 
 use super::cursor::{CursorKey, SealedCursors};

@@ -413,6 +413,31 @@ async fn an_agents_notice_carries_the_files_it_uploaded() {
     assert_eq!(unkept["notKept"], "refused", "{unkept}");
     assert_eq!(unkept["status"], "not_delivered", "{unkept}");
     assert_eq!(unkept["desktop"]["reason"], "not_kept", "{unkept}");
+    // Nor one the person uploaded in their conversation: a message carries
+    // only its author's own.
+    let direct = serde_json::from_value(conversation.clone()).unwrap();
+    let persons = upload(&state, None, Some(&direct), "mine.png", PLAN).await;
+    let mut body = from(LEAD, "my plan");
+    body["attachments"] = json!([persons]);
+    let unkept = notify(&state, body).await;
+    assert_eq!(unkept["result"]["notKept"], "refused", "{unkept}");
+
+    // While its words would wait, its files are not taken either.
+    for said in ["two", "three"] {
+        let answer = notify(&state, from(LEAD, said)).await;
+        assert!(answer["result"]["kept"].is_object(), "{answer}");
+    }
+    let waits = json!({
+        "schemaVersion": 1,
+        "do": "begin",
+        "name": "plan.png",
+        "clientId": "u-waits",
+        "bytes": PLAN.len(),
+        "sha256": "0".repeat(64),
+        "agent": { "agentId": LEAD },
+    });
+    let refused = personal(&state, "team.personal_upload", waits).await;
+    assert_eq!(code(refused), "team_upload_rate_limited");
 
     // Only an agent uploads for its person, and only an agent's notice
     // carries files, at most ten.
@@ -440,5 +465,5 @@ async fn an_agents_notice_carries_the_files_it_uploaded() {
         "{refused}"
     );
     let messages = timeline(&state, &conversation).await;
-    assert_eq!(messages.len(), 1, "nothing more is kept");
+    assert_eq!(messages.len(), 3, "nothing more is kept");
 }
