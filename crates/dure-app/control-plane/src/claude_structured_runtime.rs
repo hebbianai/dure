@@ -704,13 +704,6 @@ where
         }
     }
 
-    /// Whether the Query of `binding` is moving to this build's host now.
-    pub(crate) fn is_moving(&self, binding: &AgentInteractionBindingV1) -> bool {
-        self.host
-            .moves()
-            .contains(&binding.runtime.runtime_generation)
-    }
-
     /// Marks the Query of `binding` as moving to this build's host, or no
     /// longer: its end then writes no row (#2553).
     pub(crate) fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {

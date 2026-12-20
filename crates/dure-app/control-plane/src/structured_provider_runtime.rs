@@ -266,17 +266,6 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
     /// end then writes no row that the session ended (#2553).
     fn mark_moving(&self, _binding: &AgentInteractionBindingV1, _moving: bool) {}
 
-    /// Whether `binding`'s provider is moving to this build now.
-    fn is_moving(&self, _binding: &AgentInteractionBindingV1) -> bool {
-        false
-    }
-
-    /// Whether this runtime moves Chats between hosts, and so may leave one
-    /// hibernated without the row that says its session ended (#2553).
-    fn moves_between_hosts(&self) -> bool {
-        false
-    }
-
     /// Lets go of this runtime's providers before the backend ends, leaving
     /// them running for the next backend, until `deadline` (#2467). Those it
     /// doesn't let go of end with the process, as before.
@@ -473,6 +462,19 @@ impl StructuredProviderRuntimeRegistry {
                 .map(|runtime| runtime.detach_for_shutdown(deadline)),
         )
         .await;
+    }
+
+    /// The conversations of every runtime whose provider an earlier build's
+    /// host still runs (#2553). A runtime that can't say lists none; the
+    /// next scan asks it again.
+    pub(crate) async fn conversations_on_older_hosts(&self) -> Vec<AgentInteractionBindingV1> {
+        let mut found = Vec::new();
+        for runtime in self.runtimes.values() {
+            if let Ok(conversations) = runtime.conversations_on_older_hosts().await {
+                found.extend(conversations);
+            }
+        }
+        found
     }
 
     pub(crate) fn register(
@@ -729,14 +731,6 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
 
     fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {
         ClaudeStructuredRuntimeManager::mark_moving(self, binding, moving);
-    }
-
-    fn is_moving(&self, binding: &AgentInteractionBindingV1) -> bool {
-        ClaudeStructuredRuntimeManager::is_moving(self, binding)
-    }
-
-    fn moves_between_hosts(&self) -> bool {
-        true
     }
 
     /// The SDK host counts each Query's background tasks.

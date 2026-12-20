@@ -40,7 +40,7 @@ const MAX_HISTORY_BYTES: usize = 4 * 1024 * 1024;
 const HISTORY_RELEASED: &str = "remote_history_page_released";
 
 /// The Queries a backend is moving from an older build's host to its own,
-/// by runtime generation (#2553): a hibernation and a wake at once, which
+/// by runtime generation (#2553): a restart on the same conversation, which
 /// the conversation is not to show. Kept in memory for the move's length.
 #[derive(Default)]
 pub(crate) struct ClaudeQueryMoves(std::sync::Mutex<std::collections::BTreeSet<String>>);

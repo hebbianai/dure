@@ -407,10 +407,12 @@ pub(super) struct RelaunchingRuntime {
     on_older_hosts: std::sync::Mutex<Vec<AgentInteractionBindingV1>>,
     /// Each move mark, in order: true when a move begins, false when it ends.
     move_marks: std::sync::Mutex<Vec<bool>>,
-    /// Whether it moves Chats between hosts, as Claude's runtime does.
-    moves_between_hosts: AtomicBool,
     /// Whether the next stop is refused, as the Host refuses a busy Query.
     refuse_next_stop: AtomicBool,
+    /// Holds the next stop until it is let go, once it has said so on
+    /// `stopping`: a test's way into the gap between a stop and the start.
+    stop_gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    stopping: tokio::sync::Notify,
 }
 
 impl RelaunchingRuntime {
@@ -474,14 +476,6 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
         self.move_marks.lock().unwrap().push(moving);
     }
 
-    fn is_moving(&self, _binding: &AgentInteractionBindingV1) -> bool {
-        self.move_marks.lock().unwrap().last() == Some(&true)
-    }
-
-    fn moves_between_hosts(&self) -> bool {
-        self.moves_between_hosts.load(Ordering::SeqCst)
-    }
-
     fn open(
         &self,
         _request: structured_provider_runtime::StructuredProviderOpenRequestV1,
@@ -537,6 +531,11 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
                         "relaunching_runtime_source_busy",
                     ),
                 );
+            }
+            let gate = self.stop_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                self.stopping.notify_one();
+                let _ = gate.await;
             }
             let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
                 &transition.intent.source_authority
@@ -614,8 +613,9 @@ fn use_relaunching_runtime(
         credential_unavailable: AtomicBool::new(credential_unavailable),
         on_older_hosts: std::sync::Mutex::new(Vec::new()),
         move_marks: std::sync::Mutex::new(Vec::new()),
-        moves_between_hosts: AtomicBool::new(true),
         refuse_next_stop: AtomicBool::new(false),
+        stop_gate: std::sync::Mutex::new(None),
+        stopping: tokio::sync::Notify::new(),
     });
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
@@ -697,8 +697,8 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
 }
 
 /// A quiet Chat that an older build's host still runs moves to this build
-/// at once (#2553): hibernated and woken in one go, on the same
-/// conversation, marked as moving while it does. Asked again right after,
+/// at once (#2553): stopped and started again in one guarded restart, on
+/// the same conversation, marked as moving while it does. Asked again right after,
 /// it stays: the move counts as activity, and it is quiet for less than
 /// five minutes.
 #[tokio::test]
@@ -803,11 +803,14 @@ async fn newest_session_row(
     })
 }
 
-/// A move whose wake fails, as when the account's sign-in is gone, leaves
+/// A move whose start fails, as when the account's sign-in is gone, leaves
 /// the Chat reading as stopped, as any Chat that stopped (#2553): the row
-/// the move withheld is written after all, with the reason.
+/// the move withheld is written after all, with the reason. The store
+/// granted the start with the stop, so recovery finishes the move once it
+/// can start, here or in the next backend, as it does for a backend that
+/// ends between the two.
 #[tokio::test]
-async fn a_move_whose_wake_fails_reads_as_stopped_with_the_reason() {
+async fn a_move_whose_start_fails_reads_as_stopped_until_recovery_finishes_it() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     session_started(&state, &binding).await;
     for task in loops {
@@ -829,94 +832,71 @@ async fn a_move_whose_wake_fails_reads_as_stopped_with_the_reason() {
             .is_some_and(|detail| detail.contains("chat_move_failed:")),
         "{detail:?}"
     );
-}
-
-/// A backend that ends between a move's hibernation and its wake leaves no
-/// mark: the next backend, as it starts, finds a hibernated Chat that reads
-/// as running and writes the row the move withheld (#2553). While a move
-/// runs in this backend, it is left alone.
-#[tokio::test]
-async fn a_move_cut_off_between_its_two_halves_reads_as_stopped() {
-    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
-    session_started(&state, &binding).await;
-    for task in loops {
-        task.abort();
-    }
-    let selection = state
+    let woken = state
         .store
-        .agent_runtime_selection(&binding.agent_id)
+        .active_agent_runtime_transition(&binding.agent_id)
         .await
         .unwrap()
         .unwrap();
-    structured_provider_runtime::StructuredProviderRuntime::mark_moving(
-        runtime.as_ref(),
-        &binding,
-        true,
-    );
-    crate::chat_host_move::hibernate_for_move(&state, &selection, &binding)
-        .await
-        .unwrap();
-    crate::chat_host_move::settle_interrupted_moves(&state)
-        .await
-        .unwrap();
-    assert_eq!(
-        newest_session_row(&state, &binding).await.unwrap().0,
-        dure_app::AgentTimelineLifecycleStateV1::SessionReady,
-        "the row was written while the move ran"
+    assert!(woken.permits_target_effects(), "{:?}", woken.state);
+    assert!(
+        state
+            .store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap()
+            .contains(&binding.agent_id),
+        "recovery finishes the move"
     );
 
-    // The backend that moved it is gone, and so is its mark: the next one
-    // starts.
-    structured_provider_runtime::StructuredProviderRuntime::mark_moving(
-        runtime.as_ref(),
-        &binding,
-        false,
-    );
-    crate::chat_host_move::settle_interrupted_moves(&state)
+    // Signed in again, as the next backend's recovery finds it.
+    runtime.sign_in();
+    let loops = spawn_conversation_loops(&state);
+    eventually(async || {
+        matches!(
+            crate::agent_runtime_projection::read_from(&state.store, &binding.agent_id).await,
+            Ok(crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. })
+        )
+    })
+    .await
+    .expect("recovery never finished the move");
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
         .await
+        .unwrap()
         .unwrap();
-    let (session, detail) = newest_session_row(&state, &binding).await.unwrap();
+    assert_ne!(current.runtime, binding.runtime);
     assert_eq!(
-        session,
-        dure_app::AgentTimelineLifecycleStateV1::SessionExited
+        current.provider_conversation_ref,
+        binding.provider_conversation_ref
     );
-    assert!(
-        detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("chat_move_interrupted"))
-    );
-    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+    for task in loops {
+        task.abort();
+    }
 }
 
-/// A message that comes between a move's hibernation and its wake reaches
-/// the Chat once, after the wake, on the new runtime (#2553).
+/// A message that comes between a move's stop and its start reaches the
+/// Chat once, after the start, on the new runtime (#2553).
 #[tokio::test]
 async fn a_message_in_the_middle_of_a_move_is_delivered_once_after_it() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     session_started(&state, &binding).await;
-    let selection = state
-        .store
-        .agent_runtime_selection(&binding.agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    structured_provider_runtime::StructuredProviderRuntime::mark_moving(
-        runtime.as_ref(),
-        &binding,
-        true,
-    );
-    crate::chat_host_move::hibernate_for_move(&state, &selection, &binding)
-        .await
-        .unwrap();
+    let (let_go, gate) = tokio::sync::oneshot::channel();
+    *runtime.stop_gate.lock().unwrap() = Some(gate);
+    let moving = tokio::spawn({
+        let (state, runtime, binding) = (Arc::clone(&state), Arc::clone(&runtime), binding.clone());
+        async move { crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await }
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        runtime.stopping.notified(),
+    )
+    .await
+    .expect("the move never stopped the Chat");
     queue_input(&state, &binding, "the message in the gap").await;
-    crate::chat_host_move::wake_after_move(&state, &binding)
-        .await
-        .unwrap();
-    structured_provider_runtime::StructuredProviderRuntime::mark_moving(
-        runtime.as_ref(),
-        &binding,
-        false,
-    );
+    let_go.send(()).unwrap();
+    assert_eq!(moving.await.unwrap(), Ok(true));
 
     eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
         .await
@@ -927,6 +907,7 @@ async fn a_message_in_the_middle_of_a_move_is_delivered_once_after_it() {
         ["the message in the gap"]
     );
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(*runtime.move_marks.lock().unwrap(), [true, false]);
     assert_eq!(
         newest_session_row(&state, &binding).await.unwrap().0,
         dure_app::AgentTimelineLifecycleStateV1::SessionReady
@@ -958,37 +939,6 @@ async fn a_refused_move_moves_on_a_later_try() {
 
     assert!(moved);
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
-}
-
-/// The sweep at a backend's start leaves alone a hibernated Chat of a
-/// runtime that doesn't move Chats, whose hibernation writes no session row
-/// of its own (#2553).
-#[tokio::test]
-async fn the_sweep_leaves_other_runtimes_hibernated_chats_alone() {
-    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
-    session_started(&state, &binding).await;
-    for task in loops {
-        task.abort();
-    }
-    runtime.moves_between_hosts.store(false, Ordering::SeqCst);
-    let selection = state
-        .store
-        .agent_runtime_selection(&binding.agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    crate::chat_host_move::hibernate_for_move(&state, &selection, &binding)
-        .await
-        .unwrap();
-
-    crate::chat_host_move::settle_interrupted_moves(&state)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        newest_session_row(&state, &binding).await.unwrap().0,
-        dure_app::AgentTimelineLifecycleStateV1::SessionReady
-    );
 }
 
 /// A Chat with a turn running stays on the older build's host, however long
@@ -1485,4 +1435,159 @@ async fn stop_terminal_for_chat(
         .await
         .unwrap();
     operation_id
+}
+
+/// A quiet Claude Chat on its own account whose records name a wakeup it set
+/// with `ScheduleWakeup`, due a minute ago and within the room Claude Code
+/// fires one early or late (#2553). Its runtime can't start again.
+async fn claude_chat_with_a_pending_wakeup() -> (
+    TempDir,
+    ServiceState,
+    AgentInteractionBindingV1,
+    Arc<AtomicUsize>,
+    std::path::PathBuf,
+) {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    let accounts = root.path().join("accounts");
+    fs::create_dir_all(accounts.join("claude-test")).unwrap();
+    for directory in [accounts.clone(), accounts.join("claude-test")] {
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let registered = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "claude".into(),
+                reference_id: "acc-claude".into(),
+                profile_directory_name: "claude-test".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let agent = AgentIdV1::new("waking-claude-chat").unwrap();
+    let provider = ProviderIdV1::new("claude").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent.clone(),
+            provider_id: provider.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            display_name: "Waking Claude chat".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let (_, binding) = initialize_structured_source_on_account(
+        &state,
+        agent,
+        provider.clone(),
+        Some("conversation-wakeup"),
+        None,
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-claude".into(),
+            credential_generation: Some(registered.credential_generation.clone()),
+        },
+    )
+    .await;
+    let now = u64::try_from(now_ms().unwrap()).unwrap();
+    let project = accounts
+        .join("claude-test")
+        .join("projects")
+        .join("-work-project");
+    fs::create_dir_all(&project).unwrap();
+    let records = project.join("conversation-wakeup.jsonl");
+    let lines = [
+        json!({"type": "assistant", "timestamp": iso_ms(now - 20 * 60_000), "message": {
+            "id": "message-wakeup", "role": "assistant", "content": [{
+                "type": "tool_use", "id": "tool-wakeup", "name": "ScheduleWakeup",
+                "input": {"delaySeconds": 1_140, "reason": "Watch the deploy",
+                    "prompt": "Check the deploy"}}]}}),
+        json!({"type": "user", "timestamp": iso_ms(now - 20 * 60_000 + 1_000), "message": {
+            "role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-wakeup",
+                "content": "ok"}]},
+            "toolUseResult": {"scheduledFor": now - 60_000, "clampedDelaySeconds": 1_140,
+                "wasClamped": false, "endsTurnWhenAlone": false}}),
+    ];
+    fs::write(
+        &records,
+        lines.map(|line| line.to_string()).join("\n") + "\n",
+    )
+    .unwrap();
+    state.agent_providers = Arc::new(provider_extension::test_structured_agent_provider_registry(
+        "claude",
+    ));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            provider,
+            Arc::new(BusyStructuredRuntime {
+                stop_count: Arc::clone(&stops),
+                attach_count: Arc::new(AtomicUsize::new(0)),
+                stop_error: None,
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    make_fixture_mutation_authority(&mut state);
+    (root, state, binding, stops, records)
+}
+
+fn iso_ms(ms: u64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(i64::try_from(ms).unwrap())
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Claude Code drops a pending wakeup as it resumes a conversation: measured
+/// for a Claude Chat moved to the new build's host, where a wakeup set
+/// before the move never fired, while a one-time cron job did (#2553). So a
+/// Chat whose records name one stays where it is, and is asked again; once
+/// its records show the wakeup fired, it is moved, here by a runtime that
+/// refuses to start for its own reason.
+#[tokio::test]
+async fn a_chat_with_a_pending_wakeup_stays_until_it_has_fired() {
+    use std::io::Write as _;
+    let (_root, state, binding, stops, records) = claude_chat_with_a_pending_wakeup().await;
+    let runtime = state
+        .structured_runtimes
+        .resolve(&binding.provider_id)
+        .unwrap();
+
+    for attempt in ["first try", "a minute later"] {
+        let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding)
+            .await
+            .unwrap();
+        assert!(!moved, "{attempt}");
+    }
+    assert_eq!(stops.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        state
+            .store
+            .active_agent_runtime_transition(&binding.agent_id)
+            .await
+            .unwrap(),
+        None,
+        "nothing was asked of it"
+    );
+
+    // The wakeup fires, as Claude Code records it.
+    let now = u64::try_from(now_ms().unwrap()).unwrap();
+    let mut file = fs::OpenOptions::new().append(true).open(&records).unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type": "system", "subtype": "scheduled_task_fire", "timestamp": iso_ms(now),
+            "taskId": "wakeup-1", "prompt": "Check the deploy"})
+    )
+    .unwrap();
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await;
+    assert_eq!(
+        moved.unwrap_err(),
+        "counting_structured_runtime_unavailable",
+        "the restart was asked for"
+    );
 }
