@@ -686,7 +686,7 @@ fn write_frame<T: serde::Serialize>(mut stream: &TcpStream, value: &T) -> Result
     stream
         .write_all(&framed)
         .and_then(|()| stream.flush())
-        .map_err(|_| FrameError::Truncated("프레임을 다 쓰지 못했습니다"))
+        .map_err(|_| FrameError::Truncated("The document was not sent whole"))
 }
 
 #[cfg(test)]

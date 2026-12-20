@@ -91,6 +91,7 @@
 
 use crate::agent_chat::AgentChatNoticeRemote;
 use crate::frame::{self, FrameError};
+use crate::versioned::{Document, DocumentError};
 use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -1177,9 +1178,7 @@ pub fn encode_image(result: &HubConversationImageResult) -> Result<Vec<u8>, Fram
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_image<R: Read>(
-    reader: &mut R,
-) -> Result<HubConversationImageResult, ConversationError> {
+pub fn read_image<R: Read>(reader: &mut R) -> Result<HubConversationImageResult, DocumentError> {
     read_versioned(reader, MAX_IMAGE_RESULT_BYTES)
 }
 
@@ -1189,7 +1188,7 @@ pub fn read_image<R: Read>(
 /// When the frame is broken, the version differs or the document is unreadable.
 pub fn read_transcript<R: Read>(
     reader: &mut R,
-) -> Result<HubConversationTranscriptResult, ConversationError> {
+) -> Result<HubConversationTranscriptResult, DocumentError> {
     read_versioned(reader, MAX_TRANSCRIPT_BYTES)
 }
 
@@ -1197,7 +1196,7 @@ pub fn read_transcript<R: Read>(
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_prompt<R: Read>(reader: &mut R) -> Result<HubAgentPromptResult, ConversationError> {
+pub fn read_prompt<R: Read>(reader: &mut R) -> Result<HubAgentPromptResult, DocumentError> {
     read_versioned(reader, MAX_PROMPT_RESULT_BYTES)
 }
 
@@ -1207,75 +1206,23 @@ pub fn read_prompt<R: Read>(reader: &mut R) -> Result<HubAgentPromptResult, Conv
 /// When the frame is broken, the version differs or the document is unreadable.
 pub fn read_watch_event<R: Read>(
     reader: &mut R,
-) -> Result<HubConversationWatchEvent, ConversationError> {
+) -> Result<HubConversationWatchEvent, DocumentError> {
     read_versioned(reader, MAX_WATCH_EVENT_BYTES)
 }
 
 pub(crate) fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
     reader: &mut R,
     limit: usize,
-) -> Result<T, ConversationError> {
-    read_versioned_as(
-        reader,
-        limit,
-        "hub_conversation_version",
-        HUB_CONVERSATION_VERSION,
-        "Could not read the conversation answer",
-    )
+) -> Result<T, DocumentError> {
+    DOCUMENT.read(reader, limit)
 }
 
-/// Read one answer document whose version sits in `version_field`. Another
-/// version is refused by name, before the strict read, so a document from
-/// another version says "update one side" rather than "malformed".
-pub(crate) fn read_versioned_as<T: serde::de::DeserializeOwned, R: Read>(
-    reader: &mut R,
-    limit: usize,
-    version_field: &str,
-    expected: u16,
-    unreadable: &'static str,
-) -> Result<T, ConversationError> {
-    let payload = frame::read_bytes(reader, limit)?;
-    let probe: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&payload)
-        .map_err(|_| ConversationError::Frame(FrameError::Malformed(unreadable)))?;
-    let found = probe
-        .get(version_field)
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|version| u16::try_from(version).ok())
-        .ok_or(ConversationError::Frame(FrameError::Malformed(
-            "Missing version",
-        )))?;
-    if found != expected {
-        return Err(ConversationError::UnsupportedVersion { found });
-    }
-    serde_json::from_slice(&payload)
-        .map_err(|_| ConversationError::Frame(FrameError::Malformed(unreadable)))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum ConversationError {
-    Frame(FrameError),
-    UnsupportedVersion { found: u16 },
-}
-
-impl From<FrameError> for ConversationError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
-impl std::fmt::Display for ConversationError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Frame(error) => write!(formatter, "{error}"),
-            Self::UnsupportedVersion { found } => write!(
-                formatter,
-                "This computer speaks conversation answer version {found}. Update one side"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ConversationError {}
+const DOCUMENT: Document = Document {
+    name: "conversation answer",
+    field: "hub_conversation_version",
+    version: HUB_CONVERSATION_VERSION,
+    unreadable: "Could not read the conversation answer",
+};
 
 #[cfg(test)]
 mod tests {
@@ -1949,7 +1896,7 @@ mod tests {
         .expect("encode");
         assert!(matches!(
             read_prompt(&mut unversioned.as_slice()),
-            Err(ConversationError::Frame(FrameError::Malformed(
+            Err(DocumentError::Frame(FrameError::Malformed(
                 "Missing version"
             )))
         ));
@@ -1957,7 +1904,7 @@ mod tests {
         broken.extend_from_slice(b"{\"hub");
         assert!(matches!(
             read_prompt(&mut broken.as_slice()),
-            Err(ConversationError::Frame(FrameError::Malformed(
+            Err(DocumentError::Frame(FrameError::Malformed(
                 "Could not read the conversation answer"
             )))
         ));
@@ -2345,7 +2292,7 @@ mod tests {
         ] {
             assert!(matches!(
                 error,
-                Some(ConversationError::UnsupportedVersion { .. })
+                Some(DocumentError::UnsupportedVersion { .. })
             ));
         }
     }
