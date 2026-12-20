@@ -85,6 +85,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "hmux-command.mjs",
   "process-interrupt.mjs",
   "contracts/conversation-sharing-refusal.mjs",
+  "short-id.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.

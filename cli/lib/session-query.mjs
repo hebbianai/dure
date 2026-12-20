@@ -17,6 +17,7 @@ import { sessionFailureDetail } from "./session-failure-detail.mjs";
 import { continuesColumn } from "./recovery-waits.mjs";
 import { hostBuildColumn, hostBuildNotices } from "./session-host-build.mjs";
 import { bindingProjection, namingProjection } from "./session-naming.mjs";
+import { nameOrShortId, shortIds } from "./short-id.mjs";
 import {
   HMUX_SESSION_PAGINATION_CAPABILITY, SESSION_PAGINATION_CAPABILITY,
   compareSessionIdentities, parseSessionCursor, sessionCursor,
@@ -918,14 +919,29 @@ export function sessionQueryExitCode(report) {
   return report.backends?.every((backend) => backend.status === "error") ? 2 : 0;
 }
 
+// One ID a row: the Session's (short-id.mjs). --json keeps each whole, and the
+// workspace too.
 export const SESSION_TABLE_HEADER =
-  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tHOST\tCONTINUES";
+  "SESSION\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tHOST\tCONTINUES";
 
-export function sessionTableRow(session) {
+/** How the table of `sessions` shows its IDs (shortIds): the Session IDs and
+ * the IDs of Agents it names by ID, for want of a name. */
+export const sessionTableIds = (sessions) => shortIds(sessions.flatMap((session) =>
+  [session.sessionId, ...namingProjection(session).agents.map((agent) => agent.id)]));
+
+/** A Session as its row shows it: short where its beginning selects it again,
+ * because an Agent of the app's list runs in it (matchingAgents); whole
+ * otherwise, such as a shell's. */
+const sessionCell = (session, show) =>
+  (session.clientProjection.agents.length > 0 ? show(session.sessionId) : session.sessionId);
+
+/** An Agent as a row names it: by its name, short when it is the Agent's ID. */
+const agentCell = (agent, show) => nameOrShortId(agent.displayName ?? agent.name ?? agent.id, agent.id, show) ?? "?";
+
+export function sessionTableRow(session, show = sessionTableIds([session])) {
   const named = namingProjection(session);
   return [
-    session.sessionId,
-    session.workspaceId,
+    sessionCell(session, show),
     session.provider.id,
     session.provider.pid,
     session.liveness.state,
@@ -937,9 +953,7 @@ export function sessionTableRow(session) {
     // The age the Host measured, so the column does not grow while it is read.
     session.runtime?.semanticIdleMs ? formatDuration(Number(session.runtime.semanticIdleMs)) : "-",
     heldColumn(session),
-    named.agents
-      .map((agent) => agent.displayName ?? agent.name ?? agent.id ?? "?")
-      .join(",") || "-",
+    named.agents.map((agent) => agentCell(agent, show)).join(",") || "-",
     named.state === "current" ? named.agents.map((agent) => agent.accountReference ?? "unknown").join(",") : "unknown",
     session.failure
       ? `${session.failure.code} (${session.failure.correlationId})`
@@ -975,9 +989,10 @@ export function formatSessionQuery(report) {
   }
   const sessions = report.kind === "dure.sessions.list" ? report.sessions : [report.session];
   // A filtered or truncated page can be empty; keep its truncation notice.
+  const show = sessionTableIds(sessions);
   const lines = sessions.length === 0 ? ["No Dure sessions."] : [
     SESSION_TABLE_HEADER,
-    ...sessions.map(sessionTableRow),
+    ...sessions.map((session) => sessionTableRow(session, show)),
     ...(report.kind === "dure.sessions.show" ? sessionFailureDetail(report.session) : []),
   ];
   lines.push(...folderQuestionNotices(sessions), ...hostBuildNotices(sessions));

@@ -26,6 +26,7 @@ import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./reco
 import { collectRunLaunch, formatRunLaunch, readRunReceipt } from "./run-launch.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
+import { sameRandomPart } from "./short-id.mjs";
 
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
@@ -574,6 +575,10 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
 function formatRun(report, reference, nowMs) {
   const { run, runtime, parentSelector } = report;
   const source = runtime.receipt?.authority?.authority;
+  // One ID: the Agent's. Its Session, workspace and operation get a line only
+  // where their random part is another (short-id.mjs), whole while only the
+  // Agent's ID is selected by its beginning.
+  const other = (label, id) => (sameRandomPart(id, reference.agentId) ? [] : [`${label}: ${id}`]);
   // Open, switch-account and resume act on the recorded runtime and are refused
   // without one. Its provider may still run, when only recording it failed.
   const hasRuntime = runtime.state !== "unmanaged";
@@ -583,9 +588,9 @@ function formatRun(report, reference, nowMs) {
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report),
-    ...(source ? [`Session: ${source.binding.sessionId}\nWorkspace: ${source.runtimeWorkspaceId}`] : []),
+    ...(source ? [...other("Session", source.binding.sessionId), ...other("Workspace", source.runtimeWorkspaceId)] : []),
     ...(run ? [
-      `Operation: ${run.operationId}`,
+      ...other("Operation", run.operationId),
       ...pullRequestLines(run, nowMs),
       ...(run.parentAgent ? [`Parent agent: ${parentSelector ?? "not in the app's Agent list"}`] : []),
       ...(run.parent ? [`Parent session: ${run.parent.sessionId} --workspace ${run.parent.workspaceId}`] : []),

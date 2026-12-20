@@ -2116,7 +2116,6 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       : prompt || undefined;
   const {
     failedRunPresentation,
-    formatRunPresentation,
     hasPresentableAgentRuntime,
     presentAgentRunRuntime,
     registerAgentRunInBackground,
@@ -2285,7 +2284,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   process.stdout.write(
     opts.json
       ? `${JSON.stringify(output)}\n`
-      : `${formatAgentRun(report)}\n${formatRunPresentation(presentation)}\n${registration?.state === "failed" ? `registration\tfailed (${registration.error.code}); inspect with dure runs show ${report.receipt.plan.agentId}\n` : ""}`,
+      : `${formatAgentRun(report, { presentation, registration })}\n`,
   );
   process.exitCode = runCommandExitCode(runExitCode, presentation);
 }

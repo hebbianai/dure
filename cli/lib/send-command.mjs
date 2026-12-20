@@ -17,6 +17,7 @@ import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesF
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
 import { ambiguousSendTarget, findUnlistedTarget, sendThroughBackend } from "./send-unlisted-target.mjs";
+import { nameOrShortId } from "./short-id.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -372,6 +373,10 @@ function warnUnguarded(command, agent, input, draftGuard) {
     "its Hmux runtime predates draft-guarded input. Restart that session");
 }
 
+/** The Agent a receipt names: as qualifiedAgentName, by its short ID when it
+ * has no name but its ID (short-id.mjs). */
+const receiptName = (agent) => nameOrShortId(qualifiedAgentName(agent), agent.id);
+
 /** The stdout report of one accepted send. A durable message whose wake the
  * Host held carries the same deferred-wake diagnostic as `dure wait --message`.
  * Terminal input carries no read signal, so its receipt names the tracked
@@ -393,13 +398,13 @@ export function formatDelivery(agent, input, opts) {
     const woke = input.receipt.woke ? " after waking it" : "";
     const track = input.receipt.receiptPath
       ? `Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n` : "";
-    return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} chat · ${input.receipt.delivery}${woke}\n${track}`;
+    return `\x1b[32m✓\x1b[0m ${receiptName(agent)} chat · ${input.receipt.delivery}${woke}\n${track}`;
   }
   const recordId = input?.receipt?.submit?.recordId ?? input?.receipt?.text?.recordId;
   const receipt = recordId ? ` · receipt ${recordId}` : "";
   const guarded = input?.receipt?.atomic === true ? " (one draft-guarded write)" : "";
   const unread = opts.trackable ? "; use --track to learn when it is read" : "";
-  return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} · written to PTY${opts.enter ? " + Enter" : ""}${guarded}${receipt} · provider acceptance unconfirmed${unread}\n`;
+  return `\x1b[32m✓\x1b[0m ${receiptName(agent)} · written to PTY${opts.enter ? " + Enter" : ""}${guarded}${receipt} · provider acceptance unconfirmed${unread}\n`;
 }
 
 function printDelivery(agent, input, opts) {

@@ -18,6 +18,7 @@ import { CommandExit } from "./process-exit.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ambiguousSelectionText, listRunRecords, listedAgentsAmbiguity, selectRunRecord } from "./run-agent-selection.mjs";
 import { callerParent, registryParent } from "./run-parent.mjs";
+import { shortIds } from "./short-id.mjs";
 import { childrenObserver } from "./run-children.mjs";
 import { parseChildrenCursor } from "./children-cursor.mjs";
 import { CHILDREN_WAIT_MODES, childrenCondition } from "./children-wait.mjs";
@@ -149,8 +150,13 @@ async function agentRun(selector, { backend, listRuns, deadlineMs }) {
       { code: listed.error.code });
   }
   const selected = await selectRunRecord({ page: listed.page, selector, backend,
-    requestBackend: performBackendProfileRequest, retry: (agentId) => ["wait", agentId] });
-  if (selected.error) invalid(selected.error.message + " " + selected.error.candidates.map((run) => run.agentId).join(", "));
+    requestBackend: performBackendProfileRequest, retry: (agentId) => ["wait", agentId],
+    listAfter: (cursor) => listRuns({ backend, cursor, deadlineMs }) });
+  if (selected.error) {
+    const candidates = selected.error.candidates ?? [];
+    const show = shortIds(candidates.map((run) => run.agentId));
+    invalid([selected.error.message, candidates.map((run) => show(run.agentId)).join(", ")].filter(Boolean).join(" "));
+  }
   return selected.run;
 }
 

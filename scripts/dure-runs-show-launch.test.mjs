@@ -67,9 +67,11 @@ describe("dure runs show says how far a launch got", () => {
       NO_RUNTIME,
       "Launch: retry_required at structured_launch",
       "Error: codex_app_server_credential_unavailable",
-      `Operation: ${f.entry.operationId}`,
-      `ID: ${f.entry.agentId}`,
+      // One short ID (#2924): the operation has the Agent's random part.
+      "ID: 01234567",
     ]);
+    expect(f.entry).toMatchObject({ operationId: "spawn-0123456789abcdef0123456789abcdef",
+      agentId: "agent-0123456789abcdef0123456789abcdef" });
     expect(commands(text)).toEqual([]);
   });
 
@@ -123,7 +125,7 @@ describe("dure runs show says how far a launch got", () => {
     lost.recovery = { kind: "inspect_before_retry", attempt: 1, inputs: conflicted.recovery.inputs };
     const report = await shown(lost).collect();
     expect(report.launch).toEqual({ state: "inspect_before_retry", stage: "worktree", error: null });
-    expect(formatRunsCommand(report)).toContain("Launch: inspect_before_retry at worktree\nOperation: ");
+    expect(formatRunsCommand(report)).toContain("Launch: inspect_before_retry at worktree\nID: 01234567");
   });
 
   it("names the first uncompleted stage of a launch that failed for good", async () => {

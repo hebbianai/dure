@@ -1,6 +1,7 @@
 import { readAgentRegistryFile } from "./agent-registry-file.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { paneAgentIds, parseClientPresentation } from "./client-presentation-state.mjs";
+import { beginsWith, idBeginning } from "./short-id.mjs";
 
 export function agentDisplayName(agent) {
   const displayName = typeof agent?.displayName === "string" ? agent.displayName.trim() : "";
@@ -31,13 +32,15 @@ function agentsCalled(agents, name) {
 }
 
 /** The registered Agents a query selects: an exact Agent ID, such as the
- * sender an inbox message names, before a name, project/name, Session ID and
- * then the ID of a saved pane that shows the Agent, mounted in a window or not.
- * Names select a presentation record, not runtime identity or liveness.
- * With `callerSessionId`, a name that several Agents share selects the one
- * in the caller's own project when exactly one there has it, as if the
- * caller had written project/name. The caller is the one registered Agent
- * whose Session that is; otherwise every match stays. */
+ * sender an inbox message names, before a name, project/name, Session ID, the
+ * ID of a saved pane that shows the Agent, mounted in a window or not, and
+ * last the beginning of an Agent or Session ID (short-id.mjs), so that a name
+ * that looks like one still wins. Names select a presentation record, not
+ * runtime identity or liveness. With `callerSessionId`, a name that several
+ * Agents share selects the one in the caller's own project when exactly one
+ * there has it, as if the caller had written project/name. The caller is the
+ * one registered Agent whose Session that is; otherwise every match stays,
+ * and a beginning that fits several always keeps them all. */
 export function matchingAgents(registry, query, { callerSessionId } = {}) {
   if (!query || !Array.isArray(registry?.agents)) return [];
   const byId = registry.agents.filter((agent) => agent.id === query);
@@ -56,6 +59,11 @@ export function matchingAgents(registry, query, { callerSessionId } = {}) {
   if (matches.length === 0) {
     const shown = paneAgentIds(parseClientPresentation(registry.clientPresentation), query);
     matches = registry.agents.filter((agent) => shown.has(agent.id));
+  }
+  if (matches.length === 0) {
+    const beginning = idBeginning(query);
+    return beginning ? registry.agents.filter((agent) =>
+      beginsWith(agent.id, beginning) || beginsWith(agent.sessionId, beginning)) : [];
   }
   return inCallerProject(registry, matches, callerSessionId);
 }

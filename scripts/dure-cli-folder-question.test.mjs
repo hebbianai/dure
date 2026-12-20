@@ -4,7 +4,7 @@ import { formatAllBackendsSessionQuery } from "../cli/lib/session-query-all-back
 import { formatSessionQuery } from "../cli/lib/session-query.mjs";
 import { succeededNativeReceipt, trustGatedNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
-const ACTIVITY = 8;
+const ACTIVITY = 7;
 
 /** The record of a Run whose brief the Host holds behind the question. */
 function gatedReceipt() {
