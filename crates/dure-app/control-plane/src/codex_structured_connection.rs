@@ -158,12 +158,13 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         }
         // The backend pages this thread's older history from the same home: the
         // credential profile's, or the provider's default. A stop of a login
-        // left behind reads none: the default home is another login's.
+        // left behind reads its own folder only: the default home is another
+        // login's.
         let provider_home = match login {
             AttachLogin::Serves { home } => home
                 .map(Path::to_path_buf)
                 .or_else(|| provider_state_directory(&binding.provider_id, None)),
-            AttachLogin::StopsOnly => None,
+            AttachLogin::StopsOnly { home } => Some(home.to_path_buf()),
         };
         let bridge = Arc::new(
             CodexTimelineBridge::new(

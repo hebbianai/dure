@@ -1145,7 +1145,7 @@ where
                 .selected_settings(binding)
                 .await
                 .map_err(Error::retaining_source)?;
-            let probe = match self
+            let probe = self
                 .launch_once(
                     binding.clone(),
                     &settings,
@@ -1154,21 +1154,13 @@ where
                     None,
                     None,
                 )
-                .await
-            {
-                // Recovery leaves a Chat whose own login failed unattached,
-                // for a switch to take it on (agent_runtime_recovery). A
-                // switch to another login stops its driver without that
-                // login (#2662). Any other stop keeps the source: the Chat
-                // would start on that login again.
-                Err(error)
-                    if error.kind.is_login_failure()
-                        && next_login.is_some_and(|next| *next != binding.execution_profile) =>
-                {
-                    return self.stop_left_login_source(binding, &settings, error).await;
+                .await;
+            if let Err(error) = &probe {
+                if let Some(home) = self.left_login_home(binding, error, next_login).await {
+                    return self.stop_left_login_source(binding, &settings, &home).await;
                 }
-                probe => probe.map_err(Error::retaining_source)?,
-            };
+            }
+            let probe = probe.map_err(Error::retaining_source)?;
             let launched = match probe {
                 ManagedLaunchOutcome::Ready(launched) => *launched,
                 ManagedLaunchOutcome::RetiredExact => {
@@ -1269,6 +1261,30 @@ where
         stop_selected_source_exact(&self.configuration, descriptor).await
     }
 
+    /// The folder of `binding`'s own login when a switch to `next_login`
+    /// may stop its driver without that login, which failed with `error`
+    /// (#2662). Recovery leaves such a Chat unattached for a switch to take
+    /// on (agent_runtime_recovery). Only a switch to another login may: any
+    /// other stop would start the Chat on that login again. And only while
+    /// the login's folder is in place: the provider keeps the conversation's
+    /// history there, so without it no login can continue the conversation,
+    /// and the running driver is its only live copy.
+    async fn left_login_home(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        error: &Error,
+        next_login: Option<&AgentExecutionProfileV1>,
+    ) -> Option<PathBuf> {
+        if !error.kind.is_login_failure()
+            || !next_login.is_some_and(|next| *next != binding.execution_profile)
+        {
+            return None;
+        }
+        self.credential_profiles
+            .registered_folder(&binding.provider_id, &binding.execution_profile)
+            .await
+    }
+
     /// Stops the driver of a source whose own login failed, for a switch
     /// that leaves that login behind (#2662). Its Hmux session names the
     /// driver, whatever login it runs on, so this attaches without the login
@@ -1276,16 +1292,13 @@ where
     /// Chat's runtime: it is not registered, put in the slot or watched, so
     /// no turn or queued prompt reaches it, and the slot stays locked and
     /// empty until this is done. A stop that doesn't happen lets go of it,
-    /// and the provider runs on, unattached, as it was. When the attach
-    /// fails, the source stays as `login_failure` left it, and that is the
-    /// answer: Codex can't resume a thread whose account folder is gone,
-    /// and no other login can either, so that driver is the conversation's
-    /// only live copy.
+    /// and the provider runs on, unattached, as it was. `home` is the
+    /// login's own folder.
     async fn stop_left_login_source(
         &self,
         binding: &AgentInteractionBindingV1,
         settings: &ProviderTurnSettings,
-        login_failure: Error,
+        home: &Path,
     ) -> Result<StoppedManagedRuntime, Error> {
         let slot = self.slot(binding).await;
         let active = slot.lock().await;
@@ -1294,7 +1307,7 @@ where
         }
         let files = runtime_files(&self.configuration, binding)?;
         let attached = self
-            .attach_only_to_stop(binding, settings, &files, login_failure)
+            .attach_only_to_stop(binding, settings, &files, home)
             .await
             .map_err(Error::retaining_source)?;
         let stopped = match attached {
@@ -1338,15 +1351,14 @@ where
     }
 
     /// Attaches to `binding`'s driver only to stop it
-    /// ([`AttachLogin::StopsOnly`]), with what it runs on now: `None` when
-    /// none runs, so nothing needs stopping. A provider that refuses the
-    /// attach answers with `login_failure`.
+    /// ([`AttachLogin::StopsOnly`] on the login's folder `home`), with what
+    /// it runs on now: `None` when none runs, so nothing needs stopping.
     async fn attach_only_to_stop(
         &self,
         binding: &AgentInteractionBindingV1,
         settings: &ProviderTurnSettings,
         files: &RuntimeFiles,
-        login_failure: Error,
+        home: &Path,
     ) -> Result<Option<(SessionDescriptor, AttachedProviderConnection)>, Error> {
         let (workspace_id, cwd) = self.runtime_place(binding, true, None).await?;
         let descriptor = match reconcile_existing_managed_connection_driver(
@@ -1381,12 +1393,11 @@ where
                 binding,
                 &files.endpoint,
                 &cwd,
-                AttachLogin::StopsOnly,
+                AttachLogin::StopsOnly { home },
                 settings,
                 Arc::clone(&self.conversation_service),
             )
-            .await
-            .map_err(|_| login_failure)?;
+            .await?;
         Ok(Some((descriptor, attached)))
     }
 

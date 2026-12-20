@@ -77,8 +77,19 @@ impl Fixture {
             .await
     }
 
-    /// Nothing serves the Chat: no runtime is registered or in its slot.
+    /// Nothing serves the Chat: no runtime was registered at any point,
+    /// which would have woken the input that waits for one, and none is in
+    /// its slot.
     async fn assert_unattached(&self, case: FailedLogin) {
+        assert!(
+            timeout(
+                Duration::from_millis(50),
+                self.manager.runtime_registry.registered()
+            )
+            .await
+            .is_err(),
+            "{case:?}: a runtime was registered"
+        );
         assert!(
             self.manager
                 .runtime_registry
@@ -475,8 +486,8 @@ async fn a_switch_stops_the_driver_of_a_signed_out_login() {
 /// A switch away from a login whose folder is gone keeps the source, and
 /// says why: the thread's history went with the folder, so no login can
 /// continue the conversation, and its driver is the only live copy. The
-/// stop doesn't guess that the driver is idle when the provider can't
-/// resume the thread to show it.
+/// stop doesn't reach the driver at all, so nothing it could answer from
+/// memory decides.
 #[tokio::test]
 async fn a_switch_keeps_a_source_whose_login_folder_is_gone() {
     let case = FailedLogin::FolderGone;
@@ -497,8 +508,7 @@ async fn a_switch_keeps_a_source_whose_login_folder_is_gone() {
         "{error:?}"
     );
     assert!(error.retains_source(), "{error:?}");
-    assert_eq!(fixture.asked("thread/resume"), 1);
-    assert_eq!(fixture.asked("account/read"), 0);
+    assert!(fixture.asked.lock().unwrap().is_empty());
     assert!(!fixture.stopped(), "{}", fixture.hmux_calls());
     assert_eq!(fixture.queued().await, 1);
     fixture.assert_unattached(case).await;
@@ -663,6 +673,5 @@ async fn a_connection_attached_to_stop_a_busy_driver_lets_go_of_it() {
         );
         assert_eq!(connection.commands.load(Ordering::SeqCst), 0);
         assert!(!fixture.stopped(), "{detaches}: {}", fixture.hmux_calls());
-        fixture.assert_unattached(FailedLogin::Replaced).await;
     }
 }

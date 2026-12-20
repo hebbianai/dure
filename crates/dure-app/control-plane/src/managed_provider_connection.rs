@@ -60,10 +60,11 @@ pub(crate) enum AttachLogin<'a> {
     /// own default home).
     Serves { home: Option<&'a Path> },
     /// The connection only stops a provider whose login a switch leaves
-    /// behind because it failed (#2662). It asks nothing of that login,
-    /// records no ready session for it and lets no other home stand in for
-    /// it: it reads only whether a turn runs and the history up to there.
-    StopsOnly,
+    /// behind because it failed (#2662). It asks nothing of that login and
+    /// records no ready session for it: it reads only whether a turn runs
+    /// and the history up to there, from the login's own folder `home`,
+    /// which no other home stands in for.
+    StopsOnly { home: &'a Path },
 }
 
 pub(crate) struct AttachedProviderConnection {
