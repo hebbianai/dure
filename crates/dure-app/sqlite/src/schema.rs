@@ -840,6 +840,9 @@ CREATE TABLE IF NOT EXISTS agent_checkpoint_binding_authorities (
 )
 "#;
 
+// Nothing reads or writes agent_checkpoints or agent_checkpoint_receipts since
+// #3019. They stay because a Stable backend on store 88 or older still reads
+// them; a store step drops them once Stable's oldest reader is past 89.
 const CREATE_AGENT_CHECKPOINTS: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_checkpoints (
     agent_id TEXT PRIMARY KEY REFERENCES agents(agent_id) ON DELETE CASCADE,
@@ -866,13 +869,6 @@ CREATE TABLE IF NOT EXISTS agent_checkpoint_receipts (
     result_updated_at_ms INTEGER NOT NULL CHECK (result_updated_at_ms >= 0)
 )
 "#;
-
-/// The checkpoint texts and their receipts, which no operation reads or writes
-/// any more (#2833). Agents' bindings stay.
-const DROP_AGENT_CHECKPOINTS: [&str; 2] = [
-    "DROP TABLE IF EXISTS agent_checkpoint_receipts",
-    "DROP TABLE IF EXISTS agent_checkpoints",
-];
 
 const CREATE_CLIENT_VIEW_AUTHORITIES: &str = r#"
 CREATE TABLE IF NOT EXISTS client_view_authorities (
@@ -2158,6 +2154,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_PLUGIN_APPLY_RECEIPTS,
     CREATE_PLUGIN_NATIVE_OWNERSHIP_EVENTS,
     CREATE_PLUGIN_NATIVE_OWNERSHIP,
+    CREATE_AGENT_CHECKPOINTS,
+    CREATE_AGENT_CHECKPOINT_RECEIPTS,
     CREATE_PLUGIN_NATIVE_TARGET_BINDINGS,
     CREATE_AGENT_CHECKPOINT_BINDING_AUTHORITIES,
     CREATE_CLIENT_VIEW_AUTHORITIES,
@@ -3800,18 +3798,6 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     88,
                     &crate::remote_servers::CREATE_ALL,
                     "migrate_v87_to_v88",
-                )
-                .await?;
-            }
-            88 => {
-                migrate_schema(
-                    pool,
-                    &mut backup,
-                    metadata.migration,
-                    88,
-                    89,
-                    &DROP_AGENT_CHECKPOINTS,
-                    "migrate_v88_to_v89",
                 )
                 .await?;
             }
