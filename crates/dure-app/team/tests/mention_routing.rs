@@ -1206,6 +1206,40 @@ fn a_delivery_that_waits_for_a_turn_to_end_is_held_then_taken() {
     assert_eq!(state_of(&world, seq), DeliveryState::Taken);
 }
 
+/// A message deleted while its delivery waits for the agent's turn to end
+/// is not given to the agent: what waited is let go unread, and the host
+/// hears that it was dropped.
+#[test]
+fn a_delivery_whose_message_is_deleted_while_it_waits_is_dropped() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    world.turn_starts("prn-mina", "lead", TurnCause::Owner);
+    let seq = world.post("prn-theo", "design", None, "lead, a question", &[&lead]);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    assert_eq!(state_of(&world, seq), DeliveryState::Held);
+    let delete = Command::Delete {
+        conversation: conversation("design"),
+        seq,
+        signed: None,
+    };
+    world.run("prn-theo", delete).expect("deleted");
+    // The home learns it: a home on the host's own backend from the host's
+    // record.
+    let id = world
+        .host
+        .deliveries()
+        .find(|delivery| delivery.seq == seq)
+        .expect("made")
+        .id
+        .clone();
+    world.mina_home.withdraw(id);
+
+    let moved = world.turn_ends("prn-mina", "lead");
+    assert!(moved.inbox.is_empty(), "{moved:?}");
+    assert_eq!(state_of(&world, seq), DeliveryState::Dropped);
+}
+
 #[test]
 fn a_delivery_that_waited_and_was_let_go_is_reported_as_dropped() {
     let Design {

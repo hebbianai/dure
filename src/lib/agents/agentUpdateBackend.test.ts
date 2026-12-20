@@ -42,6 +42,7 @@ const candidate = {
 	sessionId: "session-1",
 	name: "docs",
 	fromVersion: "0.2.142",
+	toVersion: "0.2.150",
 };
 const routeAuthority = { profileId: "local" };
 

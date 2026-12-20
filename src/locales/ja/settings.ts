@@ -380,6 +380,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.removals.code.stopText": "このコンピューターでは使えないままです。{servers} はこのコードを引き続き受け入れる可能性があり、Dure がそこで取り消しを再び試みることはありません。",
 	"settings.mobile.removals.code.stopTextMore": "このコンピューターでは使えないままです。{servers} とほかのサーバーはこのコードを引き続き受け入れる可能性があり、Dure がそこで取り消しを再び試みることはありません。",
 	"settings.mobile.removals.code.stopTextUnsure": "このコンピューターでは使えないままです。このコードを引き続き受け入れるサーバーがある可能性があり、Dure が取り消しを再び試みることはありません。",
+	"settings.mobile.removals.connections": "{servers} への接続がまだ続いている可能性があります。確実に切断するには、サーバーを再起動するか、サーバー側で SSH 接続を終了してください。",
 	"settings.mobile.removals.gone": "まだ受け入れる可能性があるものの、Dure からバックエンドが削除されたため再試行できないサーバー: {servers}。",
 	"settings.mobile.removals.unsureToo": "ほかのサーバーはまだ確認できていません。",
 	"settings.mobile.removals.unsaved": "保存できませんでした。保存できる前に Dure を終了すると、再試行は止まり、このコンピューターに再び接続できるようになる可能性があります。",

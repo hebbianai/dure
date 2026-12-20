@@ -1108,8 +1108,14 @@ describe("Run account switching", () => {
       "Dure goes on with it by itself; dure runtime get AGENT shows when it is done."],
     ["source_stopped", undefined, "A runtime change (operation operation-1) is starting this Agent's new session."],
     ["target_started", undefined, "A runtime change (operation operation-1) is recording this Agent's new session."],
-    // A hibernated Agent waits for a wake, not for a change to finish.
+    // A woken Agent is starting again: it runs once that ends.
     ["source_stopped", { state: "requested" },
+      "This Agent is restarting (operation operation-1) and goes on by itself. Try again in a few seconds"],
+    // Update agents' one request stops it and starts it again.
+    ["admitted", { state: "wake_after_stop" },
+      "This Agent is restarting (operation operation-1) and goes on by itself. Try again in a few seconds"],
+    // A hibernated Agent waits for a wake, not for a change to finish.
+    ["source_stopped", { state: "waiting" },
       "A runtime transition is in progress (operation operation-1, stage source_stopped)."],
   ])("names what a switch refused during a %s change waits for", async (stage, deferredTarget, reason) => {
     const f = accountFixture();

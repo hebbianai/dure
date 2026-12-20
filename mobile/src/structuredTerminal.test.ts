@@ -26,6 +26,7 @@ import {
   encodeTerminalStateRecord,
 } from "@/lib/terminal/protocol/terminalStateProtocol";
 import {
+  inputReceiptRecord,
   resizeAppliedReceiptRecord,
   resizeFailureReceiptRecord,
   resizeRefusedReceiptRecord,
@@ -516,6 +517,30 @@ describe("mobile structured terminal", () => {
     expect(host.querySelector<HTMLElement>(".structured-terminal__notice")?.hidden).toBe(true);
     surface.dispose();
   });
+
+  it.each([["mobile-epoch", false], ["another-epoch", true]] as const)(
+    "checks the last input receipt from %s at disconnect", async (epoch, pending) => {
+      const failures: boolean[] = [];
+      let reads = 0;
+      let deliver!: (record: ArrayBuffer) => void;
+      const { surface, sent, host } = mountScripted([], {
+        onUnavailable: (_, __, unconfirmed) => failures.push(unconfirmed),
+      }, {
+        next: async () => {
+          if (++reads === 1) return viewportRecord().buffer as ArrayBuffer;
+          if (reads === 2) return new Promise(resolve => { deliver = resolve; });
+          throw new Error("closed");
+        },
+      });
+      try {
+        await vi.waitFor(() => expect(sent).toHaveLength(1));
+        surface.sendText("once");
+        await vi.waitFor(() => expect(sent).toHaveLength(2));
+        deliver(inputReceiptRecord(2n, epoch).buffer as ArrayBuffer);
+        await vi.waitFor(() => expect(failures).toEqual([pending]));
+      } finally { surface.dispose(); host.remove(); }
+    },
+  );
 
   it("reports a close the client may reconnect from as a lost connection, in a sentence", async () => {
     const failures: [string, boolean][] = [];

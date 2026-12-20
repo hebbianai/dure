@@ -577,12 +577,6 @@ describe("remote managed credential switch", () => {
 	});
 
 	it("rehosts an old remote build without changing conversation or credential locus", async () => {
-		const idleReplacementGuard = {
-			runtimeRevision: "10",
-			outputSequence: "10",
-			providerId: "codex" as const,
-			conversationId: "conversation-exact",
-		};
 		mocks.rehost.mockResolvedValueOnce({
 			...replacementReceipt(),
 			launchReference: "codex-source",
@@ -600,9 +594,7 @@ describe("remote managed credential switch", () => {
 			),
 		}));
 		await expect(
-			requestRemoteManagedBuildRehost("agent-1", "agent:agent-1", {
-				idleReplacementGuard,
-			}),
+			requestRemoteManagedBuildRehost("agent-1", "agent:agent-1"),
 		).resolves.toEqual({ conversationId: "conversation-exact" });
 		expect(mocks.rehost).toHaveBeenCalledWith(
 			expect.objectContaining({ launchFeatures: ["experimental_code_mode"] }),
@@ -610,12 +602,13 @@ describe("remote managed credential switch", () => {
 
 		expect(mocks.rehost).toHaveBeenCalledWith(
 			expect.objectContaining({
-				operationId: expect.stringMatching(/^remote_rehost_[0-9a-f]{16}$/),
+				// The seed keeps the empty slots a retired idle guard filled, so an
+				// operation a remote journal already holds keeps its ID.
+				operationId: "remote_rehost_3b398e5b15eb2497",
 				sourceSessionId: "session-source",
 				sourceFence,
 				targetCredentialId: "credential-source",
 				targetCredentialProfileDirectory: ".dure/accounts/codex-source",
-				idleReplacementGuard,
 				sourceOwnerId: "window:main:desktop:desktop-1:pane:agent:agent-1",
 			}),
 		);
@@ -647,9 +640,6 @@ describe("remote managed credential switch", () => {
 				sourceOwnerId: "window:main:desktop:desktop-1:pane:agent:agent-1",
 				expectedTargetBuildId: "build-confirmed",
 			}),
-		);
-		expect(mocks.rehost.mock.calls[0]?.[0]).not.toHaveProperty(
-			"idleReplacementGuard",
 		);
 	});
 

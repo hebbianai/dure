@@ -552,6 +552,8 @@ export interface Removal {
 	/** The servers that may still let it in, once they were asked. `gone`: its
 	 *  backend was removed from Dure, so it can't be asked again. */
 	left: { name: string; failure: string; gone: boolean }[];
+	/** The key was removed but the server could not confirm the connection ended. */
+	connections?: string[];
 	/** Why the app can't say which servers hold its keys. */
 	unsure: string | null;
 	/** False while the removal here or what is left to do could not be saved. */

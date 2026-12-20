@@ -11,6 +11,7 @@ use rusqlite::{Connection, params};
 
 use crate::agent;
 use crate::error::StoreError;
+use crate::home;
 use crate::member;
 use crate::row::{self, bound};
 use crate::statement as sql;
@@ -275,7 +276,8 @@ impl Writer<'_> {
         let signed = signed.map(row::json).transpose()?;
         let values = params![conversation.as_str(), bound(seq), deleted_at_ms, signed];
         sql::DELETE_MESSAGE.write_one(self.connection, values)?;
-        agent::forget_text(self.connection, conversation, seq)
+        agent::forget_text(self.connection, conversation, seq)?;
+        home::forget_text(self.connection, conversation, seq)
     }
 
     /// Appends what happened, and drops what no watcher goes on from any more.

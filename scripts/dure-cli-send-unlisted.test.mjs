@@ -108,6 +108,17 @@ describe("dure send to an Agent that only its backend names", () => {
     expect(sendExactSession).toHaveBeenCalledWith("session-app", "hello", expect.objectContaining({ workspace: "workspace-app" }));
   });
 
+  it("sends nothing to an Agent that is restarting, and says to try again in a few seconds", async () => {
+    const restarting = { interactionProfile: "native_cli", state: "restarting" };
+    const { refusal: refused, sendExactSession, f } = await unlisted("worker", [],
+      headless({ agents: { "agent-term": restarting } }));
+    expect(refused).toBe("worker has no running chat or terminal on this backend (transitioning:source_stopped). " +
+      "Nothing was sent. This Agent is restarting (operation sleep-1) and goes on by itself. " +
+      "Try again in a few seconds; dure runtime get agent-term shows when it runs.");
+    expect(sendExactSession).not.toHaveBeenCalled();
+    expect(f.writes()).toEqual([]);
+  });
+
   it("writes to a Session bound to a terminal Agent, which is the Session it runs in", async () => {
     const { agent, sendExactSession } = await unlisted("session-term", [], headless({ owners: { "session-term": ["agent-term"] } }));
     expect(agent.id).toBe("agent-term");
@@ -169,8 +180,8 @@ describe("dure send to a Chat agent whose runtime is dormant", () => {
     ["refuses it and it stays dormant", refusal("recovering"), asleep,
       `(recovering). Nothing was sent. Wake it with ${wakeChatty}, then send again.`],
     ["answers with a runtime still starting", starting, starting,
-      "(transitioning:target_starting). Nothing was sent. A runtime transition is in progress (operation sleep-1, " +
-      "stage target_starting). Inspect it with dure runtime get agent-chat before another action."],
+      "(transitioning:target_starting). Nothing was sent. This Agent is restarting (operation sleep-1) and goes " +
+      "on by itself. Try again in a few seconds; dure runtime get agent-chat shows when it runs."],
     ["fails to start its provider", refusal("agent_runtime_repair_required"), unrepaired,
       "(agent_runtime_repair_required). Nothing was sent. A runtime change, such as an account switch, did not start " +
       "its provider (operation sleep-1), so nothing is running. Preview restarting this Agent as it was before that " +
