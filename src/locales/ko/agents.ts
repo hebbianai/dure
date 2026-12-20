@@ -624,6 +624,8 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.noCommit": "이 저장소에는 아직 커밋이 없어 에이전트용 워크트리를 만들 수 없습니다.",
 	"agents.quickDispatch.projectGone": "이 프로젝트는 더 이상 Dure에 없습니다.",
 	"agents.quickDispatch.useFullDialog": "이 설정으로는 새 에이전트에서 시작할 수 없습니다. 전체 대화상자를 사용하세요.",
+	"agents.quickDispatch.claudeChanged": "{host}의 Claude 프로그램이 Dure가 설치한 뒤에 바뀌어서 실행하지 않습니다. 그 컴퓨터에서 이 폴더를 지우고 다시 시도하면 Dure가 프로그램을 다시 내려받습니다: {folder}",
+	"agents.quickDispatch.claudeChangedHere": "Claude 프로그램이 Dure가 설치한 뒤에 바뀌어서 실행하지 않습니다. 이 폴더를 지우고 다시 시도하면 Dure가 프로그램을 다시 내려받습니다: {folder}",
 	"agents.quickDispatch.claudeRoom": "Claude 채팅 런타임에는 {host}의 홈 폴더에 {needed} MB가 필요한데, {free} MB만 남아 있습니다.",
 	"agents.quickDispatch.claudeRoomHere": "Claude 채팅 런타임에는 홈 폴더에 {needed} MB가 필요한데, {free} MB만 남아 있습니다.",
 	"agents.quickDispatch.unreachableHere": "이 컴퓨터의 Dure 백엔드에 연결할 수 없습니다.",

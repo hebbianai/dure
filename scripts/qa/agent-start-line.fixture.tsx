@@ -5,7 +5,8 @@
 // worktree; `first-chat` a Claude Chat after ten seconds; `server` the same on
 // an SSH Host with a long name; `several` three at once; `list` one while other
 // agents are in the list, its line closed; `room` one refused for want of room;
-// `late` one that failed after minutes, beside the next start. `?lang=ko` reads
+// `changed` one refused because Claude's program there was changed, and
+// `changed-here` the same on this computer; `late` one that failed after minutes, beside the next start. `?lang=ko` reads
 // it in Korean.
 import { createRoot } from "react-dom/client";
 import { QuickDispatchNotices } from "@/components/agents/quickDispatch/QuickDispatchNotices";
@@ -61,6 +62,14 @@ async function fail(over: Partial<NewQuickDispatchIntent>, cause: unknown, code:
 	await failQuickDispatchIntent(intentId, { code, message, atMs: Date.now() });
 }
 
+/** A start that a backend refused with `code`, and `detail` as its one line. */
+const refuse = (over: Partial<NewQuickDispatchIntent>, code: string, detail: string) =>
+	fail(over, Object.assign(new Error(code), { details: { errorCode: code, detail } }), code);
+
+// As claude-runtime-provision.mjs words it.
+const changedProgram = (home: string, target: string) =>
+	`Claude's program was changed after Dure installed it, so Dure doesn't run it. Delete the folder ${home}/.dure/runtimes/claude-code/sdk-0.3.346/cli-2.1.346/${target} on this host and start the chat again: Dure then downloads the program again.`;
+
 const SCENES: Record<string, () => Promise<unknown>> = {
 	starting: () => beginQuickDispatchIntent(request()),
 	worktree: () => beginQuickDispatchIntent(request({ useWorktree: true })),
@@ -72,11 +81,14 @@ const SCENES: Record<string, () => Promise<unknown>> = {
 		await beginQuickDispatchIntent(request({ providerId: "codex" }));
 	},
 	list: () => ago(1, () => beginQuickDispatchIntent(request(onServer))),
-	room: () => {
-		const code = "claude_conversation_runtime_no_room";
-		const detail = "Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free.";
-		return fail(onServer, Object.assign(new Error(code), { details: { errorCode: code, detail } }), code);
-	},
+	room: () =>
+		refuse(
+			onServer,
+			"claude_conversation_runtime_no_room",
+			"Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free.",
+		),
+	changed: () => refuse(onServer, "claude_conversation_runtime_changed", changedProgram("/home/dev", "linux-x64-gnu")),
+	"changed-here": () => refuse({}, "claude_conversation_runtime_changed", changedProgram("/Users/kim", "darwin-arm64")),
 	late: async () => {
 		const code = "agent_run_outcome_unknown";
 		// As src/lib/ipc/dureAgentRun.ts throws it when the server goes away.

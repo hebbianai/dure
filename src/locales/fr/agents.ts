@@ -624,6 +624,8 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.noCommit": "Ce dépôt n'a pas encore de commit : aucun worktree ne peut être créé pour l'agent.",
 	"agents.quickDispatch.projectGone": "Le projet n'est plus dans Dure.",
 	"agents.quickDispatch.useFullDialog": "Nouvel agent ne peut pas démarrer cet agent avec ces réglages. Utilisez la boîte de dialogue complète.",
+	"agents.quickDispatch.claudeChanged": "Le programme de Claude sur {host} a été modifié après son installation par Dure, qui ne l'exécute donc pas. Supprimez-y ce dossier et réessayez ; Dure téléchargera de nouveau le programme : {folder}",
+	"agents.quickDispatch.claudeChangedHere": "Le programme de Claude a été modifié après son installation par Dure, qui ne l'exécute donc pas. Supprimez ce dossier et réessayez ; Dure téléchargera de nouveau le programme : {folder}",
 	"agents.quickDispatch.claudeRoom": "Le moteur de chat de Claude a besoin de {needed} Mo dans le dossier personnel sur {host}, mais seulement {free} Mo sont libres.",
 	"agents.quickDispatch.claudeRoomHere": "Le moteur de chat de Claude a besoin de {needed} Mo dans votre dossier personnel, mais seulement {free} Mo sont libres.",
 	"agents.quickDispatch.unreachableHere": "Le backend Dure de cet ordinateur est injoignable.",

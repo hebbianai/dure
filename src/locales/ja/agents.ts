@@ -625,6 +625,8 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.noCommit": "このリポジトリにはまだコミットがないため、エージェント用のワークツリーを作成できません。",
 	"agents.quickDispatch.projectGone": "このプロジェクトはもう Dure にありません。",
 	"agents.quickDispatch.useFullDialog": "この設定では新しいエージェントから起動できません。完全なダイアログを使ってください。",
+	"agents.quickDispatch.claudeChanged": "{host} の Claude のプログラムは、Dure がインストールした後に変更されたため、実行しません。そのコンピューターでこのフォルダーを削除してもう一度お試しください。Dure がプログラムを再度ダウンロードします: {folder}",
+	"agents.quickDispatch.claudeChangedHere": "Claude のプログラムは、Dure がインストールした後に変更されたため、実行しません。このフォルダーを削除してもう一度お試しください。Dure がプログラムを再度ダウンロードします: {folder}",
 	"agents.quickDispatch.claudeRoom": "Claude のチャットランタイムには {host} のホームフォルダーに {needed} MB が必要ですが、空きは {free} MB です。",
 	"agents.quickDispatch.claudeRoomHere": "Claude のチャットランタイムにはホームフォルダーに {needed} MB が必要ですが、空きは {free} MB です。",
 	"agents.quickDispatch.unreachableHere": "このコンピューターの Dure バックエンドに接続できません。",

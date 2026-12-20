@@ -3,6 +3,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 
 import {
+	claudeRuntimeFolder,
 	installClaudeRuntimeArtifact,
 	resolveClaudeRuntimeArtifact,
 } from "./claude-runtime-artifact.mjs";
@@ -214,26 +215,21 @@ function removeLeftovers(runtimeRoot) {
 	}
 }
 
+/** An installed program that isn't the one its manifest names stays where it is
+ * and is never run. Without its folder, the next chat downloads it again. */
+const changedProgram = (tuple) =>
+	`Claude's program was changed after Dure installed it, so Dure doesn't run it. Delete the folder ${claudeRuntimeFolder(tuple)} on this host and start the chat again: Dure then downloads the program again.`;
+
 const INSTALL_WORDS = Object.freeze({
-	source_version_mismatch: "Claude's chat runtime was downloaded, but it doesn't run on this host.",
+	executable_digest_mismatch: changedProgram,
+	executable_unsafe: changedProgram,
+	source_version_mismatch: () =>
+		"Claude's chat runtime was downloaded, but it doesn't run on this host.",
 });
 
 /** The pinned runtime of this host, downloaded first where it isn't there yet.
  * An error says why in `reason` and, for the person, in `detail`. */
 export async function ensureClaudeRuntimeArtifact(configuration, dependencies = {}) {
-	try {
-		return await provisionedArtifact(configuration, dependencies);
-	} catch (error) {
-		if (typeof error?.reason === "string" && Object.isExtensible(error)) {
-			error.detail ??=
-				INSTALL_WORDS[error.reason] ??
-				`Claude's chat runtime could not be installed on this host (${error.reason}).`;
-		}
-		throw error;
-	}
-}
-
-async function provisionedArtifact(configuration, dependencies) {
 	const tuple = {
 		claudeCodeVersion: configuration.claudeCodeVersion,
 		runtimeRoot: configuration.runtimeRoot,
@@ -241,12 +237,25 @@ async function provisionedArtifact(configuration, dependencies) {
 		target: configuration.runtimeSource.target,
 	};
 	try {
+		return await provisionedArtifact(tuple, configuration.runtimeSource, dependencies);
+	} catch (error) {
+		if (typeof error?.reason === "string" && Object.isExtensible(error)) {
+			error.detail ??=
+				INSTALL_WORDS[error.reason]?.(tuple) ??
+				`Claude's chat runtime could not be installed on this host (${error.reason}).`;
+		}
+		throw error;
+	}
+}
+
+async function provisionedArtifact(tuple, runtimeSource, dependencies) {
+	try {
 		return await resolveClaudeRuntimeArtifact(tuple);
 	} catch (error) {
 		if (error?.reason !== "artifact_unavailable") throw error;
 	}
 
-	const { runtimeSource, runtimeRoot, sdkVersion } = configuration;
+	const { runtimeRoot, sdkVersion } = tuple;
 	const readRoom = dependencies.readRoom ?? claudeRuntimeRoom;
 	const room = () => readRoom({ executableSize: runtimeSource.executableSize, runtimeRoot });
 	removeLeftovers(runtimeRoot);

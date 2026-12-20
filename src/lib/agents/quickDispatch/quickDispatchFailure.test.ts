@@ -21,6 +21,23 @@ describe("what a person reads about a start that failed", () => {
 		);
 	});
 
+	it("names the folder to delete for a program of Claude's that was changed", () => {
+		const folder = "/Users/kim/My Dure/runtimes/claude-code/sdk-0.3.346/cli-2.1.346/darwin-arm64";
+		const changed = (detail: unknown) => refused(detail, "claude_conversation_runtime_changed");
+		const said = `Claude's program was changed after Dure installed it, so Dure doesn't run it. Delete the folder ${folder} on this host and start the chat again: Dure then downloads the program again.`;
+
+		expect(quickDispatchFailureMessage(changed(said), null)).toBe(
+			t("agents.quickDispatch.claudeChangedHere", { folder }),
+		);
+		expect(quickDispatchFailureMessage(changed(said), "build-box")).toBe(
+			t("agents.quickDispatch.claudeChanged", { folder, host: "build-box" }),
+		);
+		expect(quickDispatchFailureMessage(changed("Claude's program was changed."), null)).toBe(
+			"Claude's program was changed.",
+		);
+		expect(quickDispatchFailureMessage(changed(undefined), null)).toMatch(/^The agent could not start/);
+	});
+
 	it("is the backend's own line where that says it in other words", () => {
 		const full = "Claude's chat runtime needs 308 MB in this host's home, and it is full.";
 

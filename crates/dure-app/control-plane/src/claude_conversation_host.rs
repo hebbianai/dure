@@ -288,6 +288,15 @@ impl ClaudeConversationHostErrorV1 {
         self.reason == "bind_remote_runtime_provision_no_room"
     }
 
+    /// Claude's installed program is not the one Dure installed; `detail` says what to do.
+    pub fn is_program_changed(&self) -> bool {
+        matches!(
+            self.reason.as_str(),
+            "bind_remote_runtime_executable_digest_mismatch"
+                | "bind_remote_runtime_executable_unsafe"
+        )
+    }
+
     pub fn is_source_busy(&self) -> bool {
         self.kind == ClaudeConversationHostFailureKindV1::SourceBusy
     }
