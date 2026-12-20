@@ -866,16 +866,17 @@ first.
   its list: under a step, a row for each table the step makes and a value
   other than its default for each column it adds. A step that rewrites rows
   from before it says under it what they hold after it
-  (`-- sets table.column = value`, maybe `where table.column = value`), and
+  (`-- sets table.column = value`, maybe `where table.column = value`, or on
+  another table `where other.column = value and other.key = table.key`), and
   one that takes a table or a column away says so (`-- drops table`,
   `-- drops table.column`). The `old_stores` tests build the store at every
   older version from the steps and these rows, open it and name each value
   that doesn't read back as it was or as a later step says, each table or
-  column that held no sample at any version, what a step says it does and
-  doesn't, and a step the rows can't pass, such as a column they can't fill
-  or a CHECK they fail. A step that checks whether a table has a column
-  (`table_column_exists`) also opens a store where the check finds
-  otherwise: one without the column, or with it as the step adds it.
+  column without a sample at the last version the store has it, what a step
+  says it does and doesn't, and a step the rows can't pass, such as a column
+  they can't fill or a CHECK they fail. A step that checks whether a table
+  has a column (`table_column_exists`) also opens a store where the check
+  finds otherwise: one without the column, or with it as the step adds it.
 - The sample rows of a step on main never change either: the stores main made
   hold them. `pnpm store:check` refuses a change to them. New rows, and what a
   new step does to older ones, go under the new step.
