@@ -9,10 +9,13 @@
 // or a change that leaves the hash as it was, needs no refill.
 //
 // The Rust caches of the shared protocol, the phone crate and the Windows
-// compile check compute their keys themselves, also from the toolchains on the
-// runner image. A push refills one when the commits since main's last checked
-// run change its key's files or its step's settings, when main has no copy for
-// one of its systems, or when main's copy is old.
+// compile check compute their keys themselves, also from the toolchain, which
+// rust-toolchain.toml pins. A push refills one when the commits since main's
+// last checked run change its key's files or its step's settings, or when main
+// has no copy for one of its systems. A copy's age alone is no reason: a refill
+// that finds its exact key restores it and saves nothing. A key change from
+// outside those inputs, such as a variable the runner image sets, goes unseen
+// until one of them changes; until then runs restore the older copy.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -23,9 +26,6 @@ export const CACHE_WORKFLOW = ".github/workflows/public-repository.yml";
 
 const git = (cwd, args) =>
   execFileSync("git", args, { cwd, encoding: "utf8", env: withoutLocalGitOverrides(), maxBuffer: 64 * 1024 * 1024 });
-// A Rust cache copy on main this old is refilled even without a change: the
-// runner images' toolchains, which its key also hashes, change weekly.
-export const RUST_CACHE_MAX_AGE_DAYS = 3;
 const digest = (text) => createHash("sha256").update(text).digest("hex").slice(0, 20);
 
 /** git's entries (mode, object and path) for `paths` at `rev`, which every
@@ -124,16 +124,9 @@ export function rustCacheKey(workflowText, family) {
 }
 
 /** Whether a Rust cache needs a refill: the checked range changed what its key
- * covers, or some prefix has no copy on main newer than the age limit. */
-export function rustCacheStale({ caches, prefixes, changed, now = Date.now() }) {
-  const oldest = now - RUST_CACHE_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
-  return (
-    changed ||
-    prefixes.some(
-      (prefix) =>
-        !caches.some((cache) => String(cache?.key ?? "").startsWith(prefix) && Date.parse(cache?.created_at) >= oldest),
-    )
-  );
+ * covers, or some prefix has no copy on main. */
+export function rustCacheStale({ caches, prefixes, changed }) {
+  return changed || prefixes.some((prefix) => !caches.some((cache) => String(cache?.key ?? "").startsWith(prefix)));
 }
 
 /** Reads main's caches; `api(route)` reads GitHub. `lastRun` is the commit of
@@ -142,7 +135,7 @@ export function rustCacheStale({ caches, prefixes, changed, now = Date.now() }) 
  * error, and the others are still read. A hashed cache is then not refilled:
  * the next push looks again. A Rust cache is, because the next push's range
  * would no longer hold the change. */
-export function readMainCaches({ cwd, head, lastRun, repository, api, now = Date.now() }) {
+export function readMainCaches({ cwd, head, lastRun, repository, api }) {
   const workflowText = readFileSync(path.join(cwd, CACHE_WORKFLOW), "utf8");
   const listing = (prefix, name) => {
     const caches = api(
@@ -170,7 +163,7 @@ export function readMainCaches({ cwd, head, lastRun, repository, api, now = Date
         ? git(cwd, ["diff", "--name-only", lastRun, head, "--", ...inputs]).trim() !== "" || earlierStep(rustCache) !== step
         : true;
       const caches = listing(`v0-rust-${rustCache}-`, name);
-      return { name, job, stale: rustCacheStale({ caches, prefixes, changed, now }), changed };
+      return { name, job, stale: rustCacheStale({ caches, prefixes, changed }), changed };
     } catch (error) {
       return { name, job, stale: Boolean(rustCache), error: error.message };
     }
