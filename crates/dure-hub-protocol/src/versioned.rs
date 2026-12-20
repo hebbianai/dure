@@ -11,7 +11,7 @@ use std::io::Read;
 
 /// One kind of document, as this build speaks it.
 pub(crate) struct Document {
-    /// What it is, in an error's words.
+    /// What it is, in an error's words, after "the".
     pub name: &'static str,
     /// The field its version is in.
     pub field: &'static str,
@@ -22,8 +22,8 @@ pub(crate) struct Document {
 
 impl Document {
     /// Read one. Another version is refused by name, before the strict read, so
-    /// a document of another version says "update one side" rather than
-    /// "malformed".
+    /// a document of another version asks for an update rather than reading as
+    /// broken.
     pub(crate) fn read<T: DeserializeOwned, R: Read>(
         &self,
         reader: &mut R,
@@ -87,7 +87,7 @@ impl std::fmt::Display for DocumentError {
             Self::Frame(error) => write!(formatter, "{error}"),
             Self::UnsupportedVersion { document, found } => write!(
                 formatter,
-                "This computer speaks {document} version {found}. Update one side"
+                "Can't read version {found} of the {document}. Update Dure on the phone and the computer."
             ),
         }
     }
@@ -141,7 +141,7 @@ mod tests {
         let other = read(&json!({ "note_version": 3, "words": [] })).unwrap_err();
         assert_eq!(
             other.to_string(),
-            "This computer speaks note version 3. Update one side"
+            "Can't read version 3 of the note. Update Dure on the phone and the computer."
         );
         for (document, said) in [
             (json!({ "text": "hi" }), "Missing version"),
