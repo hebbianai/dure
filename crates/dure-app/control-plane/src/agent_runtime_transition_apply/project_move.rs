@@ -65,6 +65,19 @@ pub(crate) async fn apply(
         }
         existing
     } else {
+        // A source changed since its preview (an account switch, a resume)
+        // is no longer the plan's, and only a new preview describes it: its
+        // re-plan would fail the intent's own check as an invalid request
+        // (#2662).
+        if state
+            .store
+            .agent_runtime_selection(&body.plan.source.agent_id)
+            .await
+            .map_err(store_error)?
+            .is_some_and(|selection| selection != body.plan.source)
+        {
+            return Err("agent_project_move_preview_stale".into());
+        }
         let movement = body.plan.workspace_move.as_ref().unwrap();
         let current = plan(
             state,

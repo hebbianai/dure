@@ -17,6 +17,7 @@ describe("asking for the macOS checks on a pull request", () => {
 
   it("takes the label on the pull request, or the switch on the repository", () => {
     expect(request({})).toBeNull();
+    // `ci: urgent` only marks a fix: it asks for no check.
     expect(request({ labels: ["bug", "ci: urgent"] })).toBeNull();
     expect(request({ labels: ["bug", "CI: macOS"] })).toContain(`"${MACOS_LABEL}"`);
     expect(request({ everywhere: true })).toContain(`"${MACOS_EVERYWHERE_LABEL}"`);

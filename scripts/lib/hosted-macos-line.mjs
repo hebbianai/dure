@@ -98,16 +98,15 @@ export function lastMove({ runs, main }) {
  * - `switchedOff`, whether the rule is switched off, also next to a `problem`;
  * - `problem`, why GitHub could not be read, and `problemSince`, or else:
  * - `release`, the unfinished release with its jobs, or null;
- * - `urgent`, whether the run's pull request carries the urgent label;
  * - `main`, the unfinished main and queue runs with their jobs, and `movedAt`
  *   (see lastMove);
  * - `ahead`, the other runs that wait for a runner, with their jobs. Only runs
  *   that had their turn can: the ones behind in the line have no such job yet.
  *
  * Answers { start: true, because } or { start: false, run, reason }, with run
- * null when no run is to blame. `because` is "turn" or "urgent", or the limit that
- * ended the wait: "front", "stalled" (main and its queue), "stuck" (the run
- * before), "unreadable", or "switched off".
+ * null when no run is to blame. `because` is "turn", or the limit that ended the
+ * wait: "front", "stalled" (main and its queue), "stuck" (the run before),
+ * "unreadable", or "switched off".
  */
 export function decideTurn(state) {
   const { now } = state;
@@ -130,7 +129,6 @@ export function decideTurn(state) {
   }
   const needed = state.release && releaseNeed(state.release);
   if (needed) return { start: false, run: state.release.run, reason: needed };
-  if (state.urgent) return { start: true, because: "urgent" };
 
   let because = "turn";
   for (const entry of state.main) {

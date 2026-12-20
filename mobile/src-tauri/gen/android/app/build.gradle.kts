@@ -22,7 +22,10 @@ android {
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         manifestPlaceholders["appLabel"] = if (dureDemo) "Dure Demo" else "@string/app_name"
-        applicationId = if (dureDemo) "dev.hebbian.ide.mobile.demo" else "dev.hebbian.ide.mobile"
+        // The app's permanent ID on Google Play. The namespace above, the Kotlin
+        // package and Tauri's `identifier` stay as they are: Tauri names the
+        // JNI functions after `identifier`, and they must match the namespace.
+        applicationId = if (dureDemo) "dev.hebbian.dure.demo" else "dev.hebbian.dure"
         minSdk = 24
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -54,6 +57,13 @@ android {
     }
     buildFeatures {
         buildConfig = true
+    }
+}
+
+androidComponents {
+    // `tauri android dev` installs the debug app and opens it by Tauri's `identifier`.
+    onVariants(selector().withBuildType("debug")) { variant ->
+        if (!dureDemo) variant.applicationId.set("dev.hebbian.ide.mobile")
     }
 }
 

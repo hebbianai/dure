@@ -15,7 +15,7 @@ import { appendFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatDuration, latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
-import { openPullRequestLabels, repositoryHasLabel } from "./lib/github-labels.mjs";
+import { repositoryHasLabel } from "./lib/github-labels.mjs";
 import { decideTurn, lastMove, releaseNeed } from "./lib/hosted-macos-line.mjs";
 import { MERGE_QUEUE_BRANCH_PREFIX } from "./lib/main-merge-queue.mjs";
 import { isReleaseTag } from "./lib/public-release-contract.mjs";
@@ -45,20 +45,15 @@ const MAIN_AND_RELEASE_WORK = Object.freeze({
   [PUBLIC_WORKFLOW]: (refName) =>
     refName === "main" || refName.startsWith(MERGE_QUEUE_BRANCH_PREFIX) || isReleaseTag(refName),
 });
-// A fix that a release waits for. Only a maintainer sets it (CONTRIBUTING.md).
-// It is read at every check, so it also works on the run at the front;
-// urgent-pull-request.yml starts a run again that stands further back.
-export const URGENT_LABEL = "ci: urgent";
 // While the repository has this label, the rule of the line is switched off
 // (docs/maintainers/ci-switches.md). A label can be read at every look; the value
 // of a repository variable is fixed when a job starts, and the workflow's token
 // may not read it again.
 export const SWITCH_LABEL = "ci: macos line off";
-// The lines: urgent pull requests have their own, so that the runs in front of
-// them in the other one can't hold them up. GitHub cancels the run that would be
-// the 101st to wait in one, which would fail its checks, so from LINE_LIMIT on
-// runs join a second line. The fronts of both still start one at a time.
-export const LINES = Object.freeze({ ordinary: "line", overflow: "line-2", urgent: "urgent" });
+// The lines. GitHub cancels the run that would be the 101st to wait in one, which
+// would fail its checks, so from LINE_LIMIT on runs join a second line. The
+// fronts of both still start one at a time.
+export const LINES = Object.freeze({ ordinary: "line", overflow: "line-2" });
 export const LINE_LIMIT = 80;
 export const RECHECK_MS = 2 * 60_000;
 // Every workflow run of the repository shares GITHUB_TOKEN's hourly API budget
@@ -84,23 +79,13 @@ export function workflowPath(workflowRef) {
   return workflowRef?.match(/^[^/]+\/[^/]+\/(.+?)@/)?.[1] ?? null;
 }
 
-/**
- * Whether the run belongs to an open pull request with the urgent label, read
- * now. It covers the checks a merge needs, not the pull request's other builds.
- */
-export function isUrgent({ api, repository, workflow, pullRequest }) {
-  if (workflow !== PUBLIC_WORKFLOW || !pullRequest) return false;
-  return openPullRequestLabels({ api, repository, pullRequest }).includes(URGENT_LABEL);
-}
-
 /** Whether the rule of the line is switched off now. */
 export function isSwitchedOff({ api, repository }) {
   return repositoryHasLabel({ api, repository, name: SWITCH_LABEL });
 }
 
 /** The line a run joins that is neither main nor release work. */
-export function lineFor({ api, repository, workflow, pullRequest }) {
-  if (isUrgent({ api, repository, workflow, pullRequest })) return LINES.urgent;
+export function lineFor({ api, repository }) {
   // Runs in a line are "pending"; so are a few that wait behind their own
   // concurrency group, which only makes this count higher.
   const waiting = api(`repos/${repository}/actions/runs?status=pending&per_page=1`)?.total_count;
@@ -112,7 +97,7 @@ export function lineFor({ api, repository, workflow, pullRequest }) {
  * The switch is not part of it: waitForTurn reads that first and by itself, so
  * that it works while the rest can't be read.
  */
-export function readState({ api, repository, workflow, pullRequest, runId, switchedOff = false }) {
+export function readState({ api, repository, runId, switchedOff = false }) {
   const remaining = api("rate_limit")?.resources?.core?.remaining;
   if (!Number.isFinite(remaining)) throw new Error("the API budget is unreadable");
   if (remaining < API_RESERVE) throw new Error(`only ${remaining} API requests remain this hour`);
@@ -132,8 +117,6 @@ export function readState({ api, repository, workflow, pullRequest, runId, switc
   if (unfinished && switchedOff) return { release: { run: unfinished, jobs: [] } };
   const release = unfinished ? withJobs(unfinished) : null;
   if (release && releaseNeed(release)) return { release };
-  // The rule before knew no urgent pull requests and no run before.
-  if (!switchedOff && isUrgent({ api, repository, workflow, pullRequest })) return { release, urgent: true };
 
   const landings = ["push", "merge_group"].flatMap((event) =>
     listRuns(`event=${event}&per_page=${RUNS_PER_EVENT}`).filter(isPriorityRun),
@@ -141,13 +124,14 @@ export function readState({ api, repository, workflow, pullRequest, runId, switc
   const main = [...dispatches, ...landings]
     .filter((run) => run.path !== RELEASE_WORKFLOW && STARTED_RUN_STATUSES.has(run.status))
     .map(withJobs);
+  // The rule before doesn't wait for the runs that had their turn before.
   if (switchedOff) return { release: null, main };
   // GitHub calls a run "queued" while one of its jobs waits for a runner, and
   // "pending" while it stands in the line.
   const ahead = listRuns("status=queued&per_page=100")
     .filter((run) => !isPriorityRun(run) && String(run.id) !== String(runId))
     .map(withJobs);
-  return { release, urgent: false, main, movedAt: lastMove({ runs: [...dispatches, ...landings], main }), ahead };
+  return { release, main, movedAt: lastMove({ runs: [...dispatches, ...landings], main }), ahead };
 }
 
 const describe = ({ run, reason }) =>
@@ -198,7 +182,6 @@ export function turnWarning({ because }) {
 /** The step summary in Markdown. */
 export function turnSummary(result) {
   const lines = ["### Hosted macOS turn", "", `The turn came ${formatDuration(result.waitedMs)} after this run asked for it.`, ""];
-  if (result.because === "urgent") lines.push(`This pull request is labelled \`${URGENT_LABEL}\`, so it did not wait for others.`, "");
   if (result.heldBy.length > 0) {
     lines.push("At the front of the line it waited for:", "");
     for (const { run, reason } of result.heldBy) {
@@ -213,7 +196,7 @@ export function turnSummary(result) {
 }
 
 const MODES = Object.freeze({
-  check({ repository, event, refName, workflow, pullRequest }) {
+  check({ repository, event, refName, workflow }) {
     // In a called workflow GITHUB_WORKFLOW_REF names the calling workflow.
     // Without it main and release work can't be told apart, so the jobs start.
     if (!workflow || workflow === TURN_WORKFLOW) {
@@ -226,21 +209,21 @@ const MODES = Object.freeze({
     }
     let line = LINES.ordinary;
     try {
-      line = lineFor({ api: gitHubApi, repository, workflow, pullRequest });
+      line = lineFor({ api: gitHubApi, repository });
     } catch (error) {
       console.log(`GitHub is unreadable, so this run joins the ordinary line: ${messageOf(error)}`);
     }
-    console.log(line === LINES.urgent ? `This pull request is labelled "${URGENT_LABEL}".` : "This run joins the line for hosted macOS runners.");
+    console.log("This run joins the line for hosted macOS runners.");
     appendFileSync(process.env.GITHUB_OUTPUT, `line=${line}\nasked-at=${Date.now()}\n`);
   },
 
-  async wait({ repository, workflow, pullRequest }) {
+  async wait({ repository }) {
     const askedAt = Number(process.env.ASKED_AT || Number.NaN);
     if (!Number.isFinite(askedAt)) throw new Error("ASKED_AT must be the time the first job reported");
     const result = await waitForTurn({
       readSwitch: () => isSwitchedOff({ api: gitHubApi, repository }),
       read: (switchedOff) =>
-        readState({ api: gitHubApi, repository, workflow, pullRequest, runId: process.env.GITHUB_RUN_ID, switchedOff }),
+        readState({ api: gitHubApi, repository, runId: process.env.GITHUB_RUN_ID, switchedOff }),
       askedAt,
     });
     const summary = turnSummary(result);
@@ -263,6 +246,5 @@ if (import.meta.main) {
     event,
     refName,
     workflow: workflowPath(process.env.GITHUB_WORKFLOW_REF),
-    pullRequest: process.env.PULL_REQUEST || null,
   });
 }

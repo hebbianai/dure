@@ -15,7 +15,8 @@ pub(super) enum TargetActivation {
 
 impl TargetActivation {
     /// The target starts after a wake, not as part of the change, so the
-    /// source must leave a conversation to wake.
+    /// source must leave a conversation to wake, unless a restart that
+    /// wakes after its stop starts a native Agent never given a message.
     fn defers_target(self) -> bool {
         self != Self::Immediate
     }
@@ -189,6 +190,7 @@ pub(super) async fn load_or_admit_with_activation(
         observed => observed,
     };
     let mut converged_stable_successor = false;
+    let mut restarts_fresh = false;
     let (
         source,
         source_authority,
@@ -323,6 +325,19 @@ pub(super) async fn load_or_admit_with_activation(
                 if body.only_if_ended && !inspection.is_exited_exact() {
                     return Err(source_not_ended());
                 }
+                // An Agent busy before its first turn ends, such as in that
+                // turn or at a question its program asks first, has a
+                // conversation or nothing said once it settles. A restart that
+                // wakes after its stop waits for that, as for any busy source,
+                // instead of being refused for good for having none yet.
+                if activation.wakes_after_stop()
+                    && authority.binding.provider_conversation_id.is_none()
+                    && inspection.before_first_turn()
+                    && !inspection.is_exited_exact()
+                    && !inspection.is_stop_boundary()
+                {
+                    return Err(source_busy_refusal(state, &source, &inspection, None).await);
+                }
                 let (authority, provider_conversation_ref) =
                     converge_native_provider_conversation(state, &source, authority, &inspection)
                         .await?;
@@ -404,6 +419,18 @@ pub(super) async fn load_or_admit_with_activation(
                         return Err(source_busy(AgentBusyReason::ObservationChanged, None));
                     }
                 }
+                // The conversation check above admits no conversation only
+                // where nothing was ever said: no turn, idle, nothing held.
+                // A restart then starts the Agent fresh, which keeps nothing
+                // of the session, so its Host must also say what else it
+                // would lose (`fresh_start_refusal`).
+                if activation.wakes_after_stop() && provider_conversation_ref.as_option().is_none()
+                {
+                    if let Some(reason) = inspection.fresh_start_refusal() {
+                        return Err(source_busy(reason, None));
+                    }
+                    restarts_fresh = true;
+                }
                 (
                     AgentRuntimeBindingAuthorityV1::NativeCli { authority },
                     provider_conversation_ref,
@@ -466,10 +493,14 @@ pub(super) async fn load_or_admit_with_activation(
     };
     // Hibernation can only wake the conversation it retained. A source that
     // never started one, such as a Run whose first turn never began, has
-    // nothing to resume; the journal would refuse it as an invalid record.
-    // Name the reason the idle observer already reports, and refuse it as
-    // terminal: retrying the same request cannot supply a conversation.
-    if activation.defers_target() && provider_conversation_ref.as_option().is_none() {
+    // nothing to resume. Only a native restart that wakes after its stop may
+    // start it fresh instead, as checked above; anything else names the
+    // reason the idle observer already reports, refused as terminal:
+    // retrying the same request cannot supply a conversation.
+    if activation.defers_target()
+        && provider_conversation_ref.as_option().is_none()
+        && !restarts_fresh
+    {
         return Err(crate::BackendDispatchError::terminal(
             "agent_runtime_provider_conversation_unavailable",
         ));
