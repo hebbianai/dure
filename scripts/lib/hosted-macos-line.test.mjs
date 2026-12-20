@@ -37,7 +37,6 @@ const state = (overrides = {}) => ({
   frontSince: NOW,
   switchedOff: false,
   release: null,
-  urgent: false,
   main: [],
   movedAt: NOW,
   ahead: [],
@@ -111,7 +110,7 @@ describe("a release", () => {
   const supply = (status, overrides) => named("linux-packages / Hmux for Linux", status, overrides);
   const decide = (jobs, overrides = {}) => decideTurn(state({ release: release(...jobs), ...overrides }));
 
-  it("goes first until its build and its Linux supply have runners, also before an urgent pull request", () => {
+  it("goes first until its build and its Linux supply have runners", () => {
     for (const [jobs, reason] of [
       // GitHub lists a stage's jobs only once they are queued.
       [[], "has not queued its builds yet"],
@@ -124,9 +123,7 @@ describe("a release", () => {
       [[preflight, build("waiting"), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
       [[preflight, build("waiting", { labels: [] }), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
     ]) {
-      for (const urgent of [false, true]) {
-        expect(decide(jobs, { urgent, frontSince: NOW - 290 * MINUTE })).toEqual({ start: false, run: run(10), reason });
-      }
+      expect(decide(jobs, { frontSince: NOW - 290 * MINUTE })).toEqual({ start: false, run: run(10), reason });
     }
   });
 
@@ -166,22 +163,6 @@ describe("a release", () => {
     // checks.
     expect(FRONT_LIMIT_MS).toBeLessThan(330 * MINUTE);
     expect(decide([build("queued")], { frontSince: NOW - FRONT_LIMIT_MS })).toEqual({ start: true, because: "front" });
-  });
-});
-
-describe("an urgent pull request among many", () => {
-  it("starts at once, whatever main, the queue and other pull requests wait for", () => {
-    const busy = {
-      main: [entry(1, mac("queued")), entry(2, mac("queued"), mac("queued"))],
-      ahead: Array.from({ length: 12 }, (_, index) => entry(100 + index, mac("queued"))),
-    };
-    expect(decideTurn(state(busy)).start).toBe(false);
-    expect(decideTurn(state({ ...busy, urgent: true }))).toEqual({ start: true, because: "urgent" });
-  });
-
-  it("is then what the next run in the line waits for", () => {
-    const urgent = entry(1650, mac("queued"));
-    expect(decideTurn(state({ ahead: [urgent] }))).toMatchObject({ start: false, run: urgent.run });
   });
 });
 

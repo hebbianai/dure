@@ -1072,10 +1072,12 @@ older run, and that cancelled run fails this result.
 [Pending or red checks](#pending-or-red-checks) says what to do when it waits
 or fails.
 
-The label `ci: urgent` is for a fix that a release waits for. **Only a
-maintainer sets it.** Write access is enough to set a label, so this is a
+The label `ci: urgent` marks a fix that a release or the team waits for. **Only
+a maintainer sets it.** Write access is enough to set a label, so this is a
 rule, not a permission: contributors and agents who work on a pull request ask
-for it and don't set it themselves.
+for it and don't set it themselves. The label changes nothing in CI by itself.
+A maintainer puts the pull request next in the merge queue with
+`node scripts/enqueue-pull-request.mjs <number> --next`.
 
 Contributors submit changes to `main` through pull requests. Merging requires
 passing checks and resolved review conversations.
