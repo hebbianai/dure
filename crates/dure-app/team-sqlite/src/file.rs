@@ -42,6 +42,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("agent/schema.sql"),
     include_str!("agent/one_per_agent.sql"),
     include_str!("home/schema.sql"),
+    include_str!("kept.sql"),
 ];
 
 /// Makes the file for a new organization, with `first` writing what it

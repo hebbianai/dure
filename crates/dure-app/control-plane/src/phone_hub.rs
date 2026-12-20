@@ -70,6 +70,7 @@ mod live_states;
 mod local_box;
 mod mutes;
 pub(crate) mod notices;
+mod personal_direct;
 pub(crate) mod personal_ops;
 pub(crate) mod personal_route;
 mod reads;

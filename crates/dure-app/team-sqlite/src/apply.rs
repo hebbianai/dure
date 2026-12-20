@@ -227,7 +227,11 @@ impl Writer<'_> {
         if !message.attachments.is_empty() {
             return Err(StoreError::NotKept("files"));
         }
-        let place = params![message.conversation.as_str(), bound(message.seq)];
+        let place = params![
+            message.conversation.as_str(),
+            bound(message.seq),
+            message.created_at_ms
+        ];
         sql::MOVE_LAST_SEQ.write_one(self.connection, place)?;
         if let Some(root) = message.thread_root {
             let root = params![message.conversation.as_str(), bound(root)];

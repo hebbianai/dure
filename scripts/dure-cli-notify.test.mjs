@@ -380,3 +380,84 @@ describe("dure notify through this host's backend", () => {
     expect(merged).not.toHaveProperty("retryAfterMs");
   });
 });
+
+describe("dure notify for an agent, whose message is kept (#2651)", () => {
+  const builder = { id: "agent-1", name: "Builder" };
+  const kept = { organizationId: "org-1", conversation: "cnv-1", seq: 9 };
+  const notSent = (reason) => ({ status: "not_sent", reason });
+
+  it("sends a long message whole and exits 0 when it is kept, with or without a notification", async () => {
+    const long = "word ".repeat(400).trim();
+    const held = { schemaVersion: 1, status: "kept", alerted: false, notice: "cnv-1:9", kept, agent: builder,
+      desktop: notSent("computer_limit"), phone: notSent("computer_limit") };
+    const quiet = withBackend({ answer: () => ({ result: held }), app: APP });
+    expect(await quiet.run([long], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(quiet.backendRequests[0].body.text).toBe(long);
+    expect(quiet.appRequests).toEqual([]);
+    expect(quiet.output.stdout).toBe(
+      "Kept for the person from Builder, with no notification: desktop not sent (computer_limit), "
+      + "phone not sent (computer_limit).\n");
+
+    const shown = { ...held, status: "delivered", alerted: true, desktop: { status: "shown" }, phone: { status: "queued" } };
+    const loud = withBackend({ answer: () => ({ result: shown }) });
+    expect(await loud.run(["Which one?", "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(JSON.parse(loud.output.stdout)).toEqual({ ok: true, ...shown });
+    const words = withBackend({ answer: () => ({ result: shown }) });
+    await words.run(["Which one?"], { DURE_AGENT_ID: "agent-1" });
+    expect(words.output.stdout).toBe("Kept for the person and delivered from Builder: desktop shown, phone queued.\n");
+  });
+
+  it("says when nothing was kept, and why", async () => {
+    const spent = { status: "rate_limited", retryAfterMs: 4_000, kept: null, notKept: "rate_limited", agent: builder,
+      desktop: notSent("rate_limited"), phone: notSent("rate_limited") };
+    const limited = withBackend({ answer: () => ({ result: spent }) });
+    expect(await limited.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(1);
+    expect(limited.output.stdout).toBe("Rate limited; nothing was kept or shown. Try again in 4 s.\n");
+
+    const unkept = { status: "delivered", notice: "n.5", kept: null, notKept: "store_unavailable", agent: builder,
+      desktop: { status: "shown" }, phone: notSent("no_phone") };
+    const shownOnly = withBackend({ answer: () => ({ result: unkept }) });
+    expect(await shownOnly.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(shownOnly.output.stdout).toBe(
+      "Not kept: Dure could not keep it just now. Delivered from Builder: desktop shown, phone not sent (no_phone).\n");
+  });
+
+  it("takes up to 16 KiB from an agent, and 280 characters from anything else or through the app", async () => {
+    const answered = { status: "kept", kept, agent: builder, desktop: notSent("no_app"), phone: notSent("no_phone") };
+    const most = withBackend({ answer: () => ({ result: answered }) });
+    expect(await most.run(["x".repeat(16 * 1024)], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    const over = withBackend({ answer: () => ({ result: answered }) });
+    expect(await over.run(["x".repeat(16 * 1024 + 1), "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(2);
+    expect(JSON.parse(over.output.stderr).error.reason).toBe("too_long");
+    expect(over.backendRequests).toEqual([]);
+    const command = withBackend({ answer: () => ({ result: answered }) });
+    expect(await command.run(["x".repeat(281)])).toBe(2);
+    expect(command.backendRequests).toEqual([]);
+
+    const appOnly = withBackend({ answer: refusedBy("backend_operation_unsupported"), app: APP });
+    expect(await appOnly.run(["x".repeat(281), "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(2);
+    const refused = JSON.parse(appOnly.output.stderr).error;
+    expect(refused).toMatchObject({ code: "notify_message_invalid", reason: "too_long" });
+    expect(refused.message).toContain("this host's Dure backend does not take messages");
+    expect(appOnly.appRequests).toEqual([]);
+  });
+
+  it("lets an app from before the notice feed show the beginning of what was kept", async () => {
+    const long = "word ".repeat(100).trim();
+    const told = { status: "kept", notice: "cnv-1:9", kept, alerted: false, agent: builder,
+      desktop: notSent("no_app"), phone: notSent("no_phone") };
+    const older = withBackend({ answer: () => ({ result: told }), app: APP });
+    expect(await older.run([long, "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    const shown = older.appRequests[0].body.message;
+    expect([...shown].length).toBeLessThanOrEqual(280);
+    expect(shown.endsWith("word…")).toBe(true);
+    expect(JSON.parse(older.output.stdout)).toMatchObject({
+      status: "delivered", alerted: true, kept, notice: "cnv-1:9", desktop: { status: "shown" },
+    });
+
+    const failing = { ...APP, receipt: () => { throw Object.assign(new Error("refused"), { code: "client_request_failed" }); } };
+    const keptAnyway = withBackend({ answer: () => ({ result: told }), app: failing });
+    expect(await keptAnyway.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(keptAnyway.output.stdout).toContain("Kept for the person from Builder");
+  });
+});

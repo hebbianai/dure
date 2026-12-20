@@ -3,14 +3,18 @@
 //!
 //! - `team.status`: whether the workspace is on, which it is, and the
 //!   features it offers by the core's names.
-//! - `team.personal_switch`: turns it on or off. Off is never refused
-//!   while this backend hosts.
+//! - `team.personal_switch`: its person's switch, which says only whether
+//!   the old Channels tab shows. Off is never refused while this backend
+//!   hosts, and closes nothing (#2651).
 //! - `team.personal_query` and `team.personal_command`: one query or command
 //!   of the core's, as its person's or as one of this backend's agents'.
 //! - `team.personal_watch`: what the person may see of what it logged after
 //!   a cursor, waiting a few seconds for something to come.
 //! - `team.personal_agents`: which agents of this backend are in it, by
 //!   their ids here and their principals there.
+//! - `team.personal_open`: the person's direct conversation with one agent
+//!   ([`super::personal_direct`]). The list of them is the core's `recent`
+//!   read, through `team.personal_query`.
 //!
 //! They are served by the backend that holds the phone hub's host lock, as
 //! the hosted organizations are, and reach nothing of those: the team link,
@@ -23,14 +27,14 @@ use std::time::Duration;
 
 use dure_app::{AgentIdV1, DomainStore as _};
 use dure_team::frame::Cursor;
-use dure_team::host::{Command, PERSONAL_FEATURES, Query};
+use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query};
 use dure_team::id::{AgentRef, HomeId, PrincipalId};
 use dure_team_sqlite::StoreError;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::{PhoneHubService, switch_not_kept};
+use super::{PhoneHubService, personal_direct, switch_not_kept};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who};
@@ -43,7 +47,19 @@ pub(crate) const COMMAND: &str = "team.personal_command";
 pub(crate) const WATCH: &str = "team.personal_watch";
 pub(crate) const AGENTS: &str = "team.personal_agents";
 
-pub(crate) const OPERATIONS: [&str; 6] = [STATUS, SWITCH, QUERY, COMMAND, WATCH, AGENTS];
+pub(crate) const OPERATIONS: [&str; 7] = [
+    STATUS,
+    SWITCH,
+    QUERY,
+    COMMAND,
+    WATCH,
+    AGENTS,
+    personal_direct::OPEN,
+];
+
+/// What `team.status` lists, beside the core's features, while this backend
+/// keeps what its agents say to the person (#2651).
+pub(crate) const KEPT_NOTICES: &str = "kept_notices.v1";
 
 /// The longest a watch waits for something to be logged before it answers
 /// that nothing was: well within a client's 10 s for a request.
@@ -71,17 +87,20 @@ pub(crate) async fn dispatch(
         }
         QUERY => {
             let request: QueryRequest = parse(body)?;
-            let (workspace, opened, home) = opened(state).await?;
+            let (opened, home) = opened(state).await?;
             let who = match speaker(state, request.agent.as_ref()).await? {
                 Some(agent) => Who::Agent(agent),
                 None => Who::Person {
                     present: BTreeSet::new(),
                 },
             };
-            let asked = match opened.ask(&home, who, request.query).await {
+            let mut asked = match opened.ask(&home, who, request.query).await {
                 Ok(asked) => asked,
-                Err(error) => return Err(failed(&workspace, error).await),
+                Err(error) => return Err(personal_error(error)),
             };
+            if let Decided::Done(Answer::Recent(page)) = &mut asked {
+                personal_direct::name_parties(state, &opened, page).await?;
+            }
             Ok(decided(
                 asked,
                 |answer| json!({ "schemaVersion": 1, "answer": answer }),
@@ -89,7 +108,7 @@ pub(crate) async fn dispatch(
         }
         COMMAND => {
             let request: CommandRequest = parse(body)?;
-            let (workspace, opened, home) = opened(state).await?;
+            let (opened, home) = opened(state).await?;
             let who = match speaker(state, request.agent.as_ref()).await? {
                 Some(agent) => Who::Agent(agent),
                 None => Who::Person {
@@ -98,7 +117,7 @@ pub(crate) async fn dispatch(
             };
             let ran = match opened.run(&home, who, request.command).await {
                 Ok(ran) => ran,
-                Err(error) => return Err(failed(&workspace, error).await),
+                Err(error) => return Err(personal_error(error)),
             };
             Ok(decided(
                 ran,
@@ -107,7 +126,7 @@ pub(crate) async fn dispatch(
         }
         WATCH => {
             let request: WatchRequest = parse(body)?;
-            let (workspace, opened, home) = opened(state).await?;
+            let (opened, home) = opened(state).await?;
             let watched = opened
                 .watch(&home, request.cursor, request.limit, WATCH_WAIT)
                 .await;
@@ -116,7 +135,7 @@ pub(crate) async fn dispatch(
                     watched,
                     |answer| json!({ "schemaVersion": 1, "answer": answer }),
                 )),
-                Err(error) => Err(failed(&workspace, error).await),
+                Err(error) => Err(personal_error(error)),
             }
         }
         AGENTS => {
@@ -124,7 +143,7 @@ pub(crate) async fn dispatch(
             if request.agents.len() > MOST_ASKED || request.principals.len() > MOST_ASKED {
                 return Err(BackendDispatchError::terminal("team_request_invalid"));
             }
-            let (workspace, opened, home) = opened(state).await?;
+            let (opened, home) = opened(state).await?;
             match opened
                 .agents(&home, request.agents, request.principals)
                 .await
@@ -138,9 +157,10 @@ pub(crate) async fn dispatch(
                         .collect();
                     Ok(json!({ "schemaVersion": 1, "agents": agents }))
                 }
-                Err(error) => Err(failed(&workspace, error).await),
+                Err(error) => Err(personal_error(error)),
             }
         }
+        personal_direct::OPEN => personal_direct::dispatch(state, operation, body).await,
         _ => Err(BackendDispatchError::terminal("team_operation_unknown")),
     }
 }
@@ -171,62 +191,56 @@ impl PhoneHubService {
             self.stopped_unsaved.notify_one();
         }
         if !on || kept.is_ok() {
-            hosting.personal.set(on).await;
+            hosting.personal.set(on);
         }
         kept.map_err(switch_not_kept)?;
         Ok((Arc::clone(&hosting.personal), hosting.unsaved.personal))
     }
 }
 
-/// Whether the workspace is on, and, while it is, which organization it is
-/// and who its person is there. On, it is opened, and founded the first
-/// time. Its features are the core's names of what its host offers: a
-/// client asks for no more, with the workspace on or off.
+/// Its person's switch, and which organization the workspace is and who
+/// its person is there, once it was founded. A switch that is on founds it,
+/// as the old Channels tab needs; otherwise it is founded only by what is
+/// kept there. Its features are the core's names of what its host offers,
+/// and [`KEPT_NOTICES`]: a client asks for no more.
 async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
-    let mut personal = json!({ "on": false });
-    if workspace.on().await {
-        personal = match workspace.opened().await {
-            Ok(opened) => json!({
-                "on": true,
-                "organizationId": opened.organization,
-                "person": opened.person,
-            }),
-            // Turned off meanwhile.
-            Err(PersonalError::Off) => json!({ "on": false }),
-            Err(error) => json!({ "on": true, "unavailable": error.to_string() }),
-        };
-    }
-    personal["features"] = json!(PERSONAL_FEATURES);
+    let on = workspace.on();
+    let opened = if on {
+        workspace.opened().await.map(Some)
+    } else {
+        workspace.opened_if_kept().await
+    };
+    let mut personal = match opened {
+        Ok(Some(opened)) => json!({
+            "organizationId": opened.organization,
+            "person": opened.person,
+        }),
+        Ok(None) => json!({}),
+        Err(error) => json!({ "unavailable": error.to_string() }),
+    };
+    personal["on"] = json!(on);
+    let mut features: Vec<&str> = PERSONAL_FEATURES.to_vec();
+    features.push(KEPT_NOTICES);
+    personal["features"] = json!(features);
     json!({ "schemaVersion": 1, "personal": personal, "unsaved": unsaved })
 }
 
 /// The workspace, open, and this backend as the home of its agents.
-async fn opened(
-    state: &ServiceState,
-) -> Result<(Arc<PersonalWorkspace>, Opened, HomeId), BackendDispatchError> {
+pub(super) async fn opened(state: &ServiceState) -> Result<(Opened, HomeId), BackendDispatchError> {
     // The backend's own data scope names it as the home of its agents: it
     // is the one id this backend's data has wherever it runs.
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))?;
     let (workspace, _) = state.phone_hub.personal().await?;
     let opened = workspace.opened().await.map_err(personal_error)?;
-    Ok((workspace, opened, home))
+    Ok((opened, home))
 }
 
 /// The workspace, open: for a test to reach what a request does not.
 #[cfg(test)]
 pub(crate) async fn opened_at_home(state: &ServiceState) -> Opened {
-    let (_, opened, _) = opened(state).await.expect("the workspace opens");
+    let (opened, _) = opened(state).await.expect("the workspace opens");
     opened
-}
-
-/// What failed, as the caller is told. A store that closed under a request
-/// was closed by its switch, or as this backend stopped hosting.
-async fn failed(workspace: &PersonalWorkspace, error: PersonalError) -> BackendDispatchError {
-    if matches!(error, PersonalError::Store(StoreError::Closed)) && workspace.off().await {
-        return personal_error(PersonalError::Off);
-    }
-    personal_error(error)
 }
 
 /// Who a request speaks as: the agent its process says it runs as, or
@@ -344,7 +358,7 @@ pub(super) async fn removed(
 }
 
 /// What a request came to. A refusal is an answer, not a failure.
-fn decided<T>(decided: Decided<T>, done: impl FnOnce(T) -> Value) -> Value {
+pub(super) fn decided<T>(decided: Decided<T>, done: impl FnOnce(T) -> Value) -> Value {
     match decided {
         Decided::Done(done_with) => done(done_with),
         Decided::Refused(refusal) => json!({ "schemaVersion": 1, "refused": refusal }),
@@ -354,10 +368,8 @@ fn decided<T>(decided: Decided<T>, done: impl FnOnce(T) -> Value) -> Value {
     }
 }
 
-fn personal_error(error: PersonalError) -> BackendDispatchError {
+pub(super) fn personal_error(error: PersonalError) -> BackendDispatchError {
     match error {
-        PersonalError::Off => BackendDispatchError::terminal("team_personal_off")
-            .with_message("the personal workspace is off on this backend"),
         PersonalError::Closed | PersonalError::Store(StoreError::Closed) => not_hosted(),
         PersonalError::Unavailable(why) => {
             BackendDispatchError::from(format!("team_personal_unavailable: {why}"))
@@ -377,14 +389,16 @@ fn not_hosted() -> BackendDispatchError {
     )
 }
 
-fn parse<T: DeserializeOwned + Versioned>(body: &Value) -> Result<T, BackendDispatchError> {
+pub(super) fn parse<T: DeserializeOwned + Versioned>(
+    body: &Value,
+) -> Result<T, BackendDispatchError> {
     serde_json::from_value::<T>(body.clone())
         .ok()
         .filter(|request| request.schema_version() == 1)
         .ok_or_else(|| BackendDispatchError::terminal("team_request_invalid"))
 }
 
-trait Versioned {
+pub(super) trait Versioned {
     fn schema_version(&self) -> u16;
 }
 

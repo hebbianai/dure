@@ -1,0 +1,215 @@
+//! The person's direct conversation with one of this backend's agents
+//! (#2651): what the agent says with `dure notify` is kept there until it is
+//! read, and the person answers there.
+//!
+//! - `team.personal_open`: the person writes to an agent first. One request:
+//!   this backend finds the agent in its own records, makes it known with no
+//!   managers, and opens their conversation.
+//! - The list of those conversations is the core's `recent` read, through
+//!   `team.personal_query`; this backend adds what only it knows of its
+//!   agents ([`name_parties`]).
+//! - [`keep_notice`]: an agent's notice, kept as its message to the person.
+
+use std::time::Duration;
+
+use dure_app::DomainStore as _;
+use dure_team::host::RecentPage;
+use dure_team::id::{AgentRef, ClientId, OrgId, PrincipalKind, ResourceId};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::notices::Sender;
+use super::personal_ops::{Versioned, decided, here, opened, parse, personal_error};
+use crate::team::Decided;
+use crate::{BackendDispatchError, ServiceState};
+
+pub(crate) const OPEN: &str = "team.personal_open";
+
+/// How long a notice waits for this backend to host the workspace, as it
+/// does again a moment after an update.
+const HOSTING_WAIT: Duration = Duration::from_secs(2);
+
+pub(super) async fn dispatch(
+    state: &ServiceState,
+    operation: &str,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    match operation {
+        OPEN => open(state, parse(body)?).await,
+        _ => Err(BackendDispatchError::terminal("team_operation_unknown")),
+    }
+}
+
+/// The person opens their direct conversation with one of this backend's
+/// agents, by its id here. Asked again, it answers the same conversation.
+async fn open(state: &ServiceState, request: OpenRequest) -> Result<Value, BackendDispatchError> {
+    let unknown = || {
+        BackendDispatchError::terminal("team_agent_unknown")
+            .with_message("this backend runs no such agent")
+    };
+    let agent = AgentRef::new(request.agent_id.as_str()).map_err(|_| unknown())?;
+    let Some(name) = live_name(state, &agent).await? else {
+        return Err(unknown());
+    };
+    let (opened, home) = opened(state).await?;
+    let opening = opened.open_with(&home, agent, name).await;
+    Ok(decided(
+        opening.map_err(personal_error)?,
+        |(conversation, principal)| json!({ "schemaVersion": 1, "conversation": conversation, "principal": principal }),
+    ))
+}
+
+/// The name this backend runs `agent` under now, or none once it no longer
+/// runs it.
+async fn live_name(
+    state: &ServiceState,
+    agent: &AgentRef,
+) -> Result<Option<String>, BackendDispatchError> {
+    if !here(state, agent).await? {
+        return Ok(None);
+    }
+    let Ok(agent_id) = dure_app::AgentIdV1::new(agent.as_str()) else {
+        return Ok(None);
+    };
+    let record = state
+        .store
+        .agent(&agent_id)
+        .await
+        .map_err(|error| BackendDispatchError::from(format!("team_storage_failed: {error}")))?;
+    Ok(record.map(|record| record.display_name))
+}
+
+/// Fills in what the core does not know of this backend's agents in a
+/// `recent` page: the name each goes by, the one it last went by once it is
+/// gone, and whether this backend still runs it.
+pub(super) async fn name_parties(
+    state: &ServiceState,
+    opened: &crate::team::Opened,
+    page: &mut RecentPage,
+) -> Result<(), BackendDispatchError> {
+    let agents = || {
+        page.items
+            .iter()
+            .flat_map(|item| &item.with)
+            .filter(|party| party.kind.is(PrincipalKind::AGENT))
+            .filter_map(|party| party.agent_id.clone())
+    };
+    let last = opened
+        .last_names(agents().collect())
+        .await
+        .map_err(personal_error)?;
+    let mut live = std::collections::BTreeMap::new();
+    for agent in agents() {
+        if !live.contains_key(&agent) {
+            let name = live_name(state, &agent).await?;
+            live.insert(agent, name);
+        }
+    }
+    let parties = page.items.iter_mut().flat_map(|item| &mut item.with);
+    for party in parties {
+        let Some(agent) = party.agent_id.clone() else {
+            continue;
+        };
+        let now = live.get(&agent).cloned().flatten();
+        party.here = Some(now.is_some());
+        party.name = now.or_else(|| last.get(&agent).cloned());
+    }
+    Ok(())
+}
+
+/// Where a kept notice stands.
+#[derive(Clone, Debug)]
+pub(crate) struct KeptAt {
+    pub(crate) organization: OrgId,
+    pub(crate) conversation: ResourceId,
+    pub(crate) seq: u64,
+}
+
+impl KeptAt {
+    /// The notice's id: its place, which a phone opens it by.
+    pub(crate) fn notice(&self) -> String {
+        format!("{}:{}", self.conversation, self.seq)
+    }
+
+    pub(crate) fn json(&self) -> Value {
+        json!({
+            "organizationId": self.organization,
+            "conversation": self.conversation,
+            "seq": self.seq,
+        })
+    }
+}
+
+/// What became of keeping a notice.
+#[derive(Clone, Debug)]
+pub(crate) enum Keeping {
+    Kept(KeptAt),
+    /// Why not, by the contract's name, and the core's refusal when it
+    /// refused.
+    NotKept(&'static str, Option<Value>),
+}
+
+/// Keeps what `sender`, one of this backend's agents, says to the person:
+/// its message in their direct conversation, opened first if it must be.
+/// While this backend does not host the workspace, as for a moment at an
+/// update, it waits a little for it.
+pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, text: String) -> Keeping {
+    let unavailable = Keeping::NotKept("store_unavailable", None);
+    let Ok(agent) = AgentRef::new(sender.agent_id.as_str()) else {
+        return Keeping::NotKept("not_an_agent", None);
+    };
+    let deadline = tokio::time::Instant::now() + HOSTING_WAIT;
+    let (opened, home) = loop {
+        match opened(state).await {
+            Ok(opened) => break opened,
+            Err(_) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(error) => {
+                eprintln!("[team-personal] Could not keep an agent's notice: {error:?}");
+                return unavailable;
+            }
+        }
+    };
+    let Some(client_id) = notice_client_id() else {
+        return unavailable;
+    };
+    let said = opened
+        .say(&home, agent, sender.name.clone(), text, client_id)
+        .await;
+    match said {
+        Ok(Decided::Done((conversation, seq))) => Keeping::Kept(KeptAt {
+            organization: opened.organization.clone(),
+            conversation,
+            seq,
+        }),
+        Ok(Decided::Refused(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
+        Ok(Decided::RefusedAtHome(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
+        Err(error) => {
+            eprintln!("[team-personal] Could not keep an agent's notice: {error}");
+            unavailable
+        }
+    }
+}
+
+/// A new client id for one notice: each is kept once.
+fn notice_client_id() -> Option<ClientId> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    ClientId::new(format!("n-{hex}")).ok()
+}
+
+/// The person names an agent by its id on this backend.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OpenRequest {
+    schema_version: u16,
+    agent_id: String,
+}
+
+impl Versioned for OpenRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
+}

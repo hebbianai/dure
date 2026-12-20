@@ -1331,6 +1331,7 @@ fn person_reads(query: &Query) -> bool {
         | Query::Notifications
         | Query::Watch { .. }
         | Query::Audit { .. }
+        | Query::Recent { .. }
         | Query::Unsupported => false,
     }
 }

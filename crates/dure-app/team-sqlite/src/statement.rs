@@ -213,6 +213,14 @@ statements! {
            AND +channel.name_looks = looks_like(?6)
          ORDER BY given.object_id LIMIT ?7";
     DM_BETWEEN = "SELECT id FROM conversation WHERE party = ?1 AND other_party = ?2";
+    /// The direct conversations someone is a party to, newest message first:
+    /// it walks the newest-first index and keeps theirs.
+    DIRECT_NEWEST =
+        "SELECT id, kind, visibility, name, party, other_party, last_seq, purged_through, last_at_ms
+         FROM conversation
+         WHERE kind = 'dm' AND (last_at_ms, id) < (?2, ?3) AND (party = ?1 OR other_party = ?1)
+         ORDER BY last_at_ms DESC, id DESC
+         LIMIT ?4";
     PUT_CONVERSATION =
         "INSERT INTO conversation (id, organization_id, kind, visibility, name, name_looks,
                                    party, other_party, last_seq, purged_through)
@@ -253,7 +261,8 @@ statements! {
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
                  ?18)";
     /// Only the message after the newest one becomes the newest.
-    MOVE_LAST_SEQ = "UPDATE conversation SET last_seq = ?2 WHERE id = ?1 AND last_seq = ?2 - 1";
+    MOVE_LAST_SEQ =
+        "UPDATE conversation SET last_seq = ?2, last_at_ms = ?3 WHERE id = ?1 AND last_seq = ?2 - 1";
     COUNT_REPLY = "UPDATE message SET replies = replies + 1 WHERE conversation = ?1 AND seq = ?2";
     EDIT_MESSAGE =
         "UPDATE message SET body = ?3, edited_at_ms = ?4, signed = ?5

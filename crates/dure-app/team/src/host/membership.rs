@@ -174,7 +174,7 @@ impl Draft<'_> {
         &mut self,
         actor: &Actor,
         with: &PrincipalId,
-        via: &ResourceId,
+        via: Option<&ResourceId>,
     ) -> Result<Reply, Refusal> {
         self.allow(actor, action::DM_OPEN, &self.host.organization_ref())?;
         if with == &actor.principal {
@@ -201,14 +201,26 @@ impl Draft<'_> {
             .facts
             .principal(with)
             .ok_or(Refusal::UnknownPrincipal)?;
-        let shared = self.host.conversation_ref(via);
-        let now_ms = self.context.now_ms;
-        if !self.allows(actor, action::CONVERSATION_READ, &shared)
-            || !self
-                .host
-                .may(with, action::CONVERSATION_READ, &shared, now_ms)
-        {
-            return Err(Refusal::NotShared);
+        // An agent and its owner reach each other without a place they
+        // share. Anyone else is reached only through one.
+        let owned = |owner: &PrincipalId, agent: &PrincipalId| {
+            self.host.owner_of(agent).as_ref() == Some(owner)
+        };
+        let own = owned(&actor.principal, with) || owned(with, &actor.principal);
+        match via {
+            None if own => {}
+            None => return Err(Refusal::NotShared),
+            Some(via) => {
+                let shared = self.host.conversation_ref(via);
+                let now_ms = self.context.now_ms;
+                if !self.allows(actor, action::CONVERSATION_READ, &shared)
+                    || !self
+                        .host
+                        .may(with, action::CONVERSATION_READ, &shared, now_ms)
+                {
+                    return Err(Refusal::NotShared);
+                }
+            }
         }
         let id = &self.ids.conversation();
         self.changes.push(Change::PutConversation(Conversation {
