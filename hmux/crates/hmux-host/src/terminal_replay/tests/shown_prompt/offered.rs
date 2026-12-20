@@ -249,7 +249,8 @@ fn noting(why: &str) -> Vec<u8> {
 }
 
 /// Why the program asks, which only its dialog says, goes with the answers
-/// offered over it, follows what the dialog says, and goes with them (#2704).
+/// offered over it, follows what the dialog says once a frame is drawn, and
+/// goes with them (#2704).
 #[test]
 fn the_reason_a_dialog_gives_goes_with_its_answers() {
     let reason = |replay: &TerminalReplay| {
@@ -278,6 +279,19 @@ fn the_reason_a_dialog_gives_goes_with_its_answers() {
     tick(&mut replay);
     assert_eq!(named(&replay).as_deref(), Some(NAME));
     assert_eq!(reason(&replay), None, "it says none now");
+
+    // In the middle of an update, it stays as it was published.
+    replay.ingest_output(&noting("Rule says to ask.")).unwrap();
+    replay.ingest_output(b"\x1b[?2026h\x1b[2J").unwrap();
+    tick(&mut replay);
+    assert_eq!(reason(&replay).as_deref(), Some("Rule says to ask."));
+    let redrawn = [&noting("A variable can't be checked")[..], b"\x1b[?2026l"].concat();
+    replay.ingest_output(&redrawn).unwrap();
+    tick(&mut replay);
+    assert_eq!(
+        reason(&replay).as_deref(),
+        Some("A variable can't be checked")
+    );
 
     replay.ingest_output(&noting("Rule says to ask.")).unwrap();
     replay.record_controller_key_input();

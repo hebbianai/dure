@@ -490,7 +490,6 @@ describe("the Needs you section on home", () => {
 			t("chat.approval.title", { tool: "Bash" }),
 		);
 		expect(first.querySelector(".needs-you__summary")?.textContent).toBe("cargo test -p dure");
-		expect(first.querySelector(".needs-you__reason")).toBeNull();
 		// Allow once and Deny only: "don't ask again" stays with the chat and terminal.
 		expect([...first.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
 			t("home.needsYou.open"),
@@ -509,17 +508,6 @@ describe("the Needs you section on home", () => {
 		buttonIn(second, t("home.needsYou.reply")).click();
 		expect(open).toHaveBeenCalledWith(expect.objectContaining({ kind: "hub", hubId: "qa-hub" }));
 		expect(open.mock.calls[0][0].session.session_id).toBe("ask-me");
-	});
-
-	it("says under the request why the agent asks, as its terminal does", () => {
-		const reason = "Dangerous rm operation on '*'";
-		draw([
-			session("asks", "blocked", {
-				presentation: { approval: { ...approval, request: { ...approval.request, reason } } },
-			}),
-		]);
-		const card = document.querySelector(".needs-you__card")!;
-		expect(card.querySelector(".needs-you__summary + .needs-you__reason")?.textContent).toBe(reason);
 	});
 
 	it("shows an approval that is answered in the terminal without answers", () => {

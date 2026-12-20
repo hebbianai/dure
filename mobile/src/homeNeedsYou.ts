@@ -211,14 +211,6 @@ function renderCard(
 				approval.request.summary,
 			),
 		);
-	// Why the agent asks, as its terminal says under the request.
-	if (approval.request.reason)
-		item.append(
-			withMessageLang(
-				element("p", "needs-you__reason", approval.request.reason),
-				approval.request.reason,
-			),
-		);
 	const answer = answers[needsYouKey(card)];
 	if (answer?.problem) {
 		const problem = element("p", "needs-you__problem", t(answer.problem));

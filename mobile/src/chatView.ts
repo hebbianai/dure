@@ -486,9 +486,12 @@ export function createChatView(options: ChatViewOptions): ChatController {
     approval.hidden = pending === undefined;
     const key = pending && approvalKey(pending.attentionId);
     // An answer that appears, as "Always allow" once its rule settled, moves
-    // the others: the card holds presses again.
+    // the others, as does another reason above them: the card holds presses
+    // again.
     const offered = pending ? approvalButtons(pending.request) : [];
-    approvalPresses.place(key ? [key, ...offered, pending?.request.alwaysRule ?? ""] : []);
+    approvalPresses.place(
+      key ? [key, ...offered, pending?.request.alwaysRule ?? "", pending?.request.reason ?? ""] : [],
+    );
     // Another request is read from its first line.
     if (key !== approvalDrawn) approval.scrollTop = 0;
     approvalDrawn = key;

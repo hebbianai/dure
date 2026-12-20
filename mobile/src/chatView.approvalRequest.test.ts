@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { createChatView } from "./chatView";
 import { queueKey } from "./chatQueue";
+import { t } from "./i18n";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 
 it("names the request its answers are for, also once another one took its place", () => {
 	const controller = createChatView({
@@ -40,6 +42,7 @@ it("names the request its answers are for, also once another one took its place"
 });
 
 it("says under the request why the agent asks, as its terminal does", () => {
+	vi.useFakeTimers();
 	const controller = createChatView({
 		queueKey: queueKey("hub-1", "box-1", "workspace-1", "session-1"),
 		terminalEpoch: "terminal-1",
@@ -72,11 +75,24 @@ it("says under the request why the agent asks, as its terminal does", () => {
 				...(said ? { reason: said } : {}),
 			},
 		});
+	const allow = () =>
+		[...container.querySelectorAll<HTMLButtonElement>(".chat__approval-action")].find(
+			(button) => button.textContent === t("chat.approval.approve"),
+		);
+	ask("attention-1");
+	expect(reason()?.hidden).toBe(true);
+	vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+	expect(allow()?.disabled).toBe(false);
+	// The reason comes above the answers and moves them: presses wait again.
 	ask("attention-1", "Dangerous rm operation on '*'");
 	expect(reason()?.hidden).toBe(false);
 	expect(reason()?.textContent).toBe("Dangerous rm operation on '*'");
+	expect(allow()?.disabled).toBe(true);
+	vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+	expect(allow()?.disabled).toBe(false);
 	ask("attention-2");
 	expect(reason()?.hidden).toBe(true);
 	expect(reason()?.textContent).toBe("");
 	controller.dispose();
+	vi.useRealTimers();
 });

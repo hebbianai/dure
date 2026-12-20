@@ -184,6 +184,7 @@ fn drawn_noting(notes: &[&str]) -> Vec<String> {
 
 /// Why the program asks is the first text under the request, whole: on 40
 /// columns a text behind a gutter wraps at 36, one without at 38 (#2704).
+/// Where it is unclear where that text ends, the program says none.
 #[test]
 fn the_first_text_under_the_request_says_why_it_asks() {
     let test = asks_for(&["cargo test"]);
@@ -226,14 +227,26 @@ fn the_first_text_under_the_request_says_why_it_asks() {
             &["", danger, " │ can't tell", "", " Rule says to ask."],
             Some("Dangerous rm operation on '*': it can't tell"),
         ),
-        // One without a gutter may take more than one row.
+        // Without a gutter, a row whose first word would not have fitted
+        // above may start another text: the hint, or the time it waits.
+        (
+            &[
+                " Rule says to ask, as user settings",
+                " /permissions to update rules",
+            ],
+            None,
+        ),
         (
             &[" ⚠ Claude Code will block this request", " in 1:58"],
-            Some("⚠ Claude Code will block this request in 1:58"),
+            None,
         ),
-        // A row that reaches the end of the screen may be cut.
+        // A full row may end in a broken word, and one that reaches the end
+        // of the screen may be cut, also after the first.
+        (&[" │ Dangerous rm operation on '*': it ca"], None),
         (&[" │ Dangerous rm operation on '*': it can"], None),
         (&[" Dangerous rm operation on '*': it canno"], None),
+        (&[danger, " │ can't tell what that removes, or mor"], None),
+        (&[danger, " │ can't tell what that removes, or more"], None),
     ] {
         assert_eq!(reason(notes).as_deref(), said, "{notes:?}");
     }

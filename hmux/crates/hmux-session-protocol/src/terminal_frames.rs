@@ -437,6 +437,13 @@ fn is_dialog_text(text: &str) -> bool {
 }
 
 impl AgentApprovalRequest {
+    /// Whether `reason` can say why a program asks (`reason`): one line with
+    /// something to read, no longer than a summary.
+    #[must_use]
+    pub fn is_reason(reason: &str) -> bool {
+        is_dialog_text(reason) && reason.len() <= AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES
+    }
+
     /// The answers a surface may offer now: the provider's, while the
     /// request's dialog is on the terminal (`dialog_name`), and else none.
     #[must_use]
@@ -490,9 +497,7 @@ impl AgentApprovalRequest {
                 .always
                 .as_ref()
                 .is_none_or(AgentApprovalAlways::is_valid)
-            && self.reason.as_deref().is_none_or(|reason| {
-                is_dialog_text(reason) && reason.len() <= AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES
-            })
+            && self.reason.as_deref().is_none_or(Self::is_reason)
             && self.choices.len() <= 3
             && distinct
             && self.choices.contains(&AgentApprovalChoice::Approve)

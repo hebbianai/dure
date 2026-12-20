@@ -461,17 +461,27 @@ impl TerminalReplay {
     /// `ALWAYS_RULE_SETTLE` by `settled_by` (`AlwaysRule`). Its time starts
     /// again whenever the dialog shows another rule.
     pub(super) fn answerable_always(&self, settled_by: Instant) -> Option<AgentApprovalAlways> {
-        let Answerable::Approval { drawing, shown, .. } = self.answerable()? else {
+        self.always_of(&self.answerable()?, settled_by)
+    }
+
+    /// What "Always allow" saves beside `answerable` by `settled_by`, as
+    /// `answerable_always` says.
+    pub(super) fn always_of(
+        &self,
+        answerable: &Answerable<'_>,
+        settled_by: Instant,
+    ) -> Option<AgentApprovalAlways> {
+        let Answerable::Approval { drawing, shown, .. } = answerable else {
             return None;
         };
         let attention_id = self.raised_attention_id()?;
-        let shown = shown.always?;
+        let shown = shown.always.as_ref()?;
         let followed = self
             .always_rule
             .as_ref()
-            .filter(|followed| followed.attention_id == attention_id && followed.rule == shown)?;
+            .filter(|followed| followed.attention_id == attention_id && &followed.rule == shown)?;
         let always = AgentApprovalAlways {
-            rule: drawing.always.as_ref()?.saved(&shown),
+            rule: drawing.always.as_ref()?.saved(shown),
         };
         (settled_by.saturating_duration_since(followed.since) >= ALWAYS_RULE_SETTLE
             && always.is_valid())

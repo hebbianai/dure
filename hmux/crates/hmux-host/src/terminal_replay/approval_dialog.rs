@@ -160,36 +160,42 @@ fn rule_of(always: &AgentApprovalDialogAlways, options: &[Row]) -> Option<String
 /// question: the first text there, such as Claude Code's safety check
 /// (`Dangerous rm operation on '*': …`), or the rule that says to ask. The
 /// program wraps a text where its next word does not fit, dropping the blank
-/// there, and stands one of more than one row behind a gutter, though not
-/// always. So a row whose next word would have fitted on the row above starts
-/// another text: a hint to change the rules, or how long the program waits
-/// before it refuses on its own, which are no part of the reason. A row that
-/// reaches the end of the screen may be cut, so it says none.
+/// there. So a row whose first word would have fitted on the row above
+/// starts another text, such as a hint to change the rules, or how long the
+/// program waits before it refuses on its own, which are no part of the
+/// reason. One whose first word would not have fitted goes on the text behind
+/// the gutter the program draws beside it. Without a gutter it may start
+/// another, so where the text ends is unclear, as it is after a full row,
+/// where the program may have broken a word, or one that reaches the end of
+/// the screen, which may be cut. A reason that is unclear is none.
 fn reason_of(notes: &[Row]) -> Option<String> {
-    // A row of the text, which starts with a word and is not cut.
-    fn text<'a>(row: &Row<'a>, gutter: bool) -> Option<&'a [RowCell]> {
-        row.block(gutter, INDENT)
-            .filter(|cells| !matches!(cells.first(), None | Some(RowCell::Blank)))
-            .filter(|_| row.end + MARGIN <= row.columns())
-    }
     let notes = &notes[notes.iter().position(|row| !row.is_blank())?..];
     let gutter = notes[0].has_gutter(INDENT);
     let start = INDENT + if gutter { GUTTER_COLUMNS } else { 0 };
-    let mut rows = vec![text(&notes[0], gutter)?];
-    for next in &notes[1..] {
-        let Some(next) = text(next, gutter).filter(|_| next.has_gutter(INDENT) == gutter) else {
-            break;
-        };
-        let width = notes[0].columns().saturating_sub(start + MARGIN);
-        let room = width.saturating_sub(rows[rows.len() - 1].len());
-        let word = next
-            .iter()
-            .take_while(|cell| **cell != RowCell::Blank)
-            .count();
-        if word < room {
-            break;
+    let width = notes[0].columns().saturating_sub(start + MARGIN);
+    let mut rows: Vec<&[RowCell]> = Vec::new();
+    for row in notes {
+        let cells = row
+            .block(gutter, INDENT)
+            .filter(|_| row.has_gutter(INDENT) == gutter);
+        let word = cells.map_or(0, |cells| {
+            cells
+                .iter()
+                .take_while(|cell| **cell != RowCell::Blank)
+                .count()
+        });
+        if let Some(last) = rows.last() {
+            if word == 0 || word < width.saturating_sub(last.len()) {
+                break;
+            }
+            if !gutter {
+                return None;
+            }
         }
-        rows.push(next);
+        if word == 0 || row.end + MARGIN >= row.columns() {
+            return None;
+        }
+        rows.push(cells?);
     }
     Some(
         rows.iter()
