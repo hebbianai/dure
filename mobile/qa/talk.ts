@@ -12,13 +12,18 @@
  *   reached;
  * - `given-back`: an answer typed on the message's notification was not sent;
  *   `given-back-unsure`: and may have arrived after all;
+ * - `attach`: files wait in the field with an answer; `attach-many`: as many as
+ *   go; `sending`: they are on their way; `attach-refused`: the computer is too
+ *   old to take them;
  * - `empty`: nothing was read yet and the computer can't be reached.
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
 import { bytesToBase64, base64ToBytes } from "@/lib/platform/base64";
 import { sha256Hex } from "@/lib/platform/sha256";
-import type { PersonalOutcome, PersonalQuery } from "../src/personalCommands";
+import type { ComposerItem } from "../src/composerPictures";
+import { t } from "../src/i18n";
+import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/personalCommands";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
@@ -114,9 +119,36 @@ const away = ["unreachable", "gone-away", "empty"].includes(scene);
 const answer = { answer: "messages", with: { messages, more: scene === "long" } };
 /** What the failed answer's notice puts into the field. */
 const givenBack = scene.startsWith("given-back") ? "B, please. And add a line to the release notes." : undefined;
-const draft = givenBack && {
-	text: givenBack,
-	...(scene === "given-back-unsure" ? { answer: { text: givenBack, clientId: "alert-4" } } : {}),
+const pictureItem = (index: number, name: string, width: number, height: number): ComposerItem => {
+	const id = `item-${name}`;
+	return { id, name, picture: { id, mediaType: "image/png", dataB64: picturePng(index, width, height) } };
+};
+const fileItem = (name: string, bytes: number): ComposerItem => ({
+	id: `item-${name}`,
+	name,
+	file: new Blob([new Uint8Array(bytes)]),
+});
+const attached = [
+	pictureItem(0, "sign-in.png", 390, 844),
+	fileItem("release-checklist-for-the-sign-in-change.pdf", 5 * 1024 * 1024),
+];
+const ITEMS: Record<string, readonly ComposerItem[]> = {
+	attach: attached,
+	sending: attached,
+	"attach-refused": attached,
+	"attach-many": [
+		...attached,
+		pictureItem(1, "before.png", 1200, 800),
+		pictureItem(2, "after.png", 1200, 800),
+		...["a.csv", "build.log", "notes.md", "trace.perfetto", "plan.pdf", "sizes.csv"].map((name) => fileItem(name, 900)),
+	],
+};
+const items = ITEMS[scene];
+const left = givenBack ?? (items && "B, please. This is how it should look.");
+const draft = left && {
+	text: left,
+	...(items ? { items } : {}),
+	...(scene === "given-back-unsure" ? { answer: { text: left, clientId: "alert-4" } } : {}),
 };
 const reached = async (outcome: PersonalOutcome) => {
 	if (away) throw new Error("away");
@@ -149,6 +181,21 @@ const fileAnswer = (asked: Extract<PersonalQuery, { read: "file" }>): Promise<Pe
 	});
 };
 
+/** What the computer answers for a file it is sent: in `sending` the large one
+ * stays on its way after two parts (`halted`). */
+let halted = false;
+const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
+	if (scene === "attach-refused") return reached({ failed: "invalid_request" });
+	if (asked.do === "upload_begin") return reached({ result: { upload: asked.name } });
+	if (asked.do === "upload_end") return reached({ result: { reply: { reply: "uploaded", attachment: asked.upload } } });
+	if (asked.do !== "upload_part") return reached({ result: { reply: { reply: "done" } } });
+	if (asked.offset >= 2 * 1024 * 1024) {
+		halted = true;
+		return new Promise(() => {});
+	}
+	return reached({ result: { received: asked.offset + base64ToBytes(asked.data).length } });
+};
+
 const view = createTalkView({
 	row: {
 		conversation: "cnv",
@@ -161,7 +208,7 @@ const view = createTalkView({
 	},
 	computer: "MacBook Pro",
 	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
-	command: () => reached({ result: { reply: { reply: "done" } } }),
+	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
 	keep: () => {},
 	draft: { read: () => draft || undefined, write: () => {} },
@@ -181,9 +228,15 @@ if (scene === "unreachable") {
 	input.dispatchEvent(new Event("input"));
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
 }
+const soon = () => new Promise((passed) => setTimeout(passed, 10));
+if (scene === "sending" || scene === "attach-refused") {
+	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
+	const refused = t("talk.refused.update", { computer: "MacBook Pro" });
+	while (!halted && !document.body.textContent?.includes(refused)) await soon();
+	document.documentElement.dataset.tapped = "all";
+}
 if (scene === "files-opening" || scene === "files-failed") {
 	const chips = () => [...document.querySelectorAll<HTMLButtonElement>(".chat__file--opens")];
-	const soon = () => new Promise((passed) => setTimeout(passed, 10));
 	while (chips().length === 0) await soon();
 	if (scene === "files-opening") for (const last of chips().slice(-1)) last.click();
 	// One file opens at a time: each is answered before the next is tapped.
