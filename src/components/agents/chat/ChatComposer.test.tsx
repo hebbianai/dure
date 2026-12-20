@@ -1493,7 +1493,7 @@ describe("ChatComposer launch-selection controls", () => {
 					type: "provider_evidence" as const,
 					namespace: "provider.codex",
 					kind: "turn_settings",
-					value: { model: "gpt-5.6-sol", effort: "high" },
+					value: { phase: "ran", model: "gpt-5.6-sol", effort: "high" },
 				},
 			},
 		};

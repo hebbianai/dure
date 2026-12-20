@@ -314,6 +314,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.switchToTerminalFailedReason": "无法确认已切换到终端（{code}: {reason}）。请重试以恢复当前会话状态。",
 	"agents.runtime.settingsPending": "当前回复结束后应用",
 	"agents.runtime.fromNextTurn": "从下一回合起",
+	"agents.runtime.fromThisTurn": "从本回合起",
+	"agents.runtime.pickNotTaken": "代理未采用此选择",
 	"agents.runtime.restartsAfterTurn": "会重启代理；请在本回合结束后选择",
 	"agents.runtime.applySettingsNow": "中断并立即应用",
 	"agents.runtime.cancelPendingSettings": "取消待应用的更改",

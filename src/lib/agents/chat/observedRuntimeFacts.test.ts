@@ -224,16 +224,59 @@ describe("observedTurnSettings", () => {
 			observedTurnSettings(
 				page([
 					evidence("settings-1", 1, "turn_settings", {
+						phase: "ran",
 						model: "gpt-5.5",
 						effort: "low",
 					}),
 					evidence("settings-2", 2, "turn_settings", {
+						phase: "ran",
 						model: "gpt-5.4",
 						effort: null,
 					}),
 				]),
 			),
 		).toEqual({ model: "gpt-5.4", effort: null });
+	});
+
+	it("reads the newest turn that started with values the runtime hadn't said it runs, and whether its end came", () => {
+		const ran = (sequence: number, effort: string) =>
+			evidence(`ran-${sequence}`, sequence, "turn_settings", {
+				phase: "ran",
+				model: "gpt-5.4",
+				effort,
+			});
+		const started = evidence("started-2", 2, "turn_settings", {
+			phase: "started",
+			model: "gpt-5.4",
+			effort: "high",
+		});
+
+		// The turn runs: nothing has said what it ran.
+		expect(observedTurnSettings(page([ran(1, "low"), started]))).toEqual({
+			model: "gpt-5.4",
+			effort: "low",
+			started: { model: "gpt-5.4", effort: "high", ended: false },
+		});
+		// Its end said what it ran.
+		expect(
+			observedTurnSettings(page([ran(1, "low"), started, ran(3, "low")])),
+		).toEqual({
+			model: "gpt-5.4",
+			effort: "low",
+			started: { model: "gpt-5.4", effort: "high", ended: true },
+		});
+		// A page whose window starts at the turn: what runs is unknown.
+		expect(observedTurnSettings(page([started]))).toEqual({
+			model: null,
+			effort: null,
+			started: { model: "gpt-5.4", effort: "high", ended: false },
+		});
+		// A phase this reader doesn't know says nothing.
+		expect(
+			observedTurnSettings(
+				page([evidence("later", 1, "turn_settings", { phase: "asked", model: "gpt-5.4" })]),
+			),
+		).toBeUndefined();
 	});
 
 	it("is null for a session that reports none, and never reads other evidence", () => {
@@ -260,7 +303,9 @@ describe("observedTurnSettings", () => {
 		).toBeNull();
 		expect(
 			observedTurnSettings(
-				page([evidence("bad", 1, "turn_settings", { model: 5, effort: "" })]),
+				page([
+					evidence("bad", 1, "turn_settings", { phase: "ran", model: 5, effort: "" }),
+				]),
 			),
 		).toEqual({ model: null, effort: null });
 	});
@@ -282,6 +327,7 @@ describe("observedTurnSettings", () => {
 			},
 		});
 		const reported = evidence("settings-1", 2, "turn_settings", {
+			phase: "ran",
 			model: "gpt-5.4",
 			effort: "high",
 		});

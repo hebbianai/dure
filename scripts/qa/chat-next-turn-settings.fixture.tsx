@@ -81,7 +81,7 @@ const rows: AgentTimelineRowV1[] = [
 		type: "provider_evidence",
 		namespace: "provider.codex",
 		kind: "turn_settings",
-		value: reported,
+		value: { phase: "ran", ...reported },
 	}),
 	...(turnRunning
 		? [

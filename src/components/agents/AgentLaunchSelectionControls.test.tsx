@@ -394,6 +394,49 @@ describe("AgentLaunchSelectionControls", () => {
 		});
 	});
 
+	it("says a pick runs from this turn once a turn carries it, and that it didn't take when that turn ran other values", () => {
+		const launch = launchView({
+			loaded: true,
+			model: "gpt-5.6-sol",
+			effort: "high",
+			permissionMode: "default",
+		});
+		const controls = (started: { ended: boolean }) => (
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launch}
+				busy={false}
+				turnRunning={!started.ended}
+				turnSettings={{
+					model: "gpt-5.6-sol",
+					effort: "low",
+					started: { model: "gpt-5.6-sol", effort: "high", ...started },
+				}}
+			/>
+		);
+		const { rerender } = render(controls({ ended: false }));
+		// The running turn started with High: it waits on this turn's end.
+		const thisTurn = t("agents.runtime.fromThisTurn");
+		expect(
+			screen.getByRole("combobox", {
+				name: `${t("agents.chat.effortLabel")}: ${thisTurn}`,
+			}),
+		).toBeTruthy();
+		expect(screen.getByRole("status").textContent).toBe(thisTurn);
+
+		// Its end says the runtime ran Low: the pick didn't take.
+		rerender(controls({ ended: true }));
+		const notTaken = t("agents.runtime.pickNotTaken");
+		openSelect(
+			screen.getByRole("combobox", {
+				name: `${t("agents.chat.effortLabel")}: ${notTaken}`,
+			}),
+		);
+		expect(screen.getByRole("note").textContent).toBe(notTaken);
+	});
+
 	it("keeps every pill for after the turn on a runtime that takes none in place", () => {
 		render(
 			<AgentLaunchSelectionControls

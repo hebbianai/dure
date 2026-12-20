@@ -55,19 +55,32 @@ export interface AgentLaunchSelectionPresentationV1 {
 	readonly effortOptions: readonly AgentLaunchSelectionOptionV1[];
 	readonly permissionOptions: readonly AgentLaunchSelectionOptionV1[];
 	/** The running runtime takes a named model and effort from its next turn,
-	 * without a restart (#2718): which pick it has not yet said it runs. A
-	 * window that predates it reads none. */
+	 * without a restart (#2718): which pick it has not said it runs, and
+	 * whether that pick waits for the next turn, runs from the turn that runs
+	 * now, or did not take. A window that predates it reads none. */
 	readonly nextTurn?: {
 		readonly modelWaiting: boolean;
 		readonly effortWaiting: boolean;
+		readonly state: NextTurnPickState;
 	};
 	/** A turn runs on such a runtime: why Auto and a permission mode, which
 	 * restart it, wait for the turn to end. */
 	readonly restartsAfterTurn?: string;
 }
 
+/** Where a pick the runtime has not said it runs stands (#2718). */
+export type NextTurnPickState = "next_turn" | "this_turn" | "not_taken";
+const NEXT_TURN_PICK_STATES: readonly NextTurnPickState[] = [
+	"next_turn",
+	"this_turn",
+	"not_taken",
+];
+
 /** Which pick a runtime that takes a named model and effort from its next
- * turn has not yet said it runs (#2718); none for any other runtime. */
+ * turn has not said it runs (#2718), and where it stands: it runs from the
+ * turn that runs now when that turn started with it, and did not take when
+ * that turn's end says the runtime ran other values; else it waits for the
+ * next turn. None for any other runtime. */
 export function nextTurnPresentation(
 	launch: Pick<
 		AgentRuntimeLaunchSelectionView,
@@ -76,13 +89,19 @@ export function nextTurnPresentation(
 	observed: ObservedTurnSettings | null,
 ): AgentLaunchSelectionPresentationV1["nextTurn"] {
 	if (!observed || launch.pending) return undefined;
+	const modelWaiting =
+		launch.loaded && launch.model !== null && launch.model !== observed.model;
+	const effortWaiting =
+		launch.loaded && launch.effort !== null && launch.effort !== observed.effort;
+	const started = observed.started;
+	const carried =
+		started !== undefined &&
+		(!modelWaiting || started.model === launch.model) &&
+		(!effortWaiting || started.effort === launch.effort);
 	return {
-		modelWaiting:
-			launch.loaded && launch.model !== null && launch.model !== observed.model,
-		effortWaiting:
-			launch.loaded &&
-			launch.effort !== null &&
-			launch.effort !== observed.effort,
+		modelWaiting,
+		effortWaiting,
+		state: !carried ? "next_turn" : started.ended ? "not_taken" : "this_turn",
 	};
 }
 
@@ -374,10 +393,15 @@ function parseNextTurn(
 	if (
 		!isRecord(value) ||
 		typeof value.modelWaiting !== "boolean" ||
-		typeof value.effortWaiting !== "boolean"
+		typeof value.effortWaiting !== "boolean" ||
+		!NEXT_TURN_PICK_STATES.includes(value.state as NextTurnPickState)
 	)
 		return null;
-	return { modelWaiting: value.modelWaiting, effortWaiting: value.effortWaiting };
+	return {
+		modelWaiting: value.modelWaiting,
+		effortWaiting: value.effortWaiting,
+		state: value.state as NextTurnPickState,
+	};
 }
 
 /** A command another window sent, or undefined when it is malformed. */

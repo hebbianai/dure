@@ -313,6 +313,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.switchToTerminalFailedReason": "Impossible de confirmer le passage au Terminal ({code} : {reason}). Réessayez pour récupérer l’état actuel de la session.",
 	"agents.runtime.settingsPending": "Application après la réponse en cours",
 	"agents.runtime.fromNextTurn": "À partir du prochain tour",
+	"agents.runtime.fromThisTurn": "À partir de ce tour",
+	"agents.runtime.pickNotTaken": "L’agent n’a pas appliqué ce choix",
 	"agents.runtime.restartsAfterTurn": "Redémarre l’agent ; choisissez-le après ce tour",
 	"agents.runtime.applySettingsNow": "Interrompre et appliquer",
 	"agents.runtime.cancelPendingSettings": "Annuler les modifications en attente",

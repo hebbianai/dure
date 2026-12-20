@@ -346,7 +346,20 @@ export function AgentLaunchSelectionSurfaceControls({
 		auto(t("agents.quickDispatch.autoEffort")),
 		...effortOptions,
 	];
-	const fromNextTurn = t("agents.runtime.fromNextTurn");
+	// A pick the runtime hasn't said it runs: when it runs, or that it
+	// didn't take, which the pill marks as a selection that doesn't run.
+	const pickNote = nextTurn
+		? {
+				next_turn: t("agents.runtime.fromNextTurn"),
+				this_turn: t("agents.runtime.fromThisTurn"),
+				not_taken: t("agents.runtime.pickNotTaken"),
+			}[nextTurn.state]
+		: undefined;
+	const pickNotTaken = nextTurn?.state === "not_taken";
+	const pickWaiting = (unconfirmed: boolean | undefined) =>
+		unconfirmed && !pickNotTaken ? pickNote : undefined;
+	const pickRefused = (unconfirmed: boolean | undefined) =>
+		unconfirmed && pickNotTaken ? pickNote : undefined;
 	const selection = launch.pending
 		? { ...launch.pending.selection, loaded: true }
 		: launch;
@@ -357,7 +370,7 @@ export function AgentLaunchSelectionSurfaceControls({
 	const selectedEffort = effortOptions.find(
 		(option) => option.value === selection.effort,
 	);
-	const waitsForNextTurn =
+	const pickUnconfirmed =
 		nextTurn !== undefined && (nextTurn.modelWaiting || nextTurn.effortWaiting);
 	return (
 		<div
@@ -365,7 +378,7 @@ export function AgentLaunchSelectionSurfaceControls({
 				"flex min-w-0 items-center gap-0.5",
 				// The state below is read whole: beside the pills where it
 				// fits, else on the next line.
-				waitsForNextTurn && "flex-wrap",
+				pickUnconfirmed && "flex-wrap",
 				className,
 			)}
 		>
@@ -479,8 +492,8 @@ export function AgentLaunchSelectionSurfaceControls({
 								? t("agents.runtime.settingsPending")
 								: catalogStatus
 						}
-						warning={modelQuotaNote}
-						waiting={nextTurn?.modelWaiting ? fromNextTurn : undefined}
+						warning={modelQuotaNote ?? pickRefused(nextTurn?.modelWaiting)}
+						waiting={pickWaiting(nextTurn?.modelWaiting)}
 						footer={
 							modelRuntimeNote !== undefined && (
 								<ModelRuntimeFooter note={modelRuntimeNote} />
@@ -514,7 +527,8 @@ export function AgentLaunchSelectionSurfaceControls({
 						}
 						checkedValue={selection.loaded ? selection.effort : null}
 						options={selectableEffortOptions}
-						waiting={nextTurn?.effortWaiting ? fromNextTurn : undefined}
+						warning={pickRefused(nextTurn?.effortWaiting)}
+						waiting={pickWaiting(nextTurn?.effortWaiting)}
 						onOpenChange={loadCatalogOnOpen}
 						status={
 							launch.pending
@@ -558,12 +572,15 @@ export function AgentLaunchSelectionSurfaceControls({
 					}}
 				/>,
 			)}
-			{waitsForNextTurn && (
+			{pickUnconfirmed && (
 				<span
 					role="status"
-					className="shrink-0 whitespace-nowrap pl-1 text-[0.85em] text-muted-foreground"
+					className={cn(
+						"shrink-0 whitespace-nowrap pl-1 text-[0.85em]",
+						pickNotTaken ? "text-status-warn" : "text-muted-foreground",
+					)}
 				>
-					{fromNextTurn}
+					{pickNote}
 				</span>
 			)}
 		</div>

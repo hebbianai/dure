@@ -314,6 +314,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.switchToTerminalFailedReason": "ターミナルへの切り替えを確認できませんでした（{code}: {reason}）。再試行すると現在のセッション状態に復旧します。",
 	"agents.runtime.settingsPending": "現在の応答が終わると適用されます",
 	"agents.runtime.fromNextTurn": "次のターンから",
+	"agents.runtime.fromThisTurn": "このターンから",
+	"agents.runtime.pickNotTaken": "エージェントはこの選択を反映しませんでした",
 	"agents.runtime.restartsAfterTurn": "エージェントを再起動します。このターンが終わってから選んでください",
 	"agents.runtime.applySettingsNow": "中断して今すぐ適用",
 	"agents.runtime.cancelPendingSettings": "保留中の変更をキャンセル",
