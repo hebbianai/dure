@@ -61,6 +61,23 @@ describe("what the app keeps of the conversations with agents", () => {
 		expect(keptPostsOf("build").list()).toEqual([post("c-1", { answers }), post("c-2")]);
 	});
 
+	it("keeps the files a post carries through a restart, and sends none by itself that lost one", async () => {
+		const attachments = [{ id: "att-1", name: "plan.md", mediaType: "text/markdown", bytes: 9, sha256: "ab" }];
+		const state = {
+			servers: {},
+			kept: {
+				"build c-1": { profile: "build", post: post("c-1", { attachments }) },
+				"build c-2": { profile: "build", post: { ...post("c-2"), attachments: [...attachments, { id: 4 }] } },
+			},
+		};
+		localStorage.setItem(KEY, JSON.stringify({ state, version: 1 }));
+		await useDirectMemory.persist.rehydrate();
+		expect(keptPostsOf("build").list()).toEqual([
+			post("c-1", { attachments }),
+			post("c-2", { attachments, incomplete: true }),
+		]);
+	});
+
 	it("leaves out a stored post it can't read", async () => {
 		const state = {
 			servers: { build: true, odd: "yes" },

@@ -497,6 +497,20 @@ describe("a post that got no answer", () => {
 		stop();
 	});
 
+	it("keeps the files it carries, and goes out again with them", async () => {
+		const attachments = [{ id: "att-1", name: "plan.md", mediaType: "text/markdown", bytes: 9, sha256: "ab" }];
+		const there = server();
+		there.state.down = true;
+		const posts = keeper();
+		const asked = client(there.calls, posts);
+		await asked.command(ORG, { ...POST, attachments });
+		expect(posts.list()).toEqual([kept({ after: 0, attachments })]);
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", attachments }]);
+		there.state.down = false;
+		await asked.tryAgain(ORG, "c-1");
+		expect(there.calls.command).toHaveBeenLastCalledWith({ ...POST, attachments: ["att-1"] });
+	});
+
 	it("is looked for from the newest message read there, as long as that is remembered", async () => {
 		const there = server();
 		const posts = keeper();
@@ -525,10 +539,32 @@ describe("a post that got no answer", () => {
 		expect(await asked.tryAllAgain(ORG, ["cnv-closed"])).toEqual({
 			answered: 1,
 			refused: [{ message: "c-1", notice: { reason: "denied" } }],
-			unsent: 0,
+			unsent: 1,
 		});
-		expect(posts.list().map((each) => each.clientId)).toEqual(["c-3"]);
+		expect(posts.list().map((each) => each.clientId).sort()).toEqual(["c-1", "c-3"]);
 		there.state.down = true;
-		expect(await asked.tryAllAgain(ORG, [])).toEqual({ answered: 0, refused: [], unsent: 1 });
+		expect(await asked.tryAllAgain(ORG, [])).toEqual({ answered: 0, refused: [], unsent: 2 });
+	});
+
+	it("stays, as not sent, when the server refuses it: its words are nowhere else", async () => {
+		const there = server();
+		const posts = keeper([kept({ notSent: true })]);
+		const asked = client(there.calls, posts);
+		there.calls.command.mockRejectedValueOnce({ code: "team_refused", refusal: { refused: "unknown_attachment" } });
+		expect(await asked.tryAgain(ORG, "c-1")).toEqual({ refused: { reason: "unknown_attachment" } });
+		expect(posts.list()).toEqual([kept({ notSent: true })]);
+	});
+
+	it("that lost a file is looked for, and goes out only when the person says so", async () => {
+		const there = server();
+		const posts = keeper([kept({ incomplete: true })]);
+		const asked = client(there.calls, posts);
+		const stop = asked.watch(ORG, () => {});
+		await there.answers();
+		expect(there.calls.query).toHaveBeenCalled();
+		expect(there.state.posted).toEqual([]);
+		expect(posts.list()).toEqual([kept({ incomplete: true, notSent: true })]);
+		expect(await asked.tryAgain(ORG, "c-1")).toMatchObject({ reply: "posted" });
+		stop();
 	});
 });

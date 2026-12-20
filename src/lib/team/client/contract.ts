@@ -88,6 +88,8 @@ export type TeamCommand =
 			target?: TeamTarget;
 			/** In a direct conversation: the message it answers. */
 			answers?: TeamAnswers;
+			/** In a personal workspace: files that were sent there for it. */
+			attachments?: readonly TeamAttachment[];
 	  }
 	| {
 			do: "edit";
@@ -251,7 +253,7 @@ function readReaction(value: unknown): TeamReaction | undefined {
 	return doc && text(doc.emoji) && by ? { emoji: doc.emoji, by } : undefined;
 }
 
-function readAttachment(value: unknown): TeamAttachment | undefined {
+export function readAttachment(value: unknown): TeamAttachment | undefined {
 	const doc = record(value);
 	if (!doc || !text(doc.id) || !text(doc.name) || !text(doc.mediaType) || !count(doc.bytes))
 		return undefined;
@@ -827,6 +829,8 @@ export interface TeamUnsentChange {
 	mentions?: readonly PrincipalId[];
 	/** The message a post answers. */
 	answers?: TeamAnswers;
+	/** The files a post carries. */
+	attachments?: readonly TeamAttachment[];
 	/** The host was asked since and does not have it: only the person's word
 	 * sends it now. */
 	notSent?: true;
@@ -836,7 +840,7 @@ export interface TeamUnsentChange {
  * one that is no message's. */
 export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
 	if (command.do === "post") {
-		const { conversation, clientId: message, thread, body, mentions } = command;
+		const { conversation, clientId: message, thread, body, mentions, answers, attachments } = command;
 		return {
 			conversation,
 			change: "post",
@@ -844,6 +848,8 @@ export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
 			...(thread === undefined ? {} : { thread }),
 			body,
 			...(mentions.length ? { mentions } : {}),
+			...(answers ? { answers } : {}),
+			...(attachments?.length ? { attachments } : {}),
 		};
 	}
 	if (command.do !== "edit" && command.do !== "delete") return undefined;
@@ -873,9 +879,11 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 /** What trying every kept change again came to. */
 export interface TeamAgain {
 	answered: number;
-	/** The messages whose change the host refused, kept no longer, and why. */
+	/** The messages whose change the host refused, and why. A team's host has
+	 * them kept no longer; an answer to an agent stays, as not sent. */
 	refused: readonly { message: string; notice: TeamNotice }[];
-	/** Those still not sent: the first got no answer, and the rest wait. */
+	/** Those still kept: one that got no answer, those that wait behind it, and
+	 * those that stay though refused. */
 	unsent: number;
 }
 

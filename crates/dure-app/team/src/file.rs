@@ -67,7 +67,7 @@ pub struct Upload {
 
 /// Why a file is not one that is kept. The name is its uploader's word;
 /// the rest is the adapter's, and is held to its shape all the same.
-pub(crate) fn check_file(name: &str, received: &Received) -> Result<(), &'static str> {
+pub fn check_file(name: &str, received: &Received) -> Result<(), &'static str> {
     check_named(name, received.bytes)?;
     if !is_media_type(&received.media_type) {
         return Err("media_type");

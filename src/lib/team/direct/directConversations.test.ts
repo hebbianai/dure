@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
 import type { PersonalCalls } from "@/lib/team/client/personalTeamClient";
+import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { createDirectConversations, type DirectConversationsOptions } from "@/lib/team/direct/directConversations";
 
 const UNREACHED = { code: "team_unreachable" };
@@ -22,7 +23,11 @@ function backend(name: string, rows: Row[] = []) {
 	const there = {
 		rows,
 		down: false,
-		says: { says: "open", workspace: { organization: `org-${name}`, person: `prn-me-${name}` } } as WorkspaceStatus,
+		says: {
+			says: "open",
+			workspace: { organization: `org-${name}`, person: `prn-me-${name}` },
+			files: false,
+		} as WorkspaceStatus,
 		status: vi.fn(async (): Promise<WorkspaceStatus> => (there.down ? { says: "unreachable" } : there.says)),
 		/** The time here, when this backend's clock runs ahead: a message is
 		 * shown with no later one, and the next page's place keeps its own. */
@@ -30,7 +35,7 @@ function backend(name: string, rows: Row[] = []) {
 		open: vi.fn<DirectConversationsOptions["openWith"]>(),
 		queries: [] as Record<string, unknown>[],
 		held: 0,
-		calls: undefined as unknown as PersonalCalls,
+		calls: undefined as unknown as PersonalCalls & FileCalls,
 		/** The held watch tells of something new, or ends with the connection. */
 		tell: async (gap = false) => {
 			// One that answered just now is watched again a little later.
@@ -79,6 +84,8 @@ function backend(name: string, rows: Row[] = []) {
 			};
 		},
 		command: async () => ({ reply: { reply: "posted", seq: 1, notDelivered: [] } }),
+		upload: async () => ({ upload: "0f1e" }),
+		file: async () => ({ refused: { refused: "denied" } }),
 		watch: (from) => {
 			there.held += 1;
 			if (there.down) return Promise.reject(UNREACHED);
@@ -229,7 +236,7 @@ describe("the conversations with the person's agents", () => {
 		expect(build.status.mock.calls.length).toBeLessThan(22);
 		expect(build.held).toBe(0);
 		expect(build.queries).toEqual([]);
-		build.says = { says: "open", workspace: { organization: "org-build", person: "prn-me-build" } };
+		build.says = { says: "open", workspace: { organization: "org-build", person: "prn-me-build" }, files: false };
 		await vi.advanceTimersByTimeAsync(5 * 60_000);
 		expect(made.getState().sources[0].state).toBe("ready");
 		stop();
@@ -653,6 +660,26 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("take files once their backend does, with the client they have", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		const client = made.workspaceOf("build")?.client;
+		expect(made.workspaceOf("build")?.files).toBeUndefined();
+		// It was updated, and is there again.
+		build.says = { ...build.says, files: true } as WorkspaceStatus;
+		build.down = true;
+		await build.tell();
+		build.down = false;
+		await vi.advanceTimersByTimeAsync(2_000);
+		const files = made.workspaceOf("build")?.files;
+		expect(await files?.read({ conversation: "c", seq: 1 }, { id: "att-1", name: "plan.md", mediaType: "text/markdown", bytes: 9, sha256: "ab" })).toMatchObject({ refused: { reason: "denied" } });
+		expect(made.workspaceOf("build")?.client).toBe(client);
+		stop();
+	});
+
 	it("go with their server once its connection is removed", async () => {
 		const here = backend("local", [{ conversation: "a", atMs: 10 }]);
 		const build = backend("build", [{ conversation: "c", atMs: 20, unread: 4 }]);
@@ -738,7 +765,7 @@ describe("the conversations with the person's agents", () => {
 		await settle();
 		const stop = made.watch();
 		await settle();
-		build.says = { says: "open", workspace: { organization: "org-new", person: "prn-new" } };
+		build.says = { says: "open", workspace: { organization: "org-new", person: "prn-new" }, files: false };
 		// More than a page: what is older than it would stay in sight otherwise.
 		build.rows = Array.from({ length: 60 }, (_, at) => ({ conversation: `n${at}`, atMs: 1_000 - at }));
 		stop();
@@ -773,7 +800,7 @@ describe("the conversations with the person's agents", () => {
 		build.down = true;
 		await build.tell();
 		build.down = false;
-		build.says = { says: "open", workspace: { organization: "org-new", person: "prn-new" } };
+		build.says = { says: "open", workspace: { organization: "org-new", person: "prn-new" }, files: false };
 		build.rows = [{ conversation: "n", atMs: 5_000 }];
 		await vi.advanceTimersByTimeAsync(1_000);
 		const seen = new Set<string>();
