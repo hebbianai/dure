@@ -8,9 +8,11 @@
 
 use std::collections::BTreeSet;
 
+#[cfg(test)]
+use dure_team::conversation::Delivery;
 use dure_team::conversation::DeliveryState;
 use dure_team::home::{
-    HomeChange, HomeFacts, InboxItem, Moved, Observed, Receipt, Released, Turn, TurnCause, observe,
+    HomeChange, HomeFacts, InboxItem, Observed, Receipt, Released, Turn, TurnCause, observe,
     receive,
 };
 use dure_team::host::{Command, Dispatch, HostFacts, Served, Settlement, dispatch, serve_command};
@@ -118,8 +120,9 @@ impl Opened {
     /// Decides what becomes of one delivery that waits, for the agents in
     /// `present`. One that goes to its agent's inbox now is planned, to be
     /// kept once it is handed on. Anything else is kept here: a delivery the
-    /// host withdrew, one held until its agent's turn ends (on disk before
-    /// the host hears so), one received before, and one refused.
+    /// host withdrew, one that is not the person's own and is held until its
+    /// agent's turn ends (on disk before the host hears so), one received
+    /// before, and one refused.
     pub(crate) async fn plan_delivery(
         &self,
         home: &HomeId,
@@ -153,7 +156,7 @@ impl Opened {
                 person: &person,
                 home: &home,
                 present: &present,
-                moved: None,
+                moved: Vec::new(),
             };
             let (settlement, at_home) = match receive(&at, &deliver) {
                 Receipt::Taken { inbox, changes } => {
@@ -223,42 +226,32 @@ impl Opened {
                 person: &person,
                 home: &home,
                 present: &present,
-                moved: None,
+                moved: Vec::new(),
             };
             let running = |turn| Observed::Running {
                 turn,
                 // Nothing here tells the person's own input from the rest.
                 cause: TurnCause::Unattributed,
             };
-            let moved = match reading {
-                Reading::Working(turn) => observe(&at, &agent, &running(turn)),
-                Reading::Exited => observe(&at, &agent, &Observed::Exited),
-                Reading::Removed => observe(&at, &agent, &Observed::Removed),
+            let observed = match reading {
+                Reading::Working(turn) => vec![running(turn)],
+                Reading::Exited => vec![Observed::Exited],
+                Reading::Removed => vec![Observed::Removed],
                 Reading::Waiting { ran: Some(turn) }
                     if matches!(at.turn(&agent), Turn::Claimed { .. }) =>
                 {
-                    let mut moved = observe(&at, &agent, &running(turn));
-                    at.moved = moved.changes.iter().rev().find_map(|change| match change {
-                        HomeChange::SetTurn { agent: set, turn } if set == &agent => {
-                            Some((set.clone(), turn.clone()))
-                        }
-                        _ => None,
-                    });
-                    let ended = observe(&at, &agent, &Observed::Waiting);
-                    moved.changes.extend(ended.changes);
-                    moved.inbox.extend(ended.inbox);
-                    moved.settled.extend(ended.settled);
-                    moved
+                    vec![running(turn), Observed::Waiting]
                 }
-                Reading::Waiting { .. } => observe(&at, &agent, &Observed::Waiting),
+                Reading::Waiting { .. } => vec![Observed::Waiting],
             };
-            let busy = !matches!(turn_after(&at, &agent, &moved.changes), Turn::Idle { .. });
-            let Moved {
-                changes,
-                inbox,
-                settled,
-                ..
-            } = moved;
+            let (mut inbox, mut settled) = (Vec::new(), Vec::new());
+            for observed in &observed {
+                let moved = observe(&at, &agent, observed);
+                at.moved.extend(moved.changes);
+                inbox.extend(moved.inbox);
+                settled.extend(moved.settled);
+            }
+            let busy = !matches!(at.turn(&agent), Turn::Idle { .. });
             let inbox = inbox
                 .into_iter()
                 .filter_map(|released| match released {
@@ -281,7 +274,7 @@ impl Opened {
                 .collect();
             let planned = Planned {
                 inbox,
-                at_home: changes,
+                at_home: at.moved,
                 settled,
                 busy,
             };
@@ -297,11 +290,11 @@ impl Opened {
         refused_as_unavailable(planned.await.map_err(PersonalError::Store)?)
     }
 
-    /// Where the host has one delivery now.
+    /// One delivery, as the host has it now.
     #[cfg(test)]
-    pub(crate) async fn delivery_state(&self, delivery: &DeliveryId) -> Option<DeliveryState> {
+    pub(crate) async fn delivery(&self, delivery: &DeliveryId) -> Option<Delivery> {
         let delivery = delivery.clone();
-        self.look(move |facts| facts.delivery(&delivery).map(|found| found.state))
+        self.look(move |facts| facts.delivery(&delivery))
             .await
             .expect("read")
     }
@@ -340,15 +333,6 @@ impl Opened {
         });
         refused_as_unavailable(kept.await.map_err(PersonalError::Store)?)
     }
-}
-
-/// Where `agent` is between turns once `changes` are kept.
-fn turn_after(at: &Home<'_>, agent: &AgentRef, changes: &[HomeChange]) -> Turn {
-    let set = changes.iter().rev().find_map(|change| match change {
-        HomeChange::SetTurn { agent: set, turn } if set == agent => Some(turn.clone()),
-        _ => None,
-    });
-    set.unwrap_or_else(|| at.turn(agent))
 }
 
 /// What the host's records say of a mention besides what its agent gets:

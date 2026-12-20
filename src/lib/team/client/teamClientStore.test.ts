@@ -265,6 +265,22 @@ describe("the team client store over a fake host", () => {
 		stop();
 	});
 
+	it("keeps a place another store read over news and a list read that come after it (#2970)", async () => {
+		const { host, store, held } = await started({ readMarkMs: 0 });
+		await store.show("org-studio", "cnv-design");
+		const command = vi.spyOn(host.client, "command");
+		// The other store had the message first: this one hears the place
+		// before the message itself.
+		store.heardReadMark({ organization: "org-studio", conversation: "cnv-design", seq: 3 });
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "one", mentions: [], clientId: "o" });
+		await vi.waitFor(() => expect(held()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3));
+		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 0, lastReadSeq: 3 });
+		// The host was not told yet when the list is read again.
+		await store.refresh("org-studio");
+		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 0, lastReadSeq: 3 });
+		expect(marksSent(command)).toEqual([]);
+	});
+
 	it("reads who is in a workspace again when asked", async () => {
 		const { host, store, held } = await started();
 		const query = vi.spyOn(host.client, "query");
