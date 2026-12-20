@@ -2048,8 +2048,6 @@ where
         }
     }
 
-    /// Read one public execution-profile reference without accepting private
-    /// legacy directory aliases from an external request.
     /// The folder registered for the account `execution_profile` names,
     /// while it is in place under accounts/, whatever its sign-in or
     /// generation: its provider keeps that account's conversations there.
@@ -2077,6 +2075,8 @@ where
         .map(|folder| folder.canonical_path)
     }
 
+    /// Read one public execution-profile reference without accepting private
+    /// legacy directory aliases from an external request.
     pub(crate) async fn registered_reference(
         &self,
         provider_id: &ProviderIdV1,

@@ -1155,10 +1155,10 @@ where
                     None,
                 )
                 .await;
-            if let Err(error) = &probe {
-                if let Some(home) = self.left_login_home(binding, error, next_login).await {
-                    return self.stop_left_login_source(binding, &settings, &home).await;
-                }
+            if let Err(error) = &probe
+                && let Some(home) = self.left_login_home(binding, error, next_login).await
+            {
+                return self.stop_left_login_source(binding, &settings, &home).await;
             }
             let probe = probe.map_err(Error::retaining_source)?;
             let launched = match probe {

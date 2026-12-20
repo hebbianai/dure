@@ -1645,20 +1645,27 @@ describe("Run account switching", () => {
     expect(text).not.toContain("The switch may have happened");
   });
 
-  it("says in words that the session's own login failed when that kept it (#2662)", async () => {
+  it.each([
+    ["managed_provider_credential_unavailable", "The session's account can't be used on this backend: its folder is " +
+      "missing from the accounts in this backend's Dure home, or the account isn't registered here."],
+    ["managed_provider_credential_stale", "The session's account was registered again since the session started, " +
+      "so the session no longer runs on the login it names."],
+    ["codex_app_server_credential_unavailable", "The session's provider says nobody is signed in to its account."],
+    ["codex_app_server_credential_stale", "The session's provider runs on another account folder than the one " +
+      "the session names."],
+  ])("says in words that the session's own login failed when %s kept it (#2662)", async (reasonCode, why) => {
     const f = accountFixture("codex", "local", "structured_protocol");
-    const transitions = keptThenAdmitted(f, ["managed_provider_credential_unavailable"]);
+    const transitions = keptThenAdmitted(f, [reasonCode]);
     const clock = fakeClock();
     const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
       environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
     expect(transitions).toHaveLength(1);
     expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", error: {
-      remoteCode: "agent_runtime_source_retained", reasonCode: "managed_provider_credential_unavailable",
-      message: "The session's account can't be used on this backend: its folder is missing from the accounts " +
-        "in this backend's Dure home, or the account isn't registered here. The session was kept as it was, " +
-        "still running on that login. Nothing was stopped or changed." } } });
-    expect(formatRunsCommand(report)).toContain(
-      "agent_runtime_source_retained (managed_provider_credential_unavailable): The session's account can't be used");
+      remoteCode: "agent_runtime_source_retained", reasonCode,
+      message: `${why} The session was kept as it was, still running on that login. Nothing was stopped or ` +
+        "changed. Once that account can be used again, make the change again as a new request: repeating this " +
+        "one only repeats this answer." } } });
+    expect(formatRunsCommand(report)).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
   });
 
   it("--when-idle prints each reason it waits on as a JSON line under --json", async () => {

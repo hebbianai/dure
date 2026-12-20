@@ -81,8 +81,8 @@ const SOURCE_KEPT = "The session could not be stopped safely, so it was kept as 
 
 /** Why the session's own login can't be used, by the backend's code. A stop
  * that needed that login kept the session: a switch to another login stops
- * it without the login, unless the provider can't resume the conversation
- * there, as when the account's folder is gone (#2662). */
+ * it without the login, unless the account's folder is gone, which holds
+ * the conversation's history (#2662). */
 const LOGIN_FAILURES = {
   managed_provider_credential_unavailable: "The session's account can't be used on this backend: its folder is " +
     "missing from the accounts in this backend's Dure home, or the account isn't registered here.",
@@ -92,7 +92,8 @@ const LOGIN_FAILURES = {
   codex_app_server_credential_stale: "The session's provider runs on another account folder than the one " +
     "the session names.",
 };
-const LOGIN_KEPT = "The session was kept as it was, still running on that login. Nothing was stopped or changed.";
+const LOGIN_KEPT = "The session was kept as it was, still running on that login. Nothing was stopped or changed. " +
+  `Once that account can be used again, make the change again ${AS_NEW_REQUEST}`;
 
 /** What a kept source that wasn't busy says: why its login failed, when
  * that is the cause, else that it could not be stopped safely. */
