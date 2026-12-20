@@ -720,7 +720,7 @@ fn unquotable(character: char) -> bool {
     (character.is_control() && !matches!(character, '\n' | '\t')) || breaks_quoting(character)
 }
 
-fn breaks_quoting(character: char) -> bool {
+pub(crate) fn breaks_quoting(character: char) -> bool {
     matches!(
         character,
         '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'

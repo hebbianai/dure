@@ -2382,3 +2382,7 @@ CREATE TABLE IF NOT EXISTS remote_manager_choices (
     chosen_at_ms INTEGER NOT NULL,
     PRIMARY KEY (server_id, agent_id)
 );
+
+-- step 88 -> 89 (oldest reader 53, oldest writer 53)
+ALTER TABLE agents ADD COLUMN given_name TEXT;
+ALTER TABLE agents ADD COLUMN named_by TEXT CHECK (named_by IN ('person', 'agent'));
