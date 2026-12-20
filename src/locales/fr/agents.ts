@@ -532,6 +532,7 @@ export const agents: Record<string, string> = {
 	"agents.notifications.unmute": "Réactiver les notifications",
 	"agents.notifications.muted": "Notifications en sourdine",
 	"agents.manager.moveUnder": "Déplacer sous",
+	"agents.manager.listedOnly": "Change seulement sa place dans la liste. Le nouveau responsable ne reçoit pas ses résultats.",
 	"agents.manager.moveToTopLevel": "Déplacer au niveau supérieur",
 	"agents.manager.moveManyUnder": "Déplacer {n} agents sous",
 	"agents.manager.moveManyToTopLevel": "Déplacer {n} agents au niveau supérieur",

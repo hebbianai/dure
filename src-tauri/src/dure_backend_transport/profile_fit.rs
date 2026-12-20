@@ -111,13 +111,16 @@ mod tests {
     }
 
     /// A backend that predates `client_link.v1` (before 0.2.126) still has
-    /// only an update available: the app reads its runs from the backend on
-    /// this computer, never from one over SSH (#1799).
+    /// only an update available, and so has one that can't name a server: the
+    /// app asks the backend on this computer which agents here its agents are
+    /// under, never one over SSH (#1799, #2823).
     #[test]
     fn a_backend_without_client_link_lacks_nothing_the_app_asks_of_it() {
         let older: Vec<String> = this_release()
             .into_iter()
-            .filter(|capability| capability != "client_link.v1")
+            .filter(|capability| {
+                capability != "client_link.v1" && capability != "agent_manager.servers.v1"
+            })
             .collect();
         assert_eq!(
             profile_fit(&expected(older, (1, 0), (1, 0))),

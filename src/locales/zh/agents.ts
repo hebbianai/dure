@@ -533,6 +533,7 @@ export const agents: Record<string, string> = {
 	"agents.notifications.unmute": "取消通知静音",
 	"agents.notifications.muted": "通知已静音",
 	"agents.manager.moveUnder": "移到其他智能体下",
+	"agents.manager.listedOnly": "只改变它在列表中的位置。新的管理者不会收到它的结果。",
 	"agents.manager.moveToTopLevel": "移到顶层",
 	"agents.manager.moveManyUnder": "将 {n} 个移到其他智能体下",
 	"agents.manager.moveManyToTopLevel": "将 {n} 个移到顶层",
