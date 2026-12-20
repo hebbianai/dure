@@ -6,6 +6,7 @@
 //! listed here, or that test names it; a name is listed with the type the
 //! store reads it as. A change to that type changes it here too.
 
+use dure_team::ask::{Answers, Ask};
 use dure_team::conversation::{
     ConversationKind, DeliveryState, NotDelivered, Reaction, Sender, SignedAs, Visibility,
 };
@@ -46,6 +47,8 @@ const READS: &[(&str, Read)] = &[
     ("log.happened", read::<Happened>),
     ("membership.entry", read::<LogEntry>),
     ("membership.hash", read_name::<EntryHash>),
+    ("message.answers", read::<Answers>),
+    ("message.ask", read::<Ask>),
     ("message.mentions", read::<Vec<PrincipalId>>),
     ("message.not_delivered", read::<Vec<NotDelivered>>),
     ("message.on_behalf_of", read::<Vec<PrincipalId>>),

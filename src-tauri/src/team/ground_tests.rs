@@ -263,7 +263,7 @@ fn what_the_person_opens_creates_or_joins_is_held_as_they_made_it() {
     // Opened with Ada: the host gave only the id.
     let open = Command::OpenDm {
         with: ada.clone(),
-        via: general.id.clone(),
+        via: Some(general.id.clone()),
     };
     let id = ResourceId::new("dm-ada").unwrap();
     script.then(reply(Reply::Conversation { id: id.clone() }));

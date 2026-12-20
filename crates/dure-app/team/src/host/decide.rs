@@ -17,6 +17,7 @@ use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
 use crate::policy::{Actor, Condition, Context, DenyReason, RelationRow, Subject, check_row};
+use crate::principal::OrganizationKind;
 use crate::resource::ResourceRef;
 
 /// Decides one command: the changes to store and the reply, or why not.
@@ -168,7 +169,11 @@ impl<'a> Draft<'a> {
     /// is over the limit changes nothing.
     fn admit_change(&mut self, command: &Command) -> Result<(), Refusal> {
         let managing = Ceiling::of(command) == Ceiling::Managing;
-        if self.changes.is_empty() || managing || !self.host.counts_as_change(command) {
+        if self.changes.is_empty()
+            || managing
+            || !self.host.counts_as_change(command)
+            || self.for_own_agent(command)
+        {
             return Ok(());
         }
         let gate = self.gate(&MEMBER_CHANGES, Some(&self.caller.principal), None);
@@ -182,7 +187,7 @@ impl<'a> Draft<'a> {
     /// As with [`Draft::admit_change`], what changed nothing is not counted, and
     /// what is over a limit changes nothing.
     fn admit_write(&mut self, command: &Command) -> Result<(), Refusal> {
-        if self.changes.is_empty() {
+        if self.changes.is_empty() || self.for_own_agent(command) {
             return Ok(());
         }
         let ceiling = Ceiling::of(command);
@@ -211,6 +216,27 @@ impl<'a> Draft<'a> {
             self.count_more(&gate, entries);
         }
         Ok(())
+    }
+
+    /// Whether the command makes the caller's own agent known in a personal
+    /// workspace, or opens their direct conversation with it. Its backend
+    /// does that as the agent first speaks to its person or is first
+    /// written to, so it uses up nobody's budget: however many agents a
+    /// team starts, neither the person nor the next agent is stopped by it
+    /// (#2651). Done again, it changes nothing. A direct conversation opened
+    /// with no place both share is always with one's own agent, or one's
+    /// owner.
+    fn for_own_agent(&self, command: &Command) -> bool {
+        let personal = self
+            .host
+            .facts
+            .organization(self.host.organization)
+            .is_some_and(|found| found.kind == OrganizationKind::Personal);
+        personal
+            && matches!(
+                command,
+                Command::RegisterAgent { .. } | Command::OpenDm { via: None, .. }
+            )
     }
 
     /// Everything to write: what was decided, each count once, and then a
@@ -251,7 +277,7 @@ impl<'a> Draft<'a> {
                 visibility,
                 client_id,
             } => self.create_channel(&self.actor()?, name, *visibility, client_id),
-            Command::OpenDm { with, via } => self.open_dm(&self.actor()?, with, via),
+            Command::OpenDm { with, via } => self.open_dm(&self.actor()?, with, via.as_ref()),
             Command::Join { conversation } => self.join(&self.actor()?, conversation),
             Command::Leave { conversation } => self.leave(&self.actor()?, conversation),
             Command::AddMember {

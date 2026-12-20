@@ -18,6 +18,7 @@
 //! 노트북을 만난 폰은 이 화면 하나만 잃는다.
 
 use crate::frame::{self, FrameError};
+use crate::versioned::{Document, DocumentError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -146,51 +147,16 @@ pub fn encode(offer: &HubLaunchOffer) -> Result<Vec<u8>, FrameError> {
 ///
 /// # Errors
 /// 프레임이 깨졌거나, 판이 다르거나, 문서를 읽지 못하면.
-pub fn read<R: Read>(reader: &mut R) -> Result<HubLaunchOffer, LaunchOfferError> {
-    let payload = frame::read_bytes(reader, MAX_LAUNCH_OFFER_BYTES)?;
-    // 두 번 읽는다. 느슨한 탐침이 먼저 판을 본다 — 엄격한 파싱을 먼저 하면 판이
-    // 다른 문서가 "형식 오류" 로 보이고, 그건 사람에게 다른 조치를 뜻한다.
-    let probe: VersionProbe = serde_json::from_slice(&payload)
-        .map_err(|_| LaunchOfferError::Frame(FrameError::Malformed("판 번호가 없습니다")))?;
-    if probe.hub_launch_offer_version != HUB_LAUNCH_OFFER_VERSION {
-        return Err(LaunchOfferError::UnsupportedVersion {
-            found: probe.hub_launch_offer_version,
-        });
-    }
-    serde_json::from_slice(&payload)
-        .map_err(|_| LaunchOfferError::Frame(FrameError::Malformed("자리 목록을 읽지 못했습니다")))
+pub fn read<R: Read>(reader: &mut R) -> Result<HubLaunchOffer, DocumentError> {
+    DOCUMENT.read(reader, MAX_LAUNCH_OFFER_BYTES)
 }
 
-#[derive(Deserialize)]
-struct VersionProbe {
-    hub_launch_offer_version: u16,
-}
-
-#[derive(Debug)]
-pub enum LaunchOfferError {
-    Frame(FrameError),
-    UnsupportedVersion { found: u16 },
-}
-
-impl From<FrameError> for LaunchOfferError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
-impl std::fmt::Display for LaunchOfferError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Frame(error) => write!(formatter, "{error}"),
-            Self::UnsupportedVersion { found } => write!(
-                formatter,
-                "이 컴퓨터는 자리 목록 {found}판을 말합니다. 한쪽을 갱신하세요"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for LaunchOfferError {}
+const DOCUMENT: Document = Document {
+    name: "start choices",
+    field: "hub_launch_offer_version",
+    version: HUB_LAUNCH_OFFER_VERSION,
+    unreadable: "Could not read the start choices",
+};
 
 #[cfg(test)]
 mod tests {
@@ -275,7 +241,7 @@ mod tests {
 
         assert!(matches!(
             read(&mut framed.as_slice()),
-            Err(LaunchOfferError::UnsupportedVersion { .. })
+            Err(DocumentError::UnsupportedVersion { .. })
         ));
     }
 }

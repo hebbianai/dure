@@ -81,10 +81,12 @@ pub enum Command {
     },
     /// Opens the direct conversation with `with`, or names the one that
     /// exists: sent again, it opens nothing more. `via` is a conversation
-    /// both can read: nobody is reached who shares none.
+    /// both can read: nobody is reached who shares none. An agent and its
+    /// owner need none: each is the other's to reach (#2651).
     OpenDm {
         with: PrincipalId,
-        via: ResourceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<ResourceId>,
     },
     Join {
         conversation: ResourceId,
