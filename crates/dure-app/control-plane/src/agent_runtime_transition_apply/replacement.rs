@@ -27,6 +27,8 @@ pub(super) async fn admit_replacement(
         body.target_launch_selection.clone(),
     )
     .await?;
+    account_conversations::admit_stopped(state, &successor_intent, body.share_conversations)
+        .await?;
     let authorization = state
         .store
         .supersede_agent_runtime_transition(&AgentRuntimeTransitionSupersedeRequestV1 {

@@ -16,12 +16,9 @@ macro_rules! delivery_where {
 
 statements! {
     ADD_AGENT = "INSERT INTO agent (principal, home, agent) VALUES (?1, ?2, ?3)";
-    /// The principal an owner's agent has: the first by id, as the rules
-    /// make one only where there is none.
-    AGENT_PRINCIPAL =
-        "SELECT agent.principal FROM agent JOIN principal ON principal.id = agent.principal
-         WHERE agent.home = ?1 AND agent.agent = ?2 AND principal.owner = ?3
-         ORDER BY agent.principal LIMIT 1";
+    /// The principal an agent has, whoever owns it: one at most, by the
+    /// unique `agent_at_home`.
+    AGENT_PRINCIPAL = "SELECT principal FROM agent WHERE home = ?1 AND agent = ?2";
     AGENT_HOME = "SELECT home, agent FROM agent WHERE principal = ?1";
     /// The person an agent, as a resource, belongs to.
     OWNER = "SELECT principal.owner FROM agent JOIN principal ON principal.id = agent.principal
@@ -36,8 +33,11 @@ statements! {
                                body, state, created_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
     /// A delivery the rules settle is one they read; one that is not there
-    /// is left so, as the in-memory host leaves it.
-    SETTLE_DELIVERY = "UPDATE delivery SET state = ?2 WHERE id = ?1";
+    /// is left so, as the in-memory host leaves it. Settled, it is sent no
+    /// more, and its copy of the message's text serves nobody: it goes, as
+    /// a delete takes it. The row stays as the record a turn it started
+    /// acts by.
+    SETTLE_DELIVERY = "UPDATE delivery SET state = ?2, body = '' WHERE id = ?1";
     /// The copies of a deleted message's text.
     FORGET_TEXT = "UPDATE delivery SET body = '' WHERE conversation = ?1 AND seq = ?2";
     DELIVERY = delivery_where!("id = ?1");

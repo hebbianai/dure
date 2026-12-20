@@ -79,10 +79,16 @@ export function createRuntimeObservationClient({
 			inspect(agentId, { kind: "complete_selected_snapshot" }),
 		inspectExact: (agentId, authority) =>
 			inspect(agentId, { kind: "exact", authority }),
-		hibernate: async ({ agentId, expectedSourceRevision, routeAuthority }) => {
+		hibernate: async ({
+			agentId,
+			expectedSourceRevision,
+			wakeAfterStop,
+			routeAuthority,
+		}) => {
 			const body = agentRuntimeHibernateBody({
 				agentId,
 				expectedSourceRevision,
+				wakeAfterStop,
 			});
 			if (!body) throw invalid();
 			return mutate(

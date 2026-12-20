@@ -260,6 +260,45 @@ fn a_prompt_typed_after_the_answer_waits_for_its_report() {
     assert!(!replay.has_pending_controller_input());
 }
 
+/// Text the person typed at the prompt between two dialogs, then sent with
+/// an Enter the next dialog may have taken instead, may still stand unsent
+/// under it: the Enter waits for its own report, as any prompt does, and no
+/// message is written over that text.
+#[test]
+fn text_typed_between_two_dialogs_waits_for_its_own_report() {
+    let mut replay = in_a_turn();
+    agents_tool_call(&mut replay, 2);
+    ask(&mut replay, 3);
+    agents_tool_call(&mut replay, 4);
+    ask(&mut replay, 5);
+    replay.ingest_output(&dialog_of(3)).unwrap();
+    replay
+        .apply_agent_state_report(event(6, turn_end()))
+        .unwrap();
+    Answer::Enter.press(&mut replay);
+    replay.ingest_output(WORKING).unwrap();
+    replay.record_controller_key_input();
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("Say hi."),
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    replay.ingest_output(&dialog_of(5)).unwrap();
+    Answer::Enter.press(&mut replay);
+    let left = Instant::now();
+    replay.ingest_output_at(WORKING, left).unwrap();
+    replay
+        .expire_agent_runtime_state(left + 3 * REPORT_DELAY)
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay
+        .apply_agent_state_report(event(7, working()))
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+}
+
 /// A question a background agent asks goes the same way as its approval.
 #[test]
 fn a_question_answered_after_the_turn_ended() {

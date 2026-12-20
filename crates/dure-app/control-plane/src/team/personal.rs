@@ -17,19 +17,20 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dure_team::conversation::DeliveryState;
 use dure_team::frame::Cursor;
 use dure_team::home::{
-    AgentSettings, Held, HomeAgent, HomeFacts, HomeRefusal, InboxRef, Origin, Turn, act,
-    for_person, outgoing,
+    AgentSettings, Held, HomeAgent, HomeFacts, HomeRefusal, InboxRef, Turn, act, for_person,
+    outgoing,
 };
 use dure_team::host::{
-    Acting, Answer, Caller, Change, Command, Host, HostFacts, IdSource, PERSONAL_FEATURES, Query,
-    Refusal, Reply, Route, Served, found_personal, serve_query,
+    Acting, Answer, Caller, Change, Command, Deliver, Host, HostFacts, IdSource, PERSONAL_FEATURES,
+    Query, Refusal, Reply, Route, Served, found_personal, serve_command, serve_query,
 };
 use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId};
 use dure_team::policy::{Attested, Context};
 use dure_team::principal::OrganizationKind;
-use dure_team_sqlite::{Ports, StoreError, Stored, TeamStore};
+use dure_team_sqlite::{HomeRecords, Ports, StoreError, Stored, TeamStore};
 
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{Audited, NotKept, TeamHome};
@@ -323,19 +324,10 @@ impl Opened {
         who: Who,
         query: Query,
     ) -> Result<Decided<Answer>, PersonalError> {
-        let caller = match self.caller(home, &who).await? {
-            Ok(caller) => caller,
-            Err(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
+        let asked = move |host: &Host<'_>, caller: &Caller, _: &mut dyn IdSource| {
+            serve_query(host, caller, &query)
         };
-        let asked = self
-            .store
-            .serve(move |host, _| serve_query(host, &caller, &query))
-            .await
-            .map_err(PersonalError::Store)?;
-        Ok(match asked {
-            Ok(answer) => Decided::Done(answer),
-            Err(refusal) => Decided::Refused(refusal),
-        })
+        self.serve_as(home, &who, asked).await
     }
 
     /// Carries out a command of `who`: an agent's as it leaves this
@@ -354,19 +346,12 @@ impl Opened {
         ) {
             return Ok(Decided::RefusedAtHome(HomeRefusal::BackendOnly));
         }
-        let caller = match self.caller(home, &who).await? {
-            Ok(caller) => caller,
-            Err(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
-        };
         let commands = match &who {
             Who::Agent(_) => outgoing(&command).map(|command| vec![command]),
             Who::Person { present } => {
-                let (organization, person, home) =
-                    (self.organization.clone(), self.person.clone(), home.clone());
-                let present = present.clone();
-                self.look(move |facts| {
-                    let home = Home::new(facts, &organization, &person, &home, &present);
-                    for_person(&home, &organization, &command)
+                let organization = self.organization.clone();
+                self.at_home(home, present.clone(), move |home| {
+                    for_person(home, &organization, &command)
                 })
                 .await?
             }
@@ -377,48 +362,79 @@ impl Opened {
         };
         let mut reply = Reply::Done;
         for command in commands {
-            let caller = caller.clone();
-            let ran = self
-                .store
-                .run(caller, command)
-                .await
-                .map_err(PersonalError::Store)?;
-            match ran {
-                Ok(done) => reply = done,
-                Err(refusal) => return Ok(Decided::Refused(refusal)),
+            let ran = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
+                serve_command(host, ids, caller, &command)
+            };
+            match self.serve_as(home, &who, ran).await? {
+                Decided::Done(done) => reply = done,
+                refused => return Ok(refused),
             }
         }
         Ok(Decided::Done(reply))
     }
 
-    /// How a request of `who` reaches the rules: as the person, on this
+    /// Serves a request of `who` in one transaction: as the person, on this
     /// backend; or as one of its agents, which says neither who it is there
-    /// nor which request it works on.
-    async fn caller(
+    /// nor which request it works on. The home says that, from its record
+    /// of the agent's turn as the request is served: a turn that ends
+    /// meanwhile gives the request nothing of its own.
+    async fn serve_as<T: Send + 'static>(
         &self,
         home: &HomeId,
         who: &Who,
-    ) -> Result<Result<Caller, HomeRefusal>, PersonalError> {
-        let acting = match who {
+        serve: impl FnOnce(&Host<'_>, &Caller, &mut dyn IdSource) -> Served<T> + Send + 'static,
+    ) -> Result<Decided<T>, PersonalError> {
+        let agent = match who {
             Who::Person { .. } => None,
-            Who::Agent(agent) => {
-                let (organization, person, home) =
-                    (self.organization.clone(), self.person.clone(), home.clone());
-                let agent = agent.clone();
-                let acting = self
-                    .look(move |facts| {
-                        let present = BTreeSet::from([agent.clone()]);
-                        let home = Home::new(facts, &organization, &person, &home, &present);
-                        act(&home, &agent, &organization)
-                    })
-                    .await?;
-                match acting {
-                    Ok(acting) => Some(acting),
-                    Err(refusal) => return Ok(Err(refusal)),
-                }
-            }
+            Who::Agent(agent) => Some(agent.clone()),
         };
-        Ok(Ok(local_caller(&self.person, home, acting, (self.clock)())))
+        let (organization, person, home) =
+            (self.organization.clone(), self.person.clone(), home.clone());
+        let now_ms = (self.clock)();
+        let served = self.store.serve_home(move |host, records, ids| {
+            let acting = match &agent {
+                None => None,
+                Some(agent) => {
+                    let present = BTreeSet::from([agent.clone()]);
+                    let at_home = Home {
+                        facts: host.facts,
+                        records,
+                        organization: &organization,
+                        person: &person,
+                        home: &home,
+                        present: &present,
+                    };
+                    match act(&at_home, agent, &organization) {
+                        Ok(acting) => Some(acting),
+                        Err(refusal) => {
+                            let refused = Served {
+                                answer: Ok(Err(refusal)),
+                                changes: Vec::new(),
+                                effects: Vec::new(),
+                            };
+                            return (refused, Vec::new());
+                        }
+                    }
+                }
+            };
+            let caller = local_caller(&person, &home, acting, now_ms);
+            let Served {
+                answer,
+                changes,
+                effects,
+            } = serve(host, &caller, ids);
+            let served = Served {
+                answer: answer.map(Ok),
+                changes,
+                effects,
+            };
+            (served, Vec::new())
+        });
+        Ok(match served.await.map_err(PersonalError::Store)? {
+            Ok(Ok(done)) => Decided::Done(done),
+            Ok(Err(refusal)) => Decided::RefusedAtHome(refusal),
+            Err(refusal) => Decided::Refused(refusal),
+        })
     }
 
     /// What the person may see of what the workspace logged after `cursor`,
@@ -489,7 +505,12 @@ impl Opened {
         self.look(move |facts| {
             let mut found = BTreeSet::new();
             for agent in agents {
-                if let Some(principal) = facts.agent_principal(&person, &home, &agent) {
+                // One agent stands once here, for whoever owns it: it is
+                // the person's only when they own it.
+                let principal = facts.agent_principal(&home, &agent).filter(|principal| {
+                    facts.principal(principal).and_then(|found| found.owner) == Some(person.clone())
+                });
+                if let Some(principal) = principal {
                     found.insert((agent, principal));
                 }
             }
@@ -510,6 +531,50 @@ impl Opened {
         read: impl FnOnce(&dyn HostFacts) -> T + Send + 'static,
     ) -> Result<T, PersonalError> {
         look(&self.store, read).await
+    }
+
+    /// Keeps what the home rules decided, without asking them: for a test
+    /// to set where an agent is between turns.
+    #[cfg(test)]
+    pub(crate) async fn keep_at_home(&self, changes: Vec<dure_team::home::HomeChange>) {
+        let kept = self.store.serve_home(move |_, _, _| {
+            let done = Served {
+                answer: Ok(()),
+                changes: Vec::new(),
+                effects: Vec::new(),
+            };
+            (done, changes)
+        });
+        kept.await.expect("stored").expect("kept");
+    }
+
+    /// Reads the workspace as this backend, the home of `present`, sees it:
+    /// the host's records and the home's own, in one transaction.
+    async fn at_home<T: Send + 'static>(
+        &self,
+        home: &HomeId,
+        present: BTreeSet<AgentRef>,
+        read: impl FnOnce(&Home<'_>) -> T + Send + 'static,
+    ) -> Result<T, PersonalError> {
+        let (organization, person, home) =
+            (self.organization.clone(), self.person.clone(), home.clone());
+        let seen = self.store.serve_home(move |host, records, _| {
+            let home = Home {
+                facts: host.facts,
+                records,
+                organization: &organization,
+                person: &person,
+                home: &home,
+                present: &present,
+            };
+            let read = Served {
+                answer: Ok(read(&home)),
+                changes: Vec::new(),
+                effects: Vec::new(),
+            };
+            (read, Vec::new())
+        });
+        refused_as_unavailable(seen.await.map_err(PersonalError::Store)?)
     }
 }
 
@@ -542,32 +607,16 @@ fn local_caller(
 }
 
 /// This backend, as the home of the agents in its personal workspace: every
-/// agent here belongs to that workspace alone, none manages another, and
-/// nothing waits for an agent's turn, since nothing is delivered yet.
+/// agent here belongs to that workspace alone, and none manages another.
+/// Where each agent is between turns, and what waits for it, are the home's
+/// own records, kept beside the host's.
 struct Home<'a> {
     facts: &'a dyn HostFacts,
+    records: &'a HomeRecords<'a>,
     organization: &'a OrgId,
     person: &'a PrincipalId,
     home: &'a HomeId,
     present: &'a BTreeSet<AgentRef>,
-}
-
-impl<'a> Home<'a> {
-    fn new(
-        facts: &'a dyn HostFacts,
-        organization: &'a OrgId,
-        person: &'a PrincipalId,
-        home: &'a HomeId,
-        present: &'a BTreeSet<AgentRef>,
-    ) -> Self {
-        Self {
-            facts,
-            organization,
-            person,
-            home,
-            present,
-        }
-    }
 }
 
 impl HomeFacts for Home<'_> {
@@ -592,7 +641,13 @@ impl HomeFacts for Home<'_> {
     }
 
     fn principal_of(&self, agent: &AgentRef) -> Option<PrincipalId> {
-        self.facts.agent_principal(self.person, self.home, agent)
+        // The core lets one agent stand once, and only for its owner here.
+        let principal = self.facts.agent_principal(self.home, agent)?;
+        let owner = self
+            .facts
+            .principal(&principal)
+            .and_then(|facts| facts.owner);
+        (owner.as_ref() == Some(self.person)).then_some(principal)
     }
 
     fn agent_of(&self, organization: &OrgId, principal: &PrincipalId) -> Option<AgentRef> {
@@ -603,22 +658,36 @@ impl HomeFacts for Home<'_> {
         (&home == self.home).then_some(agent)
     }
 
-    fn turn(&self, _agent: &AgentRef) -> Turn {
-        Turn::Idle {
-            last: Origin::Direct,
-        }
+    fn turn(&self, agent: &AgentRef) -> Turn {
+        self.records.turn(agent)
     }
 
-    fn held(&self, _agent: &AgentRef) -> Vec<Held> {
-        Vec::new()
+    fn held(&self, agent: &AgentRef) -> Vec<Held> {
+        self.records.held(agent)
     }
 
-    fn seen(&self, _item: &InboxRef) -> bool {
-        false
+    fn seen(&self, item: &InboxRef) -> bool {
+        self.records.seen(item)
     }
 
-    fn dropped(&self, _item: &InboxRef) -> bool {
-        false
+    fn dropped(&self, item: &InboxRef) -> bool {
+        self.records.dropped(item)
+    }
+
+    /// The host is this same backend: its own records say whether the
+    /// message is still there, and whether the host still has the delivery
+    /// as held here. A delivery it has not is given to nobody.
+    fn withdrawn(&self, deliver: &Deliver) -> bool {
+        let delivery = &deliver.delivery;
+        let held = self
+            .facts
+            .delivery(&delivery.id)
+            .is_some_and(|found| found.state == DeliveryState::Held);
+        let there = self
+            .facts
+            .message(&delivery.conversation, delivery.seq)
+            .is_some_and(|message| message.deleted_at_ms.is_none());
+        &deliver.organization == self.organization && !(held && there)
     }
 }
 
@@ -646,10 +715,13 @@ async fn look<T: Send + 'static>(
         changes: Vec::new(),
         effects: Vec::new(),
     });
-    match seen.await.map_err(PersonalError::Store)? {
-        Ok(seen) => Ok(seen),
-        Err(refusal) => Err(PersonalError::Unavailable(format!("{refusal:?}"))),
-    }
+    refused_as_unavailable(seen.await.map_err(PersonalError::Store)?)
+}
+
+/// What a read came to. A read answers whatever it found, so a refusal is
+/// not its own: it is told as the workspace being out of reach.
+fn refused_as_unavailable<T>(read: Result<T, Refusal>) -> Result<T, PersonalError> {
+    read.map_err(|refusal| PersonalError::Unavailable(format!("{refusal:?}")))
 }
 
 async fn close(opened: Option<Opened>) {

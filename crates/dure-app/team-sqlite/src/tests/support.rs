@@ -605,7 +605,17 @@ impl Both {
 
     /// Closes the file and opens it again.
     pub(super) async fn reopen(&mut self) {
+        self.reopen_altered("").await;
+    }
+
+    /// Opens the file again after `sql` changed it while it was closed, as
+    /// another build of the store had left it.
+    pub(super) async fn reopen_altered(&mut self, sql: &str) {
         self.store.clone().close().await.expect("closed");
+        let file = rusqlite::Connection::open(self.directory.path().join("team.sqlite3"));
+        let file = file.expect("the file opens");
+        file.execute_batch(sql).expect("the file is changed");
+        drop(file);
         let ports = Ports {
             features: self.features,
             ..self.runner.ports()
