@@ -79,6 +79,26 @@ const NEXT_STEPS = {
 const SOURCE_KEPT = "The session could not be stopped safely, so it was kept as it was. Nothing was stopped or changed. " +
   `Make the change again ${AS_NEW_REQUEST}`;
 
+/** Why the session's own login can't be used, by the backend's code. A stop
+ * that needed that login kept the session: a switch to another login stops
+ * it without the login, unless the provider can't resume the conversation
+ * there, as when the account's folder is gone (#2662). */
+const LOGIN_FAILURES = {
+  managed_provider_credential_unavailable: "The session's account can't be used on this backend: its folder is " +
+    "missing from the accounts in this backend's Dure home, or the account isn't registered here.",
+  managed_provider_credential_stale: "The session's account was registered again since the session started, " +
+    "so the session no longer runs on the login it names.",
+  codex_app_server_credential_unavailable: "The session's provider says nobody is signed in to its account.",
+  codex_app_server_credential_stale: "The session's provider runs on another account folder than the one " +
+    "the session names.",
+};
+const LOGIN_KEPT = "The session was kept as it was, still running on that login. Nothing was stopped or changed.";
+
+/** What a kept source that wasn't busy says: why its login failed, when
+ * that is the cause, else that it could not be stopped safely. */
+const sourceKeptMessage = (reasonCode) => Object.hasOwn(LOGIN_FAILURES, reasonCode ?? "")
+  ? `${LOGIN_FAILURES[reasonCode]} ${LOGIN_KEPT}` : SOURCE_KEPT;
+
 /** Replace the transport's generic text on a busy refusal or a kept source;
  * other errors pass. `interactionProfile` is the refused source's mode, when
  * the caller knows it; `next` names one of NEXT_STEPS. */
@@ -88,7 +108,7 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
       interactionProfile, backgroundWork: error.backgroundWork,
       next: next === "retry" && isSourceRetained(error) ? "renew" : next }) };
   }
-  return isSourceRetained(error) ? { ...error, message: SOURCE_KEPT } : error;
+  return isSourceRetained(error) ? { ...error, message: sourceKeptMessage(error.reasonCode) } : error;
 }
 
 /** The Host holds a turn's limit until the session's next turn, not until

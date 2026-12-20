@@ -1645,6 +1645,22 @@ describe("Run account switching", () => {
     expect(text).not.toContain("The switch may have happened");
   });
 
+  it("says in words that the session's own login failed when that kept it (#2662)", async () => {
+    const f = accountFixture("codex", "local", "structured_protocol");
+    const transitions = keptThenAdmitted(f, ["managed_provider_credential_unavailable"]);
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", error: {
+      remoteCode: "agent_runtime_source_retained", reasonCode: "managed_provider_credential_unavailable",
+      message: "The session's account can't be used on this backend: its folder is missing from the accounts " +
+        "in this backend's Dure home, or the account isn't registered here. The session was kept as it was, " +
+        "still running on that login. Nothing was stopped or changed." } } });
+    expect(formatRunsCommand(report)).toContain(
+      "agent_runtime_source_retained (managed_provider_credential_unavailable): The session's account can't be used");
+  });
+
   it("--when-idle prints each reason it waits on as a JSON line under --json", async () => {
     const f = accountFixture("claude");
     busyThenAdmitted(f, ["agent_working"]);
