@@ -44,6 +44,7 @@ pub(crate) use inspection::{
 pub(super) mod deferred;
 mod drive;
 pub(super) use drive::drive_locked;
+use drive::drive_prepared;
 mod request_replay;
 pub(super) use request_replay::{apply, apply_locked};
 pub(super) mod native;
