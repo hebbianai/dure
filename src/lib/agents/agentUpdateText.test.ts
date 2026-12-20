@@ -38,9 +38,9 @@ describe("Update agents texts", () => {
 		}
 		// A reason this client does not know is the backend's own words.
 		expect(waits(null, "Busy elsewhere")).toBe("Busy elsewhere");
-		expect(
-			agentUpdatePaneText({ kind: "updating" }, versions),
-		).toBe(t("agents.update.state.updating"));
+		expect(agentUpdatePaneText({ kind: "updating" }, versions)).toBe(
+			t("agents.update.state.updating"),
+		);
 		// While the run stops at another agent it asks nothing, and says so.
 		expect(
 			agentUpdatePaneText(
@@ -53,7 +53,10 @@ describe("Update agents texts", () => {
 		expect(
 			agentUpdatePaneText({ kind: "refused", message: "offline" }, versions),
 		).toBe(
-			t("agents.update.state.refused", { message: "offline.", version: "0.2.142" }),
+			t("agents.update.state.refused", {
+				message: "offline.",
+				version: "0.2.142",
+			}),
 		);
 	});
 
@@ -65,15 +68,12 @@ describe("Update agents texts", () => {
 		);
 	});
 
-	it("ends the backend's words as a sentence, and says plainly when there are none", () => {
+	it("ends the app's reason as a sentence, and says plainly when there is none", () => {
 		expect(
-			agentUpdateRowText(
-				{ kind: "refused", message: "request timed out" },
-				versions,
-			),
+			agentUpdateRowText({ kind: "refused", message: "it moved on" }, versions),
 		).toBe(
 			t("agents.update.state.refused", {
-				message: "request timed out.",
+				message: "it moved on.",
 				version: "0.2.142",
 			}),
 		);
@@ -131,10 +131,17 @@ describe("Update agents texts", () => {
 		).toBe(t("agents.update.state.unknownWork"));
 		expect(
 			agentUpdateRowText(
-				{ kind: "waiting", reason: null, message: "The session is busy." },
+				{ kind: "waiting", reason: null, message: t("agents.update.changing") },
 				versions,
 			),
-		).toBe("The session is busy.");
+		).toBe(t("agents.update.changing"));
+		// A reason this client has no sentence for still shows a state.
+		expect(
+			agentUpdateRowText(
+				{ kind: "waiting", reason: null, message: "" },
+				versions,
+			),
+		).toBe(t("agents.update.state.waitsToRestart"));
 		expect(
 			agentUpdateRowText({ kind: "ready", scheduled: true }, versions),
 		).toBe(t("agents.update.state.readyScheduled"));

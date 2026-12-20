@@ -54,7 +54,9 @@ export function agentUpdateRowText(
 		case "updated":
 			return t("agents.update.state.updated");
 		case "waiting":
-			return state.reason ? t(WAIT_TEXT[state.reason]) : state.message;
+			return state.reason
+				? t(WAIT_TEXT[state.reason])
+				: state.message || t("agents.update.state.waitsToRestart");
 		case "refused":
 			return state.message
 				? t("agents.update.state.refused", {

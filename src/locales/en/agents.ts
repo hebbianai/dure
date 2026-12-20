@@ -761,6 +761,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.update.state.usageLimit": "At its usage limit. Updates after its next turn.",
 	"agents.update.state.refused": "Not updated: {message} It keeps running on {version}.",
 	"agents.update.state.notUpdated": "Not updated. It keeps running on {version}.",
+	"agents.update.state.conversationUnknown": "Dure can't tell which conversation it runs, so a restart could lose it.",
+	"agents.update.state.waitsToRestart": "Waits until it can restart.",
 	"agents.update.state.startFailed": "Stopped, but didn't start on {version}.",
 	"agents.update.state.checking": "Dure can't see yet whether it restarted.",
 	"agents.update.startAgain": "Start again",

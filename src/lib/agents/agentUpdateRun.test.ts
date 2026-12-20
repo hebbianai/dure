@@ -447,8 +447,9 @@ describe("the Update agents run", () => {
 		expect(isAgentUpdateRunning()).toBe(false);
 	});
 
-	it("shows a refusal that throws and goes on with the rest", async () => {
+	it("shows a refusal that throws without its text, logs it, and goes on with the rest", async () => {
 		const backend = fakeBackend({});
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		vi.mocked(backend.deps.update).mockRejectedValueOnce(
 			new Error("backend_unreachable"),
 		);
@@ -457,8 +458,13 @@ describe("the Update agents run", () => {
 
 		expect(getAgentUpdateRun().rows[0]?.state).toEqual({
 			kind: "refused",
-			message: "backend_unreachable",
+			message: "",
 		});
+		expect(warn).toHaveBeenCalledWith(
+			"[agent update] not updated",
+			expect.objectContaining({ agentId: "a", message: "backend_unreachable" }),
+		);
+		warn.mockRestore();
 		expect(states()).toEqual({ a: "refused", b: "updated" });
 	});
 
