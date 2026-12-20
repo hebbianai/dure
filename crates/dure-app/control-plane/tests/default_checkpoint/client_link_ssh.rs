@@ -71,7 +71,12 @@ pub(super) fn backend_home_with(
 }
 
 /// What `operation` answers, or the refusal's code.
-fn ask(root: &Path, operation: &str, capabilities: &[&str], body: Value) -> Result<Value, String> {
+pub(super) fn ask(
+    root: &Path,
+    operation: &str,
+    capabilities: &[&str],
+    body: Value,
+) -> Result<Value, String> {
     let response = backend_request(root, &read_descriptor(root), operation, capabilities, body);
     match response.get("result") {
         Some(result) if !result.is_null() => Ok(result.clone()),
@@ -81,7 +86,12 @@ fn ask(root: &Path, operation: &str, capabilities: &[&str], body: Value) -> Resu
     }
 }
 
-fn seed_agent(runtime: &tokio::runtime::Runtime, root: &Path, agent: &str, workspace: &str) {
+pub(super) fn seed_agent(
+    runtime: &tokio::runtime::Runtime,
+    root: &Path,
+    agent: &str,
+    workspace: &str,
+) {
     let database = root.join("backend/application-state.sqlite3");
     runtime.block_on(async {
         let store = SqliteDomainStore::open(&database).await.unwrap();

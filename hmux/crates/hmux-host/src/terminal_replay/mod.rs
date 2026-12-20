@@ -686,6 +686,11 @@ pub struct TerminalReplay {
     /// The provider reported that it started, in this terminal epoch
     /// (`acknowledge_provider_report`).
     provider_reported: bool,
+    /// The provider reported a turn in this terminal epoch, or a key reached
+    /// the terminal that may have answered a question it asks as it starts
+    /// (`start_question_takes`): a submit, Escape, Ctrl+C or another key that
+    /// inserts nothing, or an answer a dialog took.
+    past_start_question: bool,
     /// Input reached the PTY before the provider reported anything. A
     /// provider that reports its turns settles it with its first report; one
     /// only its process shows may have taken it as its first turn unseen
@@ -1076,6 +1081,7 @@ impl TerminalReplay {
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             provider_reported: false,
+            past_start_question: false,
             input_before_provider_report: false,
             held_fresh_prompt: None,
             awaited_fresh_prompts: 0,
@@ -1149,6 +1155,7 @@ impl TerminalReplay {
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             provider_reported: false,
+            past_start_question: false,
             input_before_provider_report: false,
             held_fresh_prompt: None,
             awaited_fresh_prompts: 0,

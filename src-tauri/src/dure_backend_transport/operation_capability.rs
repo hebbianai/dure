@@ -8,8 +8,17 @@ struct BodyCapability {
     capability: &'static str,
 }
 
+/// What only the backend on this computer is asked: what it alone knows of a
+/// server's agents (#2823). No backend over SSH is checked for it.
+const ONLY_HERE: &str = "agent_manager.servers.v1";
+
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    BodyCapability {
+        operations: &["agent_manager.links", "agent_manager.choose"],
+        applies: |body| body.get("profileId").is_some(),
+        capability: ONLY_HERE,
+    },
     BodyCapability {
         operations: &["browser.resource"],
         applies: |body| {
@@ -212,6 +221,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .values()
         .map(String::as_str)
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
+        .filter(|capability| *capability != ONLY_HERE)
 }
 
 /// Capabilities whose newer forms the app asks for wherever the backend
@@ -331,7 +341,6 @@ mod tests {
                 "client_link.relay.ask",
                 "client_link.relay.put",
                 "client_link.relay.remove",
-                "client_link.runs",
                 "provider_credential_profile.clear_name",
                 "provider_credential_profile.rename",
                 "provider_credential_profile.servers.copy",
@@ -347,6 +356,7 @@ mod tests {
         }
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
+            super::ONLY_HERE,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",
@@ -413,7 +423,6 @@ mod tests {
             "client_link.consents",
             "client_link.consent.remove",
             "client_link.relay.remove",
-            "client_link.runs",
         ] {
             assert_eq!(
                 window_may_send(operation, Some("local"), false, false),
@@ -471,6 +480,21 @@ mod tests {
         assert_eq!(super::operation_capability("phone_hub.disable"), None);
         // A maintainer's, from the CLI: never the app's.
         assert_eq!(super::operation_capability("phone_hub.team_trial"), None);
+    }
+
+    #[test]
+    fn a_servers_agents_need_the_backend_that_knows_their_managers_here() {
+        for operation in ["agent_manager.links", "agent_manager.choose"] {
+            for (body, capability) in [
+                (serde_json::json!({"profileId": "remote-a"}), super::ONLY_HERE),
+                (serde_json::json!({}), "agent_manager.v1"),
+            ] {
+                assert_eq!(
+                    super::operation_body_capability(operation, &body),
+                    Some(capability)
+                );
+            }
+        }
     }
 
     #[test]

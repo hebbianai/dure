@@ -22,7 +22,7 @@ const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 	chat_move_pending: "agents.update.state.chatMove",
 };
 
-/** A backend's message as a sentence inside one of ours. */
+/** A row's message, which is the app's own, as a sentence inside another. */
 const sentence = (message: string) =>
 	/[.!?。！？]$/u.test(message) ? message : `${message}.`;
 
@@ -54,7 +54,9 @@ export function agentUpdateRowText(
 		case "updated":
 			return t("agents.update.state.updated");
 		case "waiting":
-			return state.reason ? t(WAIT_TEXT[state.reason]) : state.message;
+			return state.reason
+				? t(WAIT_TEXT[state.reason])
+				: state.message || t("agents.update.state.waitsToRestart");
 		case "refused":
 			return state.message
 				? t("agents.update.state.refused", {

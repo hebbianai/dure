@@ -20,7 +20,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      pull-requests: read # the urgent label
     outputs:
       # The line the run stands in; empty when its jobs may start now.
       line: ${{ steps.turn.outputs.line }}
@@ -38,7 +37,6 @@ jobs:
         id: turn
         env:
           GH_TOKEN: ${{ github.token }}
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: node scripts/hosted-macos-turn.mjs check
 
   wait:
@@ -58,7 +56,7 @@ jobs:
     permissions:
       actions: read
       contents: read
-      pull-requests: read # the urgent label
+      pull-requests: read # the switch label
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +69,5 @@ jobs:
       - name: Wait at the front of the line
         env:
           GH_TOKEN: ${{ github.token }}
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
           ASKED_AT: ${{ needs.check.outputs.asked-at }}
         run: node scripts/hosted-macos-turn.mjs wait

@@ -1064,6 +1064,17 @@ fn validate_source_observation(
     Ok(())
 }
 
+/// A restart whose target starts fresh: admission let a source with no
+/// conversation defer its target only for that.
+fn is_fresh_restart(transition: &AgentRuntimeTransitionRecordV1) -> bool {
+    transition.deferred_target.is_some()
+        && transition
+            .intent
+            .provider_conversation_ref
+            .as_option()
+            .is_none()
+}
+
 /// The conversation an exact native source runs now. Its Host verifies the
 /// conversation of the exact Session generation and follows Claude's `/clear`
 /// and in-process continuations, so its identity wins over the one the binding

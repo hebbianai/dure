@@ -5,15 +5,16 @@
 // copy. The module imports no store, i18n or React.
 import {
 	type AgentRunParentV1,
-	reconciledAgentRunParent,
 	type RunParentedAgent,
+	reconciledAgentRunParent,
 } from "@/lib/agents/agentRunParent";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 
-/** What a backend records of an Agent's manager. */
+/** What a backend records of an Agent's manager. Its choice is null when the
+ * backend keeps choices and has none, and left out when it doesn't say. */
 export interface AgentManagerLinkV1 {
 	readonly runParent?: AgentRunParentV1;
-	readonly managerChoice?: AgentManagerChoiceV1;
+	readonly managerChoice?: AgentManagerChoiceV1 | null;
 }
 
 /** What recording a link reads and writes of an Agent. */
@@ -30,7 +31,7 @@ export function sameAgentManagerChoice(
 
 /** These Agents with the links their backend reported recorded, keyed by
  * Agent id; the same array when every Agent already records them. A fact the
- * backend did not report stays as it is. */
+ * backend said nothing of stays as it is. */
 export function withReportedAgentManagerLinks<A extends ManagerLinkedAgent>(
 	agents: readonly A[],
 	reported: ReadonlyMap<string, AgentManagerLinkV1>,
@@ -43,33 +44,78 @@ export function withReportedAgentManagerLinks<A extends ManagerLinkedAgent>(
 			link.runParent &&
 			reconciledAgentRunParent(agent.runParent, link.runParent);
 		const managerChoice =
-			link.managerChoice &&
-			!sameAgentManagerChoice(agent.managerChoice, link.managerChoice)
-				? link.managerChoice
-				: undefined;
-		if (!runParent && !managerChoice) return agent;
+			link.managerChoice === undefined
+				? agent.managerChoice
+				: (link.managerChoice ?? undefined);
+		if (
+			!runParent &&
+			sameAgentManagerChoice(agent.managerChoice, managerChoice)
+		) {
+			return agent;
+		}
 		changed = true;
-		return {
-			...agent,
-			...(runParent ? { runParent } : {}),
-			...(managerChoice ? { managerChoice } : {}),
-		};
+		return withManagerChoice(
+			{ ...agent, ...(runParent ? { runParent } : {}) },
+			managerChoice,
+		);
 	});
 	return changed ? next : agents;
 }
 
-/** These Agents without the choice of those named, which their backend
- * refused to hold; the same array when none of them records one. */
-export function withoutAgentManagerChoices<A extends ManagerLinkedAgent>(
-	agents: readonly A[],
-	agentIds: ReadonlySet<string>,
-): readonly A[] {
-	if (!agents.some((agent) => agentIds.has(agent.id) && agent.managerChoice)) {
-		return agents;
-	}
-	return agents.map((agent) => {
-		if (!agentIds.has(agent.id) || !agent.managerChoice) return agent;
-		const { managerChoice: _dropped, ...rest } = agent;
-		return rest as A;
-	});
+/** The facts of `link` whose manager passes `test`: the Agent it names, if it
+ * names one. */
+function factsWhere(
+	link: AgentManagerLinkV1 | undefined,
+	test: (managerId: string | undefined) => boolean,
+): AgentManagerLinkV1 {
+	const { runParent, managerChoice } = link ?? {};
+	const started =
+		runParent &&
+		("agentId" in runParent ? runParent.agentId : runParent.leadAgentId);
+	const chosen =
+		managerChoice && "agentId" in managerChoice
+			? managerChoice.agentId
+			: undefined;
+	return {
+		...(runParent && test(started) ? { runParent } : {}),
+		...(managerChoice !== undefined && test(chosen) ? { managerChoice } : {}),
+	};
+}
+
+/** The link of an Agent a server runs (#2823), from what the server answered
+ * and what this computer's backend did (`here`), each undefined until then.
+ * This computer's record stands over what the server says, whose word never
+ * puts the Agent under one that runs here: the server can only mean one of its
+ * own with the same ID. Until this computer's backend answered, the Agent
+ * stays under the one here it is shown under. */
+export function serverAgentManagerLink(
+	agent: ManagerLinkedAgent,
+	server: AgentManagerLinkV1 | undefined,
+	here: AgentManagerLinkV1 | undefined,
+	runsHere: (agentId: string) => boolean,
+): AgentManagerLinkV1 {
+	const isHere = (managerId: string | undefined) =>
+		managerId !== undefined && runsHere(managerId);
+	const shown = factsWhere(agent, isHere);
+	const recorded = here ?? shown;
+	const said = factsWhere(server, (managerId) => !isHere(managerId));
+	return {
+		...said,
+		...recorded,
+		// Where neither has a choice, only the one that keeps the choice shown
+		// can say that it is gone.
+		managerChoice:
+			recorded.managerChoice ||
+			said.managerChoice ||
+			(shown.managerChoice ? recorded : said).managerChoice,
+	};
+}
+
+/** `facts` with this choice, or without one. */
+export function withManagerChoice<T extends AgentManagerLinkV1>(
+	facts: T,
+	managerChoice: AgentManagerChoiceV1 | undefined,
+): T {
+	const { managerChoice: _replaced, ...rest } = facts;
+	return (managerChoice ? { ...rest, managerChoice } : rest) as T;
 }

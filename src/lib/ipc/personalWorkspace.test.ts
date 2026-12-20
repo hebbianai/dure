@@ -8,6 +8,9 @@ import { personalCalls, personalSpace, readPersonalStatus, turnPersonal } from "
 
 afterEach(() => mocks.invoke.mockReset());
 
+/** This computer's backend, named as any other. */
+const HERE = { profile: "local" };
+
 describe("the personal workspace over the app's local link", () => {
 	it("reads the backend's status: off, on and open, or on and not opened", () => {
 		expect(readPersonalStatus({ schemaVersion: 1, personal: { on: false, features: [] } })).toEqual({
@@ -31,13 +34,13 @@ describe("the personal workspace over the app's local link", () => {
 		expect(await personalSpace()).toEqual({ offered: false, on: false });
 		mocks.invoke.mockRejectedValueOnce({ code: "team_unreachable" });
 		expect(await personalSpace()).toBeUndefined();
-		expect(mocks.invoke).toHaveBeenCalledWith("hub_personal", { operation: "status", body: {} });
+		expect(mocks.invoke).toHaveBeenCalledWith("hub_personal", { backend: HERE, operation: "status", body: {} });
 	});
 
 	it("turns it, and tells why it wasn't turned", async () => {
 		mocks.invoke.mockResolvedValueOnce({ schemaVersion: 1, personal: { on: true } });
 		expect(await turnPersonal(true)).toEqual({ taken: true });
-		expect(mocks.invoke).toHaveBeenLastCalledWith("hub_personal", { operation: "switch", body: { on: true } });
+		expect(mocks.invoke).toHaveBeenLastCalledWith("hub_personal", { backend: HERE, operation: "switch", body: { on: true } });
 		mocks.invoke.mockRejectedValueOnce({ code: "team_hosting_failed", because: "personal_switch_off" });
 		expect(await turnPersonal(false)).toEqual({ taken: false, notice: { reason: "hosting.personal_switch_off" } });
 	});
@@ -50,11 +53,11 @@ describe("the personal workspace over the app's local link", () => {
 		await personalCalls.watch("k1", 100);
 		await personalCalls.agents({ agents: ["ag-lead"], principals: [] });
 		expect(mocks.invoke.mock.calls).toEqual([
-			["hub_personal", { operation: "query", body: { query: { read: "hello" } } }],
-			["hub_personal", { operation: "command", body: { command: { do: "mark_read", conversation: "cnv-ops", seq: 1 } } }],
-			["hub_personal", { operation: "watch", body: { limit: 100 } }],
-			["hub_personal", { operation: "watch", body: { limit: 100, cursor: "k1" } }],
-			["hub_personal", { operation: "agents", body: { agents: ["ag-lead"], principals: [] } }],
+			["hub_personal", { backend: HERE, operation: "query", body: { query: { read: "hello" } } }],
+			["hub_personal", { backend: HERE, operation: "command", body: { command: { do: "mark_read", conversation: "cnv-ops", seq: 1 } } }],
+			["hub_personal", { backend: HERE, operation: "watch", body: { limit: 100 } }],
+			["hub_personal", { backend: HERE, operation: "watch", body: { limit: 100, cursor: "k1" } }],
+			["hub_personal", { backend: HERE, operation: "agents", body: { agents: ["ag-lead"], principals: [] } }],
 		]);
 	});
 });
