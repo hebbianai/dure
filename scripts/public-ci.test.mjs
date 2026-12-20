@@ -2698,8 +2698,8 @@ describe("script test CI coverage", () => {
 
     const own = new Set(Object.values(SCRIPT_TEST_GROUPS).flat());
     const covered = [
-      // The vitest job runs every file that no project of its own lists.
-      ...allScriptTests.filter((path) => scriptTestProjectForPath(path) === "scripts"),
+      // The vitest job runs its projects: every file that no other project lists, and the slow ones.
+      ...allScriptTests.filter((path) => workflow.jobs["scripts-vitest"].strategy.matrix.project.includes(scriptTestProjectForPath(path))),
       ...Object.values(SCRIPT_TEST_GROUPS).flat(),
     ];
     expect(covered.toSorted()).toEqual(allScriptTests.toSorted());
@@ -2739,15 +2739,11 @@ describe("script test CI coverage", () => {
   it("bounds the vitest job's tests by themselves, never by their setup", () => {
     const job = workflow.jobs["scripts-vitest"];
     const test = job.steps.at(-1);
-    // Every shard runs its slice, so together they run every file.
-    const { shard: shards } = job.strategy.matrix;
-    expect(shards).toEqual(shards.map((_, index) => index + 1));
+    expect(job.strategy.matrix).toEqual({ project: ["scripts", "scripts-slow"] });
     expect(test.if).toBeUndefined();
-    expect(test.run).toBe(
-      `sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts --shard=\${{ matrix.shard }}/${shards.length}`,
-    );
-    // One shard parses the modules that no test imports.
-    expect(job.steps.filter((step) => step.run?.endsWith("--syntax-only")).map((step) => step.if)).toEqual(["matrix.shard == 1"]);
+    expect(test.run).toBe("sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project ${{ matrix.project }}");
+    // One part parses the modules that no test imports.
+    expect(job.steps.filter((step) => step.run?.endsWith("--syntax-only")).map((step) => step.if)).toEqual(["matrix.project == 'scripts'"]);
     // The tests keep the job's former bound. Every setup step that downloads
     // has its own, and the job bound leaves room for all of them, so slow
     // provisioning cannot spend the tests' time.

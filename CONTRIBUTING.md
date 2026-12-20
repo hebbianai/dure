@@ -947,9 +947,10 @@ fitness](#architecture-fitness), design token coverage, types, lint, dependency
 graph and unused code, runs frontend tests and builds the web UI; CI splits the
 frontend tests across three shards.
 `test:scripts` parses every script module and runs the script and CLI fixture
-suites with the repository's existing project boundaries; CI runs them in two
-shards, and the files whose project requires an invocation of their own in a few
-more jobs: there each file runs by itself, one after the other, in an empty home,
+suites with the repository's existing project boundaries; CI runs the slowest files
+(`SLOW_SCRIPT_TEST_PATHS`) in a job beside the others, and the files whose project
+requires an invocation of their own in a few more jobs: there each file runs by
+itself, one after the other, in an empty home,
 and the job's summary names the files and tests that failed. `verify:push:hmux-core`
 formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
 terminal core, and lints the core-free `hmux-host` build that the desktop app

@@ -276,13 +276,13 @@ jobs:
         run: pnpm test:frontend-contracts
 
   scripts-vitest:
-    name: Script checks (vitest ${{ matrix.shard }})
+    name: Script checks (${{ matrix.project }})
     needs: [plan]
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        project: [scripts, scripts-slow]
     runs-on: ubuntu-24.04
     # The test step keeps the 15-minute bound and measures only the tests.
     # Setup steps have their own bounds inside this one.
@@ -327,11 +327,11 @@ jobs:
       # The split script jobs run test files directly, so parse every script
       # module here, including those no test imports.
       - name: Parse every script module
-        if: matrix.shard == 1
+        if: matrix.project == 'scripts'
         run: sh scripts/ci-script-test-user.sh run node scripts/run-changed-script-tests.mjs --syntax-only
-      - name: Run vitest script tests (shard ${{ matrix.shard }}/2)
+      - name: Run vitest script tests
         timeout-minutes: 15
-        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts --shard=${{ matrix.shard }}/2
+        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project ${{ matrix.project }}
 
   # The script tests that need an invocation of their own, in a few groups
   # (SCRIPT_TEST_GROUPS): each file runs by itself, one after the other, in an empty
