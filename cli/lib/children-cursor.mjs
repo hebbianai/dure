@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { dureCacheFile, readOwnerCacheJson, writeOwnerCacheJson } from "./owner-cache-file.mjs";
+import { lutimesSync } from "node:fs";
+import { dureCacheFile, pruneOwnerCacheFiles, readOwnerCacheJson, writeOwnerCacheJson } from "./owner-cache-file.mjs";
 import { boundedString } from "./session-runtime-projection.mjs";
 
 const CURSOR_PREFIX = "c1.";
@@ -8,10 +9,24 @@ const MAX_CURSOR_LENGTH = 65536;
 // The outcomes kept per child: a finished turn and the waits after it.
 export const KEPT_OUTCOMES = 4;
 
+const SNAPSHOT_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
+const isSnapshot = (name) => /^[0-9a-f]{64}\.json$/u.test(name);
 const INLINE_LIMIT = 256;
 const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 const snapshotFile = (environment, id) => dureCacheFile(environment, "children-wait", id);
 const snapshotId = (json) => createHash("sha256").update(json).digest("hex");
+
+function readSnapshot(file, id) {
+  const value = readOwnerCacheJson(file, MAX_SNAPSHOT_BYTES);
+  if (!value || snapshotId(JSON.stringify(value)) !== id) return null;
+  const now = new Date();
+  try {
+    lutimesSync(file, now, now);
+  } catch {
+    // A read-only cache can still resume a valid cursor.
+  }
+  return value;
+}
 
 function checkedMarks(marks) {
   if (marks === null || typeof marks !== "object" || Array.isArray(marks)) return null;
@@ -32,8 +47,9 @@ export function encodeChildrenCursor(marks, environment) {
     const id = snapshotId(json);
     const file = snapshotFile(environment, id);
     try {
-      if (JSON.stringify(readOwnerCacheJson(file, MAX_SNAPSHOT_BYTES)) !== json) {
+      if (!readSnapshot(file, id)) {
         writeOwnerCacheJson(file, value, MAX_SNAPSHOT_BYTES);
+        pruneOwnerCacheFiles(file, isSnapshot, Date.now() - SNAPSHOT_IDLE_MS);
       }
       return "c2." + id;
     } catch {
@@ -58,9 +74,8 @@ export function parseChildrenCursor(text) {
 
 export function resolveChildrenCursor(after, environment) {
   if (typeof after !== "string") return after;
-  const value = readOwnerCacheJson(snapshotFile(environment, after), MAX_SNAPSHOT_BYTES);
-  const marks = checkedMarks(value);
-  if (!marks || snapshotId(JSON.stringify(value)) !== after) {
+  const marks = checkedMarks(readSnapshot(snapshotFile(environment, after), after));
+  if (!marks) {
     throw Object.assign(new Error("Cannot read the --after cursor. Use the same Dure home or start a new wait without --after."), {
       code: "wait_cursor_unavailable",
     });
