@@ -35,8 +35,6 @@ const MANY = endedAgent(home, "qa-links-many", "Rename the billing flags", "clau
 const NONE = endedAgent(home, "qa-links-none", "Check the release notes", "claude");
 
 const BRIEF = path.join(home, ".dure", "chat-attachments", "qa", "billing-brief.pdf");
-mkdirSync(path.dirname(BRIEF), { recursive: true, mode: 0o700 });
-writeFileSync(BRIEF, "%PDF-1.4\n", { mode: 0o600 });
 
 const TRANSCRIPTS = new Map([
   [FEW, [

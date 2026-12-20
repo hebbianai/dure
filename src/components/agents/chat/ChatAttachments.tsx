@@ -5,7 +5,6 @@ import { TextShimmer } from "@/components/ui/text-shimmer";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import type { PresentedMessageFile } from "@/lib/agents/chat/messageImages";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
-import { fileHref } from "@/lib/files/fileLocation";
 import { t } from "@/lib/i18n";
 
 /** One attached file by name, marked as an image or another file, with a way
@@ -149,7 +148,7 @@ export function ChatMessageFiles({
 				</span>
 			)}
 			{files.map((file) => (
-				<AttachmentChip key={file.path} fileName={file.fileName} onOpen={openerOf?.(fileHref(file.path)) ?? undefined} />
+				<AttachmentChip key={file.path} fileName={file.fileName} onOpen={openerOf?.({ path: file.path }) ?? undefined} />
 			))}
 		</span>
 	);

@@ -209,18 +209,19 @@ describe("files an agent links in Chat", () => {
 	});
 
 	it("opens a file the person sent from its name, where the paths open", async () => {
-		const kept = "/Users/me/.dure/chat-attachments/a1/Q4 50%#2.pdf";
+		// A name may end as a line would: it is still the whole name.
+		const kept = "/Users/me/.dure/chat-attachments/a1/standup 50%#2 10:30";
 		const sent = (
-			<ChatMessageFiles align="start" files={[{ fileName: "Q4 50%#2.pdf", path: kept }]} />
+			<ChatMessageFiles align="start" files={[{ fileName: "standup 50%#2 10:30", path: kept }]} />
 		);
 		const agent = { ...agentIn("here", "/repo"), sessionId: "session-1" } as Agent;
 		const view = render(transcript(agent, sent));
-		fireEvent.click(screen.getByRole("button", { name: "Q4 50%#2.pdf" }));
+		fireEvent.click(screen.getByRole("button", { name: "standup 50%#2 10:30" }));
 		await waitFor(() =>
 			expect(presentLocalFile).toHaveBeenCalledExactlyOnceWith(kept, "session-1", undefined),
 		);
 		view.rerender(transcript(agent, sent, "space-1"));
-		fireEvent.click(screen.getByRole("button", { name: "Q4 50%#2.pdf" }));
+		fireEvent.click(screen.getByRole("button", { name: "standup 50%#2 10:30" }));
 		await waitFor(() =>
 			expect(openFileViewer).toHaveBeenCalledExactlyOnceWith("space-1", {
 				path: kept,
@@ -230,7 +231,7 @@ describe("files an agent links in Chat", () => {
 		// The file window reads only this computer's files.
 		view.rerender(transcript(agentIn("there", "/srv"), sent));
 		expect(screen.queryByRole("button")).toBeNull();
-		expect(screen.getByText("Q4 50%#2.pdf")).toBeTruthy();
+		expect(screen.getByText("standup 50%#2 10:30")).toBeTruthy();
 	});
 
 	it("shows plain text where the file can't open", () => {
