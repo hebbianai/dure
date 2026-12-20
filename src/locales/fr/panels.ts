@@ -153,7 +153,7 @@ export const panels: Record<string, string> = {
 	"panels.fileViewer.binaryNoPreview": "Fichier binaire ({size}) — aperçu non pris en charge",
 	"panels.fileViewer.deletedOnRemote": "Le fichier a été supprimé du serveur distant",
 	"panels.fileViewer.editSource": "Modifier la source",
-	"panels.fileViewer.fileGone": "Le fichier n'existe plus — il a pu être supprimé ou déplacé après affichage",
+	"panels.fileViewer.fileGone": "Ce fichier n'est plus là — il a peut-être été déplacé ou supprimé",
 	"panels.fileViewer.htmlScriptsBlocked": "Cet aperçu n'exécute pas les scripts — les éléments interactifs peuvent ne pas fonctionner",
 	"panels.fileViewer.mediaPreviewCap": "Dépasse la limite d'aperçu (25 Mo) — la lecture peut être incomplète",
 	"panels.fileViewer.openInDefaultApp": "Ouvrir dans l'app par défaut",

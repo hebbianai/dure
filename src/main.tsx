@@ -180,6 +180,8 @@ if (import.meta.env.DEV) {
 			probe.runWorkConversationImagesProbe(),
 		);
 	}
+	if (qaParams.has("qaWorkFileLinks"))
+		void import("./qa/workFileLinks").then((probe) => probe.runWorkFileLinksProbe());
 	if (qaParams.has("qaConversationRhythm")) {
 		void import("./qa/conversationRhythm").then((probe) =>
 			probe.runConversationRhythmProbe(),

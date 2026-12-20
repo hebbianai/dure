@@ -153,7 +153,7 @@ export const panels: Record<string, string> = {
 	"panels.fileViewer.binaryNoPreview": "Archivo binario ({size}) — no admite vista previa",
 	"panels.fileViewer.deletedOnRemote": "El archivo se eliminó del servidor remoto",
 	"panels.fileViewer.editSource": "Editar código fuente",
-	"panels.fileViewer.fileGone": "El archivo ya no existe: puede haberse borrado o movido después de imprimirse",
+	"panels.fileViewer.fileGone": "Este archivo ya no está — puede que se haya movido o borrado",
 	"panels.fileViewer.htmlScriptsBlocked": "Esta vista previa no ejecuta scripts, así que las partes interactivas pueden no funcionar",
 	"panels.fileViewer.mediaPreviewCap": "Supera el límite de vista previa (25 MB): la reproducción puede ser incompleta",
 	"panels.fileViewer.openInDefaultApp": "Abrir con la app predeterminada",

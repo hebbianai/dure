@@ -1,13 +1,16 @@
-// The team space's unread count in this window, for what shows it outside
-// the team client's tree: the rail's Channels tab and the app icon's badge.
+// The team space's unread counts in this window, for what shows them outside
+// the team client's tree: the rail's Channels and Work tabs and the app
+// icon's badge.
 import { create } from "zustand";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
-import { nextCountChange, teamUnreadCount } from "@/lib/team/teamUnread";
+import { nextCountChange, type TeamUnread, teamUnreadCount } from "@/lib/team/teamUnread";
 
 /** The longest a timer waits; a longer delay overflows and fires at once. */
 const LONGEST_TIMER_MS = 2 ** 31 - 1;
 
-export const useTeamUnread = create<{ count: number }>(() => ({ count: 0 }));
+const NONE: TeamUnread = { channels: 0, agents: 0, unreadFrom: [] };
+
+export const useTeamUnread = create<TeamUnread>(() => NONE);
 
 /** Keeps `useTeamUnread` on what `store` holds, counted again also when a
  * mute ends, until the returned stop, which leaves nothing counted. */
@@ -16,9 +19,14 @@ export function publishTeamUnread(store: TeamClientStore): () => void {
 	const publish = () => {
 		const now = Date.now();
 		const state = store.getState();
-		const count = teamUnreadCount(state, now);
-		if (useTeamUnread.getState().count !== count)
-			useTeamUnread.setState({ count });
+		const counted = teamUnreadCount(state, now);
+		const held = useTeamUnread.getState();
+		if (
+			held.channels !== counted.channels ||
+			held.agents !== counted.agents ||
+			held.unreadFrom.join("\n") !== counted.unreadFrom.join("\n")
+		)
+			useTeamUnread.setState(counted);
 		clearTimeout(muteEnds);
 		const next = nextCountChange(state, now);
 		muteEnds =
@@ -31,6 +39,6 @@ export function publishTeamUnread(store: TeamClientStore): () => void {
 	return () => {
 		stop();
 		clearTimeout(muteEnds);
-		useTeamUnread.setState({ count: 0 });
+		useTeamUnread.setState(NONE);
 	};
 }

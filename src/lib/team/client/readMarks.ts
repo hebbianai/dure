@@ -1,8 +1,9 @@
 // Read marks, gathered. Every team call is its own dial through the relay,
 // so a conversation's marks go at most one per interval, each carrying the
 // newest place read, and none while the window is hidden: a person who
-// cannot see the window has not read what came. A place read here shows at
-// once, and stays shown over any answer that has not caught up with it.
+// cannot see the window has not read what came. A place read here, or told
+// read by another store, shows at once, and stays shown over any answer or
+// news that has not caught up with it.
 import type { TeamRefused, TeamReply } from "@/lib/team/client/contract";
 import type {
 	ConversationId,
@@ -133,6 +134,24 @@ export function createReadMarks(options: ReadMarksOptions) {
 			});
 	};
 
+	const markOf = (key: string, organization: OrganizationId, conversation: ConversationId): Mark => {
+		let mark = marks.get(key);
+		if (!mark) {
+			mark = {
+				organization,
+				conversation,
+				waiting: [],
+				sent: 0,
+				sending: false,
+				// The first mark goes at once; the next one interval after it.
+				sentAt: Number.NEGATIVE_INFINITY,
+				wait: intervalMs,
+			};
+			marks.set(key, mark);
+		}
+		return mark;
+	};
+
 	const onVisibility = () => {
 		if (!visibility.visible()) return;
 		for (const [key, mark] of marks) {
@@ -165,20 +184,7 @@ export function createReadMarks(options: ReadMarksOptions) {
 			seq: number,
 		): Promise<TeamOutcome> {
 			const key = `${organization}\u0000${conversation}`;
-			let mark = marks.get(key);
-			if (!mark) {
-				mark = {
-					organization,
-					conversation,
-					waiting: [],
-					sent: 0,
-					sending: false,
-					// The first mark goes at once; the next one interval after it.
-					sentAt: Number.NEGATIVE_INFINITY,
-					wait: intervalMs,
-				};
-				marks.set(key, mark);
-			}
+			const mark = markOf(key, organization, conversation);
 			if (seq <= mark.sent && mark.wanted === undefined)
 				return Promise.resolve({ taken: true });
 			const held = mark;
@@ -189,6 +195,12 @@ export function createReadMarks(options: ReadMarksOptions) {
 			);
 			pump(key, held);
 			return outcome;
+		},
+		/** The person read the conversation up to `seq` somewhere else, which
+		 * tells the host: shown read here as a place read here is. */
+		heard(organization: OrganizationId, conversation: ConversationId, seq: number): void {
+			const mark = markOf(`${organization}\u0000${conversation}`, organization, conversation);
+			mark.shown = Math.max(mark.shown ?? seq, seq);
 		},
 		/** The places shown read here in an organization, to keep over an
 		 * answer that has not caught up with them. */
