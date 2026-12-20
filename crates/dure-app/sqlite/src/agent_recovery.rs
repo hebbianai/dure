@@ -637,9 +637,15 @@ async fn prepare_conversation_on(
     else {
         return Ok(None);
     };
+    // A failure recorded before a change last selected the Agent's runtime
+    // belongs to the runtime that change replaced. The change says itself
+    // whether its target continues the turn (#2790); recovery would move or
+    // resend it a second time, and count it against the new account.
     if selection.interaction_profile != AgentInteractionProfileV1::StructuredProtocol
         || selection.provider_id != source.provider_id
         || selection.execution_profile != source.execution_profile
+        || (selection.selected_by_operation_id.is_some()
+            && failure.created_at_ms < selection.updated_at_ms)
     {
         return Ok(None);
     }

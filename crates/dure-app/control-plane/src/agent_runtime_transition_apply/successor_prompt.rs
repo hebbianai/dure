@@ -9,6 +9,8 @@
 //!
 //! A Chat takes it as Dure's own input, as it takes a child's result: queued
 //! input its conversation starts a turn with once its new runtime is idle.
+//! It is told only while it still stands where the switch found it: a
+//! message the person sent meanwhile is what runs, and continues it.
 //!
 //! A terminal launch never carries it: Claude takes no prompt on its command
 //! line (#865), and a launch refused for its prompt would come after the
@@ -22,9 +24,11 @@
 //! reaches it.
 
 use dure_app::{
-    AgentRecoveryStore as _, AgentRuntimeBindingAuthorityV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentTurnFailureReasonV1, OperationIdV1, RuntimeKindIdV1,
-    WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentQueuedTurnStore as _,
+    AgentRecoveryStore as _, AgentRuntimeBindingAuthorityV1, AgentRuntimeScheduledPromptV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentTurnFailureReasonV1,
+    OperationIdV1, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
+    WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 use sha2::{Digest, Sha256};
 
@@ -50,9 +54,22 @@ fn successor_notice(
     intent: &AgentRuntimeTransitionIntentV1,
     recovery_continues: bool,
 ) -> Option<SuccessorNotice> {
-    let stopped_turn = intent
-        .continues_turn_stopped_by
-        .filter(|_| !recovery_continues);
+    notice_of(
+        intent.target_interaction_profile,
+        intent
+            .continues_turn_stopped_by
+            .filter(|_| !recovery_continues),
+        intent.pending_scheduled_prompts.as_deref(),
+    )
+}
+
+/// The notice a `target` of this kind is told. Cron jobs carry over only to
+/// a terminal: a Chat's receipt alone names them.
+fn notice_of(
+    target: AgentInteractionProfileV1,
+    stopped_turn: Option<AgentTurnFailureReasonV1>,
+    scheduled_prompts: Option<&[AgentRuntimeScheduledPromptV1]>,
+) -> Option<SuccessorNotice> {
     let parts = [
         stopped_turn.map(|reason| {
             (
@@ -60,12 +77,14 @@ fn successor_notice(
                 stopped_turn_notice(reason),
             )
         }),
-        intent.pending_scheduled_prompts.as_deref().map(|prompts| {
-            (
-                "Your cron jobs carried over to this session",
-                scheduled_prompts_notice(prompts),
-            )
-        }),
+        scheduled_prompts
+            .filter(|_| target == AgentInteractionProfileV1::NativeCli)
+            .map(|prompts| {
+                (
+                    "Your cron jobs carried over to this session",
+                    scheduled_prompts_notice(prompts),
+                )
+            }),
     ];
     let mut parts = parts.into_iter().flatten().peekable();
     let (title, _) = parts.peek()?;
@@ -115,6 +134,9 @@ pub(super) async fn tell_committed_target(
             .await;
         }
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            if !still_stopped(state, binding).await {
+                return;
+            }
             let title = notice.title;
             if let Err(error) = AgentInbox::Conversation(binding.clone())
                 .deliver(state, inbox_message(notice, operation_id))
@@ -127,6 +149,33 @@ pub(super) async fn tell_committed_target(
                     error.code,
                 );
             }
+        }
+    }
+}
+
+/// Whether the Chat still stands where its switch found it: stopped at its
+/// latest turn, with no turn running and nothing queued to start the next.
+/// What a person sent since runs instead, and the notice would start a
+/// second turn after it. A conversation that cannot be read is told, as the
+/// switch's receipt says.
+async fn still_stopped(state: &ServiceState, binding: &AgentInteractionBindingV1) -> bool {
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, binding, 1).await;
+    let queued = state
+        .store
+        .has_queued_agent_turns(&binding.interaction_session_id)
+        .await;
+    match (page, queued) {
+        (Ok(Some(page)), Ok(queued)) => {
+            page.latest_failure.is_some() && page.active_turn.is_none() && !queued
+        }
+        (Ok(None), _) => false,
+        (Err(_), _) | (_, Err(_)) => {
+            eprintln!(
+                "Conversation {} is told to continue without knowing whether anything \
+                 runs next: it could not be read",
+                binding.interaction_session_id.as_str()
+            );
+            true
         }
     }
 }
@@ -222,5 +271,43 @@ pub(crate) fn inbox_message_ids(operation_id: &OperationIdV1) -> InboxMessageIds
     InboxMessageIds {
         interaction_id: format!("message.transition-prompt.{digest}"),
         input_id: format!("transition-prompt-{digest}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chat_is_told_the_turn_it_continues_and_not_the_cron_jobs_of_a_terminal() {
+        let prompts = [AgentRuntimeScheduledPromptV1::new("e5a8992b", None, true).unwrap()];
+        let stopped = Some(AgentTurnFailureReasonV1::UsageLimit);
+        let chat = AgentInteractionProfileV1::StructuredProtocol;
+        let terminal = AgentInteractionProfileV1::NativeCli;
+        assert!(notice_of(chat, None, Some(&prompts)).is_none());
+        let told = notice_of(chat, stopped, Some(&prompts)).unwrap();
+        assert_eq!(
+            told.title,
+            "Continue the turn your previous account stopped"
+        );
+        assert_eq!(
+            told.text,
+            stopped_turn_notice(AgentTurnFailureReasonV1::UsageLimit)
+        );
+        let told = notice_of(terminal, None, Some(&prompts)).unwrap();
+        assert_eq!(told.title, "Your cron jobs carried over to this session");
+        let told = notice_of(terminal, stopped, Some(&prompts)).unwrap();
+        assert_eq!(
+            told.title,
+            "Continue the turn your previous account stopped"
+        );
+        assert_eq!(
+            told.text,
+            format!(
+                "{}\n\n{}",
+                stopped_turn_notice(AgentTurnFailureReasonV1::UsageLimit),
+                scheduled_prompts_notice(&prompts)
+            )
+        );
     }
 }

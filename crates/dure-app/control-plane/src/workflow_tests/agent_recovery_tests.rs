@@ -591,12 +591,6 @@ async fn an_agent_on_another_account_is_past_the_limit_that_stopped_it() {
 async fn a_persons_switch_continues_the_chat_turn_its_limit_stopped() {
     for by_recovery in [false, true] {
         let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
-        let policy = state
-            .store
-            .provider_recovery_policy(&ProviderIdV1::new("codex").unwrap())
-            .await
-            .unwrap()
-            .unwrap();
         let key = if by_recovery {
             state
                 .store
@@ -609,27 +603,9 @@ async fn a_persons_switch_continues_the_chat_turn_its_limit_stopped() {
         } else {
             "a-person-switches".into()
         };
-        let receipt = agent_runtime_transition_apply::apply(
-            &state,
-            &key,
-            agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
-                schema_version: 1,
-                agent_id: agent_id.clone(),
-                target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-                expected_source_revision: Some(1),
-                expected_operation_id: None,
-                source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
-                only_if_ended: false,
-                share_conversations: false,
-                target_execution_profile: Some(policy.accounts[0].execution_profile()),
-                target_launch_selection: None,
-            },
-        )
-        .await
-        .unwrap();
+        let receipt = switch_to_first_account(&state, &agent_id, &key).await;
         assert_eq!(
-            serde_json::to_value(&receipt).unwrap()["continuesTurnStoppedBy"],
-            "usage_limit",
+            receipt["continuesTurnStoppedBy"], "usage_limit",
             "{by_recovery}"
         );
         let binding = state
@@ -665,6 +641,199 @@ async fn a_persons_switch_continues_the_chat_turn_its_limit_stopped() {
             )
         );
     }
+}
+
+/// Moves the fixture's Chat agent to the first account recovery may use, as
+/// a person's switch under `key`, and returns its receipt.
+async fn switch_to_first_account(
+    state: &Arc<ServiceState>,
+    agent_id: &AgentIdV1,
+    key: &str,
+) -> serde_json::Value {
+    let policy = state
+        .store
+        .provider_recovery_policy(&ProviderIdV1::new("codex").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let receipt = agent_runtime_transition_apply::apply(
+        state,
+        key,
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            expected_source_revision: Some(1),
+            expected_operation_id: None,
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: false,
+            share_conversations: false,
+            target_execution_profile: Some(policy.accounts[0].execution_profile()),
+            target_launch_selection: None,
+        },
+    )
+    .await
+    .unwrap();
+    serde_json::to_value(&receipt).unwrap()
+}
+
+/// The provider refuses the started turn `sent` at its account's limit, at
+/// `refused_at_ms`, reporting the reset it gave.
+async fn refuse_at_limit(
+    state: &ServiceState,
+    sent: &AgentStartTurnIntentV1,
+    sequence: i64,
+    refused_at_ms: i64,
+    resets_at_ms: i64,
+) {
+    let row = |id: &str, body| dure_app::AgentTimelineMutationV1::Append {
+        item: dure_app::AgentTimelineItemDraftV1 {
+            item_id: dure_app::AgentTimelineItemIdV1::new(format!("{id}-{sequence}")).unwrap(),
+            turn_id: Some(sent.turn_id.clone()),
+            client_message_id: Some(sent.client_message_id.clone()),
+            provider_message_id: None,
+            body,
+            created_at_ms: refused_at_ms,
+        },
+    };
+    state
+        .agent_conversations
+        .service()
+        .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: sent.interaction_session_id.clone(),
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: sent.runtime.clone(),
+                sequence,
+            },
+            source_fingerprint: format!("refusal-{sequence}"),
+            recorded_at_ms: now_ms().unwrap(),
+            mutations: vec![
+                row(
+                    "reset",
+                    dure_app::AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: "provider.claude".into(),
+                        kind: dure_app::AGENT_USAGE_LIMIT_RESET_EVIDENCE_KIND_V1.into(),
+                        value: json!({ "resetsAtMs": resets_at_ms }),
+                    },
+                ),
+                row(
+                    "failure",
+                    dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                        state: dure_app::AgentTimelineLifecycleStateV1::TurnFailed,
+                        detail: Some("usage_limit".into()),
+                    },
+                ),
+            ],
+        })
+        .await
+        .unwrap();
+}
+
+/// The turn a person's switch continues can meet the new account's limit
+/// too. Recovery then makes one attempt for it, which waits for that
+/// account's own reset; nothing sends another continuation meanwhile. The
+/// old account's stop, which the switch continued, gets no attempt of its
+/// own: it would count against the new account. Once due, the attempt
+/// resends once and never waits twice
+/// (`a_reported_reset_resends_once_on_the_same_account_and_never_waits_twice`).
+#[tokio::test]
+async fn a_continued_turn_the_new_account_refuses_waits_once_for_that_accounts_reset() {
+    let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture_with(&["recovery-test"], &[], |_, _| false, Some(reset_at_ms)).await;
+    let receipt = switch_to_first_account(&state, &agent_id, "a-person-switches").await;
+    assert_eq!(receipt["continuesTurnStoppedBy"], "usage_limit");
+    crate::agent_conversation::continuation::advance(&state, &agent_id, None)
+        .await
+        .unwrap();
+    let notice = runtime.commands.inputs.lock().unwrap()[0].clone();
+    assert_eq!(notice.runtime.runtime_generation, "recovery-target");
+    assert!(
+        state
+            .store
+            .agent_recovery_attempts(&agent_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let new_reset_at_ms = reset_at_ms + 2 * 60 * 60 * 1000;
+    refuse_at_limit(&state, &notice, 1, now_ms().unwrap(), new_reset_at_ms).await;
+
+    for _ in 0..3 {
+        let wakes_at_ms = crate::agent_conversation::continuation::advance(&state, &agent_id, None)
+            .await
+            .unwrap();
+        assert!(wakes_at_ms.is_some());
+    }
+    let attempts = state
+        .store
+        .agent_recovery_attempts(&agent_id)
+        .await
+        .unwrap();
+    let [waits] = attempts.as_slice() else {
+        panic!("{attempts:?}");
+    };
+    let waits = waits.clone().into_conversation().unwrap();
+    assert_eq!(waits.failure.item_id.as_str(), "failure-1");
+    assert_eq!(waits.stopped, None);
+    assert_eq!(waits.target, None, "the new account waits for its reset");
+    assert_eq!(waits.input, notice.input);
+    let resume_at_ms = waits.resume_at_ms.unwrap();
+    assert!(
+        (new_reset_at_ms + 60_000..=new_reset_at_ms + 180_000).contains(&resume_at_ms),
+        "{resume_at_ms} vs {new_reset_at_ms}"
+    );
+    assert_eq!(runtime.commands.inputs.lock().unwrap().len(), 1);
+}
+
+/// A message the person sends to the stopped Chat before its switch lands
+/// is what runs on the new account. It continues the agent, so Dure's notice
+/// would only start a second turn after it, and is not sent.
+#[tokio::test]
+async fn a_message_the_person_sent_before_the_switch_runs_instead_of_its_notice() {
+    let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
+    let source = state
+        .store
+        .agent_interaction_for_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let message = AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: source.interaction_session_id.clone(),
+        runtime: source.runtime.clone(),
+        turn_id: dure_app::AgentTurnIdV1::new("persons-turn").unwrap(),
+        client_message_id: dure_app::AgentClientMessageIdV1::new("persons-message").unwrap(),
+        input: "Use the shorter headline".into(),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    state
+        .agent_conversations
+        .queue_input(&message, None, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    let receipt = switch_to_first_account(&state, &agent_id, "a-person-switches").await;
+    assert_eq!(receipt["continuesTurnStoppedBy"], "usage_limit");
+
+    for _ in 0..3 {
+        crate::agent_conversation::continuation::advance(&state, &agent_id, None)
+            .await
+            .unwrap();
+    }
+    let inputs = runtime.commands.inputs.lock().unwrap().clone();
+    let [sent] = inputs.as_slice() else {
+        panic!("{inputs:?}");
+    };
+    assert_eq!(sent.input, message.input);
+    assert_eq!(sent.runtime.runtime_generation, "recovery-target");
+    assert!(
+        !state
+            .store
+            .has_queued_agent_turns(&source.interaction_session_id)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
