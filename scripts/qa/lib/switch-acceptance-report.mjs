@@ -28,11 +28,13 @@ function version(value) {
   return /^[\w .,()+-]+$/u.test(text) ? text : "unknown";
 }
 
-/** The provider versions a run names: its results' own, else those npm
- * installed (`installed`, when the cases never ran). */
+/** The provider versions a run names: what each said it was, else what npm
+ * installed (`installed`, also when the cases never ran), else "unknown". */
 export function providerVersions(results, installed) {
-  return Object.fromEntries(PROVIDERS.map((provider) =>
-    [provider, version(results?.providers?.[provider] ?? installed?.[provider])]));
+  return Object.fromEntries(PROVIDERS.map((provider) => {
+    const said = version(results?.providers?.[provider]);
+    return [provider, said === "unknown" ? version(installed?.[provider]) : said];
+  }));
 }
 
 /** The table in `value` (a parsed results.json): `{ dure, cases }`, with only
@@ -62,16 +64,19 @@ const shown = (outcome) => (outcome ? outcome.toUpperCase().replace("_", " ") : 
 
 /**
  * The comment for one run, or null when no line changed since the last run.
- * `release`: the tag it tested; `ended`: the case job's result; `runUrl`: this
- * run; `current` and `previous`: tables from readTable (null when that run left
- * none; `previous` undefined when there is no earlier run); `providers`: from
- * providerVersions. A run without a table always comments, and so does the
- * first one: a broken run must not read as "nothing changed".
+ * `release`: the tag it tested; `releaseRun`: the ID of the Release run, which
+ * names it when the tag is unknown; `ended`: the case job's result; `runUrl`:
+ * this run; `current` and `previous`: tables from readTable (null when that run
+ * left none; `previous` undefined when there is no earlier run); `providers`:
+ * from providerVersions. A run without a table always comments, and so does
+ * the first one: a broken run must not read as "nothing changed".
  */
-export function reportComment({ release, ended, runUrl, current, previous, providers }) {
-  const tag = /^v\d+\.\d+\.\d+$/u.test(release ?? "") ? release : "a release this run could not name";
+export function reportComment({ release, releaseRun, ended, runUrl, current, previous, providers }) {
+  const tag = /^v\d+\.\d+\.\d+$/u.test(release ?? "") ? release
+    : /^\d+$/u.test(releaseRun ?? "") ? `the release of run ${releaseRun}` : "a release this run could not name";
   const run = /^https:\/\/github\.com\/hebbianai\/dure\/actions\/runs\/\d+$/u.test(runUrl ?? "") ? runUrl : null;
-  const versions = PROVIDERS.map((provider) => `${provider} ${providers[provider]}`).join(", ");
+  // In code spans, which version() keeps free of backticks: shown, never read.
+  const versions = PROVIDERS.map((provider) => `\`${provider} ${providers[provider]}\``).join(", ");
   const head = `**Account-switch acceptance, ${tag}** (${versions})`;
   const link = run ? `\n\nRun: ${run}` : "";
   if (!current) {

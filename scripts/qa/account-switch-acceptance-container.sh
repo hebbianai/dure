@@ -26,8 +26,14 @@ mkdir "$work/bundle" "$work/runs"
 mkdir -m 700 "$work/claude-runtime"
 tar -xzf "$bundle" -C "$work/bundle"
 
+# Every container runs as this user, named qa with home /tmp, whatever its
+# uid: tools that look the user up find it on a runner as on a workstation.
+uid=$(id -u)
+docker run --rm "$image" cat /etc/passwd | awk -F: -v uid="$uid" '$3 != uid' > "$work/passwd"
+echo "qa:x:$uid:$(id -g):QA:/tmp:/bin/bash" >> "$work/passwd"
+
 container() {
-  docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$work:/work" "$@"
+  docker run --rm --init --user "$uid:$(id -g)" -e HOME=/tmp -v "$work/passwd:/etc/passwd:ro" -v "$work:/work" "$@"
 }
 
 echo "Installing Claude Code and Codex from npm" >&2

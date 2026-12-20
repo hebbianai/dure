@@ -6,7 +6,8 @@
 //   Each folder holds what account-switch-acceptance-container.sh wrote to its
 //   runs folder: results.json, and installed.json once npm installed the
 //   providers. A last run's folder that doesn't exist means there was none.
-// Reads RELEASE (the tag tested), ENDED (the case job's result) and RUN_URL.
+// Reads RELEASE (the tag tested), RELEASE_RUN (the Release run's ID), ENDED
+// (the case job's result) and RUN_URL.
 // Reads the files as data (scripts/qa/lib/switch-acceptance-report.mjs).
 import fs from "node:fs";
 import path from "node:path";
@@ -27,7 +28,7 @@ if (!currentFolder || !previousFolder) {
 }
 const results = readJson(path.join(currentFolder, "results.json"));
 const text = reportComment({
-  release: process.env.RELEASE, ended: process.env.ENDED, runUrl: process.env.RUN_URL,
+  release: process.env.RELEASE, releaseRun: process.env.RELEASE_RUN, ended: process.env.ENDED, runUrl: process.env.RUN_URL,
   current: readTable(results),
   previous: fs.existsSync(previousFolder) ? readTable(readJson(path.join(previousFolder, "results.json"))) : undefined,
   providers: providerVersions(results, readJson(path.join(currentFolder, "installed.json"))),

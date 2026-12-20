@@ -11,8 +11,8 @@
 //   its usage limit as the job ends (default all).
 // Reads DURE_QA_CLAUDE_BIN and DURE_QA_CODEX_BIN (default: claude and codex on
 // PATH), DURE_QA_CLAUDE_CHAT_RUNTIME (a Dure home whose runtimes/claude-code
-// holds the runtime the bundle pins, as `dure backend prepare` leaves it; the
-// cases reach no network) and DURE_QA_OUT (where each case keeps its home and
+// holds the runtime the bundle pins, as `dure backend prepare` leaves it; a
+// run without network needs it) and DURE_QA_OUT (where each case keeps its home and
 // report; default a new temporary folder). Prints the provider versions and
 // one line per case, writes them to results.json in DURE_QA_OUT, and exits 1
 // unless all passed. account-switch-acceptance-container.sh runs it as the
