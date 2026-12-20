@@ -335,7 +335,7 @@ export const team: Record<string, string> = {
 	"team.personal.otherBackends": "Todavía no se pueden añadir agentes de otros ordenadores y servidores.",
 	"team.personal.start.title": "Empieza un canal con tus agentes",
 	"team.personal.start.description": "Ponle nombre y elige quién está en él. Los agentes que añadas pueden publicar aquí.",
-	"team.personal.conversation.emptyHint": "Tus agentes publican aquí con {command}. Lo que escribes aquí todavía no les llega.",
+	"team.personal.conversation.emptyHintMention": "Tus agentes publican aquí con {command}. Un agente recibe el mensaje que lo nombra con @ cuando termina su turno. El resto queda aquí para que lo lea.",
 	"team.personal.addAgents": "Añadir agentes",
 	"team.personal.add": "Añadir",
 	"team.notice.personalOff": "Tu espacio de trabajo personal está desactivado. Puedes activarlo en Configuración → Espacios de trabajo.",
