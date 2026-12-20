@@ -9,6 +9,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { t } from "@/lib/i18n";
+import {
+	AgentSessionWindowCommandError,
+	agentSessionWindowCommandRefusal,
+} from "@/lib/workspace/window/agentSessionWindowCommandRefusal";
 
 const f = vi.hoisted(() => ({
 	prepare: vi.fn(),
@@ -163,10 +167,15 @@ it("says a working conversation must finish before it can move", async () => {
 	expect(f.apply).not.toHaveBeenCalled();
 });
 
+const kept = (reasonCode: string) =>
+	Object.assign(new Error("agent_runtime_source_retained"), {
+		code: "agent_runtime_source_retained",
+		details: { reasonCode },
+	});
 it.each([
 	[
 		"its own login",
-		{ details: { reasonCode: "managed_provider_credential_stale" } },
+		kept("managed_provider_credential_stale"),
 		() =>
 			t("agents.projectMove.loginRefused", {
 				reason: t("agents.runtime.keptLogin.stale"),
@@ -174,7 +183,13 @@ it.each([
 	],
 	[
 		"its own login, from the Agent's large window",
-		{ reasonCode: "codex_app_server_credential_unavailable" },
+		// What the large window rejects with once the refusal crossed.
+		new AgentSessionWindowCommandError(
+			"agent_runtime_source_retained",
+			agentSessionWindowCommandRefusal(
+				kept("codex_app_server_credential_unavailable"),
+			),
+		),
 		() =>
 			t("agents.projectMove.loginRefused", {
 				reason: t("agents.runtime.keptLogin.signedOut"),
@@ -182,18 +197,13 @@ it.each([
 	],
 	[
 		"a stop that found it busy",
-		{ details: { reasonCode: "agent_working" } },
+		kept("agent_working"),
 		() => t("agents.projectMove.sourceBusy"),
 	],
 ])(
 	"says why a move kept the conversation where it was: %s (#2662)",
-	async (_case, reason, message) => {
-		f.apply.mockRejectedValueOnce(
-			Object.assign(new Error("agent_runtime_source_retained"), {
-				code: "agent_runtime_source_retained",
-				...reason,
-			}),
-		);
+	async (_case, refusal, message) => {
+		f.apply.mockRejectedValueOnce(refusal);
 		await preview();
 		fireEvent.click(
 			screen.getByRole("button", { name: t("agents.projectMove.confirm") }),

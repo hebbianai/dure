@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { AGENT_BUSY_REASONS } from "../cli/lib/contracts/agent-busy-reasons.mjs";
-import { AGENT_LOGIN_FAILURES, OWN_LOGIN_REFUSALS, ownLoginRefusal } from "../cli/lib/contracts/agent-login-failures.mjs";
+import { AGENT_LOGIN_FAILURES, OWN_LOGIN_REFUSALS, ownLoginFailure } from "../cli/lib/contracts/agent-login-failures.mjs";
 import { withOwnLoginGuidance, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
 
 // The backend keeps a session whose own login failed with these reason
@@ -30,12 +30,12 @@ test("a refusal of the session's own login before anything stops names one of th
   expect(refusals.length).toBeGreaterThan(0);
   for (const [code, failure] of refusals) {
     expect(AGENT_LOGIN_FAILURES, code).toContain(failure);
-    expect(ownLoginRefusal(code), code).toBe(failure);
+    expect(ownLoginFailure(code), code).toBe(failure);
     const message = withOwnLoginGuidance({ code: "backend_transport_remote_error", remoteCode: code,
       message: "the backend rejected the request" }).message;
     expect(message, code).not.toBe("the backend rejected the request");
   }
   for (const other of ["provider_credential_profile_conflict", "toString", "", undefined]) {
-    expect(ownLoginRefusal(other), String(other)).toBeUndefined();
+    expect(ownLoginFailure(other), String(other)).toBeUndefined();
   }
 });

@@ -494,7 +494,7 @@ describe("large-view source command routing", () => {
 			agentSessionWindowProjectMovePort(sourceRoute, backend).prepare(),
 		).rejects.toMatchObject({
 			code: "agent_runtime_source_retained",
-			reasonCode: "managed_provider_credential_stale",
+			details: { reasonCode: "managed_provider_credential_stale" },
 		});
 		stop();
 	});

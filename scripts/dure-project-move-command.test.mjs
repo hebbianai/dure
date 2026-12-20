@@ -150,6 +150,17 @@ describe("conversation project move command", () => {
     expect(formatAgentProjectMove(result, { agentId: "agent-1", name: "worker", selector: "worker" }))
       .toContain(`${code}: ${result.error.message}`);
   });
+  it("leaves an apply refused for the agent's own login unconfirmed, without saying nothing changed (#2662)", async () => {
+    // The apply may have admitted the move before its login check failed.
+    const f = fixture(); const preview = await collectAgentProjectMove(f);
+    f.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_remote_error",
+      { details: { code: "provider_credential_profile_unavailable" } }));
+    const opts = parseRunsOptions(preview.continuation.apply.slice(1));
+    const result = await collectAgentProjectMove({ ...f, movePlan: opts.movePlan, confirmRestart: opts.confirmRestart });
+    expect(result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed" });
+    expect(result.error.message).not.toContain("Nothing was stopped or changed.");
+    expect(result.continuation.retry).toEqual(preview.continuation.retry);
+  });
   it("rejects switching the backend of an existing preview before effects", async () => {
     const f = fixture(); const preview = await collectAgentProjectMove(f);
     const opts = parseRunsOptions(preview.continuation.apply.slice(1));

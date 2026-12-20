@@ -21,5 +21,5 @@ export const OWN_LOGIN_REFUSALS = Object.freeze({
 });
 
 /** The login failure a refusal of the session's own login names, if any. */
-export const ownLoginRefusal = (code) =>
+export const ownLoginFailure = (code) =>
   Object.hasOwn(OWN_LOGIN_REFUSALS, code ?? "") ? OWN_LOGIN_REFUSALS[code] : undefined;

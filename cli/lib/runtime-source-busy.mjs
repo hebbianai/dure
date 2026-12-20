@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
 import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
-import { ownLoginRefusal } from "./contracts/agent-login-failures.mjs";
+import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
@@ -126,7 +126,7 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
  * session on its own login, such as a project move, was refused because that
  * login can't be used; other errors pass (#2662). */
 export function withOwnLoginGuidance(error) {
-  const failure = ownLoginRefusal(error?.remoteCode ?? error?.code);
+  const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
   if (!failure) return error;
   const next = Object.hasOwn(OWN_LOGIN_NEXT, failure) ? [OWN_LOGIN_NEXT[failure]] : [];
   return { ...error, message: [LOGIN_FAILURES[failure], "Nothing was stopped or changed.", ...next].join(" ") };

@@ -49,9 +49,13 @@ export async function collectAgentProjectMove({ agentId, projectId, movePlan, co
     }
     return { ...prepared, state: "completed", execution: "completed", result };
   } catch (error) {
-    return { ...(prepared ?? base), ok: false, state: prepared && confirmRestart ? "unconfirmed" : "refused",
-      execution: prepared && confirmRestart ? "unconfirmed" : "not_requested",
-      error: withOwnLoginGuidance(withSourceBusyGuidance(backendRequestFailure(error, backend.profile))) };
+    const applied = Boolean(prepared && confirmRestart);
+    const failure = withSourceBusyGuidance(backendRequestFailure(error, backend.profile));
+    return { ...(prepared ?? base), ok: false, state: applied ? "unconfirmed" : "refused",
+      execution: applied ? "unconfirmed" : "not_requested",
+      // Only a refused preview is known to have changed nothing: an apply may
+      // already have admitted the move before its login check (#2662).
+      error: applied ? failure : withOwnLoginGuidance(failure) };
   }
 }
 

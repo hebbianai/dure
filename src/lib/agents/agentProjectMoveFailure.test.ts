@@ -6,12 +6,6 @@ const kept = (reasonCode?: string) => ({
 	code: "agent_runtime_source_retained",
 	...(reasonCode ? { details: { reasonCode } } : {}),
 });
-// The Agent's large window gets the step's refusal over the window bridge,
-// with the backend's reason at the top level.
-const keptAcrossWindows = (reasonCode: string) => ({
-	code: "agent_runtime_source_retained",
-	reasonCode,
-});
 const loginSentence = (reason: string) =>
 	t("agents.projectMove.loginRefused", { reason: t(reason) });
 
@@ -33,8 +27,8 @@ describe("agentProjectMoveFailure", () => {
 			loginSentence("agents.runtime.keptLogin.unavailable"),
 		],
 		[
-			"kept on its own login, across windows",
-			keptAcrossWindows("codex_app_server_credential_unavailable"),
+			"kept on its own login, signed out",
+			kept("codex_app_server_credential_unavailable"),
 			loginSentence("agents.runtime.keptLogin.signedOut"),
 		],
 		["kept for a cause it can't name", kept(), t("agents.projectMove.failed")],
