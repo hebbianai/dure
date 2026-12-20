@@ -22,7 +22,7 @@ jobs:
     if: >-
       github.repository == 'hebbianai/dure' &&
       github.event.workflow_run.event == 'merge_group' &&
-      github.event.workflow_run.conclusion == 'failure'
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled')
     runs-on: ubuntu-24.04
     # Longer than the script's looks for the removal (LOOKS × LOOK_MS).
     timeout-minutes: 5

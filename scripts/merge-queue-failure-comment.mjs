@@ -10,7 +10,9 @@
 //
 // It comments only when the queue took the pull request out for this run's
 // commit, once per run. A run of an entry that GitHub replaced before it failed
-// says nothing about the pull request, which then stands in the queue again.
+// says nothing about the pull request, which then stands in the queue again. A
+// change that does not compile cancels its own run (stop-early in
+// public-repository.yml), so a cancelled run counts once one of its jobs failed.
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { latestRunJobs } from "./lib/ci-queue-wait.mjs";
@@ -22,6 +24,9 @@ import { lastQueueRemoval, mergeQueueEntryPullRequest, readQueueState } from "./
 export const LOOKS = 8;
 export const LOOK_MS = 15_000;
 const PASSED = new Set(["success", "skipped", "neutral"]);
+// Fails in every cancelled queue run, whatever the reason.
+const REQUIRED_JOB = "Public repository checks";
+const failedItself = (job) => !PASSED.has(job.conclusion) && job.conclusion !== "cancelled" && job.name !== REQUIRED_JOB;
 // Who writes with the workflow's token.
 const BOT = "github-actions[bot]";
 const marker = (runId) => `<!-- merge-queue-run ${runId} -->`;
@@ -31,7 +36,10 @@ const asCode = (text) => `\`${String(text).replace(/[`\r\n]/g, "").slice(0, 200)
 
 /** The comment for a run whose entry the queue took out. */
 export function removalComment({ run, jobs, reason }) {
-  const failed = jobs.filter((job) => !PASSED.has(job.conclusion));
+  // A job that was cancelled because another failed says nothing about the change.
+  const failed = jobs.some(failedItself)
+    ? jobs.filter((job) => failedItself(job) || (job.name === REQUIRED_JOB && !PASSED.has(job.conclusion)))
+    : jobs.filter((job) => !PASSED.has(job.conclusion));
   const why = reason ? ` (${String(reason).replaceAll("_", " ")})` : "";
   return [
     marker(run.id),
@@ -51,6 +59,8 @@ export async function commentOnRemoval({ api, graphql, gh, repository, runId, sl
   const run = api(`repos/${repository}/actions/runs/${runId}`);
   const number = run.event === "merge_group" ? mergeQueueEntryPullRequest(run.head_branch) : null;
   if (!number) return `Run ${runId} is no entry of main's merge queue.`;
+  const jobs = latestRunJobs(api, repository, run.id);
+  if (run.conclusion === "cancelled" && !jobs.some(failedItself)) return `Run ${runId} was cancelled before one of its jobs failed.`;
   let removal = null;
   for (let look = 1; look <= LOOKS && !removal; look += 1) {
     const pull = readQueueState({ graphql, repository, number });
@@ -64,7 +74,7 @@ export async function commentOnRemoval({ api, graphql, gh, repository, runId, sl
   // Only this workflow's own comment counts: anybody can write the marker.
   const said = comments.some((comment) => comment.user?.login === BOT && comment.body?.includes(marker(run.id)));
   if (said) return `#${number} has the comment for run ${runId}.`;
-  const body = removalComment({ run, jobs: latestRunJobs(api, repository, run.id), reason: removal.reason });
+  const body = removalComment({ run, jobs, reason: removal.reason });
   gh(["api", "--method", "POST", `repos/${repository}/issues/${number}/comments`, "-f", `body=${body}`]);
   return `Said on #${number} why the merge queue gave it back.`;
 }

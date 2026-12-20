@@ -46,7 +46,10 @@ The required `Public repository checks` result runs for every pull request, merg
 queue entry, push and manual dispatch. It requires successful classification and documentation
 checks, plus every selected frontend, script, mobile web, dependency advisory,
 Linux lint, shared-protocol, phone Rust, Windows compile, sampler, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
-cancelled required job cannot pass this result. A newer update to the same pull
+cancelled required job cannot pass this result. In the merge queue, a change that
+does not compile, or fails the types or lints, ends its run as soon as those jobs
+are done, so that it does not hold up the entries behind it; on a pull request the
+other jobs go on, and its author sees everything that fails. A newer update to the same pull
 request cancels its older run, and that cancelled run fails this result. A merge
 queue entry checks its own change on top of `main` and the entries ahead of it,
 and its run finishes unless GitHub replaces or removes the entry. Pushes to `main` share one queue: the running push run always finishes, and a newer

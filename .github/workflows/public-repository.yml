@@ -183,21 +183,17 @@ jobs:
           DURE_STORE_STEPS_BASE: ${{ needs.plan.outputs.comparison_base }}
         run: node scripts/check-store-steps.mjs
 
-  frontend:
-    name: Frontend checks (shard ${{ matrix.shard }})
+  frontend-types:
+    name: Frontend checks (types and lint)
     needs: plan
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Shard 1 reads god-file sizes at the plan's comparison base.
-          fetch-depth: ${{ matrix.shard == 1 && '0' || '1' }}
+          # The architecture check reads god-file sizes at the plan's comparison base.
+          fetch-depth: 0
           persist-credentials: false
       - name: Fetch the pinned Node
         shell: bash
@@ -211,41 +207,58 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Run dependency checks
-        if: matrix.shard == 1
         run: pnpm verify:dependencies
       - name: Check architecture fitness
-        if: matrix.shard == 1
         env:
           # God files may not grow relative to the commit the plan compared
           # against. Without one, only the committed baseline applies.
           DURE_ARCHITECTURE_BASE_SHA: ${{ needs.plan.outputs.comparison_base }}
         run: pnpm architecture:check
       - name: Check design token coverage
-        if: matrix.shard == 1
         run: pnpm design:coverage:check
       - name: Test design coverage engine
-        if: matrix.shard == 1
         run: pnpm design:coverage:test
       - name: Typecheck
-        if: matrix.shard == 1
         run: pnpm typecheck
       - name: Lint
-        if: matrix.shard == 1
         run: pnpm lint
       - name: Dependency cruiser
-        if: matrix.shard == 1
         run: pnpm depcruise
       - name: Knip unused exports
-        if: matrix.shard == 1
         run: pnpm knip
+      - name: Build frontend
+        run: pnpm build:frontend
+
+  frontend:
+    name: Frontend checks (shard ${{ matrix.shard }})
+    needs: plan
+    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
       - name: Test frontend source (shard ${{ matrix.shard }}/3)
         run: pnpm test:src --shard=${{ matrix.shard }}/3
       - name: Test frontend contracts
         if: matrix.shard == 1
         run: pnpm test:frontend-contracts
-      - name: Build frontend
-        if: matrix.shard == 1
-        run: pnpm build:frontend
 
   scripts-vitest:
     name: Script checks (vitest ${{ matrix.shard }})
@@ -735,17 +748,42 @@ jobs:
       - name: Verify Hmux
         run: pnpm verify:push:hmux-core
 
+  app-lints:
+    name: App core checks (lints)
+    needs: plan
+    if: ${{ needs.plan.outputs.run_app_checks == 'true' }}
+    # They take under five minutes without a Rust cache.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Lint app core
+        run: pnpm app:verify:lints
+
   app:
     name: App core checks (${{ matrix.part }})
     needs: plan
     if: ${{ needs.plan.outputs.run_app_checks == 'true' }}
-    # The parts of `pnpm app:verify`, side by side. The tests that start and
+    # The tests of `pnpm app:verify`; app-lints runs the rest. Those that start and
     # replace whole backends run one at a time and take half of the test time, so
     # they have a part of their own: it selects the names the other tests skip.
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, backend-tests, lints]
+        part: [tests, backend-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -755,9 +793,7 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        # Both parts of the tests build the same, so they share one copy. The
-        # lints take under five minutes without one.
-        if: matrix.part != 'lints'
+        # Both parts build the same, so they share one copy.
         with:
           workspaces: |
             crates/dure-app
@@ -775,7 +811,6 @@ jobs:
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
       - name: Provide the OpenSSH server the backend profile route tests start
-        if: matrix.part != 'lints'
         # crates/dure-app/backend-client/tests/ssh_route.rs runs private sshds
         # on loopback, as hmux's route lab does on macOS.
         run: |
@@ -789,9 +824,6 @@ jobs:
       - name: Test app core's whole backends
         if: matrix.part == 'backend-tests'
         run: pnpm app:verify:backend-tests
-      - name: Lint app core
-        if: matrix.part == 'lints'
-        run: pnpm app:verify:lints
 
   desktop:
     name: Desktop checks
@@ -967,12 +999,31 @@ jobs:
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
     uses: ./.github/workflows/dependency-advisories.yml
 
+  stop-early:
+    name: Stop a change that does not compile
+    # The jobs that compile, check types and lint. In the merge queue, once one of
+    # them failed, the rest of the run only holds up the entries behind it: the
+    # run is cancelled, and the required result below fails at once (#2866). A pull
+    # request's run goes on, so that its author sees everything that fails.
+    needs: [frontend-types, linux-lints, app-lints, windows]
+    if: ${{ github.event_name == 'merge_group' && failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write # cancel this run; no code of the change runs here
+    steps:
+      - name: Cancel this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+
   public-repository:
     name: Public repository checks
     needs:
       - plan
       - documentation
       - store-steps
+      - frontend-types
       - frontend
       - scripts-vitest
       - scripts-grouped
@@ -985,6 +1036,7 @@ jobs:
       - windows
       - sampler
       - hmux
+      - app-lints
       - app
       - desktop
       - relay
@@ -1023,6 +1075,7 @@ jobs:
           RUN_LINUX_LINTS: ${{ needs.plan.outputs.run_linux_lints }}
           DOCUMENTATION_RESULT: ${{ needs.documentation.result }}
           STORE_STEPS_RESULT: ${{ needs.store-steps.result }}
+          FRONTEND_TYPES_RESULT: ${{ needs.frontend-types.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           SCRIPTS_VITEST_RESULT: ${{ needs.scripts-vitest.result }}
           SCRIPTS_GROUPED_RESULT: ${{ needs.scripts-grouped.result }}
@@ -1035,6 +1088,7 @@ jobs:
           WINDOWS_RESULT: ${{ needs.windows.result }}
           SAMPLER_RESULT: ${{ needs.sampler.result }}
           HMUX_RESULT: ${{ needs.hmux.result }}
+          APP_LINTS_RESULT: ${{ needs.app-lints.result }}
           APP_RESULT: ${{ needs.app.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
           RELAY_RESULT: ${{ needs.relay.result }}

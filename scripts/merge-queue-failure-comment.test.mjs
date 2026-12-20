@@ -50,16 +50,35 @@ describe("the comment", () => {
     expect(body).toContain("The merge queue gave this pull request back: its [checks]");
     expect(removalComment({ run, jobs: [job("Plan", "success")] })).toContain("No job of the run reports a failure");
   });
+
+  it("leaves out the jobs that were only cancelled because another one failed", () => {
+    const stopped = [job("App core checks (lints)", "failure"), job("Desktop checks", "cancelled"), job("Public repository checks", "failure")];
+    const body = removalComment({ run, jobs: stopped, reason: "failed_checks" });
+    expect(body).toContain("- `App core checks (lints)`: failure");
+    expect(body).toContain("- `Public repository checks`: failure");
+    expect(body).not.toContain("Desktop checks");
+    // Without a failure of its own, a run shows everything that did not pass.
+    expect(removalComment({ run, jobs: stopped.slice(1), reason: "failed_checks" })).toContain("- `Desktop checks`: cancelled");
+  });
 });
 
 describe("commenting on a pull request the queue gave back", () => {
   // A GitHub that removes the pull request for `removedFor` after `lateBy` looks.
-  function fakeGitHub({ removedFor = ENTRY, reason = "failed_checks", lateBy = 0, state = "OPEN", comments = [], event = "merge_group" } = {}) {
+  function fakeGitHub({
+    removedFor = ENTRY,
+    reason = "failed_checks",
+    lateBy = 0,
+    state = "OPEN",
+    comments = [],
+    event = "merge_group",
+    conclusion = "failure",
+    runJobs = jobs,
+  } = {}) {
     const calls = [];
     let looks = 0;
     const api = (route) => {
-      if (route === `repos/${repository}/actions/runs/77`) return { ...run, event };
-      if (route.startsWith(`repos/${repository}/actions/runs/77/jobs?`)) return { total_count: jobs.length, jobs };
+      if (route === `repos/${repository}/actions/runs/77`) return { ...run, event, conclusion };
+      if (route.startsWith(`repos/${repository}/actions/runs/77/jobs?`)) return { total_count: runJobs.length, jobs: runJobs };
       if (route.startsWith(`repos/${repository}/issues/1868/comments?`)) {
         expect(route).toContain(`since=${run.created_at}`);
         return comments;
@@ -107,6 +126,18 @@ describe("commenting on a pull request the queue gave back", () => {
     expect(push.looks()).toBe(0);
   });
 
+  it("comments on a cancelled run only when one of its jobs had failed", async () => {
+    const required = job("Public repository checks", "failure");
+    const stopped = fakeGitHub({ conclusion: "cancelled", runJobs: [job("App core checks (lints)", "failure"), job("Desktop checks", "cancelled"), required] });
+    expect(await stopped.start()).toBe("Said on #1868 why the merge queue gave it back.");
+    expect(stopped.calls).toHaveLength(1);
+    // The cleanup of replaced entries cancels runs too. The required result fails in each of them.
+    const replaced = fakeGitHub({ conclusion: "cancelled", runJobs: [job("Desktop checks", "cancelled"), required] });
+    expect(await replaced.start()).toContain("cancelled before one of its jobs failed");
+    expect(replaced.looks()).toBe(0);
+    expect(replaced.calls).toEqual([]);
+  });
+
   it("comments only once per run, also when the job runs again", async () => {
     const bot = { login: "github-actions[bot]" };
     const again = fakeGitHub({ comments: [{ user: bot, body: "<!-- merge-queue-run 77 -->\nThe merge queue gave …" }] });
@@ -127,13 +158,13 @@ describe("the workflow", () => {
   const workflow = parse(text);
   const { comment } = workflow.jobs;
 
-  it("runs for every failed merge queue run of the public checks in this repository", () => {
+  it("runs for every failed or cancelled merge queue run of the public checks in this repository", () => {
     const publicChecks = parse(readFileSync(resolve(root, ".github/workflows/public-repository.yml"), "utf8"));
     expect(workflow.on).toEqual({ workflow_run: { workflows: [publicChecks.name], types: ["completed"] } });
     const runs = (event, conclusion, where = repository) =>
       runInNewContext(comment.if, { github: { repository: where, event: { workflow_run: { event, conclusion } } } });
-    expect(runs("merge_group", "failure")).toBe(true);
-    for (const conclusion of ["success", "cancelled", "skipped"]) expect(runs("merge_group", conclusion), conclusion).toBe(false);
+    for (const conclusion of ["failure", "cancelled"]) expect(runs("merge_group", conclusion), conclusion).toBe(true);
+    for (const conclusion of ["success", "skipped"]) expect(runs("merge_group", conclusion), conclusion).toBe(false);
     for (const event of ["pull_request", "push", "workflow_dispatch"]) expect(runs(event, "failure"), event).toBe(false);
     expect(runs("merge_group", "failure", "someone/dure")).toBe(false);
     expect(comment["timeout-minutes"] * 60_000).toBeGreaterThan(LOOKS * LOOK_MS);
