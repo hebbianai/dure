@@ -722,6 +722,11 @@ files and original launch provenance are preserved. It does not migrate hosts.
 An apply refused before anything stopped because the source was busy, kept or
 changed since the preview reports `state: "refused"` and returns only
 `continuation.preview`: that plan is spent, so preview again.
+When an apply's refusal doesn't say whether the move began, as for a login
+that can't be used, the CLI reads the Agent's runtime once: `state: "refused"`
+with the same `continuation.apply` means nothing changed, and `state: "waiting"`
+means the move is under way and finishes on its own. Only `state: "unconfirmed"`
+leaves it open; then keep the exact plan.
 
 A live source requires a preview of its exact idle revision and output position.
 Any activity after preview refuses the move; preview again only after the source
