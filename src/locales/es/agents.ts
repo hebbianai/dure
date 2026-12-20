@@ -110,6 +110,8 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.reason.attention": "El agente necesita atención en el terminal.",
 	"agents.nativeChat.reason.unavailable": "El envío no está disponible en este momento.",
 	"agents.nativeChat.error.changed": "El terminal del agente cambió. Revisa la conversación e inténtalo de nuevo.",
+	"agents.nativeChat.error.attentionPending": "El agente espera tu respuesta a su solicitud. Respóndela y vuelve a enviar el mensaje.",
+	"agents.nativeChat.error.notIdle": "El agente no acepta mensajes en este momento. Vuelve a enviarlo en un momento.",
 	"agents.nativeChat.error.conversationMissing": "Este agente aún no tiene una conversación que continuar.",
 	"agents.nativeChat.error.refused": "El agente no aceptó el mensaje. Puede estar ocupado o fuera de su prompt.",
 	"agents.nativeChat.error.terminalDraft": "El terminal tiene texto sin enviar. Envíalo o bórralo primero en el terminal.",
