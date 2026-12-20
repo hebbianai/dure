@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { Input } from "@/components/ui/input";
@@ -52,21 +52,24 @@ export function EnvironmentLauncher({
 		? (snapshot.environments.find((item) => item.id === created?.id) ?? null)
 		: created;
 
-	useEffect(() => {
-		let disposed = false;
-		environmentRecipes(project.path).then(
-			(next) => {
-				if (disposed) return;
-				setRecipes(next);
-				setSelected(next.recipes[0]?.id ?? "");
-			},
+	const read = useCallback(async () => {
+		try {
+			const next = await environmentRecipes(project.path);
+			if (!mounted.current) return;
+			setRecipes(next);
+			setSelected(next.recipes[0]?.id ?? "");
+		} catch {
 			// `dure environment doctor` says what is wrong with a recipe file.
-			() => {},
-		);
-		return () => {
-			disposed = true;
-		};
+		}
 	}, [project.path]);
+	useEffect(() => void read(), [read]);
+	const expand = async () => {
+		setOpen(true);
+		setBusy(true);
+		// The scripts may have changed since the dialog opened.
+		await read();
+		setBusy(false);
+	};
 	const prepare = async () => {
 		const recipe = recipes?.recipes.find((item) => item.id === selected);
 		if (!recipes || !recipe) return;
@@ -116,7 +119,7 @@ export function EnvironmentLauncher({
 					variant="ghost"
 					size="sm"
 					className="self-start"
-					onClick={() => setOpen(true)}
+					onClick={() => void expand()}
 				>
 					{t("environments.useVm")}
 				</Button>

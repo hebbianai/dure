@@ -32,9 +32,10 @@ it. **Resume** is there in the Beta interface: choose **Beta** under
    ~~~
 
 3. Open **Settings → VM environments**. When the environment is running, choose
-   **Open workspace**. Confirm the SSH host key, then choose the branch and create
-   the remote worktree as usual. From then on **Add agent** lists the environment
-   with your other SSH hosts.
+   **Open workspace**. If this computer doesn't know the server's SSH host key yet,
+   Dure asks you to check it first: accept the key and choose **Open workspace**
+   again. Then choose the branch and create the remote worktree as usual. From then
+   on **Add agent** lists the environment with your other SSH hosts.
 4. Manage **Suspend**, **Resume**, and **Destroy** in **Settings → VM environments**.
 
 Provisioning continues after the command returns. Opening a running environment

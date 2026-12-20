@@ -115,8 +115,34 @@ async function expand() {
 	fireEvent.click(
 		await screen.findByRole("button", { name: t("environments.useVm") }),
 	);
-	await screen.findByRole("button", { name: t("environments.prepare") });
+	await waitFor(() =>
+		expect(
+			screen.getByRole<HTMLButtonElement>("button", {
+				name: t("environments.prepare"),
+			}).disabled,
+		).toBe(false),
+	);
 }
+it("prepares the recipe as it is when the choice is opened", async () => {
+	render(<EnvironmentLauncher project={project} onReady={vi.fn()} />);
+	await screen.findByRole("button", { name: t("environments.useVm") });
+	const digest = `sha256:${"c".repeat(64)}`;
+	mocks.recipes.mockResolvedValue({
+		authority,
+		proAvailable: true,
+		recipes: [{ id: "vm", name: "VM", digest, canSuspend: true }],
+	});
+	await expand();
+	fireEvent.click(
+		screen.getByRole("button", { name: t("environments.prepare") }),
+	);
+	await waitFor(() =>
+		expect(mocks.create).toHaveBeenCalledWith(
+			expect.objectContaining({ recipeDigest: digest }),
+			authority,
+		),
+	);
+});
 it("says the choice is leaving, and creates nothing before it is asked to", async () => {
 	render(<EnvironmentLauncher project={project} onReady={vi.fn()} />);
 	await screen.findByRole("button", { name: t("environments.useVm") });
