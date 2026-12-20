@@ -15,11 +15,7 @@ const CAPABILITIES_NOTE =
   "An agent session or app older than 0.2.94 stops reaching this backend until it is restarted or updated.";
 const CATALOG_NOTE =
   "An agent session or app older than 0.2.94 on a computer with many backend profiles stops reading them until it is restarted or updated.";
-const DURE_TAG_NOTE =
-  "Dure Tag (the Slack connection) is removed in a following version: talk with your agents in Work or Channels instead, and if your team depends on it, tell us with Send feedback in the app or at https://github.com/hebbianai/dure/issues.";
 
-/** A release before 0.3.0, whose notes only the older-reader notes apply to. */
-const OLDER = "0.2.156";
 /** A source as the notes read it: whether it has #1812's catalog writer, and
  * how many capabilities it advertises. */
 const source = ({ catalogWriter = false, capabilities = 126 } = {}) => ({
@@ -31,43 +27,23 @@ const said = (...notes) => `Dure v0.2.122 Public Beta.\n\nCompatibility:\n${note
 
 describe("release compatibility notes", () => {
   it("says the catalog note until a published release has said it", () => {
-    expect(releaseCompatibilityNotes(source({ catalogWriter: true }), [said()], OLDER)).toEqual([CATALOG_NOTE]);
-    expect(releaseCompatibilityNotes(source({ catalogWriter: true }), [said(), said(CATALOG_NOTE)], OLDER)).toEqual(
-      [],
-    );
-    expect(releaseCompatibilityNotes(source(), [], OLDER)).toEqual([]);
+    expect(releaseCompatibilityNotes(source({ catalogWriter: true }), [said()])).toEqual([CATALOG_NOTE]);
+    expect(releaseCompatibilityNotes(source({ catalogWriter: true }), [said(), said(CATALOG_NOTE)])).toEqual([]);
+    expect(releaseCompatibilityNotes(source(), [])).toEqual([]);
   });
 
   it("says the capability note once the source advertises more than readers before 0.2.94 accept", () => {
     const limit = OLDER_READER_LIMITS.capabilities;
     const at = (capabilities) => source({ catalogWriter: true, capabilities });
     const published = [said(CATALOG_NOTE)];
-    expect(releaseCompatibilityNotes(at(limit), published, OLDER)).toEqual([]);
-    expect(releaseCompatibilityNotes(at(limit + 1), published, OLDER)).toEqual([CAPABILITIES_NOTE]);
-    expect(releaseCompatibilityNotes(at(limit + 2), [...published, said(CAPABILITIES_NOTE)], OLDER)).toEqual([]);
+    expect(releaseCompatibilityNotes(at(limit), published)).toEqual([]);
+    expect(releaseCompatibilityNotes(at(limit + 1), published)).toEqual([CAPABILITIES_NOTE]);
+    expect(releaseCompatibilityNotes(at(limit + 2), [...published, said(CAPABILITIES_NOTE)])).toEqual([]);
   });
 
   it("says every note that applies when no release has said any", () => {
     const current = source({ catalogWriter: true, capabilities: OLDER_READER_LIMITS.capabilities + 1 });
-    expect(releaseCompatibilityNotes(current, [], OLDER)).toEqual([CATALOG_NOTE, CAPABILITIES_NOTE]);
-    expect(releaseCompatibilityNotes(current, [], "0.3.0")).toEqual([CATALOG_NOTE, CAPABILITIES_NOTE, DURE_TAG_NOTE]);
-  });
-
-  it("says from 0.3.0 on, once, that Dure Tag is removed in a following version (#2969)", () => {
-    const published = [said(CATALOG_NOTE)];
-    const notes = (version, already = published) =>
-      releaseCompatibilityNotes(source({ catalogWriter: true }), already, version);
-    expect(notes(OLDER)).toEqual([]);
-    expect(notes("0.3.0")).toEqual([DURE_TAG_NOTE]);
-    // A 0.3.0 that went out without it leaves it to the next release.
-    expect(notes("0.3.1")).toEqual([DURE_TAG_NOTE]);
-    expect(notes("0.3.1", [...published, said(DURE_TAG_NOTE)])).toEqual([]);
-  });
-
-  it("refuses a version that isn't plain semver rather than leave a note out", () => {
-    for (const version of [undefined, "", "v0.3.0", "0.3.0-beta.1"]) {
-      expect(() => releaseCompatibilityNotes(source(), [], version)).toThrow("not a plain semver");
-    }
+    expect(releaseCompatibilityNotes(current, [])).toEqual([CATALOG_NOTE, CAPABILITIES_NOTE]);
   });
 });
 
@@ -121,7 +97,7 @@ describe("a release source read from git", () => {
   it("counts the capabilities its control-plane manifest lists", () => {
     expect(read(older).advertisedCapabilities()).toBe(OLDER_READER_LIMITS.capabilities);
     expect(read(newer).advertisedCapabilities()).toBe(OLDER_READER_LIMITS.capabilities + 1);
-    expect(releaseCompatibilityNotes(read(newer), [], OLDER)).toContain(CAPABILITIES_NOTE);
+    expect(releaseCompatibilityNotes(read(newer), [])).toContain(CAPABILITIES_NOTE);
   });
 
   it("contains the commits in its history and no commit a full checkout lacks", () => {
