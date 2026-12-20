@@ -32,6 +32,16 @@ export interface Draft {
 	readonly answer?: Answer;
 }
 
+/** An answer that was not sent from where it was typed (Rust `UnsentAnswer`). */
+export interface Unsent {
+	readonly text: string;
+	/** Its name, where it may have arrived after all. */
+	readonly clientId?: string;
+}
+
+/** An answer given back stands before what was typed since. */
+export const before = (answer: string, typed: string) => (typed.trim() === "" ? answer : `${answer}\n${typed}`);
+
 interface KeptDraft extends Draft {
 	readonly hubId: string;
 	readonly conversation: string;
@@ -144,6 +154,14 @@ export function keepDraft(storage: Storage, hubId: string, conversation: string,
 		...(draft.answer ? { answer: draft.answer } : {}),
 	};
 	save(storage, DRAFTS_KEY, empty ? others : [kept, ...others].slice(0, MOST_DRAFTS));
+}
+
+/** Puts an answer that was not sent before what is in the field. */
+export function putBack(storage: Storage, hubId: string, conversation: string, unsent: Unsent): void {
+	const left = keptDraft(storage, hubId, conversation);
+	const { text, clientId } = unsent;
+	const answer = clientId === undefined ? left?.answer : { text, clientId };
+	keepDraft(storage, hubId, conversation, { text: before(text, left?.text ?? ""), ...(answer ? { answer } : {}) });
 }
 
 /** The answer with as many of its newest messages as are kept. */

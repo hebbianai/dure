@@ -17,7 +17,7 @@ import { createEndedChatView } from "./endedChatView";
 import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
-import { keepDraft, keepTalk, keptDraft, keptTalk } from "./personalKept";
+import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
 import { type RemoteSession, sessionTitle } from "./sessions";
 import { createTalkView } from "./talkView";
 
@@ -139,6 +139,12 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
         },
         { back, chat: mount, ...(agent?.open ? { work: agent.open } : {}) },
       );
+    },
+    /** An answer typed on an alert was not sent: it goes into the conversation's
+     * field. One that is open is made again, to show it. */
+    putBack(hubId: string, conversation: string, unsent: Unsent): void {
+      if (kept?.hubId === hubId) letGo();
+      putBack(localStorage, hubId, conversation, unsent);
     },
     /** This computer told of a change in what agents said to the person. */
     told(hubId: string): void {

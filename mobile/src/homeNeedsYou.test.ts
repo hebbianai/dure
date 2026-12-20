@@ -844,6 +844,7 @@ describe("answering from home", () => {
 			send: t("chat.composer.send"),
 			placeholder: t("chat.composer.placeholder"),
 			replyFailed: t("notifications.push.reply.failed"),
+			answerFailed: t("notifications.push.message.failed"),
 			via: t("notifications.push.messageVia"),
 		});
 		// The extension puts the server's name in, so the line keeps its slot.
