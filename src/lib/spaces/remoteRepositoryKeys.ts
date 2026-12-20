@@ -78,7 +78,6 @@ export function installRemoteRepositoryKeys(): () => void {
 		}
 	};
 	const onGitAnswered = (hostId: string) => {
-		if (gitAnswered.has(hostId)) return;
 		gitAnswered.add(hostId);
 		follow();
 	};
