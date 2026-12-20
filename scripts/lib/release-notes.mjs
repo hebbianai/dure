@@ -12,8 +12,8 @@
 // for news that a version says first.
 import { spawnSync } from "node:child_process";
 import { OLDER_READER_LIMITS, OLDER_READER_NOTICES } from "../../cli/lib/older-readers.mjs";
-import { comparePackageVersions } from "../../cli/lib/package-version.mjs";
 import { RELEASE_REPOSITORY, listReleases, releaseVersion } from "./public-release-contract.mjs";
+import { compareVersions } from "./release-version.mjs";
 
 const BUILD_IDENTITY_PATH = "cli/lib/control-plane-build-identity.json";
 
@@ -32,7 +32,7 @@ const COMPATIBILITY_NOTES = Object.freeze([
   {
     // #2969: 0.3.0 announces that Dure Tag goes in a later version. The pull
     // request that removes it replaces this note with what its release says.
-    appliesTo: (_source, version) => (comparePackageVersions(version, "0.3.0") ?? -1) >= 0,
+    appliesTo: (_source, version) => compareVersions(version, "0.3.0") >= 0,
     text:
       "Dure Tag (the Slack connection) is removed in a following version: talk with your agents in Work or " +
       "Channels instead, and if your team depends on it, tell us with Send feedback in the app or at " +
@@ -40,9 +40,10 @@ const COMPATIBILITY_NOTES = Object.freeze([
   },
 ]);
 
-/** The compatibility notes the release `version` (such as 0.3.0) of `source`
- * says: those that apply to it and that none of `publishedNotes`, the notes of
- * the releases already published, says. */
+/** The compatibility notes the release `version` (plain semver, such as 0.3.0)
+ * of `source` says: those that apply to it and that none of `publishedNotes`,
+ * the notes of the releases already published, says. A version that isn't
+ * plain semver throws rather than leave a note out. */
 export function releaseCompatibilityNotes(source, publishedNotes, version) {
   return COMPATIBILITY_NOTES.filter(
     (note) => note.appliesTo(source, version) && !publishedNotes.some((notes) => notes.includes(note.text)),
