@@ -196,6 +196,34 @@ describe("shared runtime setting actions", () => {
 		).toEqual([{ inPlace: true }, undefined, undefined]);
 	});
 
+	it("between turns, marks a model whose pick restarts a runtime that takes the others from its next turn", () => {
+		const launch = { ...fixture().launch, effort: "ultra" };
+		const options = (takesTurnSettings: boolean) =>
+			agentRuntimeSettingActions({
+				provider: "codex",
+				launch,
+				models: codexModelCatalog,
+				observedModel: null,
+				busy: false,
+				takesTurnSettings,
+			}).modelOptions.map((option) => [
+				option.value,
+				option.unavailableReason,
+				"restarts" in option ? option.restarts : undefined,
+			]);
+		// Luna offers no ultra effort, so its pick takes the effort back to
+		// Auto, which restarts the runtime; it stays offered.
+		expect(options(true)).toEqual([
+			["gpt-5.6-sol", undefined, undefined],
+			["gpt-5.6-luna", undefined, true],
+		]);
+		// Where every pick restarts, no option is marked: the menu says it once.
+		expect(options(false)).toEqual([
+			["gpt-5.6-sol", undefined, undefined],
+			["gpt-5.6-luna", undefined, undefined],
+		]);
+	});
+
 	it("refuses every pick during a turn of a runtime that takes none in place", async () => {
 		const { launch } = fixture();
 		const { actions, restartsAfterTurn } = agentRuntimeSettingActions({

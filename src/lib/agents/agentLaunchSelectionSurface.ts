@@ -24,6 +24,9 @@ interface AgentLaunchSelectionOptionV1 {
 	readonly label: string;
 	readonly tone?: "danger";
 	readonly unavailableReason?: string;
+	/** In a menu whose picks the runtime takes from its next turn, this pick
+	 * restarts it instead (#2718). A window that predates it reads none. */
+	readonly restarts?: true;
 }
 
 /** Everything the launch pills (model, effort, permissions) present, computed
@@ -173,11 +176,13 @@ export function agentLaunchSelectionPresentation({
 		label,
 		tone,
 		unavailableReason,
+		restarts,
 	}: AgentLaunchSelectionOptionV1): AgentLaunchSelectionOptionV1 => ({
 		value,
 		label,
 		...(tone ? { tone } : {}),
 		...(unavailableReason !== undefined ? { unavailableReason } : {}),
+		...(restarts ? { restarts } : {}),
 	});
 	return {
 		loaded: launch.loaded,
@@ -304,7 +309,8 @@ function parseOptions(
 			!text(candidate.label) ||
 			(candidate.tone !== undefined && candidate.tone !== "danger") ||
 			(candidate.unavailableReason !== undefined &&
-				!text(candidate.unavailableReason))
+				!text(candidate.unavailableReason)) ||
+			(candidate.restarts !== undefined && candidate.restarts !== true)
 		)
 			return undefined;
 		options.push({
@@ -314,6 +320,7 @@ function parseOptions(
 			...(candidate.unavailableReason !== undefined
 				? { unavailableReason: candidate.unavailableReason }
 				: {}),
+			...(candidate.restarts ? { restarts: true } : {}),
 		});
 	}
 	return options;

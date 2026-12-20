@@ -66,6 +66,7 @@ function SelectionPill({
 	open,
 	onOpenChange,
 	status,
+	effect,
 	footer,
 	warning,
 	waiting,
@@ -81,12 +82,17 @@ function SelectionPill({
 		label: string;
 		tone?: "danger";
 		unavailableReason?: string;
+		/** In a menu whose `effect` is taken without a restart, this pick
+		 * restarts the agent. */
+		restarts?: true;
 	}[];
 	disabled: boolean;
 	onSelect: (next: string | null) => void;
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
 	status?: string;
+	/** What a pick does to the running agent, said before it is made. */
+	effect?: string;
 	/** Rendered after the options, inside the menu. */
 	footer?: ReactNode;
 	/** Why the selection may not run now: the pill marks it, and the menu
@@ -133,6 +139,9 @@ function SelectionPill({
 					{status}
 				</p>
 			)}
+			{effect && (
+				<p className="px-2 py-1 text-xs text-muted-foreground">{effect}</p>
+			)}
 			{options.map((option) => (
 				<SelectOption
 					key={
@@ -144,6 +153,11 @@ function SelectionPill({
 					className={option.tone === "danger" ? "text-destructive" : undefined}
 					disabled={option.unavailableReason !== undefined}
 					description={option.unavailableReason}
+					trailing={
+						option.restarts && option.unavailableReason === undefined
+							? t("agents.runtime.optionRestarts")
+							: undefined
+					}
 				>
 					{option.label}
 				</SelectOption>
@@ -361,22 +375,33 @@ export function AgentLaunchSelectionSurfaceControls({
 		nextTurn,
 		restartsAfterTurn,
 	} = launch;
-	// Auto restarts the runtime: during a turn it waits.
-	const auto = (label: string) => ({
+	const selection = launch.pending
+		? { ...launch.pending.selection, loaded: true }
+		: launch;
+	// On a runtime that takes a named model and effort from its next turn,
+	// Auto restarts it, from a named value: during a turn it waits.
+	const auto = (label: string, current: string | null) => ({
 		value: null,
 		label,
 		...(restartsAfterTurn !== undefined
 			? { unavailableReason: restartsAfterTurn }
-			: {}),
+			: nextTurn && selection.loaded && current !== null
+				? { restarts: true as const }
+				: {}),
 	});
 	const selectableModelOptions = [
-		auto(t("agents.quickDispatch.autoModel")),
+		auto(t("agents.quickDispatch.autoModel"), selection.model),
 		...modelOptions,
 	];
 	const selectableEffortOptions = [
-		auto(t("agents.quickDispatch.autoEffort")),
+		auto(t("agents.quickDispatch.autoEffort"), selection.effort),
 		...effortOptions,
 	];
+	// What a pick does, said in its menu before it is made (#2718).
+	const restarts = t("agents.runtime.pickRestarts");
+	const turnSettingEffect = nextTurn
+		? t("agents.runtime.pickAppliesNextTurn")
+		: restarts;
 	// A pick the runtime hasn't said it runs: when it runs, or that it
 	// didn't take, which the pill marks as a selection that doesn't run.
 	const pickNote = nextTurn
@@ -391,9 +416,6 @@ export function AgentLaunchSelectionSurfaceControls({
 		unconfirmed && !pickNotTaken ? pickNote : undefined;
 	const pickRefused = (unconfirmed: boolean | undefined) =>
 		unconfirmed && pickNotTaken ? pickNote : undefined;
-	const selection = launch.pending
-		? { ...launch.pending.selection, loaded: true }
-		: launch;
 
 	const selectedModel = modelOptions.find(
 		(option) => option.value === selection.model,
@@ -527,6 +549,7 @@ export function AgentLaunchSelectionSurfaceControls({
 								? t("agents.runtime.settingsPending")
 								: catalogStatus
 						}
+						effect={turnSettingEffect}
 						warning={modelQuotaNote ?? pickRefused(nextTurn?.modelWaiting)}
 						waiting={pickWaiting(nextTurn?.modelWaiting)}
 						footer={
@@ -574,6 +597,7 @@ export function AgentLaunchSelectionSurfaceControls({
 								? t("agents.runtime.settingsPending")
 								: catalogStatus
 						}
+						effect={turnSettingEffect}
 						disabled={busy}
 						onSelect={(value) => {
 							void run({ kind: "select", field: "effort", value });
@@ -603,6 +627,7 @@ export function AgentLaunchSelectionSurfaceControls({
 					status={
 						launch.pending ? t("agents.runtime.settingsPending") : undefined
 					}
+					effect={restarts}
 					disabled={
 						busy ||
 						restartsAfterTurn !== undefined ||
