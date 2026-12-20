@@ -21,7 +21,6 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Webview};
 
 use dure_phone_hub::host::LOCAL_PROFILE;
-use dure_team::admission::spec_of;
 use dure_team::conversation::Range;
 use dure_team::foreign::Foreign;
 use dure_team::frame::Cursor;
@@ -296,18 +295,12 @@ fn shown_reply(mut reply: Reply, reader: &Foreign<'_>) -> Reply {
     reply
 }
 
-/// A refusal without the server's own words, and a limit by its name only
-/// when this build has it: a window finds its sentence by that name. That a
-/// person is gone is never a host's word, as on a team's.
+/// A refusal as a team's is shown. That a person is gone is never a host's
+/// word there either.
 fn shown_refusal(mut refusal: Refusal, reader: &Foreign<'_>) -> Result<Value, TeamError> {
     match &mut refusal {
         Refusal::Revoked { .. } => return Err(TeamError::host_error()),
-        Refusal::Limited {
-            limit, until_ms, ..
-        } => {
-            if spec_of(limit).is_none() {
-                return Ok(json!({ "refused": "limited" }));
-            }
+        Refusal::Limited { until_ms, .. } => {
             *until_ms = until_ms.map(|at_ms| reader.until(at_ms));
         }
         _ => {}
