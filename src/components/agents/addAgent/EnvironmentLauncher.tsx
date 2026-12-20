@@ -18,6 +18,9 @@ import {
 } from "@/lib/ipc/dureWorkspaceEnvironment";
 import type { Project } from "@/types";
 
+/** Creates a VM environment from the project's recipes. Shown only for a
+ * project that has some, and for one more version: environments are created
+ * with `dure environment create` (#2838). */
 export function EnvironmentLauncher({
 	project,
 	onReady,
@@ -49,23 +52,24 @@ export function EnvironmentLauncher({
 		? (snapshot.environments.find((item) => item.id === created?.id) ?? null)
 		: created;
 
-	const load = async () => {
-		setOpen(true);
-		setBusy(true);
-		setError(false);
-		try {
-			const next = await environmentRecipes(project.path);
-			setRecipes(next);
-			setSelected(next.recipes[0]?.id ?? "");
-		} catch {
-			setError(true);
-		} finally {
-			setBusy(false);
-		}
-	};
+	useEffect(() => {
+		let disposed = false;
+		environmentRecipes(project.path).then(
+			(next) => {
+				if (disposed) return;
+				setRecipes(next);
+				setSelected(next.recipes[0]?.id ?? "");
+			},
+			// `dure environment doctor` says what is wrong with a recipe file.
+			() => {},
+		);
+		return () => {
+			disposed = true;
+		};
+	}, [project.path]);
 	const prepare = async () => {
 		const recipe = recipes?.recipes.find((item) => item.id === selected);
-		if (!recipes || !recipe || !recipes.proAvailable) return;
+		if (!recipes || !recipe) return;
 		setBusy(true);
 		setError(false);
 		attempt.current ??= {
@@ -103,17 +107,23 @@ export function EnvironmentLauncher({
 			setBusy(false);
 		}
 	};
+	if (!recipes?.proAvailable || recipes.recipes.length === 0) return null;
 	if (!open)
 		return (
-			<Button
-				type="button"
-				variant="ghost"
-				size="sm"
-				className="self-start"
-				onClick={() => void load()}
-			>
-				{t("environments.useVm")}
-			</Button>
+			<div className="flex flex-col gap-1">
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					className="self-start"
+					onClick={() => setOpen(true)}
+				>
+					{t("environments.useVm")}
+				</Button>
+				<p className="text-xs text-muted-foreground">
+					{t("environments.launcherLeaving")}
+				</p>
+			</div>
 		);
 	return (
 		<section
@@ -124,17 +134,7 @@ export function EnvironmentLauncher({
 			<p className="text-xs text-muted-foreground">
 				{t("environments.recipeNotice")}
 			</p>
-			{recipes && !recipes.proAvailable && (
-				<p className="text-xs text-muted-foreground">
-					{t("environments.proRequired")}
-				</p>
-			)}
-			{recipes?.recipes.length === 0 && (
-				<p className="text-xs text-muted-foreground">
-					{t("environments.noRecipes")}
-				</p>
-			)}
-			{recipes && recipes.recipes.length > 0 && !current && (
+			{!current && (
 				<>
 					<SelectField
 						aria-label={t("environments.recipe")}
@@ -159,7 +159,7 @@ export function EnvironmentLauncher({
 						type="button"
 						size="sm"
 						className="self-start"
-						disabled={busy || !recipes.proAvailable || !name.trim()}
+						disabled={busy || !name.trim()}
 						onClick={() => void prepare()}
 					>
 						{t(attempt.current ? "common.retry" : "environments.prepare")}
@@ -193,12 +193,12 @@ export function EnvironmentLauncher({
 			{(error || Boolean(loadError)) && (
 				<ErrorText>{t("environments.failed")}</ErrorText>
 			)}
-			{(Boolean(loadError) || (error && !recipes)) && (
+			{Boolean(loadError) && (
 				<Button
 					type="button"
 					variant="ghost"
 					size="sm"
-					onClick={() => void (recipes ? refresh().catch(() => {}) : load())}
+					onClick={() => void refresh().catch(() => {})}
 				>
 					{t("common.retry")}
 				</Button>
