@@ -6,7 +6,6 @@
 // is in it is the person and the agents of this backend it was given.
 import {
 	readHostAnswer,
-	readHostRefusal,
 	readHostReply,
 	readHostWatched,
 	readTeamError,
@@ -17,8 +16,10 @@ import {
 	type TeamRefused,
 	type TeamWatched,
 } from "@/lib/team/client/contract";
+import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { createPostSettling, isPlainPost, type KeptPosts } from "@/lib/team/client/keptPosts";
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
+import { record } from "@/lib/team/client/wireReaders";
 import type { OrganizationId, PrincipalId, TeamAgent, TeamPrincipal } from "@/lib/team/teamModel";
 
 /** The backend's operations on the workspace, as the window sends them.
@@ -91,11 +92,6 @@ const ELSEWHERE: TeamRefused = { refused: { reason: "unknown_organization" } };
  * or taken down there. */
 const NOT_HERE: TeamRefused = { refused: { reason: "unsupported" } };
 
-const record = (value: unknown): Record<string, unknown> | undefined =>
-	typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: undefined;
-
 /** A request's answer read by `read`, its refusal, or why it got none. */
 export async function reached<T>(
 	request: () => Promise<unknown>,
@@ -107,12 +103,7 @@ export async function reached<T>(
 	} catch (error) {
 		return readTeamError(error);
 	}
-	const doc = record(answered);
-	if (!doc) return UNREADABLE;
-	if (doc.refused !== undefined) return readHostRefusal(doc.refused);
-	// This backend did not send it on, as the home of its agents.
-	if (typeof doc.refusedAtHome === "string") return { refused: { reason: `home.${doc.refusedAtHome}` } };
-	return read(doc);
+	return readHostDocument(answered, read);
 }
 
 /** The core's command, without what only the view uses: the message it

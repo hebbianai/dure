@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	readAgain,
+	readHostAnswer,
 	readNews,
 	readPeople,
 	readSignedAgain,
@@ -210,6 +211,44 @@ describe("readShown", () => {
 			const at = (id: string, seq: number, createdAtMs: number) => ({ ...message, id, seq, createdAtMs });
 			const messages = [at("msg-1", 1, 1000), at("msg-2", 2, LATEST + 1), at("msg-3", 3, -1), at("msg-4", 4, 4000)];
 			expect(shown(...messages).map((each) => each.id)).toEqual(["msg-1", "msg-4"]);
+		});
+	});
+
+	it("reads the conversations by their newest message, and where the next page goes on", () => {
+		const agent = { principal: "prn-000004", kind: "agent", agentId: "agent-1", name: "Reviewer", here: true };
+		const newest = { seq: 7, atMs: 3000, author: "prn-000004", text: "Which tokens stay?", files: 2 };
+		const dm = { conversation: "cnv-1", kind: "dm", with: [agent], newest, unread: 2, asking: 1, lastReadSeq: 5 };
+		const page = { organizationId: "org-1", items: [dm], next: { atMs: 3000, conversation: "cnv-1" } };
+		const recent = (with_: unknown) => readHostAnswer({ answer: "recent", with: with_ }, () => "agent");
+
+		expect(recent(page)).toEqual({
+			answer: "recent",
+			items: [
+				{
+					conversation: "cnv-1",
+					kind: "dm",
+					with: [agent],
+					newest,
+					unread: 2,
+					asking: 1,
+					lastReadSeq: 5,
+				},
+			],
+			next: { atMs: 3000, conversation: "cnv-1" },
+		});
+
+		const { asking: _asking, ...before } = dm;
+		const gone = { ...before, with: [{ ...agent, here: false }] };
+		expect(recent({ organizationId: "org-1", items: [gone] })).toStrictEqual({ answer: "recent", items: [gone] });
+	});
+
+	it("leaves out a conversation of a kind it has no words for, or without a newest message", () => {
+		const newest = { seq: 1, atMs: 1, author: "prn-1", text: "hi", files: 0 };
+		const row = { conversation: "cnv-1", kind: "dm", with: [], newest, unread: 4, lastReadSeq: 0 };
+		const items = [{ ...row, kind: "room" }, { ...row, newest: { ...newest, atMs: "soon" } }, { ...row, newest: { ...newest, atMs: 8.64e15 + 1 } }, { ...row, conversation: 3 }, 7];
+		expect(readHostAnswer({ answer: "recent", with: { organizationId: "org-1", items } }, () => "agent")).toEqual({
+			answer: "recent",
+			items: [],
 		});
 	});
 
@@ -453,6 +492,34 @@ describe("the changes this device kept", () => {
 			lost: [],
 			noOwnerLeft: true,
 		});
+	});
+
+	it("reads what became of the person's words for each agent, and nothing of a state it has no word for", () => {
+		const message = (deliveries: unknown) => ({
+			answer: "messages",
+			with: {
+				messages: [{ id: "m", conversation: "c", seq: 1, author: "p", body: "B.", createdAtMs: 1, deliveries }],
+				more: false,
+			},
+		});
+		const read = (deliveries: unknown) => {
+			const answer = readHostAnswer(message(deliveries), () => "local");
+			return "answer" in answer && answer.answer === "messages" ? answer.messages[0].deliveries : undefined;
+		};
+		expect(
+			read([
+				{ agent: "a", state: "pending" },
+				{ agent: "b", state: "held" },
+				{ agent: "c", state: "taken" },
+				{ agent: "d", state: "dropped", reason: "removed" },
+			]),
+		).toEqual([
+			{ agent: "a", state: "waiting" },
+			{ agent: "b", state: "waiting" },
+			{ agent: "c", state: "taken" },
+			{ agent: "d", state: "undelivered", reason: "removed" },
+		]);
+		expect(read([{ agent: "a", state: "constructor" }, { state: "taken" }])).toBeUndefined();
 	});
 
 	it("reads what signing again came to", () => {

@@ -48,7 +48,8 @@ function session(
 			cwd: `/repo/${id}`,
 			detail: `Detail ${id}`,
 			displayState: id === "two" ? "blocked" : "working",
-			git: { worktree: 51, committed: 2, ahead: 0, behind: 6 },
+			// An older desktop still sends the Git marks the rows lost (#2906).
+			...{ git: { worktree: 51, committed: 2, ahead: 0, behind: 6 } },
 		},
 	};
 }
@@ -307,7 +308,7 @@ it("defaults to Space and changes the chip axis through the menu, persisting the
 	expect(titles()).toEqual(["one", "two"]);
 });
 
-it("orders by observed activity and lets Show hide branch, details, Git, and age", () => {
+it("orders by observed activity, draws no Git marks, and lets Show hide branch, details and age", () => {
 	model = {
 		...model,
 		viewOptions: {
@@ -318,11 +319,9 @@ it("orders by observed activity and lets Show hide branch, details, Git, and age
 	};
 	draw();
 	expect(titles()).toEqual(["two", "one"]);
-	expect(document.querySelector(".session-row__git")?.textContent).toBe(
-		"C2W51↓6",
-	);
+	expect(document.body.textContent).not.toMatch(/W51|↓6/);
 	click(t("spaces.pane.viewOptions"));
-	for (const key of ["branch", "details", "gitStatus", "updated"])
+	for (const key of ["branch", "details", "updated"])
 		clickIn("show", t(`spaces.pane.${key}`));
 	expect(document.querySelector(".session-row__stats")).toBeNull();
 	expect(document.querySelector(".session-row__meta")?.textContent).toBe(
@@ -494,10 +493,58 @@ it("combines filters and resets a no-match view", () => {
 	clickIn("source", "claude");
 	expect(titles()).toEqual([]);
 	expect(document.querySelector(".home__empty")?.textContent).toContain(
-		t("spaces.empty.noMatches"),
+		t("home.filtered"),
 	);
 	click(t("spaces.pane.resetFilters"));
 	expect(titles()).toEqual(["one", "two"]);
+});
+
+/** #2823: what a filter names can go, as a server's copy does once its
+ * repository has one heading. */
+it("leads out of filters that hide every session, from the empty home itself", () => {
+	const viewOptions = loadHomeViewOptions();
+	model = {
+		...model,
+		viewOptions: {
+			...viewOptions,
+			groupBy: "repository",
+			filters: { ...viewOptions.filters, repository: ["project:gone"] },
+		},
+	};
+	draw();
+	expect(titles()).toEqual([]);
+	const empty = document.querySelector(".home__empty");
+	expect(empty?.textContent).toContain(t("home.filtered"));
+	empty?.querySelector("button")?.click();
+	expect(titles()).toEqual(["one", "two"]);
+	expect(loadHomeViewOptions().filters.repository).toEqual([]);
+});
+
+it("heads a repository on several computers once, and its rows name their server", () => {
+	const [one, two, three] = model.hubs[0].sessions;
+	const server = {
+		...three,
+		presentation: { ...three.presentation, projectId: "p1", projectName: "Dure" },
+	};
+	model = {
+		...model,
+		hubs: [{ ...model.hubs[0], sessions: [one, two, server] }],
+		viewOptions: {
+			...loadHomeViewOptions(),
+			groupBy: "repository",
+			visibleFields: [],
+			showSpaces: false,
+		},
+	};
+	draw();
+	expect(
+		[...document.querySelectorAll(".tab")].map((node) => node.textContent),
+	).toEqual(["Dure"]);
+	expect(
+		[...document.querySelectorAll(".session-row")].map(
+			(row) => row.querySelector(".session-row__meta")?.textContent,
+		),
+	).toEqual([undefined, undefined, t("agents.row.runsOn", { location: "remote" })]);
 });
 
 it("uses the hub presentation when the preferred attach route is direct SSH", () => {
@@ -524,6 +571,32 @@ it("uses the hub presentation when the preferred attach route is direct SSH", ()
 	expect(row?.row.source.kind).toBe("ssh");
 	expect(row?.activityAt).toBe(now - 3600_000);
 	expect(row?.detail).toBe("Detail three");
+});
+
+/** #2823: a row says which server it is on; the computer itself is none. */
+it("names no server on a computer's own row that came by SSH, and keeps a server's name while its computer is away", () => {
+	const hub = model.hubs[0];
+	const [one, , three] = hub.sessions;
+	const words = (overrides: Partial<CensusModel>) => {
+		model = {
+			...fixture(),
+			...overrides,
+			viewOptions: { ...loadHomeViewOptions(), visibleFields: [], showSpaces: false },
+		};
+		draw();
+		return [...document.querySelectorAll(".session-row")].map(
+			(row) => row.querySelector(".session-row__meta")?.textContent,
+		);
+	};
+	const here = { ...one, presentation: { ...one.presentation, hostLabel: "Local" } };
+	const bySsh = { serverId: "ssh", serverLabel: "My Mac", reachable: true, session: here };
+	expect(words({ hubs: [{ ...hub, sessions: [here] }], census: [bySsh] })).toEqual([undefined]);
+
+	// A chat-owned agent's row is the computer's, wherever the agent runs.
+	const chat = { ...three, session_id: "one", box_id: "this-laptop", box_label: "QA Mac", agent_chat: true };
+	const named = [t("agents.row.runsOn", { location: "remote" })];
+	expect(words({ hubs: [{ ...hub, sessions: [chat] }] })).toEqual(named);
+	expect(words({ hubs: [{ ...hub, reachable: false, sessions: [chat] }] })).toEqual(named);
 });
 
 it("selects a remaining Space when filters remove the current group's rows", () => {

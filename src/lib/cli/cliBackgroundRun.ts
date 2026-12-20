@@ -6,7 +6,7 @@ import {
 	parseManagedRunProjectionInput,
 } from "@/lib/cli/managedRunPresentationModel";
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
-import { readNativeRunLaunch } from "@/lib/ipc/dureNativeRunLaunch";
+import { readRunLaunch } from "@/lib/ipc/dureRunLaunch";
 import { useStore } from "@/store";
 
 /** The native broker can retire a request before the main window receives
@@ -29,11 +29,9 @@ async function recoverRegistration(hint: ManagedRunSpawnProjectionInput) {
 		!sameHmuxManagedGeneration(current.stopFence, hint.generation)
 	)
 		return;
-	const launch = await readNativeRunLaunch(
-		authority,
-		agentId,
-		operationId,
-	);
+	const read = await readRunLaunch(authority, agentId, operationId);
+	if (read.interactionProfile !== "native_cli") return;
+	const { interactionProfile: _native, ...launch } = read;
 	const { project } = current.projectionContext;
 	if (
 		(current.launchIdempotencyKey !== null &&

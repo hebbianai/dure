@@ -410,6 +410,20 @@ describe("normalizePersistedState — 새 영속 필드", () => {
     ).toEqual({ copyOnSelect: false, osc52: true });
   });
 
+	it("keeps a usage ring hidden that its former preference hid", () => {
+		const prefs = (uiPrefs: Record<string, unknown>) =>
+			normalizePersistedState({ uiPrefs }).uiPrefs;
+		const former = prefs({ showClaudeUsage: true, showCodexUsage: false });
+		expect(former.hiddenUsageProviders).toEqual(["codex"]);
+		expect("showClaudeUsage" in former || "showCodexUsage" in former).toBe(false);
+		expect(prefs({}).hiddenUsageProviders).toEqual([]);
+		// The list outranks a former preference an older window wrote back.
+		expect(
+			prefs({ hiddenUsageProviders: ["antigravity"], showCodexUsage: false })
+				.hiddenUsageProviders,
+		).toEqual(["antigravity"]);
+	});
+
 	it("migrates the former Spaces grouping preference into view options", () => {
 		const legacySpaceFirst = normalizePersistedState({
 			uiPrefs: { spacesGroupBy: "space" },

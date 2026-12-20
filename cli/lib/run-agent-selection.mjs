@@ -44,11 +44,12 @@ export async function listRunRecords({ backend, requestBackend, selector, cursor
   return { page, backend: response.backend };
 }
 
-/** The backend runtime observation of one Agent, or the error reading it. */
+/** The backend runtime observation of one Agent, with the whole runtime get
+ * report as `runtime`, or the error reading it. */
 export async function inspectAgentRuntime({ backend, requestBackend, deadlineMs }, agentId) {
   const report = await collectAgentRuntimeCommand({ args: ["get", agentId],
     resolveBackend: async () => backend, requestBackend, ...(deadlineMs === undefined ? {} : { deadlineMs }) });
-  return report.ok ? { observation: report.result } : { error: report.error };
+  return report.ok ? { observation: report.result, runtime: report } : { error: report.error };
 }
 
 /** inspectAgentRuntime for one selection, which reads each Agent's runtime
@@ -377,7 +378,11 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
  * project reuses the same names. `retry(agentId)` is the command, as
  * arguments, that repeats the caller's request for one exact candidate. With
  * `workspaceId`, only an Agent in that workspace is selected. `narrow` picks
- * among Runs that share a name (selectRunRecord). */
+ * among Runs that share a name (selectRunRecord). An Agent without a Run
+ * record comes with the runtime get report its selection read, as `runtime`;
+ * the refusal of the one such Agent it selected, because the backend manages
+ * no runtime for it, carries that candidate as `unmanaged`, for
+ * runtimeToActOn. */
 export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend, workspaceId, narrow }) {
   const projected = clientAgentCandidates(registry, selector, backend);
   // Only an ID, a Run name or project/name can select a record; a listed
@@ -505,10 +510,10 @@ async function resolveAgentWithoutRun({ selector, retry, registry, projected, ba
   }
   const candidate = withSelector(registry, candidates[0]);
   const named = candidate.selector ?? candidate.agentId;
-  const { observation, error } = direct ?? await inspect(candidate.agentId);
+  const { observation, runtime, error } = direct ?? await inspect(candidate.agentId);
   if (error) return { error };
   if (observation.state === "unmanaged") {
-    return { error: { code: "run_not_found", agentId: candidate.agentId, message: bySession
+    return { unmanaged: candidate, error: { code: "run_not_found", agentId: candidate.agentId, message: bySession
       ? `Session ${selector} is bound to Agent ${named}, which has no managed runtime on backend ` +
         `${backendId}.`
       : sessionLookup
@@ -520,14 +525,42 @@ async function resolveAgentWithoutRun({ selector, retry, registry, projected, ba
           : `No Run record or managed Agent ID on backend ${backendId} matches ${selector}, and the app's name ` +
             "projection is unavailable to resolve a name or Session. Select an exact Agent ID." } };
   }
+  return { observation, runtime, agent: agentWithoutRun(candidate, observation) };
+}
+
+/** A selected Agent without a Run record, as its backend's runtime view
+ * describes it; the candidate gives what that view does not. */
+function agentWithoutRun(candidate, observation) {
   const context = observation.projectionContext;
   return {
-    observation,
-    agent: {
-      agentId: candidate.agentId, name: candidate.name,
-      ...(candidate.selector ? { selector: candidate.selector } : {}),
-      providerId: context?.agent?.providerId ?? observation.receipt?.providerId ?? candidate.providerId,
-      workspaceId: context?.agent?.workspaceId ?? null, projectId: context?.project?.projectId ?? null,
-    },
+    agentId: candidate.agentId, name: candidate.name,
+    ...(candidate.selector ? { selector: candidate.selector } : {}),
+    providerId: context?.agent?.providerId ?? observation.receipt?.providerId ?? candidate.providerId,
+    workspaceId: context?.agent?.workspaceId ?? null, projectId: context?.project?.projectId ?? null,
   };
+}
+
+/**
+ * The selection a switch or resume acts on (resolveRunAgent's answer), with
+ * `runtime`, the runtime get report of its Agent, read before anything stops,
+ * starts or changes: the one the selection read, if it read one, or else a new
+ * read. An Agent the backend showed no managed runtime selection for is read
+ * once more, since a launch or the app may have recorded one since then
+ * (#2921). There is one such read at most, and it bypasses the selection's own
+ * reads: when the selection's answer was the unmanaged one, it is the read
+ * that answer leaves the action to make. An Agent without a Run record that
+ * still has none keeps the selection's refusal; for one with a Run record,
+ * `runtime` shows whether it still has none.
+ */
+export async function runtimeToActOn({ resolved, backend, requestBackend }) {
+  const { run, agent, unmanaged } = resolved;
+  if (resolved.error && !unmanaged) return resolved;
+  const read = () => collectAgentRuntimeCommand({ args: ["get", (run ?? agent ?? unmanaged).agentId],
+    resolveBackend: async () => backend, requestBackend });
+  let runtime = resolved.runtime ?? await read();
+  if (!unmanaged && runtime.ok && runtime.result.state === "unmanaged") runtime = await read();
+  if (!unmanaged) return { ...resolved, runtime };
+  if (!runtime.ok) return { error: runtime.error };
+  return runtime.result.state === "unmanaged" ? { error: resolved.error }
+    : { agent: agentWithoutRun(unmanaged, runtime.result), observation: runtime.result, runtime };
 }

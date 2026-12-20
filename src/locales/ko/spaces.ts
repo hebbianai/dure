@@ -7,7 +7,6 @@ export const spaces: Record<string, string> = {
 	"spaces.projectInfo.folder": "폴더",
 	"spaces.projectInfo.sshHost": "SSH 호스트",
 	"spaces.pane.details": "상세 정보",
-	"spaces.pane.gitStatus": "Git 상태",
 	"spaces.pane.nothingToShow": "표시할 값 없음",
 	"spaces.locations.removeConfirm": "'{name}' 프로젝트를 목록에서 제거할까요?",
 	"spaces.locations.openFolderFailed": "'{path}' 폴더를 열지 못했습니다: {e}",

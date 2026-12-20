@@ -27,10 +27,11 @@ describe("effectiveSpacesOrdering", () => {
 });
 
 describe("normalizeSpacesViewOptions", () => {
-	it("preserves all-off and independent detail and Git preferences across rehydration", () => {
+	it("preserves all-off and independent field preferences across rehydration", () => {
 		expect(normalizeSpacesViewOptions({ visibleFields: [] }).visibleFields).toEqual([]);
+		// Git status left the rows (#2906): a view saved with it keeps the rest.
 		expect(normalizeSpacesViewOptions({ visibleFields: ["gitStatus", "details"] }).visibleFields)
-			.toEqual(["details", "gitStatus"]);
+			.toEqual(["details"]);
 		expect(normalizeSpacesViewOptions({ visibleFields: ["machine"] }).visibleFields)
 			.toEqual(["machine"]);
 		// The space is a tier toggle, not a field: a persisted "space" field

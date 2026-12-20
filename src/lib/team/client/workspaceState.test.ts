@@ -5,6 +5,7 @@ import {
 	emptyWorkspace,
 	threadKey,
 	withAnswer,
+	withNewest,
 	withPage,
 	followUps,
 	replayEvents,
@@ -57,6 +58,34 @@ describe("withPage", () => {
 		expect(window.older).toBe(false);
 		window = withPage(window, { after: 6 }, { messages: [message(6, { body: "newer copy" }), message(7)], more: false });
 		expect(window.messages.map((each) => each.body)).toEqual(["message 3", "message 4", "message 5", "newer copy", "message 7"]);
+	});
+});
+
+describe("withNewest", () => {
+	const page = (from: number, to: number, more: boolean, body = "first") => ({
+		messages: Array.from({ length: to - from + 1 }, (_, index) => message(from + index, { body })),
+		more,
+	});
+	const read = (window: ReturnType<typeof withNewest>) => window.messages.map((each) => each.seq);
+
+	it("keeps the older pages, and takes the newest page as read last", () => {
+		const window = withPage(withNewest(undefined, page(5, 8, true)), { before: 5 }, page(1, 4, false));
+		const again = withNewest(window, page(6, 9, true, "again"));
+		expect(read(again)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+		expect(again.messages.map((each) => each.body)).toEqual([...Array(5).fill("first"), ...Array(4).fill("again")]);
+		expect(again).toMatchObject({ older: false, atLatest: true });
+	});
+
+	it("leaves no gap where the two no longer meet", () => {
+		const window = withNewest(withNewest(undefined, page(1, 4, false)), page(9, 12, true));
+		expect(read(window)).toEqual([9, 10, 11, 12]);
+		expect(window.older).toBe(true);
+	});
+
+	it("takes a page that holds everything as everything", () => {
+		const window = withNewest(undefined, page(1, 4, false));
+		expect(read(withNewest(window, page(3, 4, false)))).toEqual([3, 4]);
+		expect(read(withNewest(window, { messages: [], more: false }))).toEqual([]);
 	});
 });
 

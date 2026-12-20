@@ -4,9 +4,11 @@ import {
 	basicFoldedSettingsPages,
 	settingsNavigationGroups,
 } from "@/components/settings/settingsNav";
+import { t } from "@/lib/i18n";
+import { filterSettingsNavigation } from "@/lib/settings/settingsNavigation";
 
 describe("settings navigation basic-mode folding", () => {
-	it("basic keeps setup and environment cleanup pages while folding advanced pages", () => {
+	it("basic keeps setup, phone pairing and environment cleanup pages while folding advanced pages", () => {
 		const folded = basicFoldedSettingsPages();
 		const ids = settingsNavigationGroups(true, folded).flatMap((group) =>
 			group.items.map((item) => item.id),
@@ -16,6 +18,7 @@ describe("settings navigation basic-mode folding", () => {
 			"providers",
 			"agentTooling",
 			"general",
+			"mobile",
 			"workspaces",
 			"environments",
 			"backends",
@@ -24,6 +27,15 @@ describe("settings navigation basic-mode folding", () => {
 			"usage",
 			"privacy",
 		]);
+	});
+
+	it("basic finds Mobile by search, where every route to pairing a phone points", () => {
+		const basic = settingsNavigationGroups(true, basicFoldedSettingsPages());
+		const found = filterSettingsNavigation(
+			basic,
+			t("settings.mobilePairing.title"),
+		).flatMap((group) => group.items.map((item) => item.id));
+		expect(found).toContain("mobile");
 	});
 
 	it("pro shows every page including the mac group", () => {
