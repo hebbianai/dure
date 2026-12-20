@@ -148,7 +148,7 @@ fn opened(rows: &Rows, directory: &Path, version: usize) -> Vec<String> {
     };
     let after = tables(&connection);
     let mut wrong = store_rows::differences(rows, version as u32, &before, &after);
-    wrong.extend(store_rows::unreadable(&after, stored_json::READS, &[]));
+    wrong.extend(stored_json::STORED.unreadable(&after));
     let reached: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
@@ -216,7 +216,7 @@ fn every_column_stored_json_lists_is_one_the_file_has() {
     while builder.version < file::MIGRATIONS.len() {
         builder.take(&Rows::default()).unwrap();
     }
-    let unlisted = store_rows::unlisted(&tables(&builder.connection), stored_json::READS, &[]);
+    let unlisted = stored_json::STORED.unlisted(&tables(&builder.connection));
     assert_eq!(
         unlisted,
         [] as [&str; 0],

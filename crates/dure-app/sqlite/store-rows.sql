@@ -245,23 +245,23 @@ VALUES ('workflow_runs.run_id.service', 'workflow_runs.contribution_id', 1699999
 
 -- step 41 -> 42
 INSERT INTO session_checkout_bindings (owner_id, registration_id, binding_json, admission, close_payload_json)
-VALUES ('session_checkout_bindings.owner_id', 'registration-1', '{"claimId":"session-checkout-e9b681dc12495aac18e409bd88629f2065fd6c98019d463b992d2023cb24c488","identity":{"runtimeNamespace":"/runtime/one","owner":{"kind":"managed","workspaceId":"workspace","sessionId":"excluded-7","idempotencyKey":"excluded-7"}},"workingDirectory":"/working/directory","registration":{"repositoryPath":"/project","instance":{"schemaVersion":1,"canonicalPath":"/working/directory","gitCommonDir":"/project/.git","gitDir":"/project/.git/worktrees/checkout","instanceToken":"other"}}}', 'open', '{"owner":{"idempotencyKey":"old-create","kind":"managed","sessionId":"old-session","workspaceId":"workspace-1"},"runtimeNamespace":"/runtime/one"}');
+VALUES ('session-checkout-e9b681dc12495aac18e409bd88629f2065fd6c98019d463b992d2023cb24c488', 'session-checkout-e9b681dc12495aac18e409bd88629f2065fd6c98019d463b992d2023cb24c488', '{"claimId":"session-checkout-e9b681dc12495aac18e409bd88629f2065fd6c98019d463b992d2023cb24c488","identity":{"runtimeNamespace":"/runtime/one","owner":{"kind":"managed","workspaceId":"workspace","sessionId":"excluded-7","idempotencyKey":"excluded-7"}},"workingDirectory":"/working/directory","registration":{"repositoryPath":"/project","instance":{"schemaVersion":1,"canonicalPath":"/working/directory","gitCommonDir":"/project/.git","gitDir":"/project/.git/worktrees/checkout","instanceToken":"other"}}}', 'open', '{"owner":{"idempotencyKey":"old-create","kind":"managed","sessionId":"old-session","workspaceId":"workspace-1"},"runtimeNamespace":"/runtime/one"}');
 
 -- step 43 -> 44
 UPDATE workflow_dispatch_launches SET prepared_launch_json = '{"runtimeKindId":"runtime.hmux","launchIdempotencyKey":"workflow:065fd187f2437028f88b04bb8b679f737ab0256b200f7b883e16de0b7742a955","sessionId":"workflow-065fd187f2437028f88b04bb8b679f73","workspaceId":"workspace-1","providerId":"codex","providerConversationRef":"conversation-1","permissionMode":"default","providerExecutable":"/fixture/provider","providerArguments":["--different-model"],"providerResume":{"arguments":["resume","{conversation}"],"launchReference":"credential-owner-reference"},"initialPrompt":"Initial task","workingDirectory":"/fixture/new-checkout","prelaunchCommand":"true"}';
 
 -- step 44 -> 45
-UPDATE agent_runtime_selections SET checkout_owner_id = 'session_checkout_bindings.owner_id';
+UPDATE agent_runtime_selections SET checkout_owner_id = 'session-checkout-e9b681dc12495aac18e409bd88629f2065fd6c98019d463b992d2023cb24c488';
 INSERT INTO agents (agent_id, workspace_id, provider_id, display_name, created_at_ms, updated_at_ms)
 VALUES ('agents.agent_id.45', 'workspaces.workspace_id', 'agents.provider_id', 'agents.display_name', 1699999980000, 1699999980000);
 
 -- step 45 -> 46
 -- drops agent_runtime_selections.checkout_owner_id
--- sets agents.checkout_owner_id = 'session_checkout_bindings.owner_id' where agent_runtime_selections.checkout_owner_id = 'session_checkout_bindings.owner_id' and agent_runtime_selections.agent_id = agents.agent_id
+-- sets agents.checkout_owner_id = 'session-checkout-e9b681dc12495aac18e409bd88629f2065fd6c98019d463b992d2023cb24c488' where agent_runtime_selections.checkout_owner_id = 'session-checkout-e9b681dc12495aac18e409bd88629f2065fd6c98019d463b992d2023cb24c488' and agent_runtime_selections.agent_id = agents.agent_id
 
 -- step 46 -> 47
 INSERT INTO agent_checkout_roots (origin_id, origin_json, registration_id)
-VALUES ('agent_checkout_roots.origin_id', '{"runtimeNamespace":"/runtime/one","owner":{"kind":"managed","workspaceId":"workspace-1","sessionId":"session-1","idempotencyKey":"create-worker"}}', 'registration-1');
+VALUES ('agent_checkout_roots.origin_id', '{"runtimeNamespace":"/runtime/one","owner":{"kind":"managed","workspaceId":"workspace-1","sessionId":"session-1","idempotencyKey":"create-worker"}}', 'session-checkout-e9b681dc12495aac18e409bd88629f2065fd6c98019d463b992d2023cb24c488');
 
 -- step 47 -> 48
 INSERT INTO agent_goal_mutations (agent_id, idempotency_key, request_json, record_json)

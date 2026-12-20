@@ -215,73 +215,89 @@ pub(crate) fn text(quoted: &str) -> Option<String> {
     Some(inner.replace("''", "'"))
 }
 
-/// Reads a JSON column's text as the type this build reads it with, or
-/// says why it can't.
+/// Reads a column's text as the type this build reads it with, or says why
+/// it can't.
 pub(crate) type Read = fn(&str) -> Result<(), String>;
 
+/// Reads JSON text as `T`.
 pub(crate) fn read<T: serde::de::DeserializeOwned>(text: &str) -> Result<(), String> {
     serde_json::from_str::<T>(text)
         .map(drop)
         .map_err(|error| error.to_string())
 }
 
-/// What a store holds that this build can't read: each value of a column
-/// that `reads` lists (`table.column`) that its read refuses, and each
-/// column holding a JSON object or array in some row that neither `reads`
-/// nor `kept`, the JSON kept as text, lists.
-pub(crate) fn unreadable(tables: &Tables, reads: &[(&str, Read)], kept: &[&str]) -> Vec<String> {
-    let mut wrong = Vec::new();
-    for (name, table) in tables {
-        for (at, column) in table.columns.iter().enumerate() {
-            let qualified = format!("{name}.{column}");
-            let values: Vec<String> = table.rows.iter().filter_map(|row| text(&row[at])).collect();
-            match reads.iter().find(|(listed, _)| *listed == qualified) {
-                Some((_, read)) => wrong.extend(values.iter().filter_map(|value| {
-                    let error = read(value).err()?;
-                    Some(format!(
-                        "{qualified} holds JSON this build can't read: {error}"
-                    ))
-                })),
-                None if !kept.contains(&qualified.as_str())
-                    && values.iter().any(|value| json(value)) =>
+/// Reads a name, a value that is one of a few kept as its bare text, as `T`.
+pub(crate) fn read_name<T: serde::de::DeserializeOwned>(text: &str) -> Result<(), String> {
+    serde_json::from_value::<T>(serde_json::Value::String(text.into()))
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// How this build reads a store's columns that hold JSON or names.
+pub(crate) struct StoredReads {
+    /// Each such column, `table.column`, with what reads it.
+    pub(crate) reads: &'static [(&'static str, Read)],
+    /// JSON columns this build reads no type from.
+    pub(crate) kept: &'static [&'static str],
+    /// How the store ends the name of a column holding JSON, if it does.
+    pub(crate) ending: Option<&'static str>,
+}
+
+impl StoredReads {
+    /// What a store holds that this build can't read: each value of a
+    /// listed column that its read refuses, and each column that isn't
+    /// listed but holds JSON: one named with `ending`, or one holding a JSON
+    /// object or array in some row.
+    pub(crate) fn unreadable(&self, tables: &Tables) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for (name, table) in tables {
+            for (at, column) in table.columns.iter().enumerate() {
+                let qualified = format!("{name}.{column}");
+                let values: Vec<String> =
+                    table.rows.iter().filter_map(|row| text(&row[at])).collect();
+                if let Some((_, read)) = self.reads.iter().find(|(listed, _)| *listed == qualified)
                 {
+                    wrong.extend(values.iter().filter_map(|value| {
+                        let error = read(value).err()?;
+                        Some(format!(
+                            "{qualified} holds what this build can't read: {error}"
+                        ))
+                    }));
+                    continue;
+                }
+                let named = self.ending.is_some_and(|ending| column.ends_with(ending));
+                let json = values.iter().any(|value| is_object_or_array(value));
+                if !self.kept.contains(&qualified.as_str()) && (named || json) {
                     wrong.push(format!(
                         "{qualified} holds JSON, and no type it is read with is listed"
-                    ))
+                    ));
                 }
-                None => {}
             }
         }
+        wrong
     }
-    wrong
+
+    /// What is listed (`table.column`) that `tables` don't have.
+    pub(crate) fn unlisted(&self, tables: &Tables) -> Vec<&'static str> {
+        let has = |name: &str| {
+            name.split_once('.').is_some_and(|(table, column)| {
+                tables
+                    .get(table)
+                    .is_some_and(|table| table.columns.iter().any(|held| held == column))
+            })
+        };
+        let listed = self.reads.iter().map(|(name, _)| *name);
+        let listed = listed.chain(self.kept.iter().copied());
+        listed.filter(|name| !has(name)).collect()
+    }
 }
 
 /// Whether `text` is a JSON object or array.
-fn json(text: &str) -> bool {
+fn is_object_or_array(text: &str) -> bool {
     matches!(
         serde_json::from_str::<serde_json::Value>(text),
         Ok(serde_json::Value::Object(_) | serde_json::Value::Array(_))
     )
-}
-
-/// What `reads` and `kept` list (`table.column`) that `tables` don't have.
-pub(crate) fn unlisted<'a>(
-    tables: &Tables,
-    reads: &[(&'a str, Read)],
-    kept: &[&'a str],
-) -> Vec<&'a str> {
-    let has = |name: &str| {
-        name.split_once('.').is_some_and(|(table, column)| {
-            tables
-                .get(table)
-                .is_some_and(|table| table.columns.iter().any(|held| held == column))
-        })
-    };
-    let listed = reads
-        .iter()
-        .map(|(name, _)| *name)
-        .chain(kept.iter().copied());
-    listed.filter(|name| !has(name)).collect()
 }
 
 /// What the step to `version` says it did that the store right `after` it
@@ -601,16 +617,32 @@ mod tests {
         INSERT INTO marks (id) VALUES (1);\n";
 
     #[test]
-    fn json_a_listed_type_cant_read_or_no_type_reads_is_named() {
+    fn what_a_listed_read_refuses_or_no_read_is_listed_for_is_named() {
         let row = |values: &[&str]| values.iter().map(|value| value.to_string()).collect();
         let tables = tables(&[(
             "runs",
             Table {
-                columns: vec!["plan".into(), "tags".into(), "note".into(), "sent".into()],
-                defaults: vec!["NULL".into(); 4],
+                columns: ["plan", "tags", "note", "sent", "state", "step_json"]
+                    .map(String::from)
+                    .to_vec(),
+                defaults: vec!["NULL".into(); 6],
                 rows: vec![
-                    row(&["'{\"steps\":1}'", "'[\"a\"]'", "'plain'", "'{}'"]),
-                    row(&["'{\"steps\":\"one\"}'", "NULL", "'{x'", "'{}'"]),
+                    row(&[
+                        "'{\"steps\":1}'",
+                        "'[\"a\"]'",
+                        "'plain'",
+                        "'{}'",
+                        "'new'",
+                        "'x'",
+                    ]),
+                    row(&[
+                        "'{\"steps\":\"one\"}'",
+                        "NULL",
+                        "'{x'",
+                        "'{}'",
+                        "'gone'",
+                        "NULL",
+                    ]),
                 ],
             },
         )]);
@@ -619,18 +651,35 @@ mod tests {
             #[allow(dead_code)]
             steps: u32,
         }
-        let reads: [(&str, Read); 1] = [("runs.plan", read::<Plan>)];
-        let wrong = unreadable(&tables, &reads, &["runs.sent"]);
-        assert_eq!(wrong.len(), 2, "{wrong:?}");
-        assert!(wrong[0].starts_with("runs.plan holds JSON this build can't read: invalid type"));
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum State {
+            New,
+        }
+        let stored = StoredReads {
+            reads: &[
+                ("runs.plan", read::<Plan>),
+                ("runs.state", read_name::<State>),
+            ],
+            kept: &["runs.sent", "runs.gone"],
+            ending: Some("_json"),
+        };
+        let wrong = stored.unreadable(&tables);
+        assert_eq!(wrong.len(), 4, "{wrong:?}");
+        assert!(wrong[0].starts_with("runs.plan holds what this build can't read: invalid type"));
         assert_eq!(
             wrong[1],
             "runs.tags holds JSON, and no type it is read with is listed"
         );
-        assert_eq!(
-            unlisted(&tables, &reads, &["runs.sent", "runs.gone"]),
-            ["runs.gone"]
+        assert!(
+            wrong[2]
+                .starts_with("runs.state holds what this build can't read: unknown variant `gone`")
         );
+        assert_eq!(
+            wrong[3], "runs.step_json holds JSON, and no type it is read with is listed",
+            "named as JSON, whatever its sample holds"
+        );
+        assert_eq!(stored.unlisted(&tables), ["runs.gone"]);
     }
 
     #[test]

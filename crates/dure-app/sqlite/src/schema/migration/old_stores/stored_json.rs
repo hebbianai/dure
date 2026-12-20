@@ -1,8 +1,10 @@
 //! The type this build reads each JSON column of the app store with
 //! (#2774). Every older store's JSON, as this build opened the store, is read
 //! with these: a type that can no longer read what an older version stored,
-//! such as one with a new field it requires, fails there. A column holding a
-//! JSON object or array is listed here, or that test names it.
+//! such as one with a new field it requires, fails there. A column named
+//! `…_json`, or holding a JSON object or array, is listed here, or that test
+//! names it. A change to the type the store reads a column with changes it
+//! here too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,7 +35,7 @@ use dure_app::{
 };
 use serde_json::Value;
 
-use super::store_rows::{Read, read};
+use super::store_rows::{Read, StoredReads, read};
 use crate::agent_dispatch_stop::StoredStopPlanTailV1;
 
 /// What a workflow definition's write returned: the definition's record, or
@@ -44,8 +46,15 @@ fn definition_receipt(text: &str) -> Result<(), String> {
     })
 }
 
+/// How this build reads the app store's JSON.
+pub(super) const STORED: StoredReads = StoredReads {
+    reads: READS,
+    kept: KEPT_AS_TEXT,
+    ending: Some("_json"),
+};
+
 /// Each JSON column, as `table.column`, with what this build reads it with.
-pub(super) const READS: &[(&str, Read)] = &[
+const READS: &[(&str, Read)] = &[
     (
         "agent_checkout_roots.origin_json",
         read::<SessionCheckoutIdentityV1>,
@@ -262,7 +271,7 @@ pub(super) const READS: &[(&str, Read)] = &[
     ),
     (
         "workflow_interaction_authorities.deadline_json",
-        read::<Option<DispatchDeadline>>,
+        read::<DispatchDeadline>,
     ),
     (
         "workflow_interaction_authorities.worker_endpoint_json",
@@ -295,7 +304,7 @@ pub(super) const READS: &[(&str, Read)] = &[
 
 /// JSON columns this build reads no type from: a request kept as it was
 /// sent, which a retry is compared with as text.
-pub(super) const KEPT_AS_TEXT: &[&str] = &[
+const KEPT_AS_TEXT: &[&str] = &[
     "agent_goal_mutations.request_json",
     "provider_recovery_mutations.request_json",
 ];

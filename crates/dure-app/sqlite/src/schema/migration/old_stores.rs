@@ -216,11 +216,7 @@ async fn opened(rows: &Rows, path: &Path, version: u32) -> Vec<String> {
         tables.remove("store_metadata");
     }
     let mut wrong = store_rows::differences(rows, version, &before, &after);
-    wrong.extend(store_rows::unreadable(
-        &after,
-        stored_json::READS,
-        stored_json::KEPT_AS_TEXT,
-    ));
+    wrong.extend(stored_json::STORED.unreadable(&after));
     let reached: i64 = sqlx::query_scalar("SELECT schema_version FROM store_metadata")
         .fetch_one(&mut *connection)
         .await
@@ -351,7 +347,7 @@ async fn every_column_stored_json_lists_is_one_the_store_has() {
     let tables = tables(&mut connection).await;
     drop(connection);
     store.close().await;
-    let unlisted = store_rows::unlisted(&tables, stored_json::READS, stored_json::KEPT_AS_TEXT);
+    let unlisted = stored_json::STORED.unlisted(&tables);
     assert_eq!(
         unlisted,
         [] as [&str; 0],

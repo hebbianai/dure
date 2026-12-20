@@ -18,9 +18,9 @@ VALUES (1, 1699999980000, '{"what":"edited","conversation":"abc-bots","seq":3}')
 INSERT INTO mention (principal, conversation, seq)
 VALUES ('mention.principal', 'mention.conversation', 1);
 INSERT INTO organization (one, id, kind, person)
-VALUES (1, 'organization.id', 'organization.kind', 'organization.person');
+VALUES (1, 'organization.id', 'team', 'organization.person');
 INSERT INTO principal (id, kind, standing, owner, expires_at_ms)
-VALUES ('principal.id', 'principal.kind', 'principal.standing', 'principal.id', 1700000040000);
+VALUES ('principal.id', 'principal.kind', 'active', 'principal.id', 1700000040000);
 INSERT INTO read_mark (principal, conversation, seq)
 VALUES ('read_mark.principal', 'read_mark.conversation', 1);
 INSERT INTO relation (written, id, organization_id, principal, role, object_kind, object_id, condition)
@@ -30,25 +30,25 @@ VALUES (2, 'relation.id.set', 'organization.id', 'relation.set_kind', 'relation.
 INSERT INTO set_limit (kind, principal, conversation, max, window_ms)
 VALUES ('set_limit.kind', 'set_limit.principal', 'set_limit.conversation', 1, 1700000040000);
 INSERT INTO conversation (id, organization_id, kind, visibility, last_seq, purged_through, name, party, other_party)
-VALUES ('conversation.id', 'organization.id', 'conversation.kind', 'conversation.visibility', 1, 1, 'conversation.name', 'conversation.party', 'conversation.other_party');
+VALUES ('conversation.id', 'organization.id', 'channel', 'open', 1, 1, 'conversation.name', 'conversation.party', 'conversation.other_party');
 INSERT INTO conversation_request (principal, client_id, conversation)
 VALUES ('conversation_request.principal', 'conversation_request.client_id', 'conversation.id');
 INSERT INTO device (id, principal, standing, expires_at_ms)
-VALUES ('device.id', 'principal.id', 'device.standing', 1700000040000);
+VALUES ('device.id', 'principal.id', 'active', 1700000040000);
 INSERT INTO message (conversation, seq, id, author, on_behalf_of, body, mentions, client_id, created_at_ms, replies, not_delivered, reactions, thread_root, edited_at_ms, deleted_at_ms)
 VALUES ('conversation.id', 1, 'message.id', 'principal.id', '["prn-zoe","prn-mina"]', 'message.body', '["prn-eve"]', 'message.client_id', 1699999980000, 1, '[{"agent":"prn-bot","limit":"conversation.agent_run","untilMs":1700000000005}]', '[{"emoji":"👍","by":["prn-zoe"]}]', 1, 1700000040000, 1700000040000);
 
 -- step 1 -> 2
 INSERT INTO invite (id, key, maker, expires_at_ms, statement, hellos, cancelled, attempt_commitment, attempt_principal, attempt_device)
-VALUES ('principal.id', 'invite.key', 'invite.maker', 1699999980000, '{"by":"prn-mina","key":"3434343434343434343434343434343434343434343434343434343434343421","role":"organization.member","conversations":["cnv-general"],"expiresAtMs":1700000001000,"signature":"07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"}', 1, 0, 'invite.attempt_commitment', 'invite.attempt_principal', 'invite.attempt_device');
+VALUES ('principal.id', 'd234076210de29fc9252a47e2b0b12803da41df5b8bb089ca9f0a9c09d9a0c73', 'invite.maker', 1699999980000, '{"by":"prn-mina","key":"3434343434343434343434343434343434343434343434343434343434343421","role":"organization.member","conversations":["cnv-general"],"expiresAtMs":1700000001000,"signature":"07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"}', 1, 0, '0303030303030303030303030303030303030303030303030303030303030303', 'invite.attempt_principal', 'invite.attempt_device');
 INSERT INTO membership (seq, entry, hash)
-VALUES (1, '{"seq":4,"prev":"0303030303030303030303030303030303030303030303030303030303030303","entry":"member","by":"prn-mina","principal":"prn-ada","personKey":"0505050505050505050505050505050505050505050505050505050505050521","role":"organization.owner","handle":"ada","displayName":"ADA","signature":"07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"}', 'membership.hash');
+VALUES (1, '{"seq":4,"prev":"0303030303030303030303030303030303030303030303030303030303030303","entry":"member","by":"prn-mina","principal":"prn-ada","personKey":"0505050505050505050505050505050505050505050505050505050505050521","role":"organization.owner","handle":"ada","displayName":"ADA","signature":"07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"}', 'c5e2acb2c6879ed1f4bab396cdfb565ed8b6b1a5a1a31cedaba5744d9e9aea17');
 INSERT INTO person (id, key, handle, display_name, role, came, join_commitment, join_answer, join_random, join_left_out, gone, gone_seq, join_invite, join_request)
-VALUES ('principal.id', 'person.key', 'person.handle', 'person.display_name', 'person.role', 1, 'person.join_commitment', '{"by":"prn-mina","device":{"principal":"prn-mina","device":"mdev-mina","deviceKey":"6565656565656565656565656565656565656565656565656565656565656521","deviceKind":"desktop","keystoreClass":"os_bound","signature":"07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"},"random":"0505050505050505050505050505050505050505050505050505050505050505","signature":"09090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909"}', 'person.join_random', '["cnv-ops"]', 'removed', 1, 'person.join_invite', '{"principal":"prn-theo","device":"mdev-theo","personKey":"0202020202020202020202020202020202020202020202020202020202020221","deviceKey":"6666666666666666666666666666666666666666666666666666666666666621","displayName":"prn-theo","deviceKind":"desktop","keystoreClass":"os_bound","signature":"07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"}');
+VALUES ('principal.id', '3499b2c777e100d0270b341a135599cd06e715d4768251dccf93e1ca3fd5f392', 'person.handle', 'person.display_name', 'person.role', 1, '0303030303030303030303030303030303030303030303030303030303030303', '{"by":"prn-mina","device":{"principal":"prn-mina","device":"mdev-mina","deviceKey":"6565656565656565656565656565656565656565656565656565656565656521","deviceKind":"desktop","keystoreClass":"os_bound","signature":"07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"},"random":"0505050505050505050505050505050505050505050505050505050505050505","signature":"09090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909"}', '0404040404040404040404040404040404040404040404040404040404040404', '["cnv-ops"]', 'removed', 1, 'person.join_invite', '{"principal":"prn-theo","device":"mdev-theo","personKey":"0202020202020202020202020202020202020202020202020202020202020221","deviceKey":"6666666666666666666666666666666666666666666666666666666666666621","displayName":"prn-theo","deviceKind":"desktop","keystoreClass":"os_bound","signature":"07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"}');
 INSERT INTO superseded (number, sender, entry, hash)
-VALUES (1, 'superseded.sender', '{"seq":4,"prev":"0303030303030303030303030303030303030303030303030303030303030303","entry":"member","by":"prn-mina","principal":"prn-ada","personKey":"0505050505050505050505050505050505050505050505050505050505050521","role":"organization.owner","handle":"ada","displayName":"ADA","signature":"07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"}', 'superseded.hash');
+VALUES (1, 'superseded.sender', '{"seq":4,"prev":"0303030303030303030303030303030303030303030303030303030303030303","entry":"member","by":"prn-mina","principal":"prn-ada","personKey":"0505050505050505050505050505050505050505050505050505050505050521","role":"organization.owner","handle":"ada","displayName":"ADA","signature":"07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"}', '0101010101010101010101010101010101010101010101010101010101010101');
 UPDATE device SET keystore = 'device.keystore';
-UPDATE device SET key = 'device.key';
+UPDATE device SET key = '11cbf89a82c5c66efa4f9a50e0380fb730e0444aa7b150dfa3598ecb66e03f9f';
 UPDATE device SET kind = 'device.kind';
 UPDATE device SET added_at_ms = 1700000040000;
 UPDATE device SET certificate = '{"principal":"prn-eve","device":"dev-eve","deviceKey":"6cdcea23cbae078ed1bbdd4ff80de91757651a85ccd8102407653892a005d42e","deviceKind":"desktop","keystoreClass":"os_bound","signature":"2279f0c9836d4528798902e88b2848183636bef1b46478aaf5f186f7b5bf264e49bc750b8879a6c8610ee1685570320655ca4ed546ffbcb98a55472dd72df21c"}';
@@ -81,10 +81,12 @@ VALUES ('principal.id', 'agent.home', 'agent.agent');
 INSERT INTO agent_manager (agent, position, manager)
 VALUES ('principal.id', 1, 'principal.id');
 INSERT INTO delivery (written, id, home, agent, principal, conversation, seq, thread, sender, body, state, created_at_ms)
-VALUES (1, 'delivery.id', 'delivery.home', 'delivery.agent', 'principal.id', 'conversation.id', 1, 1, '{"author":"prn-cd571fa67df41f7c418f42cfd209c805","kind":"person","requester":"prn-cd571fa67df41f7c418f42cfd209c805","through":[]}', 'delivery.body', 'delivery.state', 1699999980000);
+VALUES (1, 'delivery.id', 'delivery.home', 'delivery.agent', 'principal.id', 'conversation.id', 1, 1, '{"author":"prn-cd571fa67df41f7c418f42cfd209c805","kind":"person","requester":"prn-cd571fa67df41f7c418f42cfd209c805","through":[]}', 'delivery.body', 'pending', 1699999980000);
+INSERT INTO delivery (written, id, home, agent, principal, conversation, seq, thread, sender, body, state, created_at_ms)
+VALUES (2, 'delivery.id.taken', 'delivery.home', 'delivery.agent', 'principal.id', 'conversation.id', 2, 1, '{"author":"prn-cd571fa67df41f7c418f42cfd209c805","kind":"person","requester":"prn-cd571fa67df41f7c418f42cfd209c805","through":[]}', 'delivery.body', 'taken', 1699999980000);
 
 -- step 10 -> 11
--- sets delivery.body = ''
+-- sets delivery.body = '' where delivery.state = 'taken'
 
 -- step 11 -> 12
 INSERT INTO home_held (written, agent, kind, item, held)
