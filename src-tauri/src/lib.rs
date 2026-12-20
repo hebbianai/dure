@@ -2484,6 +2484,8 @@ pub fn run() {
             dure_cli_install::previous_backend::dure_previous_backend_check,
             dure_cli_install::previous_backend::dure_previous_backend_end,
             dure_cli_install::backend_actions::dure_backend_profile_remove,
+            dure_cli_install::backend_actions::dure_backend_removal_plan,
+            dure_cli_install::backend_actions::dure_backend_remove,
             run_shell,
             provision_worktree,
             provision_worktree_command,

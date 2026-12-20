@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOOT_SERVICE_SCRIPT } from "../cli/lib/backend-boot-service.mjs";
 import { HOST_LEFTOVERS_SCRIPT, hostRemoveScript } from "../cli/lib/backend-remove-host.mjs";
 import { formatBackendRemoved, removalToken, removeBackend } from "../cli/lib/backend-remove-run.mjs";
-import { formatBackendRemovalPlan } from "../cli/lib/backend-remove.mjs";
+import { backendRemoveErrorReport, formatBackendRemovalPlan } from "../cli/lib/backend-remove.mjs";
 import { removeSshProfile } from "../cli/lib/backend-profile-files.mjs";
 import { stopsDigest } from "../cli/lib/backend-stops.mjs";
 import { mutateOrchestrationIntegrations } from "../cli/lib/orchestration-integration.mjs";
@@ -146,6 +146,27 @@ describe("carrying out the plan for removing a backend", () => {
     }
     expect(await stoppedAt("backend", {})).not.toContain("phones");
     expect(await stoppedAt("files")).toBe(null);
+  });
+
+  it("tells each step as it comes, and keeps what was lost with the commands that bring it back", async () => {
+    const steps = [];
+    const { remove, token } = await looked({ run: (_script, { onStdout }) => {
+      const said = lines(step("settings"), step("service"), step("later"), { kind: "another" }, step("phones"));
+      // A line can come in pieces, and two at once.
+      for (const piece of [said.slice(0, 30), said.slice(30, 200), said.slice(200)]) {
+        onStdout(Buffer.from(piece));
+        steps.push("|");
+      }
+      return { kind: "nonzero", code: 255, stdout: Buffer.from(said) };
+    } });
+    const error = await remove(token, { onStep: (name) => steps.push(name) }).catch((failure) => failure);
+    expect(steps.filter((name) => name !== "|")).toEqual(["settings", "service", "phones"]);
+    expect(steps.at(0)).toBe("|");
+    expect(steps.indexOf("settings")).toBeLessThan(steps.lastIndexOf("|") - 1);
+    expect(backendRemoveErrorReport(error).error).toMatchObject({ code: "backend_remove_stopped", step: "phones", lost: [
+      { what: "service", command: "dure backend update build" },
+      { what: "settings", command: "dure integration install --global --approve-global-config", there: true },
+    ] });
   });
 
   it("finishes where one of the profiles is gone here already", async () => {
@@ -445,6 +466,23 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
     });
     expect([contents(), readFileSync(there.at(unit), "utf8")]).toEqual(before);
     expect(readlinkSync(there.at(enabled))).toBe("../dure-backend.service");
+  });
+
+  it("names the copy of Codex's settings that it makes itself where an older Dure made none", async () => {
+    const { there, computer } = pair();
+    const copies = () => readdirSync(there.at(".codex")).filter((name) => name.includes(".before-dure-"));
+    for (const name of copies()) rmSync(there.at(join(".codex", name)));
+    const asItWas = readFileSync(there.at(".codex/config.toml"), "utf8");
+    expect(asItWas).toContain("dure-orchestration");
+    expect((await computer.plan()).keeps.settingsCopies).toEqual([]);
+
+    const report = await computer.again();
+
+    expect(report.keeps.settingsCopies).toEqual(copies().map((name) => `~/.codex/${name}`));
+    expect(copies()).toHaveLength(1);
+    expect(readFileSync(there.at(join(".codex", copies()[0])), "utf8")).toBe(asItWas);
+    expect(formatBackendRemoved(report)).toContain(
+      `Your settings as they were before Dure changed them stay in ~/.codex/${copies()[0]}.`);
   });
 
   it.each(["the removal", "the finishing script", "a person"])("is through when %s took the last folder and only its record is left", async (who) => {

@@ -39,6 +39,15 @@ const PROGRESS = Object.freeze({
     "Setting its start at boot, removing releases nothing uses there and checking what else it needs…",
 });
 
+/** The same for the steps of `dure backend remove`. */
+const REMOVE_PROGRESS = Object.freeze({
+  settings: "Taking Dure's entries out of Claude's and Codex's settings there…",
+  service: "Taking away its start with the server…",
+  phones: "Telling its phones…",
+  backend: "Stopping the backend…",
+  files: "Deleting Dure's files there…",
+});
+
 /** Run `perform` and print its report, or its error report and exit 2. */
 async function reportOutcome(opts, perform, { format, errorReport }) {
   try {
@@ -61,12 +70,10 @@ async function reportOutcome(opts, perform, { format, errorReport }) {
  * JSON line per stage, so stdout keeps the single report. A reader that went
  * away (the app that started the update quit) does not stop the install
  * halfway, past its rollback: the failed write is dropped. */
-const progressFor = (opts) => {
+const progressFor = (opts, inJson = backendSetupProgress, inWords = (event) => PROGRESS[event.stage](event)) => {
   process.stderr.on("error", () => {});
   return (event) => {
-    process.stderr.write(
-      `${opts.json ? JSON.stringify(backendSetupProgress(event)) : PROGRESS[event.stage](event)}\n`,
-    );
+    process.stderr.write(`${opts.json ? JSON.stringify(inJson(event)) : inWords(event)}\n`);
   };
 };
 
@@ -238,6 +245,12 @@ export async function runBackendRepinCommand(opts, context) {
   });
 }
 
+const removalProgress = (opts) => progressFor(
+  opts,
+  (stage) => ({ schemaVersion: 1, kind: "dure.backend.remove.progress", stage }),
+  (stage) => REMOVE_PROGRESS[stage],
+);
+
 /** `dure backend remove <ID>`: what removing the backend on the host profile
  * `<ID>` reaches would stop, remove and leave, with the token that carries it
  * out. It changes nothing; `--plan <token>` does. */
@@ -254,7 +267,7 @@ export async function runBackendRemoveCommand(opts, context) {
   await reportOutcome(
     opts,
     async () => {
-      if (carriesOut) return removeBackend({ profileId, token });
+      if (carriesOut) return removeBackend({ profileId, token }, { onStep: removalProgress(opts) });
       const plan = await planBackendRemoval({ profileId });
       return { ...plan, token: removalToken(plan) };
     },

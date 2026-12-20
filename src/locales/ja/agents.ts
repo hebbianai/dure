@@ -72,6 +72,7 @@ export const agents: Record<string, string> = {
 	"agents.row.manages": "{n}件を管理",
 	"agents.row.runsOn": "{location} で",
 	"agents.row.runsOnUnreachable": "{location} で · 接続できません",
+	"agents.row.runsOnGone": "{location} で · バックエンドはもうありません",
 	"agents.row.managedNeedYou.one": "要対応 1件",
 	"agents.row.managedNeedYou.other": "要対応 {n}件",
 	"agents.row.managedWorking": "作業中 {n}件",

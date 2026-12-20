@@ -2,6 +2,7 @@
 // the watch reads, this computer's profile catalog and the registered SSH
 // Hosts.
 import { useEffect, useMemo, useState } from "react";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import {
 	hostRunKey,
@@ -77,6 +78,15 @@ export function useBackendsPageState() {
 	 * can't be. */
 	const settled = catalog.kind !== "reading";
 	return { rows, backends, settled, appVersion };
+}
+
+/** What this app calls an agent, by its session. */
+export function useAgentNameBySession() {
+	const agents = useStore((state) => state.agents);
+	return (sessionId: string): string | undefined => {
+		const agent = agents.find((candidate) => candidate.sessionId === sessionId);
+		return agent && agentDisplayName(agent);
+	};
 }
 
 /** Whether Settings lists Backends: while a backend is configured, a Host

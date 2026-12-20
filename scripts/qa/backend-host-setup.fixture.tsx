@@ -27,11 +27,16 @@
 // backend for each way a jump host stops the route to it (#2458), and one
 // nothing is known about. `?lang=ko` reads it in Korean, and `?width=` sets the
 // page's width.
+//
+// The scenes that start with `remove-` and belong to Remove backend (#2245) are
+// in backend-removal-scenes.ts. `agents-gone` is the Work list with agents on a
+// backend that is gone and on one that can't be reached.
 import { createRoot } from "react-dom/client";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshKeyAskCorner } from "@/components/ssh/SshKeyAskCorner";
 import { SshPane } from "@/components/ssh/SshPane";
+import { WorkPane } from "@/components/work/WorkPane";
 import type { FailedJumpHost } from "@/lib/ipc/dureBackendJumpHost";
 import { ensureLangLoaded, type Lang, setLang } from "@/lib/i18n";
 import {
@@ -45,12 +50,21 @@ import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import type { SshHostConfig } from "@/types";
+import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import type { Agent, SshHostConfig } from "@/types";
+import {
+	isRemovalScene,
+	removalIn,
+	seedRemoval,
+	VERSION,
+	type WaitingState,
+} from "./backend-removal-scenes";
 import "@/index.css";
 
 const query = new URLSearchParams(location.search);
 const scene = query.get("scene") ?? "page";
 const pins = scene.startsWith("pins-");
+const removes = isRemovalScene(scene);
 /** Two Hosts of one backend. */
 const both = [
 	"shared-both",
@@ -60,7 +74,6 @@ const both = [
 	"shared-relay",
 ].includes(scene);
 const lang = (query.get("lang") ?? "en") as Lang;
-const VERSION = "0.2.131";
 const WIDTH = Number(query.get("width") ?? 720);
 
 const host = (
@@ -112,7 +125,8 @@ function backend(
 		| { kind: "replaced"; failedCheck?: BackendFailedCheck }
 		| { kind: "unreachable" | "gone" }
 		| { kind: "unreachable"; jumpHost: FailedJumpHost }
-		| { kind: "notPinned"; hostId: string | null },
+		| { kind: "notPinned"; hostId: string | null }
+		| WaitingState,
 ): BackendStatus {
 	return {
 		profileId,
@@ -282,7 +296,7 @@ bridge.invoke = (cmd, args) => {
 						? JUMP_HOSTS.map(({ hostOf }) => catalogEntry(hostOf.name, hostOf))
 					: scene === "shared"
 						? [catalogEntry("build-box", build)]
-						: scene === "gone"
+						: scene === "gone" || removes
 							? [
 								catalogEntry("build-box", build),
 								catalogEntry("gpu-rig", gpu),
@@ -341,6 +355,43 @@ bridge.invoke = (cmd, args) => {
 	}
 	return canned(cmd, args);
 };
+
+/** A lead on this computer with one agent each on a backend that answers, one
+ * that is gone and one that can't be reached. */
+function seedAgentsElsewhere(build: SshHostConfig, gpu: SshHostConfig) {
+	const agent = (id: string, displayName: string, more: Partial<Agent> = {}) =>
+		managedAgentFixture({
+			id,
+			name: id,
+			displayName,
+			projectId: "p-shop",
+			sessionId: `s-${id}`,
+			runtimeBinding: managedBindingFixture({ sessionId: `s-${id}` }),
+			...more,
+		});
+	const on = (id: string, displayName: string, backendProfileId: string) =>
+		agent(id, displayName, {
+			runtimeBinding: undefined,
+			interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId },
+			runParent: { agentId: "lead" },
+		} as Partial<Agent>);
+	useStore.setState({
+		projects: [{ id: "p-shop", name: "shop", path: "/Users/dure/shop", isGit: true }],
+		agents: [
+			agent("lead", "Shop release"),
+			on("login", "Fix the login flow", "build-box"),
+			on("search", "Search index", "gpu-rig"),
+			on("docs", "Docs pass", "ci-runner"),
+		],
+	});
+	useBackendCompatibilityStore.setState({
+		backends: [
+			backend("build-box", build, { kind: "gone" }),
+			backend("gpu-rig", gpu, { kind: "unreachable" }),
+			backend("ci-runner", HOSTS[5], { kind: "current", version: VERSION }),
+		],
+	});
+}
 
 function seed() {
 	const [build, gpu, lab, staging, laptop, ci] = HOSTS;
@@ -500,6 +551,8 @@ function seed() {
 			},
 			stopsAtLogout: { [lab.id]: true },
 		});
+	if (removes) seedRemoval(scene, { build, gpu, ci, lab, oldVm: OLD_VM }, backend);
+	if (scene === "agents-gone") seedAgentsElsewhere(build, gpu);
 	if (scene.startsWith("confirm-")) askBackendSetup(lab.id);
 	if (scene === "shared-stopped") {
 		noteMessagesStopped(["build-box-2"], build.name);
@@ -527,6 +580,13 @@ async function render() {
 			>
 				<SshPane />
 			</aside>
+		) : scene === "agents-gone" ? (
+			<aside
+				className="bg-sidebar text-sidebar-foreground"
+				style={{ width: 300, height: 420, display: "flex" }}
+			>
+				<WorkPane />
+			</aside>
 		) : scene === "pins-card" ? (
 			// Settings gave way: the card stands in the window's corner.
 			<main style={{ width: "100vw", height: "100vh" }} data-fixture-scene={scene}>
@@ -538,7 +598,7 @@ async function render() {
 				style={{ width: WIDTH, margin: "24px auto", padding: "0 24px" }}
 				data-fixture-scene={scene}
 			>
-				<BackendsPage onClose={() => {}} />
+				<BackendsPage onClose={() => {}} removal={removalIn(scene)} />
 			</main>
 		),
 	);

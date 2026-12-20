@@ -67,6 +67,8 @@ vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshPane } from "@/components/ssh/SshPane";
 import { t } from "@/lib/i18n";
+import { useBackendHostRequestStore } from "@/lib/platform/backendActions";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { updateSshHostCredentialsDurably } from "@/lib/ssh/sshCredentialLifecycle";
 import {
   SSH_CONFIG_HOST_DRAG_TYPE,
@@ -447,7 +449,20 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       );
       const shown = within(screen.getByRole("alertdialog")).getByText(question);
       expect(shown.className).not.toContain("line-clamp");
+
+      // Its backend can go first: Settings asks about that, and this question is over.
+      const opened = vi.fn();
+      const stop = onOpenSettings(opened);
+      fireEvent.click(screen.getByRole("button", { name: t("ssh.removeHost.backendFirst") }));
+      stop();
+      expect(opened).toHaveBeenCalledWith("backends");
+      expect(useBackendHostRequestStore.getState().request).toEqual({
+        ask: "remove",
+        hostId: host.id,
+      });
+      expect(screen.queryByRole("alertdialog")).toBeNull();
     } finally {
+      useBackendHostRequestStore.setState({ request: null });
       backendHosts.clear();
       messagesStopFor.hosts = undefined;
     }
