@@ -20,6 +20,22 @@ pub(super) struct ThreadAttachIntent {
     pub(super) params: Value,
 }
 
+impl ThreadAttachIntent {
+    /// Whether this attach asks for the launch `pending` is: the same
+    /// request, or a `thread/resume` of the same thread that differs only in
+    /// leaving its turns to pages. A backend asks a Codex that refuses pages
+    /// again without them (#2653), and one that takes over meanwhile asks
+    /// with them.
+    pub(super) fn joins(&self, pending: &ThreadAttachIntent) -> bool {
+        use crate::codex_app_server_protocol::whole_thread_params;
+        self == pending
+            || (self.method == "thread/resume"
+                && pending.method == "thread/resume"
+                && whole_thread_params(self.params.clone())
+                    == whole_thread_params(pending.params.clone()))
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum ClientRequestKind {
     Passthrough,
@@ -549,13 +565,17 @@ mod tests {
     #[test]
     fn a_refused_launch_leaves_the_next_attach_to_codex() {
         let mut state = DriverState::new(json!({}));
-        let launch = ThreadAttachIntent {
+        let paged = ThreadAttachIntent {
             method: "thread/resume".into(),
             params: json!({ "threadId": "thread-1", "excludeTurns": true }),
         };
-        let mut request = json!({ "id": 7, "method": "thread/resume", "params": launch.params });
+        let mut request = json!({ "id": 7, "method": "thread/resume", "params": paged.params });
         state
-            .route_client_request(1, &mut request, ClientRequestKind::ThreadLaunch(launch))
+            .route_client_request(
+                1,
+                &mut request,
+                ClientRequestKind::ThreadLaunch(paged.clone()),
+            )
             .unwrap();
 
         let (route, response) = complete_client_request(
@@ -575,6 +595,26 @@ mod tests {
         assert_eq!(response["error"]["code"], -32600);
         assert!(state.attached_thread.is_none());
         assert!(state.client_requests.is_empty());
+
+        // While the whole-thread launch waits for Codex, a backend that takes
+        // over asks with `excludeTurns` again: it joins that launch rather
+        // than conflicting with it.
+        let whole = ThreadAttachIntent {
+            method: "thread/resume".into(),
+            params: json!({ "threadId": "thread-1" }),
+        };
+        assert!(paged.joins(&whole));
+        assert!(whole.joins(&paged));
+        let other_thread = ThreadAttachIntent {
+            method: "thread/resume".into(),
+            params: json!({ "threadId": "thread-2", "excludeTurns": true }),
+        };
+        assert!(!other_thread.joins(&whole));
+        let start = ThreadAttachIntent {
+            method: "thread/start".into(),
+            params: json!({ "threadId": "thread-1" }),
+        };
+        assert!(!start.joins(&whole));
     }
 
     #[test]

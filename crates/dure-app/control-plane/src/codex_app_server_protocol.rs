@@ -128,8 +128,9 @@ pub(crate) fn thread_turns_paged(response: &Value) -> bool {
 
 /// Whether an app-server refused a `thread/resume` for leaving its turns to
 /// pages. Codex 0.129.0 to 0.150 take `excludeTurns`, and `thread/turns/list`,
-/// only from a client that declares the experimental API, which Dure doesn't
-/// (`initialize_codex`). Asked without it, they answer the whole thread
+/// only from a client that declares the experimental API, which a Chat's
+/// connection doesn't (`initialize_codex`, and the connection driver's own
+/// `initialize_upstream`). Asked without it, they answer the whole thread
 /// (#2653).
 pub(crate) fn refuses_turn_pages(
     error: &crate::json_rpc_socket_client::JsonRpcSocketClientError,
