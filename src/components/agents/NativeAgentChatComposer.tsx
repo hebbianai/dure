@@ -87,8 +87,8 @@ import type { Agent } from "@/types";
  * terminal. Everything else waits with its reason
  * and the way to the terminal, and a turn that only a Host on the current
  * build would take a message during offers that rehost through the agent's
- * pane. Images pasted
- * and files dropped in attach as in every chat composer
+ * pane. Files pasted
+ * or dropped in attach as in every chat composer
  * (usePromptAttachments); a send saves them where the session's program
  * reads them, as a paste into its terminal does, and the prompt references
  * them (nativeAgentPromptText). The launch pills of the pane that owns the
@@ -162,8 +162,6 @@ export function NativeAgentChatComposer({
 			sessionBinding && !sending && !chatDraft.moving
 				? `${agent.id}:${terminalEpoch}:${chatDraft.epoch}`
 				: null,
-		imageName: (ext) => `pasted-image.${ext}`,
-		onText: (text) => chatDraft.setText((current) => current + text),
 		onError: setAttachmentError,
 		onAttach: () => setAttachmentError(undefined),
 		onReadyToSubmit: () => void submit(),

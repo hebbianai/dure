@@ -277,8 +277,6 @@ export function QuickDispatchOverlay({
 		attachments,
 		setAttachments,
 		scope: open && quickDialogOpen ? project?.id ?? (projectId === null ? "local-home" : null) : null,
-		imageName: (ext) => `pasted-${Date.now()}.${ext}`,
-		onText: (value) => setText((current) => current + value),
 		onError: setInlineError,
 		onReadyToSubmit: () => { void handleSubmit(); },
 	});

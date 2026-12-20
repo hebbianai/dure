@@ -529,7 +529,7 @@ describe("files", () => {
 			expect(screen.queryByText(t("team.notice.noFiles"))).toBeNull();
 		}
 		// Words copied together with a picture of them are only words.
-		const words = { files: [picture()], items: [], types: ["text/plain", "Files"], getData: () => "a cell" };
+		const words = { files: [picture()], items: [], types: ["text/plain", "Files"], getData: (type: string) => (type === "text/plain" ? "a cell" : "") };
 		expect(fireEvent.paste(composer(), { clipboardData: words })).toBe(true);
 		expect(screen.queryByText(t("team.notice.noFiles"))).toBeNull();
 	});
