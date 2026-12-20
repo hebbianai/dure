@@ -1,5 +1,4 @@
-import { useRef, useState } from "react";
-import { AccountsDialog } from "@/components/agents/AccountsDialog";
+import { useRef } from "react";
 import {
 	type AccountMenuLimit,
 	accountMenuLimit,
@@ -43,50 +42,45 @@ function accountLimit(
 }
 
 /** A provider's ring in the title bar and the popover it opens: the active
- * account's limits, and the accounts to switch to or add. */
+ * account's limits, and the accounts to switch to. `onAddAccount` gets the
+ * ring, which takes the focus back after the dialog it opens. */
 export function ProviderUsagePopover({
 	provider,
 	reports,
 	install,
 	refresh,
+	addingAccount,
+	onAddAccount,
 }: {
 	provider: UsageRefreshProvider;
 	reports: ProviderUsageReports;
 	install: CollectorInstall;
 	refresh: UsageRefreshAction;
+	addingAccount: boolean;
+	onAddAccount: (ring: HTMLButtonElement | null) => void;
 }) {
-	const [addingAccount, setAddingAccount] = useState(false);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const view = useProviderUsageView(provider, reports);
 	return (
-		<>
-			<UsageMeterPopover
+		<UsageMeterPopover
+			provider={provider}
+			triggerRef={trigger}
+			restoreFocusOnClose={!addingAccount}
+			pct={view.pct}
+			tip={view.tip}
+			dataSlot={`${provider}-usage-popover`}
+		>
+			<ProviderUsagePopoverContent
 				provider={provider}
-				triggerRef={trigger}
-				restoreFocusOnClose={!addingAccount}
-				pct={view.pct}
-				tip={view.tip}
-				dataSlot={`${provider}-usage-popover`}
-			>
-				<ProviderUsagePopoverContent
-					provider={provider}
-					title={usageProviderName(provider)}
-					view={view}
-					accountLimit={(profile) =>
-						accountLimit(provider, reports.u5, profile, reports.nowSec)
-					}
-					install={install}
-					refresh={refresh}
-					onAddAccount={() => setAddingAccount(true)}
-				/>
-			</UsageMeterPopover>
-			{addingAccount && (
-				<AccountsDialog
-					initialAddingProvider={provider}
-					returnFocusRef={trigger}
-					onClose={() => setAddingAccount(false)}
-				/>
-			)}
-		</>
+				title={usageProviderName(provider)}
+				view={view}
+				accountLimit={(profile) =>
+					accountLimit(provider, reports.u5, profile, reports.nowSec)
+				}
+				install={install}
+				refresh={refresh}
+				onAddAccount={() => onAddAccount(trigger.current)}
+			/>
+		</UsageMeterPopover>
 	);
 }

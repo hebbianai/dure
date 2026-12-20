@@ -5,12 +5,14 @@
 // lib/usage/providerUsageView builds it, usage/ProviderUsageReadout renders it.
 
 import { message as messageDialog } from "@tauri-apps/plugin-dialog";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import { ProviderUsagePopover } from "@/components/usage/ProviderUsagePopover";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { t } from "@/lib/i18n";
 import { claudeCollectorInstall } from "@/lib/ipc";
 import { usageProviders } from "@/lib/usage/accountUsageProfiles";
+import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import { useStore } from "@/store";
 
 export function UsageBadge() {
@@ -27,6 +29,10 @@ export function UsageBadge() {
 		checkWhenBehind,
 	} = useRecentUsage(accounts);
 	const [installing, setInstalling] = useState(false);
+	// The dialog outlives its ring, which goes with a provider's last account.
+	const [addingAccount, setAddingAccount] =
+		useState<UsageRefreshProvider | null>(null);
+	const addingFrom = useRef<HTMLButtonElement | null>(null);
 
 	const installCollector = () => {
 		setInstalling(true);
@@ -60,8 +66,20 @@ export function UsageBadge() {
 							onRefresh: () => void refresh(provider),
 							onShown: () => void checkWhenBehind([provider]),
 						}}
+						addingAccount={addingAccount !== null}
+						onAddAccount={(ring) => {
+							addingFrom.current = ring;
+							setAddingAccount(provider);
+						}}
 					/>
 				))}
+			{addingAccount && (
+				<AccountsDialog
+					initialAddingProvider={addingAccount}
+					returnFocusRef={addingFrom}
+					onClose={() => setAddingAccount(null)}
+				/>
+			)}
 		</div>
 	);
 }

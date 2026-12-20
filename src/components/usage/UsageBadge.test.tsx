@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -288,6 +289,26 @@ describe("UsageBadge", () => {
 			expect(useStore.getState().accounts).toEqual([]);
 		},
 	);
+
+	it("keeps the accounts dialog open when the provider's last account is removed in it", async () => {
+		mockUsage({});
+		seedAccounts([{ id: "acc-ag", provider: "antigravity", name: "agy-work" }]);
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(ANTIGRAVITY_METER));
+		// Settings → Stats & Usage has nothing about Antigravity to open.
+		expect(
+			screen.queryByRole("button", { name: t("usage.action.statsUsage") }),
+		).toBeNull();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("settings.accounts.add") }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		act(() => useStore.setState({ accounts: [] }));
+		expect(
+			document.querySelector(`[aria-label="${ANTIGRAVITY_METER}"]`),
+		).toBeNull();
+		expect(screen.getByRole("dialog")).toBe(dialog);
+	});
 
 	it.each([
 		["codex", CODEX_METER],
