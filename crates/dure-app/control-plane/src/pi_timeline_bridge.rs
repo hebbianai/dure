@@ -83,8 +83,8 @@ async fn attach_inner<S: AgentTimelineStore + 'static>(
     settings: &ProviderTurnSettings,
     service: Arc<AgentConversationService<S>>,
 ) -> Result<AttachedProviderConnection, Error> {
-    let (client, events) = PiSessionClient::connect(endpoint, cwd, binding).await?;
-    let client = client.with_patience(login.patience());
+    let (client, events) =
+        PiSessionClient::connect(endpoint, cwd, binding, login.patience()).await?;
     let state = client.state().await?;
     if let Some(model) = &settings.model {
         let actual = format!(
