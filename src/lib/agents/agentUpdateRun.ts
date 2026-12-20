@@ -137,8 +137,10 @@ const takenKey = ({ agentId, toVersion }: AgentUpdateCandidate) =>
 	`${agentId}\0${toVersion}`;
 /** When to ask each agent to end its background work: at once for one the
  * person wants asked; for one the run took by itself, 10 minutes after the
- * run first found it held so. Turns in between don't move that time, or an
- * agent its own monitor wakes every few minutes would never be asked. */
+ * run first found it held so, and never once the setting was turned off.
+ * Turns in between don't move that time, or an agent its own monitor wakes
+ * every few minutes would never be asked: a due ask waits until the agent
+ * rests. An agent taken anew starts without one. */
 const askAt = new Map<string, number>();
 const askDue = (agentId: string, now: number) =>
 	(askAt.get(agentId) ?? Number.POSITIVE_INFINITY) <= now;
@@ -205,18 +207,15 @@ const UNSENT_TEXT: AgentUpdateRowState = {
 	message: "",
 };
 
-/** Asks `row`'s agent to end its background work. One whose own turn runs by
- * now isn't asked: the backend then says what holds it. One with unsent text
- * says so here, as the backend names its background work first, and is asked
- * when the run next looks and finds its prompt free. */
+/** Asks `row`'s agent to end its background work. One with unsent text says
+ * so here, as the backend names its background work first, and is asked when
+ * the run next looks and finds its prompt free. */
 async function askToFinish(
 	deps: AgentUpdateDependencies,
 	row: AgentUpdateRow,
 ): Promise<void> {
 	const { agentId, sessionId, toVersion } = row;
-	const outcome = waitsForBackgroundWork(deps.host(agentId).resting)
-		? await deps.message(agentId, sessionId, finishUpText(row))
-		: "not_sent";
+	const outcome = await deps.message(agentId, sessionId, finishUpText(row));
 	if (outcome === "unsent_text") {
 		setRow(agentId, UNSENT_TEXT);
 		return;
@@ -230,23 +229,21 @@ async function askToFinish(
 	setRow(agentId, withAsk(deps, row, row.state));
 }
 
-/** The next agent to ask: one that is due and that the backend holds back
- * for its background work. One with unsent text, or refused for no known
- * reason, is asked later; any other due ask is done with. */
-function nextAsk(now: number): AgentUpdateRow | undefined {
+/** The next agent to ask: one that is due, that the backend holds back for
+ * its background work, and that its Host reads at rest by now. One whose
+ * Host reads a turn or a draft says so, and is asked once it rests. */
+function nextAsk(deps: AgentUpdateDependencies): AgentUpdateRow | undefined {
+	const now = deps.now();
 	for (const row of state.rows) {
-		const { agentId, state: rowState } = row;
-		const held = waitsForBackgroundWork(rowState);
-		if (held && row.scheduledWorkHolds && !askAt.has(agentId))
+		const { agentId } = row;
+		if (!waitsForBackgroundWork(row.state)) continue;
+		if (row.scheduledWorkHolds && !askAt.has(agentId))
 			askAt.set(agentId, now + AGENT_UPDATE_ASK_MS);
 		if (!askDue(agentId, now)) continue;
-		if (held) return row;
-		if (
-			rowState.kind !== "waiting" ||
-			(rowState.reason !== "trying_again" &&
-				rowState.reason !== "controller_input_pending")
-		)
-			askAt.delete(agentId);
+		const { resting } = deps.host(agentId);
+		if (waitsForBackgroundWork(resting)) return row;
+		if (resting.kind === "waiting")
+			setRow(agentId, withAsk(deps, row, resting));
 	}
 	return undefined;
 }
@@ -433,7 +430,7 @@ async function drive(): Promise<void> {
 			if (state.stoppedAt !== null) break;
 			const next = nextAgent(deps);
 			if (next === undefined) {
-				const toAsk = nextAsk(deps.now());
+				const toAsk = nextAsk(deps);
 				if (toAsk === undefined) break;
 				await askToFinish(deps, toAsk);
 				continue;
@@ -489,6 +486,7 @@ function take(
 	for (const agentId of fresh.keys()) {
 		heldBack.delete(agentId);
 		refusals.delete(agentId);
+		askAt.delete(agentId);
 	}
 	const listed = new Set(state.rows.map((row) => row.agentId));
 	if (fresh.size > 0) {
@@ -519,11 +517,11 @@ export function askAgentsToFinish(
 	candidates: readonly AgentUpdateCandidate[],
 	deps: AgentUpdateDependencies,
 ): void {
+	startAgentUpdate(candidates, deps);
 	for (const candidate of candidates) {
 		askAt.set(candidate.agentId, deps.now());
 		takenByItself.add(takenKey(candidate));
 	}
-	startAgentUpdate(candidates, deps);
 }
 
 /** The run takes agents on an older Dure by itself, each once per app
@@ -536,6 +534,10 @@ export function startAutomaticAgentUpdate(
 	deps: AgentUpdateDependencies,
 	all: boolean,
 ): void {
+	if (!all)
+		for (const { agentId, scheduledWorkHolds } of state.rows)
+			if (scheduledWorkHolds && !askDue(agentId, deps.now()))
+				askAt.set(agentId, Number.POSITIVE_INFINITY);
 	const asks = deps.asks();
 	const fresh = older.filter(
 		(candidate) =>
@@ -560,6 +562,7 @@ export function updateAgentNow(agentId: string): void {
 	if (row?.state.kind !== "waiting" || row.state.reason !== "scheduled_tasks")
 		return;
 	heldBack.delete(agentId);
+	askAt.delete(agentId);
 	setState({
 		...state,
 		rows: state.rows.map((one) =>
