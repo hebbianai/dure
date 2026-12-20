@@ -1,3 +1,4 @@
+import { sha256Hex } from "@/lib/platform/sha256";
 import { nearestExistingFolder } from "@/lib/files/existingFolder";
 import { homeDir } from "@/lib/ipc";
 
@@ -23,12 +24,6 @@ export async function shellReplacementFolder(
 export async function shellReplacementDigest(
 	parts: readonly string[],
 ): Promise<string> {
-	const encoded = new TextEncoder().encode(parts.join("\0"));
-	const bytes = new Uint8Array(
-		await globalThis.crypto.subtle.digest("SHA-256", encoded),
-	);
-	return [...bytes]
-		.slice(0, 16)
-		.map((value) => value.toString(16).padStart(2, "0"))
-		.join("");
+	const digest = await sha256Hex(new TextEncoder().encode(parts.join("\0")));
+	return digest.slice(0, 32);
 }

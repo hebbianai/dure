@@ -1,9 +1,17 @@
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { agentTitle } from "@/lib/agents/agentTitle";
+import {
+	conversationPresentationRevision,
+	subscribeConversationPresentation,
+} from "@/lib/agents/chat/conversationPresentationState";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import {
@@ -12,9 +20,10 @@ import {
 	type WorkConversationRow,
 	workConversationList,
 } from "@/lib/work/conversationList";
+import type { AppAgent } from "@/lib/work/directConversationView";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
-import type { Agent, Provider } from "@/types";
+import type { Agent } from "@/types";
 
 /** One of the app's agents in the list. */
 export interface WorkListAgent extends ListAgent {
@@ -34,26 +43,42 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 	const relations = useAgentRelations();
 	const needsPerson = useNeedsPerson();
 	const displayStates = useAgentAttention((state) => state.displayStates);
+	const activityTimes = useAgentsActivityAt(agents);
 	const chosen = useWorkConversationStore((state) => state.selected);
 	const list = useMemo(
 		() =>
 			workConversationList(
-				agents.map(
-					(agent): WorkListAgent => ({
+				agents.map((agent): WorkListAgent => {
+					const activityAt = activityTimes.get(agent.id);
+					return {
 						id: agent.id,
-						profile: agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE,
+						profile: backendProfileOf(agent),
 						managed: relations.managerOf(agent.id) !== undefined,
+						leads: relations.managedBy(agent.id).length > 0,
 						needsPerson: needsPerson.has(agent.id),
-						ended: displayStates[agent.id] === "exited",
+						session: sessionOf(displayStates[agent.id]),
+						...(activityAt === undefined ? {} : { activityAt }),
 						app: agent,
-					}),
-				),
+					};
+				}),
 				direct.rows,
 			),
-		[agents, relations, needsPerson, displayStates, direct.rows],
+		[agents, relations, needsPerson, displayStates, activityTimes, direct.rows],
 	);
 	const selected = list.rows.find((row) => row.key === chosen) ?? list.rows[0];
 	return { ...list, selected };
+}
+
+/** The backend that runs an agent, as a direct conversation's source names
+ * it. */
+function backendProfileOf(agent: Agent): string {
+	return agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
+}
+
+/** An agent this window can't reach, or hasn't yet, is not called ended. */
+function sessionOf(state: AgentDisplayState | undefined): ListAgent["session"] {
+	if (state === "exited") return "ended";
+	return state === undefined || state === "unknown" ? "unreached" : "live";
 }
 
 /** What a row calls its agent: the app's title for it, else the name its
@@ -71,17 +96,21 @@ export function useAgentProjectName(agent: Agent | undefined): string | undefine
 	);
 }
 
-/** The provider of each of the app's agents on the backend `profile`, by its
- * id there. */
-export function useBackendProviders(profile: string): ReadonlyMap<string, Provider> {
+/** The app's title and provider of each of its agents on the backend
+ * `profile`, by its id there. Re-renders when one of those titles changes. */
+export function useBackendAgents(profile: string): ReadonlyMap<string, AppAgent> {
 	const agents = useStore((state) => state.agents);
+	const there = useMemo(() => agents.filter((agent) => backendProfileOf(agent) === profile), [agents, profile]);
+	// A provider-reported title re-renders the reader, as useAgentTitle.
+	useSyncExternalStore(
+		subscribeConversationPresentation,
+		conversationPresentationRevision,
+		conversationPresentationRevision,
+	);
+	const titles = useStore(useShallow((state) => there.map((agent) => agentTitle(agent, state))));
 	return useMemo(
 		() =>
-			new Map(
-				agents.flatMap((agent): [string, Provider][] =>
-					(agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE) === profile ? [[agent.id, agent.provider]] : [],
-				),
-			),
-		[agents, profile],
+			new Map(there.map((agent, index): [string, AppAgent] => [agent.id, { provider: agent.provider, title: titles[index] }])),
+		[there, titles],
 	);
 }
