@@ -10,6 +10,7 @@ const NOW = 1_797_760_000_000;
 interface Row {
 	conversation: string;
 	atMs: number;
+	seq?: number;
 	unread?: number;
 	asking?: number;
 	kind?: string;
@@ -57,11 +58,11 @@ function backend(name: string, rows: Row[] = []) {
 				answer: {
 					answer: "recent",
 					with: {
-						items: page.map(({ conversation, atMs, unread = 0, asking, kind = "dm" }) => ({
+						items: page.map(({ conversation, atMs, seq = 1, unread = 0, asking, kind = "dm" }) => ({
 							conversation,
 							kind,
 							with: [{ principal: `prn-${conversation}`, kind: "agent", agentId: `agent-${conversation}`, name: conversation }],
-							newest: { seq: 1, atMs, author: `prn-${conversation}`, text: "hi", files: 0 },
+							newest: { seq, atMs, author: `prn-${conversation}`, text: "hi", files: 0 },
 							unread,
 							lastReadSeq: 0,
 							...(asking === undefined ? {} : { asking }),
@@ -228,6 +229,25 @@ describe("the conversations with the person's agents", () => {
 		await build.tell();
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["d", "c"]);
 		expect(build.queries).toHaveLength(2);
+		stop();
+	});
+
+	it("keep the time a message was first seen with when its server's clock runs ahead", async () => {
+		// Such a server's times are cut to now, so each read says a later one.
+		const build = backend("build", [{ conversation: "ahead", atMs: 100 }]);
+		const here = backend("local", [{ conversation: "a", atMs: 150 }]);
+		const { made } = list({ local: here, build });
+		made.setSources(sources("local", "build"));
+		const stop = made.watch();
+		await settle();
+		build.rows = [{ conversation: "ahead", atMs: 200 }];
+		await build.tell();
+		const seen = () => made.getState().rows.map((row) => [row.conversation, row.newest.atMs]);
+		expect(seen()).toEqual([["a", 150], ["ahead", 100]]);
+		// Another message has a time of its own.
+		build.rows = [{ conversation: "ahead", atMs: 300, seq: 2 }];
+		await build.tell();
+		expect(seen()).toEqual([["ahead", 300], ["a", 150]]);
 		stop();
 	});
 
