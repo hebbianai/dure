@@ -23,12 +23,12 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use dure_phone_hub::host::LOCAL_PROFILE;
-use dure_team::conversation::Range;
+use dure_team::conversation::{ConversationKind, Range};
 use dure_team::foreign::Foreign;
 use dure_team::frame::Cursor;
 use dure_team::home::HomeRefusal;
 use dure_team::host::{Answer, Command, Query, Refusal, Reply, MAX_PAGE_ITEMS};
-use dure_team::id::{OrgId, PrincipalId};
+use dure_team::id::{AgentRef, OrgId, PrincipalId, ResourceId};
 
 use super::backend_hub::{ask, PhoneHubRequests, ProfileBackend};
 use super::personal::{failed, PersonalOperation};
@@ -99,12 +99,13 @@ impl Backend {
     }
 }
 
-/// Why a server did not answer, as a window says it: its own storage or
-/// release, never this computer's.
+/// Why a server did not answer, as a window says it: its own storage, release
+/// or agent, never this computer's.
 fn server_failed(code: &str) -> TeamError {
     match failed(code, false).because {
         Some("storage") => TeamError::hosting("server_storage"),
         Some("update") => TeamError::hosting("server_update"),
+        Some("agent_unknown") => TeamError::hosting("server_agent_unknown"),
         _ => TeamError::unreachable(),
     }
 }
@@ -131,6 +132,10 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
             asked.limit = asked.limit.min(MAX_PAGE_ITEMS);
             Ok(json!(asked))
         }
+        PersonalOperation::Open => {
+            let agent: AgentRef = strictly(only(body, "agentId")?.clone())?;
+            Ok(json!({ "agentId": agent }))
+        }
         // A server's workspace is turned on or off on that server, and its
         // list of conversations names each agent itself.
         PersonalOperation::Status | PersonalOperation::Switch | PersonalOperation::Agents => {
@@ -154,9 +159,9 @@ fn only<'a>(body: &'a Value, name: &str) -> Result<&'a Value, TeamError> {
         .ok_or_else(TeamError::not_allowed)
 }
 
-/// `query` when it reads one conversation's messages, for a page no longer
-/// than [`shown_page`] takes. It also tells whether an answer arrived, by its
-/// client id.
+/// `query` when it reads the person's conversations with agents, or the
+/// messages of one, for a page no longer than [`shown_page`] takes. The
+/// messages also tell whether an answer arrived, by its client id.
 fn reading(query: Query) -> Result<Query, TeamError> {
     match query {
         Query::Timeline {
@@ -166,6 +171,15 @@ fn reading(query: Query) -> Result<Query, TeamError> {
         } if !matches!(range, Range::Unknown) => Ok(Query::Timeline {
             conversation,
             range,
+            limit: limit.min(MAX_PAGE_ITEMS),
+        }),
+        Query::Recent {
+            kinds,
+            after,
+            limit,
+        } if kinds == [ConversationKind::Dm] => Ok(Query::Recent {
+            kinds,
+            after,
             limit: limit.min(MAX_PAGE_ITEMS),
         }),
         _ => Err(TeamError::not_allowed()),
@@ -204,35 +218,33 @@ fn heard(
             personal.features.truncate(MOST_FEATURES);
             json!({ "personal": personal })
         }
-        _ => match said(answer)? {
-            Decided {
-                answer: Some(answer),
-                reply: None,
-                refused: None,
-                refused_at_home: None,
-            } => json!({ "answer": shown_page(operation, answer, reader)? }),
-            Decided {
-                answer: None,
-                reply: Some(reply),
-                refused: None,
-                refused_at_home: None,
-            } if operation == PersonalOperation::Command => {
-                json!({ "reply": shown_reply(reply, reader) })
+        _ => {
+            let Decided {
+                answer,
+                reply,
+                opened,
+                refused,
+                refused_at_home,
+            } = said(answer)?;
+            match (answer, reply, opened, refused, refused_at_home) {
+                (Some(answer), None, None, None, None) => {
+                    json!({ "answer": shown_page(operation, answer, reader)? })
+                }
+                (None, Some(reply), None, None, None)
+                    if operation == PersonalOperation::Command =>
+                {
+                    json!({ "reply": shown_reply(reply, reader) })
+                }
+                (None, None, Some(opened), None, None) if operation == PersonalOperation::Open => {
+                    json!(opened)
+                }
+                (None, None, None, Some(refusal), None) => {
+                    json!({ "refused": shown_refusal(refusal, reader)? })
+                }
+                (None, None, None, None, Some(refusal)) => json!({ "refusedAtHome": refusal }),
+                _ => return Err(TeamError::host_error()),
             }
-            Decided {
-                answer: None,
-                reply: None,
-                refused: Some(refusal),
-                refused_at_home: None,
-            } => json!({ "refused": shown_refusal(refusal, reader)? }),
-            Decided {
-                answer: None,
-                reply: None,
-                refused: None,
-                refused_at_home: Some(refusal),
-            } => json!({ "refusedAtHome": refusal }),
-            _ => return Err(TeamError::host_error()),
-        },
+        }
     };
     given["schemaVersion"] = json!(1);
     Ok(given)
@@ -284,11 +296,21 @@ const MOST_FEATURES: usize = 64;
 struct Decided {
     answer: Option<Answer>,
     reply: Option<Reply>,
+    #[serde(flatten)]
+    opened: Option<Opened>,
     refused: Option<Refusal>,
     refused_at_home: Option<HomeRefusal>,
 }
 
-/// A page of messages or of what happened, when that was asked for.
+/// The conversation an opening came to, and who the agent is in it.
+#[derive(Deserialize, Serialize)]
+struct Opened {
+    conversation: ResourceId,
+    principal: PrincipalId,
+}
+
+/// A page of conversations, of messages or of what happened, when that was
+/// asked for.
 fn shown_page(
     operation: PersonalOperation,
     answer: Answer,
@@ -302,6 +324,12 @@ fn shown_page(
                 reader.message(message);
             }
             Ok(Answer::Messages(page))
+        }
+        (PersonalOperation::Query, Answer::Recent(mut page))
+            if page.items.len() <= MAX_PAGE_ITEMS =>
+        {
+            reader.recent(&mut page);
+            Ok(Answer::Recent(page))
         }
         (PersonalOperation::Watch, Answer::Watched(mut watched))
             if watched.events.len() <= MAX_PAGE_ITEMS =>
@@ -357,6 +385,13 @@ mod tests {
         } })
     }
 
+    fn recent(kinds: &Value, limit: usize) -> Value {
+        json!({ "query": {
+            "read": "recent", "kinds": kinds, "limit": limit,
+            "after": { "atMs": 5, "conversation": "cnv-1" },
+        } })
+    }
+
     fn refused(operation: PersonalOperation, body: &Value) {
         assert_eq!(
             sent(operation, body),
@@ -370,6 +405,8 @@ mod tests {
         for (operation, body) in [
             (PersonalOperation::Status, json!({})),
             (PersonalOperation::Query, timeline(50)),
+            (PersonalOperation::Query, recent(&json!(["dm"]), 50)),
+            (PersonalOperation::Open, json!({ "agentId": "agent-1" })),
             (
                 PersonalOperation::Command,
                 json!({ "command": { "do": "mark_read", "conversation": "cnv-1", "seq": 8 } }),
@@ -397,6 +434,9 @@ mod tests {
             PersonalOperation::Agents,
             &json!({ "agents": ["agent-1"], "principals": [] }),
         );
+        for opening in [json!({}), json!({ "agentId": "agent-1", "managers": [] })] {
+            refused(PersonalOperation::Open, &opening);
+        }
         for command in [
             json!({ "do": "register_agent", "agent": "agent-1", "managers": [] }),
             json!({ "do": "open_dm", "with": "prn-agent", "via": "cnv-1" }),
@@ -423,6 +463,10 @@ mod tests {
             json!({ "read": "no_such_question" }),
         ] {
             refused(PersonalOperation::Query, &json!({ "query": query }));
+        }
+        // The list is of the person's own conversations with agents.
+        for kinds in [json!([]), json!(["channel"]), json!(["dm", "channel"])] {
+            refused(PersonalOperation::Query, &recent(&kinds, 50));
         }
     }
 
@@ -461,8 +505,10 @@ mod tests {
     /// A backend with longer pages would fill one this app takes for broken.
     #[test]
     fn no_longer_page_is_asked_for_than_is_taken() {
-        let query = sent(PersonalOperation::Query, &timeline(400)).expect("it goes");
-        assert_eq!(query["query"]["limit"], MAX_PAGE_ITEMS);
+        for asked in [timeline(400), recent(&json!(["dm"]), 400)] {
+            let query = sent(PersonalOperation::Query, &asked).expect("it goes");
+            assert_eq!(query["query"]["limit"], MAX_PAGE_ITEMS);
+        }
         let watch = sent(PersonalOperation::Watch, &json!({ "limit": 100 })).expect("it goes");
         assert_eq!(watch["limit"], MAX_PAGE_ITEMS);
     }
@@ -608,6 +654,7 @@ mod tests {
         for (code, because) in [
             ("team_storage_failed", Some("server_storage")),
             ("team_operation_unknown", Some("server_update")),
+            ("team_agent_unknown", Some("server_agent_unknown")),
             ("team_personal_off", None),
             ("team_switch_not_kept", None),
         ] {
@@ -630,6 +677,24 @@ mod tests {
             "schemaVersion": 1,
             "answer": { "answer": "messages", "with": { "messages": messages, "more": false } },
         })
+    }
+
+    fn list(rows: usize) -> Value {
+        let row = json!({
+            "conversation": "cnv-1", "kind": "dm", "unread": 1, "lastReadSeq": 3,
+            "with": [{ "principal": "prn-agent", "kind": "agent", "agentId": "agent-1",
+                "name": "Build\u{202e}er", "here": true }],
+            "newest": { "seq": 4, "atMs": NOW + 60_000, "author": "prn-agent",
+                "text": "Ready\u{202e}.", "files": 0 },
+        });
+        json!({ "schemaVersion": 1, "answer": { "answer": "recent", "with": {
+            "organizationId": "org-1", "kinds": ["dm"], "items": vec![row; rows],
+            "next": { "atMs": NOW + 60_000, "conversation": "cnv-1" },
+        } } })
+    }
+
+    fn opened() -> Value {
+        json!({ "schemaVersion": 1, "conversation": "cnv-1", "principal": "prn-agent" })
     }
 
     fn watched(events: Vec<Value>) -> Value {
@@ -662,6 +727,17 @@ mod tests {
         assert_eq!(shown["createdAtMs"], NOW);
     }
 
+    /// Where the next page starts goes back as that server wrote it.
+    #[test]
+    fn every_row_of_the_list_is_made_fit_to_show() {
+        let shown = hear(PersonalOperation::Query, list(1)).expect("it reads");
+        let page = &shown["answer"]["with"];
+        assert_eq!(page["items"][0]["with"][0]["name"], "Builder");
+        assert_eq!(page["items"][0]["newest"]["text"], "Ready.");
+        assert_eq!(page["items"][0]["newest"]["atMs"], NOW);
+        assert_eq!(page["next"]["atMs"], NOW + 60_000);
+    }
+
     /// The backend holds a watch until something comes.
     #[test]
     fn what_came_during_a_watch_keeps_its_time() {
@@ -690,6 +766,15 @@ mod tests {
                 page(vec![message(NOW, "Done."); MAX_PAGE_ITEMS + 1]),
             ),
             (PersonalOperation::Query, both),
+            (PersonalOperation::Query, list(MAX_PAGE_ITEMS + 1)),
+            (PersonalOperation::Watch, list(1)),
+            (PersonalOperation::Query, opened()),
+            (PersonalOperation::Command, opened()),
+            (PersonalOperation::Open, page(vec![])),
+            (
+                PersonalOperation::Open,
+                json!({ "schemaVersion": 1, "conversation": "cnv-1" }),
+            ),
             (
                 PersonalOperation::Query,
                 json!({ "schemaVersion": 1, "answer": { "answer": "granted", "with": [] } }),
@@ -724,6 +809,11 @@ mod tests {
                 json!({ "schemaVersion": 1, "refusedAtHome": "unknown_agent" }),
             ),
             (PersonalOperation::Watch, watched(vec![])),
+            (PersonalOperation::Open, opened()),
+            (
+                PersonalOperation::Open,
+                json!({ "schemaVersion": 1, "refusedAtHome": "unknown_agent" }),
+            ),
             (
                 PersonalOperation::Status,
                 json!({ "schemaVersion": 1, "personal": {

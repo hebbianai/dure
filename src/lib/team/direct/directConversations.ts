@@ -4,11 +4,13 @@
 // while a window shows the list, and holds no copy of its own beyond it.
 //
 // Nothing here runs on a timer while a backend is there: one watch is held
-// for each, and only while the list shows in a window somebody sees. One that can't be reached, or is
-// from before it kept what its agents say, is asked again with growing pauses.
+// for each, and only while the list shows in a window somebody sees. One that
+// can't be reached, or is from before it kept what its agents say, is asked
+// again with growing pauses.
 import { backendFeedRetryDelayMs } from "@/lib/agents/backendProfileFeedWatch";
-import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
+import type { OpenedConversation, WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import type { TeamRefused } from "@/lib/team/client/contract";
 import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
 import { spread } from "@/lib/team/client/pacing";
 import {
@@ -66,6 +68,8 @@ interface DirectWorkspace extends PersonalWorkspaceFacts {
 export interface DirectConversationsOptions {
 	status(profile: string): Promise<WorkspaceStatus>;
 	calls(profile: string, person: string): PersonalCalls;
+	/** Opens the person's conversation with one of that backend's agents. */
+	openWith(profile: string, agentId: string): Promise<OpenedConversation | TeamRefused>;
 	/** Where the person's answers to that backend's agents are kept until it
 	 * answers. */
 	kept(profile: string): KeptPosts;
@@ -85,7 +89,16 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 	let next: TeamRecentPlace | undefined;
 	let failures = 0;
 	/** What runs while the list shows; another each time it shows again. */
-	let run: { timer?: ReturnType<typeof setTimeout>; unwatch?: () => void; turn: Promise<void>; queued: boolean } | undefined;
+	let run:
+		| {
+				timer?: ReturnType<typeof setTimeout>;
+				unwatch?: () => void;
+				turn: Promise<void>;
+				queued: boolean;
+				/** How often its status was asked: only the last word counts. */
+				asked: number;
+		  }
+		| undefined;
 
 	const become = (to: DirectSourceState) => {
 		state = to;
@@ -109,10 +122,29 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		failures += 1;
 		become(as);
 	};
+	/** The client of the workspace the backend says it has. */
+	const enter = ({ organization, person }: PersonalWorkspaceFacts): DirectWorkspace => {
+		if (workspace?.organization === organization && workspace.person === person) return workspace;
+		// Another workspace than before: nothing read of that one is in it.
+		rows = [];
+		next = undefined;
+		const client = createPersonalTeamClient({ organization, person }, options.calls(profile, person), {
+			known: agents,
+			personName: options.personName,
+			kept: options.kept(profile),
+			onAway: () => retry("unreachable"),
+		});
+		workspace = { organization, person, client };
+		return workspace;
+	};
 	const open = async () => {
 		const mine = run;
+		if (!mine) return;
+		clearTimeout(mine.timer);
+		mine.asked += 1;
+		const turn = mine.asked;
 		const word = await options.status(profile);
-		if (!mine || mine !== run) return;
+		if (mine !== run || turn !== mine.asked) return;
 		if (word.says === "empty") {
 			workspace = undefined;
 			rows = [];
@@ -120,21 +152,9 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			return retry("ready");
 		}
 		if (word.says !== "open") return retry(word.says);
-		const { organization, person } = word.workspace;
-		if (workspace?.organization !== organization || workspace.person !== person) {
-			// Another workspace than before: nothing read of that one is in it.
-			rows = [];
-			next = undefined;
-			const client = createPersonalTeamClient(word.workspace, options.calls(profile, person), {
-				known: agents,
-				personName: options.personName,
-				kept: options.kept(profile),
-				onAway: () => retry("unreachable"),
-			});
-			workspace = { organization, person, client };
-		}
+		const { client, organization } = enter(word.workspace);
 		// It starts with a gap, so the list is read at once.
-		mine.unwatch = workspace.client.watch(organization, () => read());
+		mine.unwatch = client.watch(organization, () => read());
 	};
 	const ask = async (after?: TeamRecentPlace) => {
 		const mine = run;
@@ -185,7 +205,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 	};
 	return {
 		start() {
-			run = { turn: Promise.resolve(), queued: false };
+			run = { turn: Promise.resolve(), queued: false, asked: 0 };
 			if (state !== "ready") become("reading");
 			void open();
 		},
@@ -209,8 +229,16 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			});
 			await mine.turn;
 		},
-		read: () => ({ state, rows, next: state === "ready" ? next : undefined }),
+		read: () => ({ state, rows, more: state === "ready" && next !== undefined }),
 		workspace: () => workspace,
+		/** Asks for the workspace now, when there was none: the backend makes it
+		 * with the first conversation. */
+		async reach() {
+			if (workspace) return;
+			if (run) return open();
+			const word = await options.status(profile);
+			if (word.says === "open") enter(word.workspace);
+		},
 	};
 }
 
@@ -245,15 +273,12 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 				}),
 			);
 		});
-		// A backend with more may still hold one that belongs above an older
-		// row of another's, so those wait until it was read that far.
-		const readDownTo = Math.max(...held.map(({ next }) => next?.atMs ?? Number.NEGATIVE_INFINITY));
 		state = {
-			rows: rows.filter((row) => row.newest.atMs >= readDownTo).sort((a, b) => b.newest.atMs - a.newest.atMs),
+			rows: rows.sort((a, b) => b.newest.atMs - a.newest.atMs),
 			unread: rows.reduce((all, row) => all + row.unread, 0),
 			asking: rows.reduce((all, row) => all + (row.asking ?? 0), 0),
 			sources: held.map(({ source, state: is }) => ({ ...source, state: is })),
-			more: held.some(({ next }) => next !== undefined),
+			more: held.some(({ more }) => more),
 		};
 		for (const listener of listeners) listener();
 	};
@@ -322,6 +347,14 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		},
 		/** The workspace a backend's conversations are in, once it was reached. */
 		workspaceOf: (profile: string): DirectWorkspace | undefined => lists.get(profile)?.list.workspace(),
+		/** The person's conversation with an agent, for them to write first: the
+		 * same one each time, or why there is none. Once it resolves,
+		 * `workspaceOf` has its client. */
+		async openWith(profile: string, agentId: string): Promise<OpenedConversation | TeamRefused> {
+			const opened = await options.openWith(profile, agentId);
+			if (!("refused" in opened)) await lists.get(profile)?.list.reach();
+			return opened;
+		},
 		/** Lets go of an answer that did not go out, and gives it back for the
 		 * box: its words, and the message it answers. */
 		takeBack(profile: string, clientId: string): KeptPost | undefined {

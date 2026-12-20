@@ -24,6 +24,10 @@ function backend(name: string, rows: Row[] = []) {
 		down: false,
 		says: { says: "open", workspace: { organization: `org-${name}`, person: `prn-me-${name}` } } as WorkspaceStatus,
 		status: vi.fn(async (): Promise<WorkspaceStatus> => (there.down ? { says: "unreachable" } : there.says)),
+		/** The time here, when this backend's clock runs ahead: a message is
+		 * shown with no later one, and the next page's place keeps its own. */
+		shownBy: Number.POSITIVE_INFINITY,
+		open: vi.fn<DirectConversationsOptions["openWith"]>(),
 		queries: [] as Record<string, unknown>[],
 		held: 0,
 		calls: undefined as unknown as PersonalCalls,
@@ -62,7 +66,7 @@ function backend(name: string, rows: Row[] = []) {
 							conversation,
 							kind,
 							with: [{ principal: `prn-${conversation}`, kind: "agent", agentId: `agent-${conversation}`, name: conversation }],
-							newest: { seq, atMs, author: `prn-${conversation}`, text: "hi", files: 0 },
+							newest: { seq, atMs: Math.min(atMs, there.shownBy), author: `prn-${conversation}`, text: "hi", files: 0 },
 							unread,
 							lastReadSeq: 0,
 							...(asking === undefined ? {} : { asking }),
@@ -108,6 +112,7 @@ function list(backends: Record<string, Backend>, extra: Partial<DirectConversati
 	const made = createDirectConversations({
 		status: (profile) => backends[profile].status(),
 		calls: (profile) => backends[profile].calls,
+		openWith: (profile, agentId) => backends[profile].open(profile, agentId),
 		kept: (profile) => keepers.get(profile) ?? keeper(),
 		personName: "You",
 		shown,
@@ -247,6 +252,87 @@ describe("the conversations with the person's agents", () => {
 		await vi.advanceTimersByTimeAsync(5 * 60_000);
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["a"]);
 		stop();
+	});
+
+	it("stay in sight when their server's clock runs ahead and they fill more than a page", async () => {
+		const ahead = NOW + 3_600_000;
+		const build = backend(
+			"build",
+			Array.from({ length: 60 }, (_, at) => ({ conversation: `c${at}`, atMs: ahead - at })),
+		);
+		build.shownBy = NOW;
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.getState().rows).toHaveLength(50);
+		await made.more();
+		expect(made.getState().rows).toHaveLength(60);
+		stop();
+	});
+
+	it("of one backend are in sight whatever another still has to read", async () => {
+		const here = backend("local", [{ conversation: "old", atMs: 1, unread: 1 }]);
+		const build = backend(
+			"build",
+			Array.from({ length: 60 }, (_, at) => ({ conversation: `c${at}`, atMs: 1_000 - at })),
+		);
+		// A page this build can show nothing of, with more after it.
+		const odd = backend(
+			"odd",
+			Array.from({ length: 60 }, (_, at) => ({ conversation: `o${at}`, atMs: 2_000 - at, kind: "from_later" })),
+		);
+		const { made } = list({ local: here, build, odd });
+		made.setSources(sources("local", "build", "odd"));
+		const stop = made.watch();
+		await settle();
+		const { rows, unread, more } = made.getState();
+		expect({ rows: rows.length, unread, more }).toEqual({ rows: 51, unread: 1, more: true });
+		expect(rows[50].conversation).toBe("old");
+		stop();
+	});
+
+	it("begin with an agent on a server that had none, whose workspace is there at once", async () => {
+		const build = backend("build");
+		const open = build.says;
+		build.says = { says: "empty" };
+		build.open.mockImplementation(async () => {
+			build.says = open;
+			return { conversation: "new", principal: "prn-new" };
+		});
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.workspaceOf("build")).toBeUndefined();
+		expect(await made.openWith("build", "agent-1")).toEqual({ conversation: "new", principal: "prn-new" });
+		expect(build.open).toHaveBeenCalledWith("build", "agent-1");
+		expect(made.workspaceOf("build")).toMatchObject({ organization: "org-build", person: "prn-me-build" });
+		// The try that was waiting for its turn is not made beside it.
+		await vi.advanceTimersByTimeAsync(5 * 60_000);
+		expect(build.status).toHaveBeenCalledTimes(2);
+		stop();
+	});
+
+	it("can be begun while no list shows, and nothing is watched for it", async () => {
+		const build = backend("build");
+		build.open.mockResolvedValue({ conversation: "new", principal: "prn-new" });
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		await made.openWith("build", "agent-1");
+		expect(made.workspaceOf("build")).toMatchObject({ organization: "org-build" });
+		await settle();
+		expect(build.held).toBe(0);
+	});
+
+	it("say why one could not be begun, and ask that server nothing more for it", async () => {
+		const build = backend("build");
+		const refused = { refused: { reason: "hosting.server_agent_unknown" } };
+		build.open.mockResolvedValue(refused);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		expect(await made.openWith("build", "agent-1")).toEqual(refused);
+		expect(build.status).not.toHaveBeenCalled();
 	});
 
 	it("keep the time a message was first seen with when its server's clock runs ahead", async () => {
@@ -397,9 +483,7 @@ describe("the conversations with the person's agents", () => {
 		made.setSources(sources("local", "build"));
 		const stop = made.watch();
 		await settle();
-		// What is older than the last row read of a backend with more waits: a
-		// row of another backend must not stand where one still to come belongs.
-		expect(made.getState().rows).toHaveLength(50);
+		expect(made.getState().rows).toHaveLength(51);
 		expect(made.getState().more).toBe(true);
 		await made.more();
 		expect(made.getState().rows).toHaveLength(71);

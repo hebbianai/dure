@@ -3,8 +3,14 @@
 // connection this app has to it.
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { askWorkspace, personalCalls, workspaceCalls } from "@/lib/ipc/personalWorkspace";
-import { readTeamError } from "@/lib/team/client/contract";
-import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
+import { readTeamError, type TeamRefused } from "@/lib/team/client/contract";
+import {
+	type PersonalCalls,
+	type PersonalWorkspaceFacts,
+	reached,
+	UNREADABLE,
+} from "@/lib/team/client/personalTeamClient";
+import type { ConversationId, PrincipalId } from "@/lib/team/teamModel";
 
 /** What a backend lists once it keeps what its agents say to the person and
  * lists it: before that, none of it is asked for. */
@@ -44,6 +50,21 @@ export async function backendWorkspace(profile: string): Promise<WorkspaceStatus
 		return { says: "open", workspace: { organization: organizationId, person } };
 	return { says: personal?.unavailable ? "unreachable" : "empty" };
 }
+
+/** The person's conversation with an agent, and who the agent is in it. */
+export interface OpenedConversation {
+	conversation: ConversationId;
+	principal: PrincipalId;
+}
+
+/** The person's conversation with one of that backend's agents, by its id
+ * there: the same one each time. A backend without a workspace makes it. */
+export const openBackendConversation = (profile: string, agentId: string): Promise<OpenedConversation | TeamRefused> =>
+	reached(
+		() => askWorkspace({ profile }, "open", { agentId }),
+		({ conversation, principal }) =>
+			typeof conversation === "string" && typeof principal === "string" ? { conversation, principal } : UNREADABLE,
+	);
 
 /** The requests of `PersonalCalls` to the backend behind `profile`, where the
  * person is `person`. A server is not asked which agents it runs: each row of

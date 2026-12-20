@@ -10,7 +10,7 @@ import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/pe
 import { settleWithin } from "@/lib/scheduling/settleWithin";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 
-type Operation = "status" | "switch" | "query" | "command" | "watch" | "agents";
+type Operation = "status" | "switch" | "query" | "command" | "watch" | "agents" | "open";
 
 /** A backend, by its profile, with who the person is on a server's once
  * known. Each request names one, this computer's as well: the command refuses

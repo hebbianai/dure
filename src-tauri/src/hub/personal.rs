@@ -28,6 +28,8 @@ pub enum PersonalOperation {
     Command,
     Watch,
     Agents,
+    /// The person's conversation with one agent, for them to write first.
+    Open,
 }
 
 impl PersonalOperation {
@@ -39,6 +41,7 @@ impl PersonalOperation {
             Self::Command => "team.personal_command",
             Self::Watch => "team.personal_watch",
             Self::Agents => "team.personal_agents",
+            Self::Open => "team.personal_open",
         }
     }
 }
@@ -90,6 +93,7 @@ pub(super) fn failed(code: &str, turning_off: bool) -> TeamError {
         "team_storage_failed" | "team_personal_unavailable" => TeamError::hosting("storage"),
         "team_switch_not_kept" if turning_off => TeamError::hosting("personal_switch_off"),
         "team_switch_not_kept" => TeamError::hosting("switch"),
+        "team_agent_unknown" => TeamError::hosting("agent_unknown"),
         "team_operation_unknown"
         | "team_request_invalid"
         | "backend_transport_operation_unsupported"
@@ -114,6 +118,7 @@ mod tests {
             PersonalOperation::Command,
             PersonalOperation::Watch,
             PersonalOperation::Agents,
+            PersonalOperation::Open,
         ];
         for operation in operations {
             let name = operation.name();
@@ -144,6 +149,7 @@ mod tests {
             Some("personal_switch_off")
         );
         assert_eq!(because("team_switch_not_kept"), Some("switch"));
+        assert_eq!(because("team_agent_unknown"), Some("agent_unknown"));
         assert_eq!(failed("team_not_hosted", false), TeamError::unreachable());
     }
 }

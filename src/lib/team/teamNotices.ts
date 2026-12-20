@@ -103,8 +103,10 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	// What a server of the person's could not do (#2825).
 	["hosting.server_storage", "team.notice.serverStorage"],
 	["hosting.server_update", "team.notice.serverUpdate"],
+	["hosting.server_agent_unknown", "team.notice.serverAgentUnknown"],
 	// What this computer's backend, as the home of its agents, would not do.
 	["home.unknown_agent", "team.notice.agentUnknown"],
+	["hosting.agent_unknown", "team.notice.agentUnknown"],
 	["not_founded", "team.notice.notFounded"],
 	["founding_unsettled", "team.notice.foundingUnsettled"],
 ]);

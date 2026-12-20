@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { backendCalls, backendWorkspace } from "@/lib/ipc/backendWorkspace";
+import { backendCalls, backendWorkspace, openBackendConversation } from "@/lib/ipc/backendWorkspace";
+import { noticeKey } from "@/lib/team/teamNotices";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -74,6 +75,29 @@ describe("a server's workspace", () => {
 		mocks.invoke.mockResolvedValue({});
 		await backendCalls("ssh-build", "prn-me").watch(undefined, 100);
 		expect(mocks.invoke.mock.calls[0]?.[1]).toMatchObject({ body: { limit: 50 } });
+	});
+
+	it("opens the person's conversation with an agent there, by the agent's id on that server", async () => {
+		mocks.invoke.mockResolvedValue({ schemaVersion: 1, conversation: "cnv-1", principal: "prn-agent" });
+		expect(await openBackendConversation("ssh-build", "agent-1")).toEqual({
+			conversation: "cnv-1",
+			principal: "prn-agent",
+		});
+		expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("hub_personal", {
+			backend: { profile: "ssh-build" },
+			operation: "open",
+			body: { agentId: "agent-1" },
+		});
+	});
+
+	it("says why an agent's conversation could not be opened", async () => {
+		mocks.invoke.mockRejectedValue({ code: "team_hosting_failed", because: "server_agent_unknown" });
+		const gone = await openBackendConversation("ssh-build", "agent-1");
+		expect(gone).toEqual({ refused: { reason: "hosting.server_agent_unknown" } });
+		expect(noticeKey("hosting.server_agent_unknown")).toBe("team.notice.serverAgentUnknown");
+		expect(noticeKey("hosting.agent_unknown")).toBe("team.notice.agentUnknown");
+		mocks.invoke.mockResolvedValue({ schemaVersion: 1, conversation: "cnv-1" });
+		expect(await openBackendConversation("ssh-build", "agent-1")).toEqual({ refused: { reason: "unreadable" } });
 	});
 
 	it("is told who the person is there with every request", async () => {

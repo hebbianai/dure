@@ -80,7 +80,7 @@ const MOST_ASKED = 512;
 const RESTART_MS = 1_000;
 const MAX_RESTART_MS = 30_000;
 
-const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
+export const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
 const ELSEWHERE: TeamRefused = { refused: { reason: "unknown_organization" } };
 /** What a personal workspace has no use for: nothing is kept unsent, signed
  * or taken down there. */
@@ -92,7 +92,7 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 		: undefined;
 
 /** A request's answer read by `read`, its refusal, or why it got none. */
-async function reached<T>(
+export async function reached<T>(
 	request: () => Promise<unknown>,
 	read: (answered: Record<string, unknown>) => T | TeamRefused,
 ): Promise<T | TeamRefused> {

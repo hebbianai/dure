@@ -3,7 +3,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { noticeProfiles } from "@/lib/agents/agentNoticeFeed";
 import { t } from "@/lib/i18n";
-import { backendCalls, backendWorkspace } from "@/lib/ipc/backendWorkspace";
+import { backendCalls, backendWorkspace, openBackendConversation } from "@/lib/ipc/backendWorkspace";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import {
 	createDirectConversations,
@@ -21,6 +21,7 @@ export function directConversations(): DirectConversations {
 	made ??= createDirectConversations({
 		status: backendWorkspace,
 		calls: backendCalls,
+		openWith: openBackendConversation,
 		kept: keptPostsOf,
 		personName: t("team.personal.you"),
 		shown: rememberServer,
