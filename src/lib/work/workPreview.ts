@@ -1,17 +1,19 @@
-// The new Work screen (#2651) is off in 0.2.x (#2863): this one value turns
-// it on in an installed app, until 0.3.0 makes it the only Work screen and
-// this file goes with the old one.
+// The new Work screen (#2651) is on from 0.3.0 (#2863). For one version this
+// value is the way back to the old one, until 0.3.1 removes it and this file
+// with it. "on", as 0.2.x kept it, stays on.
 import { useSyncExternalStore } from "react";
 
 const KEY = "dure-preview-work";
 
 const listeners = new Set<() => void>();
 
+const OFF = "off";
+
 function read(): boolean {
 	try {
-		return globalThis.localStorage?.getItem(KEY) === "on";
+		return globalThis.localStorage?.getItem(KEY) !== OFF;
 	} catch {
-		return false;
+		return true;
 	}
 }
 
@@ -49,12 +51,12 @@ export function useWorkPreview(): boolean {
 	return useSyncExternalStore(subscribe, workPreviewOn);
 }
 
-/** Turns the new screen on or off in every window of this app; returns
- * whether it is on now. */
+/** Turns the new screen off or on again in every window of this app;
+ * returns whether it is on now. */
 export function turnWorkPreview(): boolean {
 	try {
-		if (read()) globalThis.localStorage?.removeItem(KEY);
-		else globalThis.localStorage?.setItem(KEY, "on");
+		if (read()) globalThis.localStorage?.setItem(KEY, OFF);
+		else globalThis.localStorage?.removeItem(KEY);
 	} catch {
 		// Kept nowhere: it stays as it was.
 	}
