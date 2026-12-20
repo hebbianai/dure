@@ -72,10 +72,9 @@ export function ToolbarControl({
 	label: string;
 	/** Always-visible glyph; size it explicitly (size-3.5 is the bar norm). */
 	icon: React.ReactNode;
-	/** Status signal (an account switch or a view change under way) — unlike
-	 * the detail, it NEVER folds: change is first-class information, and
-	 * folding the pane's change counters away in a narrow bar hid real state
-	 * (2026-08-31). */
+	/** Visible words that, unlike the detail, NEVER fold, such as an account
+	 * switch under way: state is first-class information, and folding the
+	 * pane's change counters away in a narrow bar hid real state (2026-08-31). */
 	status?: React.ReactNode;
 	/** Richer tooltip text when the visible detail needs more context. */
 	title?: string;
