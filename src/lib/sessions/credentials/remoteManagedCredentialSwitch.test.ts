@@ -66,11 +66,27 @@ import {
 import { useStore } from "@/store";
 import { dockviewRegistry } from "@/lib/workspace/dock/dockRegistry";
 import { agentFixture, stopFenceFixture } from "@/test/agentFixtures";
+import rehostCommandVector from "../../../../src-tauri/testdata/remote-hmux-managed-rehost-command-v1.json";
 
 const sourceFence = stopFenceFixture({
 	hostInstanceId: "host-generation-1",
 	terminalEpoch: "terminal-generation-1",
 });
+
+/** The request as remoteHmuxManagedRehost forwards it, without the target's
+ * schema version, has only fields the app's remote rehost command takes: it
+ * refuses any field the request vector it shares with Rust lacks. */
+function expectFieldsTheRehostCommandAccepts(request: object | undefined) {
+	expect(request).toBeDefined();
+	const fields = request as Record<string, unknown> & {
+		target: Record<string, unknown>;
+	};
+	const { schemaVersion: _schemaVersion, ...target } = fields.target;
+	const unknown = (sent: object, accepted: object) =>
+		Object.keys(sent).filter((key) => !(key in accepted));
+	expect(unknown(fields, rehostCommandVector)).toEqual([]);
+	expect(unknown(target, rehostCommandVector.target)).toEqual([]);
+}
 
 function mountAgentPane(id = "agent:agent-1", component = "agent") {
 	const panel = {
@@ -337,10 +353,7 @@ describe("remote managed credential switch", () => {
 				sourceFence,
 				sourceSessionId: "session-source",
 			});
-			if (kind === "build")
-				expect(mocks.rehost.mock.calls[0]?.[0].sourceOwnerId).toBe(
-					`window:main:desktop:desktop-1:pane:${panelId}`,
-				);
+			expectFieldsTheRehostCommandAccepts(mocks.rehost.mock.calls[0]?.[0]);
 			expect(dockviewRegistry.get("desktop-1")?.getPanel(panelId)).toBe(pane);
 			expect(mocks.updateParameters).not.toHaveBeenCalled();
 		},
@@ -408,7 +421,7 @@ describe("remote managed credential switch", () => {
 		},
 	);
 
-	it("retains headless build rehost without inventing a mounted pane owner", async () => {
+	it("sends a headless build rehost in fields the remote command accepts", async () => {
 		dockviewRegistry.clear();
 		mocks.rehost.mockResolvedValueOnce({
 			...replacementReceipt(),
@@ -416,7 +429,7 @@ describe("remote managed credential switch", () => {
 		});
 		await requestRemoteManagedBuildRehost("agent-1");
 		expect(mocks.rehost).toHaveBeenCalledOnce();
-		expect(mocks.rehost.mock.calls[0]?.[0]).not.toHaveProperty("sourceOwnerId");
+		expectFieldsTheRehostCommandAccepts(mocks.rehost.mock.calls[0]?.[0]);
 	});
 
 	it("commits an accepted native result without overwriting a pane changed during dispatch", async () => {
@@ -609,9 +622,9 @@ describe("remote managed credential switch", () => {
 				sourceFence,
 				targetCredentialId: "credential-source",
 				targetCredentialProfileDirectory: ".dure/accounts/codex-source",
-				sourceOwnerId: "window:main:desktop:desktop-1:pane:agent:agent-1",
 			}),
 		);
+		expectFieldsTheRehostCommandAccepts(mocks.rehost.mock.calls[0]?.[0]);
 		expect(mocks.preflight).not.toHaveBeenCalled();
 		expect(useStore.getState().agents[0]).toMatchObject({
 			sessionId: "session-replacement",
@@ -625,7 +638,7 @@ describe("remote managed credential switch", () => {
 		});
 	});
 
-	it("quiesces the initiating pane for a confirmed legacy remote first hop", async () => {
+	it("sends a confirmed remote first hop's build from its pane, in fields the remote command accepts", async () => {
 		mocks.rehost.mockResolvedValueOnce({
 			...replacementReceipt(),
 			launchReference: "codex-source",
@@ -636,11 +649,9 @@ describe("remote managed credential switch", () => {
 		});
 
 		expect(mocks.rehost).toHaveBeenCalledWith(
-			expect.objectContaining({
-				sourceOwnerId: "window:main:desktop:desktop-1:pane:agent:agent-1",
-				expectedTargetBuildId: "build-confirmed",
-			}),
+			expect.objectContaining({ expectedTargetBuildId: "build-confirmed" }),
 		);
+		expectFieldsTheRehostCommandAccepts(mocks.rehost.mock.calls[0]?.[0]);
 	});
 
 	it("preflights before one exact remote journaled rehost and commits its receipt", async () => {

@@ -1,9 +1,7 @@
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
 import { requireIndependentProviderConversationInputForAgent } from "@/lib/agents/providerConversationInputAuthority";
 import { remoteAccountDir } from "@/lib/agents/providers";
 import { preflightRemoteAccountLaunch } from "@/lib/agents/remoteAccountOverlay";
-import { hmuxPaneOwnerId } from "@/lib/hmux/hmuxPaneRetirement";
 import {
 	planRemoteHmuxCatalogTarget,
 	type RemoteHmuxCatalogTargetV1,
@@ -390,20 +388,9 @@ async function requestRemoteManagedRehost(
 		const freshSourceGuard = conversationId
 			? undefined
 			: freshRemoteSourceGuard(currentAgent, sourceBinding, sourcePaneHealthId);
-		revalidateAgentPaneSelection(selection);
 		// A new pane-scoped command retains its recipient across preflight. An
 		// accepted journal receipt above needs no surviving presentation.
-		const sourcePane =
-			purpose === "build_rehost"
-				? mountedSourcePane(agent.id, selectedPanelId)
-				: undefined;
-		const sourceOwnerId = sourcePane
-			? hmuxPaneOwnerId(
-					getCurrentWebviewWindow().label,
-					sourcePane.desktopId,
-					sourcePane.panelId,
-				)
-			: undefined;
+		revalidateAgentPaneSelection(selection);
 		try {
 			receipt = await remoteHmuxManagedRehost({
 				...reconcileRequest,
@@ -414,7 +401,6 @@ async function requestRemoteManagedRehost(
 				initialColumns: REMOTE_REHOST_COLUMNS,
 				terminalEnvironment: currentAgent.terminalEnv ?? {},
 				...(expectedTargetBuildId ? { expectedTargetBuildId } : {}),
-				...(sourceOwnerId ? { sourceOwnerId } : {}),
 				...(targetCredentialId && targetCredentialProfileDirectory
 					? {
 							targetCredentialId,
