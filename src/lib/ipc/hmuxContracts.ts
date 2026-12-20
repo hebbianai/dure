@@ -306,16 +306,6 @@ export type HmuxManagedRehostResolution =
 			source: { sessionId: string; workspaceId: string };
 	  };
 
-/** Host-validated final fence for an unattended managed replacement. The
- * source stop fence owns the terminal generation; these fields prove that the
- * provider remained idle and fully observed inside that generation. */
-export interface HmuxManagedIdleReplacementGuardV1 {
-	runtimeRevision: string;
-	outputSequence: string;
-	providerId: Provider;
-	conversationId: string;
-}
-
 /** The session that holds a conversation's one writer claim in Hmux. */
 export interface HmuxConversationWriter {
 	readonly sessionId: string;

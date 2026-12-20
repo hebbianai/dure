@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
+import { WorkMain } from "@/components/work/WorkMain";
 import {
 	NativeAgentToolbar,
 	type NativeAgentToolbarRuntime,
@@ -15,6 +16,8 @@ import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import { setLang } from "@/lib/i18n";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
+import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { useStore } from "@/store";
 import {
 	managedAgentFixture,
@@ -28,13 +31,16 @@ import "@/index.css";
 // Conversation view, with the pane's launch pills. Scenes: the terminal
 // shown (`terminal`), the Conversation with no, a few or many turns, a
 // narrow pane, and a change that waits for the turn to end (`pending`),
-// also in a narrow pane.
+// also in a narrow pane. `work` and `work-pending` show the same agent in the
+// Work view, whose composer has the pills its pane publishes.
 const scene = new URLSearchParams(location.search).get("scene") ?? "few";
 const sessionId = "fixture-session";
 const workspaceId = "fixture-workspace";
 const terminalEpoch = "fixture-epoch";
 const conversationId = "fixture-conversation";
-const working = scene.startsWith("pending");
+const working = scene.includes("pending");
+const workView = scene.startsWith("work");
+const paneId = "agent:fixture-agent";
 
 const models: readonly ObservedProviderModelV1[] = [
 	{ value: "opus", displayName: "Opus 5.5", isDefault: true },
@@ -71,6 +77,7 @@ const binding = managedBindingFixture({
 const agent: Agent = managedAgentFixture({
 	id: "fixture-agent",
 	name: "release-walkthrough",
+	displayName: "Release walkthrough",
 	provider: "claude",
 	sessionId,
 	runtimeBinding: binding,
@@ -160,6 +167,18 @@ useStore.setState({
 		hiddenToolbarControls: [],
 	},
 	agents: [agent],
+	activeSpaceId: "fixture-space",
+	spaces: [{ id: "fixture-space", name: "Release" }] as never,
+	layouts: {
+		"fixture-space": {
+			panels: {
+				[paneId]: {
+					contentComponent: "agent",
+					params: { agentRef: { agentId: agent.id } },
+				},
+			},
+		},
+	} as never,
 	projects: [
 		{
 			id: agent.projectId,
@@ -259,7 +278,7 @@ function Pane() {
 			<div className="relative min-h-0 flex-1">
 				<NativeAgentResponseView
 					agent={shown}
-					paneId="agent:fixture-agent"
+					paneId={paneId}
 					launchSelection={launchSelection}
 					setView={runtime.view.setView}
 				>
@@ -275,4 +294,23 @@ function Pane() {
 	);
 }
 
-createRoot(document.getElementById("root") as HTMLElement).render(<Pane />);
+// The Work view shows the agent its pane holds, with the pills the pane
+// publishes.
+function Work() {
+	return (
+		<div
+			className="flex flex-col overflow-hidden bg-background text-foreground"
+			style={{ height: "100%", width: "100%" }}
+		>
+			<WorkMain />
+		</div>
+	);
+}
+
+if (workView) {
+	publishAgentSessionLaunchSelection(paneId, launchSelection);
+	useWorkViewStore.getState().select(agent.id);
+}
+createRoot(document.getElementById("root") as HTMLElement).render(
+	workView ? <Work /> : <Pane />,
+);

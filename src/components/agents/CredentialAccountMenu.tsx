@@ -33,15 +33,19 @@ type MenuRow = Omit<AccountChoice, "id"> & { id: string | null };
 
 /** The status line of a login a backend observed, when its windows say
  * nothing: signed out, or nothing known yet. While the backend is still
- * observing (`checking`), a row it has not answered for says so. */
+ * observing (`checking`), a row it has not answered for says so. A row of
+ * this computer (`localUsage`) takes only "signed out" from the reading
+ * (#2658): its numbers are this computer's, and a login nobody could check
+ * shows what was known. */
 function loginStatus(
 	row: MenuRow,
 	limit: AccountMenuLimit | null,
 	checking: boolean,
+	localUsage: boolean,
 ): string | undefined {
 	if (row.id === null) return undefined;
 	if (row.reading?.signedIn === false) return t("agents.status.signedOut");
-	if (row.reading)
+	if (row.reading && !localUsage)
 		return accountMenuLimitDescription(limit) === ""
 			? t("usage.account.notCheckedYet")
 			: undefined;
@@ -49,9 +53,10 @@ function loginStatus(
 }
 
 /** One account menu for pane and shared conversations. Runtime changes remain
- * with the caller. A row a backend observed shows that reading, and always a
- * status line; any other row's usage comes from this computer's collector,
- * when `localUsage`. `addLogin` is the command that adds a login where the
+ * with the caller. A row a remote backend observed shows that reading, and
+ * always a status line; with `localUsage`, every row's usage comes from this
+ * computer's collector, and a reading only says whether its login is signed
+ * out. `addLogin` is the command that adds a login where the
  * rows' logins live: offered when there are none, and under them when every
  * one is signed out. */
 export function CredentialAccountMenu({
@@ -110,7 +115,7 @@ export function CredentialAccountMenu({
 	const limit = (account: MenuRow) => {
 		const nowSec = Date.now() / 1000;
 		return accountMenuLimit(
-			account.reading
+			account.reading && !localUsage
 				? registeredLoginMeter(account.reading.usage, nowSec)
 				: usage
 					? providerAccountMeter(
@@ -196,7 +201,7 @@ export function CredentialAccountMenu({
 							label={named.name}
 							secondary={named.id}
 							limit={rowLimit}
-							detail={loginStatus(account, rowLimit, checking)}
+							detail={loginStatus(account, rowLimit, checking, localUsage)}
 						/>
 						{followsGlobal && currentAccountId === account.id && (
 							<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">

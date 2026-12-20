@@ -79,6 +79,9 @@ export interface AgentUpdateCandidate {
 	name: string;
 	/** The release the agent's Host runs, as a person knows it. */
 	fromVersion: string;
+	/** The release a restart starts it on: the installed one when it was
+	 * counted. */
+	toVersion: string;
 }
 
 /** The release a build id names: the id up to `+`. */
@@ -132,6 +135,7 @@ export function olderLocalAgents(
 					sessionId: binding.sessionId,
 					name: agent.name.trim() || agent.id,
 					fromVersion,
+					toVersion: installedVersion,
 				},
 			];
 		})

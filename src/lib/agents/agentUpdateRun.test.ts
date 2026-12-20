@@ -32,6 +32,7 @@ const candidate = (agentId: string) => ({
 	sessionId: `session-${agentId}`,
 	name: agentId,
 	fromVersion: "0.2.142",
+	toVersion: "0.2.150",
 });
 
 const nextAnswer = (queue: AgentUpdateRowState[] | undefined) =>
