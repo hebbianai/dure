@@ -419,8 +419,15 @@ describe("dure send to an Agent the app's list places on a remote backend", () =
 });
 
 describe("a message from an agent of this computer to an agent on a remote backend says how to answer it", () => {
-  const OFF = "Sent, but messages from agents on build-box are off on this computer, so the message doesn't say how " +
-    "to answer it: answers can't reach agent-coordinator until the person here runs dure profiles messages build-box on.";
+  const OFF = "The message doesn't say how to answer it: messages from agents on build-box are off on this computer, so " +
+    "answers can't reach agent-coordinator until the person here runs dure profiles messages build-box on.";
+  const LONG = `The message leaves out how to answer it, which would take it over 64 KiB: "${ANSWER}"`;
+  const LISTED = { id: "agent-term", name: "worker", runtimeBinding: { source: "ssh", backendProfileId: "build-box",
+    sessionId: "session-term", workspaceId: "workspace-term" } };
+  function listedRemote(args, options = {}) {
+    const f = headless();
+    return command(args, { f, listed: [LISTED], placed: remote(f), environment: CALLER_ENV, ...options });
+  }
 
   it("asks this computer's backend whether messages from there are on, before anything is sent", async () => {
     const c = await command(["--backend", "build-box", "worker", "hello"], { environment: CALLER_ENV });
@@ -447,21 +454,44 @@ describe("a message from an agent of this computer to an agent on a remote backe
     expect(chat.warned).toContain(`${OFF}\n`);
   });
 
-  it("tells the sender nothing when the message wasn't sent, or is a draft", async () => {
+  it("tells the sender nothing of a message that wasn't sent, and tells the sender of a draft", async () => {
+    // One stderr spy per test: the draft's warnings come after this send's.
     const refused = new SendFailure("message_submission_refused", "The backend refused the message. Nothing was stored.");
     const c = await command(["--backend", "build-box", "worker", "hello"], { environment: CALLER_ENV, messagesOn: false,
       sendTracked: vi.fn(async () => { throw refused; }) });
     expect(c.failures).toEqual(["The backend refused the message. Nothing was stored."]);
     expect(c.warned).not.toContain("are off");
 
-    const LISTED = { id: "agent-term", name: "worker", runtimeBinding: { source: "ssh", backendProfileId: "build-box",
-      sessionId: "session-term", workspaceId: "workspace-term" } };
-    const f = headless();
-    const draft = await command(["worker", "--no-enter", "hello"], { f, listed: [LISTED], placed: remote(f),
-      environment: CALLER_ENV, messagesOn: false });
+    const draft = await listedRemote(["worker", "--no-enter", "hello"], { messagesOn: false });
     expect(draft.failures).toEqual([]);
     expect(draft.send.mock.calls[0][2]).toBe(`${FROM_CLIENT} hello`);
-    expect(draft.warned).not.toContain("are off");
+    expect(draft.warned).toContain(`${OFF}\n`);
+    expect(draft.introduce).not.toHaveBeenCalled();
+  });
+
+  it("leaves the line out of a message it would take over 64 KiB, sends the message, and quotes the line to the " +
+    "sender", async () => {
+    // A tracked message's body is bounded alone; it fits without the line.
+    const body = "x".repeat(64 * 1024 - ANSWER.length);
+    const tracked = await command(["--backend", "build-box", "worker", body], { environment: CALLER_ENV });
+    expect(tracked.failures).toEqual([]);
+    expect(tracked.sendTracked.mock.calls[0][1]).toBe(body);
+    expect(tracked.warned).toBe(`${LONG}\n`);
+    // Terminal input is bounded with its header.
+    const typed = "x".repeat(64 * 1024 - FROM_CLIENT.length - 1 - ANSWER.length);
+    const terminal = await listedRemote(["worker", typed]);
+    expect(terminal.failures).toEqual([]);
+    expect(terminal.send.mock.calls[0][2]).toBe(`${FROM_CLIENT} ${typed}`);
+    expect(terminal.warned).toContain(`${LONG}\n`);
+  });
+
+  it("keeps the line in a message that reaches the bound with it", async () => {
+    const body = "x".repeat(64 * 1024 - ANSWER.length - 2);
+    const c = await command(["--backend", "build-box", "worker", body], { environment: CALLER_ENV });
+    expect(c.failures).toEqual([]);
+    expect(c.sendTracked.mock.calls[0][1]).toBe(answerable(body));
+    expect(Buffer.byteLength(answerable(body))).toBe(64 * 1024);
+    expect(c.warned).toBe("");
   });
 
   it("keeps the line when this computer's backend can't say whether messages from there are on", async () => {

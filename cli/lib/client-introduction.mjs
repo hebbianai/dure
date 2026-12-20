@@ -3,6 +3,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { CLIENT_OUTBOX_CAPABILITY, toClientAnswerLine } from "./client-outbox-send.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { CLIENT_LINK_CAPABILITY, messagesOn } from "./profile-messages-command.mjs";
 
 // An agent of this computer as the remote backends this computer uses know
@@ -52,13 +53,18 @@ export async function messagesFromBackend(profileId, local = {}) {
 
 /** How an agent on `backend` answers `client`, the agent of this computer
  * that sends to it (callerAsClient): `{ line }`, the line the message ends
- * with, or `{ off: true }` when this computer's backend says that no
- * message from there reaches its agents now, so that no line points at a
- * send that can't arrive. When it can't say, the line stays. Without a
- * client, nothing. */
+ * with, or `{ unsaid }`, what the sender is told instead when this
+ * computer's backend says that no message from there reaches its agents
+ * now, so that no line points at a send that can't arrive. When it can't
+ * say, the line stays. Without a client, nothing. */
 export async function answerRoute(backend, client, { messagesFrom = messagesFromBackend } = {}) {
   if (!client) return {};
-  if (await messagesFrom(backend.profile.id) === false) return { off: true };
+  const profileId = backend.profile.id;
+  if (await messagesFrom(profileId) === false) {
+    return { unsaid: `The message doesn't say how to answer it: messages from agents on ${profileId} are off on ` +
+      `this computer, so answers can't reach ${client.agentId} until the person here runs ` +
+      `${dureCommandLine(["profiles", "messages", profileId, "on"])}.` };
+  }
   const line = toClientAnswerLine(client);
   return line ? { line } : {};
 }

@@ -5,7 +5,6 @@ import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
-import { dureCommandLine } from "./dure-command-line.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable } from "./send-failure.mjs";
 import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-session.mjs";
@@ -180,7 +179,8 @@ app's list, the header names the sender as dure send --to-client reaches it ther
 from there: "To answer it, run \`dure send --to-client <Agent ID> --client <computer ID>
 <text>\`." When this computer's backend says that messages from agents there are off, the
 line is left out, and the sender is told on stderr that answers can't reach it until the
-person here runs dure profiles messages <ID> on. Once that backend took the message, this
+person here runs dure profiles messages <ID> on; a line that would take the message over
+64 KiB is left out too, and stderr quotes it. Once that backend took the message, this
 computer records that the agent wrote there, so that while the person here consents with
 scope introduced (dure profiles messages), answers from that backend reach it. --replaces
 works only on this computer's own backend.
@@ -663,29 +663,25 @@ async function sendCommand(args, {
   });
   opts.messageTitle = header;
   // The message ends with the send that answers the sender from there, as
-  // the header names it, unless no answer could reach the sender now.
-  const answer = await answerRoute(backend, client, { messagesFrom });
-  if (answer.line) text = `${text}\n\n${answer.line}`;
+  // the header names it, unless no answer could reach the sender now or the
+  // line doesn't fit in the message.
+  const answer = withAnswerLine(text, await answerRoute(backend, client, { messagesFrom }),
+    inbox ? (body) => body : (body) => `${header} ${body}`);
+  text = answer.text;
   // A tracked message also names its sender as data: the backend resolves the
   // Session to its Agent, and keeps the label and replace key apart from it.
   opts.messageSender = { ...(remote ? {} : { session: callerSession(environment) }), label: sender, replaceKey };
   // Once that backend took the message, this computer records that the
-  // sender wrote there, so that its agents' answers may reach the sender, and
-  // tells the sender when none can reach it now. A draft (--no-enter) may
-  // never be sent, and introduces nobody.
+  // sender wrote there, so that its agents' answers may reach the sender. A
+  // draft (--no-enter) may never be sent, and introduces nobody. Either way
+  // the sender learns why the message doesn't say how to answer it.
   const afterSending = async () => {
-    if (!client || !opts.enter) return;
-    const profileId = backend.profile.id;
-    if (!await introduce({ profileId, caller: { agentId: client.agentId } })) {
+    if (client && opts.enter && !await introduce({ profileId: backend.profile.id, caller: { agentId: client.agentId } })) {
       process.stderr.write(`Sent, but this computer's backend didn't record that ${client.agentId} wrote to ` +
-        `${profileId}: answers from there reach it only while consent there has scope any ` +
+        `${backend.profile.id}: answers from there reach it only while consent there has scope any ` +
         "(dure profiles messages).\n");
     }
-    if (answer.off) {
-      process.stderr.write(`Sent, but messages from agents on ${profileId} are off on this computer, so the ` +
-        `message doesn't say how to answer it: answers can't reach ${client.agentId} until the person here runs ` +
-        `${dureCommandLine(["profiles", "messages", profileId, "on"])}.\n`);
-    }
+    if (answer.unsaid) process.stderr.write(`${answer.unsaid}\n`);
   };
   // Terminal input with an inbox form: no terminal-only option, no provider command.
   opts.trackable = !terminalOnly.length && !command;
@@ -729,6 +725,17 @@ async function sendCommand(args, {
   }, following);
   await afterSending();
   printDelivery(agent, input, opts);
+}
+
+/** `text` ending with the line that says how to answer its sender (`route`,
+ * answerRoute), as long as what goes out (`outgoing`) keeps within the bound
+ * on one input with it; and what the sender is told of a line left out. */
+function withAnswerLine(text, { line, unsaid }, outgoing) {
+  if (!line) return { text, unsaid };
+  const answered = `${text}\n\n${line}`;
+  return Buffer.byteLength(outgoing(answered), "utf8") <= MAX_TEXT_INPUT_BYTES
+    ? { text: answered }
+    : { text, unsaid: `The message leaves out how to answer it, which would take it over 64 KiB: "${line}"` };
 }
 
 /** Whether `backend` is not this computer's own: its profile reaches it

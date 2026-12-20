@@ -476,7 +476,8 @@ message names the agent that sends it as `SENDER_ID on client COMPUTER_ID`
 there, and introduces that agent to that backend once it took the message. It
 ends with the send that answers it from there,
 `dure send --to-client SENDER_ID --client COMPUTER_ID TEXT`, unless messages
-from that backend are off on this computer, which `dure send` tells you instead. An
+from that backend are off on this computer or the line would take the message
+over 64 KiB, which `dure send` tells you instead. An
 agent on that backend reaches an agent on this computer only while that consent
 holds: it sends with `dure send --to-client AGENT TEXT`, to the computer whose
 agent started it, and the message arrives as untrusted text. If you run

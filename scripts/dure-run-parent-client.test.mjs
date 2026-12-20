@@ -246,7 +246,9 @@ describe("how an agent on a remote backend answers an agent of this computer (#2
     await expect(answerRoute(remoteA, CLIENT, { messagesFrom: on })).resolves.toEqual({ line: ANSWER });
     expect(on).toHaveBeenCalledWith("remote-a");
     await expect(answerRoute(remoteA, CLIENT, { messagesFrom: async () => undefined })).resolves.toEqual({ line: ANSWER });
-    await expect(answerRoute(remoteA, CLIENT, { messagesFrom: async () => false })).resolves.toEqual({ off: true });
+    await expect(answerRoute(remoteA, CLIENT, { messagesFrom: async () => false })).resolves.toEqual({
+      unsaid: "The message doesn't say how to answer it: messages from agents on remote-a are off on this computer, so " +
+        "answers can't reach agent-coordinator until the person here runs dure profiles messages remote-a on." });
   });
 
   it("has nothing to say without a sender this computer names, or one --to-client can't take", async () => {
