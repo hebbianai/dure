@@ -1,3 +1,4 @@
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { create } from "zustand";
 import type {
   RecoveryHold,
@@ -372,3 +373,7 @@ export function isAgentUnread(facts: AgentReadFacts, agentId: string): boolean {
     facts.watchedFinishes[agentId],
   );
 }
+
+useAgentAttention.subscribe(() => {
+	pageWork.counts["write.agentAttention"]++;
+});

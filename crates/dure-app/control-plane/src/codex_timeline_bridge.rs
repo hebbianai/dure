@@ -27,6 +27,7 @@ use crate::agent_conversation::{
     AgentProviderCommands,
 };
 use crate::codex_app_server_protocol::{provider_catalog_from_model_list, skipped_hooks};
+use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::json_rpc_socket_client::{
     ConnectionEnd, HandedOverIncoming, JsonRpcSocketClient, JsonRpcSocketClientError,
     JsonRpcSocketIncomingV1,
@@ -283,6 +284,19 @@ where
     pub(crate) async fn begin_idle_drain(&self) -> bool {
         self.accepting_turns.store(false, Ordering::SeqCst);
         self.active_turn.lock().await.is_none()
+    }
+
+    /// The turn [`Self::begin_idle_drain`] waits for, and whether it waits on
+    /// a request the app-server sent (an approval or a question). Only a
+    /// running turn makes it busy, as for the drain: a request names why.
+    pub(crate) async fn activity(&self) -> AgentActivityEvidence {
+        let working = self.active_turn.lock().await.is_some();
+        let waiting = !self.pending_routes.lock().await.is_empty();
+        AgentActivityEvidence {
+            working,
+            attention_required: working && waiting,
+            ..AgentActivityEvidence::default()
+        }
     }
 
     pub(crate) fn cancel_drain(&self) {
@@ -745,6 +759,7 @@ mod tests {
     use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     use super::*;
+    use crate::hmux_session_inspection::AgentBusyReason;
     use crate::json_rpc_socket_client::JsonRpcSocketIncoming;
     use crate::timeline_bridge_test_support::{
         conversation_fixture, newest_page, replace_runtime_during_a_turn, session_starts,
@@ -1228,6 +1243,42 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Codex is busy only while a turn runs, as its idle drain says. A
+    /// request the turn waits on names why; one left after its turn holds
+    /// nothing back (#2662).
+    #[tokio::test]
+    async fn activity_is_busy_only_while_a_turn_runs() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _socket = accept_async(stream).await.unwrap();
+        });
+        let (bridge, _incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        let busy = || async { bridge.activity().await.busy_reason() };
+
+        assert_eq!(busy().await, None);
+        bridge.pending_routes.lock().await.insert(
+            "request-left".into(),
+            PendingRoute {
+                request_id: AgentInteractionRequestIdV1::new("request-left").unwrap(),
+                answer: None,
+            },
+        );
+        assert_eq!(busy().await, None, "a request left after its turn");
+        *bridge.active_turn.lock().await = Some(ActiveTurn {
+            turn_id: AgentTurnIdV1::new("chat-turn-1").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("chat-message-1").unwrap(),
+            provider_turn_id: Some("provider-turn-1".into()),
+            limit_resets_at_ms: None,
+        });
+        assert_eq!(busy().await, Some(AgentBusyReason::AttentionRequired));
+        bridge.pending_routes.lock().await.clear();
+        assert_eq!(busy().await, Some(AgentBusyReason::Working));
+        server.await.unwrap();
     }
 
     #[tokio::test]

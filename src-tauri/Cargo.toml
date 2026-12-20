@@ -59,6 +59,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 subtle = "2"
 hebbian-bounded-process = { path = "../crates/hebbian-bounded-process" }
 dure-app = { path = "../crates/dure-app" }
+dure-app-protocol = { path = "../crates/dure-app/protocol" }
 dure-app-sqlite = { path = "../crates/dure-app/sqlite" }
 dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
 # The system's presence prompt before a management command is signed

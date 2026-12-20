@@ -311,6 +311,139 @@ it("executes a confirmed name through native start and publishes its original so
   expect(existsSync(join(root, "server.json"))).toBe(false);
 });
 
+/** A backend that can restart a running Agent once it stops, as Update agents does. */
+const RESTART_AFTER_STOP = ["agent_runtime.hibernate", "agent_runtime.hibernate.wake_after_stop.v1"];
+const busyRestart = { error: { code: "agent_runtime_source_busy", message: "busy",
+  details: { reasonCode: "agent_working", disposition: "retry_same" } } };
+/** Its inspection reads the running Agent; its restart answers `restart`. */
+const restartingFixture = (restart) => fixture((request) => request.operation === "agent_runtime.hibernate" ? restart
+  : request.operation === "agent_runtime.projection.inspect" ? { result: projection() } : undefined,
+{ capabilities: RESTART_AFTER_STOP });
+const textArgs = previewArgs.filter((arg) => arg !== "--json");
+/** The same Agent after its restart: the backend selected its new runtime. */
+const restarted = () => ({ ...projection(), receipt: nativeRuntimeReceipt({ kind: "provider_default" }, 2) });
+/** Hmux's restart that stops the current step, and the publication after it. */
+const restartNow = (operationId) => ({
+  start: ["hmux", "rehost", "start", "runtime-native-1", "--workspace", "workspace-1",
+    "--operation-id", operationId, "--confirm-restart", "--json"],
+  publish: ["hmux", "rehost", "publish", "agent-1", "--from-session", "runtime-native-1", "--workspace", "workspace-1",
+    "--operation-id", operationId, "--backend", "fixture", "--json"],
+});
+
+it("previews a running Agent's restart between turns, and the restart that stops its step now", async () => {
+  const { root, calls, runCommand, installNative, nativeCalls } = await restartingFixture();
+  writeRegistry(root);
+  installNative();
+  const report = JSON.parse((await runCommand(previewArgs)).stdout);
+  expect(report).toMatchObject({ ok: true, state: "preview", backendExecution: "not_requested",
+    continuation: { kind: "runtime_update", expectedSourceRevision: 1 } });
+  expect(report.continuation.start).toEqual(["runtime", "hibernate", "agent-1", "--expected-revision", "1",
+    "--wake-after-stop", "--backend", "fixture", "--json"]);
+  expect(report.continuation.restartNow).toEqual(restartNow(expect.any(String)));
+  const text = await runCommand(textArgs);
+  expect(text.code, text.stderr).toBe(0);
+  expect(text.stdout).toContain("--confirm-restart restarts it between turns, once it rests, and keeps its conversation.");
+  expect(text.stdout).toContain("While it works the backend refuses: nothing is stopped, and nothing waits to try again.");
+  expect(text.stdout).toContain("Restart between turns: dure runtime hibernate agent-1 --expected-revision 1 " +
+    "--wake-after-stop --backend fixture --json");
+  expect(text.stdout).toContain("Restart now, stopping its current step: dure hmux rehost start runtime-native-1 ");
+  expect(text.stdout).toContain("Then publish its new session: dure hmux rehost publish agent-1 ");
+  expect(calls.map((request) => request.operation)).toEqual(Array(2).fill("agent_runtime.projection.inspect"));
+  expect(nativeCalls()).toEqual(Array(2).fill([sourceLookup, hostLookup]).flat());
+});
+
+it("says a restart stops a running Agent's step when its backend can't restart it between turns", async () => {
+  const { root, runCommand, installNative } = await fixture((request) =>
+    request.operation === "agent_runtime.projection.inspect" ? { result: projection() } : undefined);
+  writeRegistry(root);
+  installNative();
+  const text = await runCommand(textArgs);
+  expect(text.code, text.stderr).toBe(0);
+  expect(text.stdout).toContain(
+    "This Agent is running, and its backend can't restart it between turns, so the restart stops its current step.");
+  expect(text.stdout).toContain("Start: dure hmux rehost start runtime-native-1 ");
+  expect(text.stdout).not.toContain("Restart now");
+});
+
+it("restarts a confirmed running Agent between turns through its backend, and never through Hmux", async () => {
+  const { root, calls, runCommand, installNative, nativeCalls } = await restartingFixture({ result: restarted() });
+  writeRegistry(root);
+  installNative();
+  const output = await runCommand([...previewArgs, "--confirm-restart"]);
+  expect(output.code, output.stderr).toBe(0);
+  expect(JSON.parse(output.stdout)).toMatchObject({ ok: true, state: "completed", backendExecution: "completed",
+    publication: "published", conversationId: "conversation-1", continuation: { kind: "runtime_update" } });
+  expect(calls.map((request) => request.operation)).toEqual(["agent_runtime.projection.inspect", "agent_runtime.hibernate"]);
+  expect(calls[1].body).toEqual({ schemaVersion: 1, agentId: "agent-1", expectedSourceRevision: 1, wakeAfterStop: true });
+  expect(nativeCalls()).toEqual([sourceLookup, hostLookup]);
+  const text = await runCommand([...textArgs, "--confirm-restart"]);
+  expect(text.code, text.stderr).toBe(0);
+  expect(text.stdout).toContain("agent-1: restart between turns completed (conversation conversation-1)");
+  // Its old session is gone: restarting that one now would only replace the new one.
+  expect(text.stdout).not.toContain("Restart now");
+  expect(JSON.parse(output.stdout).continuation.restartNow).toBeUndefined();
+});
+
+it("doesn't call a restart done until the backend selects a new runtime, and offers no restart now", async () => {
+  const { root, runCommand, installNative } = await restartingFixture({ result: projection() });
+  writeRegistry(root);
+  installNative();
+  const output = await runCommand([...previewArgs, "--confirm-restart"]);
+  expect(output.code).toBe(1);
+  const report = JSON.parse(output.stderr);
+  expect(report).toMatchObject({ ok: false, state: "unknown", backendExecution: "unconfirmed",
+    error: { code: "rehost_restart_unconfirmed" } });
+  expect(report.continuation.restartNow).toBeUndefined();
+  const text = await runCommand([...textArgs, "--confirm-restart"]);
+  expect(text.stderr).toContain("Status: dure runtime get agent-1 --backend fixture --json");
+  expect(text.stderr).not.toContain("Restart now");
+});
+
+it("says a restart whose provider didn't start left nothing running, as a switch's restart does", async () => {
+  const { root, runCommand, installNative } = await restartingFixture({ error: {
+    code: "agent_runtime_repair_required", message: "parked", details: {} } });
+  writeRegistry(root);
+  installNative();
+  const output = await runCommand([...textArgs, "--confirm-restart"]);
+  expect(output.code).toBe(1);
+  expect(output.stderr).toContain("The restart did not start the provider, so nothing is running now. " +
+    "dure runs resume tries again");
+  expect(output.stderr).not.toContain("Restart now");
+  expect(output.stderr).not.toContain("Retry the original request");
+});
+
+it("says a working Agent was not restarted, that nothing waits, and how to restart it now", async () => {
+  const { root, calls, runCommand, installNative, nativeCalls } = await restartingFixture(busyRestart);
+  writeRegistry(root);
+  installNative();
+  const output = await runCommand([...previewArgs, "--confirm-restart"]);
+  expect(output.code).toBe(1);
+  const report = JSON.parse(output.stderr);
+  expect(report).toMatchObject({ ok: false, state: "refused", backendExecution: "refused", publication: "unchanged",
+    error: { remoteCode: "agent_runtime_source_busy", reasonCode: "agent_working" } });
+  expect(report.continuation.restartNow).toEqual(restartNow(expect.any(String)));
+  // One try: nothing stays behind to restart it later.
+  expect(calls.map((request) => request.operation)).toEqual(["agent_runtime.projection.inspect", "agent_runtime.hibernate"]);
+  const text = await runCommand([...textArgs, "--confirm-restart"]);
+  expect(text.code).toBe(1);
+  expect(text.stderr).toContain("agent_runtime_source_busy: Dure didn't restart this Agent, and nothing waits to " +
+    "try again. The session reports work in progress");
+  expect(text.stderr).toContain("Nothing was stopped or switched.");
+  expect(text.stderr).toContain("Restart now, stopping its current step: dure hmux rehost start runtime-native-1 ");
+  expect(text.stderr).toContain("Then publish its new session: dure hmux rehost publish agent-1 ");
+  expect(text.stderr).not.toContain("Retry the original request");
+  // The printed restart is Hmux's own, which stops the step and publishes its successor.
+  expect(nativeCalls().map(subcommand)).not.toContain("managed-rehost-start");
+  const { start, publish } = report.continuation.restartNow;
+  const now = await runCommand(start);
+  expect(now.code, now.stderr).toBe(0);
+  const published = await runCommand(publish);
+  expect(published.code, published.stderr).toBe(0);
+  expect(nativeCalls().map(subcommand)).toContain("managed-rehost-start");
+  expect(calls.at(-1)).toMatchObject({ operation, body: { agentId: "agent-1", sourceSessionId: "runtime-native-1",
+    operationId: start[start.indexOf("--operation-id") + 1] } });
+});
+
 it("waits for a rehost another executor is applying, then publishes it once", async () => {
   const { root, calls, runCommand, installNative, nativeCalls } = await fixture((request) =>
     request.operation === "agent_runtime.projection.inspect" ? { result: projection() } : undefined);

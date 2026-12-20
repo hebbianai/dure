@@ -1,3 +1,4 @@
+import { notePageRead } from "@/lib/workspace/performance/pageWork";
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "@/lib/i18n";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
@@ -399,6 +400,7 @@ export function createDureBackendRequester<
 			request?.kind === "exact" ? undefined : backendAuthority.begin();
 		let raw: unknown;
 		try {
+			notePageRead(operation);
 			raw = await invokeCommand("dure_backend_request", {
 				route: request
 					? request.kind === "exact"

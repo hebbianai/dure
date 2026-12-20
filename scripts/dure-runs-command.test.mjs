@@ -295,6 +295,40 @@ describe("durable Run commands", () => {
     expect(text.split("\n").filter((line) => line.includes(f.entry.agentId)))
       .toEqual([expect.stringMatching(/^Publish once it completed: dure hmux rehost publish /u)]);
   });
+  it("restarts a running Agent between turns, and says how to restart it now while it works", async () => {
+    const f = fixture();
+    const hmux = fakeHmuxJournal();
+    const capabilities = ["agent_runtime.hibernate", "agent_runtime.hibernate.wake_after_stop.v1"];
+    const backend = { profile: { ...f.backend.profile, expected: { capabilities } } };
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime, backend: { capabilities } };
+      if (request.operation === "agent_runtime.hibernate") {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_source_busy", reasonCode: "agent_working" } });
+      }
+      throw new Error(`Unexpected operation: ${request.operation}`);
+    });
+    const resume = (confirmRestart) => collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["resume", f.entry.name], ...(confirmRestart ? { confirmRestart } : {}) },
+      command: "hmux", run: hmux.run });
+    const preview = await resume(false);
+    expect(preview.recovery.continuation).toMatchObject({ kind: "runtime_update", expectedSourceRevision: 1 });
+    expect(formatRunsCommand(preview)).toContain(`Restart between turns: dure runs resume ${f.entry.name} --confirm-restart`);
+    const refused = await resume(true);
+    expect(refused).toMatchObject({ ok: false, recovery: { state: "refused", publication: "unchanged",
+      error: { remoteCode: "agent_runtime_source_busy", reasonCode: "agent_working" } } });
+    expect(runsCommandExitCode(refused)).toBe(2);
+    expect(f.requestBackend.mock.calls.filter(([, request]) => request.operation === "agent_runtime.hibernate")
+      .map(([, request]) => request.body)).toEqual([
+      { schemaVersion: 1, agentId: f.entry.agentId, expectedSourceRevision: 1, wakeAfterStop: true }]);
+    const text = formatRunsCommand(refused);
+    expect(text).toContain("Dure didn't restart this Agent, and nothing waits to try again.");
+    expect(text).toMatch(/^Restart now, stopping its current step: dure hmux rehost start /mu);
+    expect(text).toMatch(/^Then publish its new session: dure hmux rehost publish /mu);
+    expect(text).not.toContain("Retry after checking status");
+    expect(hmux.calls.map(([subcommand]) => subcommand)).not.toContain("managed-rehost-start");
+  });
   it("does not report a restart as finished while Hmux still applies the confirmed rehost", async () => {
     const f = fixture();
     const source = f.runtime.receipt.authority.authority;
@@ -615,7 +649,7 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
     it("keeps asking a running Host for its own conversation", async () => {
       const f = rebootFixture({ health: "healthy" });
       const preview = await f.resume(false);
-      expect(preview.recovery.continuation.sourceHost).toBeUndefined();
+      expect(preview.recovery.continuation.sourceHost).toBe("running");
       await f.resume(true);
       expect(f.started[0]).not.toContain("--require-host-absent");
       expect(f.started[0]).not.toContain("--expected-conversation");
@@ -1074,8 +1108,14 @@ describe("Run account switching", () => {
       "Dure goes on with it by itself; dure runtime get AGENT shows when it is done."],
     ["source_stopped", undefined, "A runtime change (operation operation-1) is starting this Agent's new session."],
     ["target_started", undefined, "A runtime change (operation operation-1) is recording this Agent's new session."],
-    // A hibernated Agent waits for a wake, not for a change to finish.
+    // A woken Agent is starting again: it runs once that ends.
     ["source_stopped", { state: "requested" },
+      "This Agent is restarting (operation operation-1) and goes on by itself. Try again in a few seconds"],
+    // Update agents' one request stops it and starts it again.
+    ["admitted", { state: "wake_after_stop" },
+      "This Agent is restarting (operation operation-1) and goes on by itself. Try again in a few seconds"],
+    // A hibernated Agent waits for a wake, not for a change to finish.
+    ["source_stopped", { state: "waiting" },
       "A runtime transition is in progress (operation operation-1, stage source_stopped)."],
   ])("names what a switch refused during a %s change waits for", async (stage, deferredTarget, reason) => {
     const f = accountFixture();
@@ -1504,6 +1544,105 @@ describe("Run account switching", () => {
     expect(first).toContain("Still running in the session (1 shell):\n  shell shell-1: Measure the release build");
     expect(changed).toContain("agent_runtime_source_busy (agent_working): ");
     expect(formatRunsCommand(report)).toContain("Waited 17s while the session was busy.");
+  });
+
+  /** A switch backend whose stop keeps the source, for each reason in turn,
+   * then admits the switch (#2662). */
+  function keptThenAdmitted(f, reasons) {
+    const request = f.requestBackend.getMockImplementation();
+    const transitions = [];
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation !== "agent_runtime.transition") return request(backend, r);
+      transitions.push(r);
+      const reasonCode = reasons[transitions.length - 1];
+      if (reasonCode === undefined) return request(backend, r);
+      throw new BackendTransportError("backend_transport_remote_error", { details: {
+        code: "agent_runtime_source_retained", disposition: "terminal", reasonCode } });
+    });
+    return transitions;
+  }
+
+  it("explains a switch whose stop found the Chat session busy as refused, with nothing to replay (#2662)", async () => {
+    const f = accountFixture("codex", "local", "structured_protocol");
+    keptThenAdmitted(f, ["agent_working"]);
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", execution: "refused",
+      error: { remoteCode: "agent_runtime_source_retained", reasonCode: "agent_working" } } });
+    const { error, continuation } = report.accountSwitch;
+    expect(error.message).toContain("a running turn");
+    expect(error.message).toContain("Nothing was stopped or switched.");
+    // Its key only repeats this answer, which every command that sends one
+    // is told: dure runtime switch and runs move as well.
+    expect(error.message).toContain("then make the change again as a new request: repeating this one only repeats this answer.");
+    expect(error.message).not.toContain("run the same command again");
+    // That request ended; what the report names is a new one.
+    expect(continuation.requestId).not.toBe(f.requestBackend.mock.calls.at(-1)[1].requestId);
+    expect(continuation.retry).toEqual(continuation.start);
+    expect(continuation.start).toContain(continuation.requestId);
+    const text = formatRunsCommand(report);
+    expect(text).toContain("agent_runtime_source_retained (agent_working): ");
+    expect(text).toContain(`Or wait and switch as soon as it is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart --when-idle`);
+    expect(text).not.toContain("The switch may have happened");
+    expect(runsCommandExitCode(report)).toBe(2);
+  });
+
+  it("--when-idle waits while the stop finds the Chat session busy, each try a new request (#2662)", async () => {
+    const f = accountFixture("codex", "local", "structured_protocol");
+    const transitions = keptThenAdmitted(f, ["agent_working", "agent_attention_required"]);
+    const clock = fakeClock();
+    const errorOutput = vi.fn();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput, environment: {},
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed",
+      waited: { outcome: "answered", tries: 3 } } });
+    expect(transitions).toHaveLength(3);
+    expect(new Set(transitions.map((r) => r.requestId)).size).toBe(3);
+    for (const r of transitions) expect(r.body).toEqual(transitions[0].body);
+    expect(report.accountSwitch.continuation.requestId).toBe(transitions.at(-1).requestId);
+    expect(errorOutput).toHaveBeenCalledTimes(2);
+    expect(errorOutput.mock.calls[1][0]).toContain(
+      "agent_runtime_source_retained (agent_attention_required): The session is waiting for an approval or an answer");
+  });
+
+  it("names the request that parked the switch after --when-idle renewed it (#2662)", async () => {
+    const f = accountFixture("codex", "local", "structured_protocol");
+    const transitions = keptThenAdmitted(f, ["agent_working"]);
+    const kept = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "agent_runtime.transition" && transitions.length === 1) {
+        transitions.push(r);
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_repair_required", disposition: "terminal" } });
+      }
+      return kept(backend, r);
+    });
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(report.accountSwitch).toMatchObject({ state: "exited", error: { remoteCode: "agent_runtime_repair_required" } });
+    expect(transitions).toHaveLength(2);
+    expect(transitions[1].requestId).not.toBe(transitions[0].requestId);
+    expect(report.accountSwitch.continuation).toMatchObject({ requestId: transitions[1].requestId,
+      resume: expect.any(Array) });
+    expect(report.accountSwitch.continuation.retry).toContain(transitions[1].requestId);
+  });
+
+  it("names why a stop that wasn't busy kept the session, and refuses rather than calling it uncertain (#2662)", async () => {
+    const f = accountFixture("codex", "local", "structured_protocol");
+    const transitions = keptThenAdmitted(f, ["managed_provider_launch_failed"]);
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", execution: "refused",
+      error: { remoteCode: "agent_runtime_source_retained", reasonCode: "managed_provider_launch_failed",
+        message: "The session could not be stopped safely, so it was kept as it was. Nothing was stopped or changed. " +
+          "Make the change again as a new request: repeating this one only repeats this answer." } } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain("agent_runtime_source_retained (managed_provider_launch_failed): ");
+    expect(text).toContain(`Try again: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+    expect(text).not.toContain("once the session is idle");
+    expect(text).not.toContain("The switch may have happened");
   });
 
   it("--when-idle prints each reason it waits on as a JSON line under --json", async () => {

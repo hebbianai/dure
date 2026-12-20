@@ -1,3 +1,4 @@
+import { useSurfaceCommit } from "@/components/common/usePageWork";
 import {
   useCallback,
   useLayoutEffect,
@@ -114,6 +115,7 @@ import { spacesEmptyStateKind } from "@/lib/spaces/spacesEmptyState";
 import { unopenedAgentRows } from "@/lib/spaces/unopenedAgentRows";
 
 export function SpacesPane() {
+  useSurfaceCommit("commit.agentList");
   const {
     agents,
     desktops,

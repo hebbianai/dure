@@ -1,3 +1,4 @@
+import { activeBackendSubscription } from "./dureBackendSubscription";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
 	type AgentContinueTurnRequestV1,
@@ -818,14 +819,9 @@ export function createDureAgentConversationClient(options?: {
 				}).catch(() => {});
 				throw contractError();
 			}
-			let closed = false;
-			const close = async () => {
-				if (closed) return;
-				closed = true;
-				await invokeCommand("dure_backend_unsubscribe", { subscriptionId });
-			};
+			const subscription = activeBackendSubscription(invokeCommand, subscriptionId);
 			dispatch = (message) => {
-				if (closed) return;
+				if (subscription.closed) return;
 				const event = parseSubscriptionEvent(message, {
 					subscriptionId,
 					backend: response.backend,
@@ -849,7 +845,7 @@ export function createDureAgentConversationClient(options?: {
 				backend: response.backend,
 				routeAuthority: response.routeAuthority,
 				initial,
-				close,
+				close: subscription.close,
 			};
 		},
 

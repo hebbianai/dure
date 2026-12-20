@@ -74,6 +74,10 @@ fn timeout(request_id: &str, claimed: bool) -> Response<Cursor<Vec<u8>>> {
     )
 }
 
+pub(super) fn result_response(result: Value) -> Response<Cursor<Vec<u8>>> {
+    json_response(if result["ok"] == true { 200 } else { 409 }, result)
+}
+
 pub(super) fn wait_for_frontend_receipt(
     broker: &CliRequestBroker,
     request_id: &str,
@@ -85,16 +89,7 @@ pub(super) fn wait_for_frontend_receipt(
     let mut waiting_for_completion = false;
     loop {
         match receiver.recv_timeout(remaining) {
-            Ok(result) => {
-                return json_response(
-                    if result["ok"] == Value::Bool(true) {
-                        200
-                    } else {
-                        409
-                    },
-                    result,
-                );
-            }
+            Ok(result) => return result_response(result),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if waiting_for_completion {
                     if !replayable {

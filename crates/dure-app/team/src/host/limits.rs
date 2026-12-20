@@ -4,12 +4,13 @@
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::admission::{
-    Admission, Counter, CounterKey, Limit, LimitPlace, LimitSpec, admit, check_limit, check_place,
-    count_after, spec_of,
+    AGENT_RUN, Admission, Counter, CounterKey, Limit, LimitPlace, LimitSpec, PERSONAL_AGENT_RUN,
+    admit, check_limit, check_place, count_after, spec_of,
 };
 use crate::id::{LimitKind, PrincipalId, ResourceId};
 use crate::names::action;
 use crate::policy::Actor;
+use crate::principal::OrganizationKind;
 
 /// One limit, asked about one thing that is about to happen.
 pub(super) struct Gate {
@@ -35,7 +36,7 @@ impl Gate {
 
 impl Draft<'_> {
     /// The limit of `spec` as it holds for these two: the narrowest one
-    /// stored, else the built-in.
+    /// stored, else the built-in ([`Self::built_in`]).
     pub(super) fn gate(
         &self,
         spec: &'static LimitSpec,
@@ -47,12 +48,28 @@ impl Draft<'_> {
             .places()
             .iter()
             .find_map(|place| self.host.facts.limit(&key.limit, place))
-            .unwrap_or(spec.default);
+            .unwrap_or_else(|| self.built_in(spec));
         Gate {
             key,
             spec,
             limit,
             existing: None,
+        }
+    }
+
+    /// What holds where no limit is stored. In a personal workspace agents
+    /// that only answer each other pause sooner ([`PERSONAL_AGENT_RUN`]),
+    /// also in one founded before this was so.
+    fn built_in(&self, spec: &LimitSpec) -> Limit {
+        let personal = self
+            .host
+            .facts
+            .organization(self.host.organization)
+            .is_some_and(|found| found.kind == OrganizationKind::Personal);
+        if personal && spec.kind == AGENT_RUN.kind {
+            PERSONAL_AGENT_RUN
+        } else {
+            spec.default
         }
     }
 

@@ -101,6 +101,30 @@ describe("a refused send", () => {
 		).toEqual({ message: "hmux_capability_missing", atMs: AT, retry: false });
 	});
 
+	it("names what the backend's second look after a Host refusal found", () => {
+		// The backend's English sentence goes along for older windows; this
+		// one says it in the person's language, and nothing was written.
+		for (const [code, key] of [
+			[
+				"agent_runtime_native_attention_pending",
+				"agents.nativeChat.error.attentionPending",
+			],
+			["agent_runtime_native_not_idle", "agents.nativeChat.error.notIdle"],
+			["agent_runtime_native_changed", "agents.nativeChat.error.changed"],
+			["hmux_agent_prompt_runtime_changed", "agents.nativeChat.error.changed"],
+		] as const) {
+			const refusal = failed(code, "Backend sentence.");
+			expect(presentNativeAgentInputFailure(refusal)).toEqual({
+				message: t(key),
+				detail: code,
+				atMs: AT,
+				retry: false,
+			});
+			expect(nativeAgentInputMayHaveBeenWritten(refusal)).toBe(false);
+			expect(backendFailureCause(code)).toBeUndefined();
+		}
+	});
+
 	it("stands until the next send, whatever the backend answers since", () => {
 		expect(
 			nativeAgentInputFailureOver(failed("hmux_agent_prompt_refused"), {

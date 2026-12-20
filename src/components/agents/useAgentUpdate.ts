@@ -1,15 +1,21 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useRef, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
 	type AgentUpdateCandidate,
+	agentSessionSummary,
+	olderLocalAgent,
 	olderLocalAgents,
 	restingState,
 } from "@/lib/agents/agentUpdate";
 import {
 	type AgentUpdateRow,
 	type AgentUpdateRunState,
+	agentUpdateRowInHand,
 	getAgentUpdateRun,
 	subscribeAgentUpdateRun,
 } from "@/lib/agents/agentUpdateRun";
+import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
+import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
 
@@ -27,6 +33,71 @@ export function useInstalledDureVersion(): string | null {
 	);
 }
 
+/** What `agentId`'s pane says while the agent moves to a newer Dure:
+ * - Update agents restarts it: from the end of its old session until the
+ *   restart is answered, in place of saying that it ended. Before the backend
+ *   stops it the agent runs as it was, and one the backend refuses never
+ *   ends, so neither shows it.
+ * - Its pane's Refresh replaces the Host of an agent on an older Dure: while
+ *   that request is out.
+ * Null otherwise; the pane's own rehost then says what it does. */
+export function useAgentUpdatingLine(
+	agentId: string,
+	paneId: string,
+): string | null {
+	const runTo = useSyncExternalStore(
+		subscribeAgentUpdateRun,
+		() =>
+			getAgentUpdateRun().rows.find(
+				(row) => row.agentId === agentId && row.state.kind === "updating",
+			)?.toVersion ?? null,
+	);
+	const ended = useStore((state) => state.agentActivity[agentId] === "exited");
+	const rehosting = usePaneActionPending(paneId, "rehost");
+	const offer = useAgentUpdateOffer(rehosting ? agentId : undefined);
+	// The release its request started for: the agent stops counting as older
+	// once the new Host is recorded, a moment before the request settles.
+	const paneTo = useRef<string | null>(null);
+	paneTo.current = rehosting ? (offer?.toVersion ?? paneTo.current) : null;
+	const version = runTo !== null && ended ? runTo : paneTo.current;
+	return version === null
+		? null
+		: t("agents.update.paneUpdating", { version });
+}
+
+/** What `agentId`'s pane offers to move it to the installed Dure: its
+ * update, or, while the Update agents run has it in hand, that row instead,
+ * since it is the run's to ask. `refused` is its row when the run could not
+ * ask, beside the offer to try again. `stoppedAt` names the agent the run
+ * stops at when that is another one: the run asks nothing until the person
+ * goes on there. */
+export function usePaneAgentUpdate(agentId: string | undefined): {
+	offer?: AgentUpdateCandidate;
+	held?: AgentUpdateRow;
+	refused?: AgentUpdateRow;
+	stoppedAt?: string;
+} {
+	const offer = useAgentUpdateOffer(agentId);
+	const row = useSyncExternalStore(subscribeAgentUpdateRun, () =>
+		agentId === undefined
+			? undefined
+			: getAgentUpdateRun().rows.find((one) => one.agentId === agentId),
+	);
+	const held = useSyncExternalStore(subscribeAgentUpdateRun, () =>
+		agentId === undefined ? undefined : agentUpdateRowInHand(agentId),
+	);
+	const stoppedAt = useSyncExternalStore(subscribeAgentUpdateRun, () => {
+		const run = getAgentUpdateRun();
+		return run.stoppedAt === null || run.stoppedAt === agentId
+			? undefined
+			: run.rows.find((one) => one.agentId === run.stoppedAt)?.name;
+	});
+	if (held) return { held, ...(stoppedAt ? { stoppedAt } : {}) };
+	return offer && row?.state.kind === "refused"
+		? { offer, refused: row }
+		: { offer };
+}
+
 /** This computer's terminal agents whose Host runs an older Dure than the
  * installed one, by name; none until that is known. */
 export function useOlderAgents(): AgentUpdateCandidate[] {
@@ -40,6 +111,35 @@ export function useOlderAgents(): AgentUpdateCandidate[] {
 				? []
 				: olderLocalAgents(agents, projects, sessions, version),
 		[version, agents, projects, sessions],
+	);
+}
+
+/** The update `agentId`'s pane offers: while the agent runs an older Dure
+ * than the installed one, as Update agents counts it. Reads only the agent,
+ * its project and its session, so a pane wakes for nothing else. */
+function useAgentUpdateOffer(
+	agentId: string | undefined,
+): AgentUpdateCandidate | undefined {
+	const version = useInstalledDureVersion();
+	const [agent, project, session] = useStore(
+		useShallow((state) => {
+			const found =
+				agentId === undefined
+					? undefined
+					: state.agents.find((one) => one.id === agentId);
+			return [
+				found,
+				found && state.projects.find((one) => one.id === found.projectId),
+				found && agentSessionSummary(found, state.hmuxSessionMetadata),
+			] as const;
+		}),
+	);
+	return useMemo(
+		() =>
+			version === null || agent === undefined
+				? undefined
+				: olderLocalAgent(agent, project, session, version),
+		[version, agent, project, session],
 	);
 }
 

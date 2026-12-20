@@ -264,11 +264,13 @@ impl Draft<'_> {
         Ok(mentions)
     }
 
-    /// The agents a message is delivered to: those it names, and those it
-    /// reaches unnamed, by a reply in a thread an agent started and by
-    /// anything said in a direct conversation an agent is a party of. Whoever may not mention agents
-    /// here reaches none unnamed, and nothing an agent writes is delivered
-    /// back to it.
+    /// The agents a message is delivered to: those it names, and those a
+    /// person reaches unnamed, by a reply in a thread an agent started and
+    /// by anything said in a direct conversation an agent is a party of. An
+    /// agent reaches another only by its name (#2651): what agents answer
+    /// each other unnamed wakes nobody. Whoever may not mention agents here
+    /// reaches none unnamed, and nothing an agent writes is delivered back
+    /// to it.
     fn reached(
         &self,
         actor: &Actor,
@@ -277,7 +279,7 @@ impl Draft<'_> {
         root: Option<&Message>,
         mut agents: Vec<PrincipalId>,
     ) -> Vec<PrincipalId> {
-        if self.allows(actor, action::MENTION_AGENT, place) {
+        if !self.is_agent(&actor.principal) && self.allows(actor, action::MENTION_AGENT, place) {
             let starter = root.map(|root| root.author.clone());
             // A direct conversation reaches its own two parties, and nobody
             // else who came to hold a row there.
