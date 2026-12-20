@@ -434,11 +434,14 @@ export interface TeamUnsent {
 	body?: string;
 	/** Whom a post mentions. */
 	mentions?: readonly PrincipalId[];
+	/** The message a post answers, and the files it carries. */
+	answers?: TeamAnswers;
+	attachments?: readonly TeamAttachment[];
 }
 
-/** A change this device kept until the host answered it, and the host then
- * refused: it is kept no longer, so its words stay here until the person
- * takes them back or closes it. */
+/** A change that did not go out: the host refused it, or did not confirm an
+ * answer to an agent in time. Its words stay here until the person takes them
+ * back or closes it. */
 export interface TeamRefusedChange extends TeamUnsent {
 	/** This refusal: one message can have several. */
 	id: string;

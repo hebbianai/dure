@@ -187,6 +187,7 @@ export const team: Record<string, string> = {
 	"team.unsent.tryAgain": "Réessayer",
 	"team.unsent.tryAllAgain": "Tout réessayer",
 	"team.notice.notSent": "Pas encore envoyé : l’hôte n’a pas répondu. C’est gardé et renvoyé tel quel.",
+	"team.notice.notConfirmed": "L’hôte ne l’a pas confirmé à temps.",
 	"team.notice.earlierNotSent": "Une modification antérieure de ce message n’est pas encore envoyée. Réessayez-la d’abord.",
 	"team.notice.keptEditClosed": "Votre modification de ce message n’est pas encore envoyée, et le supprimer l’enverrait d’abord. Pour continuer, choisissez « Écrire quand même » ci-dessous.",
 	"team.notice.tooManyUnsent": "{count} modifications ne sont pas encore envoyées. Rien de nouveau n’est envoyé avant elles.",

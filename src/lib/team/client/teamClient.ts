@@ -73,6 +73,9 @@ export interface TeamClient {
 	/** Sends every kept change again, in order, until one gets no answer;
 	 * those in the conversations `except` stay. */
 	tryAllAgain(organization: OrganizationId, except: readonly ConversationId[]): Promise<TeamAgain | TeamRefused>;
+	/** For a client that also keeps the posts that did not go out: lets go of
+	 * the one under the client id `message`. */
+	letGo?(organization: OrganizationId, message: string): Promise<void>;
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt: the one the view shows, named by
 	 * its author and client id, in the thread it shows it in. */

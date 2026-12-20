@@ -8,6 +8,8 @@ const ME = "prn-me";
 const CNV = "cnv-1";
 const NOW = 1_797_760_000_000;
 const UNREACHED = { code: "team_unreachable" };
+/** Why a post the server did not confirm goes out by itself no more. */
+const LATE = { reason: "not_confirmed" };
 
 const POST = { do: "post", conversation: CNV, body: "B, please.", mentions: [], clientId: "c-1" } as const;
 
@@ -184,7 +186,7 @@ describe("a post that got no answer", () => {
 		const asked = client(there.calls, posts);
 		const stop = asked.watch(ORG, () => {});
 		await there.answers();
-		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: LATE }]);
 		stop();
 	});
 
@@ -225,7 +227,7 @@ describe("a post that got no answer", () => {
 		await there.answers();
 		await there.answers();
 		expect(there.calls.command).toHaveBeenCalledTimes(1);
-		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", body: "B, please.", notSent: true }]);
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", body: "B, please.", notSent: { reason: "denied" } }]);
 		stop();
 	});
 
@@ -241,7 +243,7 @@ describe("a post that got no answer", () => {
 			// Looked for once: the server's word on it is known.
 			expect(there.calls.query).toHaveBeenCalledTimes(1);
 			expect(await asked.unsent(ORG)).toEqual([
-				{ conversation: CNV, change: "post", message: "c-1", body: "B, please.", notSent: true },
+				{ conversation: CNV, change: "post", message: "c-1", body: "B, please.", notSent: LATE },
 			]);
 			stop();
 		}
@@ -276,7 +278,7 @@ describe("a post that got no answer", () => {
 		const stop = asked.watch(ORG, () => {});
 		await there.answers();
 		await there.answers();
-		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: LATE }]);
 		expect(there.calls.query).toHaveBeenCalledTimes(1);
 		expect(there.calls.command).not.toHaveBeenCalled();
 		stop();
@@ -308,7 +310,7 @@ describe("a post that got no answer", () => {
 		for (let turn = 0; turn < 9; turn += 1) await there.answers();
 		expect(posts.list()).toEqual([kept()]);
 		for (let turn = 0; turn < 20; turn += 1) await there.answers();
-		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: LATE }]);
 		expect(there.calls.query).toHaveBeenCalledTimes(10);
 		expect(there.calls.command).not.toHaveBeenCalled();
 		stop();
@@ -337,7 +339,7 @@ describe("a post that got no answer", () => {
 		await there.answers();
 		await there.answers();
 		expect(there.calls.query.mock.calls.length).toBeLessThanOrEqual(20);
-		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: LATE }]);
 		stop();
 	});
 
@@ -427,7 +429,7 @@ describe("a post that got no answer", () => {
 
 	it("goes out when the person says so, however old it is", async () => {
 		const there = server();
-		const posts = keeper([kept({ atMs: 5, notSent: true })]);
+		const posts = keeper([kept({ atMs: 5, notSent: LATE })]);
 		const asked = client(there.calls, posts);
 		there.state.down = true;
 		expect(await asked.tryAgain(ORG, "c-1")).toEqual({ refused: { reason: "not_sent" } });
@@ -443,7 +445,7 @@ describe("a post that got no answer", () => {
 		for (const again of ["one", "all"]) {
 			const there = server();
 			there.state.deaf = true;
-			const posts = keeper([kept({ atMs: 5, notSent: true })]);
+			const posts = keeper([kept({ atMs: 5 })]);
 			const asked = client(there.calls, posts);
 			if (again === "one") await asked.tryAgain(ORG, "c-1");
 			else await asked.tryAllAgain(ORG, []);
@@ -460,7 +462,7 @@ describe("a post that got no answer", () => {
 
 	it("does not go out with the others once the person took it back", async () => {
 		const there = server();
-		const posts = keeper([kept({ notSent: true }), kept({ clientId: "c-2", atMs: NOW + 1, notSent: true })]);
+		const posts = keeper([kept(), kept({ clientId: "c-2", atMs: NOW + 1 })]);
 		const asked = client(there.calls, posts);
 		const again = asked.tryAllAgain(ORG, []);
 		posts.drop("c-2");
@@ -472,10 +474,10 @@ describe("a post that got no answer", () => {
 	it("is looked for also when another window took it for not sent before it arrived", async () => {
 		const there = server();
 		there.state.deaf = true;
-		const posts = keeper([kept({ atMs: 5, notSent: true })]);
+		const posts = keeper([kept({ atMs: 5, notSent: LATE })]);
 		const asked = client(there.calls, posts);
 		const again = asked.tryAgain(ORG, "c-1");
-		posts.put(kept({ atMs: 5, notSent: true }));
+		posts.put(kept({ atMs: 5, notSent: LATE }));
 		expect(await again).toEqual({ refused: { reason: "not_sent" } });
 		expect(posts.list()).toEqual([kept({ atMs: 5 })]);
 	});
@@ -492,7 +494,7 @@ describe("a post that got no answer", () => {
 		const asked = client(there.calls, posts);
 		const stop = asked.watch(ORG, () => {});
 		for (let turn = 0; turn < 20; turn += 1) await there.answers();
-		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: LATE }]);
 		expect(there.calls.query).toHaveBeenCalledTimes(20);
 		stop();
 	});
@@ -539,32 +541,64 @@ describe("a post that got no answer", () => {
 		expect(await asked.tryAllAgain(ORG, ["cnv-closed"])).toEqual({
 			answered: 1,
 			refused: [{ message: "c-1", notice: { reason: "denied" } }],
-			unsent: 1,
+			unsent: 0,
 		});
 		expect(posts.list().map((each) => each.clientId).sort()).toEqual(["c-1", "c-3"]);
 		there.state.down = true;
-		expect(await asked.tryAllAgain(ORG, [])).toEqual({ answered: 0, refused: [], unsent: 2 });
+		// The refused one is told with its reason, and waits for the person.
+		expect(await asked.tryAllAgain(ORG, [])).toEqual({ answered: 0, refused: [], unsent: 1 });
 	});
 
-	it("stays, as not sent, when the server refuses it: its words are nowhere else", async () => {
+	it("stays with the reason when the server refuses it, until the person lets go of it", async () => {
 		const there = server();
-		const posts = keeper([kept({ notSent: true })]);
+		const posts = keeper([kept()]);
 		const asked = client(there.calls, posts);
+		const why = { reason: "unknown_attachment" };
 		there.calls.command.mockRejectedValueOnce({ code: "team_refused", refusal: { refused: "unknown_attachment" } });
-		expect(await asked.tryAgain(ORG, "c-1")).toEqual({ refused: { reason: "unknown_attachment" } });
-		expect(posts.list()).toEqual([kept({ notSent: true })]);
+		expect(await asked.tryAgain(ORG, "c-1")).toEqual({ refused: why });
+		expect(posts.list()).toEqual([kept({ notSent: why })]);
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", body: "B, please.", notSent: why }]);
+		await asked.letGo?.(ORG, "c-1");
+		expect(posts.list()).toEqual([]);
 	});
 
-	it("that lost a file is looked for, and goes out only when the person says so", async () => {
-		const there = server();
-		const posts = keeper([kept({ incomplete: true })]);
-		const asked = client(there.calls, posts);
-		const stop = asked.watch(ORG, () => {});
-		await there.answers();
-		expect(there.calls.query).toHaveBeenCalled();
-		expect(there.state.posted).toEqual([]);
-		expect(posts.list()).toEqual([kept({ incomplete: true, notSent: true })]);
-		expect(await asked.tryAgain(ORG, "c-1")).toMatchObject({ reply: "posted" });
-		stop();
+	it("is not let go of while it may have arrived", async () => {
+		const posts = keeper([kept()]);
+		const asked = client(server().calls, posts);
+		await asked.letGo?.(ORG, "c-1");
+		expect(posts.list()).toEqual([kept()]);
+	});
+
+	describe("that lost a file", () => {
+		const gone = { reason: "unknown_attachment" };
+
+		it("is looked for, and does not go out without it", async () => {
+			const there = server();
+			const posts = keeper([kept({ incomplete: true })]);
+			const asked = client(there.calls, posts);
+			const stop = asked.watch(ORG, () => {});
+			await there.answers();
+			expect(there.calls.query).toHaveBeenCalled();
+			expect(there.state.posted).toEqual([]);
+			expect(posts.list()).toEqual([kept({ incomplete: true, notSent: gone })]);
+			stop();
+		});
+
+		it("is looked for, not sent, when the person tries it again", async () => {
+			const there = server();
+			const posts = keeper([kept({ incomplete: true })]);
+			const asked = client(there.calls, posts);
+			there.state.down = true;
+			expect(await asked.tryAgain(ORG, "c-1")).toEqual({ refused: { reason: "not_sent" } });
+			expect(posts.list()).toEqual([kept({ incomplete: true })]);
+			there.state.down = false;
+			expect(await asked.tryAgain(ORG, "c-1")).toEqual({ refused: gone });
+			expect(there.calls.command).not.toHaveBeenCalled();
+			// It had arrived whole: nothing is left to send.
+			const whole = keeper([kept({ incomplete: true })]);
+			there.state.posted = [{ seq: 8, clientId: "c-1", body: "B, please." }];
+			expect(await client(there.calls, whole).tryAgain(ORG, "c-1")).toBeNull();
+			expect(whole.list()).toEqual([]);
+		});
 	});
 });

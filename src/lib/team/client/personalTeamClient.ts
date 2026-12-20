@@ -350,6 +350,9 @@ export function createPersonalTeamClient(
 		unsent: async (asked) => (here(asked) ? (posts?.unsent() ?? []) : ELSEWHERE),
 		tryAgain: async (asked, message) => (here(asked) ? (posts?.tryAgain(message) ?? null) : ELSEWHERE),
 		tryAllAgain: async (asked, except) => (here(asked) && posts ? posts.tryAllAgain(except) : NOT_HERE),
+		letGo: async (asked, message) => {
+			if (here(asked)) posts?.letGo(message);
+		},
 		takeDown: async () => NOT_HERE,
 	};
 }

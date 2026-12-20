@@ -187,6 +187,7 @@ export const team: Record<string, string> = {
 	"team.unsent.tryAgain": "重新发送",
 	"team.unsent.tryAllAgain": "全部重新发送",
 	"team.notice.notSent": "尚未发送：主机没有回应。已保留，并会按原样重新发送。",
+	"team.notice.notConfirmed": "主机没有及时确认。",
 	"team.notice.earlierNotSent": "对此消息的较早更改尚未发送。请先重新发送那一项。",
 	"team.notice.keptEditClosed": "你对这条消息的编辑尚未发送，删除消息会先发送该编辑。要继续，请选择下方的“仍然要写”。",
 	"team.notice.tooManyUnsent": "有 {count} 项更改尚未发送。在它们发送之前不会发送新的内容。",

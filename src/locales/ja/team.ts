@@ -187,6 +187,7 @@ export const team: Record<string, string> = {
 	"team.unsent.tryAgain": "もう一度送信",
 	"team.unsent.tryAllAgain": "すべて再送信",
 	"team.notice.notSent": "まだ送信されていません。ホストから応答がありませんでした。保持して、そのまま再送信します。",
+	"team.notice.notConfirmed": "ホストから時間内に確認が返りませんでした。",
 	"team.notice.earlierNotSent": "このメッセージへの以前の変更がまだ送信されていません。先にそちらを再送信してください。",
 	"team.notice.keptEditClosed": "このメッセージの編集はまだ送信されていません。削除すると、その編集が先に送信されます。続けるには、下の「それでも書く」を選んでください。",
 	"team.notice.tooManyUnsent": "まだ送信されていない変更が{count}件あります。送信されるまで新しいものは送信されません。",

@@ -18,8 +18,9 @@ import {
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import { readAnswers } from "@/lib/team/client/askContract";
 import { readAttachment } from "@/lib/team/client/contract";
-import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
+import { type KeptPost, type KeptPosts, NOT_CONFIRMED } from "@/lib/team/client/keptPosts";
 import { count, each, moment } from "@/lib/team/client/wireReaders";
+import type { TeamNotice } from "@/lib/team/teamModel";
 
 const STORAGE_KEY = "agent-ide-direct-conversations";
 
@@ -37,6 +38,20 @@ type DirectMemory = {
 
 const keyOf = (profile: string, clientId: string) => `${profile} ${clientId}`;
 
+/** Why a post did not go out. Whatever can't be read as a reason, as from
+ * before one was kept, still says that it did not. */
+function readNotSent(value: unknown): TeamNotice | undefined {
+	if (value === undefined || value === null || value === false) return undefined;
+	const doc = asRecord(value);
+	if (!doc || typeof doc.reason !== "string") return NOT_CONFIRMED;
+	return {
+		reason: doc.reason,
+		...(moment(doc.untilMs) ? { untilMs: doc.untilMs } : {}),
+		...(count(doc.retryAfterMs) ? { retryAfterMs: doc.retryAfterMs } : {}),
+		...(count(doc.count) ? { count: doc.count } : {}),
+	};
+}
+
 function readPost(value: unknown): KeptPost | undefined {
 	const doc = asRecord(value);
 	if (!doc || typeof doc.conversation !== "string" || typeof doc.body !== "string") return undefined;
@@ -45,6 +60,7 @@ function readPost(value: unknown): KeptPost | undefined {
 	const mentions = Array.isArray(doc.mentions) ? doc.mentions.filter((id) => typeof id === "string") : [];
 	const answers = readAnswers(doc.answers);
 	const attachments = each(doc.attachments, readAttachment);
+	const notSent = readNotSent(doc.notSent);
 	const lostOne = Array.isArray(doc.attachments) && attachments.length < doc.attachments.length;
 	return {
 		conversation: doc.conversation,
@@ -55,7 +71,7 @@ function readPost(value: unknown): KeptPost | undefined {
 		...(attachments.length ? { attachments } : {}),
 		after: doc.after,
 		atMs: doc.atMs,
-		...(doc.notSent === true ? { notSent: true as const } : {}),
+		...(notSent ? { notSent } : {}),
 		...(doc.incomplete === true || lostOne ? { incomplete: true as const } : {}),
 	};
 }

@@ -87,6 +87,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["frozen", "team.notice.frozen"],
 	["memory_holds", "team.notice.memoryHolds"],
 	["not_sent", "team.notice.notSent"],
+	["not_confirmed", "team.notice.notConfirmed"],
 	["earlier_not_sent", "team.notice.earlierNotSent"],
 	["kept_edit_closed", "team.notice.keptEditClosed"],
 	["too_many_unsent", "team.notice.tooManyUnsent"],
