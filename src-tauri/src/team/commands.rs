@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use dure_team::admission::spec_of;
 use dure_team::conversation::{check_called, ConversationKind, Message, Range, Visibility};
 use dure_team::host::{ChannelMembersPage, Command, Event, Listed, Query, Refusal, Reply};
 use dure_team::id::{Action, ClientId, OrgId, ResourceId};
@@ -801,9 +802,15 @@ pub enum TeamWatchNews {
 /// A refusal as a window is shown it: the core's written form, read and
 /// written again, so only the contract's fields are in it. Its reason is
 /// kept only when every text in it is a name; the host's own words never
-/// reach a window.
+/// reach a window. A limit this app doesn't know loses its name, by which a
+/// window finds its sentence, and is told as a plain limit.
 pub(crate) fn shown(refusal: &Refusal) -> Value {
     let mut written = serde_json::to_value(refusal).unwrap_or(Value::Null);
+    if matches!(refusal, Refusal::Limited { limit, .. } if spec_of(limit).is_none()) {
+        if let Some(why) = written.get_mut("why").and_then(Value::as_object_mut) {
+            why.remove("limit");
+        }
+    }
     let only_names = written.get("why").is_none_or(names_only);
     if let (false, Some(fields)) = (only_names, written.as_object_mut()) {
         fields.remove("why");
