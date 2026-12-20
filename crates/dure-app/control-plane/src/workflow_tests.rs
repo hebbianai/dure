@@ -78,6 +78,7 @@ mod client_outbox_tests;
 mod convergence;
 mod conversation_lookup_tests;
 mod conversation_resume_tests;
+mod deliver_input_tests;
 mod desktop_operations_tests;
 mod dispatch_stop_tests;
 mod event_canary_tests;

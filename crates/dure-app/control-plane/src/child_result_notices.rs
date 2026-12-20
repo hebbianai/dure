@@ -291,7 +291,9 @@ impl<'a> Notice<'a> {
                 }
                 InputState::Taken | InputState::Canceled => self.hear(&id),
                 // A notice recorded before a crash cut its delivery short.
-                InputState::Undelivered | InputState::SteerRefused => self.changed = true,
+                InputState::Undelivered | InputState::SteerRefused | InputState::StartRefused => {
+                    self.changed = true
+                }
             }
         }
         Ok(())
@@ -396,7 +398,7 @@ impl<'a> Notice<'a> {
         let steered = self
             .state
             .agent_conversations
-            .steer_input(&intent)
+            .steer_input(&intent, None)
             .await
             .map_err(failed)?;
         for (operation_id, before) in held_before {
@@ -440,17 +442,17 @@ impl<'a> Notice<'a> {
         self.record().await?;
         let api = &self.state.agent_conversations;
         let steered = match self.steering {
-            Steering::AtNextStep => api.steer_input(&intent).await.map_err(failed)?,
+            Steering::AtNextStep => api.steer_input(&intent, None).await.map_err(failed)?,
             Steering::QueueOnly => InputState::Undelivered,
         };
         let held = api
-            .queue_unsteered(&intent, steered)
+            .queue_unsteered(&intent, steered, None)
             .await
             .map_err(failed)?;
         match held.state {
             InputState::Queued => self.hold(&held.client_message_id),
             InputState::Taken | InputState::Canceled => self.hear(&intent.client_message_id),
-            InputState::Undelivered | InputState::SteerRefused => {
+            InputState::Undelivered | InputState::SteerRefused | InputState::StartRefused => {
                 return Err("child_result_notice_undelivered".into());
             }
         }

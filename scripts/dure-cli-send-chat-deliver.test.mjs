@@ -1,0 +1,226 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { chatInputObserver, sendTrackedChatInput } from "../cli/lib/chat-input-tracking.mjs";
+import { DELIVER_INPUT_CAPABILITY, chatInputIds, sendChatInput } from "../cli/lib/chat-input.mjs";
+import { SendFailure } from "../cli/lib/send-failure.mjs";
+import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
+import { refusal, sendBackend } from "./fixtures/send-backend.mjs";
+
+// `dure send` to a Chat agent whose backend decides where the input goes
+// (agent_conversation.deliver_input, #2133). The path to an older backend is
+// in dure-cli-send-chat.test.mjs.
+
+const DELIVER = "agent_conversation.deliver_input";
+const INSPECT_INPUT = "agent_conversation.inspect_input";
+const LOST = new BackendTransportError("backend_transport_timeout");
+const RUNNING = { turnId: "turn-9", clientMessageId: "prompt-9" };
+
+const homes = [];
+afterEach(() => {
+  for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true });
+});
+
+const delivering = (options = {}) => sendBackend({ delivers: true, ...options });
+
+/** Sends "hello" with a key, and what the send did while it checked. */
+function sender(f, overrides = {}) {
+  const pause = vi.fn(async () => {});
+  const checking = vi.fn();
+  const send = (more = {}) => sendChatInput({ agentId: "agent-chat", text: "hello", idempotencyKey: "key-1", now: () => 7,
+    backend: f.backend, requestBackend: f.requestBackend, pause, checking, ...overrides, ...more });
+  return { send, pause, checking };
+}
+
+/** `f`, whose answers to the first `times` deliveries are lost after it took them. */
+function losing(f, times) {
+  const request = f.requestBackend;
+  f.requestBackend = async (...args) => {
+    const response = await request(...args);
+    if (args[1].operation === DELIVER && (times -= 1) >= 0) throw LOST;
+    return response;
+  };
+  return f;
+}
+
+/** An answer of `delivery` for the input asked about, kept as `receipt`. */
+const answering = (delivery, { kind = "turn", intent = {}, ...receipt } = {}) => ({ body }) =>
+  ({ schemaVersion: 1, delivery, input: { kind, receipt: { intent: { ...body, ...intent }, ...receipt } } });
+
+describe("chat input to a backend that delivers it", () => {
+  it.each([
+    ["a new turn", {}, "sent", ""],
+    ["the running turn", { timeline: { rows: [], activeTurn: RUNNING } }, "steered", ""],
+    ["the queue", { queues: "" }, "queued", ""],
+    ["the queue after a refused steer", { queues: "-queued" }, "queued", "-queued"],
+  ])("asks once, and reports that it went to %s", async (_case, options, delivery, suffix) => {
+    const f = delivering(options);
+    const { send, checking } = sender(f);
+    const input = await send();
+    const [asked] = f.writes();
+    expect(f.writes()).toHaveLength(1);
+    expect(asked).toMatchObject({ operation: DELIVER, requiredCapabilities: [DELIVER_INPUT_CAPABILITY] });
+    // It names no runtime, and never says that the person wrote it (#2239).
+    expect(asked.body).toEqual({ schemaVersion: 1, interactionSessionId: "claude-chat-conversation",
+      ...chatInputIds("key-1").direct, input: "hello", requestedAtMs: 7 });
+    expect(asked).not.toHaveProperty("inputOrigin");
+    expect(input).toEqual({ agentId: "agent-chat", sessionId: "claude-chat-conversation", enter: true, byteLength: 6,
+      receipt: { kind: "structured_chat", delivery, inputId: `${asked.body.clientMessageId}${suffix}` } });
+    // Where the input goes is not this client's to read.
+    expect(f.operations()).not.toContain("agent_conversation.read");
+    expect(checking).not.toHaveBeenCalled();
+
+    expect(await send()).toEqual(input);
+    expect(f.inputs.size).toBe(1);
+  });
+
+  it("calls input that waits for its provider's relaunch queued", async () => {
+    const f = delivering({ answers: { [DELIVER]: answering("relaunching", { kind: "queued", state: "queued" }) } });
+    expect((await sender(f).send()).receipt.delivery).toBe("queued");
+  });
+
+  it("gives every send without a key an ID of its own, and looks for no earlier one", async () => {
+    const f = delivering({ queues: "" });
+    const { send } = sender(f, { idempotencyKey: undefined });
+    await send();
+    await send();
+    expect(f.inputs.size).toBe(2);
+    expect(f.operations()).not.toContain(INSPECT_INPUT);
+  });
+
+  it("does not deliver again what an earlier dure queued under its own second ID", async () => {
+    const f = delivering();
+    const older = sendBackend({ timeline: { rows: [], activeTurn: { ...RUNNING } }, answers: {
+      "agent_conversation.steer_turn": { recordedRefusal: { code: "agent_conversation_steer_unsupported",
+        receipt: { state: "failed" } } } } });
+    const { receipt } = await sender(older).send();
+    expect(receipt.inputId).toBe(chatInputIds("key-1").queued.clientMessageId);
+    for (const [id, input] of older.inputs) f.inputs.set(id, input);
+    expect((await sender(f).send()).receipt).toEqual(receipt);
+    expect(f.writes()).toEqual([]);
+  });
+
+  it("checks under the same ID when the answer is lost, and then says where the message is", async () => {
+    const f = losing(delivering(), 2);
+    const { send, pause, checking } = sender(f);
+    expect((await send()).receipt.delivery).toBe("sent");
+    expect(new Set(f.writes().map(({ body }) => body.clientMessageId)).size).toBe(1);
+    expect(f.writes()).toHaveLength(3);
+    expect(f.inputs.size).toBe(1);
+    expect(pause).toHaveBeenCalledTimes(2);
+    expect(checking).toHaveBeenCalledTimes(1);
+  });
+
+  it("says what it is doing while it checks", async () => {
+    const written = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      await sender(losing(delivering(), 1)).send({ checking: undefined });
+      expect(written.mock.calls).toEqual([["Checking whether agent-chat has the message.\n"]]);
+    } finally {
+      written.mockRestore();
+    }
+  });
+
+  it.each([
+    ["the provider never confirmed it", answering("unconfirmed", { state: "uncertain" })],
+    ["every answer was lost", LOST],
+    ["the store could not say", refusal("agent_conversation_store_failed")],
+    ["the answer is for another conversation", answering("started", { state: "accepted",
+      intent: { interactionSessionId: "other" } })],
+    ["the answer is for other text", answering("started", { state: "accepted", intent: { input: "other" } })],
+    ["the answer names a delivery this dure does not know", answering("teleported", { state: "accepted" })],
+  ])("never calls a message sent when %s, and names the key that checks it", async (_case, answer) => {
+    const f = delivering({ answers: { [DELIVER]: answer } });
+    const error = await sender(f).send().catch((caught) => caught);
+    expect(error).toBeInstanceOf(SendFailure);
+    expect(error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown",
+      message: "Dure could not confirm yet that agent-chat has the message. Send it again with --idempotency-key key-1 " +
+        "to check: the same key never delivers it twice." });
+    expect(new Set(f.writes().map(({ body }) => body.clientMessageId)).size).toBe(1);
+  });
+
+  it.each(["backend_busy", "agent_conversation_not_found"])(
+    "does not call a message unsent when its answer was lost and the check is refused with %s", async (code) => {
+      let asked = 0;
+      const f = delivering({ answers: { [DELIVER]: () => ((asked += 1) === 1 ? LOST : refusal(code)) } });
+      const error = await sender(f).send().catch((caught) => caught);
+      expect(error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown" });
+    });
+
+  it.each([
+    ["agent_conversation_runtime_unavailable", "chat_input_refused", "Nothing was sent."],
+    ["agent_conversation_conflict", "idempotency_conflict", "This key belongs to a different Chat message. Nothing was sent."],
+  ])("believes %s after a lost answer, since the backend looked the message up", async (code, reported, message) => {
+    let asked = 0;
+    const f = delivering({ answers: { [DELIVER]: () => ((asked += 1) === 1 ? LOST : refusal(code)) } });
+    const error = await sender(f).send().catch((caught) => caught);
+    expect(error).toMatchObject({ code: reported, deliveryState: "not_sent", message: expect.stringContaining(message) });
+    expect(f.writes()).toHaveLength(2);
+  });
+
+  it.each(["backend_busy", "agent_conversation_not_found", "agent_conversation_request_invalid",
+    "agent_conversation_runtime_unavailable"])("says nothing was sent, at once, when the backend refuses with %s", async (code) => {
+    const f = delivering({ answers: { [DELIVER]: refusal(code) } });
+    const { send, pause } = sender(f);
+    await expect(send()).rejects.toMatchObject({ code: "chat_input_refused", deliveryState: "not_sent" });
+    expect(f.writes()).toHaveLength(1);
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  it("names the provider's reason when it refused the turn, and delivers nothing under that key again", async () => {
+    const f = delivering({ answers: { [DELIVER]: answering("refused", { state: "failed",
+      providerReceipt: { errorCode: "usage_limit", errorDetail: "resets at 18:00" } }) } });
+    const error = await sender(f).send().catch((caught) => caught);
+    expect(error).toMatchObject({ code: "chat_input_failed", deliveryState: "not_sent",
+      message: "agent-chat did not take the message (usage_limit: resets at 18:00)." });
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it("says that a message taken back from the queue was not sent again", async () => {
+    const f = delivering({ answers: { [DELIVER]: answering("withdrawn", { kind: "queued", state: "canceled" }) } });
+    const error = await sender(f).send().catch((caught) => caught);
+    expect(error).toMatchObject({ code: "chat_input_withdrawn", deliveryState: "not_sent" });
+    expect(error.message).toContain("Send it without --idempotency-key");
+  });
+
+  it("refuses a key that belongs to other text, and delivers nothing", async () => {
+    const f = delivering();
+    const { send } = sender(f);
+    await send();
+    await expect(send({ text: "other" })).rejects.toMatchObject({ code: "idempotency_conflict", deliveryState: "not_sent" });
+    expect([...f.inputs.values()].map(({ receipt }) => receipt.intent.input)).toEqual(["hello"]);
+  });
+
+  describe("with --track", () => {
+    /** A tracked send, and what its tracking file then reads. */
+    const track = (f, more = {}) => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "dure-chat-deliver-"));
+      homes.push(home);
+      return sendTrackedChatInput({ agentId: "agent-chat", text: "hello", backend: f.backend,
+        requestBackend: f.requestBackend, environment: { DURE_HOME: home }, now: () => 1_000,
+        pause: async () => {}, checking: () => {}, ...more });
+    };
+    const observed = (f, tracking) =>
+      chatInputObserver(tracking, { requestBackend: f.requestBackend, now: () => 1_000 })({ backend: f.backend });
+
+    it.each([["", "direct"], ["-queued", "queued"]])(
+      "finds a message queued under its ID%s by the file written before it was sent", async (queues, name) => {
+        const f = delivering({ queues });
+        const { receipt } = await track(f);
+        const tracking = readMessageTracking(receipt.receiptPath);
+        expect(receipt).toMatchObject({ delivery: "queued", inputId: tracking.messageIds[name] });
+        expect(tracking.cursor).toEqual({ epoch: "timeline-1", sequence: 0 });
+        expect(await observed(f, tracking)).toMatchObject({ receipt: { inputId: receipt.inputId, state: "queued" } });
+      });
+
+    it("keeps the file, which says how to read the message, while the outcome is unknown", async () => {
+      const f = losing(delivering(), Infinity);
+      const error = await track(f).catch((caught) => caught);
+      expect(error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown" });
+      expect(error.message).toContain(`dure wait --message ${JSON.stringify(error.receiptPath)} --timeout 0 --json`);
+      expect(await observed(f, readMessageTracking(error.receiptPath))).toMatchObject({ receipt: { state: "reached" } });
+    });
+  });
+});

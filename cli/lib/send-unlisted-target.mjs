@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -298,7 +297,7 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
     if (wake.refusal) return { refusal: wake.refusal };
     const input = opts.track
       ? await sendTrackedChatInput({ ...conversation, environment })
-      : await sendChatInput({ ...conversation, idempotencyKey: opts.idempotencyKey ?? randomUUID() });
+      : await sendChatInput({ ...conversation, idempotencyKey: opts.idempotencyKey });
     return { agent, input: wake.woke ? { ...input, receipt: { ...input.receipt, woke: true } } : input };
   } catch (error) {
     if (error instanceof SendFailure) return { refusal: error };
