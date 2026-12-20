@@ -37,9 +37,9 @@ describe("a message's files", () => {
 			const more = asked.offset + part.length < bytes.length;
 			return { result: { schemaVersion: 1, file, data: bytesToBase64(part), more } };
 		});
-	const chipOf = (item: HTMLElement | undefined) => ({
-		button: item?.querySelector("button") as HTMLButtonElement,
-		detail: () => item?.querySelector(".chat__file-detail")?.textContent,
+	const chipOf = (chip: HTMLElement | undefined) => ({
+		button: chip as HTMLButtonElement,
+		detail: () => chip?.querySelector(".chat__file-detail")?.textContent,
 	});
 	const tap = async (chip: { button: HTMLButtonElement }) => {
 		chip.button.click();
@@ -63,7 +63,7 @@ describe("a message's files", () => {
 		const files = filesOf();
 		const all = message(plan, shot, large, drawing, unnamed);
 		expect(files.pictures(all)).toEqual([
-			{ record: 4, index: 1, media_type: "image/png", byte_size: 9, label: "shot.png" },
+			{ record: 4, index: 1, media_type: "image/png", byte_size: 9, label: "shot.png", file: "att-2" },
 		]);
 		const chips = files.others(all).map((item) => [
 			item.querySelector(".chat__file-name")?.textContent,
@@ -80,7 +80,7 @@ describe("a message's files", () => {
 
 	it("open whole in the phone's viewer, read in few parts that say how far it is", async () => {
 		const bytes = bytesOf(5 * MIB);
-		const video = attached("att-6", "demo.mp4", "video/mp4", bytes);
+		const video = attached("att-6", "demo.mp4", "application/octet-stream", bytes);
 		keeping(video, bytes);
 		const files = filesOf();
 		const chip = chipOf(files.others(message(video))[0]);
@@ -99,7 +99,7 @@ describe("a message's files", () => {
 		);
 		expect(show).toHaveBeenCalledTimes(1);
 		const shown = show.mock.calls[0]?.[0];
-		expect([shown?.name, shown?.mediaType]).toEqual(["demo.mp4", "video/mp4"]);
+		expect([shown?.name, shown?.mediaType]).toEqual(["demo.mp4", "application/octet-stream"]);
 		expect(shown?.dataB64 === bytesToBase64(bytes)).toBe(true);
 		expect(said).toEqual([
 			t("talk.file.opening"),
@@ -156,13 +156,53 @@ describe("a message's files", () => {
 		expect(chip.detail()).toBe("PDF · 200KB");
 	});
 
-	it("do not open once the person left the conversation", async () => {
-		keeping(plan, PLAN);
+	/** A computer whose answers wait until `next` lets the oldest go. */
+	const answeringLater = (kept: ReadonlyMap<string, Uint8Array>, all: readonly TeamAttachment[]) => {
+		const waiting: (() => void)[] = [];
+		query.mockImplementation((asked) => {
+			if (asked.read !== "file") throw new Error("no file was asked for");
+			const bytes = kept.get(asked.attachment)!;
+			const data = bytesToBase64(bytes.subarray(asked.offset, asked.offset + asked.limit));
+			const file = all.find(({ id }) => id === asked.attachment);
+			const more = asked.offset + asked.limit < bytes.length;
+			return new Promise((resolve) => waiting.push(() => resolve({ result: { file, data, more } })));
+		});
+		return async () => {
+			waiting.shift()?.();
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		};
+	};
+
+	it("open one at a time: the one tapped last", async () => {
+		const bytes = bytesOf(5 * MIB);
+		const trace = attached("att-8", "trace.bin", "application/octet-stream", bytes);
+		const next = answeringLater(new Map([["att-8", bytes], ["att-1", PLAN]]), [trace, plan]);
 		const files = filesOf();
-		chipOf(files.others(message(plan))[0]).button.click();
-		files.dispose();
-		await vi.waitFor(() => expect(query).toHaveBeenCalled());
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		const [large, small] = files.others(message(trace, plan)).map(chipOf);
+		large?.button.click();
+		small?.button.click();
+		expect([large?.detail(), small?.detail()]).toEqual(["BIN · 5MB", t("talk.file.opening")]);
+		await next();
+		await next();
+		await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+		expect(show.mock.calls[0]?.[0].name).toBe("plan.pdf");
+		// The rest of the large one was not asked for.
+		expect(query).toHaveBeenCalledTimes(2);
+		expect([large?.detail(), small?.detail()]).toEqual(["BIN · 5MB", "PDF · 200KB"]);
+	});
+
+	it("are not read on, and do not open, once the person left the conversation", async () => {
+		const bytes = bytesOf(5 * MIB);
+		const trace = attached("att-8", "trace.bin", "application/octet-stream", bytes);
+		const next = answeringLater(new Map([["att-8", bytes], ["att-1", PLAN]]), [trace, plan]);
+		for (const file of [trace, plan]) {
+			query.mockClear();
+			const files = filesOf();
+			chipOf(files.others(message(file))[0]).button.click();
+			files.dispose();
+			await next();
+			expect(query).toHaveBeenCalledTimes(1);
+		}
 		expect(show).not.toHaveBeenCalled();
 	});
 
@@ -182,6 +222,13 @@ describe("a message's files", () => {
 		expect(await files.ask("cnv-1", picture)).toEqual({ outcome: "refused" });
 		query.mockResolvedValue({ failed: "invalid_request" });
 		expect(await files.ask("cnv-1", picture)).toEqual({ outcome: "unavailable" });
+		// In its place stands the chip that says why, and opens it once it can.
+		const chip = chipOf(files.unshown(picture));
+		expect(chip.detail()).toBe(t("talk.file.update", { computer: "Laptop" }));
+		keeping(shot, bytes);
+		await tap(chip);
+		expect(show).toHaveBeenCalledTimes(1);
+		expect(chip.detail()).toBe("PNG · 64B");
 
 		const page = bytesOf(64, [0x3c, 0x68]);
 		const posing = attached("att-7", "page.png", "image/png", page);

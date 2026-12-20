@@ -15,7 +15,7 @@ import type { TeamRefused } from "@/lib/team/client/contract";
 import { readPart, readWhole } from "@/lib/team/client/workspaceFiles";
 import type { TeamAttachment, TeamMessage } from "@/lib/team/teamModel";
 import { formatBytes } from "@/lib/usage/systemResources";
-import { type AskImage, MAX_CHAT_IMAGE_BYTES } from "./chatImages";
+import { type AskImage, createImageCache, MAX_CHAT_IMAGE_BYTES } from "./chatImages";
 import type { ConversationImage } from "./conversationEntryWire";
 import { openingChip, type OpeningState } from "./fileChip";
 import { t } from "./i18n";
@@ -43,10 +43,6 @@ export interface TalkFilesOptions {
 	readonly changed: () => void;
 }
 
-/** What became of a tap: how much of the file is there, or why it did not
- * open, as a locale key. */
-type Tap = { readonly percent: number } | { readonly failed: string };
-
 /** Why a file did not open, in words, as a locale key. */
 const FAILED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	[undefined, "talk.unreachable"],
@@ -61,109 +57,151 @@ const FAILED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
  * and no larger than a chat's. */
 const isPicture = (file: TeamAttachment) => showsInline(file) && file.bytes <= MAX_CHAT_IMAGE_BYTES;
 
+const textOf = (reason: string | undefined) => FAILED_TEXT.get(reason) ?? "talk.file.notOpened";
+
+/** Nobody waits for the rest of it. */
+const STOPPED: TeamRefused = { refused: { reason: "stopped" } };
+/** Reasons that may pass: a thumbnail asks again by itself. */
+const PASSING: ReadonlySet<string> = new Set(["stopped", "computer.unavailable"]);
+
+interface Reading {
+	/** Whether someone still waits for it. Asked before each part. */
+	readonly wanted: () => boolean;
+	readonly onProgress?: (bytes: number) => void;
+}
+
+/** The pictures of conversations seen while the app runs. */
+export const seenPictures = createImageCache();
+
 export function createTalkFiles(options: TalkFilesOptions) {
-	const taps = new Map<string, Tap>();
-	/** How the chip on screen of a file is told what became of its tap. */
+	/** The file being opened and how much of it is there. One at a time: the
+	 * one tapped last is the one the person waits for. */
+	let opening: { readonly file: TeamAttachment; percent: number } | undefined;
+	/** Why a file did not open or show, by its id, as a locale key. */
+	const failures = new Map<string, string>();
+	/** How the chip on screen of a file is told what became of it. */
 	const chips = new Map<string, (state: OpeningState) => void>();
-	const pictures = new Map<string, TeamAttachment>();
+	const pictures = new Map<string, { readonly at: Carried; readonly file: TeamAttachment }>();
 	let disposed = false;
 
-	const placeOf = (seq: number, index: number) => `${seq}/${index}`;
-
-	async function read(
-		at: Carried,
-		file: TeamAttachment,
-		onProgress?: (bytes: number) => void,
-	): Promise<Uint8Array | TeamRefused> {
-		return readWhole(
+	const read = (at: Carried, file: TeamAttachment, { wanted, onProgress }: Reading) =>
+		readWhole(
 			file,
 			async (offset) => {
+				if (!wanted()) return STOPPED;
 				const asked = { read: "file", ...at, attachment: file.id, offset, limit: PART_BYTES } as const;
 				return readPersonal(await options.query(asked), (document) => readPart(document, file));
 			},
 			{ onProgress },
 		);
-	}
 
 	function stateOf(file: TeamAttachment): OpeningState {
-		const tap = taps.get(file.id);
-		if (tap && "failed" in tap) return { detail: t(tap.failed, { computer: options.computer }), busy: false };
-		if (tap) {
-			const { percent } = tap;
+		if (opening?.file.id === file.id) {
+			const { percent } = opening;
 			return { detail: percent > 0 ? t("talk.file.openingPart", { percent }) : t("talk.file.opening"), busy: true };
 		}
+		const failed = failures.get(file.id);
+		if (failed) return { detail: t(failed, { computer: options.computer }), busy: false };
 		const kind = fileKindLabel(file.name);
 		const size = formatBytes(file.bytes);
 		return { detail: kind ? `${kind} · ${size}` : size, busy: false };
 	}
 
-	function tell(file: TeamAttachment, tap: Tap | undefined): void {
-		if (disposed) return;
-		if (tap) taps.set(file.id, tap);
-		else taps.delete(file.id);
+	function tell(file: TeamAttachment): void {
 		chips.get(file.id)?.(stateOf(file));
 		options.changed();
 	}
 
-	async function open(at: Carried, file: TeamAttachment): Promise<void> {
-		const failed = (reason: string | undefined) =>
-			tell(file, { failed: FAILED_TEXT.get(reason) ?? "talk.file.notOpened" });
-		tell(file, { percent: 0 });
+	/** Reads the file and shows it. Why not, as a locale key. */
+	async function shown(at: Carried, file: TeamAttachment, reading: Reading): Promise<string | undefined> {
 		let bytes: Uint8Array | TeamRefused;
 		try {
-			bytes = await read(at, file, (there) => {
-				if (there < file.bytes) tell(file, { percent: Math.floor((there / file.bytes) * 100) });
-			});
+			bytes = await read(at, file, reading);
 		} catch {
-			return failed(undefined);
+			return textOf(undefined);
 		}
-		// Whoever left the conversation no longer waits for it.
-		if (disposed) return;
-		if ("refused" in bytes) return failed(bytes.refused.reason);
+		if ("refused" in bytes) return textOf(bytes.refused.reason);
+		if (!reading.wanted()) return undefined;
 		try {
 			await options.show({ name: file.name, mediaType: file.mediaType, dataB64: bytesToBase64(bytes) });
-			tell(file, undefined);
+			return undefined;
 		} catch (error) {
-			failed(error === "no_app" ? "no_app" : "not_shown");
+			return textOf(error === "no_app" ? "no_app" : "not_shown");
 		}
 	}
+
+	async function open(at: Carried, file: TeamAttachment): Promise<void> {
+		const earlier = opening?.file;
+		const mine = { file, percent: 0 };
+		opening = mine;
+		failures.delete(file.id);
+		if (earlier) tell(earlier);
+		tell(file);
+		const wanted = () => opening === mine;
+		const why = await shown(at, file, {
+			wanted,
+			onProgress: (there) => {
+				if (!wanted() || there === file.bytes) return;
+				mine.percent = Math.floor((there / file.bytes) * 100);
+				tell(file);
+			},
+		});
+		if (!wanted()) return;
+		opening = undefined;
+		if (why) failures.set(file.id, why);
+		tell(file);
+	}
+
+	function chipOf(at: Carried, file: TeamAttachment): HTMLElement {
+		const picture = isShownImageFile(file.name);
+		const { chip, show } = openingChip(file.name, picture, stateOf(file), () => void open(at, file));
+		chips.set(file.id, show);
+		return chip;
+	}
+
+	const carriedIn = (seq: number): Carried => ({ conversation: options.conversation, seq });
 
 	return {
 		/** A message's pictures, as the chats' thumbnails name them. */
 		pictures({ seq, attachments = [] }: TeamMessage): readonly ConversationImage[] {
 			return attachments.flatMap((file, index) => {
 				if (!isPicture(file)) return [];
-				pictures.set(placeOf(seq, index), file);
-				return [{ record: seq, index, media_type: file.mediaType, byte_size: file.bytes, label: file.name }];
+				pictures.set(file.id, { at: carriedIn(seq), file });
+				const { id, name: label, mediaType: media_type, bytes: byte_size } = file;
+				return [{ record: seq, index, media_type, byte_size, label, file: id }];
 			});
 		},
 		/** Its other files, each as the chip that opens it. */
 		others({ seq, attachments = [] }: TeamMessage): readonly HTMLElement[] {
-			const at = { conversation: options.conversation, seq };
-			return attachments
-				.filter((file) => !isPicture(file))
-				.map((file) => {
-					const picture = isShownImageFile(file.name);
-					const { item, show } = openingChip(file.name, picture, stateOf(file), () => void open(at, file));
-					chips.set(file.id, show);
-					return item;
-				});
+			return attachments.filter((file) => !isPicture(file)).map((file) => chipOf(carriedIn(seq), file));
 		},
 		/** The bytes of a picture, for its thumbnail. */
-		ask: (async (conversation, { record: seq, index }) => {
-			const file = pictures.get(placeOf(seq, index));
-			if (!file) return { outcome: "unavailable" };
-			const bytes = await read({ conversation, seq }, file);
-			// Out of reach now: a thumbnail asks again later.
-			if ("refused" in bytes)
-				return { outcome: bytes.refused.reason === "computer.unavailable" ? "refused" : "unavailable" };
-			const image = inlineImage(file, bytesToBase64(bytes));
-			return image
-				? { outcome: "image", media_type: image.mime, data_b64: image.dataB64 }
+		ask: (async (_, image) => {
+			const picture = pictures.get(image.file ?? "");
+			if (!picture) return { outcome: "unavailable" };
+			const { at, file } = picture;
+			const bytes = await read(at, file, { wanted: () => !disposed });
+			if ("refused" in bytes) {
+				const { reason } = bytes.refused;
+				if (PASSING.has(reason)) return { outcome: "refused" };
+				failures.set(file.id, textOf(reason));
+				return { outcome: "unavailable" };
+			}
+			const shows = inlineImage(file, bytesToBase64(bytes));
+			return shows
+				? { outcome: "image", media_type: shows.mime, data_b64: shows.dataB64 }
 				: { outcome: "unavailable" };
 		}) satisfies AskImage,
+		/** A picture that can't be shown: the chip that says why, and opens it. */
+		unshown(image: ConversationImage): HTMLElement | undefined {
+			const picture = pictures.get(image.file ?? "");
+			return picture && chipOf(picture.at, picture.file);
+		},
+		/** The conversation is left: nothing more is read, and nothing opens. */
 		dispose() {
 			disposed = true;
+			opening = undefined;
+			chips.clear();
 		},
 	};
 }

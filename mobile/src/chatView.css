@@ -124,11 +124,11 @@
   white-space: pre-wrap;
 }
 
-.chat__p + .chat__p,
 .chat__files {
   margin: 0;
 }
 
+.chat__p + .chat__p,
 .chat__bubble > * + * {
   margin-top: 8px;
 }

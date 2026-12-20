@@ -31,8 +31,7 @@ export function openingChip(
   picture: boolean,
   state: OpeningState,
   open: () => void,
-): { readonly item: HTMLElement; readonly show: (state: OpeningState) => void } {
-  const item = element("li", "chat__file-item");
+): { readonly chip: HTMLButtonElement; readonly show: (state: OpeningState) => void } {
   const chip = element("button", "chat__file chat__file--opens");
   chip.type = "button";
   chip.addEventListener("click", () => {
@@ -42,11 +41,10 @@ export function openingChip(
   const words = element("span", "chat__file-words");
   words.append(element("span", "chat__file-name", label), detail);
   chip.append(glyph(picture ? iconImage : iconFile, 20), words);
-  item.append(chip);
   const show = (now: OpeningState) => {
     detail.textContent = now.detail;
     chip.setAttribute("aria-busy", String(now.busy));
   };
   show(state);
-  return { item, show };
+  return { chip, show };
 }

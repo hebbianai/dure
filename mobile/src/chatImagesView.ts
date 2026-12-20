@@ -41,6 +41,8 @@ export interface ChatImagesOptions {
   readonly root?: Element;
   /** How the viewer takes the platform's Back while it is open. */
   readonly holdBack?: (close: () => void) => () => void;
+  /** What stands in the place of an image the phone cannot show: its quiet chip, unless this says more. */
+  readonly unshown?: (image: ConversationImage) => HTMLElement | undefined;
 }
 
 export interface ChatImages {
@@ -148,6 +150,8 @@ export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
       const label = imageLabel(image);
       // One the phone cannot show keeps its place, as its chip.
       const giveUp = (thumb: HTMLElement) => {
+        const other = options.unshown?.(image);
+        if (other) return thumb.replaceWith(other);
         const chip = fileChip("span", label, true);
         chip.title = t("chat.image.unavailable");
         thumb.replaceWith(chip);

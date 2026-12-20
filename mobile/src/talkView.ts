@@ -159,6 +159,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		cache: options.pictures,
 		root: frame.scroll,
 		holdBack: options.holdBack,
+		unshown: files.unshown,
 	});
 	input.placeholder = t("chat.composer.placeholder");
 	send.setAttribute("aria-label", t("chat.composer.send"));

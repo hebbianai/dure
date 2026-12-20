@@ -114,10 +114,9 @@ type AttachedFile = Pick<ChatFile, "name" | "label"> | HTMLElement;
  * marked image or file as the computer's are (`isShownImageFile`). */
 function attachedFiles(files: readonly AttachedFile[]): HTMLElement {
   const list = element("ul", "chat__files");
-  list.append(
-    ...files.map((file) =>
-      file instanceof HTMLElement ? file : fileChip("li", file.label, isShownImageFile(file.name)),
-    ),
-  );
+  for (const file of files) {
+    if (file instanceof HTMLElement) list.appendChild(element("li", "chat__file-item")).append(file);
+    else list.append(fileChip("li", file.label, isShownImageFile(file.name)));
+  }
   return list;
 }

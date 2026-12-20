@@ -51,7 +51,9 @@ const file = async (name: string, mediaType: string, bytes: Uint8Array<ArrayBuff
 };
 const shot = (index: number, name: string, width: number, height: number) =>
 	file(name, "image/png", base64ToBytes(picturePng(index, width, height)));
-const other = (name: string, mediaType: string, size: number) => file(name, mediaType, new Uint8Array(size));
+/** Of the types a backend finds by the bytes. */
+const other = (name: string, mediaType: "application/pdf" | "text/plain" | "application/octet-stream", size: number) =>
+	file(name, mediaType, new Uint8Array(size));
 
 const question = [
 	me(52, "The login test fails on main since this morning. Can you look?"),
@@ -71,12 +73,12 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 			attachments: [
 				await shot(1, "before.png", 1200, 800),
 				await shot(2, "after.png", 1200, 800),
-				await other("sizes.csv", "text/csv", 4_300),
+				await other("sizes.csv", "text/plain", 4_300),
 				await other("release-checklist-for-the-sign-in-change.pdf", "application/pdf", 1_240_000),
 			],
 		}),
 		me(4, "Can I see it move?"),
-		agent(3, "Here.", { attachments: [await other("sign-in.mp4", "video/mp4", 5 * 1024 * 1024)] }),
+		agent(3, "Here.", { attachments: [await other("sign-in.mp4", "application/octet-stream", 5 * 1024 * 1024)] }),
 	],
 	"files-failed": async () => [
 		agent(31, "The report, the build log and the whole trace:", {
@@ -84,14 +86,15 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 				await other("report.pdf", "application/pdf", 1_240_000),
 				await other("build.log", "text/plain", 88_000),
 				await other("trace.perfetto", "application/octet-stream", 9_000_000),
-				await other("notes.md", "text/markdown", 2_100),
-				await other("summary.csv", "text/csv", 900),
+				await other("notes.md", "text/plain", 2_100),
+				await other("summary.csv", "text/plain", 900),
+				await shot(2, "after.png", 1200, 800),
 			],
 		}),
 	],
 	long: async () => [
 		agent(1500, "The nightly run found 3 flaky tests. I have a fix for two of them.", {
-			attachments: [await other("flaky-tests.csv", "text/csv", 900)],
+			attachments: [await other("flaky-tests.csv", "text/plain", 900)],
 		}),
 		me(1490, "Fix all three before the release."),
 		...question,
@@ -128,6 +131,7 @@ const FAILURES = [
 	undefined,
 	{ result: { refused: { refused: "not_found" } } },
 	{ result: { refused: { refused: "denied" } } },
+	{ failed: "invalid_request" },
 ] as const;
 const fileAnswer = (asked: Extract<PersonalQuery, { read: "file" }>): Promise<PersonalOutcome> => {
 	const bytes = kept.get(asked.attachment)!;

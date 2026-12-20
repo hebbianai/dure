@@ -171,6 +171,31 @@ describe("createImageReads", () => {
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
+  it("counts a picture two chats read at once only once", async () => {
+    const cache = createImageCache(10);
+    cache.keep("a", "12345");
+    cache.keep("a", "12345");
+    cache.keep("b", "12345");
+    expect([cache.get("a"), cache.get("b")]).toEqual(["12345", "12345"]);
+    // Over the limit: the one used longest ago goes.
+    cache.keep("c", "12345");
+    expect([cache.get("a"), cache.get("b"), cache.get("c")]).toEqual([undefined, "12345", "12345"]);
+  });
+
+  it("asks again in the next chat for what this one found unavailable", async () => {
+    const cache = createImageCache();
+    const ask = vi.fn(async (): Promise<ConversationImageAnswer> => ({ outcome: "unavailable" }));
+    const first = createImageReads(ask, { cache });
+    await first.read("cnv-1", image(0));
+    expect(await first.read("cnv-1", image(0))).toEqual({ kind: "unavailable" });
+    expect(ask).toHaveBeenCalledTimes(1);
+
+    const second = createImageReads(ask, { cache });
+    expect(second.known("cnv-1", image(0))).toBeUndefined();
+    await second.read("cnv-1", image(0));
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
   it("draws what an earlier chat read from the cache they share", async () => {
     const cache = createImageCache();
     const ask = vi.fn(async () => PNG);
@@ -182,6 +207,7 @@ describe("createImageReads", () => {
     expect(second.known("cnv-1", image(0))).toEqual(read);
     expect(await second.read("cnv-1", image(0))).toEqual(read);
     expect(second.known("cnv-2", image(0))).toBeUndefined();
+    expect(second.known("cnv-1", image(0, { file: "att-1" }))).toBeUndefined();
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
