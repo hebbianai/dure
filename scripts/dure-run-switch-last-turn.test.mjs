@@ -18,8 +18,8 @@ const TEXT = "You were stopped before you could go on; continue any work you hav
 /** The command that continues `agentId`'s work, as a person runs it. */
 const sendLine = (agentId, backendId = "local") => `dure send --backend ${backendId} ${agentId} '${TEXT}'`;
 const continueLine = (agentId, backendId = "local") => `After the switch, continue it with: ${sendLine(agentId, backendId)}`;
-/** Before a switch to a Terminal session lands, only the backend knows
- * whether it tells the new session to continue. */
+/** Before a switch lands, only the backend knows whether it tells the new
+ * session to continue. */
 const unlessContinued = (agentId) => "This Agent stopped at its provider's limit.\n" +
   `If the switch does not tell its new session to continue, continue it with: ${sendLine(agentId)}`;
 /** How a Terminal's Host reports a turn that failed for `reason`. */
@@ -67,7 +67,7 @@ describe("an account switch after a failed turn", () => {
     const { agentId } = AGENTS[mode];
     const lastTurnFailure = { reason: "rate_limit", continueWith: ["send", "--backend", "local", agentId, TEXT] };
     const completed = `${LIMIT}\n${continueLine(agentId)}`;
-    for (const [confirmRestart, state, lines] of [[false, "preview", mode === "terminal" ? unlessContinued(agentId) : completed],
+    for (const [confirmRestart, state, lines] of [[false, "preview", unlessContinued(agentId)],
       [true, "completed", completed]]) {
       const report = await f.switchAccount({ confirmRestart });
       expect(report).toMatchObject({ ok: true, accountSwitch: { state, lastTurnFailure } });
@@ -123,25 +123,26 @@ describe("an account switch after a failed turn", () => {
     expect(text).toContain(continueLine("agent-chat", "vm"));
   });
 
-  it("says to continue only after the switch while the switch still waits for the old session", async () => {
+  it("offers the command for a new session the switch does not tell while it still waits for the old one", async () => {
     const f = worker("chat", "usage_limit", { transitions: [new BackendTransportError("backend_transport_remote_error", {
       details: { code: "agent_runtime_stop_outcome_unknown", disposition: "inspect" } })] });
     const report = await f.switchAccount({ confirmRestart: true });
     expect(report.accountSwitch.state).toBe("waiting");
-    expect(formatRunsCommand(report)).toContain(`${LIMIT}\n${continueLine("agent-chat")}`);
+    expect(formatRunsCommand(report)).toContain(unlessContinued("agent-chat"));
   });
 
-  it("says that the new session continues a terminal agent's work when the backend told it to", async () => {
+  it.each(Object.keys(AGENTS))("says that the new session continues a %s agent's work when the backend told it to", async (mode) => {
+    const { agentId } = AGENTS[mode];
     for (const read of ["rate_limit", null]) {
-      const f = worker("terminal", read, { told: { continuesTurnStoppedBy: "rate_limit" } });
+      const f = worker(mode, read, { told: { continuesTurnStoppedBy: "rate_limit" } });
       const report = await f.switchAccount({ confirmRestart: true });
-      // The receipt says what the backend did, also when the Host could not be read.
+      // The receipt says what the backend did, also when the failure could not be read.
       expect(report.accountSwitch).toMatchObject({ state: "completed", lastTurnFailure: { reason: "rate_limit",
-        continued: true, continueWith: ["send", "--backend", "local", "agent-terminal", TEXT] } });
+        continued: true, continueWith: ["send", "--backend", "local", agentId, TEXT] } });
       // It says what the backend sent, not that the provider took it, so the command stays.
       expect(formatRunsCommand(report)).toContain(
         "This Agent stopped at its provider's limit, and the switch told its new session to continue its work.\n" +
-        `If it does not go on, continue it with: ${sendLine("agent-terminal")}`);
+        `If it does not go on, continue it with: ${sendLine(agentId)}`);
       expect(formatRunsCommand(report)).not.toContain(NOT_RESENT);
       // The switch itself sends nothing.
       expect(f.writes()).toEqual([]);

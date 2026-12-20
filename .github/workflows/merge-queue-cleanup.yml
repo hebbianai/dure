@@ -3,7 +3,8 @@ name: Merge queue cleanup
 # When an entry of main's merge queue fails, or main moves outside the queue,
 # GitHub rebuilds the entries behind it and starts new runs, but leaves the old
 # runs going with the hosted macOS runners they hold (#1598). Each new entry
-# cancels those; see scripts/merge-queue-cleanup.mjs. The queue does not wait for
+# cancels those; see scripts/merge-queue-cleanup.mjs. It also removes the copies of
+# main's caches that a newer one replaced (#2866). The queue does not wait for
 # this workflow.
 on:
   merge_group:
@@ -24,7 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: write # cancel the replaced runs
+      actions: write # cancel the replaced runs, remove the replaced caches
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,3 +40,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/merge-queue-cleanup.mjs
+      - name: Keep one copy of each of main's caches
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/public-ci.mjs trim-caches

@@ -132,7 +132,7 @@ describe("ActivityRail", () => {
 		expect(useWindowSidebarStore.getState().tab).toBe("files");
 	});
 
-	it("turns the new Work screen on and off with Alt and Shift on Work, and goes nowhere", () => {
+	it("turns the new Work screen off and on with Alt and Shift on Work, and goes nowhere", () => {
 		useWindowSidebarStore.setState({ open: true });
 		useWindowSidebarStore.getState().setTab("files");
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
@@ -142,10 +142,10 @@ describe("ActivityRail", () => {
 				work.dispatchEvent(new MouseEvent("click", { bubbles: true, altKey: true, shiftKey: true }));
 			});
 		altShiftClick();
-		expect(workPreviewOn()).toBe(true);
+		expect(workPreviewOn()).toBe(false);
 		expect(useWindowSidebarStore.getState().tab).toBe("files");
 		altShiftClick();
-		expect(workPreviewOn()).toBe(false);
+		expect(workPreviewOn()).toBe(true);
 	});
 
 	it("leaves Work out of other windows' rails", () => {

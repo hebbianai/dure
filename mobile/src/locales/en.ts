@@ -154,7 +154,6 @@ export const en: Record<string, string> = {
   "spaces.pane.environmentLocal": "Local",
   "spaces.pane.environmentSsh": "SSH",
   "spaces.pane.filters": "Filters",
-  "spaces.pane.gitStatus": "Git status",
   "spaces.pane.groupByRepository": "Repository",
   "spaces.pane.grouping": "Grouping",
   "spaces.pane.location": "Location",

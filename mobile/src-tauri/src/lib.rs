@@ -3498,14 +3498,25 @@ pub fn run() {
     #[cfg(target_os = "ios")]
     let builder = builder.manage(push_sync::PushChallenges::default());
 
-    // The camera plugin exists on Android and iOS only — its crate is literally
-    // `#![cfg(mobile)]`, so `init()` does not exist on a desktop build. The
-    // desktop shell is what `cargo test` and `tauri build --debug` exercise
-    // here, and it keeps working: `pair_from_scan` takes the scanned *text*, so
-    // the same pairing path runs from the manual-entry field with no camera at
-    // all. That is what makes the flow testable off a phone.
-    #[cfg(mobile)]
+    // The camera scanner exists on Android and iOS only. The desktop shell is
+    // what `cargo test` and `tauri build --debug` exercise here, and it keeps
+    // working: `pair_from_scan` takes the scanned *text*, so the same pairing
+    // path runs from the manual-entry field with no camera at all. That is what
+    // makes the flow testable off a phone.
+    #[cfg(target_os = "ios")]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    // Android answers the same plugin's commands under its name with the app's
+    // own class, which reads the code on the device (`QrScannerPlugin.kt`,
+    // #2869). The plugin's Android build reads through Google's ML Kit.
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<_, ()>::new("barcode-scanner")
+            .setup(|_app, api| {
+                api.register_android_plugin("dev.hebbian.ide.mobile", "QrScannerPlugin")?;
+                Ok(())
+            })
+            .build(),
+    );
     // The system file picker. Unlike the camera it exists on every target, so
     // there is no `cfg` here — the desktop shell this repo tests on gets the
     // same one dialog.

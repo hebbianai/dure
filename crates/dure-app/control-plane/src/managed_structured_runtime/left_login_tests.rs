@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// How the Chat's own login fails.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum FailedLogin {
+pub(super) enum FailedLogin {
     /// Another sign-in took the account's folder since the Chat started.
     Replaced,
     /// The account's folder is gone, and with it the thread's history,
@@ -33,21 +33,24 @@ enum FailedLogin {
     SignedOut,
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _root: TempDir,
     _host: LifetimeLock,
     hmux_runtime: PathBuf,
-    manager: ManagedStructuredRuntimeManager<SqliteDomainStore>,
-    binding: AgentInteractionBindingV1,
-    selection: AgentRuntimeSelectionV1,
+    pub(super) manager: ManagedStructuredRuntimeManager<SqliteDomainStore>,
+    pub(super) binding: AgentInteractionBindingV1,
+    pub(super) selection: AgentRuntimeSelectionV1,
     /// The driver's Hmux session.
     descriptor: SessionDescriptor,
     /// The methods the fake app-server was asked, in order.
     asked: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The method the fake app-server doesn't answer for as long as it is
+    /// set, as one that is busy or hangs.
+    pub(super) held: tokio::sync::watch::Sender<Option<&'static str>>,
 }
 
 impl Fixture {
-    fn asked(&self, method: &str) -> usize {
+    pub(super) fn asked(&self, method: &str) -> usize {
         self.asked
             .lock()
             .unwrap()
@@ -56,12 +59,12 @@ impl Fixture {
             .count()
     }
 
-    fn hmux_calls(&self) -> String {
+    pub(super) fn hmux_calls(&self) -> String {
         fs::read_to_string(self.hmux_runtime.with_extension("calls")).unwrap_or_default()
     }
 
     /// Whether the driver's Hmux session was asked to stop.
-    fn stopped(&self) -> bool {
+    pub(super) fn stopped(&self) -> bool {
         self.hmux_calls()
             .lines()
             .any(|call| call == MANAGED_STOP_BROKER_SUBCOMMAND)
@@ -160,10 +163,14 @@ fn generation(digit: char) -> String {
     format!("credential-v2-{}", digit.to_string().repeat(64))
 }
 
-/// A Codex Chat on account `codex-a`, whose login fails as `failed` says,
+/// A Codex Chat on account `codex-a`, whose login fails as `failed` says, if any,
 /// with its driver running since an earlier backend and no runtime attached:
 /// its newest turn has `status`.
-async fn fixture(failed: FailedLogin, status: &'static str) -> Fixture {
+pub(super) async fn fixture(
+    failed: impl Into<Option<FailedLogin>>,
+    status: &'static str,
+) -> Fixture {
+    let failed = failed.into();
     let root = tempfile::Builder::new()
         .prefix("dll")
         .tempdir_in("/tmp")
@@ -218,13 +225,15 @@ async fn fixture(failed: FailedLogin, status: &'static str) -> Fixture {
     let login =
         execution_profile(&store, &credential_home, Some(&registered(generation('1')))).await;
     match failed {
-        FailedLogin::Replaced => {
+        Some(FailedLogin::Replaced) => {
             let marker = account.join(".dure-profile-generation-v1");
             fs::write(&marker, format!("{}\n", generation('2'))).unwrap();
             fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
         }
-        FailedLogin::FolderGone => fs::rename(&account, base.join("codex-a-moved")).unwrap(),
-        FailedLogin::SignedOut => {}
+        Some(FailedLogin::FolderGone) => {
+            fs::rename(&account, base.join("codex-a-moved")).unwrap();
+        }
+        Some(FailedLogin::SignedOut) | None => {}
     }
 
     let request = StructuredProviderOpenRequestV1 {
@@ -333,6 +342,7 @@ async fn fixture(failed: FailedLogin, status: &'static str) -> Fixture {
     );
 
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let held = tokio::sync::watch::Sender::new(None);
     app_server(
         &files.endpoint,
         &exact_directory(&base.join("workspace-0")).unwrap(),
@@ -340,6 +350,7 @@ async fn fixture(failed: FailedLogin, status: &'static str) -> Fixture {
         failed,
         status,
         Arc::clone(&asked),
+        held.subscribe(),
     );
     Fixture {
         _root: root,
@@ -350,19 +361,23 @@ async fn fixture(failed: FailedLogin, status: &'static str) -> Fixture {
         selection,
         descriptor,
         asked,
+        held,
     }
 }
 
 /// A Codex app-server on `socket` running thread `thread-left` in `cwd` on
 /// the login in `home`, which fails there as `failed` says. Its newest turn
-/// has `status`. It notes each method it is asked in `asked`.
+/// has `status`. It notes each method it is asked in `asked`, and answers
+/// the one in `held` only once it no longer is. It leaves the thread's turns
+/// to pages when those are held.
 fn app_server(
     socket: &Path,
     cwd: &Path,
     home: &Path,
-    failed: FailedLogin,
+    failed: Option<FailedLogin>,
     status: &'static str,
     asked: Arc<std::sync::Mutex<Vec<String>>>,
+    held: tokio::sync::watch::Receiver<Option<&'static str>>,
 ) {
     let listener = UnixListener::bind(socket).unwrap();
     let cwd = cwd.to_string_lossy().into_owned();
@@ -370,6 +385,7 @@ fn app_server(
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let (cwd, home, asked) = (cwd.clone(), home.clone(), Arc::clone(&asked));
+            let mut held = held.clone();
             tokio::spawn(async move {
                 let mut socket = accept_async(stream).await.unwrap();
                 while let Some(Ok(Message::Text(source))) = socket.next().await {
@@ -379,9 +395,11 @@ fn app_server(
                     };
                     let method = request["method"].as_str().unwrap_or_default().to_owned();
                     asked.lock().unwrap().push(method.clone());
+                    let paged = *held.borrow() == Some("thread/turns/list");
+                    let _ = held.wait_for(|held| *held != Some(method.as_str())).await;
                     let reply = match method.as_str() {
                         "initialize" => json!({ "id": id, "result": { "codexHome": home } }),
-                        "account/read" if failed == FailedLogin::SignedOut => {
+                        "account/read" if failed == Some(FailedLogin::SignedOut) => {
                             json!({ "id": id, "result": {
                                 "account": null, "requiresOpenaiAuth": true,
                             }})
@@ -392,18 +410,25 @@ fn app_server(
                         "config/read" => json!({ "id": id, "result": { "config": {} } }),
                         // Codex 0.179.0's answer when the thread's rollout
                         // was in the folder that is gone.
-                        "thread/resume" if failed == FailedLogin::FolderGone => {
+                        "thread/resume" if failed == Some(FailedLogin::FolderGone) => {
                             json!({ "id": id, "error": {
                                 "code": -32600,
                                 "message": "invalid paginated history lineage for thread-left: missing source rollout",
                             }})
                         }
+                        "thread/resume" if paged => json!({ "id": id, "result": {
+                            "thread": { "id": "thread-left", "turns": [] },
+                            "turnsBackwardsCursor": "newest",
+                            "cwd": cwd,
+                        }}),
                         "thread/resume" => json!({ "id": id, "result": {
                             "thread": { "id": "thread-left", "turns": [turn(status)] },
                             "cwd": cwd,
                         }}),
                         "thread/turns/list" => {
-                            json!({ "id": id, "result": { "data": [], "nextCursor": null } })
+                            json!({ "id": id, "result": {
+                                "data": [turn(status)], "nextCursor": null,
+                            }})
                         }
                         "model/list" => json!({ "id": id, "result": { "data": [] } }),
                         _ => {

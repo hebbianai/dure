@@ -60,7 +60,6 @@ const FIELDS: readonly [SpacesShowItem, string][] = [
 	["space", "common.space"],
 	["branch", "spaces.pane.branch"],
 	["details", "spaces.pane.details"],
-	["gitStatus", "spaces.pane.gitStatus"],
 ];
 const FILTERS: readonly [SpacesFilterFacet, string][] = [
 	["status", "spaces.pane.status"],

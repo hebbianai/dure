@@ -15,11 +15,11 @@ on:
         type: choice
         options: [patch, minor]
       verification:
-        description: Full regression, or an explicitly authorized 0.2.x emergency beta
+        description: "beta: the short check every Beta version gets; full: the full regression a version needs before Stable"
         required: true
         default: full
         type: choice
-        options: [full, emergency-0.2]
+        options: [full, beta]
 
 concurrency:
   group: official-macos-release
@@ -48,6 +48,10 @@ jobs:
       # main's version lines are still behind it (#1598).
       published_version: ${{ steps.admission.outputs.published }}
       source_ref: ${{ steps.admission.outputs.sourceRef }}
+      # Only a release of main itself, whose source is the workflow commit,
+      # hands its compiled dependencies on (#2866). Commit IDs compare exactly,
+      # where GitHub compares a ref name without regard to case.
+      release_of_main: ${{ steps.admission.outputs.sourceSha == github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,8 +113,8 @@ jobs:
           retention-days: 14
       - name: Disclose the selected verification profile
         run: |
-          if [ "$RELEASE_VERIFICATION" = emergency-0.2 ]; then
-            echo 'Full regression is DEFERRED for this explicitly selected 0.2.x emergency beta. Signing, artifact integrity and packaged acceptance remain required.' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RELEASE_VERIFICATION" = beta ]; then
+            echo 'Beta: the short check every Beta version gets. The full regression comes before a version reaches Stable. Signing, artifact integrity and packaged acceptance remain required.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'Full native release verification is required before version publication.' >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -213,7 +217,7 @@ jobs:
   # certificate does not burn a version. No credentials here.
   host-preflight:
     needs: [source, candidate]
-    if: inputs.verification == 'emergency-0.2'
+    if: inputs.verification == 'beta'
     runs-on: macos-15
     environment: macos-release
     timeout-minutes: 60
@@ -256,7 +260,7 @@ jobs:
     if: >-
       always() && !cancelled() && needs.source.result == 'success' && needs.candidate.result == 'success' &&
       (needs.verification.result == 'success' ||
-       (needs.verification.result == 'skipped' && inputs.verification == 'emergency-0.2' &&
+       (needs.verification.result == 'skipped' && inputs.verification == 'beta' &&
         needs.host-preflight.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -311,6 +315,10 @@ jobs:
     runs-on: macos-15
     environment: macos-release
     timeout-minutes: 480
+    permissions:
+      contents: read
+      # To read the compiled dependencies the last release run kept.
+      actions: read
     outputs:
       entitled: ${{ steps.provisioning.outputs.entitled }}
     defaults:
@@ -357,6 +365,36 @@ jobs:
       # compiles with its reviewed Rust baseline.
       - name: Install the Ghostty VT proof toolchain
         run: rustup toolchain install 1.85.0 --profile minimal
+      # The third-party crates the last release of main compiled, for the app
+      # and every helper it carries (#2866): Cargo compiles this release's own
+      # crates and the dependencies that changed. Only an artifact that a
+      # release of main itself kept is used (scripts/release-dependencies.mjs),
+      # never a cache entry, which any job on main can write. Without one, or
+      # when any of this fails, Cargo compiles every crate, as before.
+      - name: Find the compiled dependencies of the last release
+        id: dependencies
+        if: needs.source.outputs.release_of_main == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ../scripts/release-dependencies.mjs find release-dependencies-macos
+      - name: Download the compiled dependencies
+        id: dependencies-download
+        if: steps.dependencies.outputs.artifact-id != ''
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.dependencies.outputs.artifact-id }}
+          run-id: ${{ steps.dependencies.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/release-dependencies-in
+      - name: Unpack the compiled dependencies
+        if: steps.dependencies-download.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: node ../scripts/release-dependencies.mjs unpack "$RUNNER_TEMP/release-dependencies-in/dependencies.tar" hmux crates/dure-app src-tauri
       # Tauri's beforeBuildCommand and the push gates call `pnpm` directly; a
       # hosted VM has no global pnpm, only Corepack.
       - name: Enable the pinned package manager
@@ -485,40 +523,47 @@ jobs:
           path: ${{ runner.temp }}/release-assets
           if-no-files-found: error
           retention-days: 90
-      # The signed files are uploaded from runner temp above. Remove the about
-      # 8 GiB of Cargo targets, staged runtimes, dependencies and bundles this
-      # job left in its own release checkout, and nothing outside it.
-      - name: Remove this job's build outputs
-        if: always()
-        # The signed assets are already uploaded; a cleanup failure must not
-        # fail the build after its version tag exists.
+      # This release's compiled third-party crates, for the next release of
+      # main (see "Find the compiled dependencies of the last release").
+      - name: Pack the compiled dependencies for the next release
+        id: dependencies-pack
+        if: needs.source.outputs.release_of_main == 'true'
         continue-on-error: true
-        working-directory: ${{ github.workspace }}
-        env:
-          RELEASE_SHA: ${{ needs.version.outputs.release_sha }}
-        run: |
-          if [ -d source/.git ] && [ "$(git -C source rev-parse HEAD)" = "$RELEASE_SHA" ]; then
-            git -C source clean -ffdxq ||
-              echo '::warning::Some build outputs could not be removed from the release checkout'
-          else
-            echo 'No release checkout from this job to clean'
-          fi
+        timeout-minutes: 10
+        run: node ../scripts/release-dependencies.mjs pack "$RUNNER_TEMP/release-dependencies/dependencies.tar" hmux crates/dure-app src-tauri
+      - name: Keep the compiled dependencies for the next release
+        if: steps.dependencies-pack.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dependencies-macos
+          path: ${{ runner.temp }}/release-dependencies/dependencies.tar
+          if-no-files-found: ignore
+          retention-days: 14
+          compression-level: 1
+          # A rerun of this job replaces what its first attempt kept.
+          overwrite: true
 
   # Linux x86_64 and arm64 packages stay off until a maintainer sets the
   # repository variable DURE_RELEASE_LINUX to true (docs/maintainers/releasing.md).
   # They build from the same version-only tag commit on GitHub-hosted runners
   # that receive no credentials; the macOS jobs above are unchanged either way.
   linux-packages:
-    needs: version
+    needs: [source, version]
     if: always() && !cancelled() && needs.version.result == 'success' && vars.DURE_RELEASE_LINUX == 'true'
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/linux-desktop-build.yml
     with:
       ref: ${{ needs.version.outputs.release_sha }}
       tauri-config: src-tauri/tauri.beta.conf.json
       artifact-prefix: linux-packages-${{ needs.version.outputs.tag }}
       telemetry: true
+      # As the macOS build, a release of main starts from the compiled
+      # dependencies of the last one and keeps its own.
+      release-dependencies: ${{ needs.source.outputs.release_of_main == 'true' }}
 
   # Only this protected job and the macOS build receive the updater key. It
   # builds nothing: it signs the hosted packages, checks every signature against

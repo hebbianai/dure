@@ -51,14 +51,12 @@ import {
   spacesPaneHoverKey,
 } from "@/lib/spaces/spacesPaneHover";
 import { useStore } from "@/store";
-import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { publishConversationMetadata, publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 
 afterEach(() => {
   cleanup();
   clearSpacesPaneHover();
   useStore.setState({ focusCtx: null, sessionActivity: {}, sessionTitle: {} });
-  useDiffBadges.setState({ badges: {} });
   providerHistoryMocks.loadRecord.mockReset();
   providerHistoryMocks.loadDetails.mockReset();
   vi.clearAllMocks();
@@ -123,7 +121,7 @@ describe("OpenSpaceRow managed promotion", () => {
   function row(
     menuHandlers: SpaceMenuHandlers,
     nextSpace: SpaceRowView = space,
-    visibleFields: readonly SpacesVisibleField[] = ["updated", "branch", "details", "gitStatus"],
+    visibleFields: readonly SpacesVisibleField[] = ["updated", "branch", "details"],
     // Listed under a repository and a space heading, as most rows are;
     // false draws the row flat, as the pinned band does, where the row states
     // its space and its remoteness itself.
@@ -259,79 +257,28 @@ describe("OpenSpaceRow managed promotion", () => {
     expect(screen.queryByText(space.detail)).toBeNull();
   });
 
-  it("stacks time under Git status at one trailing edge, outside the focus button", () => {
+  it("stacks the time at the trailing edge, outside the focus button", () => {
     // Inside the focus button the time stopped at the button's edge while the
     // badge sat beyond it, so the two read as unrelated (owner report 2026-09-06).
-    useDiffBadges.setState({ badges: { "agent-trailing": {
-      added: 1, deleted: 0, binary: 0, files: 2,
-      committed: { added: 0, deleted: 0, binary: 0, files: 0 },
-      worktree: { added: 1, deleted: 0, binary: 0, files: 2 },
-      ahead: 0, behind: 1,
-    } } });
     render(row(handlers(), {
       ...space, kind: "agent", agentId: "agent-trailing",
       detail: "terminal-parsing", activityAt: Date.now() - 8 * 60_000,
-    }, ["updated", "details", "gitStatus"]));
+    }, ["updated", "details"]));
     const time = screen.getByText("8분 전");
-    const badge = screen.getByText("W2");
-    const stack = time.closest('[data-slot="space-row-trailing"]');
-    expect(stack).not.toBeNull();
-    expect(stack?.contains(badge)).toBe(true);
-    expect(badge.closest("[data-row-line]")?.getAttribute("data-row-line")).toBe("title");
+    expect(time.closest('[data-slot="space-row-trailing"]')).not.toBeNull();
     expect(time.closest("[data-row-line]")?.getAttribute("data-row-line")).toBe("meta");
     expect(screen.getByText("Codex").closest("button")?.contains(time)).toBe(false);
   });
 
-  it("opens a remote agent's diff from its Git counters, like a local one", () => {
-    useDiffBadges.setState({ badges: { "agent-remote": {
-      added: 8, deleted: 3, binary: 0, files: 3,
-      committed: { added: 0, deleted: 0, binary: 0, files: 0 },
-      worktree: { added: 8, deleted: 3, binary: 0, files: 91 },
-      ahead: 0, behind: 59,
-    } } });
-    const menuHandlers = handlers();
-    render(row(menuHandlers, {
-      ...space, kind: "agent", agentId: "agent-remote",
-      hostId: "host-1", hostLabel: "build-box", detail: "terminal-parsing",
-    }, ["updated", "details", "gitStatus"]));
-    fireEvent.click(screen.getByText("W91"));
-    expect(menuHandlers.onViewDiff).toHaveBeenCalledWith(space.key);
-  });
-
   it("hides optional row metadata when Show is all off", () => {
-    useDiffBadges.setState({ badges: { "agent-show": {
-      added: 0, deleted: 0, binary: 0, files: 15,
-      committed: { added: 0, deleted: 0, binary: 0, files: 0 },
-      worktree: { added: 0, deleted: 0, binary: 0, files: 15 },
-      ahead: 0, behind: 4,
-    } } });
     render(row(handlers(), {
       ...space, kind: "agent", agentId: "agent-show",
       detail: "worktree/fix-live", managedPromotion: "hidden",
       activityAt: Date.now() - 3 * 60_000,
     }, []));
     expect(screen.queryByText("worktree/fix-live")).toBeNull();
-    expect(screen.queryByText("W15")).toBeNull();
-    expect(screen.queryByText("↓4")).toBeNull();
     expect(screen.queryByText("3분 전")).toBeNull();
     expect(screen.getByText("Codex")).toBeTruthy();
-  });
-
-  it("can show Details without Git status, then Git status without Details", () => {
-    useDiffBadges.setState({ badges: { "agent-fields": {
-      added: 1, deleted: 0, binary: 0, files: 15,
-      committed: { added: 0, deleted: 0, binary: 0, files: 0 },
-      worktree: { added: 1, deleted: 0, binary: 0, files: 15 },
-      ahead: 0, behind: 4,
-    } } });
-    const nextSpace = { ...space, agentId: "agent-fields", detail: "worktree/fix-live" };
-    const { rerender } = render(row(handlers(), nextSpace, ["details"]));
-    expect(screen.getByText("worktree/fix-live")).toBeTruthy();
-    expect(screen.queryByText("W15")).toBeNull();
-    rerender(row(handlers(), nextSpace, ["gitStatus"]));
-    expect(screen.queryByText("worktree/fix-live")).toBeNull();
-    expect(screen.getByText("W15")).toBeTruthy();
-    expect(screen.getByText("↓4")).toBeTruthy();
   });
 
   it("shows selected metadata fields and keeps unselected fields out", () => {
@@ -571,35 +518,19 @@ describe("OpenSpaceRow managed promotion", () => {
     expect(target?.classList.contains("opacity-55")).toBe(false);
   });
 
-  it("wraps the diff action below the identity when the row container is narrow", () => {
-    const agentId = "agent-narrow-diff";
-    useDiffBadges.setState({
-      badges: {
-        [agentId]: {
-          added: 24,
-          deleted: 3,
-          binary: 0,
-          files: 2,
-          committed: { added: 24, deleted: 3, binary: 0, files: 2 },
-          worktree: { added: 0, deleted: 0, binary: 0, files: 0 },
-          ahead: 1,
-          behind: 4,
-        },
-      },
-    });
+  it("wraps the trailing time below the identity when the row container is narrow", () => {
     const { container } = render(
       row(handlers(), {
         ...space,
-        agentId,
+        agentId: "agent-narrow",
         managedPromotion: "hidden",
+        activityAt: Date.now() - 5 * 60_000,
       }),
     );
 
     const target = container.querySelector(`[data-space-key="${space.key}"]`);
     const primaryAction = target?.querySelector("button");
-    const badge = screen.getByRole("button", {
-      name: "커밋된 작업 패치 2개 파일, 로컬 WIP 0개 파일, 브랜치 ↑1 ↓4 — 클릭해서 diff 보기",
-    });
+    const time = screen.getByText("5분 전");
 
     expect(target?.className).toContain(
       "@max-[220px]/space-open-rows:flex-wrap",
@@ -607,9 +538,9 @@ describe("OpenSpaceRow managed promotion", () => {
     expect(primaryAction?.className).toContain(
       "@max-[220px]/space-open-rows:basis-full",
     );
-    // The badge wraps inside its trailing stack, which carries the wrap rule.
+    // The time wraps inside its trailing stack, which carries the wrap rule.
     expect(
-      badge.closest('[data-slot="space-row-trailing"]')?.className,
+      time.closest('[data-slot="space-row-trailing"]')?.className,
     ).toContain("@max-[220px]/space-open-rows:ml-auto");
   });
 
@@ -731,7 +662,7 @@ describe("OpenSpaceRow managed promotion", () => {
   });
 });
 
-describe("UnopenedAgentRow diff badge", () => {
+describe("UnopenedAgentRow", () => {
   const agent: Agent = {
     id: "agent-diff",
     name: "Claude Code",
@@ -1182,25 +1113,11 @@ describe("UnopenedAgentRow diff badge", () => {
     }
   });
 
-  it("keeps the QA-visible ± badge in Spaces and opens diff without opening the agent", async () => {
-    useDiffBadges.setState({
-      badges: {
-        [agent.id]: {
-          added: 4,
-          deleted: 2,
-          binary: 1,
-          files: 3,
-          committed: { added: 3, deleted: 2, binary: 0, files: 2 },
-          worktree: { added: 1, deleted: 0, binary: 1, files: 1 },
-          ahead: 1,
-          behind: 2,
-        },
-      },
-    });
+  it("opens an unopened agent's diff from its row menu, without opening the agent", async () => {
     const onOpen = vi.fn();
     const onViewDiff = vi.fn();
 
-    render(
+    const { container } = render(
       <UnopenedAgentRow
         agent={agent}
         displayState="waiting"
@@ -1215,64 +1132,11 @@ describe("UnopenedAgentRow diff badge", () => {
       />,
     );
 
-    const badge = screen.getByRole("button", {
-      name: "커밋된 작업 패치 2개 파일, 로컬 WIP 1개 파일, 브랜치 ↑1 ↓2 — 클릭해서 diff 보기",
-    });
-    expect(badge.getAttribute("title")).toBeNull();
-    expect(badge.getAttribute("data-slot")).toBe("tooltip-trigger");
-    expect(badge.textContent?.replace(/\s+/g, "")).toBe("C2W1↑1↓2");
-    focusByKeyboard(badge);
-    expect(
-      (await screen.findByText("변경 내용")).getAttribute("data-slot"),
-    ).toBe("tooltip-label");
-    expect(
-      (
-        await screen.findByText(
-          "커밋된 작업 패치 2개 파일, 로컬 WIP 1개 파일, 브랜치 ↑1 ↓2 — 클릭해서 diff 보기",
-        )
-      ).getAttribute("data-slot"),
-    ).toBe("tooltip-description");
-    fireEvent.click(badge);
+    fireEvent.contextMenu(container.firstElementChild as Element);
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: t("spaces.actions.viewDiff") }),
+    );
     expect(onViewDiff).toHaveBeenCalledWith(agent);
     expect(onOpen).not.toHaveBeenCalled();
-  });
-
-  it("shows upstream-only drift without offering an empty diff action", () => {
-    useDiffBadges.setState({
-      badges: {
-        [agent.id]: {
-          added: 0,
-          deleted: 0,
-          binary: 0,
-          files: 0,
-          committed: { added: 0, deleted: 0, binary: 0, files: 0 },
-          worktree: { added: 0, deleted: 0, binary: 0, files: 0 },
-          ahead: 0,
-          behind: 6,
-        },
-      },
-    });
-
-    render(
-      <UnopenedAgentRow
-        agent={agent}
-        displayState="waiting"
-        unread={false}
-        projectName="repo"
-        detail="repo · agent/diff"
-        onOpen={vi.fn()}
-        onViewDiff={vi.fn()}
-        onFork={vi.fn()}
-        onHide={vi.fn()}
-        onKill={vi.fn()}
-      />,
-    );
-
-    const drift = screen.getByLabelText("로컬 작업 패치 없음, 브랜치 ↓6");
-    expect(drift.tagName).toBe("SPAN");
-    expect(drift.getAttribute("title")).toBeNull();
-    expect(drift.getAttribute("data-slot")).toBe("tooltip-trigger");
-    expect(drift.getAttribute("role")).toBe("img");
-    expect(drift.textContent).toBe("↓6");
   });
 });
