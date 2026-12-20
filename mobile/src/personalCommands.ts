@@ -8,8 +8,8 @@
 import type { TeamQuery, TeamRefused } from "@/lib/team/client/contract";
 import type { Document } from "@/lib/team/client/wireReaders";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
-import { OWN_BOX } from "./hostListing";
 import { invoke } from "./invokeCommand";
+import { placeOf } from "./personalPlaces";
 
 /** What `hub_open` carries of it. Absent from an older computer. */
 export interface PersonalWire {
@@ -76,12 +76,18 @@ export interface ReceivedFile {
 	readonly dataB64: string;
 }
 
+/** Each command names a place (`personalPlaces.ts`): a computer, or a server it
+ *  asks for this phone. */
 export const personalCommands = {
-	hubPersonalQuery: (hubId: string, query: PersonalQuery) =>
-		invoke<PersonalOutcome>("hub_personal_query", { id: hubId, input: { boxId: OWN_BOX, query } }),
+	hubPersonalQuery: (place: string, query: PersonalQuery) => {
+		const { hubId, boxId } = placeOf(place);
+		return invoke<PersonalOutcome>("hub_personal_query", { id: hubId, input: { boxId, query } });
+	},
 
-	hubPersonalCommand: (hubId: string, command: PersonalCommand) =>
-		invoke<PersonalOutcome>("hub_personal_command", { id: hubId, input: { boxId: OWN_BOX, command } }),
+	hubPersonalCommand: (place: string, command: PersonalCommand) => {
+		const { hubId, boxId } = placeOf(place);
+		return invoke<PersonalOutcome>("hub_personal_command", { id: hubId, input: { boxId, command } });
+	},
 
 	/** Shows it in the phone's own viewer. Rejects with `no_app` where nothing
 	 * on the phone opens its kind. */

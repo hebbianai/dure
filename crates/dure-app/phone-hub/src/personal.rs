@@ -15,11 +15,13 @@
 //! question of a phone is a connection of its own, which through the relay
 //! costs several round trips.
 //!
-//! An agent on a server has its messages on that server's backend. They are not
-//! served here yet, and the phone is told so.
+//! An agent on a server has its messages on that server's backend, and this
+//! computer keeps no copy: the phone's question goes there, through the open app
+//! ([`ScreenMessages`](crate::screen_link::server_messages::ScreenMessages)).
+//! [`ServedHub::messages_of`](crate::server::ServedHub::messages_of) says which
+//! backend keeps a box's.
 
 use crate::agent_chat::{BackendFailure, ChatChanges};
-use crate::conversation::BoxRoute;
 use crate::permission::{Asks, PhonePermission};
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::server::{self, ConnectionRegistration};
@@ -35,7 +37,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-/// The backend that keeps this box's agents' messages to the person. Each
+/// The backend that keeps the messages of one box's agents to the person. Each
 /// call waits no longer than `within` ([`BackendFailure::deadline_exceeded`]).
 pub trait PersonalBackend: Send + Sync {
     /// Whether there is anything to read yet. Every catalog asks it, so it only
@@ -143,12 +145,11 @@ fn upload(mut step: Value) -> Operation {
 
 /// Answer the question that followed a phone's greeting.
 pub fn answer_query(
-    backend: &dyn PersonalBackend,
-    route: BoxRoute,
+    backend: Result<&dyn PersonalBackend, PersonalFailure>,
     query: Result<PersonalQuery, FrameError>,
 ) -> HubPersonalAnswer {
     let until = Instant::now() + ROUND_TRIP_DEADLINE;
-    answer(route, query, |query| {
+    answer(backend, query, |backend, query| {
         let (operation, body) = asked(query);
         let ask = |body| {
             let within = until.saturating_duration_since(Instant::now());
@@ -171,13 +172,12 @@ pub fn answer_query(
 
 /// Carry out the command that followed a phone's greeting.
 pub fn answer_command(
-    backend: &dyn PersonalBackend,
-    route: BoxRoute,
+    backend: Result<&dyn PersonalBackend, PersonalFailure>,
     command: Result<PersonalCommand, FrameError>,
     permission: &PhonePermission,
 ) -> HubPersonalAnswer {
     let until = Instant::now() + ROUND_TRIP_DEADLINE;
-    answer(route, command, |command| {
+    answer(backend, command, |backend, command| {
         let (operation, body) = done(command);
         let ask = |body| {
             let within = until.saturating_duration_since(Instant::now());
@@ -198,13 +198,13 @@ pub fn answer_command(
 }
 
 fn answer<T>(
-    route: BoxRoute,
+    backend: Result<&dyn PersonalBackend, PersonalFailure>,
     asked: Result<T, FrameError>,
-    ask: impl FnOnce(&T) -> Result<Value, BackendFailure>,
+    ask: impl FnOnce(&dyn PersonalBackend, &T) -> Result<Value, BackendFailure>,
 ) -> HubPersonalAnswer {
-    let answered = own_box(route).and_then(|()| {
+    let answered = backend.and_then(|backend| {
         let asked = asked.map_err(|_| PersonalFailure::InvalidRequest)?;
-        ask(&asked).map_err(|failure| why(&failure))
+        ask(backend, &asked).map_err(|failure| why(&failure))
     });
     match answered {
         Ok(result) => HubPersonalAnswer::result(result),
@@ -279,11 +279,10 @@ fn bytes_of(piece: &Value) -> Option<Vec<u8>> {
 pub(crate) fn serve_watch(
     out: &mut impl Write,
     connection: Option<&ConnectionRegistration>,
-    backend: &dyn PersonalBackend,
-    route: BoxRoute,
+    backend: Result<&dyn PersonalBackend, PersonalFailure>,
     pace: WatchPace,
 ) {
-    let changes = own_box(route).and_then(|()| {
+    let changes = backend.and_then(|backend| {
         backend
             .changes(ROUND_TRIP_DEADLINE)
             .map_err(|failure| why(&failure))
@@ -300,12 +299,16 @@ pub(crate) fn serve_watch(
     }
 }
 
-/// Only this box's own backend is asked.
-fn own_box(route: BoxRoute) -> Result<(), PersonalFailure> {
-    match route {
-        BoxRoute::Local => Ok(()),
-        BoxRoute::Remote => Err(PersonalFailure::RemoteUnsupported),
-        BoxRoute::Unknown => Err(PersonalFailure::InvalidRequest),
+/// Why a box's messages are not served: none are kept there, or whoever
+/// reaches it can't ask for them. The phone has nothing to show of it, and
+/// nothing is wrong.
+const NOT_SERVED: &str = "remote_unsupported";
+
+#[must_use]
+pub fn not_served() -> BackendFailure {
+    BackendFailure {
+        code: NOT_SERVED.to_string(),
+        message: "The messages of this box's agents are not served".to_string(),
     }
 }
 
@@ -313,6 +316,7 @@ fn own_box(route: BoxRoute) -> Result<(), PersonalFailure> {
 fn why(failure: &BackendFailure) -> PersonalFailure {
     match failure.code.as_str() {
         INVALID => PersonalFailure::InvalidRequest,
+        NOT_SERVED => PersonalFailure::RemoteUnsupported,
         "team_upload_lost" => PersonalFailure::UploadLost,
         "team_agent_unknown" => PersonalFailure::AgentUnknown,
         _ => PersonalFailure::Unavailable,

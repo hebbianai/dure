@@ -17,6 +17,7 @@ import { hubTitle } from "./hubs";
 import type { HubLayout, HubRow, ServerRow } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
+import { personalPlaces } from "./personalPlaces";
 import { watchCommands } from "./watchCommands";
 
 /** What of the app's state home's list is made of. */
@@ -78,7 +79,8 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 			arrangements.keep(arrangementsOf(current()), state().hubs);
 			rests = nextHomeRests(rests, current(), Date.now());
 			const { hubs, hubSessions, hubErrors } = state();
-			inbox.observe(hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) })), hubSessions, hubErrors);
+			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
+			inbox.observe(personalPlaces(paired, hubSessions, current().held.boxes), hubSessions, hubErrors);
 		},
 		/** A conversation as this computer lists it. One that isn't listed yet, such
 		 * as one whose alert just came, is looked for in a fresh read. */

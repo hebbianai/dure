@@ -1,6 +1,7 @@
 /**
  * What agents said to the person, as this phone knows it (#2824): the
- * conversations of every paired computer that serves them.
+ * conversations of every place that keeps some (`personalPlaces.ts`), a paired
+ * computer or a server it asks.
  *
  * One watch per computer says when to read again, and the first read comes as
  * the watch is taken. The last answer of each computer is kept on this phone,
@@ -15,10 +16,15 @@ import type { HubSessions } from "./allSessions";
 import { createHubWatch, type HubWatch, rewatchDelay } from "./hubWatch";
 import { type personalCommands, readPersonal } from "./personalCommands";
 import { type Kept, keepLists, keptLists } from "./personalKept";
+import type { Place } from "./personalPlaces";
 import type { watchCommands } from "./watchCommands";
 
 /** How many conversations are asked of one computer, and so kept of it. */
 const LISTED = 50;
+
+/** How long a place that keeps no messages is left before it is asked again:
+ *  its agents' first one shows within this. */
+const ASKED_AGAIN_MS = 120_000;
 
 /** What the census last heard of a computer: its listing, that it can't be
  * reached, or nothing yet. */
@@ -31,6 +37,9 @@ interface Entry {
 	away: boolean;
 	/** Reads that failed in a row. */
 	failures: number;
+	/** When it said that it keeps no messages, which it may still say: it is
+	 *  shown nowhere, and neither asked nor watched until a while has passed. */
+	none?: number;
 	kept?: Kept;
 	rows: readonly TeamRecentConversation[];
 	readonly watch: HubWatch;
@@ -43,10 +52,10 @@ interface Entry {
 }
 
 export interface PersonalInbox {
-	/** These computers are paired. Those that listed said this, and these
-	 * could not be read, with why. */
+	/** These are the places of the paired computers. Those computers that
+	 * listed said this, and these could not be read, with why. */
 	observe(
-		paired: readonly { readonly id: string; readonly label: string }[],
+		places: readonly Place[],
 		listed: Readonly<Record<string, HubSessions>>,
 		failed: Readonly<Record<string, string>>,
 	): void;
@@ -94,10 +103,11 @@ export function createPersonalInbox(options: {
 		clearTimeout(entry.retry);
 		entry.reading = true;
 		const current = () => entries.get(id) === entry;
-		const landed = (answer: unknown) => {
+		const landed = (answer: unknown, none = false) => {
 			if (!current()) return;
-			const rows = readRows(answer);
 			entry.reading = false;
+			if (none) return keepsNone(id, entry);
+			const rows = readRows(answer);
 			entry.failures = rows ? 0 : entry.failures + 1;
 			entry.away = !rows;
 			if (rows) {
@@ -117,9 +127,29 @@ export function createPersonalInbox(options: {
 				entry.retry = setTimeout(() => read(id, entry), rewatchDelay(entry.failures));
 		};
 		options.query(id, { read: "recent", kinds: ["dm"], limit: LISTED }).then(
-			(outcome) => landed(readPersonal<unknown>(outcome, (document) => document.answer)),
+			(outcome) =>
+				landed(
+					readPersonal<unknown>(outcome, (document) => document.answer),
+					"failed" in outcome && outcome.failed === "remote_unsupported",
+				),
 			() => landed(undefined),
 		);
+	}
+
+	/** It keeps no messages, or nothing between asks for them: what was kept of
+	 * it goes, and it is not watched for now. */
+	function keepsNone(id: string, entry: Entry): void {
+		entry.none = now();
+		entry.failures = 0;
+		entry.away = false;
+		entry.again = false;
+		const had = entry.kept !== undefined;
+		entry.kept = undefined;
+		entry.rows = [];
+		if (had) keep();
+		hold(id, entry);
+		options.changed(id);
+		entry.landed?.();
 	}
 
 	function enter(id: string, label: string): Entry {
@@ -139,7 +169,7 @@ export function createPersonalInbox(options: {
 				// A read tells a watch that only ended from a computer that went away,
 				// and finds one that answers, though it takes no watch yet.
 				ended: () => {
-					if (!entry.away || entry.heard === "listed") read(id, entry);
+					if (entry.none === undefined && (!entry.away || entry.heard === "listed")) read(id, entry);
 				},
 			}),
 			reading: false,
@@ -149,9 +179,10 @@ export function createPersonalInbox(options: {
 		return entry;
 	}
 
-	/** Watches a computer that can be asked, and the one a conversation is open of. */
+	/** Watches a place that can be asked, and the one a conversation is open of. */
 	function hold(id: string, entry: Entry): void {
-		entry.watch.hold(entry.heard === "listed" || shown === id ? id : undefined);
+		const asked = entry.none === undefined && (entry.heard === "listed" || shown === id);
+		entry.watch.hold(asked ? id : undefined);
 	}
 
 	function hear(id: string, entry: Entry, heard: Heard): void {
@@ -176,12 +207,12 @@ export function createPersonalInbox(options: {
 	}
 
 	return {
-		observe(paired, listed, failed) {
+		observe(places, listed, failed) {
 			const pairedBefore = pairedNow;
-			pairedNow = new Set(paired.map(({ id }) => id));
+			pairedNow = new Set(places.map(({ id }) => id));
 			const serving = new Set<string>();
-			for (const { id, label } of paired) {
-				const hub = listed[id];
+			for (const { id, hubId, label } of places) {
+				const hub = listed[hubId];
 				if (hub && !hub.personal) {
 					atStart.delete(id);
 					continue;
@@ -191,7 +222,11 @@ export function createPersonalInbox(options: {
 				serving.add(id);
 				const entry = entries.get(id) ?? enter(id, label);
 				entry.label = label;
-				const lost = hub ? !hub.reachable : Boolean(failed[id]);
+				if (entry.none !== undefined && now() - entry.none >= ASKED_AGAIN_MS) {
+					entry.none = undefined;
+					hold(id, entry);
+				}
+				const lost = hub ? !hub.reachable : Boolean(failed[hubId]);
 				hear(id, entry, lost ? "lost" : hub ? "listed" : "nothing");
 			}
 			const gone = [...entries].filter(([id]) => !serving.has(id));

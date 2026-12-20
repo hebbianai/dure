@@ -208,7 +208,8 @@ const view = createTalkView({
 		asking: 0,
 		lastReadSeq: scene === "question" || scene === "unreachable" ? 2 : seq,
 	},
-	computer: "MacBook Pro",
+	computer: scene === "server" ? "build-01" : "MacBook Pro",
+	...(scene === "server" ? { files: false } : {}),
 	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
 	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
@@ -219,7 +220,7 @@ const view = createTalkView({
 });
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
-		{ title: "login-fix", machine: "dure · MacBook Pro" },
+		{ title: "login-fix", machine: scene === "server" ? "dure · build-01" : "dure · MacBook Pro" },
 		{ back: () => {}, chat: (container) => view.mount(container), ...(gone ? {} : { work: () => {} }) },
 	),
 );

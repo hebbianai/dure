@@ -23,6 +23,7 @@ pub mod hub;
 pub mod key_asks;
 pub mod remote_boxes;
 pub mod screen;
+pub mod server_messages;
 pub mod wire;
 
 use crate::permission::PhonePermission;

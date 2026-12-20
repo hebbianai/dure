@@ -52,6 +52,9 @@ pub const REMOTE_ATTACH: &str = "remote-attach";
 pub const REMOTE_PASTE: &str = "remote-paste";
 pub const CHAT_REQUEST: &str = "chat-request";
 pub const CHAT_WATCH: &str = "chat-watch";
+/// What agents on a server say to the person, read or answered there (#2824).
+pub const SERVER_MESSAGES: &str = "server-messages";
+pub const SERVER_MESSAGES_WATCH: &str = "server-messages-watch";
 /// A phone's answer to a server key that waits on the person.
 pub const SSH_KEY_ANSWER: &str = "ssh-key-answer";
 
@@ -294,6 +297,25 @@ fn known_input_origin<'de, D: serde::Deserializer<'de>>(
 pub struct ChatWatchRequest {
     pub profile_id: String,
     pub body: Value,
+    pub within_ms: u64,
+}
+
+/// The first frame on a [`SERVER_MESSAGES`] stream: one request about the
+/// messages the server `host_id` keeps. The screen knows which backend that is,
+/// and what may go there. It answers with one [`ChatAnswer`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ServerMessagesRequest {
+    pub host_id: String,
+    pub operation: String,
+    pub body: Value,
+    pub within_ms: u64,
+}
+
+/// The first frame on a [`SERVER_MESSAGES_WATCH`] stream, answered as a
+/// [`ChatWatchRequest`] is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ServerMessagesWatchRequest {
+    pub host_id: String,
     pub within_ms: u64,
 }
 

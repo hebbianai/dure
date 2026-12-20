@@ -11,6 +11,7 @@ use super::desktop_host::TransportBackend;
 use super::linked::LinkedRoundTrips;
 use super::phones::DEFAULT_RELAY_ENDPOINT;
 use super::screen_answers::ScreenAnswers;
+use super::server_messages::AppServers;
 use crate::dure_backend_coordinator::{DureBackendCoordinator, ManagedBackendCoordinatorHandle};
 use dure_phone_hub::app_host::app_data::AppData;
 use dure_phone_hub::app_host::task::{AppEffects, HandOverError, HostTask, OnEnd};
@@ -252,6 +253,10 @@ fn attach(
             reached: ScreenAnswers {
                 layout: Arc::clone(&state.layout),
                 chats: Arc::new(TransportBackend { app: app.clone() }),
+                servers: Box::new(AppServers {
+                    app: app.clone(),
+                    layout: Arc::clone(&state.layout),
+                }),
                 widths: {
                     let app = app.clone();
                     Box::new(move |widths| {
@@ -426,6 +431,10 @@ mod tests {
             reached: ScreenAnswers {
                 layout: Arc::default(),
                 chats: Arc::new(NoBackend),
+                servers: Box::new(AppServers {
+                    app: app.handle().clone(),
+                    layout: Arc::default(),
+                }),
                 widths: Box::new(|_| {}),
                 key_answers: Box::new(DeclinesEveryKey),
             },

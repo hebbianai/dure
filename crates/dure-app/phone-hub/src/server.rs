@@ -38,6 +38,7 @@ use super::session_account;
 use super::start_agent;
 use super::terminal_width::TerminalWidths;
 use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::personal::PersonalFailure;
 use dure_hub_protocol::watch::{self, Changes, Ender, WatchPace, WatchSignal};
 use hmux_client::{SessionDescriptor, SessionLifecycle};
 use std::net::TcpListener;
@@ -154,7 +155,10 @@ pub(super) struct ServedHub<'a> {
     /// The side that keeps what this box's agents say to the person: its
     /// backend. None: it keeps nothing, and a phone's question reads as
     /// unknown.
-    pub personal: Option<&'a dyn super::personal::PersonalBackend>,
+    pub personal: Option<&'a Arc<dyn super::personal::PersonalBackend>>,
+    /// The way to the messages servers keep: the open app. None: no server's
+    /// are served.
+    pub server_messages: Option<&'a Arc<super::screen_link::hub::HubLink>>,
     pub terminal_widths: Option<&'a Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in. None opens no folder.
     pub home: Option<&'a std::path::Path>,
@@ -188,6 +192,45 @@ impl ServedHub<'_> {
             conversation::BoxRoute::Unknown
         }
     }
+
+    /// Who keeps what the agents of `box_id` say to the person (#2824): this
+    /// box's own backend, given as `own`, or a server's. One of its own that
+    /// keeps nothing yet is not asked, since a question would make it a place to
+    /// keep it in.
+    pub(super) fn messages_of(
+        &self,
+        own: &Arc<dyn super::personal::PersonalBackend>,
+        box_id: &str,
+    ) -> Result<Arc<dyn super::personal::PersonalBackend>, PersonalFailure> {
+        match self.box_route(box_id) {
+            conversation::BoxRoute::Local if own.has_any() => Ok(Arc::clone(own)),
+            conversation::BoxRoute::Local => Err(PersonalFailure::RemoteUnsupported),
+            conversation::BoxRoute::Remote => {
+                let link = self
+                    .server_messages
+                    .ok_or(PersonalFailure::RemoteUnsupported)?;
+                Ok(Arc::new(
+                    super::screen_link::server_messages::ScreenMessages::new(
+                        Arc::clone(link),
+                        box_id,
+                    ),
+                ))
+            }
+            conversation::BoxRoute::Unknown => Err(PersonalFailure::InvalidRequest),
+        }
+    }
+
+    /// Whether a phone has any messages to ask for here: this box's own, or a
+    /// server's that the open app can ask. Which server keeps some is heard by
+    /// asking it.
+    pub(super) fn has_messages(&self) -> bool {
+        self.personal.is_some_and(|own| {
+            own.has_any()
+                || self
+                    .server_messages
+                    .is_some_and(|link| link.serves(super::screen_link::wire::SERVER_MESSAGES))
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -218,6 +261,7 @@ pub struct HubServices {
     pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
     /// The side that keeps what this box's agents say to the person.
     pub(crate) personal: Option<Arc<dyn super::personal::PersonalBackend>>,
+    pub(crate) server_messages: Option<Arc<super::screen_link::hub::HubLink>>,
     pub(crate) terminal_widths: Option<Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in.
     pub(crate) home: Option<PathBuf>,
@@ -271,6 +315,7 @@ impl HubServices {
             conversations: None,
             agent_chats: None,
             personal: None,
+            server_messages: None,
             terminal_widths: None,
             home: None,
             attachments: None,
@@ -315,7 +360,8 @@ impl HubServices {
             agent_mutes: self.agent_mutes.as_deref(),
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
-            personal: self.personal.as_deref(),
+            personal: self.personal.as_ref(),
+            server_messages: self.server_messages.as_ref(),
             terminal_widths: self.terminal_widths.as_ref(),
             home: self.home.as_deref(),
             attachments: self.attachments.as_deref(),
@@ -500,6 +546,14 @@ impl HubServices {
     #[must_use]
     pub fn serving_personal(mut self, personal: Arc<dyn super::personal::PersonalBackend>) -> Self {
         self.personal = Some(personal);
+        self
+    }
+
+    /// Let them also read and answer what agents on servers say, which the app
+    /// attached to `link` reaches.
+    #[must_use]
+    pub fn serving_server_messages(mut self, link: &Arc<super::screen_link::hub::HubLink>) -> Self {
+        self.server_messages = Some(Arc::clone(link));
         self
     }
 

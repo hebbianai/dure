@@ -3,8 +3,11 @@ import { recentList } from "@/lib/team/recentConversations";
 import type { HubSessions } from "./allSessions";
 import type { WatchNotice } from "./ipc";
 import { createPersonalInbox, type PersonalInbox } from "./personalInbox";
+import { placeId } from "./personalPlaces";
 
-const LAPTOP = { id: "hub-1", label: "Laptop" };
+const LAPTOP = { id: "hub-1", hubId: "hub-1", label: "Laptop" };
+/** A server the laptop asks for this phone. */
+const SERVER = { id: placeId("hub-1", "gate"), hubId: "hub-1", label: "build-01" };
 
 const hub = (over: Partial<HubSessions> = {}): HubSessions => ({
 	hubId: LAPTOP.id,
@@ -235,5 +238,49 @@ describe("personalInbox", () => {
 			expect(started.sources()).toEqual([]);
 			started.dispose();
 		}
+	});
+
+	/** Each watch opened since the last look says it was taken, as a computer's does. */
+	async function taken(): Promise<void> {
+		await settle();
+		for (const [, onNotice] of watch.mock.calls.splice(0)) onNotice("changed");
+		await settle();
+	}
+
+	it("shows a server's conversations under its name, through the computer that asks it", async () => {
+		query.mockImplementation(async (place: string) => (place === SERVER.id ? said("Ready on the server.") : said()));
+		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
+		await settle();
+		expect(watch.mock.calls.map(([place]) => place)).toEqual([LAPTOP.id, SERVER.id]);
+		await taken();
+		const shown = recentList(inbox.sources()).map((each) => [each.source.label, each.row.newest.text]);
+		expect(shown).toEqual([["build-01", "Ready on the server."]]);
+	});
+
+	it("sets a place that keeps no messages aside, and asks it again after a while", async () => {
+		let now = 5_000;
+		inbox.dispose();
+		inbox = createPersonalInbox({ query, watch, storage: localStorage, changed, now: () => now });
+		let keeps = false;
+		query.mockImplementation(async (place: string) =>
+			place !== SERVER.id ? said("Tests pass.") : keeps ? said("Ready on the server.") : { failed: "remote_unsupported" },
+		);
+		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
+		await taken();
+		expect(texts(inbox)).toEqual(["Tests pass."]);
+		expect(inbox.sources().map((source) => source.id)).toEqual([LAPTOP.id]);
+		expect(stop).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(60_000);
+		now += 60_000;
+		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
+		await taken();
+		const asked = () => query.mock.calls.filter(([place]) => place === SERVER.id).length;
+		expect(asked()).toBe(1);
+		keeps = true;
+		now += 60_000;
+		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
+		await taken();
+		expect(asked()).toBe(2);
+		expect([...texts(inbox)].sort()).toEqual(["Ready on the server.", "Tests pass."]);
 	});
 });

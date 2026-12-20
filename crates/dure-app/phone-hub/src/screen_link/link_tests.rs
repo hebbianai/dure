@@ -31,6 +31,8 @@ use std::sync::{Arc, Mutex};
 /// What the screen reaches over SSH: remote boxes, and chats on other backends.
 #[path = "reach_tests.rs"]
 mod reach;
+#[path = "server_messages_tests.rs"]
+mod servers;
 
 /// A kind of round trip that only these tests have.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

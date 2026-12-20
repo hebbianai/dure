@@ -1,0 +1,264 @@
+//! What a phone reads and answers of the agents on a server, all the way: from
+//! its connection, through the hub and the link, to the app that asks there.
+
+use super::*;
+use crate::agent_chat::{BackendFailure, ChangeTeller, ChatChanges};
+use crate::host::ListedBox;
+use crate::host::remote_box_tests::{REMOTE_BOX, sessions_reaching};
+use crate::permission::Asks;
+use crate::personal::{PersonalBackend, not_served};
+use crate::screen_link::remote_boxes::ScreenBoxes;
+use crate::screen_link::server_messages::{self, ServerMessages};
+use crate::test_hub::{BOX_ID, TestHub};
+use dure_hub_protocol::catalog;
+use dure_hub_protocol::frame;
+use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::personal::{
+    HubPersonal, HubPersonalAnswer, MAX_PERSONAL_ANSWER_BYTES, PersonalFailure, read_answer,
+    read_watch_event,
+};
+use dure_hub_protocol::watch::WatchSignal;
+
+/// A server as the app reaches it. It keeps what it was asked.
+#[derive(Default)]
+struct Server {
+    asked: Mutex<Vec<(String, String, Value)>>,
+    keeps_none: bool,
+    watches: Mutex<Vec<ChangeTeller>>,
+}
+
+impl Server {
+    fn asked(&self) -> Vec<(String, String, Value)> {
+        std::mem::take(&mut self.asked.lock().unwrap())
+    }
+}
+
+impl ServerMessages for Server {
+    fn request(
+        &self,
+        host_id: &str,
+        operation: &str,
+        body: Value,
+        _: Duration,
+        _: Asks<'_>,
+    ) -> Result<Value, BackendFailure> {
+        if self.keeps_none {
+            return Err(not_served());
+        }
+        let asked = (host_id.to_string(), operation.to_string(), body);
+        self.asked.lock().unwrap().push(asked);
+        Ok(said())
+    }
+
+    fn changes(&self, host_id: &str, _: Duration) -> Result<ChatChanges, BackendFailure> {
+        assert_eq!(host_id, REMOTE_BOX);
+        Ok(ChatChanges::told(|tell| {
+            self.watches.lock().unwrap().push(tell);
+        }))
+    }
+}
+
+fn said() -> Value {
+    json!({ "schemaVersion": 1, "refused": { "refused": "not_found" } })
+}
+
+/// The desktop app, and whether it knows of servers' messages.
+struct Desktop(Arc<Server>, bool);
+
+impl Answers for Desktop {
+    fn serves(&self) -> Vec<String> {
+        if self.1 {
+            vec![
+                wire::SERVER_MESSAGES.into(),
+                wire::SERVER_MESSAGES_WATCH.into(),
+            ]
+        } else {
+            vec![wire::CHAT_REQUEST.into()]
+        }
+    }
+
+    fn answer(&self, serves: &str, stream: UnixStream) {
+        match serves {
+            wire::SERVER_MESSAGES => server_messages::answer_request(stream, self.0.as_ref()),
+            wire::SERVER_MESSAGES_WATCH => server_messages::answer_watch(stream, self.0.as_ref()),
+            other => panic!("{other}"),
+        }
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
+        Err("not asked here".to_string())
+    }
+
+    fn terminal_widths(&self, _: Snapshot) {}
+}
+
+/// This computer's own backend, which keeps no message yet and is never asked.
+struct KeepsNone;
+
+impl PersonalBackend for KeepsNone {
+    fn has_any(&self) -> bool {
+        false
+    }
+
+    fn request(
+        &self,
+        operation: &str,
+        _: Value,
+        _: Duration,
+        _: Asks<'_>,
+    ) -> Result<Value, BackendFailure> {
+        panic!("asked {operation}")
+    }
+
+    fn changes(&self, _: Duration) -> Result<ChatChanges, BackendFailure> {
+        panic!("watched")
+    }
+}
+
+fn phones(hub: &Hub) -> TestHub {
+    let source = sessions_reaching(Arc::new(ScreenBoxes::new(Arc::clone(&hub.link))));
+    TestHub::start(|services| {
+        crate::server::HubServices {
+            source: Arc::new(source),
+            ..services
+        }
+        .serving_personal(Arc::new(KeepsNone))
+        .serving_server_messages(&hub.link)
+    })
+}
+
+fn answered(phones: &TestHub, request: HubRequest, document: &Value) -> HubPersonalAnswer {
+    let mut phone = phones.ask(request);
+    let framed = frame::encode(document, MAX_PERSONAL_ANSWER_BYTES).unwrap();
+    std::io::Write::write_all(&mut phone, &framed).unwrap();
+    std::io::Write::flush(&mut phone).unwrap();
+    read_answer(&mut phone).expect("an answer")
+}
+
+fn query(box_id: &str) -> HubRequest {
+    HubRequest::PersonalQueryV1 {
+        box_id: box_id.into(),
+    }
+}
+
+fn command() -> HubRequest {
+    HubRequest::PersonalCommandV1 {
+        box_id: REMOTE_BOX.into(),
+    }
+}
+
+fn list() -> Value {
+    json!({ "read": "recent", "kinds": ["dm"], "limit": 50 })
+}
+
+fn failed(why: PersonalFailure) -> HubPersonalAnswer {
+    HubPersonalAnswer::failed(why)
+}
+
+/// Each reaches the app under the server's id, as the operation the windows ask
+/// too, and the app's answer comes back as it was. What no server knows of an
+/// answer stays here.
+#[test]
+fn a_phone_reads_and_answers_a_servers_agents_through_the_app() {
+    let hub = Hub::hosting();
+    let server = Arc::new(Server::default());
+    let (_screen, _) = hub.attach(Arc::new(Desktop(Arc::clone(&server), true)));
+    let phones = phones(&hub);
+    let answer = answered(&phones, query(REMOTE_BOX), &list());
+    assert_eq!(answer, HubPersonalAnswer::result(said()));
+    let post = json!({
+        "do": "post", "conversation": "cnv-1", "body": "B, please.", "clientId": "c-1",
+        "readThrough": 9,
+    });
+    let answer = answered(&phones, command(), &post);
+    assert_eq!(answer, HubPersonalAnswer::result(said()));
+    let asked = server.asked();
+    let [(first, queried, question), (second, commanded, done)] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    assert_eq!([first, second], [REMOTE_BOX, REMOTE_BOX]);
+    assert_eq!(queried, "team.personal_query");
+    assert_eq!(question["query"], list());
+    assert_eq!(commanded, "team.personal_command");
+    let sent = json!({
+        "do": "post", "conversation": "cnv-1", "body": "B, please.", "clientId": "c-1",
+    });
+    assert_eq!(done["command"], sent);
+}
+
+#[test]
+fn a_watch_on_a_server_tells_of_each_change_there() {
+    let hub = Hub::hosting();
+    let server = Arc::new(Server::default());
+    let (_screen, _) = hub.attach(Arc::new(Desktop(Arc::clone(&server), true)));
+    let phones = phones(&hub);
+    let mut phone = phones.ask(HubRequest::PersonalWatchV1 {
+        box_id: REMOTE_BOX.into(),
+    });
+    let mut next = || read_watch_event(&mut phone).map(|event| event.signal);
+    assert_eq!(next(), Ok(WatchSignal::Watching));
+    let tell = server.watches.lock().unwrap().pop().expect("a watch");
+    assert!(tell.changed());
+    assert_eq!(next(), Ok(WatchSignal::Changed));
+    drop(tell);
+    assert!(next().is_err(), "it ended");
+}
+
+/// Files stay on the server for now, and it is not asked for them.
+#[test]
+fn no_file_goes_to_a_server_or_comes_from_it() {
+    let hub = Hub::hosting();
+    let server = Arc::new(Server::default());
+    let (_screen, _) = hub.attach(Arc::new(Desktop(Arc::clone(&server), true)));
+    let phones = phones(&hub);
+    let file = json!({
+        "read": "file", "conversation": "cnv-1", "seq": 9, "attachment": "att-1", "offset": 0,
+        "limit": 5,
+    });
+    let upload = json!({ "do": "upload_end", "upload": "0f1e" });
+    let none = failed(PersonalFailure::RemoteUnsupported);
+    assert_eq!(answered(&phones, query(REMOTE_BOX), &file), none);
+    assert_eq!(answered(&phones, command(), &upload), none);
+    assert_eq!(server.asked(), []);
+}
+
+/// Without the app the server can't be reached, which may pass. An app from
+/// before this, and a server that keeps no messages, have none to show.
+#[test]
+fn a_phone_tells_a_server_out_of_reach_from_one_with_nothing_to_show() {
+    let hub = Hub::hosting();
+    let phones = phones(&hub);
+    let ask = || answered(&phones, query(REMOTE_BOX), &list());
+    assert_eq!(ask(), failed(PersonalFailure::Unavailable));
+    let none = failed(PersonalFailure::RemoteUnsupported);
+    for (knows, keeps_none) in [(false, false), (true, true)] {
+        let server = Arc::new(Server {
+            keeps_none,
+            ..Server::default()
+        });
+        let (screen, ended) = hub.attach(Arc::new(Desktop(Arc::clone(&server), knows)));
+        assert_eq!(ask(), none, "knows {knows}");
+        assert_eq!(server.asked(), []);
+        drop(screen);
+        let _ = ended.recv_timeout(Duration::from_secs(5));
+    }
+}
+
+/// With no message on this computer, a phone is offered them once an app is
+/// there that can ask its servers. This computer's own backend stays unasked.
+#[test]
+fn messages_are_offered_where_only_a_server_may_have_some() {
+    let hub = Hub::hosting();
+    let phones = phones(&hub);
+    let offered = || {
+        catalog::read(&mut phones.ask(HubRequest::Catalog))
+            .unwrap()
+            .personal
+    };
+    assert_eq!(offered(), None);
+    let server = Arc::new(Server::default());
+    let (_screen, _) = hub.attach(Arc::new(Desktop(server, true)));
+    assert_eq!(offered(), Some(HubPersonal::SERVED));
+    let own = answered(&phones, query(BOX_ID), &list());
+    assert_eq!(own, failed(PersonalFailure::RemoteUnsupported));
+}

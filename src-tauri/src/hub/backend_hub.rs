@@ -13,6 +13,7 @@ use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::host::LOCAL_PROFILE;
 use dure_phone_hub::pairing::OfferGrant;
 use dure_phone_hub::pairing_codes::Withdrawal;
+use dure_phone_hub::permission::PhonePermission;
 use dure_phone_hub::push::{PushEvent, ServiceInUse};
 use dure_phone_hub::relay_dial::RelayStatus;
 use serde::de::DeserializeOwned;
@@ -20,6 +21,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::future::Future;
 use std::path::PathBuf;
+
+use crate::dure_backend_transport::Wanted;
 
 /// The one capability the backend's phone hub takes.
 const CAPABILITY: &str = "phone_hub.v1";
@@ -185,6 +188,8 @@ pub(super) async fn revoke(
 pub struct ProfileBackend {
     app: tauri::AppHandle,
     profile_id: String,
+    /// What a phone asks to have written needs its permission until it is.
+    permission: Option<PhonePermission>,
 }
 
 impl ProfileBackend {
@@ -192,7 +197,13 @@ impl ProfileBackend {
         Self {
             app: app.clone(),
             profile_id: profile_id.to_owned(),
+            permission: None,
         }
+    }
+
+    /// The same, for as long as `permission` holds. None: always.
+    pub(super) fn permitted_by(self, permission: Option<PhonePermission>) -> Self {
+        Self { permission, ..self }
     }
 }
 
@@ -203,10 +214,18 @@ impl PhoneHubRequests for ProfileBackend {
         body: Value,
     ) -> Result<Value, BackendHubError> {
         let (app, profile_id) = (self.app.clone(), self.profile_id.clone());
+        let wanted = self.permission.clone();
+        let wanted = wanted.map(|permission| move || permission.holds());
         tauri::async_runtime::spawn(async move {
             use tauri::Manager as _;
             app.state::<crate::dure_backend_transport::DureBackendTransportState>()
-                .request_result(&profile_id, operation, body, None)
+                .request_result_while(
+                    &profile_id,
+                    operation,
+                    body,
+                    None,
+                    wanted.as_ref().map(|wanted| wanted as &Wanted),
+                )
                 .await
         })
         .await

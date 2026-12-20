@@ -376,10 +376,10 @@ fn what_a_phone_may_not_ask_never_reaches_the_backend() {
     assert_eq!(backend.asked(), []);
 }
 
-/// An agent on a server is told apart from a question nobody understands.
+/// A box whose messages nobody serves is told apart from a question nobody
+/// understands.
 #[test]
-fn a_server_s_agents_are_not_served_yet() {
-    let backend = Backend::saying(Ok(Value::Null));
+fn a_box_whose_messages_are_not_served_says_so() {
     let refused = HubPersonalAnswer::failed(PersonalFailure::RemoteUnsupported);
     let list = PersonalQuery::Recent {
         kinds: vec![PersonalKind::Dm],
@@ -391,13 +391,11 @@ fn a_server_s_agents_are_not_served_yet() {
         seq: 9,
     };
     let always = PhonePermission::always();
-    let remote = BoxRoute::Remote;
-    assert_eq!(answer_query(&*backend, remote, Ok(list)), refused);
-    let answer = answer_command(&*backend, remote, Ok(read), &always);
-    assert_eq!(answer, refused);
-    assert_eq!(backend.asked(), []);
+    let none = || Err(PersonalFailure::RemoteUnsupported);
+    assert_eq!(answer_query(none(), Ok(list)), refused);
+    assert_eq!(answer_command(none(), Ok(read), &always), refused);
     let mut told = Vec::new();
-    serve_watch(&mut told, None, &*backend, remote, WATCH_PACE);
+    serve_watch(&mut told, None, none(), WATCH_PACE);
     assert_eq!(
         read_watch_event(&mut told.as_slice()).unwrap(),
         HubPersonalWatchEvent::refused(PersonalFailure::RemoteUnsupported)
@@ -410,6 +408,7 @@ fn a_failure_of_the_backend_is_told_by_its_reason() {
     for (code, reason) in [
         ("team_request_invalid", PersonalFailure::InvalidRequest),
         ("team_agent_unknown", PersonalFailure::AgentUnknown),
+        ("remote_unsupported", PersonalFailure::RemoteUnsupported),
         ("team_not_hosted", PersonalFailure::Unavailable),
         (
             "backend_request_deadline_exceeded",
@@ -440,6 +439,19 @@ fn the_messages_are_offered_once_there_are_any() {
     backend.has_any.store(true, Ordering::SeqCst);
     assert_eq!(offered(&hub), Some(HubPersonal::SERVED));
     assert_eq!(backend.asked(), [], "a catalog asks for no message");
+}
+
+/// A question would make the backend a place to keep messages in, so one that
+/// keeps none yet is not asked.
+#[test]
+fn a_backend_that_keeps_nothing_yet_is_not_asked() {
+    let backend = Backend::saying(Ok(Value::Null));
+    let hub = serving(&backend);
+    backend.has_any.store(false, Ordering::SeqCst);
+    let answer = answered(&hub, query(BOX_ID), &vector()["queries"][0]);
+    let none = PersonalFailure::RemoteUnsupported;
+    assert_eq!(answer, HubPersonalAnswer::failed(none));
+    assert_eq!(backend.asked(), []);
 }
 
 /// A hub that keeps no messages says nothing of them, and answers each kind as
@@ -533,7 +545,7 @@ impl Takes {
             data,
         };
         let permission = PhonePermission::always();
-        let answer = answer_command(&backend, BoxRoute::Local, Ok(part), &permission);
+        let answer = answer_command(Ok(&backend), Ok(part), &permission);
         (answer.outcome, backend.pieces.into_inner().unwrap())
     }
 }

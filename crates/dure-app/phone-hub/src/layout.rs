@@ -453,6 +453,16 @@ impl LayoutState {
             .unwrap_or_default()
     }
 
+    /// The profile that reaches the backend of the server `box_id`, as the app
+    /// that published the layout lists it. Nowhere else does a layout know.
+    #[must_use]
+    pub fn backend_of(&self, box_id: &str) -> Option<String> {
+        let current = self.layout.lock().ok()?;
+        let servers = current.layout.servers.iter();
+        let server = servers.into_iter().find(|server| server.box_id == box_id)?;
+        Some(server.backend_profile_id.clone())
+    }
+
     #[must_use]
     pub fn remote_host(&self, box_id: &str) -> Option<RemoteHost> {
         self.layout.lock().ok().and_then(|current| {

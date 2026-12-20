@@ -25,6 +25,7 @@ mod phones;
 mod removed_phones;
 mod screen;
 mod screen_answers;
+mod server_messages;
 mod server_workspace;
 pub mod team_commands;
 pub mod team_switch;
