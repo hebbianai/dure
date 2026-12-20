@@ -11,6 +11,10 @@
 // person's name for the server (PR 8c). That backend tells no app of a relayed
 // notice, so none is shown or relayed twice. A phone that is paired with the
 // server too, and has the notice from there, is left out (#2247).
+//
+// An agent's notice is kept as its message in its conversation with the
+// person. While a window shows the newest of that conversation, the person
+// reads it there, and the desktop is not sent it (#2968).
 
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
@@ -41,6 +45,9 @@ import {
 	shownServerName,
 } from "@/lib/ipc/notifications";
 import { sameSshAddress } from "@/lib/ssh/sshAddress";
+import { notifyPrefs } from "@/lib/settings/notify";
+import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
+import { followWindowChatViews, windowChatViews } from "@/lib/team/chatViews";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -147,6 +154,9 @@ interface ShowNoticeDependencies {
 	serverName: (profileId: string) => Promise<string | null>;
 	profiles: (profileId: string) => Promise<ReadonlySet<string>>;
 	wait: (ms: number) => Promise<void>;
+	/** Whether the person is looking at the newest message of `place`, and
+	 * wants no notification of what they see. */
+	inView: (place: ChatMessagePlace) => boolean;
 }
 
 const defaultDependencies: ShowNoticeDependencies = {
@@ -157,6 +167,8 @@ const defaultDependencies: ShowNoticeDependencies = {
 	serverName: (profileId) => noticeServerName(profileId),
 	profiles: (profileId) => profilesOfBackend(profileId),
 	wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+	inView: (place) =>
+		notifyPrefs().suppressWhenVisible && windowChatViews.shows(place),
 };
 
 /** A code at most: an error here never holds the notice's text. */
@@ -301,13 +313,19 @@ export async function showBackendNotice(
 			: relayToPhones(profileId, server, agentId, notice, dependencies);
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
-	const desktop = await dependencies
-		.notify(agentId, "message", notice.text, {
-			eventId: `notify:${notice.id}`,
-			...(server === null ? {} : { server }),
-		})
-		.then((receipt) => receipt.desktop)
-		.catch(() => ({ status: "failed" as const, reason: "dispatch-failed" }));
+	const desktop =
+		notice.kept && dependencies.inView(notice.kept)
+			? { status: "not_sent" as const, reason: "visible" }
+			: await dependencies
+					.notify(agentId, "message", notice.text, {
+						eventId: `notify:${notice.id}`,
+						...(server === null ? {} : { server }),
+					})
+					.then((receipt) => receipt.desktop)
+					.catch(() => ({
+						status: "failed" as const,
+						reason: "dispatch-failed",
+					}));
 	await answerNotice(profileId, notice, desktop, dependencies.answer);
 	await relayed;
 }
@@ -318,8 +336,9 @@ type ServerConnections = Required<
 >;
 
 /** Follows the notices of this computer's backend and of each backend this
- * app's Agents run on, while this window shows the app's alerts. `servers`
- * hears of each backend but this computer's as its feed opens and ends. */
+ * app's Agents run on, while this window shows the app's alerts, and what
+ * conversation each window shows meanwhile. `servers` hears of each backend
+ * but this computer's as its feed opens and ends. */
 export function installAgentNoticeFeed(
 	servers?: ServerConnections,
 	subscribe: SubscribeBackendFeed<DureAgentNoticeEventV1> = subscribeDureAgentNotices,
@@ -327,8 +346,10 @@ export function installAgentNoticeFeed(
 		profileId: string,
 		notice: DureAgentNoticeV1,
 	) => Promise<void> = showBackendNotice,
+	followViews: () => () => void = followWindowChatViews,
 ): () => void {
-	return installBackendProfileFeedWatch<DureAgentNoticeEventV1>({
+	const stopViews = followViews();
+	const stopFeed = installBackendProfileFeedWatch<DureAgentNoticeEventV1>({
 		profiles: noticeProfiles,
 		subscribe,
 		apply: (profileId, event) => {
@@ -342,4 +363,8 @@ export function installAgentNoticeFeed(
 			if (profileId !== LOCAL_BACKEND_PROFILE) servers?.withdraw(profileId);
 		},
 	});
+	return () => {
+		stopFeed();
+		stopViews();
+	};
 }

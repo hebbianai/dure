@@ -17,6 +17,7 @@ import type {
 	AgentNoticeReceipt,
 	RelayedAgentNotice,
 } from "@/lib/ipc/notifications";
+import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
 import { useStore } from "@/store";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
@@ -32,6 +33,7 @@ function notice(sender: DureAgentNoticeV1["sender"]): DureAgentNoticeV1 {
 		text: "Tests pass",
 		subscriber: SUBSCRIBER,
 		sender,
+		kept: null,
 	};
 }
 
@@ -98,6 +100,7 @@ function dependencies(serverName: string | null = null) {
 		serverName: vi.fn(async () => serverName),
 		profiles: vi.fn(async (profileId: string) => new Set([profileId])),
 		wait: vi.fn(async (_ms: number) => {}),
+		inView: vi.fn((_place: ChatMessagePlace) => false),
 	};
 }
 
@@ -352,6 +355,58 @@ describe("showBackendNotice", () => {
 			subscriber: reopened,
 			status: "shown",
 		});
+	});
+
+	it("does not send the desktop a kept notice while its conversation is in view", async () => {
+		withAgents([
+			{ id: "agent-1", sessionId: "session-1" },
+			{ id: "agent-there", sessionId: "session-there", server: SERVER },
+		]);
+		const place = {
+			organization: "org-1",
+			conversation: `cnv-${"a".repeat(32)}`,
+		};
+		const kept = {
+			...notice({ agentId: "agent-1", key: "session-1", name: "Builder" }),
+			id: `${place.conversation}:3`,
+			kept: place,
+		};
+		const looking = { ...dependencies(), inView: vi.fn(() => true) };
+		await showBackendNotice("local", kept, looking);
+		expect(looking.inView).toHaveBeenCalledWith(place);
+		expect(looking.notify).not.toHaveBeenCalled();
+		expect(looking.answer).toHaveBeenCalledWith("local", {
+			notice: kept.id,
+			subscriber: SUBSCRIBER,
+			status: "not_sent",
+			reason: "visible",
+		});
+
+		// Out of view it is shown, and one that was not kept always is.
+		const away = dependencies();
+		await showBackendNotice("local", kept, away);
+		expect(away.notify).toHaveBeenCalledTimes(1);
+		const unkept = { ...dependencies(), inView: vi.fn(() => true) };
+		await showBackendNotice("local", notice(null), unkept);
+		expect(unkept.inView).not.toHaveBeenCalled();
+		expect(unkept.notify).toHaveBeenCalledTimes(1);
+
+		// A server's still goes to this computer's phones.
+		const there = { ...dependencies("build box"), inView: vi.fn(() => true) };
+		await showBackendNotice(
+			SERVER,
+			{
+				...kept,
+				sender: { agentId: "agent-there", key: "session-there", name: "Builder" },
+			},
+			there,
+		);
+		expect(there.notify).not.toHaveBeenCalled();
+		expect(there.relay).toHaveBeenCalledTimes(1);
+		expect(there.answer).toHaveBeenCalledWith(
+			SERVER,
+			expect.objectContaining({ status: "not_sent", reason: "visible" }),
+		);
 	});
 
 	it("answers a server's notice to that server and hands an agent's to this computer's phones", async () => {
@@ -684,13 +739,18 @@ describe("installAgentNoticeFeed", () => {
 		);
 		const seen: [string, DureAgentNoticeV1][] = [];
 		const servers = { opened: vi.fn(), withdraw: vi.fn() };
+		const stopViews = vi.fn();
+		const followViews = vi.fn(() => stopViews);
 		const stop = installAgentNoticeFeed(
 			servers,
 			subscribe,
 			async (profileId, next) => {
 				seen.push([profileId, next]);
 			},
+			followViews,
 		);
+		// It hears what each window shows while it runs.
+		expect(followViews).toHaveBeenCalledTimes(1);
 		await vi.waitFor(() => expect(deliver.size).toBe(2));
 		expect([...deliver.keys()].sort()).toEqual(["local", SERVER]);
 		deliver.get("local")?.(notice(null));
@@ -704,7 +764,9 @@ describe("installAgentNoticeFeed", () => {
 		// computer's.
 		expect(servers.opened.mock.calls).toEqual([[SERVER]]);
 		expect(servers.withdraw).not.toHaveBeenCalled();
+		expect(stopViews).not.toHaveBeenCalled();
 		stop();
 		expect(servers.withdraw.mock.calls).toEqual([[SERVER]]);
+		expect(stopViews).toHaveBeenCalledTimes(1);
 	});
 });

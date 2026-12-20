@@ -10,6 +10,7 @@ import {
 	subscribeDureBackendFeed,
 } from "@/lib/ipc/dureBackendFeed";
 import { asRecord as record } from "@/lib/payloadGuards";
+import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
 
 /** The agent a notice is from, as the backend's records name it. */
 interface DureAgentNoticeSenderV1 {
@@ -29,6 +30,9 @@ export interface DureAgentNoticeV1 {
 	readonly text: string;
 	readonly subscriber: string;
 	readonly sender: DureAgentNoticeSenderV1 | null;
+	/** The conversation an agent's notice is kept in, as its message to the
+	 * person (#2651); none for one that was not kept. */
+	readonly kept: ChatMessagePlace | null;
 }
 
 export type DureAgentNoticeEventV1 =
@@ -67,6 +71,25 @@ function sender(value: unknown): DureAgentNoticeSenderV1 | null {
 	};
 }
 
+/** Where the backend says a notice is kept. One out of shape is read as not
+ * kept: the notice is still shown. */
+function kept(value: unknown): ChatMessagePlace | null {
+	const place = record(value);
+	if (
+		!place ||
+		typeof place.organizationId !== "string" ||
+		!DOMAIN_ID.test(place.organizationId) ||
+		typeof place.conversation !== "string" ||
+		!DOMAIN_ID.test(place.conversation)
+	) {
+		return null;
+	}
+	return {
+		organization: place.organizationId,
+		conversation: place.conversation,
+	};
+}
+
 /** One event of the feed, or `undefined` when it breaks the feed's shape. */
 function parseDureAgentNoticeEvent(
 	event: Record<string, unknown>,
@@ -93,6 +116,7 @@ function parseDureAgentNoticeEvent(
 		text: notice.text,
 		subscriber: event.subscriber,
 		sender: from,
+		kept: kept(notice.kept),
 	};
 }
 

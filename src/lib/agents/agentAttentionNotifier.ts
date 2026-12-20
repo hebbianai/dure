@@ -71,9 +71,11 @@ const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificat
   // that hears a question.
   signIn: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, managedAgents: null, phone: "input" },
   exited: { pref: "agentExited", suppressWhenVisible: true, dispatchedWorkers: true, managedAgents: null, phone: null },
-  // `dure notify`: the text is shown nowhere else, so a visible pane does not
-  // hide it, and a dispatched worker sent it on purpose. A backend raises the
-  // phones' part itself (`phone_hub/notices.rs`), so this one sends none.
+  // `dure notify`: a visible pane does not hide it, since the pane shows
+  // nothing of it; a kept one is held back only while its conversation is in
+  // view (agentNoticeFeed.ts). A dispatched worker sent it on purpose. A
+  // backend raises the phones' part itself (`phone_hub/notices.rs`), so this
+  // one sends none.
   message: { pref: "agentMessage", suppressWhenVisible: false, dispatchedWorkers: true, managedAgents: null, phone: null },
 };
 
