@@ -1,7 +1,7 @@
 //! The main page publishes its decisions for new Runs. Nothing here survives
 //! that page, and the selected backend still resolves each login at launch.
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use dure_app::{AgentExecutionProfileV1, AgentInteractionProfileV1, ProviderCredentialProfileV1};
 use dure_app_protocol::{valid_backend_profile_id, validate_domain_id};
@@ -208,26 +208,17 @@ impl Registration {
 }
 
 impl Answer {
-    pub(super) fn respond(
-        self,
-        app: &AppHandle,
-        request: tiny_http::Request,
-        waiters: &Arc<tokio::sync::Semaphore>,
-    ) {
+    pub(super) fn respond(self, app: &AppHandle, request: tiny_http::Request) {
         let send = move |result: Value| {
             let _ = request.respond(super::frontend_receipt::result_response(result));
         };
         match self {
             Self::Ready(value) => send(value),
             Self::Register(profile_id, registration) => {
-                // The HTTP listener serves one request at a time. A remote
-                // registration must not hold up an unrelated request.
-                let Ok(permit) = waiters.clone().try_acquire_owned() else {
-                    return send(super::remote_receipt_busy("agent.launch-account"));
-                };
+                // Backend transport admits registrations. They never wait for a
+                // page receipt and must not compete for SSH receipt workers.
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _permit = permit;
                     send(match registration.register(&app, profile_id).await {
                         Ok(profile) => profile_answer(profile),
                         Err(error) => refusal(&error),
@@ -274,6 +265,7 @@ mod tests {
         let account = "agent.launch-account";
         let params = json!({"providerId": "codex", "backendProfileId": "local"});
         for action in [preference, account] {
+            assert!(!super::super::waits_on_remote_host(action));
             assert!(page.answer(action, &params).is_none());
         }
         let page = published();

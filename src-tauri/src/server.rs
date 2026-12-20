@@ -1540,7 +1540,7 @@ fn serve_frontend_route(
             .state::<launch_queries::Published>()
             .answer(action, &params)
         {
-            answer.respond(app, req, remote_receipt_waiters);
+            answer.respond(app, req);
             return;
         }
     }
