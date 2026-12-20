@@ -10,7 +10,8 @@ import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
 import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest, APP_HOST_TARGET_FEATURE,
-  currentRunPresentationPlan, presentAgentRuntime, registerAgentRunInBackground, RUN_BACKGROUND_CAPABILITY } from "../cli/lib/run-presentation.mjs";
+  currentRunPresentationPlan, presentAgentRuntime, registerAgentRunInBackground, RUN_BACKGROUND_CAPABILITY,
+  runPresentationRequest } from "../cli/lib/run-presentation.mjs";
 import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
@@ -700,26 +701,36 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
     expect(() => currentRunPresentationPlan(report, f.runtime)).toThrow();
   });
 
-  it("opens a terminal or Chat Run with the account, model and permission mode it has now (#2905)", () => {
-    const now = { selectionRevision: 2, permissionMode: "auto_edit",
+  it("opens a terminal or Chat Run with the account and permission mode it has now (#2905)", () => {
+    const now = { selectionRevision: 2, permissionMode: "plan",
       executionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" } };
+    // A terminal account switch restarts the agent on a new Session; a Chat keeps its interaction session.
     const terminal = fixture();
-    Object.assign(terminal.runtime.receipt, now);
+    Object.assign(terminal.runtime.receipt, now, { launchIdempotencyKey: "switch-launch" });
+    const source = terminal.runtime.receipt.authority.authority;
+    source.binding.sessionId = "session-after-switch";
+    source.hostInstanceId = "host-after-switch";
     const chat = fixture();
     chat.receipt = succeededStructuredReceipt();
     const binding = chat.receipt.completed.find((stage) => stage.stage === "structured_launch").evidence.binding;
     Object.assign(chat.runtime.receipt, now, { authority: { interactionProfile: "structured_protocol",
       binding: { ...binding, executionProfile: now.executionProfile } } });
-    for (const { receipt, runtime } of [terminal, chat]) {
+    const bodies = [terminal, chat].map(({ receipt, runtime }) => {
       const { plan } = receipt;
       Object.assign(runtime.receipt, { agentId: plan.agentId, providerId: plan.request.providerId });
       Object.assign(runtime.projectionContext.agent, { agentId: plan.agentId, providerId: plan.request.providerId,
         workspaceId: plan.workspaceId });
       runtime.projectionContext.workspace = { ...runtime.projectionContext.workspace, workspaceId: plan.workspaceId,
         projectId: plan.authority.projectId, rootPath: "/repo" };
-      expect(currentRunPresentationPlan({ receipt }, runtime).request).toMatchObject({
-        permissionMode: "auto_edit", executionProfile: now.executionProfile });
+      return runPresentationRequest({ report: { receipt }, currentRuntime: runtime,
+        target: { state: "background" }, profile: { id: "local", transport: { kind: "local" } } });
+    });
+    for (const body of bodies) {
+      expect(body).toMatchObject({ permissionMode: "plan", executionProfile: now.executionProfile });
     }
+    expect(bodies[0]).toMatchObject({ sessionId: "session-after-switch", launchIdempotencyKey: "switch-launch",
+      generation: { hostInstanceId: "host-after-switch" } });
+    expect(bodies[1]).toMatchObject({ interactionSessionId: binding.interactionSessionId });
   });
 });
 

@@ -226,7 +226,7 @@ export function currentRunPresentationPlan(report, inspection) {
       !validProjectPath(context.project?.rootPath)) {
     fail("client_run_runtime_unavailable", "Inspect this Run's current runtime before opening it.");
   }
-  // It opens with the account, model and permission mode it has now (#2905).
+  // It opens with the account and permission mode it has now (#2905).
   const selected = current.authority;
   const request = { ...projected.request, executionProfile: current.executionProfile,
     permissionMode: current.permissionMode };
