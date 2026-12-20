@@ -2,18 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import {
-  KEEP_DAYS,
-  dependencyEntries,
-  ownCrateNames,
-  pack,
-  releaseDependencies,
-  unpack,
-} from "./release-dependencies.mjs";
-
-const HASH = "0123456789abcdef";
-const DAY = 24 * 60 * 60 * 1000;
-const NOW = Date.parse("2026-12-20T12:00:00Z");
+import { dependencyEntries, ownCrateNames, pack, releaseDependencies, unpack } from "./release-dependencies.mjs";
 
 const roots = [];
 afterEach(() => {
@@ -24,18 +13,31 @@ function scratch() {
   roots.push(root);
   return root;
 }
-// Writes `files` (relative path → age in days) under `root`, each with that
-// modification time, and the folders of the deepest ones with it too.
-function tree(root, files) {
-  for (const [file, days] of Object.entries(files)) {
-    const full = path.join(root, file);
-    fs.mkdirSync(path.dirname(full), { recursive: true });
-    fs.writeFileSync(full, file);
-    const time = new Date(NOW - days * DAY);
-    fs.utimesSync(full, time, time);
-    fs.utimesSync(path.dirname(full), time, time);
+function write(root, files) {
+  for (const file of files) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), file);
   }
 }
+// A unit's fingerprint folder as Cargo writes it: lib-x holds the unit's
+// fingerprint, 16 hex digits of the number's little-endian bytes, and
+// lib-x.json the fingerprint numbers of the units it was built from. The
+// numbers are past what a JavaScript number holds exactly, as Cargo's are.
+function unit(root, profile, name, number, dependencies = []) {
+  const folder = path.join(root, profile, ".fingerprint", name);
+  fs.mkdirSync(folder, { recursive: true });
+  const bytes = Buffer.alloc(8);
+  bytes.writeBigUInt64LE(BigInt(number));
+  fs.writeFileSync(path.join(folder, "lib-x"), bytes.toString("hex"));
+  fs.writeFileSync(
+    path.join(folder, "lib-x.json"),
+    `{"rustc":11722972603611519644,"features":"[]","deps":[${dependencies
+      .map((dependency) => `[10906402600214287920,"x",false,${dependency}]`)
+      .join(",")}],"local":[{"CheckDepInfo":{"dep_info":"x","checksum":false}}]}`,
+  );
+}
+const ID = (digit) => digit.repeat(16);
+const N = (digit) => `${digit}${"0".repeat(15)}${digit.repeat(3)}`;
 
 describe("ownCrateNames", () => {
   test("names every path package of the lockfile and every member target, also with underscores", () => {
@@ -73,104 +75,114 @@ describe("ownCrateNames", () => {
 
 describe("dependencyEntries", () => {
   const own = new Set(["dure-app", "dure_app", "dure"]);
+  const host = "ws/target/release";
+  const musl = "ws/target/remote-build/x86_64-unknown-linux-musl/release";
 
-  test("keeps the third-party units of every profile, also nested ones, and nothing else", () => {
+  test("keeps the third-party units the own crates were built from, through other units and across profiles", () => {
     const root = scratch();
-    tree(root, {
-      [`ws/target/release/.fingerprint/serde-${HASH}/lib-serde.json`]: 1,
-      [`ws/target/release/.fingerprint/dure-app-${HASH}/lib-dure_app.json`]: 1,
-      [`ws/target/release/build/ring-${HASH}/out/ring.o`]: 1,
-      [`ws/target/release/build/dure-app-${HASH}/build-script-build`]: 1,
-      [`ws/target/release/deps/libserde-${HASH}.rlib`]: 1,
-      [`ws/target/release/deps/serde-${HASH}.d`]: 1,
-      [`ws/target/release/deps/libdure_app-${HASH}.rlib`]: 1,
-      [`ws/target/release/deps/dure-${HASH}`]: 1,
-      "ws/target/release/dure": 1,
-      "ws/target/release/bundle/macos/Dure.app/Contents/Info.plist": 1,
-      [`ws/target/release/incremental/serde-${HASH}/s-1/dep-graph.bin`]: 1,
-      [`ws/target/remote-build/x86_64-unknown-linux-musl/release/.fingerprint/ring-${HASH}/lib-ring`]: 1,
-      [`ws/target/remote-build/x86_64-unknown-linux-musl/release/deps/libring-${HASH}.rlib`]: 1,
+    // dure-app (musl) uses serde (musl), which uses the serde_derive proc
+    // macro (host) and its build script's run (musl); that run uses the
+    // script's compiled unit (host), which uses cc (host).
+    unit(root, musl, `dure-app-${ID("1")}`, N("1"), [N("2")]);
+    unit(root, musl, `serde-${ID("2")}`, N("2"), [N("3"), N("4")]);
+    unit(root, host, `serde_derive-${ID("3")}`, N("3"));
+    unit(root, musl, `serde-${ID("4")}`, N("4"), [N("5")]);
+    unit(root, host, `serde-${ID("5")}`, N("5"), [N("6")]);
+    unit(root, host, `cc-${ID("6")}`, N("6"));
+    // An older serde that nothing reaches any more, and a unit whose
+    // fingerprint can't be read.
+    unit(root, musl, `serde-${ID("7")}`, N("7"));
+    fs.mkdirSync(path.join(root, musl, ".fingerprint", `zip-${ID("8")}`), { recursive: true });
+    fs.writeFileSync(path.join(root, musl, ".fingerprint", `zip-${ID("8")}`, "lib-zip.json"), "{}");
+    write(root, [
+      `${musl}/deps/libserde-${ID("2")}.rlib`,
+      `${musl}/deps/serde-${ID("2")}.d`,
+      `${musl}/deps/libserde-${ID("7")}.rlib`,
+      `${musl}/deps/libdure_app-${ID("1")}.rlib`,
+      `${musl}/build/serde-${ID("4")}/out/generated.rs`,
+      `${musl}/dure`,
+      `${host}/deps/libserde_derive-${ID("3")}.dylib`,
+      `${host}/build/serde-${ID("5")}/build-script-build`,
+      `${host}/deps/libcc-${ID("6")}.rlib`,
+      `${host}/bundle/macos/Dure.app/Contents/Info.plist`,
+      `${host}/incremental/serde-${ID("2")}/s-1/dep-graph.bin`,
       // A folder that only looks like a profile: it has no .fingerprint.
-      "ws/target/ghostty/build/deps/vt.o": 1,
-      "ws/target/CACHEDIR.TAG": 1,
-    });
-    expect(dependencyEntries(root, "ws/target", own, NOW)).toEqual([
-      `ws/target/release/.fingerprint/serde-${HASH}`,
-      `ws/target/release/build/ring-${HASH}`,
-      `ws/target/release/deps/libserde-${HASH}.rlib`,
-      `ws/target/release/deps/serde-${HASH}.d`,
-      `ws/target/remote-build/x86_64-unknown-linux-musl/release/.fingerprint/ring-${HASH}`,
-      `ws/target/remote-build/x86_64-unknown-linux-musl/release/deps/libring-${HASH}.rlib`,
+      "ws/target/ghostty/build/deps/vt.o",
+      "ws/target/CACHEDIR.TAG",
     ]);
-  });
-
-  test(`leaves out what no build compiled again for ${KEEP_DAYS} days, judging a unit's folder by its files too`, () => {
-    const root = scratch();
-    tree(root, {
-      [`ws/target/release/deps/libserde-${HASH}.rlib`]: KEEP_DAYS + 1,
-      [`ws/target/release/deps/libsyn-${HASH}.rlib`]: KEEP_DAYS - 1,
-      [`ws/target/release/.fingerprint/syn-${HASH}/lib-syn.json`]: KEEP_DAYS + 1,
-      [`ws/target/release/.fingerprint/syn-${HASH}/invoked.timestamp`]: 0,
-      [`ws/target/release/.fingerprint/serde-${HASH}/lib-serde.json`]: KEEP_DAYS + 1,
-    });
-    fs.utimesSync(
-      path.join(root, `ws/target/release/.fingerprint/syn-${HASH}`),
-      new Date(NOW - (KEEP_DAYS + 1) * DAY),
-      new Date(NOW - (KEEP_DAYS + 1) * DAY),
+    expect(dependencyEntries(root, ["ws/target"], own)).toEqual(
+      [
+        `${musl}/.fingerprint/serde-${ID("2")}`,
+        `${musl}/.fingerprint/serde-${ID("4")}`,
+        `${musl}/build/serde-${ID("4")}`,
+        `${musl}/deps/libserde-${ID("2")}.rlib`,
+        `${musl}/deps/serde-${ID("2")}.d`,
+        `${host}/.fingerprint/serde_derive-${ID("3")}`,
+        `${host}/.fingerprint/serde-${ID("5")}`,
+        `${host}/.fingerprint/cc-${ID("6")}`,
+        `${host}/build/serde-${ID("5")}`,
+        `${host}/deps/libserde_derive-${ID("3")}.dylib`,
+        `${host}/deps/libcc-${ID("6")}.rlib`,
+      ].sort(),
     );
-    expect(dependencyEntries(root, "ws/target", own, NOW)).toEqual([
-      `ws/target/release/.fingerprint/syn-${HASH}`,
-      `ws/target/release/deps/libsyn-${HASH}.rlib`,
-    ]);
   });
 
-  test("finds nothing where no Cargo target is", () => {
-    expect(dependencyEntries(scratch(), "ws/target", own, NOW)).toEqual([]);
+  test("keeps nothing when no own crate was built, and finds nothing where no Cargo target is", () => {
+    const root = scratch();
+    unit(root, host, `serde-${ID("2")}`, N("2"));
+    write(root, [`${host}/deps/libserde-${ID("2")}.rlib`]);
+    expect(dependencyEntries(root, ["ws/target"], own)).toEqual([]);
+    expect(dependencyEntries(scratch(), ["ws/target"], own)).toEqual([]);
   });
 });
 
 describe("pack and unpack", () => {
   const names = () => new Set(["dure-app", "dure_app"]);
+  function built() {
+    const root = scratch();
+    unit(root, "src-tauri/target/release", `dure-app-${ID("1")}`, N("1"), [N("2"), N("3")]);
+    unit(root, "src-tauri/target/release", `zip-${ID("2")}`, N("2"));
+    unit(root, "hmux/target/release", `ring-${ID("3")}`, N("3"));
+    write(root, [
+      `src-tauri/target/release/deps/libdure_app-${ID("1")}.rlib`,
+      `src-tauri/target/release/deps/libzip-${ID("2")}.rlib`,
+      `hmux/target/release/build/ring-${ID("3")}/build-script-build`,
+    ]);
+    return root;
+  }
 
   test("bring the third-party units back with their times and modes, and nothing of the workspace's own", () => {
-    const built = scratch();
-    tree(built, {
-      [`hmux/target/release/.fingerprint/serde-${HASH}/lib-serde.json`]: 2,
-      [`hmux/target/release/build/ring-${HASH}/build-script-build`]: 2,
-      [`src-tauri/target/release/deps/libdure_app-${HASH}.rlib`]: 0,
-      [`src-tauri/target/release/.fingerprint/dure-app-${HASH}/lib-dure_app.json`]: 0,
-      [`src-tauri/target/release/.fingerprint/zip-${HASH}/lib-zip.json`]: 3,
-    });
-    const script = path.join(built, `hmux/target/release/build/ring-${HASH}/build-script-build`);
+    const root = built();
+    const script = path.join(root, `hmux/target/release/build/ring-${ID("3")}/build-script-build`);
     fs.chmodSync(script, 0o755);
+    const time = new Date("2026-12-01T10:00:00Z");
+    fs.utimesSync(script, time, time);
     const archive = path.join(scratch(), "dependencies.tar");
-    expect(pack(archive, ["hmux", "src-tauri"], { root: built, now: NOW, names })).toBe(3);
+    // One workspace's own crate may be built from another's third-party units.
+    expect(pack(archive, ["hmux", "src-tauri"], { root, names })).toBe(4);
     expect(fs.existsSync(`${archive}.list`)).toBe(false);
 
     const fresh = scratch();
     expect(unpack(archive, ["hmux", "src-tauri"], { root: fresh })).toBe(true);
-    const restored = path.join(fresh, `hmux/target/release/build/ring-${HASH}/build-script-build`);
+    const restored = path.join(fresh, `hmux/target/release/build/ring-${ID("3")}/build-script-build`);
     expect(fs.statSync(restored).mode & 0o777).toBe(0o755);
-    expect(fs.statSync(restored).mtimeMs).toBe(fs.statSync(script).mtimeMs);
-    expect(fs.existsSync(path.join(fresh, `src-tauri/target/release/.fingerprint/zip-${HASH}/lib-zip.json`))).toBe(true);
-    expect(fs.existsSync(path.join(fresh, `src-tauri/target/release/deps/libdure_app-${HASH}.rlib`))).toBe(false);
-    expect(fs.existsSync(path.join(fresh, `src-tauri/target/release/.fingerprint/dure-app-${HASH}`))).toBe(false);
+    expect(fs.statSync(restored).mtimeMs).toBe(time.getTime());
+    expect(fs.existsSync(path.join(fresh, `src-tauri/target/release/deps/libzip-${ID("2")}.rlib`))).toBe(true);
+    expect(fs.existsSync(path.join(fresh, `src-tauri/target/release/deps/libdure_app-${ID("1")}.rlib`))).toBe(false);
+    expect(fs.existsSync(path.join(fresh, `src-tauri/target/release/.fingerprint/dure-app-${ID("1")}`))).toBe(false);
+    // Nothing of the extraction stays beside the archive.
+    expect(fs.readdirSync(path.dirname(archive))).toEqual(["dependencies.tar"]);
   });
 
   test("pack writes no archive when there is nothing to keep", () => {
     const archive = path.join(scratch(), "dependencies.tar");
-    expect(pack(archive, ["hmux"], { root: scratch(), now: NOW, names })).toBe(0);
+    expect(pack(archive, ["hmux"], { root: scratch(), names })).toBe(0);
     expect(fs.existsSync(archive)).toBe(false);
   });
 
   test("unpack refuses an archive with anything outside the named targets and extracts none of it", () => {
-    const built = scratch();
-    tree(built, {
-      [`hmux/target/release/.fingerprint/serde-${HASH}/lib-serde.json`]: 1,
-      [`hmux/target/release/deps/libserde-${HASH}.rlib`]: 1,
-    });
     const archive = path.join(scratch(), "dependencies.tar");
-    expect(pack(archive, ["hmux"], { root: built, now: NOW, names })).toBe(2);
+    pack(archive, ["hmux", "src-tauri"], { root: built(), names });
     const fresh = scratch();
     expect(() => unpack(archive, ["src-tauri"], { root: fresh })).toThrow(
       /^the archive holds hmux\/target\/release\/.+, outside the Cargo targets$/,
@@ -181,20 +193,23 @@ describe("pack and unpack", () => {
     expect(() => unpack(archive, ["hmux"], { root: fresh, run })).toThrow("outside the Cargo targets");
   });
 
-  test("unpack removes what it extracted when extracting fails, so Cargo compiles everything", () => {
+  test("an extraction that fails leaves no target behind, so Cargo compiles everything", () => {
+    const folder = scratch();
+    const archive = path.join(folder, "dependencies.tar");
     const fresh = scratch();
     const run = (command, args) => {
-      if (args[0] === "-tf") return `hmux/target/release/deps/libserde-${HASH}.rlib\n`;
-      tree(fresh, { [`hmux/target/release/deps/libserde-${HASH}.rlib`]: 0 });
+      if (args[0] === "-tf") return `hmux/target/release/deps/libserde-${ID("2")}.rlib\n`;
+      write(args[3], [`hmux/target/release/deps/libserde-${ID("2")}.rlib`]);
       throw new Error("tar: truncated input");
     };
-    expect(() => unpack("dependencies.tar", ["hmux"], { root: fresh, run })).toThrow("truncated input");
+    expect(() => unpack(archive, ["hmux"], { root: fresh, run })).toThrow("truncated input");
     expect(fs.existsSync(path.join(fresh, "hmux/target"))).toBe(false);
+    expect(fs.readdirSync(folder)).toEqual([]);
   });
 
   test("unpack leaves Cargo targets that exist already alone", () => {
     const fresh = scratch();
-    tree(fresh, { "hmux/target/release/dure": 0 });
+    write(fresh, ["hmux/target/release/dure"]);
     const run = () => {
       throw new Error("tar must not run");
     };
@@ -206,6 +221,7 @@ describe("pack and unpack", () => {
 describe("releaseDependencies", () => {
   const repository = "hebbianai/dure";
   const workflowSha = "9".repeat(40);
+  const head = "d".repeat(40);
   const name = "release-dependencies-macos";
   const run = (id, changes = {}) => ({
     id,
@@ -213,26 +229,50 @@ describe("releaseDependencies", () => {
     path: ".github/workflows/release.yml",
     event: "workflow_dispatch",
     head_branch: "main",
-    head_sha: "d".repeat(40),
+    head_sha: head,
     ...changes,
   });
   const artifact = (runId, changes = {}) => ({ id: runId * 10, name, expired: false, workflow_run: { id: runId }, ...changes });
   const runsRoute = `repos/${repository}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&per_page=30`;
   const artifactsRoute = (id) => `repos/${repository}/actions/runs/${id}/artifacts?name=${name}`;
   const compare = (sha) => `repos/${repository}/compare/${sha}...${workflowSha}`;
-  function find(runs, artifacts, comparisons = {}) {
+  // The release-selection record a release of its own workflow commit writes.
+  const selection = (runId, changes = {}) => ({
+    schemaVersion: 1,
+    runId: String(runId),
+    sourceRef: "main",
+    workflowSha: head,
+    sourceSha: head,
+    tag: "v0.2.160",
+    verification: "full",
+    ...changes,
+  });
+  function find(runs, artifacts, { comparisons = {}, selections = {} } = {}) {
     const logs = [];
     const routes = {
       [runsRoute]: { workflow_runs: runs },
       ...Object.fromEntries(Object.entries(artifacts).map(([id, list]) => [artifactsRoute(id), { artifacts: list }])),
-      [compare("d".repeat(40))]: { status: "ahead" },
+      [compare(head)]: { status: "ahead" },
       ...comparisons,
     };
     const read = (route) => {
       if (!(route in routes)) throw new Error(`unexpected read ${route}`);
       return routes[route];
     };
-    const found = releaseDependencies({ name, read, repository, runId: "500", workflowSha, log: (line) => logs.push(line) });
+    const readSelection = (id) => {
+      const record = id in selections ? selections[id] : selection(id);
+      if (record instanceof Error) throw record;
+      return record;
+    };
+    const found = releaseDependencies({
+      name,
+      read,
+      readSelection,
+      repository,
+      runId: "500",
+      workflowSha,
+      log: (line) => logs.push(line),
+    });
     return { found, logs };
   }
 
@@ -252,7 +292,7 @@ describe("releaseDependencies", () => {
         run(495, { head_sha: tagSha }),
       ],
       Object.fromEntries([499, 498, 497, 496, 495].map((id) => [id, [artifact(id)]])),
-      { [compare(tagSha)]: { status: "diverged" } },
+      { comparisons: { [compare(tagSha)]: { status: "diverged" } } },
     );
     expect(found).toBeNull();
     expect(logs).toEqual([
@@ -262,6 +302,26 @@ describe("releaseDependencies", () => {
       `Not using ${name} of run 496: its run is not a release.yml dispatch on main`,
       `Not using ${name} of run 495: its run's workflow is not in protected main's history`,
       `No release run of main keeps ${name}; Cargo compiles every crate`,
+    ]);
+  });
+
+  test("uses nothing a release of another source built, or a run whose selection can't be read", () => {
+    const { found, logs } = find(
+      [run(499), run(498), run(497), run(496)],
+      Object.fromEntries([499, 498, 497, 496].map((id) => [id, [artifact(id)]])),
+      {
+        selections: {
+          499: selection(499, { sourceRef: "release/0.2", sourceSha: "f".repeat(40) }),
+          498: selection(1),
+          497: new Error("no release-selection artifact"),
+        },
+      },
+    );
+    expect(found).toEqual({ runId: "496", artifactId: "4960" });
+    expect(logs.slice(0, 3)).toEqual([
+      `Not using ${name} of run 499: its release-selection record is not of a release of its own workflow commit`,
+      `Not using ${name} of run 498: its release-selection record is not of a release of its own workflow commit`,
+      `Not using ${name} of run 497: its release-selection record cannot be read`,
     ]);
   });
 

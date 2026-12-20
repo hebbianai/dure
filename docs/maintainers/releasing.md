@@ -533,26 +533,28 @@ On a hosted runner the signed macOS build is most of a release, and most of
 that build is compiling Rust (#836, #2866). A release of `main` therefore hands
 the third-party crates it compiled to the next release of `main`
 (`scripts/release-dependencies.mjs`). The macOS build, the Linux supply and each
-Linux package keep their Cargo outputs of crates from a registry or a git
-repository as a `release-dependencies-…` artifact of their run, for 14 days.
-The same job of the next release starts from the newest one. Cargo then
-compiles the release's own crates, which change with every version, and the
-dependencies that changed. An output that no release compiled again for 14 days
-is left out, so versions that an update or a toolchain change replaced leave
-the artifact.
+Linux package keep the Cargo outputs that their own crates were built from as a
+`release-dependencies-…` artifact of their run, for 14 days. Cargo's
+fingerprints say which outputs those are, so a version that an update replaced,
+or everything an earlier toolchain compiled, is left behind. The same job of
+the next release starts from the newest one. Cargo then compiles the release's
+own crates, which change with every version, and the dependencies that changed.
 
 The artifact never passes through a cache: any job that runs on `main` can
 write the repository's caches, and only the jobs of a release run write its
 artifacts. A release uses only an artifact of a `release.yml` dispatch on
-`main` whose workflow commit is in protected `main`'s history. A release of
+`main` whose workflow commit is in protected `main`'s history, and whose
+release-selection record says it built that commit itself. A release of
 another source neither uses nor keeps one. Without one, or when any of these
-steps fails, Cargo compiles every crate, as before. To start from nothing,
-delete the newest artifacts and dispatch again:
+steps fails, Cargo compiles every crate, as before.
+
+To start from nothing, delete every `release-dependencies-…` artifact (a
+release takes the newest one any earlier run still has), then dispatch again:
 
 ```sh
-gh api 'repos/hebbianai/dure/actions/artifacts?name=release-dependencies-macos' \
-  --jq '.artifacts[] | "\(.id) run \(.workflow_run.id)"'
-gh api -X DELETE repos/hebbianai/dure/actions/artifacts/<id>
+gh api --paginate 'repos/hebbianai/dure/actions/artifacts?per_page=100' \
+  --jq '.artifacts[] | select(.name | startswith("release-dependencies-")) | .id' |
+  while read -r id; do gh api -X DELETE "repos/hebbianai/dure/actions/artifacts/$id"; done
 ```
 
 ## Homebrew cask

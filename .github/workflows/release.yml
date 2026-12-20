@@ -48,8 +48,10 @@ jobs:
       # main's version lines are still behind it (#1598).
       published_version: ${{ steps.admission.outputs.published }}
       source_ref: ${{ steps.admission.outputs.sourceRef }}
-      # Only a release of main itself hands its compiled dependencies on (#2866).
-      release_of_main: ${{ contains(fromJSON('["main", "refs/heads/main"]'), steps.admission.outputs.sourceRef) }}
+      # Only a release of main itself, whose source is the workflow commit,
+      # hands its compiled dependencies on (#2866). Commit IDs compare exactly,
+      # where GitHub compares a ref name without regard to case.
+      release_of_main: ${{ steps.admission.outputs.sourceSha == github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -366,9 +368,9 @@ jobs:
       # The third-party crates the last release of main compiled, for the app
       # and every helper it carries (#2866): Cargo compiles this release's own
       # crates and the dependencies that changed. Only an artifact that a
-      # release.yml dispatch on protected main kept is used, never a cache
-      # entry, which any job on main can write. Without one, or when any of
-      # this fails, Cargo compiles every crate, as before.
+      # release of main itself kept is used (scripts/release-dependencies.mjs),
+      # never a cache entry, which any job on main can write. Without one, or
+      # when any of this fails, Cargo compiles every crate, as before.
       - name: Find the compiled dependencies of the last release
         id: dependencies
         if: needs.source.outputs.release_of_main == 'true'

@@ -6,33 +6,34 @@
 // starts from them: Cargo compiles the release's own crates, and the
 // dependencies that changed.
 //
-// Only an artifact of a release.yml dispatch on protected main is used, never a
-// cache entry: any job that runs on main can write the repository's caches,
-// and only the jobs of a release run write that run's artifacts.
+// Only an artifact of a release.yml dispatch on protected main that built its
+// workflow commit is used, never a cache entry: any job that runs on main can
+// write the repository's caches, and only the jobs of a release run write that
+// run's artifacts.
 //
-//   find <artifact>                the newest release run of main keeping it, as step outputs
-//   pack <archive> <workspace>...  the workspaces' third-party Cargo outputs, as a tar archive
-//   unpack <archive> <workspace>... the archive into their Cargo targets, or none of it
+//   find <artifact>                 the newest such run that keeps it, as step outputs
+//   pack <archive> <workspace>...   the third-party units the workspaces' own crates use, as a tar archive
+//   unpack <archive> <workspace>... the archive into their Cargo targets, whole targets or none
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { gitHubApi } from "./lib/github-api.mjs";
-import { mainReleaseRunRefusal } from "./lib/release-version-floor.mjs";
+import { mainReleaseRunRefusal, releaseSelectionReader } from "./lib/release-version-floor.mjs";
 
-// An output that no release compiled again for this long is left out: a
-// version a dependency update replaced, and every output once a toolchain
-// update compiled all of them anew. The next release compiles what it needs.
-export const KEEP_DAYS = 14;
 // Release runs searched for an artifact, newest first.
 const RUNS = 30;
-// The folders of a Cargo profile that hold one entry per compiled unit.
+// The folders of a Cargo profile that hold the entries of its compiled units.
 const UNIT_FOLDERS = [".fingerprint", "build", "deps"];
 // A profile folder is found this many levels below a Cargo target at most, as
 // in hmux/target/remote-agent-tools-build/<triple>/release.
 const PROFILE_DEPTH = 4;
 const WORKSPACE = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/;
 const ARTIFACT = /^release-dependencies-[a-z0-9_-]+$/;
+// Cargo names a unit's entries <crate>-<16 hex digits>: its fingerprint and
+// build-script folders so, its compiled files with an extension after that,
+// and a library's files with a lib prefix.
+const UNIT_ENTRY = /^(.+)-([0-9a-f]{16})(?:\..*)?$/;
 
 /**
  * The names a workspace's own crates give their Cargo outputs: every package
@@ -57,54 +58,110 @@ export function ownCrateNames({ lockfile, metadata }) {
   return names;
 }
 
-// Cargo names a unit's entries <crate>-<16 hex digits>, a file with an
-// extension after that, and a library's files with a lib prefix.
-function isOwn(entry, own) {
-  const crate = /^(.+)-[0-9a-f]{16}(?:\..*)?$/.exec(entry)?.[1] ?? entry;
+function isOwn(crate, own) {
   return own.has(crate) || (crate.startsWith("lib") && own.has(crate.slice(3)));
 }
 
 const isDirectory = (folder) => fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory() === true;
 
-// When a unit was last compiled: Cargo rewrites files inside a unit's folder
-// without always touching the folder itself.
-function compiledAt(entry) {
-  const stat = fs.lstatSync(entry);
-  if (!stat.isDirectory()) return stat.mtimeMs;
-  return Math.max(stat.mtimeMs, ...fs.readdirSync(entry).map((child) => fs.lstatSync(path.join(entry, child)).mtimeMs));
-}
-
-/**
- * The entries of third-party units under `target`, relative to `root`, that a
- * build compiled within KEEP_DAYS before `now`. Each profile folder, the one
- * with Cargo's .fingerprint, gives its units' fingerprints, build-script
- * folders and compiled files; its final programs, bundles and incremental
- * state stay behind.
- */
-export function dependencyEntries(root, target, own, now = Date.now()) {
-  const since = now - KEEP_DAYS * 24 * 60 * 60 * 1000;
-  const entries = [];
+/** The profile folders under `target`, relative to `root`: those with Cargo's .fingerprint. */
+function profileFolders(root, target) {
+  const profiles = [];
   const visit = (folder, depth) => {
     const absolute = path.join(root, folder);
     if (isDirectory(path.join(absolute, ".fingerprint"))) {
-      for (const units of UNIT_FOLDERS) {
-        const unitFolder = path.join(absolute, units);
-        if (!isDirectory(unitFolder)) continue;
-        for (const entry of fs.readdirSync(unitFolder).sort()) {
-          const full = path.join(unitFolder, entry);
-          if (isOwn(entry, own) || fs.lstatSync(full).isSymbolicLink() || compiledAt(full) < since) continue;
-          entries.push(path.join(folder, units, entry));
-        }
-      }
+      profiles.push(folder);
       return;
     }
     if (depth === 0) return;
-    for (const child of fs.readdirSync(absolute, { withFileTypes: true })) {
+    for (const child of fs.readdirSync(absolute, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (child.isDirectory()) visit(path.join(folder, child.name), depth - 1);
     }
   };
   if (isDirectory(path.join(root, target))) visit(target, PROFILE_DEPTH);
-  return entries;
+  return profiles;
+}
+
+// Cargo writes each fingerprint of a unit as <name> with its hash, 16 hex
+// digits of the number's little-endian bytes, and <name>.json, whose "deps"
+// list the fingerprint numbers of the units it was built from. The numbers
+// are read as text: they don't fit a JavaScript number.
+function fingerprintHash(number) {
+  const bytes = Buffer.alloc(8);
+  bytes.writeBigUInt64LE(BigInt(number));
+  return bytes.toString("hex");
+}
+function unitFingerprints(folder) {
+  const hashes = [];
+  const dependencies = [];
+  for (const file of fs.readdirSync(folder).filter((name) => name.endsWith(".json"))) {
+    const hash = fs.readFileSync(path.join(folder, file.slice(0, -".json".length)), { encoding: "utf8", flag: "r" });
+    hashes.push(hash.trim());
+    const list = /"deps":\[((?:\[[^\]]*\],?)*)\]/.exec(fs.readFileSync(path.join(folder, file), "utf8"))?.[1] ?? "";
+    for (const [, number] of list.matchAll(/\[\d+,"[^"]*",(?:true|false),(\d+)\]/g)) dependencies.push(fingerprintHash(number));
+  }
+  return { hashes, dependencies };
+}
+
+/**
+ * The entries of the third-party units under `targets`, relative to `root`,
+ * that the workspaces' own crates were built from, directly or through other
+ * units, by Cargo's fingerprints. Own crates' units are compiled by every
+ * release and never kept, so the ones present are this build's: what they
+ * don't reach, such as a version an update replaced or the outputs of an
+ * earlier toolchain, is left behind, with final programs, bundles and
+ * incremental state.
+ */
+export function dependencyEntries(root, targets, own) {
+  const units = [];
+  const byHash = new Map();
+  for (const profile of targets.flatMap((target) => profileFolders(root, target))) {
+    const fingerprints = path.join(root, profile, ".fingerprint");
+    for (const name of fs.readdirSync(fingerprints).sort()) {
+      const match = UNIT_ENTRY.exec(name);
+      const folder = path.join(fingerprints, name);
+      if (!match || !isDirectory(folder)) continue;
+      let fingerprint;
+      try {
+        fingerprint = unitFingerprints(folder);
+      } catch {
+        continue;
+      }
+      const unit = { profile, id: match[2], own: isOwn(match[1], own), ...fingerprint };
+      units.push(unit);
+      for (const hash of fingerprint.hashes) byHash.set(hash, unit);
+    }
+  }
+  const reached = new Set(units.filter((unit) => unit.own));
+  const pending = [...reached];
+  while (pending.length > 0) {
+    for (const hash of pending.pop().dependencies) {
+      const unit = byHash.get(hash);
+      if (unit && !reached.has(unit)) {
+        reached.add(unit);
+        pending.push(unit);
+      }
+    }
+  }
+  const kept = new Map();
+  for (const unit of reached) {
+    if (unit.own) continue;
+    if (!kept.has(unit.profile)) kept.set(unit.profile, new Set());
+    kept.get(unit.profile).add(unit.id);
+  }
+  const entries = [];
+  for (const [profile, ids] of kept) {
+    for (const units of UNIT_FOLDERS) {
+      const folder = path.join(root, profile, units);
+      if (!isDirectory(folder)) continue;
+      for (const entry of fs.readdirSync(folder).sort()) {
+        const match = UNIT_ENTRY.exec(entry);
+        if (match && ids.has(match[2]) && !fs.lstatSync(path.join(folder, entry)).isSymbolicLink())
+          entries.push(path.join(profile, units, entry));
+      }
+    }
+  }
+  return entries.sort();
 }
 
 function workspaceNames(root, workspace) {
@@ -120,10 +177,10 @@ function workspaceNames(root, workspace) {
   return ownCrateNames({ lockfile: fs.readFileSync(path.join(root, workspace, "Cargo.lock"), "utf8"), metadata });
 }
 
-/** Writes the workspaces' third-party Cargo outputs to `archive`; returns how many entries it holds. */
-export function pack(archive, workspaces, { root = process.cwd(), now = Date.now(), names = workspaceNames } = {}) {
+/** Writes the third-party units the workspaces' own crates use to `archive`; returns how many entries it holds. */
+export function pack(archive, workspaces, { root = process.cwd(), names = workspaceNames } = {}) {
   const own = new Set(workspaces.flatMap((workspace) => [...names(root, workspace)]));
-  const entries = workspaces.flatMap((workspace) => dependencyEntries(root, `${workspace}/target`, own, now));
+  const entries = dependencyEntries(root, workspaces.map((workspace) => `${workspace}/target`), own);
   if (entries.length === 0) {
     console.log("No compiled third-party crates to keep");
     return 0;
@@ -137,14 +194,16 @@ export function pack(archive, workspaces, { root = process.cwd(), now = Date.now
     fs.rmSync(list, { force: true });
   }
   const megabytes = Math.round(fs.statSync(archive).size / (1024 * 1024));
-  console.log(`Kept ${entries.length} compiled third-party units in ${megabytes} MB`);
+  console.log(`Kept ${entries.length} entries of compiled third-party crates in ${megabytes} MB`);
   return entries.length;
 }
 
 /**
  * Puts `archive` into the workspaces' Cargo targets, which must not exist yet.
- * An archive with anything outside them is refused whole, and when extracting
- * fails, the targets go again: Cargo then compiles every crate, as without it.
+ * An archive with anything outside them is refused whole. It is extracted
+ * beside the archive first, and each target moves into place only once all of
+ * it is there, so a failed or stopped extraction leaves no target behind:
+ * Cargo then compiles every crate, as without it.
  */
 export function unpack(archive, workspaces, { root = process.cwd(), run = execFileSync } = {}) {
   const targets = workspaces.map((workspace) => `${workspace}/target`);
@@ -160,24 +219,59 @@ export function unpack(archive, workspaces, { root = process.cwd(), run = execFi
     (member) => member.split("/").includes("..") || !targets.some((target) => member.startsWith(`${target}/`)),
   );
   if (outside !== undefined) throw new Error(`the archive holds ${outside}, outside the Cargo targets`);
+  const staging = fs.mkdtempSync(path.join(path.dirname(path.resolve(archive)), "unpacked-"));
   try {
-    run("tar", ["-xf", archive, "-C", root], { stdio: "inherit" });
-  } catch (error) {
-    for (const target of targets) fs.rmSync(path.join(root, target), { recursive: true, force: true });
-    throw error;
+    run("tar", ["-xf", archive, "-C", staging], { stdio: "inherit" });
+    for (const target of targets) {
+      if (!fs.existsSync(path.join(staging, target))) continue;
+      fs.mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
+      fs.renameSync(path.join(staging, target), path.join(root, target));
+    }
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
   }
   console.log(`Unpacked ${members.length} entries of compiled dependencies`);
   return true;
 }
 
+function selectionReader(repository) {
+  return releaseSelectionReader((runId, directory) =>
+    execFileSync("gh", ["run", "download", runId, "--repo", repository, "--name", "release-selection", "--dir", directory], {
+      stdio: ["ignore", "inherit", "inherit"],
+      timeout: 120_000,
+    }),
+  );
+}
+
+/**
+ * Why the release run `run` may not hand on its compiled dependencies, or
+ * null. It must be a release.yml dispatch on protected main (see
+ * mainReleaseRunRefusal) whose release-selection record, which its source job
+ * wrote before anything compiled, says it built its own workflow commit: a
+ * release of main itself, not of another source.
+ */
+function producerRefusal(run, { read, readSelection, repository, workflowSha }) {
+  const why = mainReleaseRunRefusal(run, { read, repository, workflowSha });
+  if (why !== null) return why;
+  let record;
+  try {
+    record = readSelection(String(run.id));
+  } catch {
+    return "its release-selection record cannot be read";
+  }
+  if (String(record?.runId) !== String(run.id) || record.workflowSha !== run.head_sha || record.sourceSha !== run.head_sha)
+    return "its release-selection record is not of a release of its own workflow commit";
+  return null;
+}
+
 /**
  * The newest release run of main, other than `runId`, that keeps the artifact
- * `name`, as { runId, artifactId }, or null. Each candidate's run must be a
- * release.yml dispatch on protected main (see mainReleaseRunRefusal), so
- * nothing a pull request or another workflow built is ever used. `read` reads
- * GitHub's REST API and throws when it cannot.
+ * `name`, as { runId, artifactId }, or null. See producerRefusal for which runs
+ * count: nothing a pull request, another workflow or another source built is
+ * ever used. `read` reads GitHub's REST API, `readSelection` a run's
+ * release-selection record; both throw when they cannot.
  */
-export function releaseDependencies({ name, read, repository, runId, workflowSha, log = console.log }) {
+export function releaseDependencies({ name, read, readSelection, repository, runId, workflowSha, log = console.log }) {
   const runs = read(
     `repos/${repository}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&per_page=${RUNS}`,
   )?.workflow_runs;
@@ -190,7 +284,7 @@ export function releaseDependencies({ name, read, repository, runId, workflowSha
       ? artifacts.find((entry) => entry?.name === name && entry.expired === false && String(entry.workflow_run?.id) === id)
       : undefined;
     if (!artifact || !/^[1-9]\d*$/.test(String(artifact.id))) continue;
-    const why = mainReleaseRunRefusal(run, { read, repository, workflowSha });
+    const why = producerRefusal(run, { read, readSelection, repository, workflowSha });
     if (why !== null) {
       log(`Not using ${name} of run ${id}: ${why}`);
       continue;
@@ -212,10 +306,12 @@ function workspaceArguments(values) {
 
 function main([command, ...args]) {
   if (command === "find" && args.length === 1 && ARTIFACT.test(args[0])) {
+    const repository = process.env.GITHUB_REPOSITORY;
     const found = releaseDependencies({
       name: args[0],
       read: gitHubApi,
-      repository: process.env.GITHUB_REPOSITORY,
+      readSelection: selectionReader(repository),
+      repository,
       runId: process.env.GITHUB_RUN_ID,
       workflowSha: process.env.GITHUB_SHA,
     });
