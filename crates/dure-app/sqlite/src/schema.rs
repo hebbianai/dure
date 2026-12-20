@@ -3781,6 +3781,23 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            87 => {
+                // A notice in a Chat's timeline or queue can be of a kind an
+                // older host refuses, such as an account move (#2790), and
+                // it carries its summary, so later kinds need no step. The
+                // tables keep their shape; the version tells an older host
+                // to refuse this store instead of a page of it.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    87,
+                    88,
+                    &[],
+                    "migrate_v87_to_v88",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

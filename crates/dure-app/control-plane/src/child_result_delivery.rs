@@ -903,7 +903,7 @@ async fn send_message(
                 markdown,
                 from: None,
                 hearing: Hearing::NextStep,
-                chat_notice: false,
+                chat_notice: None,
             },
         )
         .await

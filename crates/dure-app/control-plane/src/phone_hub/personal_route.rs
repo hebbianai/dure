@@ -657,6 +657,6 @@ fn message(opened: &Opened, mention: &Mention, author: &Author, sender_read: boo
         } else {
             Hearing::OwnTurn
         },
-        chat_notice: false,
+        chat_notice: None,
     }
 }

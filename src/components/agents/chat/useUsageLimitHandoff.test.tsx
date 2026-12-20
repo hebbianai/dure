@@ -74,7 +74,7 @@ it("observes a new quota failure without executing an automatic account switch i
 	expect(props.performAccountSwitch).not.toHaveBeenCalled();
 });
 
-it("switches only on an explicit request and retains the outcome across remount", async () => {
+it("switches only on an explicit request and stays handled across remount", async () => {
 	const props = input();
 	const first = renderHook(() => useUsageLimitHandoff(props));
 	await waitFor(() => expect(first.result.current.view.kind).toBe("decided"));
@@ -82,10 +82,7 @@ it("switches only on an explicit request and retains the outcome across remount"
 	expect(props.performAccountSwitch).toHaveBeenCalledExactlyOnceWith(
 		"account-next",
 	);
-	expect(first.result.current.view).toMatchObject({
-		kind: "handled",
-		outcome: { toName: "Next" },
-	});
+	expect(first.result.current.view).toEqual({ kind: "handled" });
 	first.unmount();
 	renderHook(() => useUsageLimitHandoff(props));
 	await act(async () => {});
@@ -141,19 +138,13 @@ function recovery(
 }
 
 it.each(["prepared", "accepted", "uncertain"] as const)(
-	"renders the shared %s outcome without a client resend",
+	"reads the shared %s delivery as handled, without a move of its own",
 	async (turnState) => {
 		const props = input();
 		const first = renderHook(() =>
 			useUsageLimitHandoff({ ...props, recovery: recovery(turnState) }),
 		);
-		expect(first.result.current.view).toMatchObject({
-			kind: "handled",
-			outcome: {
-				toName: "Team",
-				resume: turnState === "accepted" ? "accepted" : "uncertain",
-			},
-		});
+		expect(first.result.current.view).toEqual({ kind: "handled" });
 		await act(async () => {});
 		expect(props.performAccountSwitch).not.toHaveBeenCalled();
 	},

@@ -50,6 +50,10 @@ pub const SUBSCRIBE_V8_CAPABILITY: &str = "agent_conversation.subscribe.v8";
 /// another backend as Dure's notice (#1799).
 pub const READ_V9_CAPABILITY: &str = "agent_conversation.read.v9";
 pub const SUBSCRIBE_V9_CAPABILITY: &str = "agent_conversation.subscribe.v9";
+/// Reads and subscriptions that show every notice typed, with its summary,
+/// which is what they show of a kind they don't know (#2790).
+pub const READ_V10_CAPABILITY: &str = "agent_conversation.read.v10";
+pub const SUBSCRIBE_V10_CAPABILITY: &str = "agent_conversation.subscribe.v10";
 
 /// Whether a request for `operation` that requires `required_capabilities`
 /// may carry the person's mark (`inputOrigin`): turn input the conversation
@@ -75,6 +79,7 @@ pub enum ReadForm {
     V7,
     V8,
     V9,
+    V10,
 }
 
 impl ReadForm {
@@ -84,7 +89,9 @@ impl ReadForm {
                 .iter()
                 .any(|capability| capability == read || capability == subscribe)
         };
-        if names(READ_V9_CAPABILITY, SUBSCRIBE_V9_CAPABILITY) {
+        if names(READ_V10_CAPABILITY, SUBSCRIBE_V10_CAPABILITY) {
+            Self::V10
+        } else if names(READ_V9_CAPABILITY, SUBSCRIBE_V9_CAPABILITY) {
             Self::V9
         } else if names(READ_V8_CAPABILITY, SUBSCRIBE_V8_CAPABILITY) {
             Self::V8
@@ -99,6 +106,7 @@ impl ReadForm {
             Self::V7 => 7,
             Self::V8 => 8,
             Self::V9 => 9,
+            Self::V10 => 10,
         }
     }
 
@@ -692,7 +700,7 @@ where
     pub(crate) async fn queue_input(
         &self,
         intent: &AgentStartTurnIntentV1,
-        from: Option<&dure_app::AgentNoticeSenderV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
         origin: Option<AgentInputOriginV1>,
     ) -> Result<(), AgentConversationApiErrorV1>
     where
@@ -704,7 +712,7 @@ where
         if self.intent_state(intent).await? != InputState::Undelivered {
             return Ok(());
         }
-        match self.service.enqueue_turn(intent, origin, from).await {
+        match self.service.enqueue_turn(intent, origin, notice).await {
             Ok(_) => Ok(()),
             // Queued meanwhile under the same ID.
             Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
@@ -732,16 +740,20 @@ where
     /// turn runs or the running one can't take it, into the queue that
     /// starts the next turn. `intent` is the turn it would start. Its input
     /// ID is the idempotency key: input already delivered is not delivered
-    /// again.
+    /// again. Input that is Dure's `notice` waits as it; a running turn takes
+    /// its text.
     pub(crate) async fn deliver_input(
         &self,
         intent: &AgentStartTurnIntentV1,
+        notice: Option<&dure_app::AgentNoticeV1>,
     ) -> Result<(), AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
         let steered = self.steer_input(intent).await?;
-        self.queue_unsteered(intent, steered).await.map(|_| ())
+        self.queue_unsteered(intent, steered, notice)
+            .await
+            .map(|_| ())
     }
 
     /// Steers Dure's own input into the turn the conversation runs now, if
@@ -784,6 +796,7 @@ where
         &self,
         intent: &AgentStartTurnIntentV1,
         steered: InputState,
+        notice: Option<&dure_app::AgentNoticeV1>,
     ) -> Result<HeldInput, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -799,7 +812,7 @@ where
             }
             state => return Ok(held(intent, state)),
         };
-        self.service.enqueue_turn(&intent, None, None).await?;
+        self.service.enqueue_turn(&intent, None, notice).await?;
         Ok(held(&intent, InputState::Queued))
     }
 

@@ -1,10 +1,13 @@
-//! Who a message from an agent on another backend is from, while it waits in
-//! a Chat's queue (#1799). A link queues the message as the agent's input,
-//! framed in this backend's words, and records its sender here; a turn that
-//! takes the input records it as Dure's notice, from this row, and the row
-//! goes once the input leaves the queue, taken or withdrawn
-//! ([`crate::agent_queue`]). Only clients read the sender: the agent's input
-//! is the framed message.
+//! Dure's notice a queued input is, while it waits in a Chat's queue: who a
+//! message from an agent on another backend is from (#1799), or the move to
+//! another account a switch's continuation is (#2790). A turn that takes the
+//! input records it as Dure's notice, from this row, and the row goes once
+//! the input leaves the queue, taken or withdrawn ([`crate::agent_queue`]).
+//! Only clients read the notice: the agent's input is the queued text.
+//!
+//! A row is the notice, with its summary; one written before notices had
+//! kinds here is a remote message's sender. A notice of a kind this version
+//! doesn't know reads as one by its summary, and is never written back.
 
 use std::collections::BTreeMap;
 
@@ -16,8 +19,8 @@ use sqlx::{Row, SqliteConnection};
 
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
-/// One row per queued input a link gave a Chat, which goes when the input
-/// leaves the queue.
+/// One row per queued input that is Dure's notice, which goes when the
+/// input leaves the queue.
 pub(crate) const CREATE_ALL: [&str; 1] = [r#"
 CREATE TABLE IF NOT EXISTS remote_message_notices (
     interaction_session_id TEXT NOT NULL
@@ -28,16 +31,16 @@ CREATE TABLE IF NOT EXISTS remote_message_notices (
 )
 "#];
 
-/// Records who the queued input `input` is from.
+/// Records the notice the queued input `input` is.
 pub(crate) async fn put_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
     input: &AgentClientMessageIdV1,
-    from: &AgentNoticeSenderV1,
+    notice: &AgentNoticeV1,
 ) -> Result<(), DomainStoreErrorV1> {
-    from.validate()?;
-    let record = serde_json::to_string(from)
-        .map_err(|error| serialization("remote message notice", error))?;
+    notice.validate_written()?;
+    let record =
+        serde_json::to_string(notice).map_err(|error| serialization("waiting notice", error))?;
     sqlx::query(
         "INSERT INTO remote_message_notices (interaction_session_id, client_message_id, \
          record_json) VALUES (?1, ?2, ?3) ON CONFLICT(interaction_session_id, \
@@ -118,8 +121,15 @@ pub(crate) async fn drop_on(
     Ok(())
 }
 
-fn notice(source: &str) -> Result<AgentNoticeV1, DomainStoreErrorV1> {
-    let from: AgentNoticeSenderV1 = serde_json::from_str(source)
-        .map_err(|error| serialization("remote message notice", error))?;
+/// The notice a row holds, as [`put_on`] writes it or as a sender.
+pub(crate) fn notice(source: &str) -> Result<AgentNoticeV1, DomainStoreErrorV1> {
+    let record: serde_json::Value =
+        serde_json::from_str(source).map_err(|error| serialization("waiting notice", error))?;
+    if record.get("kind").is_some() {
+        return serde_json::from_value(record)
+            .map_err(|error| serialization("waiting notice", error));
+    }
+    let from: AgentNoticeSenderV1 =
+        serde_json::from_value(record).map_err(|error| serialization("waiting notice", error))?;
     Ok(AgentNoticeV1::remote_message(from))
 }

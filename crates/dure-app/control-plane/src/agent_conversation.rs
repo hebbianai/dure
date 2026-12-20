@@ -468,20 +468,20 @@ where
             .map(Some)
     }
 
-    /// Queues `intent`; `from`, an agent on another backend, only for input
-    /// this backend's own link gives (#1799).
+    /// Queues `intent`; as Dure's `notice` only for input this backend
+    /// itself gives (#1799, #2790).
     pub(crate) async fn enqueue_turn(
         &self,
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        from: Option<&dure_app::AgentNoticeSenderV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
     ) -> Result<dure_app::AgentQueuedTurnRecordV1, AgentConversationErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
         let receipt = self
             .store
-            .enqueue_agent_turn_from(intent, origin, from)
+            .enqueue_agent_turn_from(intent, origin, notice)
             .await?;
         self.publish_after_commit(
             intent.interaction_session_id.clone(),

@@ -643,12 +643,13 @@ impl AgentTimelineItemBodyV1 {
     #[must_use]
     pub fn for_read(self, version: u16) -> Self {
         match self {
-            Self::Notice { notice, markdown } if notice.kind.first_read_version() > version => {
-                Self::Message {
+            Self::Notice { notice, markdown } => match notice.for_read(version) {
+                Some(notice) => Self::Notice { notice, markdown },
+                None => Self::Message {
                     role: AgentTimelineMessageRoleV1::User,
                     markdown,
-                }
-            }
+                },
+            },
             body => body,
         }
     }

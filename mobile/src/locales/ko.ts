@@ -402,6 +402,8 @@ export const ko: Record<string, string> = {
   "agentChat.notice.stopped.other": "{names} 중지됨",
   "agentChat.notice.many": "확인할 실행 {count}개",
   "agentChat.notice.remoteMessage": "{sender}에게서 온 메시지",
+  "agentChat.notice.accountMove.limit": "사용량 한도에 닿아 다른 계정으로 옮겼습니다. 에이전트가 이어서 작업합니다.",
+  "agentChat.notice.accountMove.other": "다른 계정으로 옮겼습니다. 에이전트가 이어서 작업합니다.",
   "agentChat.notice.remoteSender": "{backend}의 {agent}",
   "agentChat.notice.labelSender": "“{label}”",
   "agentChat.stop": "중지",

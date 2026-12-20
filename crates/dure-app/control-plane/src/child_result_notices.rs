@@ -444,7 +444,7 @@ impl<'a> Notice<'a> {
             Steering::QueueOnly => InputState::Undelivered,
         };
         let held = api
-            .queue_unsteered(&intent, steered)
+            .queue_unsteered(&intent, steered, None)
             .await
             .map_err(failed)?;
         match held.state {

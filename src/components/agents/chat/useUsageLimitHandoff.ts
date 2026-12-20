@@ -19,11 +19,7 @@ import {
 	observationAfterReportedLimit,
 	type UsageLimitHandoffDecision,
 } from "@/lib/agents/usageLimitHandoffPolicy";
-import {
-	switchResume,
-	type UsageLimitHandoffOutcome,
-	usageLimitHandoffState,
-} from "@/lib/agents/usageLimitHandoffState";
+import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
@@ -56,8 +52,8 @@ const reportedLimitAtSec = new Map<string, number>();
 export type UsageLimitHandoffView =
 	| { readonly kind: "none" }
 	/** This episode was already acted on (here or in a previous mount of
-	 * the pane): no recovery action is left; `outcome` says what was done. */
-	| { readonly kind: "handled"; readonly outcome?: UsageLimitHandoffOutcome }
+	 * the pane): no recovery action is left. */
+	| { readonly kind: "handled" }
 	| {
 			readonly kind: "failed";
 			readonly error: string;
@@ -204,20 +200,10 @@ export function useUsageLimitHandoff({
 		if (!attempt) {
 			throw new Error("handoff_already_performed");
 		}
-		const fromName = poolRef.current.find(
-			(account) => account.id === currentCredentialId,
-		)?.name;
 		try {
 			const result = await switchRef.current(decision.targetCredentialId);
 			if (result.kind === "completed")
-				usageLimitHandoffState.settle(attempt, {
-					kind: "completed",
-					outcome: {
-						...(fromName !== undefined ? { fromName } : {}),
-						toName: decision.targetName,
-						...switchResume(result),
-					},
-				});
+				usageLimitHandoffState.settle(attempt, { kind: "completed" });
 			setDecision(undefined);
 		} catch (error) {
 			usageLimitHandoffState.settle(attempt, {
@@ -226,16 +212,14 @@ export function useUsageLimitHandoff({
 			});
 			throw error;
 		}
-	}, [agentId, currentCredentialId, decision, accountMovesLocked]);
+	}, [agentId, decision, accountMovesLocked]);
 
-	const outcome =
-		episode?.result.kind === "completed" ? episode.result.outcome : undefined;
 	const view: UsageLimitHandoffView = !credentialFailure
 		? { kind: "none" }
 		: episode?.result.kind === "failed"
 			? { kind: "failed", error: episode.result.error, decision }
 			: handled
-				? { kind: "handled", ...(outcome ? { outcome } : {}) }
+				? { kind: "handled" }
 				: decision
 					? { kind: "decided", decision }
 					: { kind: "deciding" };
@@ -267,23 +251,7 @@ export function useUsageLimitHandoff({
 				requestHandoff,
 			};
 		}
-		return {
-			view: {
-				kind: "handled",
-				...(recovery.target && recovery.turnState !== null
-					? {
-							outcome: {
-								toName: recovery.target.name,
-								resume:
-									recovery.turnState === "accepted"
-										? ("accepted" as const)
-										: ("uncertain" as const),
-							},
-						}
-					: {}),
-			},
-			requestHandoff,
-		};
+		return { view: { kind: "handled" }, requestHandoff };
 	}
 	return { view, requestHandoff };
 }

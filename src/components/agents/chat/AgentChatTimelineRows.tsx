@@ -580,7 +580,7 @@ function TurnFooter({
 				</span>
 			)}
 			{actionable && failure && (
-				<ChatTurnFailureActions failure={failure} moved={move !== undefined} />
+				<ChatTurnFailureActions failure={failure} />
 			)}
 		</div>
 	);

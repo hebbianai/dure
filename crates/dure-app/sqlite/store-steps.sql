@@ -2366,3 +2366,5 @@ CREATE TABLE IF NOT EXISTS provider_credential_profile_names (
 
 -- step 86 -> 87 (oldest reader 53, oldest writer 53)
 ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn_json TEXT;
+
+-- step 87 -> 88 (oldest reader 53, oldest writer 53)

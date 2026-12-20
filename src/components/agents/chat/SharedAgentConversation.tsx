@@ -163,18 +163,7 @@ function SharedConversationContent({
 							? {
 									manageAccounts: () => setAccountMenu(true),
 									chooseAccount: () => setAccountMenu(true),
-									...(handled && switched
-										? {
-												handedOff: {
-													toName: switched.name,
-													...(!locked &&
-													failure?.userInput !== undefined &&
-													!session.retryTurnAvailable
-														? { resend: () => session.resend(failure.userInput!) }
-														: {}),
-												},
-											}
-										: {}),
+									...(handled ? { answered: true } : {}),
 								}
 							: undefined
 					}

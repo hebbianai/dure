@@ -24,25 +24,6 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-it("does not resend a newer failed message when the failure changes during CLI claim", async () => {
-	const run = vi.fn(async () => {});
-	const paneId = "pane-resend-claim";
-	const hook = renderHook(({ failureId }) => useChatPaneActions(
-		{ paneId, agentId: "agent-resend", interactionSessionId: "interaction-resend", conversationId: "same-conversation" },
-		{ phase: "ready", reconnecting: false, activeTurn: undefined, interrupting: false,
-			locked: false, error: undefined, interrupt: vi.fn(), resendLastMessage: { failureId, run } },
-		"same-runtime",
-	), { initialProps: { failureId: "failure-first" } });
-	const complete = vi.fn<CliPaneActionDependencies["complete"]>(async () => {});
-	await dispatchCliPaneActionRequest(
-		{ reqId: "resend-claim", action: "pane.act", params: { targetPanelId: paneId, actionId: "resend_last_message" } },
-		{ claim: async () => { hook.rerender({ failureId: "failure-newer" }); return true; },
-			complete, isFallbackWindow: () => false, delay: async () => {} },
-	);
-	expect(run).not.toHaveBeenCalled();
-	expect(complete.mock.calls[0][1]).toMatchObject({ ok: false, error: { code: "pane_changed" } });
-});
-
 it.each(["visible", "hidden"] as const)("does not interrupt the next controller turn during a claimed projection update while %s", async (visibility) => {
 	vi.spyOn(document, "visibilityState", "get").mockReturnValue(visibility);
 	const backend = { id: "backend-turn-claim", generation: "one" };

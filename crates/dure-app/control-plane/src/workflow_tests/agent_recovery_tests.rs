@@ -625,10 +625,43 @@ async fn a_persons_switch_continues_the_chat_turn_its_limit_stopped() {
             continue;
         }
         assert_eq!(queued.len(), 1, "{queued:?}");
+        // A person sees Dure's notice of the move, naming no account, never
+        // their own message.
+        let moved =
+            dure_app::AgentNoticeV1::account_move(dure_app::AgentTurnFailureReasonV1::UsageLimit);
+        assert_eq!(queued[0].notice.as_ref(), Some(&moved));
         // The continuation loop's step for the Agent starts it.
         crate::agent_conversation::continuation::advance(&state, &agent_id, None)
             .await
             .unwrap();
+        let dure_app::AgentTimelineReadV1::Page { page } = state
+            .store
+            .read_agent_timeline(&dure_app::AgentTimelineReadRequestV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                direction: dure_app::AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 128,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("the conversation reads");
+        };
+        let taken: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|row| row.item.client_message_id == Some(queued[0].client_message_id.clone()))
+            .filter(|row| row.item.body.is_turn_input())
+            .map(|row| &row.item.body)
+            .collect();
+        assert!(
+            matches!(
+                taken.as_slice(),
+                [dure_app::AgentTimelineItemBodyV1::Notice { notice, .. }] if *notice == moved
+            ),
+            "{taken:?}"
+        );
         let inputs = runtime.commands.inputs.lock().unwrap();
         assert_eq!(inputs.len(), 1);
         assert_eq!(inputs[0].runtime.runtime_generation, "recovery-target");

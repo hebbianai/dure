@@ -64,10 +64,7 @@ import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePrese
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import {
-	switchResume,
-	usageLimitHandoffState,
-} from "@/lib/agents/usageLimitHandoffState";
+import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import {
 	providerLoginCmd,
 	supportsAccounts,
@@ -348,14 +345,7 @@ export function StructuredAgentPanel({
 				// Manual toolbar/CLI recovery consumes the same failed attempt.
 				// Only an actual completed transition can clear its shared error.
 				if (result.kind === "completed" && recoveryAttempt) {
-					usageLimitHandoffState.settle(recoveryAttempt, {
-						kind: "completed",
-						outcome: {
-							fromName: currentAccount?.name,
-							toName: targetAccount?.name ?? t("agents.account.defaultCli"),
-							...switchResume(result),
-						},
-					});
+					usageLimitHandoffState.settle(recoveryAttempt, { kind: "completed" });
 				}
 				return result;
 			})
@@ -411,27 +401,10 @@ export function StructuredAgentPanel({
 	const presentedAccountFailure =
 		accountFailure ??
 		(handoffView.kind === "failed" ? handoffView.error : undefined);
-	// A handled episode no longer offers another account handoff. Resending
-	// its retained input is a separate, explicit action shared by GUI and CLI.
+	// A handled episode no longer offers another account handoff: the move
+	// continues its turn, which the conversation's notice says (#2790).
 	const openTurnFailure =
 		handoffView.kind === "handled" ? undefined : turnFailure;
-	const retainedInput = turnFailure?.userInput;
-	const resendLastMessage =
-		handoffView.kind === "handled" &&
-		handoffView.outcome &&
-		handoffView.outcome.resume !== "accepted" &&
-		handoffView.outcome.resume !== "uncertain" &&
-		turnFailure &&
-		retainedInput !== undefined &&
-		session.phase === "ready" &&
-		!session.reconnecting &&
-		!accountMovesLocked &&
-		!session.retryTurnAvailable
-			? {
-					failureId: turnFailure.itemId,
-					run: () => session.resend(retainedInput),
-				}
-			: undefined;
 	useChatPaneActions(
 		{
 			paneId,
@@ -457,7 +430,6 @@ export function StructuredAgentPanel({
 			handoffRefusal:
 				handoffDecision?.kind === "refused" ? handoffDecision.code : undefined,
 			interrupt: session.interrupt,
-			resendLastMessage,
 			handoff: handoffDecision?.kind === "handoff" ? requestHandoff : undefined,
 			switchAccount: {
 				...Object.fromEntries(
@@ -510,16 +482,7 @@ export function StructuredAgentPanel({
 								? handoffDecision.targetName
 								: null,
 						signIn: signInOffered,
-						handedOff:
-							handoffView.kind === "handled" && handoffView.outcome
-								? {
-										...(handoffView.outcome.fromName !== undefined
-											? { fromName: handoffView.outcome.fromName }
-											: {}),
-										toName: handoffView.outcome.toName,
-										resend: resendLastMessage !== undefined,
-									}
-								: null,
+						answered: handoffView.kind === "handled",
 						continuesAtMs:
 							handoffView.kind === "continues" ? handoffView.atMs : null,
 						held: handoffView.kind === "continues" && held ? held : null,
@@ -565,10 +528,6 @@ export function StructuredAgentPanel({
 					if (handoffDecision?.kind !== "handoff")
 						throw new StructuredAgentPaneRefusal();
 					await requestHandoff();
-					return;
-				case "resend_last_message":
-					if (!resendLastMessage) throw new StructuredAgentPaneRefusal();
-					await resendLastMessage.run();
 					return;
 				case "resume_runtime_repair":
 					if (

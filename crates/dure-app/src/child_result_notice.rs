@@ -194,7 +194,10 @@ pub fn child_results_notice(parts: &[&ChildResultNoticeV1]) -> Option<(AgentNoti
             .collect(),
         revision,
         sender: None,
-    };
+        stopped_by: None,
+        summary: None,
+    }
+    .summarized();
     Some((notice, notice_text(&entries)))
 }
 
