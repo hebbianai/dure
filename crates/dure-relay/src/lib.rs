@@ -453,15 +453,6 @@ fn serve_hub_control(stream: TcpStream, server_id: &str, relay: &Arc<Relay>, dea
     let Ok(control) = Control::new(&stream).map(Arc::new) else {
         return;
     };
-    // 등록 이후에는 조용한 것이 정상이다. 마감은 증명 전까지만 걸린다 —
-    // 데스크탑 허브가 인증 경계에서 같은 판단을 한다.
-    if stream
-        .set_read_timeout(Some(relay.limits.control_ping))
-        .is_err()
-    {
-        return;
-    }
-
     // Held until the hub has its answer: a client that finds the registration
     // before that waits here, and its call can't overtake the answer.
     let writing = control.hold_writing();
@@ -479,7 +470,9 @@ fn serve_hub_control(stream: TcpStream, server_id: &str, relay: &Arc<Relay>, dea
     // 이 스레드의 남은 일은 **끊김을 알아채는 것**과, 조용한 연결에 주기적으로 말을
     // 거는 것이다. 이유는 `CONTROL_PING_INTERVAL` 과 `RelayControlEvent::Ping` 에 있다.
     if answered.is_ok() {
-        while is_quiet(&stream) && control.send(&RelayControlEvent::Ping).is_ok() {}
+        while is_quiet(&stream, relay.limits.control_ping)
+            && control.send(&RelayControlEvent::Ping).is_ok()
+        {}
     }
     let gone = remove_live(relay, server_id, generation);
     // Dropping the socket isn't enough: the clients this connection brought hold
@@ -494,15 +487,31 @@ fn serve_hub_control(stream: TcpStream, server_id: &str, relay: &Arc<Relay>, dea
     }
 }
 
-/// Wait for one ping interval. `false` when the connection is over.
+/// Wait for one ping `interval`. `false` when the connection is over.
 ///
 /// The hub never sends on control, so this wakes up for the interval, for the
 /// end of the connection, or for bytes the protocol doesn't have, which end it
-/// as well.
-fn is_quiet(mut control: &TcpStream) -> bool {
-    control
-        .read(&mut [0u8; 64])
-        .is_err_and(|error| matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
+/// as well. Silence after the registration is normal: the deadline before it is
+/// for proving who it is.
+///
+/// A signal is none of these. A read that waits with a timeout is never
+/// restarted after one, and on Linux not after the process was stopped and
+/// continued either, so it reads again for what is left of the interval.
+fn is_quiet(control: &TcpStream, interval: Duration) -> bool {
+    let mut waiting = ReadUntil {
+        stream: control,
+        deadline: Instant::now() + interval,
+    };
+    loop {
+        match waiting.read(&mut [0u8; 64]) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            outcome => {
+                return outcome.is_err_and(|error| {
+                    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+                });
+            }
+        }
+    }
 }
 
 /// Make `control` the one connection of its server, and end the one it replaces.
@@ -658,18 +667,13 @@ fn pipe(client: TcpStream, hub: TcpStream, idle: Duration) {
 ///
 /// 한쪽만 닫으면 반대 방향 스레드가 상한까지 살아 있고, 그동안 이 쌍이 자리를
 /// 차지한다. 터미널 연결은 한 방향이 끝나면 반대도 쓸모가 없다.
+///
+/// It ends at the end of `from`, an error or the idle timeout, never at a signal:
+/// `io::copy` reads again after one. A read that waits with a timeout is never
+/// restarted after a signal, and ending there cut a pair off before the hub's
+/// answer had come through (#2948).
 fn copy_until_done(mut from: TcpStream, mut to: TcpStream) {
-    let mut buffer = [0u8; 16 * 1024];
-    loop {
-        match from.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => {
-                if to.write_all(&buffer[..read]).is_err() || to.flush().is_err() {
-                    break;
-                }
-            }
-        }
-    }
+    let _ = std::io::copy(&mut from, &mut to);
     let _ = from.shutdown(Shutdown::Both);
     let _ = to.shutdown(Shutdown::Both);
 }
