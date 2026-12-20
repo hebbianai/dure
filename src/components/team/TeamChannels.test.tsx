@@ -377,7 +377,7 @@ describe("TeamMessageContent", () => {
 		expect([...container.querySelectorAll("th")].map((cell) => cell.textContent)).toEqual(["Step", "State"]);
 		const state = container.querySelector("td:last-child") as HTMLElement;
 		expect(state.style.textAlign).toBe("right");
-		expect(state.querySelector("del")?.textContent).toBe("done");
+		expect(state.querySelector(":scope > .prose-cell > del")?.textContent).toBe("done");
 		expect(state.querySelector("b")).toBeNull();
 		expect(container.querySelector("hr")).not.toBeNull();
 		expect(container.querySelector("p:last-child")?.textContent).toBe("####### seven");

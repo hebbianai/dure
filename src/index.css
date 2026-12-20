@@ -1293,6 +1293,16 @@
 .prose-terminal th,
 .prose-terminal td { border: 1px solid var(--border); padding: 0.4em 0.8em; }
 .prose-terminal th { background: var(--prose-chip); font-weight: 600; }
+/* A cell's words (MarkdownTableCell) are as wide as they are, up to about 40
+   characters: a table that scrolls keeps its columns' natural widths instead
+   of squeezing them all, so labels stay on one line and only a long cell
+   wraps. Inline, so the cell's alignment applies. */
+.prose-terminal .prose-cell {
+    display: inline-block;
+    width: max-content;
+    max-width: 40ch;
+    vertical-align: top;
+}
 .prose-terminal img { max-width: 100%; border-radius: 6px; }
 .prose-terminal hr { border: none; border-top: 1px solid var(--border); margin: 1.6em 0; }
 /* Prose set in a transcript row (ChatMarkdown) ends at its text, so the

@@ -1,5 +1,6 @@
 import { type CSSProperties, Fragment, memo, type ReactNode, useMemo } from "react";
 import { CopyableCodeBlock } from "@/components/common/MarkdownCodeBlock";
+import { MarkdownTableCell } from "@/components/common/MarkdownTableCell";
 import { TeamExternalLink } from "@/components/team/TeamExternalLink";
 import {
 	type ContentBlock,
@@ -104,16 +105,20 @@ const BLOCK: Renderers<ContentBlock> = {
 			</List>
 		);
 	},
-	// `.prose-terminal` lets a table scroll sideways inside the message
-	// rather than widen it.
+	// A table scrolls sideways inside the message rather than widen it, its
+	// columns as wide as their cells (`MarkdownTableCell`).
 	table: (node, context) => (
 		<table>
 			<thead>
 				<tr>
 					{node.head.map((cell, column) => (
-						<th key={`${column}`} style={{ textAlign: node.align[column] ?? undefined }}>
+						<MarkdownTableCell
+							key={`${column}`}
+							header
+							style={{ textAlign: node.align[column] ?? undefined }}
+						>
 							{inlines(cell, context)}
-						</th>
+						</MarkdownTableCell>
 					))}
 				</tr>
 			</thead>
@@ -122,9 +127,9 @@ const BLOCK: Renderers<ContentBlock> = {
 					{node.rows.map((row, index) => (
 						<tr key={`${index}`}>
 							{row.map((cell, column) => (
-								<td key={`${column}`} style={{ textAlign: node.align[column] ?? undefined }}>
+								<MarkdownTableCell key={`${column}`} style={{ textAlign: node.align[column] ?? undefined }}>
 									{inlines(cell, context)}
-								</td>
+								</MarkdownTableCell>
 							))}
 						</tr>
 					))}
