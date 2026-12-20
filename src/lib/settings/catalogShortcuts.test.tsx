@@ -18,6 +18,9 @@ function install(...args: Parameters<typeof installCatalogShortcuts>) {
 	removers.push(installCatalogShortcuts(...args));
 }
 
+/** Ctrl+N, the same catalog chord, which a terminal sends as ^N. */
+const CTRL = { metaKey: false, ctrlKey: true };
+
 /** ⌘N, quick-dispatch's catalog chord. */
 function press(target: EventTarget = window, init: KeyboardEventInit = {}) {
 	const event = new KeyboardEvent("keydown", {
@@ -122,15 +125,25 @@ describe("catalog shortcuts", () => {
 		install("capture", [yielding]);
 		const terminal = focusedTerminalInput();
 
-		expect(press(terminal).defaultPrevented).toBe(true);
+		expect(press(terminal, CTRL).defaultPrevented).toBe(true);
 		setTerminalFirst(true);
-		expect(press(terminal).defaultPrevented).toBe(false);
+		expect(press(terminal, CTRL).defaultPrevented).toBe(false);
 		expect(yielding.run).toHaveBeenCalledTimes(1);
 
 		// Elsewhere the preference does not apply.
 		const field = focusedInside("form");
-		expect(press(field).defaultPrevented).toBe(true);
+		expect(press(field, CTRL).defaultPrevented).toBe(true);
 		expect(yielding.run).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a chord the terminal would drop, Terminal first included", () => {
+		const yielding = binding({ yieldTo: ["terminal-first"] });
+		install("capture", [yielding]);
+		setTerminalFirst(true);
+
+		// A terminal sends no ⌘ chord to its session, so ⌘N stays with Dure.
+		expect(press(focusedTerminalInput()).defaultPrevented).toBe(true);
+		expect(yielding.run).toHaveBeenCalledTimes(1);
 	});
 
 	it("never yields without a stated rule, Terminal first included", () => {
@@ -138,7 +151,7 @@ describe("catalog shortcuts", () => {
 		install("capture", [terminalCommand]);
 		setTerminalFirst(true);
 
-		expect(press(focusedTerminalInput()).defaultPrevented).toBe(true);
+		expect(press(focusedTerminalInput(), CTRL).defaultPrevented).toBe(true);
 		expect(terminalCommand.run).toHaveBeenCalledTimes(1);
 	});
 

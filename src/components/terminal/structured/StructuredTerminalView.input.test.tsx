@@ -2824,7 +2824,7 @@ describe("StructuredTerminalView resize transaction", () => {
 });
 
 describe("terminal editing chords and external file drop", () => {
-	it("marks its input as a terminal's, so Terminal first leaves catalog chords to it", async () => {
+	it("marks its input as a terminal's, so Terminal first leaves it the chords it sends", async () => {
 		const { view } = await bootTerminalWithFrame();
 		const input = terminalInput(view);
 		input.focus();
@@ -2833,19 +2833,28 @@ describe("terminal editing chords and external file drop", () => {
 			{ id: "quick-dispatch", yieldTo: ["terminal-first"], run },
 		]);
 		const prefs = useStore.getState().uiPrefs;
+		const terminalFirstBefore = prefs.shortcutTerminalFirst;
 		registerTestCleanup(() => {
 			remove();
-			prefs.shortcutTerminalFirst = false;
+			prefs.shortcutTerminalFirst = terminalFirstBefore;
 		});
-		const pressQuickDispatch = () =>
-			fireEvent.keyDown(input, { key: "n", metaKey: true });
-
+		const press = (init: { ctrlKey?: boolean; metaKey?: boolean }) =>
+			fireEvent.keyDown(input, { key: "n", code: "KeyN", ...init });
 		expect(isTerminalInput(input)).toBe(true);
-		pressQuickDispatch();
+
+		press({ ctrlKey: true });
 		expect(run).toHaveBeenCalledOnce();
+
 		prefs.shortcutTerminalFirst = true;
-		pressQuickDispatch();
+		mocks.send.mockClear();
+		press({ ctrlKey: true });
+		await waitFor(() => expect(sentInputIntents("key")).toHaveLength(1));
 		expect(run).toHaveBeenCalledOnce();
+
+		// The terminal sends no ⌘ chord to its session, so ⌘N stays with Dure.
+		press({ metaKey: true });
+		expect(run).toHaveBeenCalledTimes(2);
+		expect(sentInputIntents("key")).toHaveLength(1);
 	});
 
 	it("sends the catalog control sequence for the terminal editing chords", async () => {

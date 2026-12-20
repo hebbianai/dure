@@ -13,6 +13,7 @@ import {
 	shortcutChord,
 } from "@/lib/settings/shortcutBindings";
 import { isTerminalInput } from "@/lib/terminal/interaction/terminalInputMarker";
+import { terminalTakesKeydown } from "@/lib/terminal/interaction/terminalKeyBindings";
 import { useStore } from "@/store";
 
 function targetWithin(event: KeyboardEvent, selector: string): boolean {
@@ -23,10 +24,17 @@ function targetWithin(event: KeyboardEvent, selector: string): boolean {
 
 /** Focused surfaces that can keep a chord for themselves. */
 const YIELD_RULES = {
-	/** Settings › Shortcuts › Terminal first, while a terminal has focus. */
-	"terminal-first": ({ target }) =>
-		Boolean(useStore.getState().uiPrefs?.shortcutTerminalFirst) &&
-		isTerminalInput(target),
+	/** Settings › Shortcuts › Terminal first: a focused terminal keeps a chord
+	 * it would send to its session. One it would drop, such as ⌘W on macOS,
+	 * stays with Dure. */
+	"terminal-first": (event) => {
+		const { uiPrefs, shortcutOverrides } = useStore.getState();
+		return (
+			Boolean(uiPrefs?.shortcutTerminalFirst) &&
+			isTerminalInput(event.target) &&
+			terminalTakesKeydown(event, shortcutOverrides)
+		);
+	},
 	/** A code editor and its own bindings, the file editor's save among them. */
 	"code-editor": (event) => targetWithin(event, ".cm-editor"),
 	/** Text inputs, textareas (a terminal's included) and editable content,
