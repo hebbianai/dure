@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TeamRecentRow } from "@/lib/team/client/contract";
+import type { TeamRecentRow } from "@/lib/team/client/recentAnswer";
 import {
 	KEPT_ROWS,
 	keptSource,

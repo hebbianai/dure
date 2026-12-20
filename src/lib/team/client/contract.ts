@@ -5,7 +5,14 @@
 // What comes back is read here, once, at the boundary: a document this
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
+import { count, each, type HostDocument, moment, record, text, texts } from "@/lib/team/client/documents";
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
+import {
+	readRecentPage,
+	type TeamRecentAfter,
+	type TeamRecentKind,
+	type TeamRecentPage,
+} from "@/lib/team/client/recentAnswer";
 import type {
 	ConversationId,
 	OrganizationId,
@@ -176,51 +183,6 @@ export interface TeamMessagePage {
 	checked?: TeamChecked;
 }
 
-/** The kinds of conversation this build lists by their newest message. */
-type TeamRecentKind = "dm";
-
-/** Where a page of that list ended. */
-interface TeamRecentAfter {
-	atMs: number;
-	conversation: ConversationId;
-}
-
-/** Someone else in a listed conversation. */
-export interface TeamRecentParty {
-	principal: PrincipalId;
-	kind: "person" | "agent";
-	/** The agent's id at its backend. */
-	agentId?: string;
-	name?: string;
-	/** The backend no longer has the agent: it takes no answer. */
-	gone?: true;
-}
-
-export interface TeamRecentRow {
-	conversation: ConversationId;
-	kind: TeamRecentKind;
-	/** Who is in it besides the reader. */
-	with: readonly TeamRecentParty[];
-	newest: {
-		seq: number;
-		atMs: number;
-		author: PrincipalId;
-		/** Its first words, cut by the host. */
-		text: string;
-		files: number;
-	};
-	unread: number;
-	/** Questions in it that still wait for the person's answer. */
-	asking: number;
-	lastReadSeq: number;
-}
-
-interface TeamRecentPage {
-	organization: OrganizationId;
-	items: readonly TeamRecentRow[];
-	next?: TeamRecentAfter;
-}
-
 export type TeamAnswer =
 	| ({ answer: "recent" } & TeamRecentPage)
 	| {
@@ -263,23 +225,6 @@ export interface TeamRefused {
 }
 
 // --- reading what a host sends --------------------------------------------
-
-type Document = Record<string, unknown>;
-
-const record = (value: unknown): Document | undefined =>
-	typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Document)
-		: undefined;
-const text = (value: unknown): value is string => typeof value === "string";
-const count = (value: unknown): value is number =>
-	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-const moment = (value: unknown): value is number =>
-	typeof value === "number" && Number.isSafeInteger(value);
-const texts = (value: unknown): readonly string[] | undefined =>
-	Array.isArray(value) && value.every(text) ? value : undefined;
-/** Each item `read` can read; an item it cannot is left out. */
-const each = <T>(value: unknown, read: (item: unknown) => T | undefined): T[] =>
-	Array.isArray(value) ? value.flatMap((item) => read(item) ?? []) : [];
 
 const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
 
@@ -393,51 +338,6 @@ function readListed(value: unknown): Omit<TeamListedConversation, "granted" | "k
 	};
 }
 
-function readParty(value: unknown): TeamRecentParty | undefined {
-	const doc = record(value);
-	if (!doc || !text(doc.principal)) return undefined;
-	if (doc.kind !== "person" && doc.kind !== "agent") return undefined;
-	return {
-		principal: doc.principal,
-		kind: doc.kind,
-		...(text(doc.agentId) ? { agentId: doc.agentId } : {}),
-		...(text(doc.name) ? { name: doc.name } : {}),
-		...(doc.here === false ? { gone: true as const } : {}),
-	};
-}
-
-/** A row of a kind this build has no words for is left out, with what is
- * unread there. */
-function readRecentRow(value: unknown): TeamRecentRow | undefined {
-	const doc = record(value);
-	const newest = record(doc?.newest);
-	if (!doc || doc.kind !== "dm" || !text(doc.conversation)) return undefined;
-	if (!newest || !count(newest.seq) || !moment(newest.atMs) || !text(newest.author) || !text(newest.text))
-		return undefined;
-	return {
-		conversation: doc.conversation,
-		kind: doc.kind,
-		with: each(doc.with, readParty),
-		newest: {
-			seq: newest.seq,
-			atMs: newest.atMs,
-			author: newest.author,
-			text: newest.text,
-			files: count(newest.files) ? newest.files : 0,
-		},
-		unread: count(doc.unread) ? doc.unread : 0,
-		asking: count(doc.asking) ? doc.asking : 0,
-		lastReadSeq: count(doc.lastReadSeq) ? doc.lastReadSeq : 0,
-	};
-}
-
-function readRecentAfter(value: unknown): TeamRecentAfter | undefined {
-	const doc = record(value);
-	return doc && moment(doc.atMs) && text(doc.conversation)
-		? { atMs: doc.atMs, conversation: doc.conversation }
-		: undefined;
-}
-
 function readEvent(value: unknown): TeamEvent {
 	const doc = record(value);
 	switch (doc?.event) {
@@ -528,7 +428,7 @@ function readReply(value: unknown): TeamReply | TeamRefused {
 
 /** What this app found on what a host sent, when anything. `placeConflicts`
  * are the conversations concerned, which each form names its own way. */
-function readChecked(doc: Document, placeConflicts: readonly FoundPlaceConflict[]): TeamChecked | undefined {
+function readChecked(doc: HostDocument, placeConflicts: readonly FoundPlaceConflict[]): TeamChecked | undefined {
 	const checked: TeamChecked = {
 		...(count(doc.dropped) && doc.dropped > 0 ? { dropped: doc.dropped } : {}),
 		...(doc.membershipConflict === true ? { membershipConflict: true } : {}),
@@ -631,14 +531,8 @@ function readAnswer(
 			};
 		}
 		case "recent": {
-			if (!body || !text(body.organizationId)) return UNREADABLE;
-			const next = readRecentAfter(body.next);
-			return {
-				answer: "recent",
-				organization: body.organizationId,
-				items: each(body.items, readRecentRow),
-				...(next ? { next } : {}),
-			};
+			const page = readRecentPage(body);
+			return page ? { answer: "recent", ...page } : UNREADABLE;
 		}
 		case "granted":
 			return { answer: "granted", actions: texts(doc?.with) ?? [] };

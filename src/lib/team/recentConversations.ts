@@ -4,7 +4,7 @@
 //
 // A computer that can't be reached keeps the rows it last gave, with when
 // that was, so the person sees how old they are.
-import type { TeamRecentParty, TeamRecentRow } from "@/lib/team/client/contract";
+import type { TeamRecentParty, TeamRecentRow } from "@/lib/team/client/recentAnswer";
 
 /** The most rows kept of one computer: its newest. */
 export const KEPT_ROWS = 50;
