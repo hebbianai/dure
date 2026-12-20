@@ -10,7 +10,7 @@ import {
   ownCrateNames,
   pack,
   releaseDependencies,
-  runnerImage,
+  buildToolchain,
   settleFileTimes,
   unpack,
 } from "./release-dependencies.mjs";
@@ -319,7 +319,7 @@ describe("pack and unpack", () => {
     const archive = path.join(scratch(), "dependencies.tar");
     // One workspace's own crate may be built from another's units.
     expect(pack(archive, ["hmux", "src-tauri"], { root, names })).toBe(7);
-    const record = { commit, changed: ["hmux/Cargo.toml"], runner: runnerImage() };
+    const record = { commit, changed: ["hmux/Cargo.toml"], toolchain: buildToolchain() };
     expect(archiveRecord(archive)).toEqual(record);
 
     const fresh = scratch();
@@ -338,24 +338,35 @@ describe("pack and unpack", () => {
     expect(fs.readdirSync(path.dirname(archive))).toEqual(["dependencies.tar"]);
   });
 
-  test("unpack leaves out an archive built on another runner image, or on one it does not name", () => {
+  test("unpack leaves out an archive built with another toolchain, or one that names none", () => {
     const { root } = built();
     const archive = path.join(scratch(), "dependencies.tar");
-    pack(archive, ["hmux", "src-tauri"], { root, names, runner: "darwin arm64 macos15 20261201.1" });
+    pack(archive, ["hmux", "src-tauri"], { root, names, toolchain: "darwin arm64; Apple clang version 17.0.0; SDK 15.5 24F74" });
     const fresh = scratch();
     const settle = () => {
       throw new Error("nothing is settled");
     };
-    expect(unpack(archive, ["hmux", "src-tauri"], { root: fresh, settle, runner: "darwin arm64 macos15 20261208.1" })).toBe(false);
+    const toolchain = "darwin arm64; Apple clang version 17.0.3; SDK 15.5 24F74";
+    expect(unpack(archive, ["hmux", "src-tauri"], { root: fresh, settle, toolchain })).toBe(false);
     expect(fs.readdirSync(fresh)).toEqual([]);
     expect(fs.readdirSync(path.dirname(archive))).toEqual(["dependencies.tar"]);
 
-    // An archive from before the record named its runner.
+    // An archive from before the record named its toolchain.
     const unnamed = path.join(scratch(), "dependencies.tar");
     execFileSync("tar", ["-cf", unnamed, "-C", root, `hmux/target/release/.fingerprint/ring-${ID("3")}`]);
     expect(unpack(unnamed, ["hmux"], { root: fresh, settle })).toBe(false);
     expect(fs.readdirSync(fresh)).toEqual([]);
-    expect(runnerImage({ ImageOS: "macos15", ImageVersion: "20261201.1" })).toBe(`${process.platform} ${process.arch} macos15 20261201.1`);
+
+    // The first line of each tool's version, or that it is missing.
+    const versions = { cc: "cc (Ubuntu 13.3.0) 13.3.0\nCopyright", ld: "GNU ld 2.42\nCopyright", xcrun: "15.5\n" };
+    const read = (command) => {
+      if (command === "ld" && process.platform === "darwin") throw new Error("not asked");
+      if (!(command in versions)) throw new Error(`${command} is missing`);
+      return versions[command];
+    };
+    const tail = process.platform === "darwin" ? "SDK 15.5 15.5" : "GNU ld 2.42";
+    expect(buildToolchain(read)).toBe(`${process.platform} ${process.arch}; cc (Ubuntu 13.3.0) 13.3.0; ${tail}`);
+    expect(buildToolchain(() => { throw new Error("missing"); })).toMatch(/; no cc; /);
   });
 
   test("pack writes no archive when there is nothing to keep", () => {
@@ -453,7 +464,7 @@ describe("settleFileTimes", () => {
     expect(logs).toEqual([`5 files are as at ${commit} and get the old time; 4 others get the time now`]);
   });
 
-  test("leaves every file its checkout time without a record, with a commit this checkout cannot be compared with, or another .gitattributes", () => {
+  test("leaves every file its checkout time without a record, with a commit this checkout cannot be compared with, another .gitattributes or a changed link", () => {
     const root = scratch();
     write(root, ["numbers/src/lib.rs"]);
     const commit = commitAll(root);
@@ -466,6 +477,10 @@ describe("settleFileTimes", () => {
     expect(settleFileTimes(root, { commit: "f".repeat(40), changed: [] }, { log })).toBe(0);
     // A folder of a checkout is not its top.
     expect(settleFileTimes(path.join(root, "numbers"), { commit, changed: [] }, { log })).toBe(0);
+    // A changed link may lead outside the checkout, to a file of any time.
+    fs.symlinkSync("numbers/src/lib.rs", path.join(root, "data.rs"));
+    commitAll(root, "link");
+    expect(settleFileTimes(root, { commit, changed: [] }, { log })).toBe(0);
     // Another .gitattributes may check the same commit out as other bytes.
     write(root, [".gitattributes"]);
     commitAll(root, "attributes");
@@ -476,6 +491,7 @@ describe("settleFileTimes", () => {
       ...Array(3).fill("Every file keeps its checkout time: the archive does not say which commit its units were built from"),
       `Every file keeps its checkout time: this checkout cannot be compared with ${"f".repeat(40)}`,
       `Every file keeps its checkout time: this checkout cannot be compared with ${commit}`,
+      `Every file keeps its checkout time: the link data.rs changed since ${commit}, and may lead outside the checkout`,
       `Every file keeps its checkout time: .gitattributes changed since ${commit}`,
     ]);
   });

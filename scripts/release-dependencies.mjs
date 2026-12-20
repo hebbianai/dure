@@ -9,9 +9,9 @@
 // change. So the files that are the same as at that commit get an old time
 // first; the others keep theirs. Without the commit, every file keeps its
 // checkout time, and Cargo compiles all of Dure's own crates again. An archive
-// built on another runner image, with another Xcode, SDK or system compiler,
-// which Cargo does not compare, is not used at all. Nor are the programs that
-// take the release version: Cargo compiles them in every release anyway.
+// built with another C compiler, linker or SDK, which Cargo does not compare,
+// is not used at all. The archive leaves out the programs that take the
+// release version: every release compiles them anyway.
 //
 // Only an artifact of a release.yml dispatch on protected main that built its
 // workflow commit is used, never a cache entry: any job that runs on main can
@@ -54,9 +54,25 @@ const PROGRAMS = new Set(
   ),
 );
 
-/** The runner image a job builds on, as GitHub names it, with the platform. */
-export function runnerImage(environment = process.env) {
-  return [process.platform, process.arch, environment.ImageOS ?? "", environment.ImageVersion ?? ""].join(" ");
+/**
+ * What a build here uses besides rustc, which Cargo compares itself: the C
+ * compiler, which also drives the link, the linker on Linux and the SDK on
+ * macOS, by their versions. A runner image changes them less often than it
+ * changes its own name.
+ */
+export function buildToolchain(read = (command, args) => execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 })) {
+  const version = (command, args) => {
+    try {
+      return read(command, args).trim().split("\n")[0];
+    } catch {
+      return `no ${command}`;
+    }
+  };
+  const tools = [`${process.platform} ${process.arch}`, version("cc", ["--version"])];
+  if (process.platform === "darwin")
+    tools.push(`SDK ${version("xcrun", ["--show-sdk-version"])} ${version("xcrun", ["--show-sdk-build-version"])}`);
+  else tools.push(version("ld", ["--version"]));
+  return tools.join("; ");
 }
 
 /**
@@ -337,7 +353,7 @@ function workspaceNames(root, workspace) {
 export function pack(
   archive,
   workspaces,
-  { root = process.cwd(), names = workspaceNames, programs = PROGRAMS, runner = runnerImage() } = {},
+  { root = process.cwd(), names = workspaceNames, programs = PROGRAMS, toolchain = buildToolchain() } = {},
 ) {
   const own = new Set(workspaces.flatMap((workspace) => [...names(root, workspace)]));
   const targets = workspaces.map((workspace) => `${workspace}/target`);
@@ -349,7 +365,7 @@ export function pack(
   const record = {
     commit: git(root, ["rev-parse", "HEAD"]).trim(),
     changed: paths(git(root, ["diff", "--name-only", "-z", "--no-renames", "HEAD"])),
-    runner,
+    toolchain,
   };
   fs.mkdirSync(path.dirname(archive), { recursive: true });
   const listing = fs.mkdtempSync(`${archive}.`);
@@ -362,7 +378,7 @@ export function pack(
     fs.rmSync(listing, { recursive: true, force: true });
   }
   const megabytes = Math.round(fs.statSync(archive).size / (1024 * 1024));
-  console.log(`Kept ${entries.length} entries of compiled crates in ${megabytes} MB, built from ${record.commit} on ${runner}`);
+  console.log(`Kept ${entries.length} entries of compiled crates in ${megabytes} MB, built from ${record.commit} with ${toolchain}`);
   return entries.length;
 }
 
@@ -375,8 +391,8 @@ export function pack(
  * the time now, and Cargo compiles what reads it; so does a file a tracked
  * link leads to, as Cargo reads it through a link that may have led elsewhere
  * then. Without a record, with a commit this checkout cannot be compared with,
- * or with another .gitattributes, which changes how files are checked out,
- * every file keeps its time.
+ * with another .gitattributes, which changes how files are checked out, or a
+ * changed link, every file keeps its time.
  */
 export function settleFileTimes(root, record, { log = console.log, fetch = true } = {}) {
   const commit = record?.commit;
@@ -421,6 +437,10 @@ export function settleFileTimes(root, record, { log = console.log, fetch = true 
   for (const file of files) {
     const absolute = path.join(top, file);
     if (!fs.lstatSync(absolute, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+    if (changed.has(file)) {
+      log(`Every file keeps its checkout time: the link ${file} changed since ${commit}, and may lead outside the checkout`);
+      return 0;
+    }
     try {
       linked.push(fs.realpathSync(absolute));
     } catch {
@@ -457,7 +477,7 @@ export function settleFileTimes(root, record, { log = console.log, fetch = true 
 /**
  * Puts `archive` into the workspaces' Cargo targets, which must not exist yet,
  * then gives the unchanged files their old time (see settleFileTimes). An
- * archive built on another runner image is left out. An archive with anything
+ * archive built with another toolchain is left out. An archive with anything
  * outside the targets but its record is refused whole. It is
  * extracted beside the archive first, and each target moves into place only
  * once all of it is there, so a failed or stopped extraction leaves no target
@@ -466,7 +486,7 @@ export function settleFileTimes(root, record, { log = console.log, fetch = true 
 export function unpack(
   archive,
   workspaces,
-  { root = process.cwd(), run = execFileSync, settle = settleFileTimes, runner = runnerImage() } = {},
+  { root = process.cwd(), run = execFileSync, settle = settleFileTimes, toolchain = buildToolchain() } = {},
 ) {
   const targets = workspaces.map((workspace) => `${workspace}/target`);
   const present = targets.filter((target) => fs.existsSync(path.join(root, target)));
@@ -492,9 +512,9 @@ export function unpack(
     } catch {
       record = null;
     }
-    if (record?.runner !== runner) {
+    if (record?.toolchain !== toolchain) {
       console.log(
-        `Not unpacking compiled dependencies: they were built on ${record?.runner ?? "an unnamed runner"}, this job runs on ${runner}`,
+        `Not unpacking compiled dependencies: they were built with ${record?.toolchain ?? "an unnamed toolchain"}, this job has ${toolchain}`,
       );
       return false;
     }
