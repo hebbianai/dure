@@ -8,7 +8,7 @@ import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
 	answerAgentUpdateCard,
-	isAgentUpdateRunning,
+	agentUpdateRowInHand,
 	openAgentUpdate,
 } from "@/lib/agents/agentUpdateRun";
 import { t } from "@/lib/i18n";
@@ -24,16 +24,19 @@ export function useAgentUpdateCard(): {
 	const version = useInstalledDureVersion();
 	const older = useOlderAgents();
 	const [notNow] = useAgentUpdateNotNow();
+	// Agents the run doesn't have: one a pane handed over is not asked about.
+	const outside = older.filter(
+		(candidate) => !agentUpdateRowInHand(candidate.agentId, run),
+	).length;
 	if (
 		version === null ||
-		older.length === 0 ||
+		outside === 0 ||
 		run.cardAnswered ||
-		notNow === version ||
-		isAgentUpdateRunning(run)
+		notNow === version
 	) {
 		return null;
 	}
-	return { version, count: older.length };
+	return { version, count: outside };
 }
 
 /** After an update, the agents that were running keep the build they started

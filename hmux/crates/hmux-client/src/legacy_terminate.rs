@@ -20,6 +20,11 @@ use platform::{
 #[cfg(target_os = "macos")]
 use platform::{process_unique_generation_is_current, process_unique_identity};
 
+/// A bounded snapshot for discovery only. A PID is not a process identity.
+pub fn local_process_ids() -> io::Result<Vec<libc::pid_t>> {
+    process_ids()
+}
+
 const PROCESS_START_TOLERANCE: Duration = Duration::from_secs(2);
 const FREEZE_ROUNDS: usize = 4;
 const REQUIRED_STABLE_SNAPSHOTS: usize = 2;
@@ -124,7 +129,7 @@ pub fn exact_local_process_generation(process_id: u32) -> Result<ProcessDescript
 }
 
 /// When the kernel started exactly `process`, by the wall clock.
-pub(crate) fn exact_process_start_unix_ms(process: &ProcessDescriptor) -> Result<u64, ClientError> {
+pub fn exact_process_start_unix_ms(process: &ProcessDescriptor) -> Result<u64, ClientError> {
     observe_process(process.process_id)
         .and_then(|observed| verify_process(process, observed))
         .map(|observed| observed.start_unix_ms)

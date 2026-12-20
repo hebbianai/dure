@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
 import {
   publicAppControlIdentity,
   requestAppControl,
 } from "./app-control-client.mjs";
 
+let pageWorkNames;
 const INPUT_REPORT_CAPABILITY = "performance_report.terminal_input_v1";
 const MAX_SUMMARY_WINDOWS = 8;
 const HELP = "dure perf report [--projection terminal-input] [--json]\n" +
@@ -102,6 +104,25 @@ function sourceLines(name, source) {
   ];
 }
 
+function pageWorkLines(work) {
+  if (!work?.totals || !work.current) return [];
+  pageWorkNames ??= JSON.parse(readFileSync(new URL("./page-work.json", import.meta.url), "utf8"));
+  const current = Object.keys(pageWorkNames.current)
+    .map((key) => `${key}=${count(work.current[key])}`);
+  const lines = [
+    `  Page now: ${current.join(" ")}`,
+    `  Page totals since start, rates over ${milliseconds(work.intervalMs)}:`,
+  ];
+  for (const key of Object.keys(pageWorkNames.counts)) {
+    const total = work.totals[key];
+    if (!Number.isSafeInteger(total) || total <= 0) continue;
+    const rate = work.perMinute?.[key];
+    const recent = Number.isFinite(rate) && rate >= 0 ? `${Number(rate.toFixed(2))}/min` : "rate unavailable";
+    lines.push(`    ${key}=${total} (${recent})`);
+  }
+  return lines;
+}
+
 /** Presentation of existing receipts only; no sampling or health verdict. */
 export function formatPerformanceSummary(report, identity) {
   const lines = [
@@ -127,6 +148,7 @@ export function formatPerformanceSummary(report, identity) {
       `Window ${label(window.windowLabel)}: observed=${capturedAt(window.generatedAtMs)}`,
       `  Latest input age at capture=${milliseconds(window.latestSampleAgeMs)}; ${focus}, ${visibility}`,
       `  Event loop: ${timing({ count: loop?.sampleCount, p95: loop?.recentP95Ms })}; max=${milliseconds(loop?.sampleCount > 0 ? loop.recentMaxMs : undefined)}; latest sample age at capture=${milliseconds(loopSampleAge)}`,
+      ...pageWorkLines(window.pageWork),
       ...sourceLines("keydown", window.terminalInput?.bySource?.keydown),
       ...sourceLines("input", window.terminalInput?.bySource?.input),
     );

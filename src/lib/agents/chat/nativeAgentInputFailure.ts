@@ -56,6 +56,11 @@ const INPUT_ERROR_COPY: Record<string, string> = {
 	),
 	agent_runtime_native_changed: "agents.nativeChat.error.changed",
 	hmux_agent_prompt_runtime_changed: "agents.nativeChat.error.changed",
+	// What the backend's second look after a Host refusal found: a question
+	// or an approval of the agent's waits for the person, or neither.
+	agent_runtime_native_attention_pending:
+		"agents.nativeChat.error.attentionPending",
+	agent_runtime_native_not_idle: "agents.nativeChat.error.notIdle",
 	// The Host inspection the send reads its conversation from: nothing was
 	// written in either case.
 	agent_runtime_native_authority_stale: "agents.nativeChat.error.changed",

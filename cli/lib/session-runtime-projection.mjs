@@ -154,6 +154,11 @@ export function accountReference(executionProfile, ...fallbacks) {
   return [executionProfile?.reference_id, ...fallbacks].find((value) => boundedString(value)) ?? null;
 }
 
+// Why a Chat turn failed: every reason the backend keeps for one.
+const CHAT_TURN_FAILURES = new Set([
+  ...TURN_FAILURES, "authentication_failed", "context_window_exceeded", "runtime_replaced",
+]);
+
 const CHAT_LIFECYCLE = new Set(["starting", "running", "exited"]);
 const ATTENTION = new Set(["none", "input_required", "approval_required", "error"]);
 
@@ -161,7 +166,9 @@ const ATTENTION = new Set(["none", "input_required", "approval_required", "error
 // reads the runtime's committed conversation: its Agent and the name the
 // backend records for it, the account it was started on and what it is doing.
 // Anything malformed is absent rather than a failed row; a name that is not
-// text, or one from a backend that predates it, is null.
+// text, or one from a backend that predates it, is null. So are why its last
+// turn failed and when the limit it stopped at resets, which ride only beside
+// the error it waits on.
 function chatRuntime(value) {
   if (
     !record(value) ||
@@ -179,6 +186,8 @@ function chatRuntime(value) {
   }
   const account = accountReference(value.executionProfile);
   if (account === null) return null;
+  const failed = value.attention === "error";
+  const resetsAtMs = value.limitResetsAtMs;
   return {
     agentId: value.agentId,
     name: boundedString(value.name) ? value.name : null,
@@ -188,6 +197,8 @@ function chatRuntime(value) {
     activity: value.activity,
     attention: value.attention,
     attentionId: value.attentionId ?? null,
+    turnFailure: failed && CHAT_TURN_FAILURES.has(value.turnFailure) ? value.turnFailure : null,
+    limitResetsAtMs: failed && Number.isSafeInteger(resetsAtMs) && resetsAtMs > 0 ? resetsAtMs : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,
   };

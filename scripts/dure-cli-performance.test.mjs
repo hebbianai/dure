@@ -145,6 +145,23 @@ describe("performance summary through the real CLI", () => {
     expect(Buffer.byteLength(result.stdout)).toBeLessThan(2_500);
   });
 
+  it("prints fixed page work names and rates from the same window snapshot", async () => {
+    const payload = receipt();
+    payload.report.windows[0].pageWork = {
+      intervalMs: 60_000,
+      totals: { "event.chat": 123, "commit.rail": 1, "private-operation": 5 },
+      perMinute: { "event.chat": 24, "commit.rail": 0 },
+      current: { terminals: 42, chats: 13, title: "private-title" },
+    };
+    const app = await fixture(payload);
+    const result = await app.run();
+    expect(app.requests).toHaveLength(1);
+    expect(result.stdout).toContain("terminals=42 chats=13");
+    expect(result.stdout).toContain("event.chat=123 (24/min)");
+    expect(result.stdout).toContain("commit.rail=1 (0/min)");
+    expect(result.stdout).not.toContain("private-");
+  });
+
   it("ages retained event-loop samples across captures without resampling", async () => {
     // Timestamp shape from #164's two Inspector-close receipts; no live request.
     const payload = receipt();

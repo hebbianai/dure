@@ -295,9 +295,13 @@ When recovery will continue an agent by itself after its usage limit resets,
 over and ends the wait.
 An agent whose last turn stopped at its provider's limit shows `error:usage_limit`
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
-`--json`; Claude reports its 5-hour, weekly and per-model limits as
-`rate_limit`). Do not send it work before the limit resets: that message starts
-a turn that stops the same way. On current Hosts a `--track` message waits
+`--json`, `chatRuntime.turnFailure` for a chat agent; Claude reports its 5-hour,
+weekly and per-model limits as `rate_limit`). For a chat agent that recovery does
+not continue, `CONTINUES` also says when that limit resets (`no, limit resets in
+2d 3h`, `chatRuntime.limitResetsAtMs`), when its provider or this machine's usage
+readings say. Do not send it work before the limit resets, unless it moved to
+another account since: that message starts a turn that stops the same way. On
+current Hosts a `--track` message waits
 instead while this machine's usage readings show the limit has not reset; its
 wake is held until then and delivered within minutes after the reset, which
 wakes the agent. Without such a message the reset alone does not wake it, so it
@@ -322,7 +326,12 @@ A name selects an Agent in the app's list before earlier Runs of that name. Use
 `project/name`, or the exact Agent or operation ID, when names are ambiguous. `open` places the
 current existing runtime without launching another provider. `resume` preserves
 the conversation: a confirmed stopped source with a waiting deferred target, such
-as a hibernated terminal or Chat Agent, uses backend wake; an existing native source uses the local recovery broker. A Chat
+as a hibernated terminal or Chat Agent, uses backend wake. With `--confirm-restart`, a running
+terminal Agent restarts between turns and keeps its conversation. While it works, the backend refuses:
+nothing is restarted, nothing waits to try again, and the command exits non-zero with the reason and the
+`Restart now` commands that stop its current step (in `--json`, `continuation.restartNow.start`, then
+`.publish`, under `recovery` for `dure runs resume`). A backend that can't restart between turns restarts it at once, stopping its current step. An
+ended native source uses the local recovery broker. A Chat
 Agent whose provider process ended relaunches on the same conversation through
 the backend's recover; a running one is left as it is, so the restart is safe to
 repeat. An Agent whose runtime change, such as an account switch, did not start

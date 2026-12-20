@@ -1,3 +1,4 @@
+import { useMountedCount, useSurfaceCommit } from "@/components/common/usePageWork";
 import { structuredTerminalAttachmentKey } from "@/lib/terminal/structuredTerminalRecordAdapter";
 import { terminalReconnectAction } from "@/lib/terminal/terminalAttachRecovery";
 import {
@@ -97,6 +98,8 @@ export function StructuredTerminalView({
 	onAttachRecoveryPresentationChange,
 	attachRecovery,
 }: StructuredTerminalViewProps) {
+	useSurfaceCommit("commit.terminalPane");
+	useMountedCount("terminals");
 	const workspaceId =
 		"workspaceId" in binding ? binding.workspaceId : undefined;
 	const terminalProbe =

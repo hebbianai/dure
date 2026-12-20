@@ -28,13 +28,14 @@ interface RemovalCopy {
 	readonly stop: boolean;
 }
 
-export function removalCopy({ label, cut, left, unsure, saved }: Removal): RemovalCopy {
+export function removalCopy({ label, cut, left, unsure, saved, connections = [] }: Removal): RemovalCopy {
 	const of = label === null ? "code" : "phone";
 	const names = (gone: boolean) =>
 		left.filter((server) => server.gone === gone).map((server) => server.name);
 	const tried = names(false);
 	const gone = names(true);
 	const asked = left.length > 0 || unsure !== null;
+	const unchecked = connections.length > 0;
 	const sentences: RemovalSentence[] = [];
 	const state = !cut
 		? "notYet"
@@ -42,10 +43,12 @@ export function removalCopy({ label, cut, left, unsure, saved }: Removal): Remov
 			? "left"
 			: unsure !== null
 				? "unsure"
-				: asked || !saved || label === null
+				: asked || unchecked || !saved || label === null
 					? "here"
 					: "asking";
 	sentences.push({ id: `settings.mobile.removals.${of}.${state}`, servers: tried });
+	if (unchecked)
+		sentences.push({ id: "settings.mobile.removals.connections", servers: connections });
 	if (gone.length > 0)
 		sentences.push({ id: "settings.mobile.removals.gone", servers: gone });
 	if (tried.length > 0 && unsure !== null)
@@ -62,6 +65,6 @@ export function removalCopy({ label, cut, left, unsure, saved }: Removal): Remov
 			: undefined,
 		attention: state !== "asking",
 		retry: tried.length > 0 || unsure !== null,
-		stop: asked && cut && saved,
+		stop: (asked || unchecked) && cut && saved,
 	};
 }

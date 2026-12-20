@@ -1741,6 +1741,8 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       activity: "working",
       attention: "none",
       attentionId: null,
+      turnFailure: null,
+      limitResetsAtMs: null,
       turnCompletedSequence: "4",
       accountReference: "acc-chat",
     });
@@ -1787,6 +1789,63 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
     const row = rowOf(table.stdout, "session-2");
     expect([row[ACTIVITY], row[ACCOUNT]]).toEqual(["approval_required", "provider_default"]);
+  });
+
+  it("says that a Chat agent stopped at its provider's limit and when the limit resets (#2672)", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    // Two hours and ten minutes ahead, and half a minute for the run itself.
+    const resetsAtMs = Date.now() + (2 * 60 + 10) * 60_000 + 30_000;
+    const failed = (index, overrides) => hmuxSession(index, {
+      provider_id: "claude",
+      chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, activity: "waiting", attention: "error",
+        attentionId: `failed-${index}`, ...overrides }),
+    });
+    const remote = installRemoteBackendFixture(root, [
+      failed(1, { turnFailure: "rate_limit", limitResetsAtMs: resetsAtMs }),
+      // Recovery continues this one, which its own wait says.
+      failed(2, { turnFailure: "rate_limit", limitResetsAtMs: resetsAtMs }),
+      failed(3, { turnFailure: "usage_limit", limitResetsAtMs: 1 }),
+      // No reset anything names, another failure, and a backend that predates both.
+      failed(4, { turnFailure: "rate_limit" }),
+      failed(5, { turnFailure: "context_window_exceeded" }),
+      failed(6, {}),
+      // A reason or reset this client can't read, and one beside no error.
+      failed(7, { turnFailure: "quota_v9", limitResetsAtMs: "soon" }),
+      failed(8, { attention: "none", attentionId: undefined, turnFailure: "rate_limit", limitResetsAtMs: resetsAtMs }),
+    ], {
+      capabilities: [...SESSION_CAPABILITIES, RECOVERY_WAITS_CAPABILITY],
+      results: {
+        "agent_recovery.waits": { schemaVersion: 1, waits: [
+          { agentId: "agent-chat-2", attemptId: "attempt-2", resumeAtMs: resetsAtMs },
+        ] },
+      },
+    });
+    const env = remoteEnvironment(root, remote);
+
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const shown = [1, 2, 3, 4, 5, 6, 7, 8].map((index) => {
+      const row = rowOf(table.stdout, `session-${index}`);
+      return [row[ACTIVITY], row.at(-1)];
+    });
+    expect(shown).toEqual([
+      ["error:rate_limit", "no, limit resets in 2h 10m"],
+      ["error:rate_limit", "in 2h 10m"],
+      ["error:usage_limit", "no, limit has reset"],
+      ["error:rate_limit", "-"],
+      ["error:context_window_exceeded", "-"],
+      ["error", "-"],
+      ["error", "-"],
+      ["waiting", "-"],
+    ]);
+    expect(JSON.parse(json.stdout).sessions.map(({ chatRuntime: chat }) => [chat.turnFailure, chat.limitResetsAtMs]))
+      .toEqual([
+        ["rate_limit", resetsAtMs], ["rate_limit", resetsAtMs], ["usage_limit", 1], ["rate_limit", null],
+        ["context_window_exceeded", null], [null, null], [null, null], [null, null],
+      ]);
   });
 
   it("keeps the Host's state when the Chat runtime is malformed or the Session is not live", () => {

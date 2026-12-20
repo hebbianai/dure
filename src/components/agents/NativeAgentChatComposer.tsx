@@ -214,12 +214,12 @@ export function NativeAgentChatComposer({
 		requestAnswersHere: answersHere,
 	});
 	const reason = nativeAgentChatComposerReason(composer);
-	const rehostSource = managedAgentBuildRehostSource(agent);
+	const updateAgentId = managedAgentBuildRehostSource(agent);
 	// The reason heads the box with its remedy where the remedy can be
 	// asked for here; otherwise it is the control row's one quiet line.
-	const rehostOffer =
-		reason?.remedy === "rehost" && rehostSource && paneId
-			? { source: rehostSource, paneId }
+	const rehostStrip =
+		reason?.remedy === "rehost" && updateAgentId && paneId
+			? { agentId: updateAgentId, paneId }
 			: undefined;
 	const backendProfileId = nativeAgentPromptBackendProfileId(agent);
 	const backend = useBackendFailureContext(backendProfileId, sendError?.atMs);
@@ -476,11 +476,11 @@ export function NativeAgentChatComposer({
 			}
 			header={
 				<>
-					{reason && rehostOffer && (
+					{reason && rehostStrip && (
 						<NativeAgentRehostNotice
 							id={reasonId}
 							message={reason.text}
-							{...rehostOffer}
+							{...rehostStrip}
 						/>
 					)}
 					<ChatComposerAttachments
@@ -519,7 +519,7 @@ export function NativeAgentChatComposer({
 							onClick={onContinueInTerminal}
 						/>
 					)}
-					{reason && !rehostOffer && !answersInTerminal && (
+					{reason && !rehostStrip && !answersInTerminal && (
 						<TextShimmer
 							id={reasonId}
 							role="status"

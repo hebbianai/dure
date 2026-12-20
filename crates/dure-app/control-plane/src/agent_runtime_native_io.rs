@@ -2,9 +2,12 @@
 use super::*;
 use agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use dure_app::{AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1};
+use dure_hub_protocol::conversation::ConversationRefusal;
+use dure_phone_hub::conversation::{second_look_at_refusal, takes_a_second_look};
 use dure_provider_profile::transcript;
 use hmux_client::{
-    LocalSessionCatalog, ProviderConversationIdentitySeed, SessionFence, TerminalSurfaceAttachment,
+    LocalSessionCatalog, ProviderConversationIdentitySeed, SessionFence, SessionSelector,
+    TerminalAgentPromptError, TerminalSurfaceAttachment,
 };
 
 #[derive(Deserialize)]
@@ -377,32 +380,78 @@ async fn send(
             accepts_input_while_working,
             std::time::Duration::from_secs(30),
         );
-        // A write whose outcome is unknown may have reached the terminal:
-        // the composer then holds it like a sent prompt instead of offering
-        // to send it again.
-        let result = delivery
-            .map_err(|error| {
-                BackendDispatchError::from(if error.delivery_state() == "unknown" {
-                    "agent_runtime_native_input_unconfirmed"
-                } else {
-                    error.code()
-                })
-            })
-            .map(|receipt| {
-                json!({ "schemaVersion": 1, "receipt": {
-                "terminalEpoch": receipt.terminal_epoch(),
-                "state": "written_to_pty",
-                "recordId": receipt.input().in_reply_to_record_id.to_string(),
-                "admittedRevision": receipt
-                    .admitted_agent_runtime_revision()
-                    .map(|revision| revision.to_string()),
-            } })
-            });
+        let result = delivery.map(|receipt| {
+            json!({ "schemaVersion": 1, "receipt": {
+            "terminalEpoch": receipt.terminal_epoch(),
+            "state": "written_to_pty",
+            "recordId": receipt.input().in_reply_to_record_id.to_string(),
+            "admittedRevision": receipt
+                .admitted_agent_runtime_revision()
+                .map(|revision| revision.to_string()),
+        } })
+        });
         let _ = surface.detach();
-        result
+        result.map_err(|error| input_refusal(&catalog, &fence, &expected, &error))
     })
     .await
     .map_err(|_| "agent_runtime_native_input_unconfirmed")?
+}
+
+/// Why a send did not go through, as Chat says it. A write whose outcome is
+/// unknown may have reached the terminal: the composer then holds it like a
+/// sent prompt instead of offering to send it again. A refusal whose reason
+/// the Host does not name is read from the session as it is after the
+/// refusal, as the phone's prompts are (`second_look_at_refusal`).
+fn input_refusal(
+    catalog: &LocalSessionCatalog,
+    fence: &SessionFence,
+    expected: &ProviderConversationIdentitySeed,
+    error: &TerminalAgentPromptError,
+) -> BackendDispatchError {
+    if error.delivery_state() == "unknown" {
+        return "agent_runtime_native_input_unconfirmed".into();
+    }
+    if !takes_a_second_look(error) {
+        return error.code().into();
+    }
+    let found = catalog
+        .find(&SessionSelector::new(
+            fence.session_id.as_str(),
+            Some(fence.workspace_id.clone()),
+        ))
+        .ok()
+        .and_then(|descriptor| {
+            second_look_at_refusal(
+                catalog,
+                descriptor,
+                error.code(),
+                &fence.terminal_epoch,
+                expected,
+            )
+            .code
+        });
+    refusal_found(error.code(), found)
+}
+
+/// The refusal `code` as Chat names it once its second look found `found`:
+/// the agent's terminal or conversation changed, a question or an approval of
+/// the agent's waits for the person, or neither. Anything else the look found
+/// leaves the Host's own code. The sentence goes along for a window that
+/// predates these codes.
+fn refusal_found(code: &str, found: Option<ConversationRefusal>) -> BackendDispatchError {
+    match found {
+        Some(ConversationRefusal::IdentityChanged) => "agent_runtime_native_changed".into(),
+        Some(ConversationRefusal::AttentionPending) => {
+            BackendDispatchError::from("agent_runtime_native_attention_pending").with_message(
+                "The agent is waiting for your answer to its request. Answer it, then send again.",
+            )
+        }
+        Some(ConversationRefusal::NotIdle) => BackendDispatchError::from(
+            "agent_runtime_native_not_idle",
+        )
+        .with_message("The agent isn't taking messages right now. Send it again in a moment."),
+        _ => code.into(),
+    }
 }
 
 async fn read(
@@ -560,5 +609,54 @@ mod tests {
             Operation::Input,
             serde_json::json!({ "text": "hi", "option": "SQLite" })
         ));
+    }
+
+    /// After a refusal the Host names no reason for, Chat names what its
+    /// second look found: a changed terminal or conversation as before, a
+    /// question or an approval waiting for the person, or neither. A window
+    /// that predates the two new codes shows their sentence.
+    #[test]
+    fn a_refusal_is_named_by_what_the_second_look_found() {
+        let named = |code: &str, found| {
+            let error = refusal_found(code, found);
+            (error.code, error.message)
+        };
+        let changed = "hmux_agent_prompt_runtime_changed";
+        assert_eq!(
+            named(changed, Some(ConversationRefusal::IdentityChanged)).0,
+            "agent_runtime_native_changed"
+        );
+        assert_eq!(
+            named(
+                "hmux_agent_prompt_refused",
+                Some(ConversationRefusal::IdentityChanged)
+            )
+            .0,
+            "agent_runtime_native_changed"
+        );
+        assert_eq!(
+            named(changed, Some(ConversationRefusal::AttentionPending)),
+            (
+                "agent_runtime_native_attention_pending".to_string(),
+                "The agent is waiting for your answer to its request. Answer it, then send again."
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            named(changed, Some(ConversationRefusal::NotIdle)),
+            (
+                "agent_runtime_native_not_idle".to_string(),
+                "The agent isn't taking messages right now. Send it again in a moment.".to_string()
+            )
+        );
+        // A Host the look could not observe, or one that exited, leaves the
+        // Host's own code.
+        for found in [
+            None,
+            Some(ConversationRefusal::ProbeTimeout),
+            Some(ConversationRefusal::Unavailable),
+        ] {
+            assert_eq!(named(changed, found).0, changed, "{found:?}");
+        }
     }
 }

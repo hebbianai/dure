@@ -402,7 +402,7 @@ impl MemoryHost {
     pub fn outgoing(&mut self, policy: &Policy, home: &HomeId, now_ms: i64) -> Vec<Deliver> {
         let mut sent = Vec::new();
         let mut closed = Vec::new();
-        for delivery in self.pending_deliveries(home, usize::MAX) {
+        for delivery in self.pending_deliveries(home, None, usize::MAX) {
             let host = self.hosting(policy);
             match dispatch(&host, &delivery, now_ms) {
                 Dispatch::Send(deliver) => sent.push(deliver),
@@ -1178,8 +1178,16 @@ impl HostFacts for MemoryHost {
         self.deliveries.iter().find(|it| &it.id == id).cloned()
     }
 
-    fn pending_deliveries(&self, home: &HomeId, limit: usize) -> Vec<Delivery> {
-        self.deliveries
+    fn pending_deliveries(
+        &self,
+        home: &HomeId,
+        after: Option<&DeliveryId>,
+        limit: usize,
+    ) -> Vec<Delivery> {
+        let made_after = after
+            .and_then(|after| self.deliveries.iter().position(|it| &it.id == after))
+            .map_or(0, |at| at + 1);
+        self.deliveries[made_after..]
             .iter()
             .filter(|delivery| &delivery.home == home && delivery.state == DeliveryState::Pending)
             .take(limit)

@@ -9,7 +9,11 @@ import {
 	agentRuntimeLaunchFailure,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { AgentSessionWindowRoute } from "@/lib/workspace/window/agentSessionWindowCommand";
-import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
+import {
+	type AgentSessionLaunchSelectionMirror,
+	agentPaneLaunchSelection,
+	publishAgentSessionLaunchSelection,
+} from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { agentSessionWindowLaunchSelection } from "@/lib/workspace/window/agentSessionWindowPaneMirrors";
 
 /** Source pane side: publishes the launch pills this pane owns to the large
@@ -26,8 +30,7 @@ export function useAgentSessionLaunchSelectionPublication(
 }
 
 /** Large window side: the source pane's launch pills. The presentation is
- * the one the source pane publishes, and every command runs there. Only a
- * command this window could not deliver is reported here. */
+ * the one the source pane publishes, and every command runs there. */
 export function useAgentSessionWindowLaunchSelection(
 	route: AgentSessionWindowRoute,
 ): AgentLaunchSelectionSurface | undefined {
@@ -41,6 +44,27 @@ export function useAgentSessionWindowLaunchSelection(
 			}),
 		[agentId, sourceWindowLabel, sourcePaneOwnerId],
 	);
+	return useMirroredLaunchSelection(mirror);
+}
+
+/** Elsewhere in the pane's own window, such as the Work view: the launch
+ * pills `paneId` publishes, and every command run on its handlers. None while
+ * this window has no such pane or the pane offers none. */
+export function useAgentPaneLaunchSelection(
+	paneId: string | undefined,
+): AgentLaunchSelectionSurface | undefined {
+	const mirror = useMemo(
+		() => (paneId ? agentPaneLaunchSelection(paneId) : undefined),
+		[paneId],
+	);
+	return useMirroredLaunchSelection(mirror);
+}
+
+/** A pane's launch pills as a mirror follows them. Only a command the mirror
+ * could not deliver is reported here; the pane reports its own failures. */
+function useMirroredLaunchSelection(
+	mirror: AgentSessionLaunchSelectionMirror | undefined,
+): AgentLaunchSelectionSurface | undefined {
 	const presentation = useAgentSessionPaneMirror(mirror);
 	const [undelivered, setUndelivered] = useState<{
 		mirror: typeof mirror;

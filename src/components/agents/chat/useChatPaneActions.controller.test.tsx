@@ -21,6 +21,7 @@ vi.mock("@/lib/agents/chat/agentChatSessionRuntime", () => ({
 afterEach(() => {
 	cleanup();
 	acquire.mockReset();
+	vi.restoreAllMocks();
 });
 
 it("does not resend a newer failed message when the failure changes during CLI claim", async () => {
@@ -42,7 +43,8 @@ it("does not resend a newer failed message when the failure changes during CLI c
 	expect(complete.mock.calls[0][1]).toMatchObject({ ok: false, error: { code: "pane_changed" } });
 });
 
-it("does not interrupt the next controller turn during a claimed projection update", async () => {
+it.each(["visible", "hidden"] as const)("does not interrupt the next controller turn during a claimed projection update while %s", async (visibility) => {
+	vi.spyOn(document, "visibilityState", "get").mockReturnValue(visibility);
 	const backend = { id: "backend-turn-claim", generation: "one" };
 	const routeAuthority = testDureBackendRouteAuthority(
 		backend.id,
@@ -230,6 +232,8 @@ it("does not interrupt the next controller turn during a claimed projection upda
 			},
 		);
 	});
+	const updated = hook.result.current;
+	expect("activeTurn" in updated && updated.activeTurn?.turnId).toBe("turn-next");
 	expect(interrupt).not.toHaveBeenCalled();
 	expect(complete.mock.calls[0][1]).toMatchObject({
 		ok: false,

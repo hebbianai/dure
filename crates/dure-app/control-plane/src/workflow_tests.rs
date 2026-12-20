@@ -68,6 +68,7 @@ mod agent_mute_tests;
 mod agent_read_tests;
 mod agent_recovery_tests;
 mod agent_stake_tests;
+mod child_limit_stop_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
@@ -125,6 +126,7 @@ mod spawn_parent_claim_tests;
 mod spawn_send_delivery_tests;
 mod storage_tests;
 mod storage_warning_tests;
+mod team_personal_route_tests;
 mod team_personal_tests;
 mod work_claim_tests;
 
@@ -4464,7 +4466,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
         .unwrap();
     assert!(matches!(
         outcome,
-        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
     ));
     assert_eq!(
         fs::read_to_string(hmux_runtime.with_extension("stop-count")).unwrap(),
@@ -4580,7 +4582,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
         "explicit discard must reach the exact Hmux stop boundary"
     );
     match discard_result {
-        Ok(agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained) => {
+        Ok(agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)) => {
             panic!("explicit discard unexpectedly retained the exact source")
         }
         Ok(agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)) => {

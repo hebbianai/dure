@@ -15,6 +15,10 @@ import { TerminalPage } from "@/components/settings/TerminalPage";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	getAgentUpdateRun,
+	resetAgentUpdateRunForTest,
+} from "@/lib/agents/agentUpdateRun";
 import { NATIVE_AGENT_PENDING_IDLE_GRACE_MS } from "@/lib/agents/chat/nativeAgentChat";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
@@ -34,6 +38,7 @@ import { previousBackendFixture } from "@/test/previousBackendFixture";
 import { openSelect } from "@/test/select";
 import { useStore } from "@/store";
 import {
+	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 	stopFenceFixture,
@@ -50,6 +55,7 @@ const mocks = vi.hoisted(() => ({
 	mounted: vi.fn(),
 	unmounted: vi.fn(),
 	rehost: vi.fn(),
+	update: vi.fn(),
 	startCurrent: vi.fn(),
 	// What the provider adapter and the agent's Host say about typed input
 	// during a turn.
@@ -73,6 +79,21 @@ vi.mock("@/components/agents/useNativeAgentInputWhileWorking", () => ({
 }));
 vi.mock("@/lib/sessions/managed/managedBuildRehostWorkflow", () => ({
 	rehostManagedBuild: (...args: unknown[]) => mocks.rehost(...args),
+}));
+vi.mock("@/lib/agents/agentUpdateBackend", () => ({
+	agentUpdateBackend: {
+		update: (...args: unknown[]) => mocks.update(...args),
+		check: vi.fn(),
+		startAgain: vi.fn(),
+		host: () => ({
+			revision: "1",
+			resting: { kind: "waiting", reason: "agent_working", message: "" },
+		}),
+		focused: () => new Set(),
+		watchHosts: () => () => {},
+		tick: () => () => {},
+		now: () => 0,
+	},
 }));
 vi.mock("@/lib/ipc/durePreviousBackend", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc/durePreviousBackend")>()),
@@ -196,7 +217,40 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.unstubAllEnvs();
+	useBackendCompatibilityStore.setState({ localBackend: null });
+	resetAgentUpdateRunForTest();
 });
+
+/** Dure 0.2.151 is installed and the agent's Host still runs 0.2.142: its
+ * pane offers Update to 0.2.151. */
+function olderRelease() {
+	useBackendCompatibilityStore.setState({
+		localBackend: {
+			profileId: "local",
+			remote: null,
+			kind: "current",
+			version: "0.2.151",
+		},
+	});
+	useStore.setState({
+		projects: [
+			{
+				id: agent.projectId,
+				name: "Project",
+				path: "/repo",
+				kind: "local",
+				isRepo: true,
+			},
+		],
+		hmuxSessionMetadata: hmuxSessionMetadataFixture({
+			sessionId: "session-one",
+			workspaceId: "workspace-one",
+			terminalEpoch: "epoch-one",
+			health: "compatible_old_healthy",
+			hostBuildVersion: "0.2.142+abc",
+		}),
+	});
+}
 
 describe("Pro final response presentation", () => {
 	it("does not cover a terminal with another generation's conversation identity", () => {
@@ -806,25 +860,24 @@ describe("Pro conversation view", () => {
 		});
 	});
 
-	it("names a Host started before the update and offers the pane's rehost", async () => {
+	it("offers a local agent on an older Dure its update, which hands it to Update agents", async () => {
 		mocks.inputWhileWorking = "host_predates";
-		let finishRehost!: () => void;
-		mocks.rehost.mockImplementationOnce(
-			() => new Promise<void>((resolve) => (finishRehost = resolve)),
-		);
-		mocks.rehost.mockRejectedValueOnce(new Error("source changed"));
+		olderRelease();
+		mocks.update.mockResolvedValueOnce({
+			kind: "waiting",
+			reason: "agent_working",
+			message: "",
+		});
 		runtime("working", "1");
 		render(view(agent, false, "pane-one"));
 		showConversation();
 		await screen.findByText("First answer");
-		// Why Send is closed, what the rehost costs, and the rehost itself:
-		// never the idle-only reason, which a rehost would not change.
+		// Why Send is closed and what the update costs: never the idle-only
+		// reason, which an update would not change.
 		expect(
 			screen.getByText(t("agents.nativeChat.reason.hostOutdated")),
 		).toBeTruthy();
-		expect(
-			screen.getByText(t("agents.nativeChat.rehost.interrupts")),
-		).toBeTruthy();
+		expect(screen.getByText(t("agents.update.betweenTurns"))).toBeTruthy();
 		expect(
 			screen.queryByText(t("agents.nativeChat.reason.working")),
 		).toBeNull();
@@ -834,32 +887,84 @@ describe("Pro conversation view", () => {
 		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
 		expect(send().disabled).toBe(true);
 
-		const rehost = () =>
-			screen.getByRole("button", {
-				name: new RegExp(
-					`^(${t("workspace.rehost.action")}|${t("workspace.rehost.progress")})$`,
-				),
-			}) as HTMLButtonElement;
-		fireEvent.click(rehost());
-		expect(mocks.rehost).toHaveBeenCalledExactlyOnceWith(
-			"agent-one",
-			"pane-one",
-		);
-		// The pane's one rehost is in progress, so it cannot be asked twice.
+		const update = screen.getByRole("button", {
+			name: t("agents.update.paneAction", { version: "0.2.151" }),
+		});
+		fireEvent.click(update);
+		// The run is the one sender: it asks, and the backend refuses for now.
 		await waitFor(() =>
-			expect(rehost().textContent).toBe(t("workspace.rehost.progress")),
+			expect(mocks.update).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					agentId: "agent-one",
+					sessionId: "session-one",
+					name: agent.name,
+					fromVersion: "0.2.142",
+					toVersion: "0.2.151",
+				}),
+			),
 		);
-		expect(rehost().disabled).toBe(true);
-		await act(async () => finishRehost());
-		await waitFor(() => expect(rehost().disabled).toBe(false));
+		expect(mocks.rehost).not.toHaveBeenCalled();
+		// The run asks again once it rests: the strip says that row, quietly,
+		// names Refresh, and has no button, since the run has it in hand.
+		expect(
+			await screen.findByText(
+				`${t("agents.update.state.working")}. ${t("agents.update.refreshNow")}`,
+			),
+		).toBeTruthy();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByRole("button", { name: /0\.2\.151/ })).toBeNull();
+		expect(
+			getAgentUpdateRun().rows.map((row) => [row.agentId, row.state.kind]),
+		).toEqual([["agent-one", "waiting"]]);
+		expect(composer().value).toBe("Also check the logs");
+	});
 
-		// A failed rehost says why in the strip.
-		fireEvent.click(rehost());
+	it("says why the run could not ask for a local agent's update, beside the way to try again", async () => {
+		mocks.inputWhileWorking = "host_predates";
+		olderRelease();
+		mocks.update
+			.mockResolvedValueOnce({ kind: "refused", message: "offline" })
+			.mockResolvedValueOnce({ kind: "updated" });
+		runtime("working", "1");
+		render(view(agent, false, "pane-one"));
+		showConversation();
+		await screen.findByText("First answer");
+		const update = () =>
+			screen.getByRole("button", {
+				name: t("agents.update.paneAction", { version: "0.2.151" }),
+			});
+
+		fireEvent.click(update());
 		const alert = await screen.findByRole("alert");
 		expect(alert.textContent).toContain(
-			t("workspace.rehost.failed", { error: "Error: source changed" }),
+			t("agents.update.state.refused", {
+				message: "offline.",
+				version: "0.2.142",
+			}),
 		);
-		expect(composer().value).toBe("Also check the logs");
+		fireEvent.click(update());
+		await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2));
+		await waitFor(() =>
+			expect(
+				getAgentUpdateRun().rows.map((row) => [row.agentId, row.state.kind]),
+			).toEqual([["agent-one", "updated"]]),
+		);
+	});
+
+	it("names Refresh for a local agent with no update to offer, and no rehost", async () => {
+		mocks.inputWhileWorking = "host_predates";
+		runtime("working", "1");
+		render(view(agent, false, "pane-one"));
+		showConversation();
+		await screen.findByText("First answer");
+		expect(
+			screen.getByText(t("agents.nativeChat.reason.hostOutdated")),
+		).toBeTruthy();
+		expect(screen.getByText(t("agents.update.refreshNow"))).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("workspace.rehost.action") }),
+		).toBeNull();
+		expect(mocks.rehost).not.toHaveBeenCalled();
 	});
 
 	it("only explains a Host started before the update where no pane can rehost it", async () => {

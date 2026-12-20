@@ -12,6 +12,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { replyCodexResponse } from "./lib/codex-responses-reply.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SETTINGS = path.join(repository, "crates/dure-app/testdata/codex-permission-settings-v1.json");
@@ -30,13 +31,7 @@ async function standInModel() {
       if (/_output$/u.test(last?.type ?? "")) state.told = typeof last.output === "string" ? last.output : JSON.stringify(last.output);
       const item = state.next?.(scripted) ?? { type: "message", role: "assistant", content: [{ type: "output_text", text: "Done." }] };
       state.next = undefined;
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      for (const [type, data] of [
-        ["response.created", { response: { id: "response-1" } }],
-        ["response.output_item.done", { item: { id: "item-1", ...item } }],
-        ["response.completed", { response: { id: "response-1", usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }],
-      ]) response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-      response.end();
+      replyCodexResponse(response, { id: "item-1", ...item });
     });
   });
   await new Promise((resolve) => { server.listen(0, "127.0.0.1", resolve); });

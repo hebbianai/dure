@@ -1,3 +1,4 @@
+import { useSurfaceCommit } from "@/components/common/usePageWork";
 import {
 	AtSign,
 	Bot,
@@ -142,6 +143,7 @@ export function ActivityRail({
 	activePluginContainerKey?: string | null;
 	onOpenPluginContainer?: (containerKey: string) => void;
 }) {
+	useSurfaceCommit("commit.rail");
 	const sidebarOpen = useWindowSidebarStore((state) => state.open);
 	// 기본 모드 간소화(2026-08-31): pro 표면 탭들은 공유 해석기 하나가 접고,
 	// 저장된 선택은 같은 훅이 spaces로 읽어 칩과 패널이 함께 움직인다.
