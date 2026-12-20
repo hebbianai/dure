@@ -4,8 +4,7 @@
 // minting this class one hop beyond every sweep (14 found by hand on
 // 2026-08-16, ~2 dozen more on 2026-08-17). This scanner resolves real import
 // specifiers (static, dynamic, side-effect and `export … from`) across src/
-// and the phone's app, which runs the same modules, and reports prod modules
-// of src/ with zero non-test importers.
+// and reports prod modules with zero non-test importers.
 //
 // The allowlist is shrink-only and every entry carries a reason — deliberate
 // staging (a module landed ahead of its wiring) is legitimate, silent decay
@@ -91,11 +90,9 @@ function resolveSpecifier(root, importer, specifier) {
 
 const IMPORT_SPECIFIER = /(?:import|export)\s[^;'"]*?from\s*["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|^import\s*["']([^"']+)["']/gm;
 
-/** Source files under `directory`, repo-relative and in order. */
-function sourcesIn(root, directory) {
-	const start = path.join(root, directory);
-	if (!fs.existsSync(start)) return [];
-	return walk(start)
+/** Map of module path → Set of non-test importer paths (self excluded). */
+export function scanOrphanModules(root) {
+	const sourceFiles = walk(path.join(root, "src"))
 		.filter(isSource)
 		.map((pathname) => path.relative(root, pathname).split(path.sep).join("/"))
 		.filter(
@@ -103,13 +100,8 @@ function sourcesIn(root, directory) {
 				!NON_PRODUCT_PREFIXES.some((prefix) => filename.startsWith(prefix)),
 		)
 		.sort();
-}
-
-/** Map of module path → Set of non-test importer paths (self excluded). */
-export function scanOrphanModules(root) {
-	const sourceFiles = sourcesIn(root, "src");
 	const importedBy = new Map();
-	for (const filename of [...sourceFiles, ...sourcesIn(root, "mobile/src")]) {
+	for (const filename of sourceFiles) {
 		if (isTestFile(filename)) continue;
 		const text = fs.readFileSync(path.join(root, filename), "utf8");
 		for (const match of text.matchAll(IMPORT_SPECIFIER)) {
