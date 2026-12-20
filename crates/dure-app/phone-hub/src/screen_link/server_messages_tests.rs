@@ -14,8 +14,8 @@ use dure_hub_protocol::catalog;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::{
-    HubPersonal, HubPersonalAnswer, MAX_PERSONAL_ANSWER_BYTES, PersonalFailure, read_answer,
-    read_watch_event,
+    HubPersonal, HubPersonalAnswer, HubPersonalWatchEvent, MAX_PERSONAL_ANSWER_BYTES,
+    PersonalFailure, read_answer, read_watch_event,
 };
 use dure_hub_protocol::watch::WatchSignal;
 
@@ -25,11 +25,35 @@ struct Server {
     asked: Mutex<Vec<(String, String, Value)>>,
     keeps_none: bool,
     watches: Mutex<Vec<ChangeTeller>>,
+    gate: Gate,
 }
 
 impl Server {
     fn asked(&self) -> Vec<(String, String, Value)> {
         std::mem::take(&mut self.asked.lock().unwrap())
+    }
+}
+
+/// Holds the app's watches of servers while it is shut, as a slow server does.
+#[derive(Default)]
+struct Gate {
+    shut: Mutex<bool>,
+    opened: std::sync::Condvar,
+    waiting: AtomicUsize,
+}
+
+impl Gate {
+    fn pass(&self) {
+        let mut shut = self.shut.lock().unwrap();
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        while *shut {
+            shut = self.opened.wait(shut).unwrap();
+        }
+    }
+
+    fn open(&self) {
+        *self.shut.lock().unwrap() = false;
+        self.opened.notify_all();
     }
 }
 
@@ -50,8 +74,8 @@ impl ServerMessages for Server {
         Ok(said())
     }
 
-    fn changes(&self, host_id: &str, _: Duration) -> Result<ChatChanges, BackendFailure> {
-        assert_eq!(host_id, REMOTE_BOX);
+    fn changes(&self, _: &str, _: Duration) -> Result<ChatChanges, BackendFailure> {
+        self.gate.pass();
         Ok(ChatChanges::told(|tell| {
             self.watches.lock().unwrap().push(tell);
         }))
@@ -325,5 +349,34 @@ fn phones_that_watch_one_server_share_the_apps_watch_of_it() {
     while tell.changed() {
         assert!(Instant::now() < until, "the app's watch was let go");
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A hub follows at most eight servers at a time, those still being opened
+/// among them, however many phones ask at once: the link's other streams stay
+/// for chats and terminals.
+#[test]
+fn no_more_servers_are_followed_at_once_than_the_link_can_spare() {
+    let hub = Hub::hosting();
+    let server = Arc::new(Server::default());
+    *server.gate.shut.lock().unwrap() = true;
+    let (_screen, _) = hub.attach(Arc::new(Desktop(Arc::clone(&server), true)));
+    let phones = phones(&hub);
+    let watch = |box_id: String| phones.ask(HubRequest::PersonalWatchV1 { box_id });
+    let mut waiting: Vec<_> = (0..8).map(|n| watch(format!("server-{n}"))).collect();
+    let until = Instant::now() + Duration::from_secs(10);
+    while server.gate.waiting.load(Ordering::SeqCst) < 8 {
+        assert!(Instant::now() < until, "eight watches are being opened");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut ninth = watch("server-8".to_string());
+    assert_eq!(
+        read_watch_event(&mut ninth),
+        Ok(HubPersonalWatchEvent::refused(PersonalFailure::Unavailable))
+    );
+    server.gate.open();
+    for phone in &mut waiting {
+        let heard = read_watch_event(phone).map(|event| event.signal);
+        assert_eq!(heard, Ok(WatchSignal::Watching));
     }
 }

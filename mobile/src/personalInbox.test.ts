@@ -3,6 +3,7 @@ import { recentList } from "@/lib/team/recentConversations";
 import type { HubSessions } from "./allSessions";
 import type { WatchNotice } from "./ipc";
 import { createPersonalInbox, type PersonalInbox } from "./personalInbox";
+import { keepDraft, keptDraft } from "./personalKept";
 import { placeId } from "./personalPlaces";
 
 const LAPTOP = { id: "hub-1", hubId: "hub-1", label: "Laptop" };
@@ -311,5 +312,23 @@ describe("personalInbox", () => {
 		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
 		await settle();
 		expect(shown()).toEqual(both);
+	});
+
+	it("keeps a server its computer no longer lists, with what was typed to it, until the computer is unpaired", async () => {
+		query.mockImplementation(async (place: string) => (place === SERVER.id ? said("Ready on the server.") : said("Tests pass.")));
+		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
+		await taken();
+		keepDraft(localStorage, SERVER.id, "cnv-0", { text: "B, please." });
+		// The app closed, and the server is no longer listed: it leaves the list.
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
+		expect(texts(inbox)).toEqual(["Tests pass."]);
+		expect(keptDraft(localStorage, SERVER.id, "cnv-0")?.text).toBe("B, please.");
+		// It is listed again: what was read of it shows before it is asked.
+		query.mockImplementation(() => new Promise(() => {}));
+		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
+		expect([...texts(inbox)].sort()).toEqual(["Ready on the server.", "Tests pass."]);
+		inbox.observe([], {}, {});
+		expect(keptDraft(localStorage, SERVER.id, "cnv-0")).toBeUndefined();
+		expect(JSON.stringify({ ...localStorage })).not.toContain("Ready on the server.");
 	});
 });

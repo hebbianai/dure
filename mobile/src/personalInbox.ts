@@ -16,7 +16,7 @@ import type { HubSessions } from "./allSessions";
 import { createHubWatch, type HubWatch, rewatchDelay } from "./hubWatch";
 import { type personalCommands, readPersonal } from "./personalCommands";
 import { type Kept, keepLists, keptLists } from "./personalKept";
-import type { Place } from "./personalPlaces";
+import { type Place, placeOf } from "./personalPlaces";
 import type { watchCommands } from "./watchCommands";
 
 /** How many conversations are asked of one computer, and so kept of it. */
@@ -90,11 +90,19 @@ export function createPersonalInbox(options: {
 	/** What was kept when the app started, of computers not seen since. */
 	const atStart = new Map(keptLists(options.storage));
 	let shown: string | undefined;
+	/** The paired computers, by the places they were given in. */
 	let pairedNow: ReadonlySet<string> = new Set();
 
+	/** Keeps what was read of each place. One its computer no longer lists, as a
+	 * server only the closed app knows, waits with what was typed to it until
+	 * it is listed again, while its computer is paired. */
 	function keep(): void {
-		const kept = [...entries].flatMap(([id, entry]): [string, Kept][] => (entry.kept ? [[id, entry.kept]] : []));
-		keepLists(options.storage, new Map(kept), pairedNow);
+		const kept = new Map(
+			[...entries].flatMap(([id, entry]): [string, Kept][] => (entry.kept ? [[id, entry.kept]] : [])),
+		);
+		for (const [id, list] of keptLists(options.storage))
+			if (!entries.has(id) && pairedNow.has(placeOf(id).hubId)) kept.set(id, list);
+		keepLists(options.storage, kept, new Set([...kept.keys(), ...entries.keys()]));
 	}
 
 	function read(id: string, entry: Entry): void {
@@ -155,7 +163,7 @@ export function createPersonalInbox(options: {
 	}
 
 	function enter(id: string, label: string): Entry {
-		const kept = atStart.get(id);
+		const kept = atStart.get(id) ?? keptLists(options.storage).get(id);
 		atStart.delete(id);
 		const rows = kept && readRows(kept.answer);
 		const entry: Entry = {
@@ -211,7 +219,7 @@ export function createPersonalInbox(options: {
 	return {
 		observe(places, listed, failed) {
 			const pairedBefore = pairedNow;
-			pairedNow = new Set(places.map(({ id }) => id));
+			pairedNow = new Set(places.map(({ hubId }) => hubId));
 			const serving = new Set<string>();
 			for (const { id, hubId, label } of places) {
 				const hub = listed[hubId];

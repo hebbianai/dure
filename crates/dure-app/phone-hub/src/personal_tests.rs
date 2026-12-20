@@ -353,7 +353,8 @@ fn a_refused_file_is_answered_with_the_refusal() {
 }
 
 /// What a phone may not ask reaches nobody: not what the wire refuses, not a
-/// command sent as a question, not a box that isn't this one.
+/// command sent as a question, not a box that isn't this one, which no app is
+/// there to ask for.
 #[test]
 fn what_a_phone_may_not_ask_never_reaches_the_backend() {
     let backend = Backend::saying(Ok(Value::Null));
@@ -372,7 +373,10 @@ fn what_a_phone_may_not_ask_never_reaches_the_backend() {
         assert_eq!(answer, invalid, "{document}");
     }
     let elsewhere = answered(&hub, query("elsewhere"), &vector["queries"][0]);
-    assert_eq!(elsewhere, invalid);
+    assert_eq!(
+        elsewhere,
+        HubPersonalAnswer::failed(PersonalFailure::RemoteUnsupported)
+    );
     assert_eq!(backend.asked(), []);
 }
 

@@ -42,7 +42,14 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// server is followed once, however many phones watch it.
 pub struct ServerLink {
     link: Arc<HubLink>,
-    followed: Mutex<HashMap<String, Weak<Followed>>>,
+    following: Mutex<Following>,
+}
+
+#[derive(Default)]
+struct Following {
+    servers: HashMap<String, Weak<Followed>>,
+    /// Watches still being opened, which count as followed.
+    opening: usize,
 }
 
 impl ServerLink {
@@ -50,7 +57,7 @@ impl ServerLink {
     pub fn new(link: Arc<HubLink>) -> Self {
         Self {
             link,
-            followed: Mutex::default(),
+            following: Mutex::default(),
         }
     }
 
@@ -63,36 +70,44 @@ impl ServerLink {
         Ok(())
     }
 
-    fn followed(&self) -> MutexGuard<'_, HashMap<String, Weak<Followed>>> {
-        let mut followed = self.followed.lock().unwrap_or_else(PoisonError::into_inner);
-        followed.retain(|_, server| server.upgrade().is_some_and(|server| server.follows()));
-        followed
+    fn following(&self) -> MutexGuard<'_, Following> {
+        let mut following = self
+            .following
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let servers = &mut following.servers;
+        servers.retain(|_, server| server.upgrade().is_some_and(|server| server.follows()));
+        following
     }
 
     /// A phone's watch of `host_id`: the one this hub follows it by, or a new one.
     fn follow(&self, host_id: &str, within: Duration) -> Result<ChatChanges, BackendFailure> {
         self.served(wire::SERVER_MESSAGES_WATCH)?;
-        let following = {
-            let followed = self.followed();
-            if followed.len() >= MOST_FOLLOWED && !followed.contains_key(host_id) {
+        {
+            let mut following = self.following();
+            let server = following.servers.get(host_id).and_then(Weak::upgrade);
+            if let Some(server) = server {
+                drop(following);
+                return Ok(server.listener());
+            }
+            if following.servers.len() + following.opening >= MOST_FOLLOWED {
                 return Err(BackendFailure::screen_unreachable());
             }
-            followed.get(host_id).and_then(Weak::upgrade)
-        };
-        if let Some(server) = following {
-            return Ok(server.listener());
+            following.opening += 1;
         }
         // Not under the lock: the app may take a while to reach the server.
-        let opened = Followed::start(self.watch(host_id, within)?)?;
-        let server = match self.followed().entry(host_id.to_string()) {
-            // Another phone's came first: this one is let go, unheard.
-            std::collections::hash_map::Entry::Occupied(theirs) => theirs.get().upgrade(),
-            std::collections::hash_map::Entry::Vacant(place) => {
-                place.insert(Arc::downgrade(&opened));
-                None
-            }
-        };
-        Ok(server.unwrap_or(opened).listener())
+        let opened = self.watch(host_id, within).and_then(Followed::start);
+        let mut following = self.following();
+        following.opening -= 1;
+        let opened = opened?;
+        // Another phone's may have come first: then this one is let go, unheard.
+        let theirs = following.servers.get(host_id).and_then(Weak::upgrade);
+        if theirs.is_none() {
+            let held = Arc::downgrade(&opened);
+            following.servers.insert(host_id.to_string(), held);
+        }
+        drop(following);
+        Ok(theirs.unwrap_or(opened).listener())
     }
 
     fn watch(&self, host_id: &str, within: Duration) -> Result<ChatChanges, BackendFailure> {
