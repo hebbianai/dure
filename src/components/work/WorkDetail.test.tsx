@@ -23,6 +23,7 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
@@ -2350,5 +2351,35 @@ describe("closing a column", () => {
 		);
 		expect(columnKeys()).toEqual([]);
 		expect(document.activeElement).toBe(listRow("a"));
+	});
+});
+
+describe("the new Work screen, for an agent that never wrote to the person", () => {
+	beforeEach(() => {
+		if (!workPreviewOn()) turnWorkPreview();
+		// d at the top level, so the list shows it.
+		useStore.setState({
+			agents: agents.map((each) => (each.id === "d" ? { ...each, runParent: undefined } : each)),
+		});
+		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+	});
+
+	afterEach(() => {
+		if (workPreviewOn()) turnWorkPreview();
+		useWorkConversationStore.setState({ selected: null, all: false });
+	});
+
+	it("shows the agent's work with its timeline and a place to write, not an empty page", async () => {
+		render(<WorkMain />);
+		const work = column("d");
+		expect(work).toBeTruthy();
+		const conversation = within(work).getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		expect(await within(conversation).findByText("Fix the flaky test")).toBeTruthy();
+		expect(composerOf(conversation)).toBeTruthy();
+		// Its work is what shows: no second head with a way to show it.
+		expect(screen.queryByRole("button", { name: t("work.conversation.showWork") })).toBeNull();
+		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
 	});
 });

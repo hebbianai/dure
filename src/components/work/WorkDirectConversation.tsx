@@ -24,7 +24,7 @@ import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
 import {
 	useAgentProjectName,
-	useBackendProviders,
+	useBackendAgents,
 	useRowName,
 	type WorkRow,
 } from "@/components/work/useWorkConversations";
@@ -36,16 +36,25 @@ import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { conversationKey, conversationOf, type TeamListedConversation } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { cn } from "@/lib/utils";
-import { grantedBetweenTwo, newAfter, withProviders } from "@/lib/work/directConversationView";
+import { grantedBetweenTwo, newAfter, withAppAgents } from "@/lib/work/directConversationView";
 
 /** The new Work screen's main area (#2651): the person's conversation with
- * the agent of the row the list shows, and its work beside it when asked. */
+ * the agent of the row the list shows, and its work beside it when asked.
+ * Until the agent wrote to the person, its work is what shows, with its
+ * timeline and its box. */
 export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 	const [workShown, setWorkShown] = useState(false);
 	const dayStart = useLocalDayTick();
 	const name = useRowName(row);
 	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent?.app;
+	if (!row.direct && agent) {
+		return (
+			<div className="flex min-h-0 min-w-0 flex-1">
+				<AgentWork agentId={agent.id} dayStart={dayStart} />
+			</div>
+		);
+	}
 	return (
 		<div className="flex min-h-0 min-w-0 flex-1">
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -55,22 +64,21 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 					workShown={workShown}
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
 				/>
-				{row.direct ? (
-					<DirectConversationBody conversation={row.direct.conversation} name={name} />
-				) : (
-					<PaneEmptyState title={t("work.conversation.nothingYet")} />
-				)}
+				{row.direct && <DirectConversationBody conversation={row.direct.conversation} name={name} />}
 			</section>
 			{agent && workShown && (
 				<div className="flex min-h-0 w-[min(28rem,45%)] shrink-0 border-l border-glass-hairline">
-					<WorkDetailColumn
-						column={{ key: agent.id, kind: "agent", pinned: false, selected: false }}
-						alone
-						dayStart={dayStart}
-					/>
+					<AgentWork agentId={agent.id} dayStart={dayStart} />
 				</div>
 			)}
 		</div>
+	);
+}
+
+/** The agent's work as the Work view's detail shows it, on its own. */
+function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number }) {
+	return (
+		<WorkDetailColumn column={{ key: agentId, kind: "agent", pinned: false, selected: false }} alone dayStart={dayStart} />
 	);
 }
 
@@ -134,7 +142,7 @@ function ClientSource({
 	profile: string;
 	children: ReactNode;
 }) {
-	const providers = useBackendProviders(profile);
+	const agents = useBackendAgents(profile);
 	const store = useMemo(() => createTeamClientStore(client), [client]);
 	useEffect(() => {
 		void store.start();
@@ -154,8 +162,8 @@ function ClientSource({
 	const state = useSyncExternalStore(subscribe, getState);
 	const actions = useMemo(() => channelsActions(store, client), [store, client]);
 	const snapshot = useMemo(
-		() => withProviders(channelsSnapshot(state, organization), providers),
-		[state, organization, providers],
+		() => withAppAgents(channelsSnapshot(state, organization), agents),
+		[state, organization, agents],
 	);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	return <TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>;
