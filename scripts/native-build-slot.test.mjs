@@ -166,6 +166,58 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
+test.skipIf(process.platform === "win32")(
+  "a machine that runs one build lets as many native builds run side by side as its slot count, and the next one waits",
+  async () => {
+    const setup = fixture();
+    try {
+      const command = [process.execPath, "-e", `
+process.stdout.write("BUILD_ENTERED\\n");
+process.stdin.resume();
+process.stdin.once("end", () => process.exit(0));
+`];
+      const options = { command, extraEnvironment: { DURE_NATIVE_BUILD_SLOTS: "2" } };
+      const first = setup.start("one", 0, options);
+      expect(await first.entered).toBe("BUILD_ENTERED\n");
+      const second = setup.start("two", 0, options);
+      expect(await Promise.race([second.entered, second.notice])).toBe("BUILD_ENTERED\n");
+      const third = setup.start("three", 0, options);
+      expect(await Promise.race([third.entered, third.notice])).toContain("Waiting for the native build slot");
+      // Whichever slot frees first lets the waiting build in.
+      second.child.stdin.end();
+      expect(await second.completion).toEqual([0, null]);
+      expect(await third.entered).toBe("BUILD_ENTERED\n");
+      expect(third.stderr()).toContain("Native build slot acquired.");
+      // A build with the default count of one waits for the first slot only.
+      third.child.stdin.end();
+      await third.completion;
+      const single = setup.start("single", 0, { command });
+      expect(await Promise.race([single.entered, single.notice])).toContain("Waiting for the native build slot");
+      first.child.stdin.end();
+      expect(await single.entered).toBe("BUILD_ENTERED\n");
+    } finally {
+      await setup.cleanup();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32").each(["0", "9", "two", "1.5", " 2", ""])(
+  "refuses the slot count %j without running the command",
+  async (count) => {
+    const setup = fixture();
+    try {
+      const environment = { ...setup.environment(setup.root), DURE_NATIVE_BUILD_SLOTS: count };
+      const command = nativeBuildCommand(process.execPath, ["-e", 'process.stdout.write("STARTED")'], { environment });
+      const result = spawnSync(command.command, command.args, { env: environment, encoding: "utf8" });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("DURE_NATIVE_BUILD_SLOTS must be a whole number from 1 to 8");
+    } finally {
+      await setup.cleanup();
+    }
+  },
+);
+
 test.skipIf(process.platform === "win32")("simultaneous first-use callers create one slot and all acquire it", async () => {
   const setup = fixture();
   try {

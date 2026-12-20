@@ -400,6 +400,10 @@ jobs:
           ENTITLED: ${{ steps.provisioning.outputs.entitled }}
           ENTITLEMENTS: ${{ steps.provisioning.outputs.entitlements }}
           PROFILE: ${{ steps.provisioning.outputs.profile }}
+          # This Mac runs nothing but this build, so two native builds go side
+          # by side: the app's Hmux and CLI, and the programs for SSH hosts
+          # (package.json build:implementation, #2866). The app compiles after.
+          DURE_NATIVE_BUILD_SLOTS: "2"
         run: |
           test "$(uname -m)" = arm64
           node ../scripts/check-macos-signing.mjs
