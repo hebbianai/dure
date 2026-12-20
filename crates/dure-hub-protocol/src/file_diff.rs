@@ -22,6 +22,7 @@
 //! 플래그가 될 수 없고 경로가 될 수도 없다.
 
 use crate::frame::{self, FrameError};
+use crate::versioned::{Document, DocumentError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -174,52 +175,16 @@ pub fn encode(result: &HubFileDiffResult) -> Result<Vec<u8>, FrameError> {
 ///
 /// # Errors
 /// 프레임이 깨졌거나, 판이 다르거나, 문서를 읽지 못하면.
-pub fn read<R: Read>(reader: &mut R) -> Result<HubFileDiffResult, FileDiffError> {
-    let payload = frame::read_bytes(reader, MAX_FILE_DIFF_BYTES)?;
-    // 두 번 읽는다. 이유는 `git_status.rs` 와 같다 — 판이 다른 문서를 "형식
-    // 오류" 로 보이게 하면 사람이 할 일이 달라진다.
-    let probe: VersionProbe = serde_json::from_slice(&payload)
-        .map_err(|_| FileDiffError::Frame(FrameError::Malformed("판 번호가 없습니다")))?;
-    if probe.hub_file_diff_version != HUB_FILE_DIFF_VERSION {
-        return Err(FileDiffError::UnsupportedVersion {
-            found: probe.hub_file_diff_version,
-        });
-    }
-    serde_json::from_slice(&payload)
-        .map_err(|_| FileDiffError::Frame(FrameError::Malformed("패치를 읽지 못했습니다")))
+pub fn read<R: Read>(reader: &mut R) -> Result<HubFileDiffResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_FILE_DIFF_BYTES)
 }
 
-#[derive(Deserialize)]
-struct VersionProbe {
-    hub_file_diff_version: u16,
-}
-
-#[derive(Debug)]
-pub enum FileDiffError {
-    Frame(FrameError),
-    UnsupportedVersion { found: u16 },
-}
-
-impl From<FrameError> for FileDiffError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
-impl std::fmt::Display for FileDiffError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Frame(error) => write!(formatter, "{error}"),
-            Self::UnsupportedVersion { found } => write!(
-                formatter,
-                "이 폰이 모르는 패치 판입니다 (기대 {HUB_FILE_DIFF_VERSION}, 받음 {found}). \
-                 컴퓨터와 폰 중 한쪽이 낡았습니다"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for FileDiffError {}
+const DOCUMENT: Document = Document {
+    name: "file changes",
+    field: "hub_file_diff_version",
+    version: HUB_FILE_DIFF_VERSION,
+    unreadable: "Could not read the file's changes",
+};
 
 #[cfg(test)]
 mod tests {
@@ -301,7 +266,7 @@ mod tests {
 
         assert!(matches!(
             read(&mut cursor),
-            Err(FileDiffError::UnsupportedVersion { found })
+            Err(DocumentError::UnsupportedVersion { found, .. })
                 if found == HUB_FILE_DIFF_VERSION + 1
         ));
     }
