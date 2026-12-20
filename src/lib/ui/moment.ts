@@ -2,6 +2,8 @@
 import { currentLang } from "@/lib/i18n";
 import { CLOCK, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
 
+export { daysBefore } from "@/lib/ui/clockMoment";
+
 /** `ms` formatted with `options`, which `shape` names. */
 export function formatMoment(
 	shape: string,

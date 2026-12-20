@@ -76,7 +76,7 @@ const view = createTalkView({
 	row: {
 		conversation: "cnv",
 		kind: "dm",
-		with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: "login-fix", ...(gone ? { gone: true as const } : {}) }],
+		with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: "login-fix", ...(gone ? { here: false } : {}) }],
 		newest: { seq, atMs: now, author: "agent", text: "", files: 0 },
 		unread: 1,
 		asking: 0,

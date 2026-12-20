@@ -53,3 +53,11 @@ export function isAgentProjectMoveReceipt(result, plan) {
     workspace?.workspaceId === target.workspaceId && workspace.projectId === target.projectId &&
     workspace.rootPath === target.rootPath;
 }
+
+/** Answers to a move's apply that came before anything stopped and leave
+ * only a new preview sure to move the agent: its source changed since the
+ * preview, was busy, or was kept by the stop, whose answer ends the plan
+ * (#2662). */
+const PLAN_ENDED = new Set(["agent_project_move_preview_stale", "agent_runtime_source_busy",
+  "agent_runtime_source_retained"]);
+export const endsAgentProjectMovePlan = (code) => PLAN_ENDED.has(code);

@@ -229,8 +229,10 @@ as an agent a schedule started, the command says so (`listed: false` in
 `dure runs show` prints who manages an agent now. The backend refuses
 the agent itself, a manager below it and a manager on another backend; a
 manager in another project is refused by the CLI when the app's Agent list names
-both. Its Run keeps the parent it was started with, which `dure wait
---children` and child result Messages follow.
+both. With `--backend SERVER`, a server's agent also goes under an agent of this
+computer (`agent_manager.servers.v1`): only this computer keeps that, and it
+only changes where the agent is listed. Its Run keeps the parent it was started
+with, which `dure wait --children` and child result Messages follow.
 
 ```sh
 dure run --worktree fix-12 "fix #12"
@@ -715,6 +717,9 @@ exact source, destination, conversation and credential reference, then use the r
 command with its `--move-plan` and `--confirm-restart`. Retain the exact plan and
 backend for retries. The shared runtime journal owns the workspace handoff; project
 files and original launch provenance are preserved. It does not migrate hosts.
+An apply refused before anything stopped because the source was busy, kept or
+changed since the preview reports `state: "refused"` and returns only
+`continuation.preview`: that plan is spent, so preview again.
 
 A live source requires a preview of its exact idle revision and output position.
 Any activity after preview refuses the move; preview again only after the source

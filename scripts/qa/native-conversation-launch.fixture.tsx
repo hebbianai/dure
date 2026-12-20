@@ -15,7 +15,7 @@ import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeL
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
-import { setLang } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
@@ -41,6 +41,8 @@ import "@/index.css";
 // the pane ran it, refused it and publishes what it says, in its
 // Conversation once the pane is free again (`refused`, `refused-narrow`),
 // and while it is still busy (`terminal-refused-busy`, `work-refused-busy`).
+// `menu` opens the model menu, which says a pick restarts the agent and
+// the conversation continues.
 const scene = new URLSearchParams(location.search).get("scene") ?? "few";
 const sessionId = "fixture-session";
 const workspaceId = "fixture-workspace";
@@ -342,3 +344,14 @@ if (workView) {
 createRoot(document.getElementById("root") as HTMLElement).render(
 	workView ? <Work /> : <Pane />,
 );
+if (scene === "menu") {
+	window.setTimeout(() => {
+		const trigger = document.querySelector<HTMLElement>(
+			`[role="combobox"][aria-label^="${t("agents.chat.modelLabel")}"]`,
+		);
+		trigger?.focus();
+		trigger?.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+		);
+	}, 300);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { TeamRecentRow } from "@/lib/team/client/recentAnswer";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { RecentSource } from "@/lib/team/recentConversations";
 import type { HomeRow } from "./homeProjection";
 import { agentWay, homeTalks, renderHomeTalks, TALKS_FOLD } from "./homeTalks";
@@ -7,7 +7,7 @@ import { t } from "./i18n";
 
 const NOW = new Date(2026, 11, 20, 14, 5).getTime();
 
-const row = (name: string, atMs: number, more: Partial<TeamRecentRow> = {}): TeamRecentRow => ({
+const row = (name: string, atMs: number, more: Partial<TeamRecentConversation> = {}): TeamRecentConversation => ({
 	conversation: `cnv-${name}`,
 	kind: "dm",
 	with: [{ principal: `prn-${name}`, kind: "agent", agentId: `agent-${name}`, name }],
@@ -17,7 +17,7 @@ const row = (name: string, atMs: number, more: Partial<TeamRecentRow> = {}): Tea
 	lastReadSeq: 1,
 	...more,
 });
-const source = (rows: TeamRecentRow[], more: Partial<RecentSource> = {}): RecentSource => ({
+const source = (rows: TeamRecentConversation[], more: Partial<RecentSource> = {}): RecentSource => ({
 	id: "hub-1",
 	label: "Laptop",
 	reachable: true,

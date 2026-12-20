@@ -312,7 +312,8 @@ pub(super) enum SubmittedInput {
     /// the program itself reported open (OSC 7501 `blocked`) or a provider's
     /// confirmation after its sign-in, answered by an ordinary Enter that
     /// submits no text the Host counted, as choosing an option does, or by a
-    /// character the dialog surely took (`DialogKey::MayAnswer`). The
+    /// character the dialog surely took (`DialogKey::MayAnswer`), as a
+    /// question the provider asks as it starts takes a digit. The
     /// answer may start no turn, so no provider report need follow it: the
     /// program reporting itself back at rest acknowledges it as well, and a
     /// confirmation's close does.
@@ -1366,16 +1367,20 @@ impl TerminalReplay {
     /// key after an answer, or text of more than one character, where the
     /// first may have answered and the rest reached the prompt. Text the
     /// person typed before the dialog opened stays theirs, and keys join it
-    /// as before.
+    /// as before. A question the provider asks as it starts has a rule of
+    /// its own (`start_question_takes`).
     fn key_the_dialog_takes(
         &self,
         edit: &ControllerDraftEdit,
         read: ProgramStatusRead,
     ) -> Option<DialogKey> {
-        if read != ProgramStatusRead::Settled
-            || !self.unsubmitted_controller_draft.is_empty()
-            || !self.dialog_awaits_its_answer()
-        {
+        if !self.unsubmitted_controller_draft.is_empty() {
+            return None;
+        }
+        if self.start_question_takes(edit) {
+            return Some(DialogKey::MayAnswer);
+        }
+        if read != ProgramStatusRead::Settled || !self.dialog_awaits_its_answer() {
             return None;
         }
         match edit {
@@ -1418,6 +1423,7 @@ impl TerminalReplay {
             }
         }
         if reports_turn {
+            self.past_start_question = true;
             match self.pending_controller_input.unacknowledged_submit() {
                 Some(SubmittedInput::DialogAnswer) => self.record_controller_write(),
                 Some(SubmittedInput::UncountedInDialog | SubmittedInput::Prompt) => {

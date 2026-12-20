@@ -1,5 +1,5 @@
 import { AtSign, Paperclip } from "lucide-react";
-import { broughtFiles } from "@/components/team/broughtFiles";
+import { broughtFiles } from "@/components/files/broughtFiles";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";

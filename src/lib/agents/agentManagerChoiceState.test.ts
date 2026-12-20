@@ -47,8 +47,9 @@ describe("chooseAgentManagers", () => {
 		expect(failures).toEqual([]);
 		// The manager itself is never put under itself.
 		expect(choose.mock.calls).toEqual([
-			["local", ["worker-1", "worker-2"], { agentId: "lead" }],
-			["remote-a", ["remote-worker"], { agentId: "lead" }],
+			["local", ["worker-1", "worker-2"], { agentId: "lead" }, false],
+			// The lead is this computer's, which a server knows nothing of.
+			["remote-a", ["remote-worker"], { agentId: "lead" }, true],
 		]);
 		for (const id of ["worker-1", "worker-2", "remote-worker"]) {
 			expect(choiceOf(id)).toEqual({ agentId: "lead" });
@@ -180,16 +181,12 @@ describe("chooseAgentManagers", () => {
 						.map((agentId) => [agentId, { managerChoice: recorded }]),
 				),
 				unread: new Set(),
-				choices: true,
 			}),
-			readRecordedRuns: async () => [],
 			record: (reported) =>
 				useStore.setState((state) => {
 					const agents = withReportedAgentManagerLinks(state.agents, reported);
 					return agents === state.agents ? state : { agents: [...agents] };
 				}),
-			choose: async () => undefined,
-			forget: () => undefined,
 			watch: () => () => undefined,
 			now: () => 0,
 			setInterval: () => 0 as unknown as ReturnType<typeof setInterval>,
@@ -238,6 +235,13 @@ describe("chooseAgentManagers", () => {
 		useStore.setState((state) => ({ agents: [...state.agents] }));
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(choiceOf("worker-1")).toEqual({ topLevel: true });
+
+		// So does one of an agent nobody had moved, which no answer undoes.
+		await chooseAgentManagers(["other"], { agentId: "lead" }, async () => {
+			throw new Error("refused");
+		});
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(choiceOf("other")).toBeUndefined();
 		stop();
 	});
 

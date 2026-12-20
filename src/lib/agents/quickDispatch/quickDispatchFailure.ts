@@ -2,11 +2,30 @@ import { HostBackendUnavailableError } from "@/lib/agents/hostBackendFailure";
 import { t } from "@/lib/i18n";
 import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
 
-/** A backend's code for a home without room for Claude's chat runtime. Its
- *  detail is one English line with the numbers, written by
- *  claude-runtime-provision.mjs. */
+/** A backend's code for a home without room for Claude's chat runtime. */
 const RUNTIME_NO_ROOM = "claude_conversation_runtime_no_room";
-const ROOM_NUMBERS = /needs (\d{1,6}) MB in this host's home, and (\d{1,6}) MB is free/;
+
+/** The sentences for a backend's codes whose detail is one English line,
+ *  written by claude-runtime-provision.mjs, and the facts to take from it. */
+const RUNTIME_SENTENCES: ReadonlyMap<string, { facts: RegExp; here: string; there: string }> = new Map([
+	[
+		RUNTIME_NO_ROOM,
+		{
+			facts: /needs (?<needed>\d{1,6}) MB in this host's home, and (?<free>\d{1,6}) MB is free/,
+			here: "agents.quickDispatch.claudeRoomHere",
+			there: "agents.quickDispatch.claudeRoom",
+		},
+	],
+	[
+		"claude_conversation_runtime_changed",
+		{
+			// Always a path with slashes: a backend runs only on Unix.
+			facts: /Delete the folder (?<folder>\/.+) on this host and start the chat again/,
+			here: "agents.quickDispatch.claudeChangedHere",
+			there: "agents.quickDispatch.claudeChanged",
+		},
+	],
+]);
 
 export const isRuntimeRoomRefusal = (code: string): boolean => code === RUNTIME_NO_ROOM;
 
@@ -61,7 +80,8 @@ const gaveNoAnswer = (codes: readonly unknown[]): boolean =>
 	codes.some((code) => dureBackendReachFailure({ code }) === "unreachable");
 
 /** What a person reads about a start that failed on `hostName` (null for this
- *  computer). A home without room is said so in numbers and nothing else. */
+ *  computer). A home without room, or a changed program of Claude's, is said
+ *  so in one sentence and nothing else. */
 export function quickDispatchFailureMessage(cause: unknown, hostName: string | null): string {
 	const message = cause instanceof Error ? cause.message : String(cause);
 	// It names the Host and the way out already (hostBackendFailure.ts).
@@ -74,12 +94,10 @@ export function quickDispatchFailureMessage(cause: unknown, hostName: string | n
 			? t("agents.quickDispatch.unreachableHere")
 			: t("agents.hostBackend.unreachable", { host: hostName });
 	}
-	if (!isRuntimeRoomRefusal(code)) return message;
+	const sentence = RUNTIME_SENTENCES.get(code);
 	const detail = (cause as { details?: { detail?: unknown } }).details?.detail;
-	if (typeof detail !== "string") return message;
-	const [, needed, free] = ROOM_NUMBERS.exec(detail) ?? [];
-	if (needed === undefined || free === undefined) return detail;
-	return hostName === null
-		? t("agents.quickDispatch.claudeRoomHere", { needed, free })
-		: t("agents.quickDispatch.claudeRoom", { needed, free, host: hostName });
+	if (sentence === undefined || typeof detail !== "string") return message;
+	const facts = sentence.facts.exec(detail)?.groups;
+	if (facts === undefined) return detail;
+	return hostName === null ? t(sentence.here, facts) : t(sentence.there, { ...facts, host: hostName });
 }

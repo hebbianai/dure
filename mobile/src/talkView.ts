@@ -17,7 +17,7 @@
 
 import "./talkView.css";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
-import type { TeamRecentRow } from "@/lib/team/client/recentAnswer";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { recentAgent } from "@/lib/team/recentConversations";
 import type { TeamMessage } from "@/lib/team/teamModel";
@@ -38,7 +38,7 @@ const PAGE = 50;
 
 export interface TalkViewOptions {
 	/** The conversation, as the list had it when it was opened. */
-	readonly row: TeamRecentRow;
+	readonly row: TeamRecentConversation;
 	/** What the person calls the computer that keeps it. */
 	readonly computer: string;
 	readonly query: (query: PersonalQuery) => Promise<PersonalOutcome>;
@@ -133,7 +133,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	const older = element("button", "agent-chat__older", t("agentChat.older"));
 	older.type = "button";
 	/** Stands for the composer where the agent takes no more messages. */
-	const closed = agent?.gone ? element("div", "chat__closed talk__closed") : undefined;
+	const closed = agent?.here === false ? element("div", "chat__closed talk__closed") : undefined;
 	const frame = createChatFrame({
 		className: "talk",
 		top: older,

@@ -1,12 +1,12 @@
 // The envelope a personal workspace's host answers in: what was asked for, or
 // why not. The desktop gets it from its backend, the phone from a computer.
 import { readHostRefusal, type TeamRefused } from "@/lib/team/client/contract";
-import { type HostDocument, record } from "@/lib/team/client/wireReaders";
+import { type Document, record } from "@/lib/team/client/wireReaders";
 
 /** What `read` makes of the document, or its refusal. */
 export function readHostDocument<T>(
 	answered: unknown,
-	read: (document: HostDocument) => T | TeamRefused,
+	read: (document: Document) => T | TeamRefused,
 ): T | TeamRefused {
 	const doc = record(answered);
 	if (!doc) return { refused: { reason: "unreadable" } };

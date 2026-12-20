@@ -223,12 +223,11 @@ describe("readShown", () => {
 
 		expect(recent(page)).toEqual({
 			answer: "recent",
-			organization: "org-1",
 			items: [
 				{
 					conversation: "cnv-1",
 					kind: "dm",
-					with: [{ principal: "prn-000004", kind: "agent", agentId: "agent-1", name: "Reviewer" }],
+					with: [agent],
 					newest,
 					unread: 2,
 					asking: 1,
@@ -240,9 +239,9 @@ describe("readShown", () => {
 
 		const { asking: _asking, ...before } = dm;
 		const gone = { ...before, with: [{ ...agent, here: false }] };
-		expect(recent({ organizationId: "org-1", items: [gone] })).toMatchObject({
-			items: [{ asking: 0, with: [{ agentId: "agent-1", gone: true }] }],
-		});
+		const { items } = recent({ organizationId: "org-1", items: [gone] }) as { items: object[] };
+		expect(items).toMatchObject([{ with: [{ agentId: "agent-1", here: false }] }]);
+		expect(items[0]).not.toHaveProperty("asking");
 	});
 
 	it("leaves out a conversation of a kind it has no words for, or without a newest message", () => {
@@ -251,7 +250,6 @@ describe("readShown", () => {
 		const items = [{ ...row, kind: "room" }, { ...row, newest: { ...newest, atMs: "soon" } }, { ...row, newest: { ...newest, atMs: 8.64e15 + 1 } }, { ...row, conversation: 3 }, 7];
 		expect(readHostAnswer({ answer: "recent", with: { organizationId: "org-1", items } }, () => "agent")).toEqual({
 			answer: "recent",
-			organization: "org-1",
 			items: [],
 		});
 	});

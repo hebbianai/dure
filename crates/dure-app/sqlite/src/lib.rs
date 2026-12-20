@@ -75,6 +75,7 @@ mod provider_recovery_usage;
 mod pull_request_events;
 mod records;
 mod remote_message_notices;
+mod remote_servers;
 mod schedule_occurrences;
 mod schedule_runs;
 mod schedule_schema;

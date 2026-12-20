@@ -32,7 +32,7 @@ function localDayStart(ms: number): number {
 }
 
 /** Whole local days from `ms`'s day back from `nowMs`'s day. */
-function daysBefore(ms: number, nowMs: number): number {
+export function daysBefore(ms: number, nowMs: number): number {
 	return Math.round((localDayStart(nowMs) - localDayStart(ms)) / DAY_MS);
 }
 

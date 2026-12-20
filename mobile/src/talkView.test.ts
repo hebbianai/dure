@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TeamRecentRow } from "@/lib/team/client/recentAnswer";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { t } from "./i18n";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "./personalCommands";
 import type { Draft } from "./personalKept";
@@ -8,7 +8,7 @@ import { createTalkView, type TalkController, type TalkViewOptions } from "./tal
 const AT = new Date(2026, 11, 20, 14, 5).getTime();
 const AGENT = "prn-agent";
 
-const row: TeamRecentRow = {
+const row: TeamRecentConversation = {
 	conversation: "cnv-1",
 	kind: "dm",
 	with: [{ principal: AGENT, kind: "agent", agentId: "agent-login", name: "login-fix" }],
@@ -378,7 +378,7 @@ describe("talkView", () => {
 	it("says how old the messages of a removed agent are, too", async () => {
 		query.mockRejectedValue(new Error("no route"));
 		open({
-			row: { ...row, with: [{ ...row.with[0], gone: true }] },
+			row: { ...row, with: [{ ...row.with[0], here: false }] },
 			kept: { readAtMs: AT, answer: { answer: "messages", with: { messages: [message(2, "Bye.")], more: false } } },
 		});
 		await settle();
@@ -392,7 +392,7 @@ describe("talkView", () => {
 		query.mockResolvedValue(
 			page([message(2, "Here.", { attachments: [{ id: "att-1", name: "report.pdf", mediaType: "application/pdf", bytes: 9 }] })]),
 		);
-		open({ row: { ...row, with: [{ ...row.with[0], gone: true }] } });
+		open({ row: { ...row, with: [{ ...row.with[0], here: false }] } });
 		await settle();
 		expect(host.querySelector(".chat__file-name")?.textContent).toBe("report.pdf");
 		expect(host.querySelector("textarea")).toBeNull();
