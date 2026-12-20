@@ -166,8 +166,16 @@ describe("a refused unknown key of a Host the app lists", () => {
 		expect(mocks.errorToast).toHaveBeenLastCalledWith(t("ssh.refusal.cardUnread"));
 	});
 
-	it("offers no card for a name no Host, or more than one, is filed under, nor outside the main window", async () => {
+	it("offers the card for one of several Hosts filed under the name, as the key belongs to the name", async () => {
 		useStore.setState({ sshHosts: [db, { ...db, id: "host-db-2", name: "DB again" }] });
+		render(<SshFailure error={TEXT}>{TEXT}</SshFailure>);
+		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
+		await act(async () => fireEvent.click(checkInDure() as HTMLElement));
+		expect(mocks.card).toHaveBeenCalledWith(db);
+	});
+
+	it("offers no card for a name no Host is filed under, nor outside the main window", async () => {
+		useStore.setState({ sshHosts: [] });
 		const { unmount } = render(<SshFailure error={TEXT}>{TEXT}</SshFailure>);
 		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
 		expect(checkInDure()).toBeNull();
