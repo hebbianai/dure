@@ -73,7 +73,9 @@ export function requestAgentCredentialTransition({
 				if (!(error instanceof DureAgentRuntimeSourceActiveError)) {
 					throw await accountSwitchFailure(agentId, targetCredentialId, error);
 				}
-				if (error.expectedSourceRevision !== undefined) {
+				// Only a busy session can be waited out; one the stop kept for
+				// another cause says so now (#2662).
+				if (error.sourceBusy && error.expectedSourceRevision !== undefined) {
 					const scheduled = await scheduleBusyAgentCredentialSwitch(
 						agentId,
 						targetCredentialId,

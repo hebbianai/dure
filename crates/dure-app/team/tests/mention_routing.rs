@@ -4,7 +4,8 @@ mod support;
 
 use dure_team::conversation::{DeliveryState, Visibility};
 use dure_team::home::{
-    AgentSettings, HomeRefusal, MentionPolicy, Observed, TurnCause, acting_for, start_child,
+    AgentSettings, HomeFacts, HomeRefusal, MentionPolicy, Observed, Turn, TurnCause, acting_for,
+    start_child,
 };
 use dure_team::host::{
     Acting, Answer, Change, Command, HostFacts, Query, Refusal, Reply, Settlement,
@@ -1310,6 +1311,28 @@ fn a_delivery_that_was_let_go_is_not_taken_when_it_is_sent_again() {
     }]);
     assert!(world.link("prn-mina").deliver(NOW).is_empty());
     assert_eq!(state_of(&world, seq), DeliveryState::Dropped);
+}
+
+/// A removed agent reads nothing again: what waited for it is dropped, and
+/// what was unread in its inbox no longer claims a turn of it.
+#[test]
+fn a_removed_agent_lets_go_of_what_claimed_its_turn() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    let zoe = support::world::member_row("r-design-zoe", "prn-zoe", "design");
+    world.host.policy_facts().add_row(zoe);
+    world.post("prn-theo", "design", None, "lead, a question", &[&lead]);
+    assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
+    let behind = world.post("prn-zoe", "design", None, "lead, another", &[&lead]);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    assert_eq!(state_of(&world, behind), DeliveryState::Held);
+
+    let moved = world.observe("prn-mina", "lead", &Observed::Removed);
+    assert_eq!(moved.dropped.len(), 1);
+    assert_eq!(state_of(&world, behind), DeliveryState::Dropped);
+    let turn = HomeFacts::turn(&world.mina_home, &agent("lead"));
+    assert!(matches!(turn, Turn::Idle { .. }), "{turn:?}");
 }
 
 /// What came behind an unread request, while the agent was gone, is next

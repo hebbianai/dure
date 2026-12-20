@@ -45,8 +45,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["terminal", "empty", "few", "many", "narrow", "pending", "pending-narrow", "work", "work-pending"],
-    about: "A terminal agent's pane seen as Chat, and the agent in the Work view: toolbar, Conversation and composer with the launch pills",
+    scenes: ["terminal", "empty", "few", "many", "narrow", "pending", "pending-narrow", "work", "work-pending", "work-elsewhere"],
+    about: "A terminal agent's pane seen as Chat, and the agent in the Work view: toolbar, Conversation and composer with the launch pills, or the way to its pane",
   },
   "pane-toolbar-responsive": {
     page: "scripts/qa/pane-toolbar-responsive.fixture.html",

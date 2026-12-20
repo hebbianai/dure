@@ -953,14 +953,22 @@ describe("deferred managed credential switch runtime", () => {
 	});
 });
 
-function sourceBusy(code = "agent_runtime_source_busy") {
+function sourceBusy(
+	code = "agent_runtime_source_busy",
+	details?: Record<string, unknown>,
+) {
 	return new DureAgentRuntimeSourceActiveError(
-		new DureBackendRequestError(code, "busy", {
-			schemaVersion: 1,
-			kind: "invalid",
+		new DureBackendRequestError(
 			code,
-			message: "busy",
-		} as never),
+			"busy",
+			{
+				schemaVersion: 1,
+				kind: "invalid",
+				code,
+				message: "busy",
+			} as never,
+			details,
+		),
 		7,
 	);
 }
@@ -1017,6 +1025,26 @@ describe("shared account picker with the deferred runtime service", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(mocks.switchRuntime).toHaveBeenCalledTimes(2);
 		vi.useRealTimers();
+		resolveRevisionedSwitch();
+		pushSessionRuntime(turnCompletedIdle("14"));
+		await expectRevisionedCompletion();
+		expect(mocks.switchRuntime).toHaveBeenCalledTimes(3);
+	});
+
+	it("waits for the next completed turn when the stop kept a busy session", async () => {
+		await pickBusyAccount();
+		mocks.switchRuntime.mockRejectedValueOnce(
+			sourceBusy("agent_runtime_source_retained", {
+				reasonCode: "agent_working",
+			}),
+		);
+		installWatch();
+		pushSessionRuntime(turnCompletedIdle("13"));
+		await vi.waitFor(() =>
+			expect(pendingSwitch()?.baselineRuntimeRevision).toBe("13"),
+		);
+		expect(pendingSwitch()?.lastError).toBeUndefined();
+		expect(mocks.switchRuntime).toHaveBeenCalledTimes(2);
 		resolveRevisionedSwitch();
 		pushSessionRuntime(turnCompletedIdle("14"));
 		await expectRevisionedCompletion();

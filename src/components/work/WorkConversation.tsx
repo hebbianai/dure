@@ -34,6 +34,7 @@ import {
 	type NativeConversationRecordV1,
 	nativeConversationRecord,
 } from "@/lib/agents/nativeConversationView";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
@@ -50,11 +51,15 @@ import type { Agent } from "@/types";
 export function WorkConversation({
 	agent,
 	paneId,
+	launchPaneId = paneId,
 	onOpenLargeWindow,
 }: {
 	agent: Agent;
 	/** The agent's pane in a Space of this window; absent when it has none. */
 	paneId?: string;
+	/** The agent's pane whose launch pills the composer offers: `paneId`, or
+	 * a hidden pane, which stays mounted and keeps publishing them. */
+	launchPaneId?: string;
 	/** Absent when the agent has no large window. */
 	onOpenLargeWindow?: () => void;
 }) {
@@ -71,6 +76,7 @@ export function WorkConversation({
 				<WorkNativeConversation
 					agent={agent}
 					paneId={paneId}
+					launchPaneId={launchPaneId}
 					onOpenLargeWindow={onOpenLargeWindow}
 				/>
 			)}
@@ -133,10 +139,12 @@ function WorkChatConversation({
 function WorkNativeConversation({
 	agent,
 	paneId,
+	launchPaneId,
 	onOpenLargeWindow,
 }: {
 	agent: Agent;
 	paneId?: string;
+	launchPaneId?: string;
 	onOpenLargeWindow?: () => void;
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
@@ -152,7 +160,7 @@ function WorkNativeConversation({
 	const record = nativeConversationRecord(agent, runtime, state);
 	// The model, effort and permissions of the pane that owns the agent's
 	// runtime, while that pane is in this window: every pick runs there.
-	const launchSelection = useAgentPaneLaunchSelection(paneId);
+	const launchSelection = useAgentPaneLaunchSelection(launchPaneId);
 	// A signed-out provider takes no prompt: the composer's place says what
 	// holds it, in the words its phone card uses.
 	const held =
@@ -199,7 +207,8 @@ function WorkNativeTranscript({
 	/** In the composer's place while the provider takes no prompt. */
 	held?: ReactNode;
 	paneId?: string;
-	/** The launch pills of the agent's pane, which runs every pick. */
+	/** The launch pills of the agent's pane, which runs every pick. Without
+	 * them the composer offers the way to that pane. */
 	launchSelection?: AgentLaunchSelectionSurface;
 	onOpenLargeWindow?: () => void;
 }) {
@@ -266,6 +275,7 @@ function WorkNativeTranscript({
 					chat={chat}
 					paneId={paneId}
 					launchSelection={launchSelection}
+					onOpenLaunchPane={() => revealAgent(agent.id)}
 					onContinueInTerminal={onOpenLargeWindow}
 				/>
 			) : (

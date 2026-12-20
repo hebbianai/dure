@@ -2231,6 +2231,7 @@ pub fn run() {
     let builder = builder.plugin(team::commands::plugin());
     let builder = presented_media::configure(builder);
     let builder = full_window::configure(builder);
+    let builder = server::launch_queries::configure(builder);
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         mobile_simulator::live::close_window(webview.label());
@@ -2341,6 +2342,7 @@ pub fn run() {
             hub::commands::hub_file_diff_result,
             hub::commands::hub_remote_file_diff,
             remote_login::remote_login_posture,
+            server::launch_queries::cli_publish_launch_answers,
             server::cli_request_claim,
             server::cli_request_begin_decision,
             server::cli_request_complete,

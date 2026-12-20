@@ -295,6 +295,40 @@ describe("durable Run commands", () => {
     expect(text.split("\n").filter((line) => line.includes(f.entry.agentId)))
       .toEqual([expect.stringMatching(/^Publish once it completed: dure hmux rehost publish /u)]);
   });
+  it("restarts a running Agent between turns, and says how to restart it now while it works", async () => {
+    const f = fixture();
+    const hmux = fakeHmuxJournal();
+    const capabilities = ["agent_runtime.hibernate", "agent_runtime.hibernate.wake_after_stop.v1"];
+    const backend = { profile: { ...f.backend.profile, expected: { capabilities } } };
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime, backend: { capabilities } };
+      if (request.operation === "agent_runtime.hibernate") {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_source_busy", reasonCode: "agent_working" } });
+      }
+      throw new Error(`Unexpected operation: ${request.operation}`);
+    });
+    const resume = (confirmRestart) => collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["resume", f.entry.name], ...(confirmRestart ? { confirmRestart } : {}) },
+      command: "hmux", run: hmux.run });
+    const preview = await resume(false);
+    expect(preview.recovery.continuation).toMatchObject({ kind: "runtime_update", expectedSourceRevision: 1 });
+    expect(formatRunsCommand(preview)).toContain(`Restart between turns: dure runs resume ${f.entry.name} --confirm-restart`);
+    const refused = await resume(true);
+    expect(refused).toMatchObject({ ok: false, recovery: { state: "refused", publication: "unchanged",
+      error: { remoteCode: "agent_runtime_source_busy", reasonCode: "agent_working" } } });
+    expect(runsCommandExitCode(refused)).toBe(2);
+    expect(f.requestBackend.mock.calls.filter(([, request]) => request.operation === "agent_runtime.hibernate")
+      .map(([, request]) => request.body)).toEqual([
+      { schemaVersion: 1, agentId: f.entry.agentId, expectedSourceRevision: 1, wakeAfterStop: true }]);
+    const text = formatRunsCommand(refused);
+    expect(text).toContain("Dure didn't restart this Agent, and nothing waits to try again.");
+    expect(text).toMatch(/^Restart now, stopping its current step: dure hmux rehost start /mu);
+    expect(text).toMatch(/^Then publish its new session: dure hmux rehost publish /mu);
+    expect(text).not.toContain("Retry after checking status");
+    expect(hmux.calls.map(([subcommand]) => subcommand)).not.toContain("managed-rehost-start");
+  });
   it("does not report a restart as finished while Hmux still applies the confirmed rehost", async () => {
     const f = fixture();
     const source = f.runtime.receipt.authority.authority;
@@ -615,7 +649,7 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
     it("keeps asking a running Host for its own conversation", async () => {
       const f = rebootFixture({ health: "healthy" });
       const preview = await f.resume(false);
-      expect(preview.recovery.continuation.sourceHost).toBeUndefined();
+      expect(preview.recovery.continuation.sourceHost).toBe("running");
       await f.resume(true);
       expect(f.started[0]).not.toContain("--require-host-absent");
       expect(f.started[0]).not.toContain("--expected-conversation");
