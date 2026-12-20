@@ -859,6 +859,10 @@ fn zero_rejections(value: &u32) -> bool {
     *value == 0
 }
 
+/// The journal revision of a transition that went from admitted through a
+/// stopped source and a started target to committed, with nothing repaired.
+const COMPLETED_JOURNAL_REVISION: i64 = 4;
+
 impl AgentRuntimeTransitionRecordV1 {
     pub fn admitted(intent: AgentRuntimeTransitionIntentV1) -> Result<Self, DomainStoreErrorV1> {
         Self::admitted_with_activation(intent, None)
@@ -897,8 +901,10 @@ impl AgentRuntimeTransitionRecordV1 {
 
     /// Records a change of the turn settings that the source's own runtime
     /// took without a restart ([`AgentRuntimeTransitionIntentV1::changes_only_turn_settings`]):
-    /// one journal step, written committed, whose target is the source
-    /// runtime itself. The store moves the selection in the same transaction.
+    /// written in one step, committed, with the source runtime itself as its
+    /// target. It carries the journal revision of a transition completed
+    /// without repair, so every backend, an older one too, reads it as one.
+    /// The store moves the selection in the same transaction.
     pub fn committed_in_place(
         intent: AgentRuntimeTransitionIntentV1,
     ) -> Result<Self, DomainStoreErrorV1> {
@@ -918,7 +924,7 @@ impl AgentRuntimeTransitionRecordV1 {
             last_repair_operation_id: None,
             predecessor_operation_id: None,
             superseded_by_operation_id: None,
-            journal_revision: 1,
+            journal_revision: COMPLETED_JOURNAL_REVISION,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
             updated_at_ms: requested_at_ms,
@@ -932,7 +938,7 @@ impl AgentRuntimeTransitionRecordV1 {
     /// source.
     pub fn is_committed_in_place(&self) -> bool {
         self.state == AgentRuntimeTransitionStateV1::Committed
-            && self.journal_revision == 1
+            && self.journal_revision == COMPLETED_JOURNAL_REVISION
             && self.target_authority.as_ref() == Some(&self.intent.source_authority)
             && self.intent.changes_only_turn_settings()
             && self.deferred_target.is_none()
@@ -2212,14 +2218,17 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_turn_settings_commits_in_place_in_one_step() {
+    fn a_change_of_turn_settings_commits_in_place_as_a_completed_transition() {
         let change = turn_settings_intent();
         assert!(change.changes_only_turn_settings());
 
         let record = AgentRuntimeTransitionRecordV1::committed_in_place(change.clone()).unwrap();
 
         assert_eq!(record.state, AgentRuntimeTransitionStateV1::Committed);
-        assert_eq!(record.journal_revision, 1);
+        // What an older backend's history check asks of a completed
+        // transition: it reads this one as such.
+        assert_eq!(record.journal_revision, 4);
+        assert!(record.last_repair_operation_id.is_none());
         assert_eq!(
             record.target_authority.as_ref(),
             Some(&change.source_authority)
@@ -2290,7 +2299,7 @@ mod tests {
     }
 
     #[test]
-    fn a_one_step_commit_on_another_runtime_is_no_transition_history() {
+    fn a_completed_transition_to_another_runtime_is_not_in_place() {
         let mut elsewhere =
             AgentRuntimeTransitionRecordV1::committed_in_place(turn_settings_intent()).unwrap();
         let Some(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) =
@@ -2300,13 +2309,8 @@ mod tests {
         };
         binding.binding_revision = 2;
 
-        assert!(matches!(
-            elsewhere.validate(),
-            Err(DomainStoreErrorV1::InvalidRecord {
-                field: "journalRevision",
-                ..
-            })
-        ));
+        elsewhere.validate().unwrap();
+        assert!(!elsewhere.is_committed_in_place());
     }
 
     #[test]

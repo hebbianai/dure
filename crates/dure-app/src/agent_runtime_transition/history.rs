@@ -1,18 +1,6 @@
 use super::*;
 
 pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), DomainStoreErrorV1> {
-    // A change of turn settings that its source runtime took in place is the
-    // one history of a single step, written committed.
-    if record.state == AgentRuntimeTransitionStateV1::Committed && record.journal_revision == 1 {
-        return if record.is_committed_in_place() {
-            Ok(())
-        } else {
-            Err(invalid(
-                "journalRevision",
-                "does not match the transition history",
-            ))
-        };
-    }
     let successor = record.predecessor_operation_id.is_some();
     let wake_revision = i64::from(matches!(
         record.deferred_target,
