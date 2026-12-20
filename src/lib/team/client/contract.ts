@@ -10,6 +10,8 @@ import type {
 	ConversationId,
 	OrganizationId,
 	PrincipalId,
+	TeamAnswers,
+	TeamAsk,
 	TeamAttachment,
 	TeamConversation,
 	TeamListedConversation,
@@ -22,7 +24,9 @@ import type {
 	TeamOwnChange,
 	TeamNotice,
 	TeamNotificationPref,
+	TeamParty,
 	TeamPrincipal,
+	TeamRecentConversation,
 	TeamRestored,
 	TeamRole,
 	TeamSignedAgain,
@@ -33,6 +37,12 @@ import type {
  * just before or after a sequence number. */
 export type TeamRange = "latest" | { before: number } | { after: number };
 
+/** A place in the list of newest conversations. */
+export interface TeamRecentPlace {
+	atMs: number;
+	conversation: ConversationId;
+}
+
 /** What a resource is, as the policy names it. */
 interface TeamResourceRef {
 	scope: { in: "organization"; id: OrganizationId };
@@ -42,6 +52,9 @@ interface TeamResourceRef {
 
 export type TeamQuery =
 	| { read: "conversations"; after?: ConversationId; limit: number }
+	/** The conversations with the newest messages, newest first. A host
+	 * offers it with `conversations.recent.v1`. */
+	| { read: "recent"; kinds: readonly TeamConversation["kind"][]; after?: TeamRecentPlace; limit: number }
 	| { read: "timeline"; conversation: ConversationId; range: TeamRange; limit: number }
 	| {
 			read: "thread";
@@ -186,6 +199,8 @@ export type TeamAnswer =
 			 * this time: a later list read does. */
 			unasked?: number;
 	  }
+	/** A page of the newest conversations; `next` while more may follow. */
+	| { answer: "recent"; items: readonly TeamRecentConversation[]; next?: TeamRecentPlace }
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
 	| {
@@ -282,6 +297,27 @@ function readNotDelivered(value: unknown): TeamNotDelivered | undefined {
 	};
 }
 
+const ASK_STATES: ReadonlySet<string> = new Set(["open", "answered", "withdrawn", "passed"]);
+
+function readAsk(value: unknown): TeamAsk | undefined {
+	const doc = record(value);
+	if (!doc) return undefined;
+	return {
+		...(doc.response === undefined ? {} : { response: doc.response }),
+		state: text(doc.state) && ASK_STATES.has(doc.state) ? (doc.state as TeamAsk["state"]) : "unknown",
+		...(count(doc.settledBy) ? { settledBy: doc.settledBy } : {}),
+		...(moment(doc.settledAtMs) ? { settledAtMs: doc.settledAtMs } : {}),
+		...(text(doc.otherwise) ? { otherwise: doc.otherwise } : {}),
+		...(moment(doc.byMs) ? { byMs: doc.byMs } : {}),
+	};
+}
+
+function readAnswers(value: unknown): TeamAnswers | undefined {
+	const doc = record(value);
+	if (!doc || !count(doc.seq)) return undefined;
+	return { seq: doc.seq, ...(doc.value === undefined ? {} : { value: doc.value }) };
+}
+
 function readMessage(value: unknown): TeamMessage | undefined {
 	const doc = record(value);
 	if (
@@ -298,6 +334,8 @@ function readMessage(value: unknown): TeamMessage | undefined {
 	const reactions = each(doc.reactions, readReaction);
 	const attachments = each(doc.attachments, readAttachment);
 	const notDelivered = each(doc.notDelivered, readNotDelivered);
+	const ask = readAsk(doc.ask);
+	const answers = readAnswers(doc.answers);
 	return {
 		id: doc.id,
 		conversation: doc.conversation,
@@ -315,7 +353,52 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		...(reactions.length ? { reactions } : {}),
 		...(attachments.length ? { attachments } : {}),
 		...(notDelivered.length ? { notDelivered } : {}),
+		...(ask ? { ask } : {}),
+		...(answers ? { answers } : {}),
 	};
+}
+
+function readParty(value: unknown): TeamParty | undefined {
+	const doc = record(value);
+	if (!doc || !text(doc.principal)) return undefined;
+	return {
+		principal: doc.principal,
+		kind: doc.kind === "person" || doc.kind === "agent" ? doc.kind : "unknown",
+		...(text(doc.agentId) ? { agentId: doc.agentId } : {}),
+		...(text(doc.name) ? { name: doc.name } : {}),
+		...(typeof doc.here === "boolean" ? { here: doc.here } : {}),
+	};
+}
+
+/** A row of the newest conversations; none for a kind this build does not
+ * know, which it could not show. */
+function readRecent(value: unknown): TeamRecentConversation | undefined {
+	const doc = record(value);
+	const newest = record(doc?.newest);
+	if (!doc || !text(doc.conversation) || (doc.kind !== "channel" && doc.kind !== "dm")) return undefined;
+	if (!newest || !count(newest.seq) || !moment(newest.atMs) || !text(newest.author)) return undefined;
+	return {
+		conversation: doc.conversation,
+		kind: doc.kind,
+		with: each(doc.with, readParty),
+		newest: {
+			seq: newest.seq,
+			atMs: newest.atMs,
+			author: newest.author,
+			text: text(newest.text) ? newest.text : "",
+			files: count(newest.files) ? newest.files : 0,
+		},
+		unread: count(doc.unread) ? doc.unread : 0,
+		lastReadSeq: count(doc.lastReadSeq) ? doc.lastReadSeq : 0,
+		...(count(doc.asking) ? { asking: doc.asking } : {}),
+	};
+}
+
+function readRecentPlace(value: unknown): TeamRecentPlace | undefined {
+	const doc = record(value);
+	return doc && moment(doc.atMs) && text(doc.conversation)
+		? { atMs: doc.atMs, conversation: doc.conversation }
+		: undefined;
 }
 
 const LEVELS: ReadonlySet<string> = new Set(["all", "mentions", "none"]);
@@ -467,7 +550,16 @@ function readShownMessage(value: unknown): TeamMessage | undefined {
 	const shownAs = record(value)?.shownAs;
 	if (!message) return undefined;
 	if (shownAs === "removed")
-		return { ...message, body: "", mentions: [], reactions: [], attachments: [], shownAs };
+		return {
+			...message,
+			body: "",
+			mentions: [],
+			reactions: [],
+			attachments: [],
+			ask: undefined,
+			answers: undefined,
+			shownAs,
+		};
 	return shownAs === "signed" || shownAs === "agent" ? { ...message, shownAs } : undefined;
 }
 
@@ -521,6 +613,11 @@ function readAnswer(
 				...(unchecked.length ? { unchecked } : {}),
 				...(count(body.unasked) && body.unasked > 0 ? { unasked: body.unasked } : {}),
 			};
+		}
+		case "recent": {
+			if (!body) return UNREADABLE;
+			const next = readRecentPlace(body.next);
+			return { answer: "recent", items: each(body.items, readRecent), ...(next ? { next } : {}) };
 		}
 		case "messages": {
 			if (!body) return UNREADABLE;

@@ -28,7 +28,9 @@ export interface PersonalCalls {
 	/** What was logged after `cursor`, or from now on without one: the
 	 * backend waits a few seconds for something before it answers. */
 	watch(cursor: string | undefined, limit: number): Promise<unknown>;
-	agents(asked: { agents: readonly string[]; principals: readonly PrincipalId[] }): Promise<unknown>;
+	/** Which of these agents are in, by their ids on the backend. Absent
+	 * where that is not asked: only those known by their principal are in. */
+	agents?(asked: { agents: readonly string[]; principals: readonly PrincipalId[] }): Promise<unknown>;
 }
 
 /** Which workspace it is, as the backend's status says. */
@@ -42,6 +44,8 @@ export interface PersonalWorkspaceFacts {
 export interface KnownAgent {
 	id: string;
 	name: string;
+	/** Who it is in the workspace, where that is known without asking. */
+	principal?: PrincipalId;
 	provider?: TeamAgent["provider"];
 	state?: TeamAgent["state"];
 }
@@ -158,17 +162,16 @@ export function createPersonalTeamClient(
 	 * this app gives them. One the app no longer knows is not listed. */
 	const people = async (): Promise<TeamAnswer | TeamRefused> => {
 		const known = options.known();
-		const ids = known.map((agent) => agent.id);
+		const found = known.flatMap(({ id, principal }) => (principal === undefined ? [] : [{ agentId: id, principal }]));
+		const { agents: ask } = calls;
+		const ids = ask ? known.filter(({ principal }) => principal === undefined).map(({ id }) => id) : [];
 		// Asked in pages: this app may hold more agents than one asks about.
-		const found: { agentId: string; principal: PrincipalId }[] = [];
-		let at = 0;
-		do {
+		for (let at = 0; ask && at < ids.length; at += MOST_ASKED) {
 			const agents = ids.slice(at, at + MOST_ASKED);
-			const page = await reached(() => calls.agents({ agents, principals: [] }), readFound);
+			const page = await reached(() => ask({ agents, principals: [] }), readFound);
 			if ("refused" in page) return page;
 			found.push(...page);
-			at += MOST_ASKED;
-		} while (at < ids.length);
+		}
 		const byId = new Map(known.map((agent) => [agent.id, agent]));
 		const agents = found.flatMap(({ agentId, principal }) => {
 			const agent = byId.get(agentId);
