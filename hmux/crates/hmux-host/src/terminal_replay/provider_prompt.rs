@@ -48,6 +48,7 @@
 //!
 //! A gate such as the sign-in is never left this way: only the provider's
 //! report that it moved past it ends it.
+use super::agent_runtime::ControllerDraftEdit;
 use super::approval_dialog;
 use super::line_reading::RowCell;
 use super::reported_prompt::{PromptRequest, ReportedPrompt};
@@ -403,6 +404,31 @@ impl TerminalReplay {
     #[must_use]
     pub fn has_open_provider_prompt(&self) -> bool {
         self.provider_prompt.is_open() && self.reported_prompt().is_some()
+    }
+
+    /// Whether a question the provider asks as it starts takes the key folded
+    /// as `edit`: Codex's about hooks nobody approved, which takes an
+    /// option's number. The program reports no status the Host reads there,
+    /// so only the provider's report tells of the question. It takes the
+    /// digit as long as no key before that may have answered it
+    /// (`past_start_question`): after one, Codex may show its line already.
+    /// Codex 0.179 also shows a line while it starts, so a single digit typed
+    /// there between the report and the question counts as its answer too.
+    /// Any other key stays the line's: a letter is no option, and what reads
+    /// as an arrow may be an Enter the terminal encoded. A question of a
+    /// later turn can take text or stand beside another line, as Codex's
+    /// `/side` chat does, and a sign-in can stand beside the provider's own
+    /// prompt.
+    pub(super) fn start_question_takes(&self, edit: &ControllerDraftEdit) -> bool {
+        let ControllerDraftEdit::Inserted(text) = edit else {
+            return false;
+        };
+        text.single_character()
+            .is_some_and(|key| key.starts_with(|key: char| key.is_ascii_digit()))
+            && !self.past_start_question
+            && self.has_open_provider_prompt()
+            && self.agent_startup_gate().is_none()
+            && self.program_state().is_none()
     }
 
     /// Whether `key` typed now answers the raised prompt: its dialog takes

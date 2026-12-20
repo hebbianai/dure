@@ -5,12 +5,12 @@ import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalState
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
 import { HOLD_MS } from "./holdDrag";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
 import type { HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
 import type { RemoteSession } from "./sessions";
-import { HELP_URL } from "./openExternal";
+import { HELP_URL, privacyPolicyUrl } from "./openExternal";
 import { phoneUpdateSource } from "./appStore";
 import { HOLD_DELAY_MS } from "./pressHold";
 import { sshKeyStorageNotice } from "./sshKeyNotice";
@@ -4698,6 +4698,18 @@ describe("홈 화면", () => {
       true,
     );
     expect(openedUrls[0]).toContain(encodeURIComponent(packageMetadata.version));
+    expect(root.querySelector(".settings")).not.toBeNull();
+  });
+
+  it("the Privacy policy row opens the policy in the system browser, in the app's language", async () => {
+    const root = await launch();
+    pick(root, ".home__settings").click();
+    await settle();
+
+    settingsRow(root, "privacy-policy").click();
+    await settle();
+
+    expect(openedUrls).toEqual([privacyPolicyUrl(currentLanguage())]);
     expect(root.querySelector(".settings")).not.toBeNull();
   });
 
