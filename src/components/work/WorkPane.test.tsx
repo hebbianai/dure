@@ -517,6 +517,61 @@ describe("Work list", () => {
 		);
 	});
 
+	it("groups a repository's agents from every computer, and names the server on its rows", () => {
+		const repositoryKey = "git.example.com/owner/app";
+		const [app, api] = useStore.getState().projects;
+		useStore.setState({
+			projects: [
+				{ ...app, repositoryKey },
+				// The same name is not the same repository.
+				{ ...api, name: "app" },
+				{
+					...app,
+					id: "p-server",
+					path: "/srv/app",
+					kind: "ssh",
+					sshHostId: "h1",
+					repositoryKey,
+				},
+			],
+			sshHosts: [
+				{
+					id: "h1",
+					name: "Build server",
+					host: "build.example.com",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
+			agents: [...agents, agent("on-server", "p-server", undefined, "ssh")],
+			sessionActivity: {
+				"s-solo": { text: "Check the API", at: Date.now() },
+				"s-on-server": { text: "Build it", at: Date.now() },
+			},
+		});
+		render(<WorkPane />);
+		const [shared, namesake] = screen.getAllByRole("region", { name: "app" });
+		const runsOn = t("agents.row.runsOn", { location: "Build server" });
+		expect(rowWords("on-server", shared)).toContain(runsOn);
+		expect(rowWords("coordinator", shared).join(" ")).not.toContain(
+			"Build server",
+		);
+		expect(rowWords("solo", namesake).join(" ")).not.toContain("Build server");
+		// Alone on its server, the repository needs no computer named.
+		act(() =>
+			useStore.setState((state) => ({
+				projects: state.projects.map((project) =>
+					project.id === "p-app"
+						? { ...project, repositoryKey: undefined }
+						: project,
+				),
+			})),
+		);
+		expect(rowWords("on-server")).not.toContain(runsOn);
+		act(() => useStore.setState({ sshHosts: [] }));
+	});
+
 	it("moves the selection with the arrow keys and selects only", () => {
 		render(<WorkPane />);
 		const before = useStore.getState();

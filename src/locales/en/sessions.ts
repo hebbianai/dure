@@ -87,8 +87,6 @@ export const sessionsEnglishTranslations: Record<string, string> = {
 	"sessions.launch.recoveryRefused": "Recovery was refused, so no new pane was created. The source session is unchanged. Refresh Recent Sessions and try again, or inspect diagnostics in Session Recovery. Reason: {reason}",
 	"sessions.list.searchEmpty": "No work sessions match your search",
 	"sessions.list.searchPlaceholder": "Search session name, ID, or folder",
-	"sessions.list.showAll": "Show all",
-	"sessions.list.truncated": "Showing the first {shown}; narrow with search ({total} total).",
 	"sessions.placement.desktopNewPane": "{desktop} · new pane",
 	"sessions.placement.opensIn": "Opens in",
 	"sessions.placement.thisDesktop": "This desktop",

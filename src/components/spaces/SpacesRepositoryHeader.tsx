@@ -16,7 +16,6 @@
 import { message as messageDialog } from "@tauri-apps/plugin-dialog";
 import { Folder, FolderOpen, Info, Pin, PinOff, Trash2 } from "lucide-react";
 import {
-	type ComponentType,
 	memo,
 	type ReactNode,
 	useCallback,
@@ -30,11 +29,12 @@ import {
 	SpacesAttentionRollup,
 	type SpacesGroupLevel,
 } from "@/components/spaces/SpacesGroupHeader";
+import { RepositoryPlaceLabel } from "@/components/spaces/RepositoryPlaceLabel";
 import { SpacesRepositoryActions } from "@/components/spaces/SpacesRepositoryActions";
 import { ProjectInfoDialog } from "@/components/spaces/ProjectInfoDialog";
 import {
 	readActiveDesktopId,
-	useProjectPin,
+	useRepositoryPin,
 } from "@/components/spaces/useSpacesPaneState";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -42,6 +42,9 @@ import {
 	ContextMenuContent,
 	ContextMenuItem,
 	ContextMenuSeparator,
+	ContextMenuSub,
+	ContextMenuSubContent,
+	ContextMenuSubTrigger,
 	ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
@@ -60,9 +63,10 @@ import {
 	type ProjectRemovalPlan,
 } from "@/lib/agents/resourceLifecycle";
 import { t } from "@/lib/i18n";
+import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import {
 	type RepositoryQuickAddTarget,
-	repositoryQuickAddTarget,
+	repositoryQuickAddTargets,
 } from "@/lib/spaces/repositoryQuickAdd";
 import {
 	type SpaceRepositoryGroup as RepositoryGroup,
@@ -143,11 +147,11 @@ export const SpacesRepositoryHeader = memo(function SpacesRepositoryHeader({
 	onAddRepositoryAgent,
 	onAddRepositoryAgentWithOptions,
 }: SpacesRepositoryHeaderProps) {
-	// Where a new session on this repository starts: the registered project
-	// record when there is one, otherwise an open pane's cwd. A head row that
-	// only names the repository has no such place.
-	const quickAddTarget = useMemo(
-		() => (quickAdd ? repositoryQuickAddTarget(group, projects) : undefined),
+	// Where a new session on this repository starts: its registered copies when
+	// there are any, otherwise an open pane's cwd. A head row that only names
+	// the repository has no such place.
+	const quickAddTargets = useMemo(
+		() => (quickAdd ? repositoryQuickAddTargets(group, projects) : []),
 		[quickAdd, group, projects],
 	);
 	// The desktop comes from where this group is rendered — or, for a group
@@ -182,16 +186,12 @@ export const SpacesRepositoryHeader = memo(function SpacesRepositoryHeader({
 	// quick-add rail). Removal confirms in a dialog (see removalDialog) with the
 	// exact plan the location manager uses, so the two entries cannot drift:
 	// the same question, the same agents warning, the same "stays on disk" line.
-	const project = useMemo(
-		() =>
-			group.projectId
-				? projects.find((candidate) => candidate.id === group.projectId)
-				: undefined,
-		[group.projectId, projects],
-	);
-	const menuProject = quickAdd === false ? undefined : project;
-	const { pinned, togglePin } = useProjectPin(menuProject?.id);
-	const [showProjectInfo, setShowProjectInfo] = useState(false);
+	// The pin is the repository's; info and removal are about one copy of it.
+	const copies = quickAdd
+		? projectIndexFor(projects).copiesOf(group.projectId ?? "")
+		: [];
+	const { pinned, togglePin } = useRepositoryPin(copies);
+	const [infoProject, setInfoProject] = useState<Project | null>(null);
 	const headingButton = useRef<HTMLButtonElement>(null);
 	const [confirming, setConfirming] = useState<ProjectRemovalPlan | null>(null);
 	const [removing, setRemoving] = useState(false);
@@ -209,42 +209,33 @@ export const SpacesRepositoryHeader = memo(function SpacesRepositoryHeader({
 			setRemoving(false);
 		}
 	}, []);
-	const projectMenuItems = (
-		Item: ComponentType<{
-			variant?: "default" | "destructive";
-			onSelect?: (event: Event) => void;
-			children?: ReactNode;
-		}>,
-		Separator: ComponentType<{ className?: string }>,
-	) =>
-		menuProject ? (
-			<>
-				<Item onSelect={() => setShowProjectInfo(true)}>
-					<Info className="size-3.5" />
-					<span className="text-xs">{t("spaces.projectInfo.title")}</span>
-				</Item>
-				<Item onSelect={() => togglePin(menuProject.id)}>
-					{pinned ? (
-						<PinOff className="size-3.5" />
-					) : (
-						<Pin className="size-3.5" />
-					)}
-					<span className="text-xs">
-						{t(pinned ? "spaces.locations.unpin" : "spaces.locations.pinToTop")}
-					</span>
-				</Item>
-				<Separator />
-				{/* Danger colour is for destructive actions only (SOUL §5); the
-				    confirmation that follows is the removal dialog below. */}
-				<Item
-					variant="destructive"
-					onSelect={() => setConfirming(planProjectRemoval(menuProject.id))}
-				>
-					<Trash2 className="size-3.5" />
-					<span className="text-xs">{t("spaces.locations.remove")}</span>
-				</Item>
-			</>
-		) : null;
+	const pinItem = (
+		<ContextMenuItem onSelect={togglePin}>
+			{pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
+			<span className="text-xs">
+				{t(pinned ? "spaces.locations.unpin" : "spaces.locations.pinToTop")}
+			</span>
+		</ContextMenuItem>
+	);
+	const copyItems = (copy: Project, between?: ReactNode) => (
+		<>
+			<ContextMenuItem onSelect={() => setInfoProject(copy)}>
+				<Info className="size-3.5" />
+				<span className="text-xs">{t("spaces.projectInfo.title")}</span>
+			</ContextMenuItem>
+			{between}
+			<ContextMenuSeparator />
+			{/* Danger colour is for destructive actions only (SOUL §5); the
+			    confirmation that follows is the removal dialog below. */}
+			<ContextMenuItem
+				variant="destructive"
+				onSelect={() => setConfirming(planProjectRemoval(copy.id))}
+			>
+				<Trash2 className="size-3.5" />
+				<span className="text-xs">{t("spaces.locations.remove")}</span>
+			</ContextMenuItem>
+		</>
+	);
 	// 원격 판정은 프로젝트 기록이 한다 — 열린 pane으로 판정하면 원격 저장소에
 	// 로컬 터미널만 떠 있는 동안 배지가 사라진다. 툴팁도 같은 host id에서
 	// 뽑는다.
@@ -339,7 +330,7 @@ export const SpacesRepositoryHeader = memo(function SpacesRepositoryHeader({
 		// every row below down on each hover (owner report 2026-09-03). They sit
 		// centred inside the 30px instead.
 		<ContextMenu>
-		<ContextMenuTrigger asChild disabled={!menuProject}>
+		<ContextMenuTrigger asChild disabled={copies.length === 0}>
 		<div
 			// 32px with an 8px gap (Figma 3419:88033). The comp's 16px column is
 			// reached with 4px here, not its 8: the rows container already
@@ -404,25 +395,47 @@ export const SpacesRepositoryHeader = memo(function SpacesRepositoryHeader({
 			</Heading>
 			{/* Only groups that know a location get actions — with no folder to
 			    start in, every one of them has nothing to do. */}
-			{quickAddTarget && quickAddHandlers && (
+			{quickAddTargets.length > 0 && quickAddHandlers && (
 				<SpacesRepositoryActions
-					target={quickAddTarget}
+					targets={quickAddTargets}
+					sshHosts={sshHosts}
 					{...quickAddHandlers}
 				/>
 			)}
 		</div>
 		</ContextMenuTrigger>
-		{menuProject && (
+		{copies.length > 0 && (
 			<ContextMenuContent className="w-52">
-				{projectMenuItems(ContextMenuItem, ContextMenuSeparator)}
+				{copies.length === 1 ? (
+					copyItems(copies[0], pinItem)
+				) : (
+					<>
+						{pinItem}
+						<ContextMenuSeparator />
+						{copies.map((copy) => (
+							<ContextMenuSub key={copy.id}>
+								<ContextMenuSubTrigger>
+									<RepositoryPlaceLabel
+										hostId={copy.sshHostId}
+										path={copy.path}
+										sshHosts={sshHosts}
+									/>
+								</ContextMenuSubTrigger>
+								<ContextMenuSubContent className="w-44">
+									{copyItems(copy)}
+								</ContextMenuSubContent>
+							</ContextMenuSub>
+						))}
+					</>
+				)}
 			</ContextMenuContent>
 		)}
 		{removalDialog}
-		{showProjectInfo && menuProject && (
+		{infoProject && (
 			<ProjectInfoDialog
-				project={menuProject}
+				project={infoProject}
 				sshHosts={sshHosts}
-				onOpenChange={setShowProjectInfo}
+				onOpenChange={(open) => !open && setInfoProject(null)}
 				onCloseAutoFocus={(event) => {
 					event.preventDefault();
 					headingButton.current?.focus();

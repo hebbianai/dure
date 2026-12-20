@@ -100,6 +100,7 @@ const SPACE_ROW_VIEW_KEYS: readonly (keyof SpaceRowView)[] = [
   "branch",
   "hostId",
   "hostLabel",
+  "computer",
   "hostBuild",
   "provider",
   "managedPromotion",
@@ -517,6 +518,7 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
   displayState,
   unread,
   projectName,
+  computer,
   detail,
   conversation,
   onOpen,
@@ -529,6 +531,8 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
   displayState: AgentDisplayState;
   unread: boolean;
   projectName: string;
+  /** The server it runs on, where its repository has copies on others. */
+  computer?: string;
   detail: string;
   conversation?: ProviderConversationRecord;
   onOpen: (agent: Agent) => void;
@@ -602,6 +606,7 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
   const showsDetail = visibleFields.includes("details");
   const infoParts: RowInfoPart[] = [
     { text: recoveryText },
+    { text: computer ?? "" },
     ...(!showsDetail
       ? []
       : recentActivity
@@ -684,7 +689,7 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
                   {/* The branch glyph labels a branch name; with nothing to name
                       (an agent at its repository root writes no path) it would
                       stand alone — owner report 2026-09-03. */}
-                  {showsDetail && detail && !recentActivity && !recoveryText && (
+                  {showsDetail && detail && !recentActivity && infoParts.length === 1 && (
                     <GitBranch className="size-[10px] shrink-0" />
                   )}
                   <SpacesRowInfoLine parts={infoParts} />

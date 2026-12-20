@@ -17,6 +17,9 @@ import {
 	inspectLocalProject,
 	projectNameForPath,
 	applyProjectRepositoryObservation,
+	planProjectRegistration,
+	repositoryOriginFacts,
+	withRepositoryKey,
 } from "@/lib/spaces/projectAdd";
 import type { Project } from "@/types";
 
@@ -32,6 +35,37 @@ describe("repository observation", () => {
 		expect(applyProjectRepositoryObservation([moved], snapshot, true)).toEqual([moved]);
 		const newer = { ...snapshot, isRepo: true };
 		expect(applyProjectRepositoryObservation([newer], snapshot, false)).toEqual([newer]);
+	});
+});
+
+describe("repository key", () => {
+	const KEY = "git.example.com/owner/app";
+	const unkeyed: Project = { id: "repo", name: "app", path: "/repo", kind: "ssh", sshHostId: "h", isRepo: true };
+	const keyed: Project = { ...unkeyed, repositoryKey: KEY };
+
+	it("says nothing of the key when the origin could not be read", () => {
+		expect(repositoryOriginFacts("/a/app", undefined)).toEqual({ name: "app" });
+		expect(repositoryOriginFacts("/a/app", null).repositoryKey).toBeNull();
+		expect(
+			repositoryOriginFacts("/a/app", "https://user:pw@git.example.com/owner/app.git"),
+		).toEqual({ name: "app", repositoryKey: KEY });
+	});
+
+	it("takes, changes and drops a key, and leaves the record alone otherwise", () => {
+		expect(withRepositoryKey(unkeyed, KEY)).toEqual(keyed);
+		expect(withRepositoryKey(keyed, null)).toEqual(unkeyed);
+		expect(withRepositoryKey(keyed, KEY)).toBe(keyed);
+		expect(withRepositoryKey(keyed, undefined)).toBe(keyed);
+		expect(withRepositoryKey(unkeyed, null)).toBe(unkeyed);
+	});
+
+	it("gives an older record its key when the same folder is added again", () => {
+		const { projects, project } = planProjectRegistration([unkeyed], {
+			...keyed,
+			id: "again",
+		});
+		expect(project).toEqual(keyed);
+		expect(projects).toEqual([keyed]);
 	});
 });
 
@@ -100,6 +134,7 @@ describe("createLocalProject", () => {
 		const project = await createLocalProject("/a/b/HebbianIDE");
 
 		expect(project.name).toBe("dure-internal");
+		expect(project.repositoryKey).toBe("github.com/hebbianai/dure-internal");
 	});
 
 	it("linked worktree를 공통 저장소의 primary Project로 정규화한다", async () => {

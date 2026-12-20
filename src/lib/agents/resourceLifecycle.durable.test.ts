@@ -239,7 +239,6 @@ async function installBaseline(
 	useStore.setState({
 		agentActivity: {},
 		agentRuntimeLaunchPresentation: {},
-		detected: {},
 		diffComments: {},
 		gitStatuses: {},
 		gitStatusErrors: {},
@@ -926,32 +925,6 @@ describe("durable Project and SSH-host removal", () => {
 		expect(final.projects).toEqual([successor]);
 		expect(final.agents).toEqual([newcomer]);
 		expect(panelIds(final)).toEqual([projectPaneId, newcomerPaneId].sort());
-	});
-
-	it("preserves runtime discovery for a same-id Project successor installed during rehydrate", async () => {
-		const source = localProject("project-replaced", "/repo/source");
-		const successor = { ...source, path: "/repo/successor" };
-		const baseline = persistedState({ projects: [source] });
-		await installBaseline(baseline, {});
-		useStore.setState({ detected: { [source.id]: [] } });
-		vi.spyOn(useStore.persist, "rehydrate").mockImplementationOnce(async () => {
-			useStore.setState({ projects: [successor] });
-		});
-
-		await expect(
-			removeAgentProjectionDurably({
-				agents: [],
-				projects: [
-					{
-						projectId: source.id,
-						applies: (project) => project.path === source.path,
-					},
-				],
-			}),
-		).resolves.toBe(true);
-
-		expect(useStore.getState().projects).toEqual([successor]);
-		expect(useStore.getState().detected).toEqual({ [source.id]: [] });
 	});
 
 	it("keeps a committed removal successful when its first local rehydrate fails", async () => {

@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
-	withRegisteredRepositories,
 	groupSpacesByRepository,
 	groupSpacesByRepositoryAcrossDesktops,
+	repositoryGroupKeyForProject,
 	repositoryRemoteHostId,
 	spaceRepositoryGroupKey,
+	withListedRepositories,
+	withRegisteredRepositories,
 } from "@/lib/spaces/spaceRepositoryGroups";
+import { DEFAULT_SPACES_VIEW_OPTIONS } from "@/lib/spaces/spacesViewOptions";
 
 interface Row {
 	readonly key: string;
@@ -67,8 +70,8 @@ describe("groupSpacesByRepository", () => {
 	});
 });
 describe("repositoryRemoteHostId", () => {
-	const remoteProject = { id: "remote-app", sshHostId: "host-a" };
-	const localProject = { id: "local-app" };
+	const remoteProject = { id: "remote-app", path: "/repo", sshHostId: "host-a" };
+	const localProject = { id: "local-app", path: "/repo" };
 
 	it("keeps an empty registered SSH repository remote", () => {
 		const [group] = withRegisteredRepositories([], [{ ...remoteProject, name: "app" }], []);
@@ -101,7 +104,7 @@ describe("repositoryRemoteHostId", () => {
 		] satisfies Row[]);
 
 		expect(
-			repositoryRemoteHostId(group, [{ id: "blank-app", sshHostId: "" }]),
+			repositoryRemoteHostId(group, [{ id: "blank-app", path: "/repo", sshHostId: "" }]),
 		).toBeUndefined();
 	});
 
@@ -118,7 +121,7 @@ describe("groupSpacesByRepositoryAcrossDesktops", () => {
 	interface DesktopRow extends Row {
 		readonly desktopId: string;
 	}
-	const desktops = [{ id: "d1" }, { id: "d2" }, { id: "d3" }];
+	const desktops = [{ id: "d1", path: "/repo" }, { id: "d2", path: "/repo" }, { id: "d3", path: "/repo" }];
 
 	it("orders repositories by first appearance and nests desktops in desktop order", () => {
 		const alphaD1: DesktopRow = {
@@ -267,5 +270,40 @@ describe("group project identity", () => {
 	it("gives a registered repository with no rows its project too", () => {
 		const [empty] = withRegisteredRepositories([], [{ id: "p1", name: "One" }], []);
 		expect(empty.projectId).toBe("p1");
+	});
+});
+
+describe("withListedRepositories", () => {
+	const repositoryKey = "git.example.com/owner/app";
+	const projects = [
+		{ id: "here", path: "/app", repositoryKey },
+		{ id: "there", path: "/srv/app", sshHostId: "h1", repositoryKey },
+		{ id: "other", path: "/other" },
+	];
+	const saved = (...repository: string[]) => ({
+		...DEFAULT_SPACES_VIEW_OPTIONS,
+		filters: { ...DEFAULT_SPACES_VIEW_OPTIONS.filters, repository },
+	});
+
+	it("keeps a filter saved on a server's copy finding the repository", () => {
+		const { filters } = withListedRepositories(
+			saved(
+				repositoryGroupKeyForProject("there"),
+				repositoryGroupKeyForProject("here"),
+				repositoryGroupKeyForProject("other"),
+				"a location",
+			),
+			projects,
+		);
+		expect(filters.repository).toEqual([
+			repositoryGroupKeyForProject("here"),
+			repositoryGroupKeyForProject("other"),
+			"a location",
+		]);
+	});
+
+	it("returns options without a repository filter as they are", () => {
+		const options = saved();
+		expect(withListedRepositories(options, projects)).toBe(options);
 	});
 });

@@ -4,7 +4,6 @@
 import { nanoid } from "nanoid";
 import {
 	buildInitialAgentRegistration,
-	initialAgentRuntimeBinding,
 	resolveAgentLaunchCredential,
 } from "@/lib/agents/agentLaunchCredential";
 import type { AgentRegistrationOptions } from "@/lib/agents/agentRegistrationTypes";
@@ -21,7 +20,6 @@ import {
 	type AccountProfile,
 	type Agent,
 	type AgentActivity,
-	PROVIDERS,
 	type Project,
 	type Provider,
 	type SshHostConfig,
@@ -40,14 +38,6 @@ export interface AgentRegistryStoreSlice {
 
 interface AgentRegistrationActions {
 	addAgent: (opts: AgentRegistrationOptions) => Promise<Agent>;
-	adoptAgent: (opts: {
-		projectId: string;
-		provider: Provider;
-		worktreePath: string;
-		branch: string;
-		/** false면 세션 이어받기 대신 새 대화로 시작 (기본 true) */
-		resume?: boolean;
-	}) => Promise<Agent>;
 }
 
 /** Registration snapshots Projects, SSH Hosts, and launch credentials. */
@@ -160,47 +150,6 @@ export function createAgentRegistrationActions(
 				skipPermissions,
 				...sshAgentLaunchFeatures(project, provider, get()),
 			});
-			return register(agent, project);
-		},
-
-		adoptAgent: async ({
-			projectId,
-			provider,
-			worktreePath,
-			branch,
-			resume,
-		}) => {
-			const project = get().projects.find((p) => p.id === projectId);
-			if (!project) throw new Error(t("common.projectNotFound"));
-
-			const id = `agent-${nanoid(8)}`;
-			const name = worktreePath.split("/").filter(Boolean).pop() ?? provider;
-
-			// 세션은 에이전트 패널이 실측 크기로 만든다 (addAgent와 동일).
-			// started: true → 첫 스폰이 resumeCmd로 실행되어 외부 세션을 이어받는다.
-			// resume: false → 새 대화(cmd)로 시작 (세션이 없는 프로바이더 선택 시).
-			const agent: Agent = {
-				id,
-				name,
-				provider,
-				projectId,
-				worktreePath,
-				branch,
-				sessionId: id,
-				sessionKind: project.kind === "local" ? "pty" : "ssh",
-				runtimeBinding: initialAgentRuntimeBinding({
-					project,
-					sessionId: id,
-					credentialId: PROVIDERS[provider].configEnv
-						? get().activeAccounts[provider]
-						: undefined,
-				}),
-				started: resume !== false,
-				credentialId: PROVIDERS[provider].configEnv
-					? get().activeAccounts[provider]
-					: undefined,
-				...sshAgentLaunchFeatures(project, provider, get()),
-			};
 			return register(agent, project);
 		},
 	};

@@ -29,6 +29,7 @@ export interface SpacesFacetSource {
 	readonly needsPerson?: NeedsPersonReason;
 	readonly programStatusKind?: string;
 	readonly projectId?: string;
+	readonly repositoryId?: string;
 	readonly projectName?: string;
 	readonly cwd?: string;
 	readonly desktopId?: string;
@@ -36,6 +37,9 @@ export interface SpacesFacetSource {
 	readonly kind?: "agent" | "term" | "ssh";
 	readonly hostId?: string;
 	readonly hostLabel?: string;
+	/** The server to name whatever the chosen fields: the repository over the
+	 * row has copies on other computers. */
+	readonly computer?: string;
 	readonly provider?: string | null;
 	readonly branch?: string;
 }
@@ -112,6 +116,7 @@ export function spacesRowFacets(row: SpacesFacetSource): SpacesRowFacets {
 		? {
 				value: spaceRepositoryGroupKey({
 					projectId: row.projectId,
+					repositoryId: row.repositoryId,
 					projectName: row.projectName ?? "",
 					hostId: row.hostId,
 				}),
@@ -445,7 +450,15 @@ export function visibleSpacesRowMetadata(
 	const stated = new Set(groupBy ? spacesFieldsStatedBy(groupBy) : []);
 	const selected = new Set(fields.filter((field) => !stated.has(field)));
 	const facets = spacesRowFacets(row);
+	const machine = row.computer ?? facets.machine.label;
+	const machineValue =
+		machine &&
+		(selected.has("machine") || (row.computer && !stated.has("machine")))
+			? [{ field: "machine" as const, value: machine }]
+			: [];
 	return [
+		// It tells rows of one heading apart, so a narrow list cuts it last.
+		...(row.computer ? machineValue : []),
 		...(selected.has("environment")
 			? [{ field: "environment" as const, value: facets.environment }]
 			: []),
@@ -455,8 +468,6 @@ export function visibleSpacesRowMetadata(
 		...(selected.has("branch") && facets.branch
 			? [{ field: "branch" as const, value: facets.branch }]
 			: []),
-		...(selected.has("machine") && facets.machine.label
-			? [{ field: "machine" as const, value: facets.machine.label }]
-			: []),
+		...(row.computer ? [] : machineValue),
 	];
 }

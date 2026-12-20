@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { addAgent, adoptAgent } from "@/lib/agents/agentRegistration";
+import { addAgent } from "@/lib/agents/agentRegistration";
 import {
 	AgentLaunchCredentialUnavailableError,
 	agentAccountName,
@@ -216,8 +216,8 @@ describe("addAgent initial credential binding", () => {
 	});
 });
 
-describe("adoptAgent runtime binding", () => {
-	it("adopts an SSH-project session onto the remote managed runtime", async () => {
+describe("addAgent runtime binding", () => {
+	it("starts an SSH-project agent on the remote managed runtime", async () => {
 		useStore.setState({
 			projects: [
 				{
@@ -234,12 +234,11 @@ describe("adoptAgent runtime binding", () => {
 			activeAccounts: {},
 		});
 
-		const agent = await adoptAgent({
+		const agent = await addAgent({
 			projectId: "project-ssh",
+			name: "feature",
 			provider: "codex",
-			worktreePath: "/srv/repo/.worktrees/feature",
-			branch: "feature",
-			resume: true,
+			useWorktree: false,
 		});
 
 		expect(agent.runtimeBinding).toMatchObject({
@@ -250,6 +249,5 @@ describe("adoptAgent runtime binding", () => {
 			createIdempotencyKey: agent.id,
 			commandBridgeNonce: `bridge_${agent.id}`,
 		});
-		expect(agent.started).toBe(true);
 	});
 });

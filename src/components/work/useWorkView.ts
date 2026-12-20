@@ -30,6 +30,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
+import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { type WorkViewList, workViewList } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
@@ -98,7 +99,7 @@ function shellEntries(
 			runsProvider,
 			...(row.activityAt === undefined ? {} : { activityAt: row.activityAt }),
 			...(row.needsPerson ? { needsPerson: row.needsPerson } : {}),
-			...(row.projectId ? { projectId: row.projectId } : {}),
+			...(row.repositoryId ? { projectId: row.repositoryId } : {}),
 			...(row.projectId && row.projectName
 				? { projectName: row.projectName }
 				: {}),
@@ -227,7 +228,7 @@ export function useWorkView(): WorkView {
 			workViewList({
 				agents: agents.map((agent) => ({
 					key: agent.id,
-					projectId: agent.projectId,
+					projectId: projectIndexFor(projects).repositoryId(agent.projectId),
 				})),
 				shells,
 				relations,

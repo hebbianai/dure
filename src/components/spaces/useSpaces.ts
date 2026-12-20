@@ -267,6 +267,8 @@ export function useSpaces() {
 				? projectIndex.byId.get(agent.projectId)
 				: undefined;
 			const repositoryProject = space.kind === "agent" ? agentProject : project;
+			const repository =
+				repositoryProject && projectIndex.copiesOf(repositoryProject.id)[0];
 			const hostId =
 				space.hostId ??
 				(agent && REMOTE_SESSION_KINDS.has(agent.sessionKind)
@@ -397,7 +399,16 @@ export function useSpaces() {
 				),
 				/** 시안의 프로젝트 그룹 머리행에 쓰는 소속 프로젝트 */
 				projectId: repositoryProject?.id,
-				projectName: repositoryProject?.name ?? hostLabel,
+				repositoryId: repository?.id,
+				projectName: repository?.name ?? hostLabel,
+				/** The server's name, where the repository's heading stands for
+				 *  copies on several computers. */
+				computer:
+					hostId &&
+					repositoryProject &&
+					projectIndex.onSeveralComputers(repositoryProject.id)
+						? hostLabel
+						: undefined,
 				relativePath,
 				branch: agent?.branch,
 				hostLabel,

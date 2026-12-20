@@ -1,14 +1,14 @@
+import { projectIndexFor, type ProjectPathRecord } from "@/lib/spaces/projectIndex";
+import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
+
 export interface RepositorySpaceRow {
 	readonly projectId?: string;
+	/** The project its repository is listed under (ProjectIndex.repositoryId);
+	 *  its own when absent. */
+	readonly repositoryId?: string;
 	readonly projectName: string;
 	readonly hostId?: string;
 }
-/** 저장소 원격 판정에 필요한 프로젝트 기록의 부분집합 */
-export interface RepositoryHostProject {
-	readonly id: string;
-	readonly sshHostId?: string;
-}
-
 /**
  * Repository remoteness comes from the project record, not from whichever panes
  * happen to be open. A row carries `hostId` only for ssh panes and remote-session
@@ -17,12 +17,13 @@ export interface RepositoryHostProject {
  */
 export function repositoryRemoteHostId<Row extends RepositorySpaceRow>(
 	group: SpaceRepositoryGroup<Row>,
-	projects: readonly RepositoryHostProject[],
+	projects: readonly ProjectPathRecord[],
 ): string | undefined {
 	const projectId = group.projectId ?? group.spaces.find((space) => space.projectId)?.projectId;
-	const project = projectId
-		? projects.find((candidate) => candidate.id === projectId)
-		: undefined;
+	const index = projectIndexFor(projects);
+	const project = projectId ? index.byId.get(projectId) : undefined;
+	// With copies on several computers the rows name theirs.
+	if (project && index.onSeveralComputers(project.id)) return undefined;
 	// 기록이 있으면 그 기록이 끝이다 — 로컬로 등록된 저장소는 어떤 pane이
 	// 붙어 있든 로컬이다. pane 폴백은 등록된 기록이 아예 없는 그룹 전용이고,
 	// 빈 문자열 sshHostId는 식별자가 아니므로 없는 것으로 본다.
@@ -44,8 +45,9 @@ export interface SpaceRepositoryGroup<Row extends RepositorySpaceRow> {
  *  otherwise the (host, location label) pair. The one key every grouping and
  *  per-repository rollup in the Spaces pane agrees on. */
 export function spaceRepositoryGroupKey(row: RepositorySpaceRow): string {
-	return row.projectId
-		? JSON.stringify(["project", row.projectId])
+	const repositoryId = row.repositoryId ?? row.projectId;
+	return repositoryId
+		? repositoryGroupKeyForProject(repositoryId)
 		: JSON.stringify(["location", row.hostId ?? null, row.projectName]);
 }
 
@@ -180,4 +182,22 @@ export function withRegisteredRepositories<
 		}),
 		...all.filter((group) => !pinned.has(group.key)),
 	];
+}
+
+/** `options` with a repository filter saved on any copy naming the one its
+ *  repository is listed under, so it goes on finding those rows. */
+export function withListedRepositories(
+	options: SpacesViewOptions,
+	projects: readonly ProjectPathRecord[],
+): SpacesViewOptions {
+	const { repository } = options.filters;
+	if (repository.length === 0) return options;
+	const listed = new Map(
+		projects.map(({ id }) => [
+			repositoryGroupKeyForProject(id),
+			repositoryGroupKeyForProject(projectIndexFor(projects).repositoryId(id)),
+		]),
+	);
+	const keys = new Set(repository.map((key) => listed.get(key) ?? key));
+	return { ...options, filters: { ...options.filters, repository: [...keys] } };
 }

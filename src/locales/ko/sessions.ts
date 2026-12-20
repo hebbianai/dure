@@ -87,8 +87,6 @@ export const sessions: Record<string, string> = {
 	"sessions.launch.recoveryRefused": "안전한 복구가 거절되어 새 pane을 만들지 않았습니다. 원본 세션은 그대로 유지됩니다. 최근 세션을 새로고침한 뒤 다시 시도하거나 세션 복구에서 진단 정보를 확인하세요. 사유: {reason}",
 	"sessions.list.searchEmpty": "작업 세션 검색 결과가 없습니다",
 	"sessions.list.searchPlaceholder": "세션 이름·ID·폴더 검색",
-	"sessions.list.showAll": "전체 보기",
-	"sessions.list.truncated": "상위 {shown}개 표시 · 검색으로 좁히세요 (총 {total})",
 	"sessions.placement.desktopNewPane": "{desktop} · 새 pane",
 	"sessions.placement.opensIn": "열리는 위치",
 	"sessions.placement.thisDesktop": "이 데스크탑",
