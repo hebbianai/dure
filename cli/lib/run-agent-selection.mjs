@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { listedAgentBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { givenNameCandidates } from "./agent-name.mjs";
 import { agentDisplayName, agentMayRunOn, agentSelector, matchingAgents } from "./client-registry.mjs";
 import { agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -23,7 +22,8 @@ export function validRunPage(value) {
     value.runs.every((run) => [run.agentId, run.operationId, run.name, run.providerId, run.workspaceId, run.projectId]
       .every(isDureDomainIdV1) && RUN_LAUNCH_STATES.has(run.launchState) &&
       Number.isSafeInteger(run.createdAtMs) && run.createdAtMs >= 0 &&
-      Number.isSafeInteger(run.updatedAtMs) && run.updatedAtMs >= run.createdAtMs) &&
+      Number.isSafeInteger(run.updatedAtMs) && run.updatedAtMs >= run.createdAtMs &&
+      (run.givenName === undefined || typeof run.givenName === "string")) &&
     value.runs.every((run, i) => i === 0 || run.operationId > value.runs[i - 1].operationId) &&
     (value.nextCursor === null || (value.runs.length === 64 && value.nextCursor === value.runs.at(-1).operationId));
 }
@@ -374,22 +374,12 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
 /** The Agent a selector names on this backend: `{ run }` when it has a Run
  * record, or `{ agent, observation }` when it has none. An Agent in the app's
  * list comes before the Runs that used its name earlier, because every
- * project reuses the same names. A name somebody gave an Agent on its backend
- * (#1978) selects after every other kind, so no handle, ID or Session selects
- * something else than before. `retry(agentId)` is the command, as arguments,
- * that repeats the caller's request for one exact candidate. With
+ * project reuses the same names. `retry(agentId)` is the command, as
+ * arguments, that repeats the caller's request for one exact candidate. With
  * `workspaceId`, only an Agent in that workspace is selected. `narrow` picks
  * among Runs that share a name (selectRunRecord). */
-export async function resolveRunAgent(scope) {
-  const resolved = await resolveCandidates(scope, clientAgentCandidates(scope.registry, scope.selector, scope.backend));
-  if (resolved.error?.code !== "run_not_found" || resolved.error.agentId) return resolved;
-  const given = await givenNameCandidates(scope);
-  return given.length ? resolveCandidates(scope, given) : resolved;
-}
-
-/** resolveRunAgent with `projected`, the Agents a name selects, before the
- * backend's records. */
-async function resolveCandidates({ selector, retry, registry, backend, requestBackend, workspaceId, narrow }, projected) {
+export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend, workspaceId, narrow }) {
+  const projected = clientAgentCandidates(registry, selector, backend);
   // Only an ID, a Run name or project/name can select a record; a listed
   // Agent has its ID.
   const recordSelector = projected.length === 1 ? projected[0].agentId : selector;

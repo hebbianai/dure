@@ -393,4 +393,4 @@ INSERT INTO remote_manager_choices (server_id, agent_id, manager_agent_id, chose
 VALUES ('remote_manager_choices.server_id', 'remote_manager_choices.agent_id', 'remote_manager_choices.manager_agent_id', 1699999980000);
 
 -- step 88 -> 89
-UPDATE agents SET named_by = 'person';
+UPDATE agents SET given_name = 'agents.given_name', named_by = 'person';

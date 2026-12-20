@@ -8,9 +8,6 @@ use super::*;
 
 const PERSON: AgentNamedByV1 = AgentNamedByV1::Person;
 const AGENT: AgentNamedByV1 = AgentNamedByV1::Agent;
-/// A rename asked for just now, and a name a client kept from before.
-const NOW: bool = false;
-const INITIAL: bool = true;
 
 fn agent(id: &str) -> AgentIdV1 {
     AgentIdV1::new(id).unwrap()
@@ -24,14 +21,6 @@ fn record(id: &str, display_name: &str, updated_at_ms: i64) -> AgentRecordV1 {
         display_name: display_name.into(),
         created_at_ms: 1,
         updated_at_ms,
-    }
-}
-
-fn name(id: &str, name: &str, named_by: Option<AgentNamedByV1>) -> AgentNameV1 {
-    AgentNameV1 {
-        agent_id: agent(id),
-        name: name.into(),
-        named_by,
     }
 }
 
@@ -73,153 +62,105 @@ async fn rename(
     id: &str,
     to: &str,
     by: AgentNamedByV1,
-    initial: bool,
 ) -> AgentRenameV1 {
     store
-        .rename_agent(&agent(id), &AgentNameInputV1::new(to).unwrap(), by, initial)
+        .rename_agent(&agent(id), &AgentNameInputV1::new(to).unwrap(), by)
         .await
         .unwrap()
 }
 
-async fn held(store: &SqliteDomainStore, id: &str) -> AgentNameV1 {
-    store.agent_names_of(&[agent(id)]).await.unwrap().remove(0)
+/// The name somebody gave the Agent, and who.
+async fn held(store: &SqliteDomainStore, id: &str) -> (Option<String>, Option<String>) {
+    sqlx::query_as("SELECT given_name, named_by FROM agents WHERE agent_id = ?1")
+        .bind(id)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap()
 }
+
+fn named(name: &str, by: AgentNamedByV1) -> (Option<String>, Option<String>) {
+    (Some(name.into()), Some(by.as_str().into()))
+}
+
+const NOBODY: (Option<String>, Option<String>) = (None, None);
 
 #[tokio::test]
 async fn a_rename_holds_and_a_repeated_one_changes_nothing() {
     let root = TempDir::new().unwrap();
     let store = store(&root).await;
     let both = [agent("agent-b"), agent("agent-a"), agent("agent-unknown")];
-    assert_eq!(
-        store.agent_names_of(&both).await.unwrap(),
-        [
-            name("agent-a", "agent-a", None),
-            name("agent-b", "agent-b", None)
-        ],
-        "every Agent it knows goes by its handle until somebody renames it"
+    assert!(
+        store.given_agent_names(&both).await.unwrap().is_empty(),
+        "nobody gave the handles the Agents were started with"
     );
-    let renamed = name("agent-a", "서버 메시지", Some(PERSON));
     for changed in [true, false] {
         assert_eq!(
-            rename(&store, "agent-a", " 서버 메시지 ", PERSON, NOW).await,
-            AgentRenameV1::Renamed {
-                name: renamed.clone(),
-                changed
-            }
+            rename(&store, "agent-a", " 서버 메시지 ", PERSON).await,
+            AgentRenameV1::Renamed { changed }
         );
     }
     assert_eq!(
-        store.agent_names_of(&both).await.unwrap(),
-        [renamed, name("agent-b", "agent-b", None)]
+        store.given_agent_names(&both).await.unwrap(),
+        [(agent("agent-a"), "서버 메시지".to_owned())]
     );
-    assert!(store.agent_names_of(&[]).await.unwrap().is_empty());
+    assert_eq!(held(&store, "agent-b").await, NOBODY);
+    assert!(store.given_agent_names(&[]).await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn an_agent_never_changes_a_name_a_person_gave() {
     let root = TempDir::new().unwrap();
     let store = store(&root).await;
-    let by_agent = name("agent-a", "Phone messages", Some(AGENT));
     assert_eq!(
-        rename(&store, "agent-a", "Phone messages", AGENT, NOW).await,
-        AgentRenameV1::Renamed {
-            name: by_agent.clone(),
-            changed: true
-        },
+        rename(&store, "agent-a", "Phone messages", AGENT).await,
+        AgentRenameV1::Renamed { changed: true },
         "nobody gave the handle"
     );
-    let by_person = name("agent-a", "Phone messages", Some(PERSON));
     assert_eq!(
-        rename(&store, "agent-a", "Phone messages", PERSON, NOW).await,
-        AgentRenameV1::Renamed {
-            name: by_person.clone(),
-            changed: true
-        },
+        rename(&store, "agent-a", "Phone messages", PERSON).await,
+        AgentRenameV1::Renamed { changed: true },
         "the same words, now a person's"
     );
     assert_eq!(
-        rename(&store, "agent-a", "Something else", AGENT, NOW).await,
-        AgentRenameV1::NamedByPerson(by_person.clone())
+        rename(&store, "agent-a", "Something else", AGENT).await,
+        AgentRenameV1::NamedByPerson
     );
-    assert_eq!(held(&store, "agent-a").await, by_person);
-    assert!(matches!(
-        rename(&store, "agent-a", "Release notes", PERSON, NOW).await,
-        AgentRenameV1::Renamed { changed: true, .. }
-    ));
+    assert_eq!(
+        held(&store, "agent-a").await,
+        named("Phone messages", PERSON)
+    );
+    assert_eq!(
+        rename(&store, "agent-a", "Release notes", PERSON).await,
+        AgentRenameV1::Renamed { changed: true }
+    );
 }
 
-/// The app sends the names people gave there before this backend kept names.
-/// One may be weeks old; only a person's name given here since keeps it out.
-#[tokio::test]
-async fn a_name_a_client_kept_counts_where_no_person_named_the_agent() {
-    let root = TempDir::new().unwrap();
-    let store = store(&root).await;
-    assert_eq!(
-        rename(&store, "agent-a", "Kept", PERSON, INITIAL).await,
-        AgentRenameV1::Renamed {
-            name: name("agent-a", "Kept", Some(PERSON)),
-            changed: true
-        },
-        "nobody named it here"
-    );
-    rename(&store, "agent-b", "An agent's", AGENT, NOW).await;
-    assert_eq!(
-        rename(&store, "agent-b", "Kept", PERSON, INITIAL).await,
-        AgentRenameV1::Renamed {
-            name: name("agent-b", "Kept", Some(PERSON)),
-            changed: true
-        },
-        "an agent should not have changed a person's name"
-    );
-    rename(&store, "agent-b", "Given here", PERSON, NOW).await;
-    let given = name("agent-b", "Given here", Some(PERSON));
-    assert_eq!(
-        rename(&store, "agent-b", "Kept", PERSON, INITIAL).await,
-        AgentRenameV1::Renamed {
-            name: given.clone(),
-            changed: false
-        }
-    );
-    assert_eq!(held(&store, "agent-b").await, given);
-}
-
-/// A Run's record and the app's session binding register the Agent again
-/// under the name they know.
+/// A launch retry and the app's session binding register the Agent again
+/// under the name they know: its display name, which other computers address
+/// it by, follows them as before, and the given name stands.
 #[tokio::test]
 async fn a_given_name_stands_when_the_agent_is_registered_again() {
     let root = TempDir::new().unwrap();
     let store = store(&root).await;
+    rename(&store, "agent-a", "Phone messages", PERSON).await;
     store
-        .upsert_agent(&record("agent-b", "Named in the app", 2))
+        .upsert_agent(&record("agent-a", "Named in the app", 3))
         .await
         .unwrap();
     assert_eq!(
-        held(&store, "agent-b").await,
-        name("agent-b", "Named in the app", None),
-        "a name nobody gave here follows its registration, as before"
+        held(&store, "agent-a").await,
+        named("Phone messages", PERSON)
     );
-    // An agent's name first: it may not replace a person's.
-    for by in [AGENT, PERSON] {
-        rename(&store, "agent-a", "Phone messages", by, NOW).await;
-        store
-            .upsert_agent(&record("agent-a", "agent-a", 3))
-            .await
-            .unwrap();
-        assert_eq!(
-            held(&store, "agent-a").await,
-            name("agent-a", "Phone messages", Some(by))
-        );
-    }
     let record = store.agent(&agent("agent-a")).await.unwrap().unwrap();
-    assert_eq!(record.display_name, "Phone messages");
-    assert_eq!(record.updated_at_ms, 3, "the registration still holds");
+    assert_eq!(record.display_name, "Named in the app");
+    assert_eq!(record.updated_at_ms, 3);
 }
 
 #[tokio::test]
 async fn a_removed_agent_keeps_its_name_and_takes_no_new_one() {
     let root = TempDir::new().unwrap();
     let store = store(&root).await;
-    rename(&store, "agent-a", "Phone messages", PERSON, NOW).await;
+    rename(&store, "agent-a", "Phone messages", PERSON).await;
     // The stopped close a removal leaves before its cleanup finishes; this
     // test reads no more of its record than whether it finished.
     sqlx::query(
@@ -237,47 +178,16 @@ async fn a_removed_agent_keeps_its_name_and_takes_no_new_one() {
         .unwrap();
     assert_eq!(
         held(&store, "agent-a").await,
-        name("agent-a", "Phone messages", Some(PERSON))
+        named("Phone messages", PERSON)
     );
     for id in ["agent-a", "agent-unknown"] {
         assert!(matches!(
             store
-                .rename_agent(
-                    &agent(id),
-                    &AgentNameInputV1::new("Later").unwrap(),
-                    PERSON,
-                    NOW
-                )
+                .rename_agent(&agent(id), &AgentNameInputV1::new("Later").unwrap(), PERSON)
                 .await,
             Err(DomainStoreErrorV1::NotFound { .. })
         ));
     }
-}
-
-#[tokio::test]
-async fn a_namer_the_store_does_not_know_is_refused_as_corrupt() {
-    let root = TempDir::new().unwrap();
-    let store = store(&root).await;
-    // Pragmas hold for one connection.
-    let mut connection = store.pool.acquire().await.unwrap();
-    for statement in [
-        "PRAGMA ignore_check_constraints = ON",
-        "UPDATE agents SET named_by = 'app' WHERE agent_id = 'agent-a'",
-        "PRAGMA ignore_check_constraints = OFF",
-    ] {
-        sqlx::query(statement)
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-    }
-    drop(connection);
-    assert!(matches!(
-        store.agent_names_of(&[agent("agent-a")]).await,
-        Err(DomainStoreErrorV1::Storage {
-            code: "corrupt_row",
-            ..
-        })
-    ));
 }
 
 /// A store from before names gains who gave them. Its Agents keep the names
@@ -290,6 +200,7 @@ async fn schema_eighty_eight_gains_who_named_each_agent() {
     let mut connection = store.pool.acquire().await.unwrap();
     for statement in [
         "ALTER TABLE agents DROP COLUMN named_by",
+        "ALTER TABLE agents DROP COLUMN given_name",
         "UPDATE store_metadata SET schema_version = 88, min_reader_version = 88, \
         min_writer_version = 88",
     ] {
@@ -306,41 +217,9 @@ async fn schema_eighty_eight_gains_who_named_each_agent() {
         migrated.schema_info().schema_version,
         CURRENT_STORE_SCHEMA_VERSION
     );
+    assert_eq!(held(&migrated, "agent-a").await, NOBODY);
     assert_eq!(
-        held(&migrated, "agent-a").await,
-        name("agent-a", "agent-a", None)
+        rename(&migrated, "agent-a", "Phone messages", PERSON).await,
+        AgentRenameV1::Renamed { changed: true }
     );
-    assert!(matches!(
-        rename(&migrated, "agent-a", "Phone messages", PERSON, NOW).await,
-        AgentRenameV1::Renamed { changed: true, .. }
-    ));
-}
-
-/// `dure runs` selects an Agent by the name somebody gave it. Its handle, and
-/// a name a client registered it under, select it by its Run as before.
-#[tokio::test]
-async fn only_a_name_somebody_gave_finds_its_agents() {
-    let root = TempDir::new().unwrap();
-    let store = store(&root).await;
-    let find = async |to: &str, limit| {
-        let given = store
-            .agents_given_name(&AgentNameInputV1::new(to).unwrap(), limit)
-            .await
-            .unwrap();
-        given
-            .into_iter()
-            .map(|name| name.agent_id.as_str().to_owned())
-            .collect::<Vec<_>>()
-    };
-    assert!(find("agent-a", 8).await.is_empty(), "a handle");
-    store
-        .upsert_agent(&record("agent-b", "Named in the app", 2))
-        .await
-        .unwrap();
-    assert!(find("Named in the app", 8).await.is_empty());
-    rename(&store, "agent-b", "Phone messages", AGENT, NOW).await;
-    rename(&store, "agent-a", "Phone messages", PERSON, NOW).await;
-    assert_eq!(find("Phone messages", 8).await, ["agent-a", "agent-b"]);
-    assert_eq!(find("Phone messages", 1).await, ["agent-a"]);
-    assert!(find("phone messages", 8).await.is_empty(), "words as given");
 }

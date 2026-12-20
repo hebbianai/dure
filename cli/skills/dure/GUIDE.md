@@ -237,10 +237,10 @@ with, which `dure wait --children` and child result Messages follow.
 `dure runs rename AGENT "NAME"` gives an agent a name in plain words, in any
 language and up to 60 characters. The backend keeps it (`agent_name.v1`), and
 `dure runs list` and `dure runs show` print it. Its worktree, branch, handle
-and Agent ID stay as they were, and the name selects the agent only after every
-other kind of selector. A person renames any agent; an agent renames itself and
-the agents under it, and never a name a person gave. Until the app reads names
-from the backend, its Agent list goes on showing its own name.
+and Agent ID stay as they were, and the handle and ID still select it. A person
+renames any agent; an agent renames itself and the agents under it, and never a
+name a person gave. Until the app reads names from the backend, it goes on
+showing its own name.
 
 ```sh
 dure run --worktree fix-12 "fix #12"

@@ -6,13 +6,13 @@ import { dureCommandLine, quoteArgument } from "./dure-command-line.mjs";
  * `selector`, which selects the same Agent again: its name in the app's Agent
  * list, or what the person typed when the list does not hold it, because an
  * earlier Run's name may belong to another Agent now. A name somebody gave
- * the Agent on its backend (`displayName`) comes first.
+ * the Agent on its backend (`givenName`) comes first.
  */
 export function runReference(report) {
   const owner = report.run ?? report.agent ?? report.projectMove ?? {};
   return {
     agentId: owner.agentId,
-    name: owner.displayName ?? owner.selector ?? owner.name ?? report.selector,
+    name: owner.givenName ?? owner.selector ?? owner.name ?? report.selector,
     selector: owner.selector ?? report.selector,
     backendId: report.backendProfileId,
   };

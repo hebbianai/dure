@@ -1,34 +1,30 @@
-//! What each Agent is called (#1978): its record's display name, and who gave
-//! it (`agents.named_by`, `dure_app::AgentNameV1`). A name somebody gave is
-//! kept when the Agent's Run or a client registers it again
-//! (`records::upsert_agent`).
+//! The name in plain words somebody gave an Agent (#1978), and who. Its
+//! display name stays the one it is registered and addressed by: link
+//! delivery and the client outbox take it as a token.
 
-use dure_app::{
-    AgentIdV1, AgentNameInputV1, AgentNameV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1,
-};
-use sqlx::sqlite::SqliteRow;
+use dure_app::{AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1};
 use sqlx::{QueryBuilder, Row, Sqlite};
 
 use crate::SqliteDomainStore;
 use crate::agent_runtime_removal::PRESENT_AGENT;
-use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, storage};
+use crate::error::{corrupt_identifier, corrupt_row, map_sqlx};
 
-/// Who gave the Agent its display name; NULL while nobody renamed it.
+/// NULL while nobody named the Agent.
+pub(crate) const ADD_GIVEN_NAME: &str = "ALTER TABLE agents ADD COLUMN given_name TEXT";
 pub(crate) const ADD_NAMED_BY: &str =
     "ALTER TABLE agents ADD COLUMN named_by TEXT CHECK (named_by IN ('person', 'agent'))";
 
 impl SqliteDomainStore {
-    /// The names of those of `agent_ids` this store knows, by Agent. A removed
-    /// Agent keeps its name.
-    pub async fn agent_names_of(
+    /// The names somebody gave those of `agent_ids` that have one.
+    pub async fn given_agent_names(
         &self,
         agent_ids: &[AgentIdV1],
-    ) -> Result<Vec<AgentNameV1>, DomainStoreErrorV1> {
+    ) -> Result<Vec<(AgentIdV1, String)>, DomainStoreErrorV1> {
         if agent_ids.is_empty() {
             return Ok(Vec::new());
         }
         let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT agent_id, display_name, named_by FROM agents WHERE agent_id IN (",
+            "SELECT agent_id, given_name FROM agents WHERE given_name IS NOT NULL AND agent_id IN (",
         );
         {
             let mut ids = query.separated(", ");
@@ -36,49 +32,30 @@ impl SqliteDomainStore {
                 ids.push_bind(agent_id.as_str());
             }
         }
-        query.push(") ORDER BY agent_id");
-        query
+        query.push(")");
+        let rows = query
             .build()
             .fetch_all(&self.pool)
             .await
-            .map_err(|error| map_sqlx("read_agent_names", error))?
-            .iter()
-            .map(name_from_row)
+            .map_err(|error| map_sqlx("read_given_agent_names", error))?;
+        rows.iter()
+            .map(|row| {
+                let column = |error| corrupt_row("agents", error);
+                let agent_id =
+                    AgentIdV1::new(row.try_get::<String, _>("agent_id").map_err(column)?)
+                        .map_err(|error| corrupt_identifier("named agent", error))?;
+                Ok((agent_id, row.try_get("given_name").map_err(column)?))
+            })
             .collect()
     }
 
-    /// The Agents somebody gave the name `name`, at most `limit`, by Agent. A
-    /// handle nobody gave is found by the Run that started its Agent instead.
-    pub async fn agents_given_name(
-        &self,
-        name: &AgentNameInputV1,
-        limit: usize,
-    ) -> Result<Vec<AgentNameV1>, DomainStoreErrorV1> {
-        sqlx::query(
-            "SELECT agent_id, display_name, named_by FROM agents \
-            WHERE display_name = ?1 AND named_by IS NOT NULL ORDER BY agent_id LIMIT ?2",
-        )
-        .bind(name.as_str())
-        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("read_agents_given_name", error))?
-        .iter()
-        .map(name_from_row)
-        .collect()
-    }
-
-    /// Gives the Agent `name`, as `by` asks. A name a person gave is kept
-    /// when an agent asks. An `initial` rename, a person's name a client kept
-    /// from before, is kept out only by a name a person gave here. An Agent
-    /// this store does not know, or whose removal finished, is refused as not
-    /// found.
+    /// Gives the Agent `name`, as `by` asks. An Agent this store does not know,
+    /// or whose removal finished, is not found.
     pub async fn rename_agent(
         &self,
         agent_id: &AgentIdV1,
         name: &AgentNameInputV1,
         by: AgentNamedByV1,
-        initial: bool,
     ) -> Result<AgentRenameV1, DomainStoreErrorV1> {
         const OPERATION: &str = "rename_agent";
         let mut transaction = self.begin_immediate_with_retry(OPERATION).await?;
@@ -93,34 +70,23 @@ impl SqliteDomainStore {
                 id: agent_id.as_str().to_owned(),
             });
         }
-        let held = name_from_row(
-            &sqlx::query("SELECT agent_id, display_name, named_by FROM agents WHERE agent_id = ?1")
+        let (held, held_by): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT given_name, named_by FROM agents WHERE agent_id = ?1")
                 .bind(agent_id.as_str())
                 .fetch_one(&mut *transaction)
                 .await
-                .map_err(|error| map_sqlx(OPERATION, error))?,
-        )?;
-        if held.named_by == Some(AgentNamedByV1::Person) {
-            if by == AgentNamedByV1::Agent {
-                return Ok(AgentRenameV1::NamedByPerson(held));
-            }
-            if initial {
-                return Ok(AgentRenameV1::Renamed {
-                    name: held,
-                    changed: false,
-                });
-            }
+                .map_err(|error| map_sqlx(OPERATION, error))?;
+        let held_by = held_by.as_deref();
+        if by == AgentNamedByV1::Agent && held_by == Some(AgentNamedByV1::Person.as_str()) {
+            return Ok(AgentRenameV1::NamedByPerson);
         }
-        let renamed = AgentNameV1 {
-            agent_id: agent_id.clone(),
-            name: name.as_str().to_owned(),
-            named_by: Some(by),
-        };
-        let changed = renamed != held;
+        let changed = held.as_deref() != Some(name.as_str()) || held_by != Some(by.as_str());
         if changed {
-            sqlx::query("UPDATE agents SET display_name = ?2, named_by = ?3 WHERE agent_id = ?1")
+            // `updated_at_ms` stays the registration's: upsert refuses a
+            // registration older than it.
+            sqlx::query("UPDATE agents SET given_name = ?2, named_by = ?3 WHERE agent_id = ?1")
                 .bind(agent_id.as_str())
-                .bind(&renamed.name)
+                .bind(name.as_str())
                 .bind(by.as_str())
                 .execute(&mut *transaction)
                 .await
@@ -130,31 +96,8 @@ impl SqliteDomainStore {
             .commit()
             .await
             .map_err(|error| map_sqlx(OPERATION, error))?;
-        Ok(AgentRenameV1::Renamed {
-            name: renamed,
-            changed,
-        })
+        Ok(AgentRenameV1::Renamed { changed })
     }
-}
-
-fn name_from_row(row: &SqliteRow) -> Result<AgentNameV1, DomainStoreErrorV1> {
-    let column = |error| corrupt_row("agents", error);
-    let named_by: Option<String> = row.try_get("named_by").map_err(column)?;
-    Ok(AgentNameV1 {
-        agent_id: AgentIdV1::new(row.try_get::<String, _>("agent_id").map_err(column)?)
-            .map_err(|error| corrupt_identifier("named agent", error))?,
-        name: row.try_get("display_name").map_err(column)?,
-        named_by: named_by
-            .map(|value| {
-                AgentNamedByV1::parse(&value).ok_or_else(|| {
-                    storage(
-                        "corrupt_row",
-                        format!("stored agents.named_by is invalid: {value:?}"),
-                    )
-                })
-            })
-            .transpose()?,
-    })
 }
 
 #[cfg(test)]

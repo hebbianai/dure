@@ -2123,6 +2123,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
     crate::agent_runtime_checkout::roots::ROOTS_BY_REGISTRATION,
     crate::agent_runtime_checkout::ADD_AGENT_CHECKOUT_OWNER,
+    crate::agent_names::ADD_GIVEN_NAME,
     crate::agent_names::ADD_NAMED_BY,
     CREATE_AGENT_INTERACTION_SESSIONS,
     CREATE_AGENT_PROVIDER_STREAMS,
@@ -3800,14 +3801,17 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             88 => {
-                // Who gave each Agent its name (#1978): a name a person or an
-                // agent gave is kept when the Agent is registered again.
-                // Earlier Agents keep NULL: nobody renamed them here.
-                let statements = if table_column_exists(pool, "agents", "named_by").await? {
-                    Vec::new()
-                } else {
-                    vec![crate::agent_names::ADD_NAMED_BY]
-                };
+                // The name somebody gave each Agent, and who (#1978). Earlier
+                // Agents keep NULL: nobody named them yet.
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("given_name", crate::agent_names::ADD_GIVEN_NAME),
+                    ("named_by", crate::agent_names::ADD_NAMED_BY),
+                ] {
+                    if !table_column_exists(pool, "agents", column).await? {
+                        statements.push(statement);
+                    }
+                }
                 migrate_schema(
                     pool,
                     &mut backup,

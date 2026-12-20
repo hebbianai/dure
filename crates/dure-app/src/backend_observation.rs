@@ -14,8 +14,6 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_manager.links"
             | "agent_mute.changes.subscribe"
             | "agent_mute.list"
-            | "agent_name.changes.subscribe"
-            | "agent_name.list"
             | "agent_read.changes.subscribe"
             | "agent_read.marks"
             | "agent_recovery.pin.get"
@@ -52,8 +50,6 @@ mod tests {
             "agent_manager.links",
             "agent_mute.changes.subscribe",
             "agent_mute.list",
-            "agent_name.changes.subscribe",
-            "agent_name.list",
             "agent_read.changes.subscribe",
             "agent_read.marks",
             "agent_recovery.waits",

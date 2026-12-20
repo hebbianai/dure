@@ -140,16 +140,13 @@ pub(crate) async fn upsert_agent<'e>(
     record: &AgentRecordV1,
 ) -> Result<(), DomainStoreErrorV1> {
     record.validate()?;
-    // A name somebody gave the Agent (`agent_names`) stands: a Run or a client
-    // registering the Agent again keeps it.
     let result = sqlx::query(
         r#"
         INSERT INTO agents (
             agent_id, workspace_id, provider_id, display_name, created_at_ms, updated_at_ms
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
         ON CONFLICT(agent_id) DO UPDATE SET
-            display_name = CASE WHEN agents.named_by IS NULL
-                THEN excluded.display_name ELSE agents.display_name END,
+            display_name = excluded.display_name,
             updated_at_ms = excluded.updated_at_ms
         WHERE agents.workspace_id = excluded.workspace_id
           AND agents.provider_id = excluded.provider_id

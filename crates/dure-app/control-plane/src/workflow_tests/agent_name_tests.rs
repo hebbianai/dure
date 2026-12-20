@@ -1,8 +1,5 @@
-use tokio::time::Duration;
-
 use super::agent_manager_tests::choose;
 use super::*;
-use crate::agent_change_feed::AgentChangeEvent;
 
 /// One request over the backend wire, as a client sends it.
 async fn request(
@@ -36,11 +33,6 @@ fn agent_caller(agent: &str) -> Option<Value> {
     Some(json!({ "agentId": agent }))
 }
 
-async fn names(state: &ServiceState, agents: &[&str]) -> Value {
-    let body = json!({ "schemaVersion": 1, "agentIds": agents });
-    request(state, "agent_name.list", body).await.unwrap()["names"].clone()
-}
-
 fn refused(result: Result<Value, BackendDispatchError>) -> String {
     backend_error_body(result.unwrap_err())["code"]
         .as_str()
@@ -48,84 +40,34 @@ fn refused(result: Result<Value, BackendDispatchError>) -> String {
         .to_owned()
 }
 
-fn named(agent: &str) -> AgentChangeEvent {
-    AgentChangeEvent::Changed(vec![AgentIdV1::new(agent).unwrap()])
+/// The name somebody gave the Agent, if anybody did.
+async fn given(state: &ServiceState, agent: &str) -> Option<String> {
+    let agent_id = AgentIdV1::new(agent).unwrap();
+    let names = state.store.given_agent_names(&[agent_id]).await.unwrap();
+    names.into_iter().next().map(|(_, name)| name)
 }
 
-/// What a person names an Agent every client reads back and hears of (#1978),
-/// and a registration of the Agent again keeps it.
+/// What a person names an Agent (#1978) its backend keeps. Its display name,
+/// which other computers send to, stays the one it is registered by.
 #[tokio::test]
-async fn a_name_is_kept_read_back_and_announced_only_when_it_changes() {
+async fn a_person_names_an_agent_in_plain_words() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
-    for agent in ["agent-a", "agent-b"] {
-        known_agent(&state, agent, "project-one").await;
+    known_agent(&state, "agent-a", "project-one").await;
+    for changed in [true, false] {
+        assert_eq!(
+            rename(&state, "agent-a", "  서버 메시지 ", None)
+                .await
+                .unwrap(),
+            json!({ "schemaVersion": 1, "name": "서버 메시지", "changed": changed })
+        );
     }
-    let mut changes = state.agent_name_changes.feed_with_coalesce(Duration::ZERO);
-
     assert_eq!(
-        rename(&state, "agent-a", "  서버 메시지 ", None)
-            .await
-            .unwrap(),
-        json!({
-            "schemaVersion": 1,
-            "name": { "agentId": "agent-a", "name": "서버 메시지", "namedBy": "person" },
-            "changed": true,
-        })
+        given(&state, "agent-a").await.as_deref(),
+        Some("서버 메시지")
     );
-    assert_eq!(changes.next().await.unwrap(), named("agent-a"));
-    let repeated = rename(&state, "agent-a", "서버 메시지", None)
-        .await
-        .unwrap();
-    assert_eq!(repeated["changed"], false);
-    rename(&state, "agent-b", "Phone messages", None)
-        .await
-        .unwrap();
-    // The repeated one announced nothing: the next event is agent-b's.
-    assert_eq!(changes.next().await.unwrap(), named("agent-b"));
-
-    assert_eq!(
-        names(&state, &["agent-b", "agent-a", "agent-unknown", "agent-a"]).await,
-        json!([
-            { "agentId": "agent-a", "name": "서버 메시지", "namedBy": "person" },
-            { "agentId": "agent-b", "name": "Phone messages", "namedBy": "person" },
-        ])
-    );
-    // The phone hub, alerts and Chat runtimes read the Agent record.
-    let record = state
-        .store
-        .agent(&AgentIdV1::new("agent-b").unwrap())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.display_name, "Phone messages");
-}
-
-/// `dure runs show "Phone messages"` finds the Agents somebody gave that name;
-/// a handle selects by its Run instead.
-#[tokio::test]
-async fn a_given_name_finds_its_agents() {
-    let (_root, state, _, _) = fixture(Vec::new()).await;
-    for agent in ["agent-a", "agent-b", "agent-c"] {
-        known_agent(&state, agent, "project-one").await;
-    }
-    for agent in ["agent-c", "agent-a"] {
-        rename(&state, agent, "Phone messages", None).await.unwrap();
-    }
-    let find = |name: &str| json!({ "schemaVersion": 1, "name": name });
-    let found = request(&state, "agent_name.list", find(" Phone messages "))
-        .await
-        .unwrap();
-    assert_eq!(
-        found["names"],
-        json!([
-            { "agentId": "agent-a", "name": "Phone messages", "namedBy": "person" },
-            { "agentId": "agent-c", "name": "Phone messages", "namedBy": "person" },
-        ])
-    );
-    let handle = request(&state, "agent_name.list", find("agent-b"))
-        .await
-        .unwrap();
-    assert_eq!(handle["names"], json!([]));
+    let agent_id = AgentIdV1::new("agent-a").unwrap();
+    let record = state.store.agent(&agent_id).await.unwrap().unwrap();
+    assert_eq!(record.display_name, "agent-a");
 }
 
 /// An agent may rename itself and the Agents under it, never another agent's
@@ -156,8 +98,8 @@ async fn an_agent_renames_itself_and_the_agents_under_it() {
         ("agent-worker", "Phone messages"),
         ("agent-helper", "Phone message tests"),
     ] {
-        let renamed = rename(&state, agent, name, lead()).await.unwrap();
-        assert_eq!(renamed["name"]["namedBy"], "agent", "{agent}");
+        rename(&state, agent, name, lead()).await.unwrap();
+        assert_eq!(given(&state, agent).await.as_deref(), Some(name));
     }
     assert_eq!(
         refused(rename(&state, "agent-other", "Not mine", lead()).await),
@@ -198,26 +140,27 @@ async fn an_agent_renames_itself_and_the_agents_under_it() {
         "agent_name_named_by_person"
     );
     assert_eq!(
-        names(&state, &["agent-worker", "agent-other"]).await,
-        json!([
-            { "agentId": "agent-other", "name": "agent-other" },
-            { "agentId": "agent-worker", "name": "Phone messages", "namedBy": "person" },
-        ])
+        given(&state, "agent-worker").await.as_deref(),
+        Some("Phone messages")
     );
+    assert_eq!(given(&state, "agent-other").await, None);
 }
 
 /// A Dure terminal pane names its Session, which no Agent is bound to: a
-/// person types there.
+/// person types there, so the Agent can't rename itself afterwards.
 #[tokio::test]
 async fn a_session_no_agent_is_bound_to_renames_as_a_person() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     known_agent(&state, "agent-a", "project-one").await;
     let pane =
         json!({ "session": { "sessionId": "session-shell", "workspaceId": "workspace-shell" } });
-    let renamed = rename(&state, "agent-a", "Phone messages", Some(pane))
+    rename(&state, "agent-a", "Phone messages", Some(pane))
         .await
         .unwrap();
-    assert_eq!(renamed["name"]["namedBy"], "person");
+    assert_eq!(
+        refused(rename(&state, "agent-a", "Mine", agent_caller("agent-a")).await),
+        "agent_name_named_by_person"
+    );
 }
 
 #[tokio::test]
@@ -226,7 +169,13 @@ async fn a_rename_that_cannot_be_kept_is_refused() {
     known_agent(&state, "agent-a", "project-one").await;
     let longest = "가".repeat(dure_app::MAX_AGENT_NAME_CHARS);
     assert!(rename(&state, "agent-a", &longest, None).await.is_ok());
-    for name in ["", "  ", "two\nlines", &format!("{longest}가")] {
+    for name in [
+        "",
+        "  ",
+        "two\nlines",
+        "one\u{2028}two",
+        &format!("{longest}가"),
+    ] {
         assert_eq!(
             refused(rename(&state, "agent-a", name, None).await),
             "agent_name_invalid",
@@ -240,8 +189,6 @@ async fn a_rename_that_cannot_be_kept_is_refused() {
     for body in [
         json!({ "schemaVersion": 2, "agentId": "agent-a", "name": "Phone messages" }),
         json!({ "schemaVersion": 1, "agentId": "agent-a" }),
-        json!({ "schemaVersion": 1, "agentId": "agent-a", "name": "Kept", "initial": true,
-                "caller": { "agentId": "agent-a" } }),
         json!({ "schemaVersion": 1, "agentId": "agent-a", "name": "Phone messages", "caller": {} }),
         json!({ "schemaVersion": 1, "agentId": "agent-a", "name": "Phone messages", "color": "red" }),
     ] {
@@ -251,51 +198,5 @@ async fn a_rename_that_cannot_be_kept_is_refused() {
             "{body}"
         );
     }
-    let too_many: Vec<_> = (0..=crate::agent_name::MAX_AGENTS)
-        .map(|n| format!("agent-{n}"))
-        .collect();
-    for body in [
-        json!({ "schemaVersion": 1, "agentIds": [] }),
-        json!({ "schemaVersion": 1, "agentIds": too_many }),
-        json!({ "schemaVersion": 1 }),
-        json!({ "schemaVersion": 1, "agentIds": ["agent-a"], "name": "Phone messages" }),
-        json!({ "schemaVersion": 1, "name": "two\nlines" }),
-    ] {
-        assert_eq!(
-            refused(request(&state, "agent_name.list", body.clone()).await),
-            "agent_name_request_invalid",
-            "{body}"
-        );
-    }
-}
-
-/// The app hands over the names people gave there once: one counts where no
-/// person named the Agent here, and the answer says what holds otherwise.
-#[tokio::test]
-async fn an_initial_name_gives_way_to_one_a_person_gave_here() {
-    let (_root, state, _, _) = fixture(Vec::new()).await;
-    for agent in ["agent-a", "agent-b"] {
-        known_agent(&state, agent, "project-one").await;
-    }
-    rename(&state, "agent-a", "Given here", None).await.unwrap();
-    rename(&state, "agent-b", "An agent's", agent_caller("agent-b"))
-        .await
-        .unwrap();
-    let mut changes = state.agent_name_changes.feed_with_coalesce(Duration::ZERO);
-    for (agent, holds, counts) in [
-        ("agent-a", "Given here", false),
-        ("agent-b", "Kept in the app", true),
-    ] {
-        let body = json!({ "schemaVersion": 1, "agentId": agent, "name": "Kept in the app",
-                           "initial": true });
-        assert_eq!(
-            request(&state, "agent_name.set", body).await.unwrap(),
-            json!({
-                "schemaVersion": 1,
-                "name": { "agentId": agent, "name": holds, "namedBy": "person" },
-                "changed": counts,
-            })
-        );
-    }
-    assert_eq!(changes.next().await.unwrap(), named("agent-b"));
+    assert_eq!(given(&state, "agent-a").await, Some(longest));
 }
