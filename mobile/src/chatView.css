@@ -125,6 +125,10 @@
 }
 
 .chat__p + .chat__p,
+.chat__files {
+  margin: 0;
+}
+
 .chat__bubble > * + * {
   margin-top: 8px;
 }
@@ -134,8 +138,7 @@
 .chat__files {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin: 0;
+  gap: 6px;
   padding: 0;
   list-style: none;
 }
@@ -170,6 +173,7 @@
   min-height: 44px;
   max-width: 100%;
   gap: 8px;
+  border: 0;
   border-radius: 10px;
   padding: 6px 12px 6px 10px;
   text-align: left;

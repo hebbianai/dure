@@ -5,6 +5,8 @@
  * - `answered`: answers it took, one that waits for its turn and one it did
  *   not get;
  * - `long`: two days of them, with a list, code and files;
+ * - `files`: pictures and other files, from both; `files-opening`: one is being
+ *   read; `files-failed`: each reason why one did not open;
  * - `unreachable`: the computer can't be reached, and an answer was refused;
  * - `gone`: the agent was removed; `gone-away`: and its computer can't be
  *   reached;
@@ -14,10 +16,13 @@
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
-import type { PersonalOutcome } from "../src/personalCommands";
+import { bytesToBase64, base64ToBytes } from "@/lib/platform/base64";
+import { sha256Hex } from "@/lib/platform/sha256";
+import type { PersonalOutcome, PersonalQuery } from "../src/personalCommands";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
+import { picturePng } from "./pictures";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -34,38 +39,73 @@ const said = (author: string, minutesAgo: number, body: string, more: object = {
 	return { id: `m-${seq}`, conversation: "cnv", seq, author, body, createdAtMs, ...more };
 };
 const agent = (minutesAgo: number, body: string, more?: object) => said("agent", minutesAgo, body, more);
-const me = (minutesAgo: number, body: string, state = "taken", reason?: string) =>
-	said("me", minutesAgo, body, { deliveries: [{ agent: "agent", state, reason }] });
+const me = (minutesAgo: number, body: string, state = "taken", reason?: string, attachments?: object[]) =>
+	said("me", minutesAgo, body, { deliveries: [{ agent: "agent", state, reason }], ...(attachments ? { attachments } : {}) });
+
+/** The files the computer keeps, by their id. */
+const kept = new Map<string, Uint8Array<ArrayBuffer>>();
+const file = async (name: string, mediaType: string, bytes: Uint8Array<ArrayBuffer>) => {
+	const id = `att-${kept.size}`;
+	kept.set(id, bytes);
+	return { id, name, mediaType, bytes: bytes.length, sha256: await sha256Hex(bytes) };
+};
+const shot = (index: number, name: string, width: number, height: number) =>
+	file(name, "image/png", base64ToBytes(picturePng(index, width, height)));
+const other = (name: string, mediaType: string, size: number) => file(name, mediaType, new Uint8Array(size));
 
 const question = [
 	me(52, "The login test fails on main since this morning. Can you look?"),
 	agent(31, "Found it. The refresh token is dropped when two windows sign in at once."),
 	agent(3, "Two ways to fix it:\n\n- **A** keeps the old tokens valid for a week.\n- **B** is simpler, but signs everyone out once.\n\nWhich one?"),
 ];
-const SCENES: Record<string, () => object[]> = {
+const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 	answered: () => [
 		...question,
 		me(2, "B, please."),
 		me(1, "And add a line to the release notes.", "held"),
 		me(0, "Also tell docs-search about it.", "dropped", "inbox_full"),
 	],
-	long: () => [
+	files: async () => [
+		me(52, "The sign-in button sits too low on small phones.", "taken", undefined, [await shot(0, "sign-in.png", 390, 844)]),
+		agent(31, "Fixed. Before and after, and the numbers for every size I checked:", {
+			attachments: [
+				await shot(1, "before.png", 1200, 800),
+				await shot(2, "after.png", 1200, 800),
+				await other("sizes.csv", "text/csv", 4_300),
+				await other("release-checklist-for-the-sign-in-change.pdf", "application/pdf", 1_240_000),
+			],
+		}),
+		me(4, "Can I see it move?"),
+		agent(3, "Here.", { attachments: [await other("sign-in.mp4", "video/mp4", 5 * 1024 * 1024)] }),
+	],
+	"files-failed": async () => [
+		agent(31, "The report, the build log and the whole trace:", {
+			attachments: [
+				await other("report.pdf", "application/pdf", 1_240_000),
+				await other("build.log", "text/plain", 88_000),
+				await other("trace.perfetto", "application/octet-stream", 9_000_000),
+				await other("notes.md", "text/markdown", 2_100),
+				await other("summary.csv", "text/csv", 900),
+			],
+		}),
+	],
+	long: async () => [
 		agent(1500, "The nightly run found 3 flaky tests. I have a fix for two of them.", {
-			attachments: [{ id: "a", name: "flaky-tests.csv", mediaType: "text/csv", bytes: 900 }],
+			attachments: [await other("flaky-tests.csv", "text/csv", 900)],
 		}),
 		me(1490, "Fix all three before the release."),
 		...question,
 		me(2, "B, please."),
 		agent(1, "Done. This is the whole change:\n\n```\nexpect(session.tokens).toHaveLength(1);\n```\n\nThe test now signs in from two windows at once.", {
 			attachments: [
-				{ id: "b", name: "before.png", mediaType: "image/png", bytes: 9 },
-				{ id: "c", name: "after.png", mediaType: "image/png", bytes: 9 },
+				await shot(1, "before.png", 1200, 800),
+				await shot(2, "after.png", 1200, 800),
 			],
 		}),
 	],
 	empty: () => [],
 };
-const messages = (SCENES[scene] ?? (() => question))();
+const messages = await (SCENES[scene === "files-opening" ? "files" : scene] ?? (() => question))();
 const gone = scene.startsWith("gone");
 const away = ["unreachable", "gone-away", "empty"].includes(scene);
 const answer = { answer: "messages", with: { messages, more: scene === "long" } };
@@ -80,6 +120,31 @@ const reached = async (outcome: PersonalOutcome) => {
 	return outcome;
 };
 
+/** What the computer answers for a file: in `files-opening` the first part of a
+ * large one and then nothing, in `files-failed` one reason after another. */
+const FAILURES = [
+	{ failed: "unavailable" },
+	{ failed: "invalid_request" },
+	undefined,
+	{ result: { refused: { refused: "not_found" } } },
+	{ result: { refused: { refused: "denied" } } },
+] as const;
+const fileAnswer = (asked: Extract<PersonalQuery, { read: "file" }>): Promise<PersonalOutcome> => {
+	const bytes = kept.get(asked.attachment)!;
+	const failed = scene === "files-failed" ? FAILURES[Number(asked.attachment.slice("att-".length))] : undefined;
+	if (failed) return reached(failed);
+	if (scene === "files-opening" && asked.offset > 0) return new Promise(() => {});
+	const part = bytes.subarray(asked.offset, asked.offset + asked.limit);
+	const carried = messages.flatMap((each) => (each as { attachments?: { id: string }[] }).attachments ?? []);
+	return reached({
+		result: {
+			file: carried.find(({ id }) => id === asked.attachment),
+			data: bytesToBase64(part),
+			more: asked.offset + part.length < bytes.length,
+		},
+	});
+};
+
 const view = createTalkView({
 	row: {
 		conversation: "cnv",
@@ -91,12 +156,13 @@ const view = createTalkView({
 		lastReadSeq: scene === "question" || scene === "unreachable" ? 2 : seq,
 	},
 	computer: "MacBook Pro",
-	query: () => reached({ result: { answer } }),
+	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
 	command: () => reached({ result: { reply: { reply: "done" } } }),
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
 	keep: () => {},
 	draft: { read: () => draft || undefined, write: () => {} },
 	copyText: async () => true,
+	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
@@ -110,4 +176,9 @@ if (scene === "unreachable") {
 	input.value = "B, please.";
 	input.dispatchEvent(new Event("input"));
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
+}
+if (scene === "files-opening" || scene === "files-failed") {
+	const chips = () => [...document.querySelectorAll<HTMLButtonElement>(".chat__file--opens")];
+	while (chips().length === 0) await new Promise((drawn) => setTimeout(drawn, 10));
+	for (const chip of scene === "files-opening" ? chips().slice(-1) : chips()) chip.click();
 }

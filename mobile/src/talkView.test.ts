@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bytesToBase64 } from "@/lib/platform/base64";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import { createImageCache } from "./chatImages";
 import { t } from "./i18n";
-import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "./personalCommands";
+import type { PersonalCommand, PersonalOutcome, PersonalQuery, ReceivedFile } from "./personalCommands";
 import type { Draft } from "./personalKept";
 import { createTalkView, type TalkController, type TalkViewOptions } from "./talkView";
 
@@ -41,6 +44,7 @@ describe("talkView", () => {
 	const query = vi.fn<(query: PersonalQuery) => Promise<PersonalOutcome>>();
 	const command = vi.fn<(command: PersonalCommand) => Promise<PersonalOutcome>>();
 	const keep = vi.fn();
+	const showFile = vi.fn<(file: ReceivedFile) => Promise<void>>();
 	let host: HTMLElement;
 	let view: TalkController | undefined;
 	let names = 0;
@@ -61,6 +65,7 @@ describe("talkView", () => {
 				},
 			},
 			copyText: async () => true,
+			showFile,
 			now: () => AT + 60_000,
 			answerId: () => {
 				names += 1;
@@ -87,6 +92,7 @@ describe("talkView", () => {
 		names = 0;
 		left = undefined;
 		keep.mockReset();
+		showFile.mockReset().mockResolvedValue(undefined);
 		query.mockReset().mockResolvedValue(page([mine(1, "Fix it."), message(2, "A or B?")]));
 		command.mockReset().mockResolvedValue(DONE);
 		host = document.body.appendChild(document.createElement("div"));
@@ -94,6 +100,55 @@ describe("talkView", () => {
 	afterEach(() => {
 		view?.dispose();
 		host.remove();
+	});
+
+	it("shows a message's picture in place, and any other file as the chip that opens it", async () => {
+		const shot = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+		const plan = Uint8Array.from([0x25, 0x50, 0x44, 0x46, 3]);
+		const attached = (id: string, name: string, mediaType: string, bytes: Uint8Array) => ({
+			id,
+			name,
+			mediaType,
+			bytes: bytes.length,
+			sha256: createHash("sha256").update(bytes).digest("hex"),
+		});
+		const kept = new Map([
+			["att-1", { file: attached("att-1", "shot.png", "image/png", shot), bytes: shot }],
+			["att-2", { file: attached("att-2", "plan.pdf", "application/pdf", plan), bytes: plan }],
+		]);
+		const attachments = [...kept.values()].map(({ file }) => file);
+		query.mockImplementation(async (asked) => {
+			if (asked.read !== "file") return page([message(2, "Here.", { attachments })]);
+			const { file, bytes } = kept.get(asked.attachment)!;
+			return { result: { file, data: bytesToBase64(bytes), more: false } };
+		});
+		const asked = () => query.mock.calls.flatMap(([each]) => (each.read === "file" ? [each.attachment] : []));
+		const pictures = createImageCache();
+		const picture = () => host.querySelector<HTMLImageElement>(".chat__image-picture");
+		open({ pictures });
+		await vi.waitFor(() => expect(picture()?.src).toBe(`data:image/png;base64,${bytesToBase64(shot)}`));
+		// The picture came by itself. The other file waits for a tap.
+		expect(asked()).toEqual(["att-1"]);
+		// The agent's words say what its files are.
+		const bubble = host.querySelector(".chat__messages .chat__bubble")!;
+		expect([...bubble.children].map((each) => each.className)).toEqual(["chat__p", "chat__images", "chat__files"]);
+		const chip = host.querySelector<HTMLButtonElement>(".chat__file--opens")!;
+		expect(chip.textContent).toBe("plan.pdfPDF · 5B");
+		chip.click();
+		await vi.waitFor(() => expect(showFile).toHaveBeenCalledTimes(1));
+		expect(showFile).toHaveBeenCalledWith({
+			name: "plan.pdf",
+			mediaType: "application/pdf",
+			dataB64: bytesToBase64(plan),
+		});
+
+		// Opened again, the conversation draws what was seen without asking.
+		view?.dispose();
+		host.replaceChildren();
+		open({ pictures });
+		await settle();
+		expect(picture()?.alt).toBe("shot.png");
+		expect(asked()).toEqual(["att-1", "att-2"]);
 	});
 
 	it("shows the messages, where the new ones begin, and marks them read", async () => {

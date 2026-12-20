@@ -55,8 +55,9 @@ export function markdownBlocks(text: string, copyText: CopyText): HTMLElement[] 
  * One message as a bubble. The chat of a chat-owned agent draws the same rows.
  * The agent's answer is read as markdown, and each of its code blocks copies
  * through `copyText`; the person's own words are drawn as written. `images`
- * (`chatImagesView`) sit above the person's words; a message of only images
- * shows them without the bubble's fill.
+ * (`chatImagesView`) and `files` sit above the person's words; a message of
+ * only images shows them without the bubble's fill. An agent's sit under its
+ * words, which say what they are.
  */
 export function messageRow(
   role: "user" | "agent",
@@ -76,11 +77,13 @@ export function messageRow(
     if (lang) node.lang = lang;
     return node;
   };
-  if (images) bubble.append(images);
-  if (files.length > 0) bubble.append(attachedFiles(files));
-  if (role === "agent") bubble.append(...markdownBlocks(text, copyText));
-  else if (text.trim() !== "") bubble.append(words(element("p", "chat__p", text)));
-  else if (images) bubble.classList.add("chat__bubble--pictures");
+  const attached = [...(images ? [images] : []), ...(files.length > 0 ? [attachedFiles(files)] : [])];
+  if (role === "agent") bubble.append(...markdownBlocks(text, copyText), ...attached);
+  else {
+    bubble.append(...attached);
+    if (text.trim() !== "") bubble.append(words(element("p", "chat__p", text)));
+    else if (images) bubble.classList.add("chat__bubble--pictures");
+  }
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
   row.append(bubble);
   return row;
