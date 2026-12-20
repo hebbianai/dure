@@ -206,9 +206,12 @@ fn sha256(text: &str) -> bool {
 fn upload_error(error: UploadError) -> BackendDispatchError {
     let code = match error {
         UploadError::TooMany => "team_upload_busy",
-        UploadError::Unknown => "team_upload_unknown",
-        UploadError::BadPart => "team_upload_part_invalid",
-        UploadError::Mismatch => "team_upload_mismatch",
+        // The upload is gone: it ended, or waited a minute after its last
+        // part. Its client begins again (the app's `upload_lost`).
+        UploadError::Unknown => "team_upload_lost",
+        // A part out of order, or bytes that are not what the beginning
+        // said, is a request as invalid as a part that is not base64.
+        UploadError::BadPart | UploadError::Mismatch => "team_request_invalid",
         UploadError::Store(error) => {
             return BackendDispatchError::from(format!("team_storage_failed: {error}"));
         }
