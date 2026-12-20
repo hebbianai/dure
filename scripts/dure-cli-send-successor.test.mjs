@@ -187,7 +187,12 @@ describe.each(["exited", "unreachable"])("dure send <name> when the registered S
       (agentId) => "Its backend has it transitioning:source_stopped. This Agent is restarting (operation sleep-1) " +
         `and goes on by itself. Try again in a few seconds; dure runtime get ${agentId} shows when it runs.`],
     ["in a chat, which the list does not show yet", { interactionProfile: "structured_protocol" },
-      () => "Its backend runs it in a chat now, which the app's list does not show yet. Send again once it does."],
+      (agentId) => "Its backend runs it in a chat now, which the app's list does not show yet. Send to that " +
+        `conversation with dure send ${agentId} --backend remote-build.`],
+    // A send to its conversation wakes it there; a terminal wake would not reach it.
+    ["dormant in a chat, naming the send that wakes it there", { interactionProfile: "structured_protocol", state: "dormant" },
+      (agentId) => "Its backend runs it in a chat now, which the app's list does not show yet. Send to that " +
+        `conversation with dure send ${agentId} --backend remote-build.`],
   ])("sends nothing and says so when the backend has the Agent %s", (_case, state, line) => {
     const run = fixture({ predecessor, runtime: (agentId) => runtimeOf(agentId, state) });
     const result = run.send(["hello", "--json"]);

@@ -56,7 +56,7 @@ const OTHER_AGENTS = [
   }],
 ];
 
-const FIND_LIVE = "Find a live Agent with: dure ls --alive";
+export const FIND_LIVE = "Find a live Agent with: dure ls --alive";
 
 /** A failed send as it is reported: any failure but an unavailable target is
  * itself. A name selects a registry record, not a live Agent: an unavailable

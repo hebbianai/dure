@@ -253,24 +253,59 @@ describe("dure send to a Chat agent whose list entry is not whole", () => {
       nothingSent(c);
     });
 
+    const projection = "The structured interaction projection is invalid; refresh the selected agent.";
+    const inTerminal = `${projection} Backend local runs fixture/chatty in a terminal, not a chat. Nothing was sent.`;
     it.each([
-      ["runs no such Agent", undefined, "dure_send_target_unavailable",
-        "fixture/chatty has no running chat or terminal on this backend (unmanaged). Nothing was sent. " +
-        "See it with dure runs show agent-chat."],
-      ["has closed it", { state: "closed" }, "dure_send_target_unavailable",
-        "fixture/chatty has no running chat or terminal on this backend (closed:stopped). Nothing was sent. " +
-        "See it with dure runs show agent-chat."],
+      ["runs no such Agent", undefined, `${projection} Backend local runs fixture/chatty in no chat (unmanaged). ` +
+        "Nothing was sent. Find a live Agent with: dure ls --alive"],
+      ["has closed it", { state: "closed" }, `${projection} Backend local runs fixture/chatty in no chat ` +
+        "(closed:stopped). Nothing was sent. Find a live Agent with: dure ls --alive"],
       ["runs it in a terminal, not the chat the list names",
-        { interactionProfile: "native_cli", sessionId: "session-chat", workspaceId: "workspace-chat" },
-        "dure_send_target_unavailable", "The structured interaction projection is invalid; refresh the selected " +
-        "agent. Its backend runs fixture/chatty in a terminal, not a chat. Nothing was sent."],
-    ])("sends nothing when its backend %s, and says what to do next", async (_case, agent, code, message) => {
+        { interactionProfile: "native_cli", sessionId: "session-chat", workspaceId: "workspace-chat" }, inTerminal],
+      // Waking it would start a terminal, which this send could not use.
+      ["has it dormant in a terminal", { interactionProfile: "native_cli", state: "dormant" }, inTerminal],
+    ])("sends nothing when its backend %s, and says so", async (_case, agent, message) => {
       const f = sendBackend({ agents: { "agent-chat": agent } });
       const c = await command(["chatty", ...track, "--json", "hello"], { registry: incomplete("interactionSessionId"), f });
       expect(c.failures).toEqual([message]);
-      expect(JSON.parse(c.printed).error).toEqual({ code, message, deliveryState: "not_sent" });
+      expect(JSON.parse(c.printed).error).toEqual({ code: "dure_send_target_unavailable", message,
+        deliveryState: "not_sent" });
       expect(counts(c)).toEqual({ inspect: 1, wake: 0, write: 0 });
       nothingSent(c);
+    });
+
+    it("asks only the backend the list places it on, not another that runs the same Agent ID", async () => {
+      // `local` runs agent-chat in a chat; the entry places it on `server`, which does not.
+      const elsewhere = sendBackend();
+      const placed = sendBackend({ agents: { "agent-chat": undefined } });
+      placed.backend.profile.id = "server";
+      const route = (profile, request) =>
+        (profile.id === "server" ? placed : elsewhere).requestBackend(profile, request);
+      const { interactionSessionId: _missing, ...partial } = { ...listedChat().interactionProfile,
+        backendProfileId: "server" };
+      const c = await command(["chatty", ...track, "hello"], { f: { ...placed, requestBackend: route },
+        backend: placed.backend, registry: { agents: [{ ...listedChat(), interactionProfile: partial }] } });
+      expect(c.failures).toEqual([`${projection} Backend server runs fixture/chatty in no chat (unmanaged). ` +
+        "Nothing was sent. Find a live Agent with: dure ls --alive"]);
+      expect(counts(c)).toEqual({ inspect: 1, wake: 0, write: 0 });
+      expect(elsewhere.requests).toEqual([]);
+      expect(c.targetBackend.mock.calls.map(([entry]) => entry.interactionProfile.backendProfileId)).toEqual(["server"]);
+    });
+
+    it("writes once and asks for a receipt lookup, never a fresh send, when the message's answer is lost", async () => {
+      const f = sendBackend();
+      const request = f.requestBackend;
+      f.requestBackend = async (...args) => {
+        const response = await request(...args);
+        if (args[1].operation.endsWith(".start_turn")) throw new BackendTransportError("backend_transport_timeout");
+        return response;
+      };
+      const c = await command(["chatty", ...track, "--json", "hello"], { registry: incomplete("backendProfileId"), f });
+      const { error } = JSON.parse(c.printed);
+      expect(error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown" });
+      expect(error.message).toContain(track.length ? "and do not resend." : "before sending again with --idempotency-key");
+      expect(Boolean(error.receiptPath)).toBe(track.length > 0);
+      expect(counts(c)).toEqual({ inspect: 1, wake: 0, write: 1 });
     });
 
     it.each([

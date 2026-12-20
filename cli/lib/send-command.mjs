@@ -76,8 +76,9 @@ conversation through its backend, never in that runtime's terminal, and the rece
 sent, steered or queued only when the backend confirms it. For a Chat the app lists,
 --no-enter edits a draft in the app and --window-label can select its window. One whose
 list entry lacks its backend or conversation is read once by its Agent ID on the backend
-the list places it on, and a submitted message goes there only if that backend runs it in
-a chat; a conversation the entry names must still be its current one.
+the list places it on (the app's own when it names none), and a submitted message goes
+there only if that backend runs it in a chat; a conversation the entry names must still
+be its current one.
 A Chat agent its backend finds dormant, as after idle hibernation, is
 woken through its backend's runtime wake first, with or without --track; if the backend
 does not wake it, nothing is sent and the error names why and what to do next. A stopped
@@ -92,7 +93,7 @@ once; a note on stderr names both Sessions and --json reports the Session used i
 Without a current Session nothing is sent, and the error names the registration and the
 Session the name matched. If the backend could not be read (dure_send_target_unreadable),
 or has the Agent dormant, restarting or in a chat (dure_send_target_unavailable), it says
-so and what to do next. Otherwise (dure_send_session_exited or dure_send_session_unreachable)
+so and what to do next, such as the send that reaches its conversation with --backend. Otherwise (dure_send_session_exited or dure_send_session_unreachable)
 it names Agents the app's list records on the same conversation and Agents with similar
 names; it does not show whether any of them runs now.
 Messages after the recipient may include literal --help or -h text.

@@ -3,6 +3,7 @@ import {
   agentScreenReader,
   currentAgentSessionSuccessor,
 } from "../cli/lib/agent-current-session.mjs";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { SessionCaptureError } from "../cli/lib/local-session-read.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
@@ -54,10 +55,9 @@ describe("an Agent's current Session after a restart or account switch", () => {
 
   it("reports a backend it could not read apart from one that names no successor", async () => {
     const f = movedAgent();
-    const offline = async () => { throw Object.assign(new Error("connect failed"), { code: "backend_transport_unavailable" }); };
-    const lookup = await currentAgentSessionSuccessor({ ...f, requestBackend: offline });
-    expect(lookup).toEqual({ error: expect.objectContaining({ code: expect.any(String) }) });
-    expect(lookup.current).toBeUndefined();
+    const offline = async () => { throw new BackendTransportError("backend_transport_unavailable"); };
+    await expect(currentAgentSessionSuccessor({ ...f, requestBackend: offline })).resolves.toEqual({
+      error: expect.objectContaining({ code: "backend_transport_unavailable" }) });
   });
 
   it.each([

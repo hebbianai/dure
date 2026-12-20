@@ -42,8 +42,9 @@ export function requireChatInputKey(idempotencyKey) {
 }
 
 /** A send to a target that cannot take input the way it was sent now; a
- * backend failure behind that (`cause`), such as a wake whose answer was lost,
- * tells it from a target its backend reads as not running. */
+ * backend failure behind that (`cause`), such as a wake whose answer was lost
+ * or refused, tells it from a target the backend's own answer shows not
+ * running. */
 export function sendTargetUnavailable(message, { cause } = {}) {
   return new SendFailure("dure_send_target_unavailable", message, { cause });
 }
