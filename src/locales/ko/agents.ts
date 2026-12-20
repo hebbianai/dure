@@ -471,7 +471,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.unfinished": "계정 전환을 끝내지 못했습니다.",
 	"agents.accountSwitch.stateUnknown": "에이전트가 시작된 뒤 아직 아무 상태도 알리지 않아, 지금 쉬고 있는지 Dure가 알 수 없습니다. 메시지를 하나 보내고, 답이 온 뒤에 전환하세요.",
 	"agents.accountSwitch.accountFolder":
-		"새 계정 폴더에 자체 {entries}이(가) 있어 Dure가 공유 항목을 연결할 자리를 막고 있습니다. 폴더 밖으로 옮긴 뒤 다시 전환하세요.",
+		"새 계정 폴더에서 Dure가 공유 항목을 연결하는 자리에 자체 {entries} 항목이 있습니다. 이 항목을 폴더 밖으로 옮긴 뒤 다시 전환하세요.",
 	"agents.accountSwitch.moreEntries": "그 밖의 {count}개",
 	"agents.accountSwitch.unchanged": "{reason} 아무것도 바뀌지 않았습니다.",
 	"agents.accountSwitch.stopped": "{reason} 에이전트가 멈췄습니다. 재개하면 이전 계정으로 다시 시작합니다.",
