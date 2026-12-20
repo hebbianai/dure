@@ -191,6 +191,26 @@ describe("a message's files", () => {
 		expect([large?.detail(), small?.detail()]).toEqual(["BIN · 5MB", "PDF · 200KB"]);
 	});
 
+	it("take no other tap while the viewer is coming up", async () => {
+		const bytes = bytesOf(64);
+		const notes = attached("att-9", "notes.md", "text/plain", bytes);
+		keeping(plan, PLAN);
+		let up = () => {};
+		show.mockImplementationOnce(() => new Promise((resolve) => (up = resolve)));
+		const [first, second] = filesOf().others(message(plan, notes)).map(chipOf);
+		first?.button.click();
+		await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+		query.mockClear();
+		second?.button.click();
+		expect(query).not.toHaveBeenCalled();
+		expect([first?.detail(), second?.detail()]).toEqual([t("talk.file.opening"), "MD · 64B"]);
+		up();
+		await vi.waitFor(() => expect(first?.detail()).toBe("PDF · 200KB"));
+		keeping(notes, bytes);
+		second?.button.click();
+		await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(2));
+	});
+
 	it("are not read on, and do not open, once the person left the conversation", async () => {
 		const bytes = bytesOf(5 * MIB);
 		const trace = attached("att-8", "trace.bin", "application/octet-stream", bytes);

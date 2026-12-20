@@ -1,7 +1,7 @@
 //! The app the person has for a file's kind, through an `ACTION_VIEW` intent.
 //! It may read this one file, through the app's `FileProvider`.
 
-use super::{opened_as, NOT_SHOWN, NO_APP};
+use super::{kinds, NOT_SHOWN, NO_APP};
 use jni::errors::Error as JniError;
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
@@ -25,18 +25,22 @@ pub(super) fn show(
     let mut env = vm.attach_current_thread().map_err(|_| NOT_SHOWN)?;
     // SAFETY: a global reference to the app's context, held as long as the VM.
     let context = unsafe { JObject::from_raw(android.context().cast()) };
-    let started = env.with_local_frame(LOCAL_REFERENCES, |env| {
-        start(env, &context, copy, media_type)
-    });
-    started.map_err(|_| refusal(&mut env))
+    let by_name = env
+        .with_local_frame(LOCAL_REFERENCES, |env| kind_by_name(env, copy))
+        .map_err(|_| refusal(&mut env))?;
+    let mut shown = Err(NO_APP);
+    for kind in kinds(media_type, by_name.as_deref()) {
+        shown = env
+            .with_local_frame(LOCAL_REFERENCES, |env| start(env, &context, copy, kind))
+            .map_err(|_| refusal(&mut env));
+        if shown != Err(NO_APP) {
+            break;
+        }
+    }
+    shown
 }
 
-fn start(
-    env: &mut JNIEnv,
-    context: &JObject,
-    copy: &str,
-    media_type: &str,
-) -> Result<(), JniError> {
+fn start(env: &mut JNIEnv, context: &JObject, copy: &str, kind: &str) -> Result<(), JniError> {
     let path = env.new_string(copy)?;
     let file = env.new_object(
         "java/io/File",
@@ -88,8 +92,7 @@ fn start(
         "(Ljava/lang/String;)V",
         &[JValue::Object(&action)],
     )?;
-    let by_name = kind_by_name(env, copy)?;
-    let kind = env.new_string(opened_as(media_type, by_name.as_deref()))?;
+    let kind = env.new_string(kind)?;
     env.call_method(
         &intent,
         "setDataAndType",

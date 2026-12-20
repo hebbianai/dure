@@ -76,7 +76,7 @@ export const seenPictures = createImageCache();
 export function createTalkFiles(options: TalkFilesOptions) {
 	/** The file being opened and how much of it is there. One at a time: the
 	 * one tapped last is the one the person waits for. */
-	let opening: { readonly file: TeamAttachment; percent: number } | undefined;
+	let opening: { readonly file: TeamAttachment; percent: number; given?: boolean } | undefined;
 	/** Why a file did not open or show, by its id, as a locale key. */
 	const failures = new Map<string, string>();
 	/** How the chip on screen of a file is told what became of it. */
@@ -112,8 +112,12 @@ export function createTalkFiles(options: TalkFilesOptions) {
 		options.changed();
 	}
 
-	/** Reads the file and shows it. Why not, as a locale key. */
-	async function shown(at: Carried, file: TeamAttachment, reading: Reading): Promise<string | undefined> {
+	/** Reads the file and gives it to the viewer. Why not, as a locale key. */
+	async function shown(
+		at: Carried,
+		file: TeamAttachment,
+		reading: Reading & { readonly onGiven: () => void },
+	): Promise<string | undefined> {
 		let bytes: Uint8Array | TeamRefused;
 		try {
 			bytes = await read(at, file, reading);
@@ -122,6 +126,7 @@ export function createTalkFiles(options: TalkFilesOptions) {
 		}
 		if ("refused" in bytes) return textOf(bytes.refused.reason);
 		if (!reading.wanted()) return undefined;
+		reading.onGiven();
 		try {
 			await options.show({ name: file.name, mediaType: file.mediaType, dataB64: bytesToBase64(bytes) });
 			return undefined;
@@ -131,8 +136,10 @@ export function createTalkFiles(options: TalkFilesOptions) {
 	}
 
 	async function open(at: Carried, file: TeamAttachment): Promise<void> {
+		// The viewer is coming up with the file before this one.
+		if (opening?.given) return;
 		const earlier = opening?.file;
-		const mine = { file, percent: 0 };
+		const mine = { file, percent: 0, given: false };
 		opening = mine;
 		failures.delete(file.id);
 		if (earlier) tell(earlier);
@@ -144,6 +151,9 @@ export function createTalkFiles(options: TalkFilesOptions) {
 				if (!wanted() || there === file.bytes) return;
 				mine.percent = Math.floor((there / file.bytes) * 100);
 				tell(file);
+			},
+			onGiven: () => {
+				mine.given = true;
 			},
 		});
 		if (!wanted()) return;

@@ -79,15 +79,21 @@ fn keep(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     Ok(copy)
 }
 
-/// The kind to open a file as. A computer goes by the bytes, where a film is
-/// only bytes and a spreadsheet only an archive or text: there its name says
-/// more. Text stays text, as `.ts` names a program here and a film elsewhere.
+/// The kinds to open a file as, until there is an app for one. A computer goes
+/// by the bytes, where a film is only bytes and a spreadsheet only an archive
+/// or text: there its name says more. Text stays text, as `.ts` names a program
+/// here and a film elsewhere, and what no app opens by name one for text does.
 #[cfg(any(target_os = "android", test))]
-fn opened_as<'a>(by_bytes: &'a str, by_name: Option<&'a str>) -> &'a str {
+fn kinds<'a>(by_bytes: &'a str, by_name: Option<&'a str>) -> Vec<&'a str> {
     match (by_bytes, by_name) {
-        ("application/octet-stream" | "application/zip", Some(named)) => named,
-        ("text/plain", Some(named)) if named.starts_with("text/") => named,
-        _ => by_bytes,
+        // The system's installer, which closes without a word for an app that
+        // may not install others.
+        (_, Some("application/vnd.android.package-archive")) => vec![by_bytes],
+        ("application/octet-stream" | "application/zip", Some(named)) => vec![named],
+        ("text/plain", Some(named)) if named != by_bytes && named.starts_with("text/") => {
+            vec![named, by_bytes]
+        }
+        _ => vec![by_bytes],
     }
 }
 
@@ -129,19 +135,29 @@ mod tests {
 
     #[test]
     fn a_name_says_the_kind_where_the_bytes_say_little() {
-        for (by_bytes, by_name, kind) in [
-            ("application/octet-stream", Some("video/mp4"), "video/mp4"),
+        const BYTES: &str = "application/octet-stream";
+        const ARCHIVE: &str = "application/zip";
+        const WORDS: &str = "application/msword";
+        const APP: &str = "application/vnd.android.package-archive";
+        for (by_bytes, by_name, opened_as) in [
+            (BYTES, Some("video/mp4"), vec!["video/mp4"]),
+            (ARCHIVE, Some(WORDS), vec![WORDS]),
+            (ARCHIVE, None, vec![ARCHIVE]),
+            (ARCHIVE, Some(APP), vec![ARCHIVE]),
             (
-                "application/zip",
-                Some("application/msword"),
-                "application/msword",
+                "text/plain",
+                Some("text/csv"),
+                vec!["text/csv", "text/plain"],
             ),
-            ("application/zip", None, "application/zip"),
-            ("text/plain", Some("text/csv"), "text/csv"),
-            ("text/plain", Some("video/mp2ts"), "text/plain"),
-            ("application/pdf", Some("text/plain"), "application/pdf"),
+            ("text/plain", Some("text/plain"), vec!["text/plain"]),
+            ("text/plain", Some("video/mp2ts"), vec!["text/plain"]),
+            (
+                "application/pdf",
+                Some("text/plain"),
+                vec!["application/pdf"],
+            ),
         ] {
-            assert_eq!(opened_as(by_bytes, by_name), kind);
+            assert_eq!(kinds(by_bytes, by_name), opened_as);
         }
     }
 
