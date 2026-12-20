@@ -522,10 +522,14 @@ async fn commit_in_place(
             target.model.clone(),
             target.effort.clone(),
         );
-        // A runtime that ended meanwhile starts with the committed selection.
-        // One that runs on without the pick answers its next attach with a
-        // conflict, so say so; Codex takes every pick.
-        if !runtime.take_turn_settings(binding, &settings).await {
+        // A runtime that ended meanwhile starts with the committed selection,
+        // and one that runs on without the pick answers its next attach with
+        // a conflict. Neither is expected, as Codex takes every pick.
+        if !runtime
+            .take_turn_settings(binding, &settings)
+            .await
+            .unwrap_or(false)
+        {
             tracing::warn!(
                 agent_id = %target.agent_id,
                 "a committed pick of a Chat's model and effort did not reach its live runtime"
