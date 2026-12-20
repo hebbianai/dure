@@ -50,14 +50,15 @@ fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut TcpStream) -> Result<
     frame::read(stream, MAX_RELAY_FRAME_BYTES)
 }
 
-/// A relay a test drops lets go of its hubs and takes no connection after
-/// that, so it ends with the test that started it (#2346).
+/// A relay a test drops lets go of its hubs, and its threads end, so it ends
+/// with the test that started it (#2346).
 #[test]
-fn a_dropped_relay_lets_its_hubs_go_and_takes_nothing_more() {
+fn a_dropped_relay_lets_its_hubs_go_and_its_threads_end() {
     let served = OnLoopback::serve(Relay::new()).expect("a loopback relay");
     let endpoint = served.endpoint().to_string();
     let mut control = register_control(&endpoint, "server-closed", &hub_identity());
     assert!(wait_until(|| served.relay().live_hub_count() == 1));
+    let relay = Arc::clone(served.relay());
 
     drop(served);
 
@@ -72,7 +73,8 @@ fn a_dropped_relay_lets_its_hubs_go_and_takes_nothing_more() {
                 .is_err_and(|error| error.kind() == ErrorKind::ConnectionReset),
         "the hub's connection ended: {ended:?}"
     );
-    assert!(TcpStream::connect(&endpoint).is_err());
+    // `serve` and the hub's connection held the relay while they ran.
+    assert!(wait_until(|| Arc::strong_count(&relay) == 1));
 }
 
 /// 릴레이 하나를 띄운다.

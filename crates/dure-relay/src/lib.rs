@@ -350,8 +350,8 @@ impl Relay {
 }
 
 /// A relay served on a loopback port of its own until this is dropped, which
-/// closes it ([`Relay::close`]) and waits until [`serve`] has returned. So a
-/// test that ends takes its relay's port, thread and hubs with it.
+/// closes it ([`Relay::close`]), wakes [`serve`] and waits until it has
+/// returned. So a test that ends takes its relay's port, thread and hubs with it.
 pub struct OnLoopback {
     endpoint: String,
     relay: Arc<Relay>,
@@ -406,8 +406,8 @@ impl OnLoopback {
 impl Drop for OnLoopback {
     fn drop(&mut self) {
         self.relay.close();
-        // `accept` wakes only for a connection. Without one there is nothing
-        // to wait for: it can't have been waiting.
+        // `accept` wakes only for a connection. When none can be made (no file
+        // or port left), `serve` goes on waiting, and is not waited for.
         let woken = TcpStream::connect(&self.endpoint).is_ok();
         if let Some(serving) = self.serving.take()
             && woken
