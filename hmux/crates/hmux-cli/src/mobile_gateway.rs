@@ -131,9 +131,9 @@ use hmux_host::local_protocol::{
     WireFrame, select_managed_agent_prompt_capability,
 };
 use hmux_runtime_contract::{
-    TERMINAL_DEFAULT_COLORS_CAPABILITY, TERMINAL_INPUT_INTENT_CAPABILITY,
-    TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
-    TERMINAL_VIEWPORT_PROJECTION_CAPABILITY, TERMINAL_VIEWPORT_WHEEL_CAPABILITY,
+    TERMINAL_INPUT_INTENT_CAPABILITY, TERMINAL_STATE_BINARY_CAPABILITY,
+    TERMINAL_VIEWPORT_MULTIPART_CAPABILITY, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+    TERMINAL_VIEWPORT_WHEEL_CAPABILITY,
 };
 use hmux_ssh_transport::RemoteSessionFailure;
 use hmux_ssh_transport::session_resolution::{
@@ -3334,7 +3334,6 @@ struct RelayedTerminalSelection {
     input: bool,
     draft_guarded_input: bool,
     agent_prompt: RelayedAgentPromptOffer,
-    default_colors: bool,
     preferred_width: bool,
     agent_identity: bool,
     runtime_state: bool,
@@ -3380,7 +3379,6 @@ fn admit_relayed_terminal_capabilities(
         requested(LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY),
     )
     .with_while_working(requested(AGENT_PROMPT_WHILE_WORKING_CAPABILITY));
-    let default_colors = requested(TERMINAL_DEFAULT_COLORS_CAPABILITY);
     let preferred_width = requested(hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY);
     let draft_guarded_input =
         requested(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY);
@@ -3390,7 +3388,6 @@ fn admit_relayed_terminal_capabilities(
         || multipart
         || input
         || agent_prompt.is_some()
-        || default_colors
         || preferred_width
         || draft_guarded_input)
         && !binary
@@ -3426,13 +3423,6 @@ fn admit_relayed_terminal_capabilities(
         )
         .with_required_capability(TERMINAL_INPUT_INTENT_CAPABILITY));
     }
-    if default_colors && !input {
-        return Err(GatewayRefusal::new(
-            ErrorCode::UnsupportedCapability,
-            "terminal default colors require terminal input authority",
-        )
-        .with_required_capability(TERMINAL_INPUT_INTENT_CAPABILITY));
-    }
     if draft_guarded_input && !input {
         return Err(GatewayRefusal::new(
             ErrorCode::UnsupportedCapability,
@@ -3447,7 +3437,6 @@ fn admit_relayed_terminal_capabilities(
         input,
         draft_guarded_input,
         agent_prompt,
-        default_colors,
         preferred_width,
         agent_identity: requested(AGENT_IDENTITY_PROJECTION_CAPABILITY),
         runtime_state,
@@ -3471,9 +3460,6 @@ fn with_relayed_terminal_selection(
     }
     if selection.input {
         options = options.with_terminal_input_intents();
-    }
-    if selection.default_colors {
-        options = options.with_terminal_default_colors();
     }
     if selection.draft_guarded_input {
         options = options.with_terminal_draft_guarded_input();
@@ -4967,7 +4953,6 @@ mod tests {
             TERMINAL_INPUT_INTENT_CAPABILITY.to_string(),
             TERMINAL_VIEWPORT_WHEEL_CAPABILITY.to_string(),
             TERMINAL_VIEWPORT_MULTIPART_CAPABILITY.to_string(),
-            TERMINAL_DEFAULT_COLORS_CAPABILITY.to_string(),
             AGENT_RUNTIME_STATE_CAPABILITY.to_string(),
         ];
         supported.extend(
@@ -6999,7 +6984,6 @@ mod tests {
                 input: false,
                 draft_guarded_input: false,
                 agent_prompt: RelayedAgentPromptOffer::default(),
-                default_colors: false,
                 preferred_width: false,
                 agent_identity: true,
                 runtime_state: false,
@@ -7498,14 +7482,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn explicit_input_and_default_colors_survive_a_legacy_prompt_offer() {
+    fn explicit_input_survives_a_legacy_prompt_offer() {
         let capabilities = [
             TERMINAL_STATE_BINARY_CAPABILITY,
             TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
             TERMINAL_INPUT_INTENT_CAPABILITY,
             AGENT_PROMPT_CAPABILITY,
             LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
-            TERMINAL_DEFAULT_COLORS_CAPABILITY,
         ];
         let input = encode_record(3, &text_intent_record()).expect("input intent encodes");
         let (_, observation) = attach_relayed_profile(
@@ -7525,13 +7508,6 @@ mod tests {
                 .requested_capabilities
                 .iter()
                 .any(|capability| capability == TERMINAL_INPUT_INTENT_CAPABILITY)
-        );
-        assert!(
-            observation
-                .local_hello
-                .requested_capabilities
-                .iter()
-                .any(|capability| capability == TERMINAL_DEFAULT_COLORS_CAPABILITY)
         );
         assert_eq!(
             observation

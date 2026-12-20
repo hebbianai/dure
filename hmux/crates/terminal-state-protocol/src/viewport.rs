@@ -316,22 +316,6 @@ pub(crate) fn validate_viewport_intent_for_minor(
             }
             Ok(())
         }
-        Some(viewport_intent::Intent::TerminalDefaultColors(colors)) => {
-            if schema_minor < 6 {
-                return Err(ProtocolError::InvalidRecord(
-                    "terminal default colors require schema minor 6",
-                ));
-            }
-            if intent.observed_projection_revision == 0
-                || colors.foreground_rgb > 0x00ff_ffff
-                || colors.background_rgb > 0x00ff_ffff
-            {
-                return Err(ProtocolError::InvalidRecord(
-                    "terminal default colors or observed revision are invalid",
-                ));
-            }
-            Ok(())
-        }
         None => Err(ProtocolError::InvalidRecord(
             "typed viewport intent is required",
         )),
@@ -419,10 +403,7 @@ pub fn validate_viewport_ingress(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        FollowTail, PointerInputIntent, PointerKind, SetViewportRows, TerminalDefaultColors,
-        viewport_intent,
-    };
+    use crate::{FollowTail, PointerInputIntent, PointerKind, SetViewportRows, viewport_intent};
 
     #[test]
     fn initial_row_configuration_is_the_only_zero_revision_intent() {
@@ -502,48 +483,6 @@ mod tests {
                 &ViewportIntent {
                     observed_projection_revision: 0,
                     ..intent
-                },
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn terminal_default_colors_require_minor_six_presented_projection_and_srgb() {
-        let intent = ViewportIntent {
-            observed_projection_revision: 2,
-            intent_seq: 1,
-            intent: Some(viewport_intent::Intent::TerminalDefaultColors(
-                TerminalDefaultColors {
-                    foreground_rgb: 0x12_34_56,
-                    background_rgb: 0x65_43_21,
-                },
-            )),
-        };
-
-        assert!(validate_viewport_intent_for_minor(5, &intent).is_err());
-        validate_viewport_intent_for_minor(6, &intent).unwrap();
-        assert!(
-            validate_viewport_intent_for_minor(
-                6,
-                &ViewportIntent {
-                    observed_projection_revision: 0,
-                    ..intent.clone()
-                },
-            )
-            .is_err()
-        );
-        let Some(viewport_intent::Intent::TerminalDefaultColors(mut colors)) = intent.intent else {
-            unreachable!()
-        };
-        colors.background_rgb = 0x0100_0000;
-        assert!(
-            validate_viewport_intent_for_minor(
-                6,
-                &ViewportIntent {
-                    observed_projection_revision: 2,
-                    intent_seq: 1,
-                    intent: Some(viewport_intent::Intent::TerminalDefaultColors(colors)),
                 },
             )
             .is_err()

@@ -47,7 +47,6 @@ import { useStructuredTerminalHorizontalViewport } from "./useStructuredTerminal
 import { useStructuredTerminalAfterPaint } from "./useStructuredTerminalAfterPaint";
 import { useStructuredTerminalAttachmentLifecycle } from "./useStructuredTerminalAttachmentLifecycle";
 import { useStructuredTerminalClipboard } from "./useStructuredTerminalClipboard";
-import { useStructuredTerminalDefaultColorSync } from "./useStructuredTerminalDefaultColorSync";
 import { useStructuredTerminalDocumentResizeSurface } from "./useStructuredTerminalDocumentResizeSurface";
 import { useStructuredTerminalEvents } from "./useStructuredTerminalEvents";
 import { useStructuredTerminalFileDrop } from "./useStructuredTerminalFileDrop";
@@ -270,7 +269,6 @@ export function StructuredTerminalView({
 		...surfaceCallbacks,
 		onAttachmentRetired,
 	});
-	useStructuredTerminalDefaultColorSync(canvasTheme, viewportTransport);
 	const {
 		replica: viewportReplica,
 		readLatestCompleteFrame,
