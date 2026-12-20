@@ -5,8 +5,9 @@
 // The Ghostty proof's and the Hmux runtime build's keys end in a hash this
 // module computes from git's own copy of their inputs (cacheHashes), so the job
 // that keeps a cache and the plan compute the same hash on any runner. Such a
-// cache is stale while main has no copy whose key ends in that hash: a revert,
-// or a change that leaves the hash as it was, needs no refill.
+// cache is stale while main has no copy whose key ends in that hash: a change
+// that leaves the hash as it was needs no refill, nor does a revert while main
+// still has the older copy.
 //
 // The Rust caches of the shared protocol, the phone crate, the Windows compile
 // check, the app core and the desktop app compute their keys themselves, also
@@ -25,6 +26,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
+import { replaceVersion } from "./release-version.mjs";
 
 export const CACHE_WORKFLOW = ".github/workflows/public-repository.yml";
 
@@ -129,8 +131,8 @@ export function rustCacheKey(workflowText, family) {
 }
 
 /** What a Rust cache's key reads of one of its files at `rev`: a lockfile's
- * packages from a registry or git, and a manifest without its package's version.
- * Comments count for neither. */
+ * packages from a registry or git, a manifest without its package's version and
+ * its comments, and the whole text of any other file. */
 function keyText({ cwd, rev, file }) {
   let text;
   try {
@@ -139,18 +141,29 @@ function keyText({ cwd, rev, file }) {
     return `not in ${rev}`;
   }
   if (file.endsWith("Cargo.lock")) return externalLockEntries(text);
+  if (!file.endsWith("Cargo.toml")) return text;
   const settings = text.replace(/^\s*#.*\n/gm, "");
-  return file.endsWith("Cargo.toml") ? settings.replace(/^(\[package\]\n(?:[^[\n].*\n|\n)*?)version = .*\n/m, "$1") : settings;
+  return /^\[package\]$/m.test(settings) ? replaceVersion({ path: file, kind: "cargo-package" }, settings, "0.0.0") : settings;
 }
 
-/** Whether the commits from `from` to `to` change what a Rust cache's key reads
- * of its inputs: the manifests of every crate in its workspaces, their lockfiles,
- * the toolchain and the Cargo configuration. */
+/** Whether a commit from `from` to `to` changes what a Rust cache's key reads of
+ * its inputs: the manifests of every crate in its workspaces, their lockfiles, the
+ * toolchain and the Cargo configuration. Each commit counts, also when a later
+ * one takes its change back: a run between them may have saved a copy with its
+ * key, and the cleanup then removed the one that fits again. */
 export function rustInputsChanged({ cwd, from, to, inputs }) {
-  return git(cwd, ["diff", "--name-only", from, to, "--", ...inputs])
-    .split("\n")
-    .filter((file) => inputs.includes(file) || file.endsWith("/Cargo.toml") || inputs.some((folder) => file === `${folder}/Cargo.lock`))
-    .some((file) => keyText({ cwd, rev: from, file }) !== keyText({ cwd, rev: to, file }));
+  const isInput = (file) =>
+    inputs.includes(file) ||
+    // No workspace has a vendored crate as a member, so no key reads its manifest.
+    (file.endsWith("/Cargo.toml") && !file.includes("/vendor/")) ||
+    inputs.some((folder) => file === `${folder}/Cargo.lock`);
+  const commits = git(cwd, ["rev-list", "--first-parent", `${from}..${to}`, "--", ...inputs]).split("\n").filter(Boolean);
+  return commits.some((commit) =>
+    git(cwd, ["diff", "--name-only", `${commit}^1`, commit, "--", ...inputs])
+      .split("\n")
+      .filter(isInput)
+      .some((file) => keyText({ cwd, rev: `${commit}^1`, file }) !== keyText({ cwd, rev: commit, file })),
+  );
 }
 
 /** Whether a Rust cache needs a refill: the checked range changed what its key
@@ -202,15 +215,19 @@ export function readMainCaches({ cwd, head, lastRun, repository, api }) {
 
 /** The copies of main's caches that a newer copy of the same cache replaced. A
  * key ends in its hashes, and what comes before them names the cache: its job
- * and its system. Runs restore the newest copy, so nothing reads the others. */
+ * and its system. Runs restore the copy whose key fits, else the newest one. The
+ * one they read last therefore stays too: after a revert, main's key is an older
+ * copy's again. */
 export function replacedCopies(caches) {
-  const newest = new Set();
-  return caches
-    .toSorted((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-    .filter(({ key }) => {
-      const cache = key.replace(/(-[0-9a-f]{8,64})+$/, "");
-      return newest.has(cache) || !newest.add(cache);
-    });
+  const cacheOf = ({ key }) => key.replace(/(-[0-9a-f]{8,64})+$/, "");
+  const newestFirst = caches.toSorted((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  const kept = new Set(
+    Object.values(Object.groupBy(newestFirst, cacheOf)).flatMap((copies) => [
+      copies[0],
+      copies.reduce((last, copy) => (Date.parse(copy.last_accessed_at) > Date.parse(last.last_accessed_at) ? copy : last)),
+    ]),
+  );
+  return newestFirst.filter((copy) => !kept.has(copy));
 }
 
 /** Removes the replaced copies through `remove(id)`, so that they don't push the

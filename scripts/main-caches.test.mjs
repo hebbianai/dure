@@ -205,6 +205,8 @@ function repository() {
   roots.push(root);
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", env: withoutLocalGitOverrides() }).trim();
   git("init", "-q", "-b", "main");
+  // A commit starts it in the background, where it writes while the fixture is removed.
+  git("config", "maintenance.auto", "false");
   const write = (file, text) => {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), text);
@@ -291,8 +293,31 @@ test("a Rust cache's inputs change with a dependency of any of its crates, not w
   expect(changes({ "crates/dure-app/sqlite/Cargo.toml": manifest("0.2.2") })).toBe(true);
   expect(changes({ "rust-toolchain.toml": 'channel = "1.98.0"\n' })).toBe(true);
   expect(changes({ ".cargo/config.toml": "[net]\nretry = 3\n" })).toBe(true);
-  // Another workspace's lockfile is not one of its inputs.
+  // The action hashes those two whole, comments included.
+  expect(changes({ "rust-toolchain.toml": '# The pinned toolchain.\nchannel = "1.98.0"\n' })).toBe(true);
+  expect(changes({ ".cargo/config.toml": "# Downloads.\n[net]\nretry = 3\n" })).toBe(true);
+  // Another workspace's lockfile is not one of its inputs, nor is the manifest of
+  // a vendored copy, which no workspace has as a member.
   expect(changes({ "hmux/Cargo.lock": repo.lock("0.2.2", "0.2.182") })).toBe(false);
+  expect(changes({ "crates/dure-app/vendor/tauri-runtime/Cargo.toml": manifest("2.0.0") })).toBe(false);
+});
+
+test("a Rust cache's inputs changed when a commit on the way changed them, also when a later one took it back", () => {
+  // The run on the first of the two may have saved a copy before it failed, and
+  // the cleanup then removed the copy that fits again after the second.
+  const repo = repository();
+  const lock = (version) => ({ "crates/dure-app/Cargo.lock": repo.lock("0.2.1", version) });
+  const inputs = ["crates/dure-app", "rust-toolchain.toml", ".cargo/config.toml"];
+  const from = repo.commit(lock("0.2.180"));
+  const bump = repo.commit(lock("0.2.181"));
+  const revert = repo.commit(lock("0.2.180"));
+  const later = repo.commit({ "README.md": "later\n" });
+  const changed = (start, to) => rustInputsChanged({ cwd: repo.root, from: start, to, inputs });
+  expect(changed(from, revert)).toBe(true);
+  expect(changed(from, later)).toBe(true);
+  expect(changed(bump, revert)).toBe(true);
+  expect(changed(revert, later)).toBe(false);
+  expect(changed(later, later)).toBe(false);
 });
 
 test("reads main's caches by the hash their keys end in, and the Rust cache's inputs since main's last checked run", () => {
@@ -421,7 +446,7 @@ const copies = [
   ["2026-12-14T20:06:00.104540Z", 135, "hmux-ghostty-vt-provenance-v2-macOS-ARM64"],
   ["2026-12-12T16:00:36.379845Z", 84, "v0-rust-relay-Linux-x64-ecf7c4e2-15c7fde4"],
   ["2026-12-08T18:09:59.105272Z", 4, "zsh-packages-ubuntu-24.04-X64"],
-].map(([created_at, megabytes, key, replaced], id) => ({ id, key, created_at, size_in_bytes: megabytes * 1e6, replaced: Boolean(replaced) }));
+].map(([created_at, megabytes, key, replaced], id) => ({ id, key, created_at, last_accessed_at: replaced ? created_at : "2026-12-20T15:24:00Z", size_in_bytes: megabytes * 1e6, replaced: Boolean(replaced) }));
 
 test("a copy of one of main's caches is replaced once a newer one of the same job and system exists", () => {
   const expected = copies.filter((copy) => copy.replaced).map((copy) => copy.key);
@@ -434,8 +459,24 @@ test("a copy of one of main's caches is replaced once a newer one of the same jo
   const [older, newer] = ["ecf7c4e2", "0badc0de"].map((toolchain, day) => ({
     key: `v0-rust-relay-Linux-x64-${toolchain}-15c7fde4`,
     created_at: `2026-12-1${day}T00:00:00Z`,
+    last_accessed_at: `2026-12-1${day}T00:00:00Z`,
   }));
   expect(replacedCopies([older, newer])).toEqual([older]);
+});
+
+test("the copy runs read last stays beside the newest, because its key is the one that fits main", () => {
+  // After a revert main's key is an older copy's again. A refill that finds it
+  // reads it and saves nothing, so it never becomes the newest.
+  const copy = (hash, created, read) => ({
+    key: `v0-rust-relay-Linux-x64-ecf7c4e2-${hash}`,
+    created_at: `2026-12-${created}T00:00:00Z`,
+    last_accessed_at: `2026-12-${read}T00:00:00Z`,
+  });
+  const [first, reverted, newest] = [copy("15c7fde4", 10, 11), copy("a1dd9cfd", 12, 16), copy("75c4903d", 14, 15)];
+  expect(replacedCopies([first, reverted, newest])).toEqual([first]);
+  // Once runs read the newest again, only that one stays.
+  const readAgain = { ...newest, last_accessed_at: "2026-12-17T00:00:00Z" };
+  expect(replacedCopies([first, reverted, readAgain]).map(({ key }) => key).toSorted()).toEqual([first.key, reverted.key].toSorted());
 });
 
 test("removes main's replaced copies, says what main keeps, and goes on after a failure", () => {

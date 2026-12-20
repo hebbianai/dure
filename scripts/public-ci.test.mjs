@@ -113,6 +113,8 @@ function repositoryFixture() {
   git("config", "user.name", "Public CI fixture");
   git("config", "user.email", "public-ci@example.invalid");
   git("config", "commit.gpgsign", "false");
+  // A commit starts it in the background, where it writes while the fixture is removed.
+  git("config", "maintenance.auto", "false");
   write("README.md", "# Fixture\n");
   write("src/app.ts", "export const value = 1;\n");
   write("package.json", '{"private":true}\n');
@@ -1934,6 +1936,7 @@ describe("public CI change planning", () => {
       "scripts/lib/main-merge-queue.mjs",
       "scripts/lib/pull-request-macos-checks.mjs",
       "scripts/lib/push-gate-scope.mjs",
+      "scripts/lib/release-version.mjs",
       "scripts/lib/hmux-test-only-path.mjs",
       "scripts/lib/package-manifest-script-impact.mjs",
       "scripts/lib/script-test-graph-paths.mjs",
