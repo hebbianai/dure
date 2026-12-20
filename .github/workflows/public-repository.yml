@@ -755,13 +755,16 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Both parts of the tests build the same, so they share one copy. The
+        # lints take under five minutes without one.
+        if: matrix.part != 'lints'
         with:
           workspaces: |
             crates/dure-app
-          shared-key: app-core-${{ matrix.part }}
+          shared-key: app-core
           # Only main's runs save it: a push refills it when main's copy no
           # longer fits (main-caches.mjs).
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}
       - name: Fetch the pinned Node
         shell: bash
         run: bash scripts/fetch-pinned-node.sh
