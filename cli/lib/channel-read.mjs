@@ -3,7 +3,7 @@
 // message and its last few replies, and N where it falls among them.
 
 /** How many of a thread's newest replies are read. */
-export const NEWEST_REPLIES = 3;
+const NEWEST_REPLIES = 3;
 /** The most of message N's text shown, in bytes. */
 const ASKED_BYTES = 2048;
 /** The most of any other message's text shown, in bytes: with N's, the
@@ -56,7 +56,7 @@ export async function readThread(ask, conversation, seq) {
 
 /** `text` cut to at most `bytes` bytes of UTF-8, on a character, with … when
  * it was cut. */
-export function cutText(text, bytes) {
+function cutText(text, bytes) {
   if (Buffer.byteLength(text) <= bytes) return text;
   let kept = "";
   let used = Buffer.byteLength("…");
