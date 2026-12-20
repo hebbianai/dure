@@ -38,12 +38,12 @@ const TRANSCRIPTS = new Map([
   [FEW, [
     user("Where did you put the review?"),
     answer([
-      `The whole review is in ${home}/briefs/review.md, and the one fix it asks for is in \`src/billing/invoice.ts:42\`.`,
+      "The whole review is in ~/briefs/review.md, and the one fix it asks for is in `src/billing/invoice.ts:42`.",
       "",
       "To read it next to the diff:",
       "",
       "```sh",
-      `open ${home}/briefs/review.md`,
+      "open ~/briefs/review.md",
       "```",
     ].join("\n")),
   ]],

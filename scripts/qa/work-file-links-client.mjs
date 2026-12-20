@@ -15,7 +15,7 @@ assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state 
 const PHASES = ["few-light", "few-dark", "many-light", "many-dark", "none-light", "none-dark"];
 /** The files each answer names, in the order it names them. */
 const LINKS = {
-  few: [`${home}/briefs/review.md`, "src/billing/invoice.ts:42"],
+  few: ["~/briefs/review.md", "src/billing/invoice.ts:42"],
   many: [
     "src/billing/flags.ts:12", "src/billing/invoice.ts:42", "src/billing/invoice.test.ts",
     "src/billing/plans/annual.ts", "src/billing/plans/monthly.ts", "docs/billing/flags.md",
@@ -30,14 +30,15 @@ function receipt(phase, timeoutMs = 240_000) {
   });
 }
 
-/** Every path the answer names is a file link, in the link colour; a code
- * block, a name alone and a web address are none. */
+/** Every path the answer names is a file link, set apart from its words by
+ * weight (the palette is achromatic: a link's colour may be the text's); a
+ * code block, a name alone and a web address are none. */
 function verify(phase, facts) {
   const scene = phase.split("-")[0];
   assert.deepEqual(facts.links.map(({ text }) => text), LINKS[scene], `${phase}: the links`);
   for (const link of facts.links) {
     assert.ok(!link.inBlock, `${phase}: ${link.text} is a link inside a code block`);
-    assert.notEqual(link.color, link.messageColor, `${phase}: ${link.text} reads as the words around it`);
+    assert.ok(link.weight > link.messageWeight, `${phase}: ${link.text} reads as the words around it`);
   }
   if (scene === "few") {
     assert.deepEqual(facts.links.map(({ code }) => code), [false, true], `${phase}: the code span`);
@@ -63,8 +64,9 @@ mkdirSync(imageDir, { recursive: true });
 for (const phase of PHASES) {
   reports[phase] = await receipt(phase);
   const name = `${phase}.png`;
-  // An off-screen WKWebView window composites after the DOM settles.
-  await delay(1_000);
+  // An off-screen WKWebView window composites after the DOM settles, and
+  // the first time it draws at all, later still.
+  await delay(images.length === 0 ? 5_000 : 1_000);
   captureAppWindow(windowId, join(evidence, name));
   copyFileSync(join(evidence, name), join(imageDir, name));
   images.push(name);

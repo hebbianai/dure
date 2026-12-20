@@ -46,7 +46,7 @@ function conversation(key: string): HTMLElement | null {
 
 /** The file links in the conversation as a person meets them: the words
  * they open, whether they sit in a code span or a code block, and the
- * colour of their words beside the message's own; and the web links. */
+ * weight of their words beside the message's own; and the web links. */
 function linkFacts(key: string) {
 	const root = conversation(key);
 	const links = Array.from(
@@ -65,8 +65,10 @@ function linkFacts(key: string) {
 				text: words?.textContent ?? "",
 				code: Boolean(words?.querySelector("code")),
 				inBlock: Boolean(button.closest("pre")),
-				color: words ? getComputedStyle(words).color : "",
-				messageColor: message ? getComputedStyle(message).color : "",
+				weight: Number(words ? getComputedStyle(words).fontWeight : 0),
+				messageWeight: Number(
+					message ? getComputedStyle(message).fontWeight : 0,
+				),
 			};
 		}),
 		blocks: Array.from(
