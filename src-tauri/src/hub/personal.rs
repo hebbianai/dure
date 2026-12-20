@@ -101,9 +101,7 @@ pub(super) fn failed(code: &str, turning_off: bool) -> TeamError {
         "team_switch_not_kept" => TeamError::hosting("switch"),
         "team_agent_unknown" => TeamError::hosting("agent_unknown"),
         "team_upload_busy" => TeamError::hosting("upload_busy"),
-        "team_upload_unknown" | "team_upload_part_invalid" | "team_upload_mismatch" => {
-            TeamError::hosting("upload_lost")
-        }
+        "team_upload_lost" => TeamError::hosting("upload_lost"),
         "team_operation_unknown"
         | "team_request_invalid"
         | "backend_transport_operation_unsupported"
@@ -163,13 +161,7 @@ mod tests {
         assert_eq!(because("team_switch_not_kept"), Some("switch"));
         assert_eq!(because("team_agent_unknown"), Some("agent_unknown"));
         assert_eq!(because("team_upload_busy"), Some("upload_busy"));
-        for code in [
-            "team_upload_unknown",
-            "team_upload_part_invalid",
-            "team_upload_mismatch",
-        ] {
-            assert_eq!(because(code), Some("upload_lost"), "{code}");
-        }
+        assert_eq!(because("team_upload_lost"), Some("upload_lost"));
         assert_eq!(failed("team_not_hosted", false), TeamError::unreachable());
     }
 }
