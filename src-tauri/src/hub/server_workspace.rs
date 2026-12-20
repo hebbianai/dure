@@ -17,6 +17,8 @@
 //!   to show ([`Foreign`]). Of a status and a refusal only names are left,
 //!   for which a window has this app's words.
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,11 +26,12 @@ use tauri::AppHandle;
 
 use dure_phone_hub::host::LOCAL_PROFILE;
 use dure_team::conversation::{ConversationKind, Range};
-use dure_team::foreign::Foreign;
+use dure_team::file::Attachment;
+use dure_team::foreign::{is_file, Foreign};
 use dure_team::frame::Cursor;
 use dure_team::home::HomeRefusal;
 use dure_team::host::{Answer, Command, Query, Refusal, Reply, MAX_PAGE_ITEMS};
-use dure_team::id::{AgentRef, OrgId, PrincipalId, ResourceId};
+use dure_team::id::{AgentRef, AttachmentId, ClientId, OrgId, PrincipalId, ResourceId};
 
 use super::backend_hub::{ask, PhoneHubRequests, ProfileBackend};
 use super::personal::{failed, PersonalOperation};
@@ -106,8 +109,18 @@ fn server_failed(code: &str) -> TeamError {
         Some("storage") => TeamError::hosting("server_storage"),
         Some("update") => TeamError::hosting("server_update"),
         Some("agent_unknown") => TeamError::hosting("server_agent_unknown"),
+        Some(because) if because.starts_with("upload_") => TeamError::hosting(because),
         _ => TeamError::unreachable(),
     }
+}
+
+/// The most bytes of a file in one request, and in one answer: in base64 they
+/// fit in a request of the link.
+const MOST_PART_BYTES: usize = 128 * 1024;
+
+/// Whether `data` is a part of a file: base64, of no more than a part holds.
+fn is_part(data: &str) -> bool {
+    data.len() <= MOST_PART_BYTES.div_ceil(3) * 4 && STANDARD.decode(data).is_ok()
 }
 
 /// The body to send for what a window asked of a server. A field beyond
@@ -136,6 +149,15 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
             let agent: AgentRef = strictly(only(body, "agentId")?.clone())?;
             Ok(json!({ "agentId": agent }))
         }
+        PersonalOperation::Upload => match strictly(body.clone())? {
+            UploadStep::Part { data, .. } if !is_part(&data) => Err(TeamError::not_allowed()),
+            step => Ok(json!(step)),
+        },
+        PersonalOperation::File => {
+            let mut asked: FileAsked = strictly(body.clone())?;
+            asked.limit = asked.limit.min(MOST_PART_BYTES);
+            Ok(json!(asked))
+        }
         // A server's workspace is turned on or off on that server, and its
         // list of conversations names each agent itself.
         PersonalOperation::Status | PersonalOperation::Switch | PersonalOperation::Agents => {
@@ -149,6 +171,38 @@ struct WatchAsked {
     limit: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cursor: Option<Cursor>,
+}
+
+/// A step of sending a file of the person's. Its beginning names the
+/// conversation: the backend takes one without for an agent's.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "do", rename_all = "snake_case", rename_all_fields = "camelCase")]
+enum UploadStep {
+    Begin {
+        conversation: ResourceId,
+        name: String,
+        client_id: ClientId,
+        bytes: u64,
+        sha256: String,
+    },
+    Part {
+        upload: ResourceId,
+        offset: u64,
+        data: String,
+    },
+    End {
+        upload: ResourceId,
+    },
+}
+
+/// A part of a file, through the message that carries it.
+#[derive(Deserialize, Serialize)]
+struct FileAsked {
+    conversation: ResourceId,
+    seq: u64,
+    attachment: AttachmentId,
+    offset: u64,
+    limit: usize,
 }
 
 /// The one thing `body` says, under `name`.
@@ -186,9 +240,9 @@ fn reading(query: Query) -> Result<Query, TeamError> {
     }
 }
 
-/// Whether `command` is one that answering takes: plain words of the
-/// person's in one conversation, and how far they read there. A post's fields are all named, so
-/// that one the core adds is decided here.
+/// Whether `command` is one that answering takes: words and files of the
+/// person's in one conversation, and how far they read there. A post's fields
+/// are all named, so that one the core adds is decided here.
 fn answers(command: &Command) -> bool {
     match command {
         Command::MarkRead { .. } => true,
@@ -197,10 +251,10 @@ fn answers(command: &Command) -> bool {
             thread,
             body: _,
             mentions,
-            attachments,
+            attachments: _,
             client_id: _,
             signed,
-        } => thread.is_none() && mentions.is_empty() && attachments.is_empty() && signed.is_none(),
+        } => thread.is_none() && mentions.is_empty() && signed.is_none(),
         _ => false,
     }
 }
@@ -222,22 +276,18 @@ fn heard(
             let Decided {
                 answer,
                 reply,
-                opened,
+                own,
                 refused,
                 refused_at_home,
             } = said(answer)?;
-            match (answer, reply, opened, refused, refused_at_home) {
+            match (answer, reply, own, refused, refused_at_home) {
                 (Some(answer), None, None, None, None) => {
                     json!({ "answer": shown_page(operation, answer, reader)? })
                 }
-                (None, Some(reply), None, None, None)
-                    if operation == PersonalOperation::Command =>
-                {
+                (None, Some(reply), None, None, None) if is_reply(operation, &reply) => {
                     json!({ "reply": shown_reply(reply, reader) })
                 }
-                (None, None, Some(opened), None, None) if operation == PersonalOperation::Open => {
-                    json!(opened)
-                }
+                (None, None, Some(own), None, None) if own.is_of(operation) => json!(own),
                 (None, None, None, Some(refusal), None) => {
                     json!({ "refused": shown_refusal(refusal, reader)? })
                 }
@@ -297,16 +347,54 @@ struct Decided {
     answer: Option<Answer>,
     reply: Option<Reply>,
     #[serde(flatten)]
-    opened: Option<Opened>,
+    own: Option<Own>,
     refused: Option<Refusal>,
     refused_at_home: Option<HomeRefusal>,
 }
 
-/// The conversation an opening came to, and who the agent is in it.
+/// What an operation that is no question and no command came to, each in a
+/// form of its own.
 #[derive(Deserialize, Serialize)]
-struct Opened {
-    conversation: ResourceId,
-    principal: PrincipalId,
+#[serde(untagged)]
+enum Own {
+    /// The conversation an opening came to, and who the agent is in it.
+    Opened {
+        conversation: ResourceId,
+        principal: PrincipalId,
+    },
+    /// What the next steps of an upload name it by.
+    Begun { upload: ResourceId },
+    /// How many bytes of it came so far.
+    Received { received: u64 },
+    /// A part of a file, and whether more follow.
+    File {
+        file: Attachment,
+        data: String,
+        more: bool,
+    },
+}
+
+impl Own {
+    /// Whether it is what `operation` asked for, and may be passed on.
+    fn is_of(&self, operation: PersonalOperation) -> bool {
+        match self {
+            Self::Opened { .. } => operation == PersonalOperation::Open,
+            Self::Begun { .. } | Self::Received { .. } => operation == PersonalOperation::Upload,
+            Self::File { file, data, .. } => {
+                operation == PersonalOperation::File && is_file(file) && is_part(data)
+            }
+        }
+    }
+}
+
+/// Whether `reply` is one to `operation`. An upload ends with the id of its
+/// file.
+fn is_reply(operation: PersonalOperation, reply: &Reply) -> bool {
+    match operation {
+        PersonalOperation::Command => true,
+        PersonalOperation::Upload => matches!(reply, Reply::Uploaded { .. }),
+        _ => false,
+    }
 }
 
 /// A page of conversations, of messages or of what happened, when that was
@@ -393,6 +481,36 @@ mod tests {
         } })
     }
 
+    fn begin() -> Value {
+        json!({
+            "do": "begin", "conversation": "cnv-1", "name": "plan.md", "clientId": "file-1",
+            "bytes": 9, "sha256": "ab".repeat(32),
+        })
+    }
+
+    fn part(data: &str) -> Value {
+        json!({ "do": "part", "upload": "0f1e", "offset": 0, "data": data })
+    }
+
+    fn file_asked(limit: usize) -> Value {
+        json!({
+            "conversation": "cnv-1", "seq": 4, "attachment": "att-1", "offset": 0, "limit": limit,
+        })
+    }
+
+    fn file_given(name: &str, data: &str) -> Value {
+        json!({
+            "schemaVersion": 1, "data": data, "more": false,
+            "file": {
+                "id": "att-1", "name": name, "mediaType": "text/markdown", "bytes": 9,
+                "sha256": "ab".repeat(32),
+            },
+        })
+    }
+
+    /// "# A plan\n", as it goes over the link.
+    const PLAN: &str = "IyBBIHBsYW4K";
+
     fn refused(operation: PersonalOperation, body: &Value) {
         assert_eq!(
             sent(operation, body),
@@ -420,9 +538,60 @@ mod tests {
         ] {
             assert_eq!(sent(operation, &body), Ok(body.clone()), "{operation:?}");
         }
-        let answer = sent(PersonalOperation::Command, &post()).expect("an answer goes");
+        let mut answer = post();
+        answer["command"]["attachments"] = json!(["att-1"]);
+        let answer = sent(PersonalOperation::Command, &answer).expect("an answer goes");
         assert_eq!(answer["command"]["body"], "Go ahead.");
         assert_eq!(answer["command"]["clientId"], "press-1");
+        assert_eq!(answer["command"]["attachments"], json!(["att-1"]));
+    }
+
+    #[test]
+    fn a_file_goes_to_a_server_and_is_read_there_in_parts() {
+        for (operation, body) in [
+            (PersonalOperation::Upload, begin()),
+            (PersonalOperation::Upload, part(PLAN)),
+            (
+                PersonalOperation::Upload,
+                json!({ "do": "end", "upload": "0f1e" }),
+            ),
+            (PersonalOperation::File, file_asked(MOST_PART_BYTES)),
+        ] {
+            assert_eq!(sent(operation, &body), Ok(body.clone()), "{operation:?}");
+        }
+        let longer = sent(PersonalOperation::File, &file_asked(1 << 30)).expect("it goes");
+        assert_eq!(longer["limit"], MOST_PART_BYTES);
+    }
+
+    /// Without a conversation it would be an agent's file, as the backend
+    /// takes one from `dure notify`.
+    #[test]
+    fn a_file_is_the_persons_own_and_for_one_conversation() {
+        let mut nowhere = begin();
+        nowhere
+            .as_object_mut()
+            .expect("fields")
+            .remove("conversation");
+        let mut none = begin();
+        none["conversation"] = json!(null);
+        let mut agents = begin();
+        agents["agent"] = json!({ "agentId": "agent-1" });
+        let mut path = begin();
+        path["path"] = json!("/etc/hosts");
+        for step in [
+            nowhere,
+            none,
+            agents,
+            path,
+            part(&"A".repeat(MOST_PART_BYTES.div_ceil(3) * 4 + 4)),
+            json!({ "do": "end" }),
+            json!({ "do": "no_such_step", "upload": "0f1e" }),
+        ] {
+            refused(PersonalOperation::Upload, &step);
+        }
+        let mut read = file_asked(9);
+        read["agent"] = json!({ "agentId": "agent-1" });
+        refused(PersonalOperation::File, &read);
     }
 
     /// `team.personal_command` carries every command of the core, so its name
@@ -471,11 +640,11 @@ mod tests {
         }
     }
 
-    /// An answer is plain words from the person to one agent: it names nobody
-    /// else, hangs on no thread, carries no file yet, is signed by nobody and
-    /// speaks for no agent.
+    /// An answer is words and files from the person to one agent: it names
+    /// nobody else, hangs on no thread, is signed by nobody and speaks for no
+    /// agent.
     #[test]
-    fn an_answer_says_nothing_but_its_words() {
+    fn an_answer_says_nothing_but_its_words_and_files() {
         let signed = json!({
             "log": { "seq": 1, "hash": "ab".repeat(32) }, "sentAtMs": 9,
             "signature": "cd".repeat(64),
@@ -483,7 +652,6 @@ mod tests {
         for fields in [
             json!({ "mentions": ["prn-other"] }),
             json!({ "thread": 3 }),
-            json!({ "attachments": ["att-1"] }),
             json!({ "readThrough": 9 }),
             signed,
         ] {
@@ -656,6 +824,9 @@ mod tests {
             ("team_storage_failed", Some("server_storage")),
             ("team_operation_unknown", Some("server_update")),
             ("team_agent_unknown", Some("server_agent_unknown")),
+            ("team_upload_busy", Some("upload_busy")),
+            ("team_upload_mismatch", Some("upload_lost")),
+            ("team_upload_too_large", Some("upload_too_large")),
             ("team_personal_off", None),
             ("team_switch_not_kept", None),
         ] {
@@ -796,6 +967,31 @@ mod tests {
             (PersonalOperation::Command, json!({ "schemaVersion": 1 })),
             (PersonalOperation::Watch, page(vec![])),
             (PersonalOperation::Status, json!({ "schemaVersion": 1 })),
+            // A file is one this app would keep, by its name and its size.
+            (PersonalOperation::File, file_given("../plan.md", PLAN)),
+            (PersonalOperation::File, file_given("plan\u{202e}.md", PLAN)),
+            (
+                PersonalOperation::File,
+                file_given("plan.md", "not base64!"),
+            ),
+            (
+                PersonalOperation::File,
+                file_given("plan.md", &"AAAA".repeat(MOST_PART_BYTES.div_ceil(3) + 1)),
+            ),
+            (PersonalOperation::Query, file_given("plan.md", PLAN)),
+            (
+                PersonalOperation::File,
+                json!({ "schemaVersion": 1, "received": 9 }),
+            ),
+            (PersonalOperation::Upload, opened()),
+            (
+                PersonalOperation::Upload,
+                json!({ "schemaVersion": 1, "upload": "a b" }),
+            ),
+            (
+                PersonalOperation::Upload,
+                json!({ "schemaVersion": 1, "reply": { "reply": "posted", "seq": 9 } }),
+            ),
         ] {
             assert_eq!(
                 hear(operation, answer.clone()),
@@ -825,6 +1021,23 @@ mod tests {
             (
                 PersonalOperation::Open,
                 json!({ "schemaVersion": 1, "refusedAtHome": "unknown_agent" }),
+            ),
+            (
+                PersonalOperation::Upload,
+                json!({ "schemaVersion": 1, "upload": "0f1e" }),
+            ),
+            (
+                PersonalOperation::Upload,
+                json!({ "schemaVersion": 1, "received": 9 }),
+            ),
+            (
+                PersonalOperation::Upload,
+                json!({ "schemaVersion": 1, "reply": { "reply": "uploaded", "attachment": "att-1" } }),
+            ),
+            (PersonalOperation::File, file_given("plan.md", PLAN)),
+            (
+                PersonalOperation::File,
+                json!({ "schemaVersion": 1, "refused": { "refused": "denied" } }),
             ),
             (
                 PersonalOperation::Status,

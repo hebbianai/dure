@@ -17,8 +17,9 @@ import {
 } from "@/lib/persistence/durableWriteCoordinator";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import { readAnswers } from "@/lib/team/client/askContract";
+import { readAttachment } from "@/lib/team/client/contract";
 import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
-import { count, moment } from "@/lib/team/client/wireReaders";
+import { count, each, moment } from "@/lib/team/client/wireReaders";
 
 const STORAGE_KEY = "agent-ide-direct-conversations";
 
@@ -43,12 +44,14 @@ function readPost(value: unknown): KeptPost | undefined {
 	if (!count(doc.after) || !moment(doc.atMs)) return undefined;
 	const mentions = Array.isArray(doc.mentions) ? doc.mentions.filter((id) => typeof id === "string") : [];
 	const answers = readAnswers(doc.answers);
+	const attachments = each(doc.attachments, readAttachment);
 	return {
 		conversation: doc.conversation,
 		clientId: doc.clientId,
 		body: doc.body,
 		...(mentions.length ? { mentions } : {}),
 		...(answers ? { answers } : {}),
+		...(attachments.length ? { attachments } : {}),
 		after: doc.after,
 		atMs: doc.atMs,
 		...(doc.notSent === true ? { notSent: true as const } : {}),

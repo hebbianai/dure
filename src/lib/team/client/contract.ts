@@ -88,6 +88,8 @@ export type TeamCommand =
 			target?: TeamTarget;
 			/** In a direct conversation: the message it answers. */
 			answers?: TeamAnswers;
+			/** In a personal workspace: files that were sent there for it. */
+			attachments?: readonly TeamAttachment[];
 	  }
 	| {
 			do: "edit";
@@ -251,7 +253,7 @@ function readReaction(value: unknown): TeamReaction | undefined {
 	return doc && text(doc.emoji) && by ? { emoji: doc.emoji, by } : undefined;
 }
 
-function readAttachment(value: unknown): TeamAttachment | undefined {
+export function readAttachment(value: unknown): TeamAttachment | undefined {
 	const doc = record(value);
 	if (!doc || !text(doc.id) || !text(doc.name) || !text(doc.mediaType) || !count(doc.bytes))
 		return undefined;
@@ -827,6 +829,8 @@ export interface TeamUnsentChange {
 	mentions?: readonly PrincipalId[];
 	/** The message a post answers. */
 	answers?: TeamAnswers;
+	/** The files a post carries. */
+	attachments?: readonly TeamAttachment[];
 	/** The host was asked since and does not have it: only the person's word
 	 * sends it now. */
 	notSent?: true;

@@ -497,6 +497,20 @@ describe("a post that got no answer", () => {
 		stop();
 	});
 
+	it("keeps the files it carries, and goes out again with them", async () => {
+		const attachments = [{ id: "att-1", name: "plan.md", mediaType: "text/markdown", bytes: 9, sha256: "ab" }];
+		const there = server();
+		there.state.down = true;
+		const posts = keeper();
+		const asked = client(there.calls, posts);
+		await asked.command(ORG, { ...POST, attachments });
+		expect(posts.list()).toEqual([kept({ after: 0, attachments })]);
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", attachments }]);
+		there.state.down = false;
+		await asked.tryAgain(ORG, "c-1");
+		expect(there.calls.command).toHaveBeenLastCalledWith({ ...POST, attachments: ["att-1"] });
+	});
+
 	it("is looked for from the newest message read there, as long as that is remembered", async () => {
 		const there = server();
 		const posts = keeper();
