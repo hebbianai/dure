@@ -78,14 +78,16 @@ describe("personalKept", () => {
 		expect(JSON.stringify({ ...localStorage })).not.toContain("plan.pdf");
 
 		forgetLeftItems();
-		// The app was started again: the words are there, and files alone are not.
-		expect(keptDraft(localStorage, "hub-1", "cnv-1")).toBeUndefined();
-		expect(keptDraft(localStorage, "hub-1", "cnv-2")?.items).toBeUndefined();
+		// The app was started again: the words are there, and that there were files.
+		expect(keptDraft(localStorage, "hub-1", "cnv-1")).toEqual({ text: "", answer, filesLost: true });
+		expect(keptDraft(localStorage, "hub-1", "cnv-2")).toEqual({ text: "B.\nHere.", filesLost: true });
+		putBack(localStorage, "hub-1", "cnv-2", { text: "A." });
+		expect(keptDraft(localStorage, "hub-1", "cnv-2")).toEqual({ text: "A.\nB.\nHere.", filesLost: true });
 
 		keepDraft(localStorage, "hub-1", "cnv-2", { text: "Here.", items });
 		keepDraft(localStorage, "hub-1", "cnv-2", { text: "" });
 		keepDraft(localStorage, "hub-1", "cnv-2", { text: "Here." });
-		expect(keptDraft(localStorage, "hub-1", "cnv-2")?.items).toBeUndefined();
+		expect(keptDraft(localStorage, "hub-1", "cnv-2")).toEqual({ text: "Here." });
 	});
 
 	it("puts an answer back for a paired computer whose list this phone doesn't have yet", () => {

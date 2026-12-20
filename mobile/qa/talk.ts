@@ -14,7 +14,7 @@
  *   `given-back-unsure`: and may have arrived after all;
  * - `attach`: files wait in the field with an answer; `attach-many`: as many as
  *   go; `sending`: they are on their way; `attach-refused`: the computer is too
- *   old to take them;
+ *   old to take them; `attach-lost`: the app ended before they were sent;
  * - `empty`: nothing was read yet and the computer can't be reached.
  */
 import "../src/styles.css";
@@ -144,10 +144,12 @@ const ITEMS: Record<string, readonly ComposerItem[]> = {
 	],
 };
 const items = ITEMS[scene];
-const left = givenBack ?? (items && "B, please. This is how it should look.");
+const filesLost = scene === "attach-lost";
+const left = givenBack ?? ((items || filesLost) && "B, please. This is how it should look.");
 const draft = left && {
 	text: left,
 	...(items ? { items } : {}),
+	...(filesLost ? { filesLost } : {}),
 	...(scene === "given-back-unsure" ? { answer: { text: left, clientId: "alert-4" } } : {}),
 };
 const reached = async (outcome: PersonalOutcome) => {

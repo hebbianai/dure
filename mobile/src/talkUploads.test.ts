@@ -20,8 +20,9 @@ describe("the files the person sends", () => {
 	/** What each upload brought, in the order they began. */
 	let uploads: Uint8Array[] = [];
 	/** What becomes of the step asked for now, where it isn't simply done:
-	 * its answer is lost, or the computer forgot the upload before it. */
-	let mishap: (asked: PersonalCommand) => "lost" | "forgotten" | undefined = () => undefined;
+	 * its answer is lost, it does not get there in time, or the computer forgot
+	 * the upload before it. */
+	let mishap: (asked: PersonalCommand) => "lost" | "late" | "forgotten" | undefined = () => undefined;
 
 	/** As the backend does: bytes that are there are not written twice. */
 	const done = (asked: PersonalCommand): PersonalOutcome => {
@@ -53,6 +54,7 @@ describe("the files the person sends", () => {
 			steps.push([asked.do, "offset" in asked ? asked.offset : "clientId" in asked ? asked.clientId : undefined]);
 			const what = mishap(asked);
 			if (what === "forgotten") return { failed: "upload_unknown" };
+			if (what === "late") return { failed: "unavailable" };
 			const answer = done(asked);
 			if (what === "lost") throw new Error("the link broke");
 			return answer;
@@ -104,6 +106,27 @@ describe("the files the person sends", () => {
 			["upload_part", SMALL],
 		]);
 		expect(shares).toEqual([MIB / bytes.length, 1, 1]);
+	});
+
+	it("goes in short parts over a link too slow for long ones, and so do the files after it", async () => {
+		mishap = (asked) => (asked.do === "upload_part" && asked.data.length > SMALL * 2 ? "late" : undefined);
+		const files = [bytesOf(3 * SMALL), bytesOf(2 * SMALL)];
+		const sent = await send(files.map((bytes, at) => fileOf(bytes, `c-${at}`)));
+		expect(sent).toEqual({ attachments: ["att-7", "att-7"] });
+		expect(uploads).toEqual([new Uint8Array(), ...files]);
+		expect(steps.filter(([step]) => step === "upload_part").map(([, at]) => at)).toEqual([0, 0, 0, SMALL, 2 * SMALL, 0, SMALL]);
+	});
+
+	it("goes again in long parts where only the word that it is kept was lost", async () => {
+		const ends: string[] = [];
+		mishap = (asked) => {
+			if (asked.do !== "upload_end") return undefined;
+			ends.push(asked.upload);
+			return ends.length === 1 ? "lost" : ends.length === 2 ? "forgotten" : undefined;
+		};
+		expect(await send([fileOf(bytesOf(MIB + 5))])).toEqual({ attachments: ["att-7"] });
+		expect(ends).toEqual(["0", "0", "1"]);
+		expect(steps.filter(([step]) => step === "upload_part").map(([, at]) => at)).toEqual([0, MIB, 0, MIB]);
 	});
 
 	it("says why once that fails too", async () => {

@@ -341,6 +341,17 @@ describe("talkView", () => {
 		expect(left).toEqual({ text: "And a test." });
 	});
 
+	it("takes an answer put back into its field, before what is typed there", async () => {
+		open();
+		await settle();
+		input().value = "And tell me.";
+		query.mockRejectedValue(new Error("no route"));
+		view?.putBack({ text: "B.", clientId: "alert-1" });
+		expect(input().value).toBe("B.\nAnd tell me.");
+		expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+		expect(left).toEqual({ text: "B.\nAnd tell me.", answer: { text: "B.", clientId: "alert-1" } });
+	});
+
 	describe("with files", () => {
 		const attach = async (...names: string[]) => {
 			const picker = host.querySelector<HTMLInputElement>("input[type=file]")!;
@@ -448,6 +459,70 @@ describe("talkView", () => {
 			await vi.waitFor(() => expect(attached()).toEqual(["more.md"]));
 			expect(input().value).toBe("");
 			expect(note().hidden).toBe(true);
+		});
+
+		it("sends them no second time where only the answer didn't get through", async () => {
+			open();
+			await settle();
+			await attach("plan.pdf");
+			command.mockImplementation((asked) => (asked.do === "post" ? Promise.reject(new Error("no route")) : takes(asked)));
+			await write("Here.");
+			await vi.waitFor(() => expect(attached()).toEqual(["plan.pdf"]));
+			expect(note().textContent).toBe(t("talk.refused.unreachable", { computer: "Laptop" }));
+			// Nor once it was made shorter. One the computer let go of goes again.
+			const refused = (refusal: object) => async (asked: PersonalCommand) =>
+				asked.do === "post" ? { result: { refused: refusal } } : takes(asked);
+			for (const [refusal, why] of [
+				[{ refused: "invalid_body", why: "too_long" }, "talk.refused.tooLong"],
+				[{ refused: "unknown_attachment" }, "talk.refused.other"],
+			] as const) {
+				command.mockImplementation(refused(refusal));
+				press().click();
+				await vi.waitFor(() => expect(note().textContent).toBe(t(why, { computer: "Laptop" })));
+				expect(attached()).toEqual(["plan.pdf"]);
+			}
+			expect(sent("upload_begin")).toHaveLength(1);
+			command.mockImplementation(takes);
+			press().click();
+			await vi.waitFor(() => expect(left).toBeUndefined());
+			expect(posts()).toHaveLength(4);
+			expect(sent("upload_begin")).toHaveLength(2);
+		});
+
+		it("goes on with them while an answer is put back into its field", async () => {
+			open();
+			await settle();
+			await attach("plan.pdf");
+			let go: () => void = () => {};
+			command.mockImplementation(async (asked) => {
+				if (asked.do === "upload_part") await new Promise<void>((resolve) => (go = resolve));
+				return takes(asked);
+			});
+			await write("Here.");
+			await vi.waitFor(() => expect(sent("upload_part")).toHaveLength(1));
+			view?.putBack({ text: "B." });
+			expect(input().value).toBe("B.");
+			expect(left?.text).toBe("Here.\nB.");
+			go();
+			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf"]]));
+			await vi.waitFor(() => expect(left).toEqual({ text: "B." }));
+			expect(input().value).toBe("B.");
+			expect(sent("upload_cancel")).toEqual([]);
+		});
+
+		it("says that they are gone once the app has ended, until they are attached again", async () => {
+			left = { text: "Here.", answer: { text: "Here.", clientId: "answer-0", files: ["c-1"] }, filesLost: true };
+			open();
+			await settle();
+			expect(input().value).toBe("Here.");
+			expect(note().textContent).toBe(t("talk.filesLost"));
+			view?.dispose();
+			expect(left?.filesLost).toBe(true);
+			host.replaceChildren();
+			open();
+			await attach("plan.pdf");
+			expect(note().hidden).toBe(true);
+			expect(left?.filesLost).toBeUndefined();
 		});
 
 		it("sends only the file that was added to an answer that had arrived", async () => {

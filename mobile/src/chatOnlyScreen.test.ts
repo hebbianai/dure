@@ -8,7 +8,7 @@ vi.mock("./talkView", () => ({
 	createTalkView: ({ row }: { row: { conversation: string } }) => {
 		let end = () => {};
 		const sent = made.sends ? new Promise<void>((resolve) => (end = resolve)) : undefined;
-		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), sent: () => sent, dispose: vi.fn() };
+		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), sent: () => sent, putBack: vi.fn(), dispose: vi.fn() };
 		made.views.push({ row: row.conversation, view, end: () => end() });
 		return view;
 	},
@@ -68,16 +68,20 @@ describe("the conversation on screen", () => {
 		expect(only!.view.dispose).not.toHaveBeenCalled();
 	});
 
-	it("is made again for an answer put back into its field, and ends with the screens", () => {
+	it("takes an answer put back into its field, also while it is left and sends, and ends with the screens", () => {
 		made.sends = true;
 		const screens = open();
 		show(screens, "cnv-1");
+		const [only] = made.views;
 		screens.putBack("hub-1", "cnv-1", { text: "B." });
-		expect(made.views[0]!.view.dispose).toHaveBeenCalledOnce();
-		show(screens, "cnv-1");
-		expect(made.views).toHaveLength(2);
 		screens.sync(undefined);
+		screens.putBack("hub-1", "cnv-1", { text: "C." });
+		expect(vi.mocked(only!.view.putBack).mock.calls).toEqual([[{ text: "B." }], [{ text: "C." }]]);
+		expect(only!.view.dispose).not.toHaveBeenCalled();
+		// One that isn't open finds it in what is kept of its field.
+		screens.putBack("hub-1", "cnv-2", { text: "D." });
+		expect(localStorage.getItem("dure.phone.personal.drafts.v1")).toContain("D.");
 		screens.dispose();
-		expect(made.views[1]!.view.dispose).toHaveBeenCalledOnce();
+		expect(only!.view.dispose).toHaveBeenCalledOnce();
 	});
 });

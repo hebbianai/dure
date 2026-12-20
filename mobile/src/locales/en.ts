@@ -739,6 +739,7 @@ export const en: Record<string, string> = {
   "talk.undelivered.limit": "Not delivered: {agent} reached its message limit for now",
   "talk.undelivered.other": "Not delivered to {agent}",
   "talk.sending": "Sending… {percent}%",
+  "talk.filesLost": "Dure closed, and the files you attached here were not kept. Attach them again.",
   "talk.refused.update": "Update Dure on {computer} to send files. Your message wasn't sent.",
   "talk.refused.noRoom": "There isn't enough room left on {computer} for your files. Your message wasn't sent.",
   "talk.refused.fileName": "A file's name can't be used on {computer}. Rename it and attach it again.",

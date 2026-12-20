@@ -539,6 +539,10 @@ impl Takes {
 }
 
 impl PersonalBackend for Takes {
+    fn has_any(&self) -> bool {
+        true
+    }
+
     fn request(
         &self,
         operation: &str,

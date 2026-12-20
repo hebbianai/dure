@@ -38,7 +38,7 @@ import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./launch";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
-import { type Answer, before, type Draft, type Kept } from "./personalKept";
+import { type Answer, before, type Draft, type Kept, type Unsent, withUnsent } from "./personalKept";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
 import { createTalkUploads } from "./talkUploads";
 import { drawParts, partsAround, type TextPart } from "./textParts";
@@ -81,11 +81,14 @@ export interface TalkController {
 	told(): void;
 	/** Settles once the answer on its way went, or didn't. None: none is. */
 	sent(): Promise<void> | undefined;
+	/** An answer typed on an alert was not sent: the field has it. */
+	putBack(unsent: Unsent): void;
 	dispose(): void;
 }
 
 const UNREACHABLE = "talk.refused.unreachable";
 const UNCONFIRMED = "talk.refused.unconfirmed";
+const FILES_LOST = "talk.filesLost";
 
 /** Reasons that leave open whether an answer was taken. */
 const UNSURE: ReadonlySet<string | undefined> = new Set(["computer.unavailable", "computer.unknown"]);
@@ -168,7 +171,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** Answers the computer took, until a read shows them. */
 	let posted: readonly Sending[] = [];
 	/** What the composer's line says: a locale key, or why a file was not added. */
-	let problem: string | { readonly added: ComposerProblem } | undefined = answer && UNCONFIRMED;
+	let problem: string | { readonly added: ComposerProblem } | undefined = left?.filesLost
+		? FILES_LOST
+		: answer && UNCONFIRMED;
 	/** How far the computer knows the person read. */
 	let readThrough = row.lastReadSeq;
 	let marking = false;
@@ -230,14 +235,20 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	function keepField(): void {
 		const text = sending ? before(sending.text, input.value) : input.value;
 		const items = [...(sending?.items ?? []), ...picker.items];
-		options.draft.write({ text, ...(answer ? { answer } : {}), ...(items.length > 0 ? { items } : {}) });
+		options.draft.write({
+			text,
+			...(answer ? { answer } : {}),
+			...(items.length > 0 ? { items } : {}),
+			...(problem === FILES_LOST ? { filesLost: true } : {}),
+		});
 	}
 
 	/** The person changed what the field holds. */
 	function edited(): void {
-		const empty = input.value.trim() === "" && picker.items.length === 0;
+		const attached = picker.items.length > 0;
+		const empty = input.value.trim() === "" && !attached;
 		// Why a file was not added stays: the field may hold nothing for it.
-		if (empty && typeof problem === "string") problem = undefined;
+		if ((empty && typeof problem === "string") || (attached && problem === FILES_LOST)) problem = undefined;
 		// The system may end an app in the background without a word.
 		keepField();
 		paintComposer();
@@ -558,7 +569,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			paint();
 		} else {
 			const unsure = UNSURE.has(outcome.refused);
-			if (!unsure) uploads.forget();
+			if (outcome.refused === "unknown_attachment") uploads.forget();
 			// Not sent at all: only an earlier try can have arrived.
 			answer = unsure ? own.answer : again;
 			giveBack(own, REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other");
@@ -604,6 +615,18 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (visible) void refresh();
 		},
 		sent: () => sent,
+		putBack(unsent) {
+			// One on its way goes on, and stands before it if it comes back.
+			const field = withUnsent({ text: input.value, answer: sending?.answer ?? answer }, unsent);
+			input.value = field.text;
+			if (!sending && field.answer !== answer) {
+				answer = field.answer;
+				problem = UNCONFIRMED;
+			}
+			keepField();
+			paintComposer();
+			if (visible) void refresh();
+		},
 		dispose() {
 			if (disposed) return;
 			disposed = true;

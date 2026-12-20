@@ -360,6 +360,7 @@ export const ko: Record<string, string> = {
   "talk.undelivered.limit": "전달되지 않음: {agent}의 메시지 한도에 도달했습니다",
   "talk.undelivered.other": "{agent}에게 전달되지 않음",
   "talk.sending": "보내는 중… {percent}%",
+  "talk.filesLost": "Dure가 닫혀 여기에 첨부한 파일은 남지 않았습니다. 다시 첨부하세요.",
   "talk.refused.update": "파일을 보내려면 {computer}의 Dure를 업데이트하세요. 메시지를 보내지 못했습니다.",
   "talk.refused.noRoom": "{computer}에 파일을 저장할 공간이 부족합니다. 메시지를 보내지 못했습니다.",
   "talk.refused.fileName": "{computer}에서 쓸 수 없는 파일 이름이 있습니다. 이름을 바꾼 뒤 다시 첨부하세요.",

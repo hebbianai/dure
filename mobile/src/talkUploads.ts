@@ -2,7 +2,8 @@
  * The files the person sends with an answer (#2824), over the phone's own link.
  * The steps are the desktop's (`sendWhole`), in longer parts since each is a
  * connection of its own. What only this link needs is here: a step whose answer
- * was lost is sent again, and an upload that waited too long begins again.
+ * was lost is sent again, and an upload whose long parts don't get through in
+ * time begins again in short ones.
  */
 
 import { base64ToBytes } from "@/lib/platform/base64";
@@ -16,12 +17,17 @@ type Ask = (command: PersonalCommand) => Promise<PersonalOutcome>;
 
 /** What one part brings (Rust `MAX_UPLOAD_PART_BYTES`). */
 const PART_BYTES = 1024 * 1024;
-/** What a slow link brings within the minute the computer waits for a part. */
+/** What a slow link brings before the phone, or the computer, gives up on it. */
 const SLOW_PART_BYTES = 128 * 1024;
 
 /** The phone did not get through at all. */
 const UNREACHED: TeamRefused = { refused: { reason: "unreached" } };
 const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
+
+/** Whether the step was done isn't known. Done twice, it is there once. */
+const UNSURE: ReadonlySet<string | undefined> = new Set(["unreached", "computer.unavailable"]);
+/** The computer waited too long for it, or kept it and its word was lost. */
+const FORGOTTEN = "computer.upload_unknown";
 
 const reasonOf = (answer: unknown) => (answer as Partial<TeamRefused>).refused?.reason;
 
@@ -30,7 +36,7 @@ const UNSENT_TEXT: ReadonlyMap<string, string> = new Map([
 	["unreached", "talk.refused.unreachable"],
 	["unreadable", "talk.refused.unreadable"],
 	["computer.unavailable", "talk.refused.unsent"],
-	["computer.upload_unknown", "talk.refused.unsent"],
+	[FORGOTTEN, "talk.refused.unsent"],
 	["computer.invalid_request", "talk.refused.update"],
 	["member.storage", "talk.refused.noRoom"],
 	["disk_low", "talk.refused.noRoom"],
@@ -49,18 +55,22 @@ function stopped(signal: AbortSignal | undefined): Promise<never> {
 	return ends;
 }
 
-/** Sends `file` for an answer in `conversation`. Its progress only goes on. */
+/** Sends `file` for an answer in `conversation`. Its progress only goes on.
+ * A link that turns out slow stays so in `pace`, for the files after it. */
 async function sendFile(
 	command: Ask,
 	conversation: string,
 	file: OutgoingFile,
+	pace: { partBytes: number },
 	{ signal, onProgress }: TransferOptions,
 ): Promise<TeamAttachment | TeamRefused> {
 	let furthest = 0;
 	let upload: string | undefined;
+	let last: "begin" | "part" | "end" = "begin";
 	const stop = stopped(signal);
 	const take: TakeStep = async (step, read) => {
 		if ("upload" in step) upload = step.upload;
+		last = step.do;
 		const asked = { ...step, do: `upload_${step.do}` } as PersonalCommand;
 		const tried = async () => {
 			try {
@@ -70,15 +80,12 @@ async function sendFile(
 			}
 		};
 		const answer = await Promise.race([tried(), stop]);
-		const reason = reasonOf(answer);
-		// Whether it was done isn't known. Done twice, it is there once.
-		const unsure = reason === "unreached" || reason === "computer.unavailable";
-		return unsure ? Promise.race([tried(), stop]) : answer;
+		return UNSURE.has(reasonOf(answer)) ? Promise.race([tried(), stop]) : answer;
 	};
-	const send = (partBytes: number) =>
+	const send = () =>
 		sendWhole(conversation, file, take, {
 			signal,
-			partBytes,
+			partBytes: pace.partBytes,
 			onProgress: (there) => {
 				if (there <= furthest) return;
 				furthest = there;
@@ -86,8 +93,11 @@ async function sendFile(
 			},
 		});
 	try {
-		const sent = await send(PART_BYTES);
-		return reasonOf(sent) === "computer.upload_unknown" ? await send(SLOW_PART_BYTES) : sent;
+		const sent = await send();
+		const why = reasonOf(sent);
+		const late = last === "part" && (why === FORGOTTEN || UNSURE.has(why));
+		if (late) pace.partBytes = SLOW_PART_BYTES;
+		return late || why === FORGOTTEN ? await send() : sent;
 	} catch (error) {
 		// What came of it goes now. Unsaid, it goes once it waited too long.
 		if (upload !== undefined) void command({ do: "upload_cancel", upload }).catch(() => {});
@@ -119,6 +129,7 @@ export function createTalkUploads(command: Ask, conversation: string) {
 		): Promise<{ readonly attachments: readonly string[] } | { readonly problem: string }> {
 			const all = items.reduce((sum, item) => sum + sizeOf(item), 0);
 			const attachments: string[] = [];
+			const pace = { partBytes: PART_BYTES };
 			let before = 0;
 			for (const item of items) {
 				let id = there.get(item.id);
@@ -127,9 +138,9 @@ export function createTalkUploads(command: Ask, conversation: string) {
 					const mediaType = "picture" in item ? item.picture.mediaType : item.file.type;
 					const bytes = await bytesOf(item).catch(() => undefined);
 					const sent = bytes
-						? await sendFile(command, conversation, { name, mediaType, bytes, clientId }, {
+						? await sendFile(command, conversation, { name, mediaType, bytes, clientId }, pace, {
 								signal,
-								onProgress: (part) => onProgress(Math.min(1, (before + part) / all)),
+								onProgress: (part) => onProgress((before + part) / all),
 							})
 						: UNREADABLE;
 					if ("refused" in sent) {
@@ -139,12 +150,12 @@ export function createTalkUploads(command: Ask, conversation: string) {
 					there.set(item.id, id);
 				}
 				before += sizeOf(item);
-				onProgress(Math.min(1, before / all));
+				onProgress(before / all);
 				attachments.push(id);
 			}
 			return { attachments };
 		},
-		/** The computer may have let go of them: the next answer sends them again. */
+		/** The computer let go of them: the next answer sends them again. */
 		forget: () => there.clear(),
 	};
 }
