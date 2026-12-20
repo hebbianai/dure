@@ -9,7 +9,7 @@ import {
 import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
-import { currentLocalAgents } from "@/components/team/usePersonalAgents";
+import { currentLocalAgents, onLocalAgentNames } from "@/components/team/usePersonalAgents";
 import { t } from "@/lib/i18n";
 import { type PersonalSpaceStatus, personalCalls } from "@/lib/ipc/personalWorkspace";
 import { createTauriTeamClient } from "@/lib/ipc/teamClient";
@@ -18,6 +18,8 @@ import { attachTeamWindowServices } from "@/lib/team/teamWindowServices";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { createPausedTeamClient } from "@/lib/team/client/pausedTeamClient";
 import { createPersonalTeamClient } from "@/lib/team/client/personalTeamClient";
+import type { TeamClient } from "@/lib/team/client/teamClient";
+import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
 import { withPersonalTeamClient } from "@/lib/team/client/withPersonalTeamClient";
 import { personalSpace } from "@/lib/team/personalSpace";
 import { channelsTabShown, teamSpace } from "@/lib/team/teamSpace";
@@ -125,6 +127,22 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 		});
 		return withPersonalTeamClient({ organization, client: mine }, team);
 	}, [team, organization, person]);
+	// The personal client names this computer's agents when people are read,
+	// and nothing the host tells says one is named otherwise now.
+	const attach = useMemo(
+		() =>
+			organization === undefined
+				? attachTeamWindowServices
+				: (store: TeamClientStore, attached: TeamClient) => {
+						const stopServices = attachTeamWindowServices(store, attached);
+						const stopNames = onLocalAgentNames(() => void store.readPeople(organization));
+						return () => {
+							stopServices();
+							stopNames();
+						};
+					},
+		[organization],
+	);
 	// The workspace flows are team chat's: none for the personal one.
 	const mounted = team !== undefined;
 	const flows = useMemo(
@@ -136,7 +154,7 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	return (
 		<TeamSpaceSaid.Provider value={space}>
 			<PersonalSpaceSaid.Provider value={personal}>
-				<TeamClientSource client={client} flows={flows} attach={attachTeamWindowServices}>
+				<TeamClientSource client={client} flows={flows} attach={attach}>
 					<Shown
 						offered={space?.offered === true}
 						link={link}

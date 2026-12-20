@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { useAgentState } from "@/components/team/usePersonalAgents";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { onLocalAgentNames, useAgentState } from "@/components/team/usePersonalAgents";
+import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 
-const held = useStore.getState().agentActivity;
+const { agentActivity: held, agents, projects, sessionTitle, sessionCwd } = useStore.getState();
 
 afterEach(() => {
 	cleanup();
-	useStore.setState({ agentActivity: held });
+	vi.useRealTimers();
+	useStore.setState({ agentActivity: held, agents, projects, sessionTitle, sessionCwd });
 });
 
 const agent = (agentId?: string): TeamPrincipal => ({
@@ -39,5 +42,48 @@ describe("an agent's state in a workspace", () => {
 		expect(renderHook(() => useAgentState(agent())).result.current).toBe("working");
 		const person: TeamPrincipal = { kind: "person", id: "prn-me", name: "You", handle: "you", role: "owner" };
 		expect(renderHook(() => useAgentState(person)).result.current).toBeUndefined();
+	});
+});
+
+describe("this computer's agents named otherwise", () => {
+	it("is told when a title names one of them otherwise, and not for anything else", () => {
+		useStore.setState({
+			projects: [{ id: "p-here", name: "here", path: "~/dev/here", kind: "local", isRepo: true }],
+			agents: [
+				agentFixture({
+					id: "ag-named-here",
+					name: "claude-resume-2",
+					projectId: "p-here",
+					sessionId: "session-named-here",
+					worktreePath: "/repo/.worktrees/claude-resume-2",
+				}),
+			],
+			sessionTitle: {},
+			sessionCwd: {},
+		});
+		vi.useFakeTimers();
+		const changed = vi.fn();
+		const stop = onLocalAgentNames(changed, 300);
+		useStore.setState({ agentActivity: { "ag-named-here": "working" } });
+		useStore.setState({ sessionTitle: { "session-other": "Another pane" } });
+		vi.advanceTimersByTime(1_000);
+		expect(changed).not.toHaveBeenCalled();
+		// Titles that come one after another are told once.
+		useStore.setState({ sessionTitle: { "session-named-here": "Fix the phone login" } });
+		vi.advanceTimersByTime(200);
+		useStore.setState({ sessionTitle: { "session-named-here": "Fix the phone login twice" } });
+		vi.advanceTimersByTime(299);
+		expect(changed).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		expect(changed).toHaveBeenCalledTimes(1);
+		// A provider's conversation title, kept outside the store, comes
+		// before the terminal's.
+		publishConversationTitle("ag-named-here", "Phone login done");
+		vi.advanceTimersByTime(300);
+		expect(changed).toHaveBeenCalledTimes(2);
+		useStore.setState({ sessionTitle: { "session-named-here": "Later" } });
+		stop();
+		vi.advanceTimersByTime(1_000);
+		expect(changed).toHaveBeenCalledTimes(2);
 	});
 });

@@ -47,6 +47,8 @@ export interface PersonalWorkspaceFacts {
 export interface KnownAgent {
 	id: string;
 	name: string;
+	/** What its handle is made of where that is not its name. */
+	handle?: string;
 	/** Who it is in the workspace, where that is known without asking. */
 	principal?: PrincipalId;
 	provider?: TeamAgent["provider"];
@@ -194,7 +196,7 @@ export function createPersonalTeamClient(
 			const agent = byId.get(agentId);
 			return agent === undefined || principal === person ? [] : [{ principal, agent }];
 		});
-		const [own, ...theirs] = handles([options.personName, ...agents.map(({ agent }) => agent.name)]);
+		const [own, ...theirs] = handles([options.personName, ...agents.map(({ agent }) => agent.handle ?? agent.name)]);
 		const listed: TeamPrincipal[] = [
 			{ kind: "person", id: person, name: options.personName, handle: own, role: "owner" },
 			...agents.map(
