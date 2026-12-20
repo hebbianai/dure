@@ -99,6 +99,8 @@ describe("chat input to a backend that delivers it", () => {
     expect(receipt.inputId).toBe(chatInputIds("key-1").queued.clientMessageId);
     for (const [id, input] of older.inputs) f.inputs.set(id, input);
     expect((await sender(f).send()).receipt).toEqual(receipt);
+    f.inputs.get(receipt.inputId).receipt.state = "canceled";
+    await expect(sender(f).send()).rejects.toMatchObject({ code: "chat_input_withdrawn", deliveryState: "not_sent" });
     expect(f.writes()).toEqual([]);
   });
 
@@ -135,9 +137,11 @@ describe("chat input to a backend that delivers it", () => {
     const f = delivering({ answers: { [DELIVER]: answer } });
     const error = await sender(f).send().catch((caught) => caught);
     expect(error).toBeInstanceOf(SendFailure);
-    expect(error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown",
-      message: "Dure could not confirm yet that agent-chat has the message. Send it again with --idempotency-key key-1 " +
-        "to check: the same key never delivers it twice." });
+    expect(error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown" });
+    // An input its last backend left unconfirmed stays so, however often it
+    // is asked about: only the conversation says whether the agent has it.
+    expect(error.message).toContain("delivery is uncertain and stayed so when Dure checked. Read it with dure transcript " +
+      "agent-chat before sending again with --idempotency-key key-1.");
     expect(new Set(f.writes().map(({ body }) => body.clientMessageId)).size).toBe(1);
   });
 

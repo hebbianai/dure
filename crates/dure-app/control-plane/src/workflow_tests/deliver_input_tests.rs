@@ -27,6 +27,8 @@ struct Provider {
     refusal: StdMutex<Option<&'static str>>,
     /// It confirms an input it took only once it may.
     confirms: StdMutex<Option<Arc<Semaphore>>>,
+    /// Runs when a steer first asks whether it can take one.
+    before_steer: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Provider {
@@ -60,6 +62,8 @@ impl AgentProviderCommands for Provider {
     }
 
     fn steers(&self) -> bool {
+        let before = self.before_steer.lock().unwrap().take();
+        before.map(|before| before());
         !self.lacks_steering.load(Ordering::SeqCst)
     }
 
@@ -214,6 +218,38 @@ impl Chat {
     }
 }
 
+/// Runs the conversation on a runtime of its own, as the next backend does.
+async fn replace_runtime(
+    state: &ServiceState,
+    source: &AgentInteractionBindingV1,
+    provider: Arc<Provider>,
+) {
+    let mut target = source.runtime.clone();
+    target.runtime_generation = "after-the-restart".into();
+    target.provider_epoch = "after-the-restart".into();
+    let binding = state
+        .agent_conversations
+        .service()
+        .replace_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: 1,
+            interaction_session_id: source.interaction_session_id.clone(),
+            expected_binding_revision: source.binding_revision,
+            source: source.runtime.clone(),
+            source_execution_profile: source.execution_profile.clone(),
+            target,
+            target_execution_profile: source.execution_profile.clone(),
+            provider_conversation_ref: source.provider_conversation_ref.clone(),
+            replaced_at_ms: source.updated_at_ms + 1,
+        })
+        .await
+        .unwrap();
+    let runtimes = &state.agent_conversation_runtimes;
+    runtimes
+        .retire(&source.interaction_session_id, &source.runtime)
+        .unwrap();
+    runtimes.register(binding, provider).unwrap();
+}
+
 fn went(delivery: &str, id: &str) -> (String, String) {
     (delivery.to_owned(), id.to_owned())
 }
@@ -261,6 +297,50 @@ async fn an_input_whose_steer_was_refused_waits_in_the_queue_under_its_second_id
         assert_eq!(other, "agent_conversation_conflict", "{reason}");
         assert_eq!(chat.queue().await, ["m-1-queued"], "{reason}");
     }
+}
+
+/// An attempt that stopped after its steer was refused and before it queued
+/// the input, as one cut short by a backend that stopped: the next attempt
+/// queues it, once.
+#[tokio::test]
+async fn an_attempt_cut_short_after_its_refused_steer_is_finished_by_the_next() {
+    let chat = Chat::working().await;
+    *chat.provider.refusal.lock().unwrap() = Some("turn_not_running");
+    let mut steer = serde_json::to_value(chat.intent("m-1", TEXT)).unwrap();
+    steer["turnId"] = json!("started-1");
+    let conversations = &chat.state.agent_conversations;
+    let refused = conversations.dispatch("agent_conversation.steer_turn", &steer);
+    assert!(refused.await.expect("an operation").is_err());
+    assert!(chat.queue().await.is_empty());
+    *chat.provider.refusal.lock().unwrap() = None;
+
+    let queued = went("queued", "m-1-queued");
+    assert_eq!(chat.delivered_twice("m-1").await, queued);
+    assert_eq!(chat.queue().await, ["m-1-queued"]);
+    assert!(chat.provider.heard().is_empty());
+}
+
+/// The backend moved the conversation to a new runtime while the input was on
+/// its way, which every step on the old one refuses: it goes to the new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_input_goes_to_the_runtime_that_replaced_the_one_it_was_sent_on() {
+    let chat = Chat::working().await;
+    let state = Arc::clone(&chat.state);
+    let (source, provider) = (chat.conversation.binding.clone(), chat.provider.clone());
+    *chat.provider.before_steer.lock().unwrap() = Some(Box::new(move || {
+        let replaced = replace_runtime(&state, &source, provider);
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(replaced));
+    }));
+    let answer = chat.asked("m-1", TEXT).await;
+    let kept = &answer["result"]["input"]["receipt"]["intent"];
+    assert_eq!(
+        kept["runtime"]["runtimeGeneration"], "after-the-restart",
+        "{answer}"
+    );
+    assert_eq!(chat.provider.heard(), [TEXT]);
+    let (delivery, _) = chat.delivered_twice("m-1").await;
+    assert_eq!(answer["result"]["delivery"], delivery.as_str());
+    assert!(chat.queue().await.is_empty());
 }
 
 /// A turn the provider refused to start is over: it is not queued behind the
@@ -416,32 +496,12 @@ async fn an_input_the_last_backend_left_unconfirmed_is_not_sent_again() {
                 .unwrap();
         }
         // The next backend runs the conversation on a runtime of its own.
-        let source = chat.conversation.binding.clone();
-        let mut target = source.runtime.clone();
-        target.runtime_generation = "after-the-restart".into();
-        target.provider_epoch = "after-the-restart".into();
-        let binding = chat
-            .state
-            .agent_conversations
-            .service()
-            .replace_runtime(&AgentRuntimeReplacementV1 {
-                schema_version: 1,
-                interaction_session_id: source.interaction_session_id.clone(),
-                expected_binding_revision: source.binding_revision,
-                source: source.runtime.clone(),
-                source_execution_profile: source.execution_profile.clone(),
-                target,
-                target_execution_profile: source.execution_profile.clone(),
-                provider_conversation_ref: source.provider_conversation_ref.clone(),
-                replaced_at_ms: source.updated_at_ms + 1,
-            })
-            .await
-            .unwrap();
-        let runtimes = &chat.state.agent_conversation_runtimes;
-        runtimes
-            .retire(&source.interaction_session_id, &source.runtime)
-            .unwrap();
-        runtimes.register(binding, chat.provider.clone()).unwrap();
+        replace_runtime(
+            &chat.state,
+            &chat.conversation.binding,
+            chat.provider.clone(),
+        )
+        .await;
 
         assert_eq!(
             chat.delivered_twice("m-1").await,

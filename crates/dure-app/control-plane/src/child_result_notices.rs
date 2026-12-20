@@ -291,9 +291,7 @@ impl<'a> Notice<'a> {
                 }
                 InputState::Taken | InputState::Canceled => self.hear(&id),
                 // A notice recorded before a crash cut its delivery short.
-                InputState::Undelivered | InputState::SteerRefused | InputState::StartRefused => {
-                    self.changed = true
-                }
+                InputState::Undelivered | InputState::SteerRefused => self.changed = true,
             }
         }
         Ok(())
@@ -452,7 +450,7 @@ impl<'a> Notice<'a> {
         match held.state {
             InputState::Queued => self.hold(&held.client_message_id),
             InputState::Taken | InputState::Canceled => self.hear(&intent.client_message_id),
-            InputState::Undelivered | InputState::SteerRefused | InputState::StartRefused => {
+            InputState::Undelivered | InputState::SteerRefused => {
                 return Err("child_result_notice_undelivered".into());
             }
         }

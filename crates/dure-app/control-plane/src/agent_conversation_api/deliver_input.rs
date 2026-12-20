@@ -28,7 +28,7 @@ where
     /// belongs to other text, `NotFound` that the conversation is gone, and
     /// `RuntimeUnavailable` that it takes no input now. After `StoreFailed`
     /// the input may have been delivered.
-    pub(super) async fn deliver(
+    pub(super) async fn deliver_client_input(
         &self,
         body: &Value,
         origin: Option<AgentInputOriginV1>,
@@ -36,36 +36,51 @@ where
         let invalid = AgentConversationApiErrorV1::RequestInvalid;
         let request: AgentDeliverInputV1 =
             serde_json::from_value(body.clone()).map_err(|_| invalid.clone())?;
-        let binding = self
-            .service
-            .binding(&request.interaction_session_id)
-            .await?
-            .ok_or(AgentConversationApiErrorV1::NotFound)?;
-        let intent = request.on(binding.runtime);
-        intent.validate().map_err(|_| invalid)?;
-        // The second ID it may need has to be one, before anything is written.
-        refused_steer_requeue(&intent)?;
+        let mut refused = AgentConversationApiErrorV1::RuntimeUnavailable;
+        // A runtime replaced meanwhile refuses every step, and so can another
+        // attempt with this ID that is between two of them. The second pass
+        // goes to the new runtime, or finishes what that attempt recorded.
+        for _ in 0..2 {
+            let binding = self
+                .service
+                .binding(&request.interaction_session_id)
+                .await?
+                .ok_or(AgentConversationApiErrorV1::NotFound)?;
+            let intent = request.clone().on(binding.runtime);
+            intent.validate().map_err(|_| invalid.clone())?;
+            // The second ID it may need has to be one, before anything is written.
+            refused_steer_requeue(&intent)?;
 
-        if let Some(kept) = self.standing(&intent).await? {
-            return self.answer(&intent, &kept).await;
-        }
-        let mut state = self.steer_input(&intent, origin).await?;
-        if state == InputState::Undelivered {
-            // Refused before anything was recorded while a turn runs, or
-            // while the provider is gone.
-            let _ = self.start_turn_intent(&intent, origin).await;
-            state = self.intent_state(&intent).await?;
-        }
-        let queued = self.queue_unsteered(&intent, state, origin).await;
-        match (self.standing(&intent).await?, queued) {
-            (Some(kept), _) => self.answer(&intent, &kept).await,
-            // The runtime changed under every step, and the next one takes it.
-            (None, Err(AgentConversationApiErrorV1::Conflict)) => {
-                Err(AgentConversationApiErrorV1::RuntimeUnavailable)
+            if let Some(kept) = self.standing(&intent).await? {
+                return self.answer(&intent, &kept).await;
             }
-            (None, Err(error)) => Err(error),
-            (None, Ok(_)) => Err(AgentConversationApiErrorV1::StoreFailed),
+            if self.steer_input(&intent, origin).await? == InputState::Undelivered {
+                // Refused before anything was recorded while a turn runs, or
+                // while the provider is gone.
+                let _ = self.start_turn_intent(&intent, origin).await;
+            }
+            if let Some(kept) = self.standing(&intent).await? {
+                return self.answer(&intent, &kept).await;
+            }
+            let state = self.intent_state(&intent).await?;
+            let queued = self.queue_unsteered(&intent, state, origin).await;
+            if let Some(kept) = self.standing(&intent).await? {
+                return self.answer(&intent, &kept).await;
+            }
+            refused = match queued {
+                Err(AgentConversationApiErrorV1::Conflict)
+                    if self.intent_state(&intent).await? == InputState::Undelivered =>
+                {
+                    AgentConversationApiErrorV1::RuntimeUnavailable
+                }
+                // Another attempt is at work on it.
+                Ok(_) | Err(AgentConversationApiErrorV1::Conflict) => {
+                    AgentConversationApiErrorV1::StoreFailed
+                }
+                Err(error) => error,
+            };
         }
+        Err(refused)
     }
 
     /// The record that says where the input stands: under its own ID, or
@@ -79,10 +94,13 @@ where
         let Some(kept) = self.kept(session, &intent.client_message_id).await? else {
             return Ok(None);
         };
-        // Other text under this ID is never queued under its second one.
-        if kept.intent().input != intent.input
-            || InputState::of_intent(&kept, intent) != InputState::SteerRefused
-        {
+        // A failed record of any turn but its own is a steer. Other text
+        // under this ID is never queued under its second one.
+        let steer_refused = matches!(&kept, AgentInputReceiptV1::Turn { receipt }
+            if receipt.state == AgentTurnEffectStateV1::Failed
+                && receipt.intent.turn_id != intent.turn_id
+                && receipt.intent.input == intent.input);
+        if !steer_refused {
             return Ok(Some(kept));
         }
         let queued = refused_steer_requeue(intent)?;

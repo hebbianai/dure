@@ -3567,7 +3567,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
   dure send <name> (--file PATH | --stdin) [--no-enter] [--json]
                                       Send exact UTF-8 text; JSON describes delivery, not task completion
                                       --idempotency-key applies to the running app broker path
-                                      Uncertain app-independent delivery is not retried automatically
+                                      Uncertain app-independent delivery is checked in Chat, never sent twice
   dure notify <message...> [--json] Send the person a message: desktop notification and phone
                                       Rate limited; exit 1 unless shown or queued for a phone
   dure enter <name> [--draft-wait SECONDS] [--ignore-draft]

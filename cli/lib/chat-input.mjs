@@ -89,6 +89,7 @@ export async function readConversationTail(call, interactionSessionId) {
  * the conversation keeps it under when it took it. */
 function delivery(input, ids) {
   const receipt = input?.receipt;
+  if (input?.kind === "queued" && receipt?.state === "canceled") return { withdrawn: true };
   const outcome = agentInputOutcome({ kind: input?.kind, ...receipt }, ids);
   if (outcome.failed) return { ...outcome, providerReceipt: receipt.providerReceipt };
   return outcome.delivery ? { ...outcome, inputId: ids.clientMessageId } : outcome;
@@ -194,8 +195,11 @@ export async function sendChatInput({
   };
   const keyConflict = () => new SendFailure("idempotency_conflict",
     "This key belongs to a different Chat message. Nothing was sent. Check the original message before retrying.");
-  const readFirst = () => uncertainNext?.() ??
-    `Read it with dure transcript ${agentId} before sending again with --idempotency-key ${idempotencyKey}.`;
+  const uncertain = (error, checked = "was not retried") => new SendFailure("chat_input_uncertain",
+    `Dure could not confirm the message to ${agentId} (${error
+      ? backendRefusalCode(error) ?? error.code ?? "request_failed" : "its provider has not confirmed it"}); ` +
+    `delivery is uncertain and ${checked}. ${uncertainNext?.() ?? `Read it with dure transcript ${agentId} ` +
+      `before sending again with --idempotency-key ${idempotencyKey}.`}`, { deliveryState: OUTCOME_UNKNOWN, cause: error });
   const input = (outcome) => {
     if (outcome.refused !== undefined) {
       throw notSent("chat_input_refused", `The backend refused the message to ${agentId}`, outcome.error);
@@ -209,11 +213,7 @@ export async function sendChatInput({
         `The message to ${agentId} was withdrawn from its queue before a turn took it, and was not sent again. ` +
         "Send it without --idempotency-key to send it as a new message.");
     }
-    if (outcome.uncertain) {
-      throw new SendFailure("chat_input_uncertain",
-        `The backend has not confirmed that ${agentId} took the message; delivery is uncertain and was not retried. ` +
-        readFirst(), { deliveryState: OUTCOME_UNKNOWN });
-    }
+    if (outcome.uncertain) throw uncertain(outcome.error);
     return {
       agentId, sessionId: interactionSessionId, enter: true, byteLength: Buffer.byteLength(text, "utf8") + 1,
       receipt: { kind: "structured_chat", delivery: outcome.delivery, inputId: outcome.inputId },
@@ -238,10 +238,7 @@ export async function sendChatInput({
 
   if (!backend.profile.expected?.capabilities?.includes(DELIVER_INPUT_CAPABILITY)) {
     return input(await deliverToOlderBackend({ call, kept, currentTail, beforeFirstWrite, ids, text,
-      interactionSessionId, now, runtime: binding.runtime, unconfirmed: (error) =>
-      new SendFailure("chat_input_uncertain",
-        `Dure could not confirm the message to ${agentId} (${backendRefusalCode(error) ?? error?.code ?? "request_failed"}); ` +
-        `delivery is uncertain and was not retried. ${readFirst()}`, { deliveryState: OUTCOME_UNKNOWN, cause: error }) }));
+      interactionSessionId, now, runtime: binding.runtime, unconfirmed: uncertain }));
   }
   // A send with this key before the backend had deliver_input may have queued
   // the message under the second ID this client gave it. It goes in 0.4.0.
@@ -251,11 +248,7 @@ export async function sendChatInput({
   const outcome = await deliverInput(call, { schemaVersion: 1, interactionSessionId, ...ids.direct, input: text,
     requestedAtMs: now() }, { pause, checking });
   if (outcome.refused === "agent_conversation_conflict") throw keyConflict();
-  if (outcome.uncertain) {
-    throw new SendFailure("chat_input_uncertain", `Dure could not confirm yet that ${agentId} has the message. ` +
-      (uncertainNext?.() ?? `Send it again with --idempotency-key ${idempotencyKey} to check: the same key never ` +
-        "delivers it twice."), { deliveryState: OUTCOME_UNKNOWN, cause: outcome.error });
-  }
+  if (outcome.uncertain) throw uncertain(outcome.error, "stayed so when Dure checked");
   return input(outcome);
 }
 

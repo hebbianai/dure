@@ -386,36 +386,14 @@ pub(crate) enum InputState {
     Canceled,
     /// Recorded as a steer that its provider refused.
     SteerRefused,
-    /// Recorded as a turn of its own that its provider refused. Dure's own
-    /// input never starts one.
-    StartRefused,
 }
 
 impl InputState {
-    /// By what the conversation keeps of it.
-    fn of(kept: &dure_app::AgentInputReceiptV1) -> Self {
-        use dure_app::{AgentInputReceiptV1, AgentQueuedTurnStateV1, AgentTurnEffectStateV1};
-        match kept {
-            AgentInputReceiptV1::Turn { receipt }
-                if receipt.state == AgentTurnEffectStateV1::Failed =>
-            {
-                Self::SteerRefused
-            }
-            AgentInputReceiptV1::Turn { .. } => Self::Taken,
-            AgentInputReceiptV1::Queued { receipt } => match receipt.state {
-                AgentQueuedTurnStateV1::Queued => Self::Queued,
-                AgentQueuedTurnStateV1::Dispatched => Self::Taken,
-                AgentQueuedTurnStateV1::Canceled => Self::Canceled,
-            },
-        }
-    }
-
-    /// As [`Self::of`], for the input whose own turn `intent` names: a record
-    /// of any other turn is a steer.
-    fn of_intent(kept: &dure_app::AgentInputReceiptV1, intent: &AgentStartTurnIntentV1) -> Self {
-        match Self::of(kept) {
-            Self::SteerRefused if kept.intent().turn_id == intent.turn_id => Self::StartRefused,
-            state => state,
+    fn of_queued(state: dure_app::AgentQueuedTurnStateV1) -> Self {
+        match state {
+            dure_app::AgentQueuedTurnStateV1::Queued => Self::Queued,
+            dure_app::AgentQueuedTurnStateV1::Dispatched => Self::Taken,
+            dure_app::AgentQueuedTurnStateV1::Canceled => Self::Canceled,
         }
     }
 }
@@ -506,7 +484,7 @@ where
             CONTINUE_TURN_OPERATION => Some(self.continue_turn(body).await),
             STEER_TURN_OPERATION => Some(self.steer_turn(body, origin).await),
             ENQUEUE_TURN_OPERATION => Some(self.enqueue_turn(body, origin).await),
-            DELIVER_INPUT_OPERATION => Some(self.deliver(body, origin).await),
+            DELIVER_INPUT_OPERATION => Some(self.deliver_client_input(body, origin).await),
             CANCEL_QUEUED_TURN_OPERATION => Some(self.cancel_queued_turn(body).await),
             ANSWER_PENDING_OPERATION => Some(self.answer_pending(body).await),
             INTERRUPT_TURN_OPERATION => Some(self.interrupt_turn(body).await),
@@ -854,11 +832,8 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let (session, id) = (&intent.interaction_session_id, &intent.client_message_id);
-        let kept = self.kept(session, id).await?;
-        Ok(kept.map_or(InputState::Undelivered, |kept| {
-            InputState::of_intent(&kept, intent)
-        }))
+        self.input_state(&intent.interaction_session_id, &intent.client_message_id)
+            .await
     }
 
     /// What the conversation keeps of the input with this ID.
@@ -889,10 +864,19 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let kept = self.kept(interaction_session_id, client_message_id).await?;
-        Ok(kept
-            .as_ref()
-            .map_or(InputState::Undelivered, InputState::of))
+        let receipt = self.kept(interaction_session_id, client_message_id).await?;
+        Ok(match receipt {
+            None => InputState::Undelivered,
+            Some(dure_app::AgentInputReceiptV1::Turn { receipt })
+                if receipt.state == dure_app::AgentTurnEffectStateV1::Failed =>
+            {
+                InputState::SteerRefused
+            }
+            Some(dure_app::AgentInputReceiptV1::Turn { .. }) => InputState::Taken,
+            Some(dure_app::AgentInputReceiptV1::Queued { receipt }) => {
+                InputState::of_queued(receipt.state)
+            }
+        })
     }
 
     /// The turn the conversation runs now on `intent`'s runtime, if any.
