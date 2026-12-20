@@ -211,7 +211,6 @@ async fn migrate_change(
         .map_err(|error| map_sqlx(operation, error))?;
         #[cfg(test)]
         steps::ran(
-            pool,
             (from_version, to_version),
             change.statements,
             change.rebuild_referenced_tables,

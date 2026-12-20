@@ -2,12 +2,9 @@
 //! step runs on the way from the oldest store this build opens to the newest,
 //! as the migration runs it.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::cell::RefCell;
 
 use dure_app::{CURRENT_STORE_SCHEMA_VERSION, StoreSchemaInfoV1};
-use sqlx::SqlitePool;
 
 use crate::SqliteDomainStore;
 use crate::schema::V1_SCHEMA_STATEMENTS;
@@ -32,78 +29,66 @@ pub(super) struct Ran {
 pub(in crate::schema) struct Check {
     pub(in crate::schema) table: String,
     pub(in crate::schema) column: String,
-    pub(in crate::schema) found: bool,
+    pub(in crate::schema) present: bool,
 }
 
-/// What the migration did to a store a test listens to: the steps it ran,
-/// and what each check for a column found, by the version the store was at.
+/// What the migration did while a test listened: the steps it ran, and the
+/// checks for columns of a step it has yet to finish.
 #[derive(Default)]
 pub(super) struct Heard {
     pub(super) steps: Vec<Ran>,
-    pub(super) checks: Vec<(u32, Check)>,
+    pub(super) pending: Vec<Check>,
 }
 
-// The stores tests listen to, by their files: a migration may run on any
-// thread, and other tests open stores of their own meanwhile.
-static LISTENING: Mutex<BTreeMap<PathBuf, Heard>> = Mutex::new(BTreeMap::new());
-
-/// The file a pool's store is in, as `listen` names it.
-fn file_of(pool: &SqlitePool) -> Option<PathBuf> {
-    std::fs::canonicalize(pool.connect_options().get_filename()).ok()
+tokio::task_local! {
+    // What the migration does in the task a test listens in: it runs in the
+    // task that opens the store, while other tests open stores of their own.
+    static LISTENING: RefCell<Heard>;
 }
 
-/// Runs `open` while listening to the store at `path`: what it returns, and
-/// what the migration did to the store.
-pub(super) async fn listen<T>(path: &Path, open: impl Future<Output = T>) -> (T, Heard) {
-    let path = std::fs::canonicalize(path).unwrap();
-    LISTENING
-        .lock()
-        .unwrap()
-        .insert(path.clone(), Heard::default());
-    let opened = open.await;
-    let heard = LISTENING.lock().unwrap().remove(&path).unwrap();
-    (opened, heard)
+/// Runs `open` while listening: what it returns, and what the migration did.
+pub(super) async fn listen<T>(open: impl Future<Output = T>) -> (T, Heard) {
+    let listened = async {
+        let opened = open.await;
+        (opened, LISTENING.with(RefCell::take))
+    };
+    LISTENING.scope(RefCell::default(), listened).await
+}
+
+/// Tells a listening test what the migration did.
+fn hear(event: impl FnOnce(&mut Heard)) {
+    let _ = LISTENING.try_with(|heard| event(&mut heard.borrow_mut()));
 }
 
 /// A step ran its statements and left the store at `after`.
 pub(super) fn ran(
-    pool: &SqlitePool,
     (from, to): (u32, u32),
     statements: &[&'static str],
     rebuilds: bool,
     after: StoreSchemaInfoV1,
 ) {
-    let Some(path) = file_of(pool) else { return };
-    if let Some(heard) = LISTENING.lock().unwrap().get_mut(&path) {
+    hear(|heard| {
+        let checks = std::mem::take(&mut heard.pending);
         heard.steps.push(Ran {
             from,
             to,
             statements: statements.to_vec(),
             rebuilds,
             after,
-            checks: Vec::new(),
+            checks,
         });
-    }
+    });
 }
 
-/// A step checked whether `table` has `column` and `found` it or not.
-pub(in crate::schema) async fn checked(pool: &SqlitePool, table: &str, column: &str, found: bool) {
-    let Some(path) = file_of(pool) else { return };
-    if !LISTENING.lock().unwrap().contains_key(&path) {
-        return;
-    }
-    let version: i64 = sqlx::query_scalar("SELECT schema_version FROM store_metadata")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    let check = Check {
-        table: table.into(),
-        column: column.into(),
-        found,
-    };
-    if let Some(heard) = LISTENING.lock().unwrap().get_mut(&path) {
-        heard.checks.push((u32::try_from(version).unwrap(), check));
-    }
+/// The step the migration is on checked whether `table` has `column`.
+pub(in crate::schema) fn checked(table: &str, column: &str, present: bool) {
+    hear(|heard| {
+        heard.pending.push(Check {
+            table: table.into(),
+            column: column.into(),
+            present,
+        });
+    });
 }
 
 /// Every step, as the migration runs it on the oldest store, with what its
@@ -112,27 +97,25 @@ pub(super) async fn record() -> Vec<Ran> {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("domain.sqlite");
     crate::tests::create_v1_fixture(&path, false).await;
-    let ((), heard) = listen(&path, async {
+    let ((), heard) = listen(async {
         SqliteDomainStore::open(&path).await.unwrap().close().await;
     })
     .await;
-    let mut steps = heard.steps;
-    for (from, check) in heard.checks {
-        let step = steps.iter_mut().find(|step| step.from == from);
-        step.expect("a check for a column belongs to the step it chooses for")
-            .checks
-            .push(check);
-    }
     assert_eq!(
-        steps.last().map(|step| step.to),
+        heard.pending,
+        [],
+        "every check for a column belongs to a step that ran"
+    );
+    assert_eq!(
+        heard.steps.last().map(|step| step.to),
         Some(CURRENT_STORE_SCHEMA_VERSION),
         "the migration ran from version 1 to the newest"
     );
     assert!(
-        steps.iter().any(|step| !step.checks.is_empty()),
+        heard.steps.iter().any(|step| !step.checks.is_empty()),
         "the steps' checks for columns were heard"
     );
-    steps
+    heard.steps
 }
 
 #[tokio::test]

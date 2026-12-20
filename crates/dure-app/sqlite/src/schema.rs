@@ -4011,7 +4011,7 @@ async fn table_column_exists(
             .await
             .map_err(|error| map_sqlx("inspect_table_schema", error))?;
     #[cfg(test)]
-    migration::steps::checked(pool, table_name, column_name, count == 1).await;
+    migration::steps::checked(table_name, column_name, count == 1);
     Ok(count == 1)
 }
 
