@@ -25,8 +25,9 @@ use crate::claude_sdk_host_client::{
 use crate::claude_sdk_host_supervisor::{
     ClaudeSdkHostSupervisor, ClaudeSdkHostSupervisorConfiguration,
 };
-pub(crate) use crate::claude_timeline_bridge::ClaudeQueryMoves;
-use crate::claude_timeline_bridge::{ClaudeTimelineBridge, ClaudeTimelineBridgeError};
+use crate::claude_timeline_bridge::{
+    ClaudeQueryMoves, ClaudeTimelineBridge, ClaudeTimelineBridgeError,
+};
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::managed_conversation_identity::ProviderConversationObserver;
 
