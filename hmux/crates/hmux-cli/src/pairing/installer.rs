@@ -35,6 +35,7 @@
 use super::authorized_keys::{AppliedChange, AuthorizedKeysFile};
 use super::inventory::{HostTarget, InventoryHost};
 use super::system_ssh::{Asking, Candidates, Failure, KeyRoute, Refused, SystemSsh};
+use crate::key_removal::Connections;
 use hmux_ssh_transport::{
     HostKey, KnownHost, RejectedKey, host_key_type_rank, openssh_host_key_algorithms, trusted_keys,
 };
@@ -61,6 +62,8 @@ pub(crate) struct ApplyReceipt {
     pub(crate) installed: bool,
     pub(crate) already_present: bool,
     pub(crate) authorized_keys_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) connections: Option<Connections>,
 }
 
 #[derive(Serialize)]
@@ -88,6 +91,7 @@ pub(crate) fn apply_locally(home: &std::path::Path, entry: &str) -> Result<Apply
         installed: true,
         already_present: change == AppliedChange::AlreadyPresent,
         authorized_keys_path: file.path().display().to_string(),
+        connections: None,
     })
 }
 
@@ -102,11 +106,38 @@ pub(crate) fn serialize_wire_receipt(
 }
 
 /// Removes an entry from this machine's `authorized_keys`.
-pub(crate) fn revoke_locally(home: &std::path::Path, entry: &str) -> Result<bool, String> {
+pub(crate) fn revoke_locally(home: &std::path::Path, entry: &str) -> Result<ApplyReceipt, String> {
     let file = AuthorizedKeysFile::in_home(home);
-    file.remove(entry)
-        .map(|change| change == AppliedChange::Written)
-        .map_err(|error| format!("could not update {}: {error}", file.path().display()))
+    let deadline = Instant::now() + super::REMOVAL_WAIT;
+    let (change, connections) = file
+        .remove(entry, deadline, || {
+            crate::key_removal::raise(home, deadline)
+        })
+        .map_err(|error| format!("could not update {}: {error}", file.path().display()))?;
+    Ok(ApplyReceipt {
+        version: APPLY_PROTOCOL_VERSION,
+        installed: change == AppliedChange::Written,
+        already_present: change == AppliedChange::AlreadyPresent,
+        authorized_keys_path: file.path().display().to_string(),
+        connections: Some(connections),
+    })
+}
+
+impl ApplyReceipt {
+    pub(crate) fn warning(&self) -> Option<&'static str> {
+        match self.connections {
+            Some(Connections::Ended) => None,
+            Some(Connections::Pending) => Some(
+                "A phone gateway may still be open. Ask the server administrator to end the phone's SSH connection.",
+            ),
+            Some(Connections::Unchecked) => Some(
+                "Hmux couldn't check the connection. Ask the server administrator to end the phone's SSH connection.",
+            ),
+            None => Some(
+                "This older Hmux couldn't check the connection. It stays open until it disconnects. Ask the server administrator to end the phone's SSH connection. To update Hmux, reopen the latest Dure while the server is online or run pnpm hmux:provision --prebuilt-root <dir> <host>.",
+            ),
+        }
+    }
 }
 
 /// Reaches one server and applies (or removes) the entry there.
@@ -119,13 +150,6 @@ pub(crate) trait AuthorizedKeyInstaller {
         entry: &str,
         deadline: Option<Instant>,
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
-    ) -> Result<bool, String>;
-
-    fn revoke(
-        &self,
-        host: &InventoryHost,
-        entry: &str,
-        expected_host_key_fingerprint: Option<&str>,
     ) -> Result<bool, String>;
 }
 
@@ -194,13 +218,15 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
             .map_err(|failure| install_refusal(&failure, &route.known_host))?;
         parse_receipt(&stdout, host).map(|receipt| receipt.installed)
     }
+}
 
-    fn revoke(
+impl SshExecInstaller {
+    pub(crate) fn revoke(
         &self,
         host: &InventoryHost,
         entry: &str,
         expected_host_key_fingerprint: Option<&str>,
-    ) -> Result<bool, String> {
+    ) -> Result<ApplyReceipt, String> {
         if matches!(&host.target, HostTarget::ThisLaptop) {
             return revoke_locally(&self.home, entry);
         }
@@ -243,7 +269,7 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
                     key.fingerprint
                 )
             })?;
-        Ok(parse_receipt(&stdout, host)?.installed)
+        parse_receipt(&stdout, host)
     }
 }
 
@@ -450,6 +476,7 @@ mod tests {
             installed: true,
             already_present: false,
             authorized_keys_path: "/home/k/.ssh/authorized_keys".into(),
+            connections: None,
         };
         let encoded = serialize_wire_receipt(&receipt, Some("SHA256:legacy")).unwrap();
         let wire: serde_json::Value = serde_json::from_str(&encoded).unwrap();
@@ -550,9 +577,9 @@ mod tests {
         assert!(!first.already_present);
         let second = apply_locally(home.path(), entry).unwrap();
         assert!(second.already_present);
-        assert!(revoke_locally(home.path(), entry).unwrap());
+        assert!(revoke_locally(home.path(), entry).unwrap().installed);
         assert!(
-            !revoke_locally(home.path(), entry).unwrap(),
+            !revoke_locally(home.path(), entry).unwrap().installed,
             "a second revoke removed nothing and must say so"
         );
     }

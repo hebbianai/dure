@@ -77,6 +77,7 @@ mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
+mod limit_stop;
 mod listed_sign_ins;
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
@@ -1102,6 +1103,14 @@ fn now_ms() -> Result<i64, ControlPlaneError> {
         .map_err(|_| ControlPlaneError::Invalid("system clock is before the Unix epoch"))?
         .as_millis();
     i64::try_from(value).map_err(|_| ControlPlaneError::Invalid("system clock is out of range"))
+}
+
+/// A moment as the text Dure writes for an agent names it.
+fn utc_minute(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms).map_or_else(
+        || "an unknown time".to_owned(),
+        |time| time.format("%Y-%m-%d %H:%M UTC").to_string(),
+    )
 }
 
 fn valid_token(value: &str) -> bool {

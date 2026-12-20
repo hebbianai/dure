@@ -10,6 +10,8 @@ const {
 	checkWhenBehindMock,
 	forgetAccountNameMock,
 	openCommandTerminalOn,
+	recoveryGet,
+	recoveryPut,
 	renameAccountMock,
 	useBackendLoginRegistriesMock,
 	useRecentUsageMock,
@@ -18,6 +20,8 @@ const {
 	const addPanel = vi.fn();
 	return {
 		addPanel,
+		recoveryGet: vi.fn(),
+		recoveryPut: vi.fn(),
 		forgetAccountNameMock: vi.fn(
 			async (_account: { id: string; provider: string }, _snapshots?: unknown) => {},
 		),
@@ -85,6 +89,10 @@ vi.mock("@/lib/agents/accountRename", async (importOriginal) => ({
 vi.mock("@/lib/agents/backendLoginRegistry", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/backendLoginRegistry")>()),
 	useBackendLoginRegistries: useBackendLoginRegistriesMock,
+}));
+vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureAccountRecovery")>()),
+	createAccountRecoveryClient: () => ({ get: recoveryGet, put: recoveryPut }),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => false) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -159,6 +167,8 @@ afterEach(() => {
 	addPanel.mockReset();
 	openCommandTerminalOn.mockClear();
 	forgetAccountNameMock.mockClear();
+	recoveryGet.mockReset();
+	recoveryPut.mockReset();
 	preflightAccountProfileCreationMock.mockReset();
 	preflightAccountProfileCreationMock.mockResolvedValue();
 	createAccountDirMock.mockReset();
@@ -783,27 +793,112 @@ describe("AccountsPage account rows", () => {
 		).toBeTruthy();
 	});
 
-	it("forgets the backend's name for an account removed from the app (#2659)", async () => {
+	// An account in this computer's automatic recovery, as the registry read it.
+	const inRecovery = () => {
+		const profile = {
+			schemaVersion: 1 as const,
+			providerId: "claude",
+			referenceId: "acc-work",
+			credentialGeneration: "credential-v1-work",
+		};
+		const policy = {
+			schemaVersion: 1 as const,
+			providerId: "claude",
+			revision: 3,
+			enabled: true,
+			accounts: [{ profile, name: "Office" }],
+			continueAfterReset: false,
+			groups: [],
+			activatedAtMs: 1,
+			updatedAtMs: 1,
+		};
+		const registry = [{ providerId: "claude", agentRan: null, profiles: [profile], policy }];
+		useRegisteredAccountSyncMock.mockReturnValue(registry);
+		recoveryGet.mockResolvedValue({ ...registry[0], routeAuthority: "route" });
+		return registry;
+	};
+	const confirmRemoval = async () => {
+		const [menu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: t("settings.accounts.removeFromApp") }),
+		);
+		const question = `${t("settings.accounts.removeConfirm", { name: "Office" })} ${t("settings.accounts.removeLeavesRecovery")}`;
+		// With the added sentence the question no longer fits two lines, so it shows whole.
+		expect((await screen.findByText(question)).className).not.toContain("line-clamp");
+		expect(forgetAccountNameMock).not.toHaveBeenCalled();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("settings.accounts.removeConfirmLabel") }),
+		);
+	};
+
+	it("removes an account from the app with its place in automatic recovery and its name (#2659)", async () => {
 		useStore.setState({
 			accounts: [{ id: "acc-work", provider: "claude", name: "Office", dir: "/tmp/claude-work" }],
 		});
-		const registry = [{ providerId: "claude", agentRan: null, profiles: [] }];
-		useRegisteredAccountSyncMock.mockReturnValue(registry);
+		const registry = inRecovery();
+		let written: (policy: unknown) => void = () => {};
+		recoveryPut.mockReturnValue(new Promise((resolve) => (written = resolve)));
+		render(<AccountsPage onClose={() => {}} />);
+		await confirmRemoval();
+		// The row waits for the backend and says so: neither confirmed twice nor dismissed.
+		const remove = screen.getByRole("button", {
+			name: t("common.removing"),
+		}) as HTMLButtonElement;
+		expect(remove.disabled).toBe(true);
+		fireEvent.keyDown(remove, { key: "Escape" });
+		await waitFor(() => expect(recoveryPut).toHaveBeenCalled());
+		expect(screen.getByRole("alertdialog")).toBeTruthy();
+		expect(useStore.getState().accounts).toHaveLength(1);
+		written({});
+		await waitFor(() => expect(useStore.getState().accounts).toEqual([]));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(recoveryPut).toHaveBeenCalledWith(
+			expect.objectContaining({ providerId: "claude", expectedRevision: 3, enabled: true, accounts: [] }),
+			"route",
+		);
+		expect(forgetAccountNameMock).toHaveBeenCalledWith(
+			expect.objectContaining({ id: "acc-work", provider: "claude" }),
+			registry,
+		);
+	});
+
+	it("asks to remove an account outside automatic recovery without a word about it (#2659)", async () => {
+		useStore.setState({
+			accounts: [{ id: "acc-work", provider: "claude", name: "Office", dir: "/tmp/claude-work" }],
+		});
+		useRegisteredAccountSyncMock.mockReturnValue([
+			{ providerId: "claude", agentRan: null, profiles: [] },
+		]);
 		render(<AccountsPage onClose={() => {}} />);
 		const [menu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
 		fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
 		fireEvent.click(
 			await screen.findByRole("menuitem", { name: t("settings.accounts.removeFromApp") }),
 		);
+		expect(
+			(await screen.findByText(t("settings.accounts.removeConfirm", { name: "Office" })))
+				.className,
+		).toContain("line-clamp-2");
+	});
+
+	it("keeps an account whose place in automatic recovery couldn't be given up, and says why (#2659)", async () => {
+		useStore.setState({
+			accounts: [{ id: "acc-work", provider: "claude", name: "Office", dir: "/tmp/claude-work" }],
+		});
+		inRecovery();
+		recoveryPut.mockRejectedValue(new Error("revision changed"));
+		render(<AccountsPage onClose={() => {}} />);
+		await confirmRemoval();
+		const kept = t("settings.accounts.removeKeptInRecovery", { name: "Office" });
+		expect(await screen.findByText(kept)).toBeTruthy();
+		expect(useStore.getState().accounts).toHaveLength(1);
 		expect(forgetAccountNameMock).not.toHaveBeenCalled();
-		fireEvent.click(
-			await screen.findByRole("button", { name: t("settings.accounts.removeConfirmLabel") }),
-		);
-		expect(useStore.getState().accounts).toEqual([]);
-		expect(forgetAccountNameMock).toHaveBeenCalledWith(
-			expect.objectContaining({ id: "acc-work", provider: "claude" }),
-			registry,
-		);
+		// Tried again and given up this time, the account leaves and the message with it.
+		recoveryPut.mockResolvedValue({});
+		await confirmRemoval();
+		await waitFor(() => expect(useStore.getState().accounts).toEqual([]));
+		expect(screen.queryByText(kept)).toBeNull();
 	});
 
 	it("never adds a second account of a provider under a name one has, in any case (#2659)", async () => {

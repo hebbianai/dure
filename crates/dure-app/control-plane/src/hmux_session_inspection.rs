@@ -560,9 +560,7 @@ impl AgentRuntimeState {
         {
             return None;
         }
-        self.turn_failure
-            .as_deref()
-            .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
+        self.turn_failure()
     }
 
     /// The turn ended on a typed failure that the account's limit caused.
@@ -595,10 +593,15 @@ impl AgentRuntimeState {
     }
 
     fn is_untyped_error(&self) -> bool {
+        self.turn_failure().is_none()
+    }
+
+    /// Why the provider's last turn failed, when its reporter named a reason
+    /// this backend knows.
+    pub(crate) fn turn_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
         self.turn_failure
             .as_deref()
             .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
-            .is_none()
     }
 
     /// Why the provider's turn cannot go on without someone, from the

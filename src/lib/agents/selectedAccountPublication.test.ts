@@ -4,6 +4,7 @@ import {
 	publishDureSelectedAccounts,
 	registerDureProviderCredentialProfile,
 } from "@/lib/ipc/dureProviderCredentialProfile";
+import { publishCliLaunchAnswers } from "@/lib/ipc/cliLaunchAnswers";
 import { useStore } from "@/store";
 import type { AccountProfile, Provider } from "@/types";
 import {
@@ -11,13 +12,24 @@ import {
 	startSelectedAccountPublication,
 } from "./selectedAccountPublication";
 
-vi.mock("@/lib/ipc/dureProviderCredentialProfile", () => ({
+vi.mock("@/lib/ipc/cliLaunchAnswers", () => ({
+	publishCliLaunchAnswers: vi.fn(async () => {}),
+}));
+vi.mock("@/lib/ipc/dureProviderCredentialProfile", async (original) => ({
+	...(await original<
+		typeof import("@/lib/ipc/dureProviderCredentialProfile")
+	>()),
 	publishDureSelectedAccounts: vi.fn(async () => {}),
 	registerDureProviderCredentialProfile: vi.fn(async () => {}),
 }));
 
 const account = (id: string, provider: Provider): AccountProfile =>
-	({ id, provider, name: id, dir: `/accounts/${provider}-${id}` }) as AccountProfile;
+	({
+		id,
+		provider,
+		name: id,
+		dir: `/accounts/${provider}-${id}`,
+	}) as AccountProfile;
 
 function fixture() {
 	const state = {
@@ -159,4 +171,52 @@ describe("the app's selected account publication", () => {
 		await Promise.resolve();
 		expect(publish).toHaveBeenCalledTimes(3);
 	});
+});
+
+it("publishes the latest hydrated decisions in order without waiting for the backend", async () => {
+	const send = vi.mocked(publishCliLaunchAnswers);
+	send.mockClear();
+	let release!: () => void;
+	send.mockImplementationOnce(
+		() =>
+			new Promise<void>((resolve) => {
+				release = resolve;
+			}),
+	);
+	useStore.setState({
+		accounts: [account("work", "claude")],
+		activeAccounts: {},
+		uiPrefs: { ...useStore.getState().uiPrefs, defaultAgentPane: "chat" },
+	});
+	const stop = startSelectedAccountPublication();
+	try {
+		expect(send).toHaveBeenCalledWith(
+			expect.objectContaining({ interactionPreference: null }),
+		);
+		useStore.getState().setActiveAccount("claude", "work");
+		useStore.getState().setUiPrefs({ defaultAgentPane: "terminal" });
+		expect(send).toHaveBeenCalledTimes(1);
+		release();
+		await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+		expect(send.mock.calls[1][0]).toMatchObject({
+			interactionPreference: "native_cli",
+			providers: {
+				claude: {
+					active: { kind: "register", registration: { referenceId: "work" } },
+				},
+			},
+		});
+		useStore.getState().setUiPrefs({ defaultAgentPane: "chat" });
+		await vi.waitFor(() =>
+			expect(send.mock.calls[2][0].interactionPreference).toBeNull(),
+		);
+		useStore.getState().removeAccount("work");
+		await vi.waitFor(() =>
+			expect(send.mock.calls[3][0].providers.claude.named).not.toHaveProperty(
+				"work",
+			),
+		);
+	} finally {
+		stop();
+	}
 });

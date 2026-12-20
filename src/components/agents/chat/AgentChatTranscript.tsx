@@ -1,3 +1,4 @@
+import { useMountedCount } from "@/components/common/usePageWork";
 import {
 	type ComponentProps,
 	memo,
@@ -79,6 +80,7 @@ export function AgentChatTranscript({
 	attachmentTarget?: ChatAttachmentTarget;
 	children?: ReactNode;
 }) {
+	useMountedCount("chats");
 	const visible = useWorkspaceVisible();
 	const readyReported = useRef(false);
 	const storePage = session.page;

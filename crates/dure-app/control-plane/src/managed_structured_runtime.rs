@@ -17,6 +17,7 @@ use tokio::sync::Mutex;
 
 use crate::agent_conversation::AgentConversationService;
 use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
+use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_credential_profile::{
     ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
@@ -1132,7 +1133,7 @@ where
                 .await
             }
             .await
-            .map_err(source_retaining_stop_probe_error)?;
+            .map_err(Error::retaining_source)?;
             let launched = match probe {
                 ManagedLaunchOutcome::Ready(launched) => *launched,
                 ManagedLaunchOutcome::RetiredExact => {
@@ -1289,6 +1290,30 @@ where
         })
     }
 
+    /// What the provider of `binding`'s exact live runtime reports doing.
+    /// `None` when this backend hasn't attached it, as after a restart, or
+    /// its slot is busy launching or stopping: the idle-only stop decides.
+    async fn source_activity(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<AgentActivityEvidence> {
+        let slot = self
+            .slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .map(Arc::clone)?;
+        let bridge = {
+            let active = slot.try_lock().ok()?;
+            let runtime = active.as_ref()?;
+            runtime
+                .binding
+                .same_runtime_authority(binding)
+                .then(|| Arc::clone(&runtime.bridge))?
+        };
+        bridge.activity().await
+    }
+
     /// The Session ID the managed create checkpoint of `binding`'s exact
     /// runtime gives its relay, whether or not this manager has attached it.
     fn recorded_relay_session(&self, binding: &AgentInteractionBindingV1) -> Option<String> {
@@ -1414,14 +1439,6 @@ pub(crate) fn conflict() -> Error {
 
 fn source_busy() -> Error {
     error(ErrorKind::SourceBusy, "managed_provider_source_busy")
-}
-
-fn source_retaining_stop_probe_error(error: Error) -> Error {
-    if error.retains_source() {
-        error
-    } else {
-        source_busy()
-    }
 }
 
 pub(crate) fn launch_failed() -> Error {

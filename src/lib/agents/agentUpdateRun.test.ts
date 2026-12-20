@@ -7,8 +7,10 @@ import {
 	AGENT_UPDATE_CHECK_MS,
 	AGENT_UPDATE_RETRY_MS,
 	type AgentUpdateDependencies,
+	addAgentUpdate,
 	getAgentUpdateRun,
 	goOnWithoutAgent,
+	agentUpdateRowInHand,
 	isAgentUpdateRunning,
 	resetAgentUpdateRunForTest,
 	startAgentAgain,
@@ -32,6 +34,7 @@ const candidate = (agentId: string) => ({
 	sessionId: `session-${agentId}`,
 	name: agentId,
 	fromVersion: "0.2.142",
+	toVersion: "0.2.150",
 });
 
 const nextAnswer = (queue: AgentUpdateRowState[] | undefined) =>
@@ -106,6 +109,8 @@ const states = () =>
 		getAgentUpdateRun().rows.map((row) => [row.agentId, row.state.kind]),
 	);
 
+const held = (agentId: string) => agentUpdateRowInHand(agentId);
+
 afterEach(resetAgentUpdateRunForTest);
 
 describe("the Update agents run", () => {
@@ -154,6 +159,68 @@ describe("the Update agents run", () => {
 		expect(backend.calls).toEqual(["a", "b", "a", "a"]);
 		expect(states()).toEqual({ a: "updated", b: "updated" });
 		expect(backend.watching()).toBe(false);
+	});
+
+	it("takes an agent its pane hands over, asks for it in its turn, and asks again once it rests", async () => {
+		const backend = fakeBackend({ a: [WORKING, { kind: "updated" }] });
+		backend.hosts.a = { revision: "1", resting: WORKING };
+		// The row starts from what the Host reads as.
+		expect(addAgentUpdate(candidate("a"), backend.deps)).toEqual(WORKING);
+		await settled();
+		// The run is the one sender: it asks at once, and the backend says why
+		// not yet.
+		expect(backend.calls).toEqual(["a"]);
+		expect(states()).toEqual({ a: "waiting" });
+		expect(held("a")?.state).toEqual(WORKING);
+		expect(backend.watching()).toBe(true);
+
+		backend.hosts.a = { revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toEqual(["a", "a"]);
+		expect(states()).toEqual({ a: "updated" });
+		expect(held("a")).toBeUndefined();
+		expect(isAgentUpdateRunning()).toBe(false);
+	});
+
+	it("adds an agent its pane hands over to a run that is going, and leaves one it has to it", async () => {
+		const backend = fakeBackend({
+			a: [WORKING, { kind: "updated" }],
+			b: [WORKING, { kind: "updated" }],
+		});
+		backend.hosts.b = { revision: "1", resting: WORKING };
+		startAgentUpdate([candidate("b")], backend.deps);
+		await settled();
+		expect(states()).toEqual({ b: "waiting" });
+
+		backend.hosts.a = { revision: "1", resting: WORKING };
+		expect(addAgentUpdate(candidate("a"), backend.deps)).toEqual(WORKING);
+		// The run already has b in hand: its row and its wait stay the run's.
+		expect(addAgentUpdate(candidate("b"), backend.deps)).toEqual(WORKING);
+		await settled();
+		expect(backend.calls).toEqual(["b", "a"]);
+		expect(states()).toEqual({ b: "waiting", a: "waiting" });
+
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toEqual(["b", "a", "b", "a"]);
+		expect(states()).toEqual({ b: "updated", a: "updated" });
+	});
+
+	it("takes a finished row back when its pane hands the agent over again", async () => {
+		const backend = fakeBackend({
+			a: [{ kind: "refused", message: "offline" }, { kind: "updated" }],
+		});
+		addAgentUpdate(candidate("a"), backend.deps);
+		await settled();
+		expect(states()).toEqual({ a: "refused" });
+		expect(isAgentUpdateRunning()).toBe(false);
+
+		expect(addAgentUpdate(candidate("a"), backend.deps)).toEqual(READY);
+		await settled();
+		expect(backend.calls).toEqual(["a", "a"]);
+		expect(states()).toEqual({ a: "updated" });
 	});
 
 	it("asks an agent held at its usage limit again only after its Host moves on", async () => {
@@ -404,14 +471,52 @@ describe("the Update agents run", () => {
 		expect(backend.calls).toEqual(["a", "b"]);
 	});
 
-	it("keeps a going run's agents when asked to start another", async () => {
+	it("takes other agents beside a going run's, and keeps the ones it has", async () => {
+		// One pane's agent must not keep Update agents from the others.
 		const backend = fakeBackend({ a: [WORKING] });
 		backend.hosts.a = { revision: "1", resting: WORKING };
-		startAgentUpdate([candidate("a")], backend.deps);
+		addAgentUpdate(candidate("a"), backend.deps);
 		await settled();
-		startAgentUpdate([candidate("b")], backend.deps);
-		await settled();
+		expect(backend.calls).toEqual(["a"]);
 
-		expect(getAgentUpdateRun().rows.map((row) => row.agentId)).toEqual(["a"]);
+		startAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		await settled();
+		// a keeps its row and its wait; b is asked at once.
+		expect(backend.calls).toEqual(["a", "b"]);
+		expect(states()).toEqual({ a: "waiting", b: "updated" });
+		expect(getAgentUpdateRun().cardAnswered).toBe(true);
+	});
+
+	it("leaves the agent it stopped at as it is when its pane hands it over again", async () => {
+		const backend = fakeBackend({ a: [NOT_STARTED] }, { a: [NOT_STARTED] });
+		addAgentUpdate(candidate("a"), backend.deps);
+		await settled();
+		expect(getAgentUpdateRun().stoppedAt).toBe("a");
+
+		// Its Host may still read as ready: the row stays, and so does the stop,
+		// so Start again and Go on without it still apply.
+		expect(addAgentUpdate(candidate("a"), backend.deps)).toEqual(NOT_STARTED);
+		await settled();
+		expect(backend.calls).toEqual(["a"]);
+		expect(states()).toEqual({ a: "start_failed" });
+		expect(getAgentUpdateRun().stoppedAt).toBe("a");
+		expect(held("a")?.state).toEqual(NOT_STARTED);
+		// A pane hand-off doesn't answer the card for the other agents.
+		expect(getAgentUpdateRun().cardAnswered).toBe(false);
+	});
+
+	it("asks nothing of an agent handed over while it stops at another", async () => {
+		const backend = fakeBackend({ a: [NOT_STARTED] }, { a: [NOT_STARTED] });
+		addAgentUpdate(candidate("a"), backend.deps);
+		await settled();
+		expect(addAgentUpdate(candidate("b"), backend.deps)).toEqual(READY);
+		await settled();
+		expect(backend.calls).toEqual(["a"]);
+		expect(held("b")?.state).toEqual(READY);
+
+		goOnWithoutAgent();
+		await settled();
+		expect(backend.calls).toEqual(["a", "b"]);
+		expect(states()).toEqual({ a: "start_failed", b: "updated" });
 	});
 });

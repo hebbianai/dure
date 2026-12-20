@@ -1,5 +1,5 @@
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { BACKEND_RECOVERY, formatRecoveryOutcome, recoveryGuidance } from "./managed-rehost-preview.mjs";
+import { BACKEND_RECOVERY, formatRecoveryOutcome, recoveryGuidance, restartNowLines } from "./managed-rehost-preview.mjs";
 import { runCommandLine, withAgentId } from "./run-reference.mjs";
 
 /** What to run next about one recovery. A preview is applied by name, and so
@@ -19,7 +19,10 @@ export function runRecoverySteps(recovery, reference) {
   if (state === "preview") return [
     guidance ?? "This restarts the Agent's provider on the same conversation.",
     `${kind?.label ?? "Start"}: ${resume}`,
+    ...(continuation.restartNow ? restartNowLines(continuation) : []),
   ];
+  // A running Agent the backend refused to restart between turns.
+  if (state === "refused") return restartNowLines(continuation);
   // The backend answered that nothing started; a new resume reads it again.
   if (state === "failed") return [`Status: ${runCommandLine(reference, "show")}`, `Resume again: ${resume}`];
   return [

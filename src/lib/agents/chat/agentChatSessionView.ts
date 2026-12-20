@@ -5,6 +5,7 @@ import type {
 	AgentGoalUpdateV1,
 	AgentProviderRuntimeFenceV1,
 	AgentQueuedInputV1,
+	AgentTimelineItemBodyV1,
 	AgentTimelineLiveTextV1,
 	AgentTimelinePageV1,
 	AgentTimelineSettledPageV1,
@@ -77,6 +78,50 @@ export function settledAgentChatSnapshot(
 			previous?.page && shallow(previous.page, page) ? previous.page : page;
 	}
 	return previous && shallow(previous, settled) ? previous : settled;
+}
+
+/** A hidden pane still acts on provider evidence, approvals, failures and
+ * lifecycle events. Only transcript content may wait. Compare retained rows
+ * as well as additions: trimming an approval off the tail matters too. */
+const transcriptContent = new Set<AgentTimelineItemBodyV1["type"]>([
+	"message",
+	"reasoning",
+	"tool",
+	"tool_input",
+]);
+
+function paneRows(page: AgentTimelineSettledPageV1) {
+	return page.rows.filter(({ item }) => !transcriptContent.has(item.body.type));
+}
+
+function onlyTranscriptChanged(
+	previous: AgentChatSettledSnapshot,
+	next: AgentChatSettledSnapshot,
+): boolean {
+	const { page: before, ...prior } = previous;
+	const { page: after, ...current } = next;
+	if (!before || !after || !shallow(prior, current)) return false;
+	const { rows: _oldRows, finalCursor: _oldCursor, ...oldFacts } = before;
+	const { rows: _newRows, finalCursor: _newCursor, ...newFacts } = after;
+	return (
+		shallow(oldFacts, newFacts) && shallow(paneRows(before), paneRows(after))
+	);
+}
+
+/** One reader per hidden view. The controller and its activity observer
+ * keep the full timeline. Revealing the view discards this reader and
+ * reads the controller directly on the very first render. */
+export function hiddenChatSnapshotReader(read: () => AgentChatSettledSnapshot) {
+	let lastRead: AgentChatSettledSnapshot;
+	let published: AgentChatSettledSnapshot;
+	return () => {
+		const next = read();
+		if (lastRead !== next) {
+			if (!lastRead || !onlyTranscriptChanged(lastRead, next)) published = next;
+			lastRead = next;
+		}
+		return published;
+	};
 }
 
 /** The text a running turn is still writing, for the one component that

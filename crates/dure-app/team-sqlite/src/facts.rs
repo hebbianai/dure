@@ -498,8 +498,14 @@ impl HostFacts for Facts<'_> {
         self.found(agent::delivery(self.connection, id))
     }
 
-    fn pending_deliveries(&self, home: &HomeId, limit: usize) -> Vec<Delivery> {
-        self.found(agent::pending_deliveries(self.connection, home, limit))
+    fn pending_deliveries(
+        &self,
+        home: &HomeId,
+        after: Option<&DeliveryId>,
+        limit: usize,
+    ) -> Vec<Delivery> {
+        let pending = agent::pending_deliveries(self.connection, home, after, limit);
+        self.found(pending)
     }
 
     fn queued(&self, agent: &PrincipalId, limit: usize) -> usize {

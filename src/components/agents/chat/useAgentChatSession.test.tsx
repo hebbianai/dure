@@ -7,6 +7,8 @@ import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscrip
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import type { AgentConversationInvalidationV1 } from "@/lib/ipc/dureAgentConversation";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { conversationTitle } from "@/lib/agents/chat/conversationPresentationState";
+import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import { useSpaces } from "@/components/spaces/useSpaces";
 import { useStore } from "@/store";
 
@@ -113,7 +115,81 @@ describe("useAgentChatSession", () => {
 
 	afterEach(() => {
 		cleanup();
+		vi.restoreAllMocks();
 		useStore.setState({ agents: [], layouts: {}, sessionActivity: {} });
+	});
+
+	async function coveredPane(key: string) {
+		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+		const agentId = `agent-${key}`;
+		const interactionSessionId = `interaction-${key}`;
+		const binding = { ...initial.page.binding, agentId, interactionSessionId };
+		const first = { ...initial, page: { ...initial.page, binding } };
+		mocks.inspect.mockResolvedValue({ backend, routeAuthority, binding });
+		mocks.subscribe.mockImplementation(async (_request, onInvalidation) => {
+			mocks.invalidation = onInvalidation;
+			return { subscriptionId: key, backend, routeAuthority, initial: first, close: mocks.close };
+		});
+		const profile = {
+			schemaVersion: 1 as const, kind: "structured_protocol" as const,
+			backendProfileId: "strict-profile", interactionSessionId,
+		};
+		useStore.setState({ agents: [{
+			id: agentId, name: "Chat", provider: "codex", projectId: "repo",
+			worktreePath: "/repo", branch: "main", sessionId: "chat-session",
+			sessionKind: "pty", interactionProfile: profile,
+		}] });
+		const draws = vi.fn();
+		const hook = renderHook(() => {
+			const chat = useAgentChatSession(agentId, profile);
+			draws();
+			return chat;
+		});
+		await waitFor(() => expect(hook.result.current.phase).toBe("ready"));
+		draws.mockClear();
+		let sequence = 0;
+		const append = async (body: AgentTimelineRowV1["item"]["body"]) => {
+			const cursor = { epoch: "timeline-1", sequence: ++sequence };
+			const row = { cursor, item: {
+				itemId: `item-${sequence}`, turnId: "turn", clientMessageId: null,
+				providerMessageId: null, body, createdAtMs: sequence,
+			} };
+			const read = { ...initial, page: { ...first.page, rows: [row], finalCursor: cursor } };
+			mocks.read.mockResolvedValueOnce({ backend, routeAuthority, read });
+			const before = mocks.read.mock.calls.length;
+			await act(async () => {
+				mocks.invalidation?.({ kind: "changed", interactionSessionId, timelineCursor: cursor, kinds: ["timeline"] });
+				await vi.waitFor(() => expect(mocks.read.mock.calls.length).toBeGreaterThan(before));
+			});
+		};
+		const reveal = () => act(() => {
+			visibility.mockReturnValue("visible");
+			document.dispatchEvent(new Event("visibilitychange"));
+		});
+		return { ...hook, agentId, draws, append, reveal };
+	}
+
+	it("skips committed answer and tool redraws until the first visible render", async () => {
+		const pane = await coveredPane("covered-answer");
+		await pane.append({ type: "message", role: "assistant", markdown: "New answer" });
+		await pane.append({ type: "tool", toolCallId: "read", name: "Read", state: "completed", input: null, output: "ok" });
+		expect(pane.draws).not.toHaveBeenCalled();
+		pane.reveal();
+		const session = pane.result.current;
+		expect("page" in session && session.page?.rows.map((row) => row.item.itemId)).toEqual(["item-1", "item-2"]);
+	});
+
+	it("publishes the provider title while covered", async () => {
+		const pane = await coveredPane("covered-title");
+		await pane.append({ type: "provider_evidence", namespace: "provider", kind: "conversation_title", value: { title: "Current title" } });
+		expect(conversationTitle(pane.agentId)).toBe("Current title");
+	});
+
+	it("advances activity for a covered prompt without a pane render", async () => {
+		const pane = await coveredPane("covered-activity");
+		await pane.append({ type: "message", role: "user", markdown: "Review this" });
+		expect(useStore.getState().sessionActivity["chat-session"]).toMatchObject({ text: "Review this", at: 1 });
+		expect(pane.draws).not.toHaveBeenCalled();
 	});
 
 	it.each(["agent", "backend", "interaction"])(

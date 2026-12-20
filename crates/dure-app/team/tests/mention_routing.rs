@@ -4,7 +4,8 @@ mod support;
 
 use dure_team::conversation::{DeliveryState, Visibility};
 use dure_team::home::{
-    AgentSettings, HomeRefusal, MentionPolicy, Observed, TurnCause, acting_for, start_child,
+    AgentSettings, HomeFacts, HomeRefusal, MentionPolicy, Observed, Turn, TurnCause, acting_for,
+    start_child,
 };
 use dure_team::host::{
     Acting, Answer, Change, Command, HostFacts, Query, Refusal, Reply, Settlement,
@@ -128,7 +129,7 @@ fn a_mention_names_only_those_who_can_read_the_conversation() {
 }
 
 #[test]
-fn a_reply_in_a_thread_an_agent_started_reaches_that_agent_unnamed() {
+fn a_persons_reply_in_a_thread_an_agent_started_reaches_that_agent_unnamed() {
     let Design {
         mut world, lead, ..
     } = design();
@@ -158,6 +159,26 @@ fn a_reply_in_a_thread_an_agent_started_reaches_that_agent_unnamed() {
         .as_agent(&agent("lead"), &answer, NOW)
         .expect("the lead answers");
     assert_eq!(deliveries(&world).len(), 1);
+
+    // Another agent's reply there reaches the lead only by its name.
+    let unnamed = world.message("design", Some(root), "looks green to me", &[]);
+    world
+        .link("prn-mina")
+        .as_agent(&agent("reviewer"), &unnamed, NOW)
+        .expect("the reviewer answers");
+    assert_eq!(deliveries(&world).len(), 1);
+    let named = world.message("design", Some(root), "lead, one more", &[&lead]);
+    let Ok(Reply::Posted { seq: named, .. }) =
+        world
+            .link("prn-mina")
+            .as_agent(&agent("reviewer"), &named, NOW)
+    else {
+        panic!("the reviewer names the lead");
+    };
+    assert_eq!(
+        deliveries(&world).last(),
+        Some(&("lead".to_string(), named, DeliveryState::Pending))
+    );
 }
 
 #[test]
@@ -1290,6 +1311,28 @@ fn a_delivery_that_was_let_go_is_not_taken_when_it_is_sent_again() {
     }]);
     assert!(world.link("prn-mina").deliver(NOW).is_empty());
     assert_eq!(state_of(&world, seq), DeliveryState::Dropped);
+}
+
+/// A removed agent reads nothing again: what waited for it is dropped, and
+/// what was unread in its inbox no longer claims a turn of it.
+#[test]
+fn a_removed_agent_lets_go_of_what_claimed_its_turn() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    let zoe = support::world::member_row("r-design-zoe", "prn-zoe", "design");
+    world.host.policy_facts().add_row(zoe);
+    world.post("prn-theo", "design", None, "lead, a question", &[&lead]);
+    assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
+    let behind = world.post("prn-zoe", "design", None, "lead, another", &[&lead]);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    assert_eq!(state_of(&world, behind), DeliveryState::Held);
+
+    let moved = world.observe("prn-mina", "lead", &Observed::Removed);
+    assert_eq!(moved.dropped.len(), 1);
+    assert_eq!(state_of(&world, behind), DeliveryState::Dropped);
+    let turn = HomeFacts::turn(&world.mina_home, &agent("lead"));
+    assert!(matches!(turn, Turn::Idle { .. }), "{turn:?}");
 }
 
 /// What came behind an unread request, while the agent was gone, is next

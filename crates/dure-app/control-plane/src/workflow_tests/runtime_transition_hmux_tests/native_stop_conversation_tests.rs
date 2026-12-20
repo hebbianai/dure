@@ -95,7 +95,7 @@ async fn close_after_conversation_report(bound_conversation: Option<&str>) {
     .await;
     assert!(matches!(
         stale,
-        Err(crate::agent_runtime_stop_boundary::SourceStopFailure::SourceRetained)
+        Err(crate::agent_runtime_stop_boundary::SourceStopFailure::SourceRetained(_))
     ));
     assert!(before.same_generation(&hmux.session(&source)));
     assert_eq!(hmux.session(&source).lifecycle, SessionLifecycle::Ready);

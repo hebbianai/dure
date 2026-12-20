@@ -38,14 +38,14 @@ async fn status(state: &ServiceState) -> Value {
     request(state, "team.status", body).await.unwrap()
 }
 
-async fn switch(state: &ServiceState, on: bool) -> Value {
+pub(super) async fn switch(state: &ServiceState, on: bool) -> Value {
     let body = json!({ "schemaVersion": 1, "on": on });
     request(state, "team.personal_switch", body).await.unwrap()
 }
 
 /// A command, as the person's, or as the agent `agent`'s process says it
 /// runs as.
-async fn command(
+pub(super) async fn command(
     state: &ServiceState,
     agent: Option<&str>,
     command: &Command,
@@ -77,12 +77,12 @@ async fn turned_on() -> (TempDir, ServiceState) {
     (root, state)
 }
 
-fn client(id: &str) -> ClientId {
+pub(super) fn client(id: &str) -> ClientId {
     ClientId::new(id).unwrap()
 }
 
 /// Makes `notes`, open, as the person.
-async fn notes(state: &ServiceState) -> ResourceId {
+pub(super) async fn notes(state: &ServiceState) -> ResourceId {
     let create = Command::CreateChannel {
         name: "notes".to_string(),
         visibility: Visibility::Open,
@@ -101,7 +101,11 @@ fn register(agent: &str) -> Command {
 
 /// Registers an agent of this backend and seats it in `conversation`, as
 /// the person: its principal there.
-async fn add(state: &ServiceState, agent: &str, conversation: &ResourceId) -> PrincipalId {
+pub(super) async fn add(
+    state: &ServiceState,
+    agent: &str,
+    conversation: &ResourceId,
+) -> PrincipalId {
     let registered = command(state, None, &register(agent)).await.unwrap();
     let principal: PrincipalId =
         serde_json::from_value(registered["reply"]["principal"].clone()).unwrap();
@@ -115,7 +119,7 @@ async fn add(state: &ServiceState, agent: &str, conversation: &ResourceId) -> Pr
     principal
 }
 
-fn post(conversation: &ResourceId, body: &str, id: &str) -> Command {
+pub(super) fn post(conversation: &ResourceId, body: &str, id: &str) -> Command {
     Command::Post {
         conversation: conversation.clone(),
         thread: None,

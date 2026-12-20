@@ -1,3 +1,4 @@
+import { useSurfaceCommit } from "@/components/common/usePageWork";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useCallback, useEffect } from "react";
 import {
@@ -119,6 +120,7 @@ export function StructuredAgentPanel({
 		expectedSourceRevision?: number,
 	) => Promise<void>;
 }) {
+	useSurfaceCommit("commit.chatPane");
 	const runtimeOwnerKey = agentRuntimePresentationOwnerKey(agent);
 	const {
 		agentCwd,
