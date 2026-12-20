@@ -529,14 +529,17 @@ describe("HTML pages", () => {
 describe("a file shown only", () => {
   it("shows text in a read-only editor that never saves", async () => {
     vi.mocked(readFile).mockResolvedValue(textFile("/tmp/dure-received-x/notes.txt", "from the agent"));
-    useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, autoSaveFiles: true } }));
+    autoSave(true, 50);
     render(<FileViewerPanel {...panelProps({ path: "/tmp/dure-received-x/notes.txt", source: "local" })} readOnly />);
     await screen.findByRole("textbox", { name: "code editor" });
     expect(editor().value).toBe("from the agent");
     expect(editor().readOnly).toBe(true);
     fireEvent.change(editor(), { target: { value: "changed" } });
     fireEvent.keyDown(editor(), { key: "s", metaKey: true });
-    expect(screen.queryByRole("button", { name: t("panels.fileViewer.save") })).toBeNull();
+    // A save writes a task later, and autosave after its delay.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    expect(editor().value).toBe("from the agent");
+    expect(screen.queryByRole("button", { name: t("common.save") })).toBeNull();
     expect(writeFile).not.toHaveBeenCalled();
   });
 
