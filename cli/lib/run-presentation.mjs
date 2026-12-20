@@ -202,11 +202,10 @@ export function currentRunPresentationPlan(report, inspection) {
   const current = inspection?.receipt;
   const context = inspection?.projectionContext;
   if (context?.workspaceMove !== undefined) {
+    // The parse checks that the move's source, terminal or Chat, is this agent.
     if (!parseAgentRuntimeInspectionEnvelope(inspection, projected.plan.agentId) ||
         current?.selectionRevision < context.workspaceMove.committedSelectionRevision ||
-        context.workspaceMove.sourceAuthority.binding.agentId !== projected.plan.agentId ||
         context.agent.providerId !== projected.request.providerId ||
-        current.providerConversationRef !== context.workspaceMove.sourceAuthority.binding.providerConversationId ||
         !validProjectPath(context.workspace.rootPath)) {
       fail("client_run_runtime_invalid", "The committed project move could not be verified.");
     }
