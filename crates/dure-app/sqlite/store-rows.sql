@@ -382,3 +382,6 @@ VALUES ('agents.agent_id', 0);
 -- step 84 -> 85
 INSERT INTO provider_credential_profile_names (provider_id, profile_directory_name, name, name_key)
 VALUES ('provider_credential_profiles.provider_id', 'provider_credential_profiles.profile_directory_name', 'provider_credential_profile_names.name', 'provider_credential_profile_names.name_key');
+
+-- step 86 -> 87
+UPDATE agent_runtime_closes SET resting_turn_json = '{"turn":"turn_completed:interaction-1:turn-3","heard_turn":"turn_completed:interaction-1:turn-2"}';

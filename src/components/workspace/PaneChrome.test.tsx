@@ -195,8 +195,14 @@ import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { shareFileAtPointer } from "@/lib/platform/share";
 import { addPanePreservingSizes } from "@/lib/workspace/pane/paneMutationSizing";
+import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
 import { useStore } from "@/store";
-import { agentFixture, hmuxSessionMetadataFixture, stopFenceFixture } from "@/test/agentFixtures";
+import {
+  agentFixture,
+  hmuxSessionMetadataFixture,
+  stopFenceFixture,
+} from "@/test/agentFixtures";
+import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import type { Agent } from "@/types";
 import { hoverHint } from "@/test/tooltip";
@@ -287,10 +293,9 @@ function olderLocalAgent(
       workspaceId: binding.workspaceId,
       sessionName: "codex-1",
       terminalEpoch: "1",
-      health: "compatible_old_healthy",
-      hostBuildVersion: "0.2.142+abc",
     }),
   });
+  seedAgentHostBuild(agent, "0.2.142");
   return agent;
 }
 
@@ -400,6 +405,7 @@ async function findRehostMenuItem() {
 }
 
 beforeEach(() => {
+  useAgentHostBuildStore.setState({ backends: {} });
   clearTestPaneHealth();
   // Default to Pro for promotion and other advanced controls.
   useStore.setState((state) => ({
@@ -2517,6 +2523,8 @@ describe("PaneChrome", () => {
   it("offers no update for a local Agent whose Host can't be reached: Refresh is enough", async () => {
     const binding = hmuxManagedBinding("local-old", "ws-local");
     const localAgent = olderLocalAgent(binding);
+    // Its backend's probe found no live Host there.
+    seedAgentHostBuild(localAgent, { kind: "stopped" });
     useStore.setState({
       hmuxSessionMetadata: managedMetadata(
         binding.workspaceId,

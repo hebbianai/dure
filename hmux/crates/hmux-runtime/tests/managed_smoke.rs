@@ -58,6 +58,10 @@ mod held_fresh_prompt;
 mod person_enter;
 
 #[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/own_enter_wait.rs"]
+mod own_enter_wait;
+
+#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/provider_limit.rs"]
 mod provider_limit;
 
@@ -4328,6 +4332,15 @@ fn managed_stop_is_exact_idempotent_and_leaves_sibling_session_running() {
             .capabilities
             .iter()
             .any(|capability| capability == "managed_provider_stop_v1")
+    );
+    assert!(
+        !target
+            .session()
+            .descriptor()
+            .capabilities
+            .iter()
+            .any(|name| { name == hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY }),
+        "stop acceptance belongs to the broker's build information"
     );
 
     let stopper = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)

@@ -99,21 +99,26 @@ held_prompts.`,
     },
     {
       about: ["list", "show"],
-      text: `A Chat runtime's provider runs in a Session whose Host is never told when a
-turn starts. On such a row, ACTIVITY is what the Agent's conversation says, as
-the backend that runs it reads it and the app shows it: working during a turn,
-otherwise waiting or the attention it needs. chatRuntime holds it
-({agentId, name, interactionSessionId, timelineEpoch, lifecycle, activity,
-attention, attentionId, turnFailure, limitResetsAtMs, turnCompletedSequence,
-accountReference}); it is null on every other row and from backends that predate
-it. name is the Agent's name as that backend records it, null from backends that
-predate it. turnFailure is why its last turn failed, shown after error: in
-ACTIVITY: the reasons above, authentication_failed, context_window_exceeded or
-runtime_replaced. limitResetsAtMs is when the limit it stopped at resets, as its
-provider or that machine's usage readings say; it is null while recovery may
-still move the Agent and once the Agent runs on another account. Both are null
-while the Agent isn't in error, when nothing says and from backends that predate
-them.`,
+      text: `A Chat runtime's provider runs in a Session whose Host is never told when a turn
+starts. On such a row, ACTIVITY is what the Agent's conversation says, as the
+backend that runs it reads it: working during a turn, otherwise waiting or the
+attention it needs. chatRuntime holds it ({agentId, name, interactionSessionId,
+timelineEpoch, lifecycle, activity, attention, attentionId, turnFailure,
+limitResetsAtMs, turnCompletedSequence, accountReference, backgroundWork}); it
+is null on every other row and from backends that predate it. name is the
+Agent's name as that backend records it, null from backends that predate it.
+After a turn, ACTIVITY shows waiting+background, activity working and
+backgroundWork true while work its provider started, such as a shell or a
+subagent, still runs, as on a terminal row. backgroundWork is false when the
+provider says none does, and absent during a turn, while the Agent needs
+attention, when its provider can't say within a second (Claude's can) and from
+backends that predate it. turnFailure is why its last turn failed, shown after
+error: in ACTIVITY: the reasons above, authentication_failed,
+context_window_exceeded or runtime_replaced. limitResetsAtMs is when the limit
+it stopped at resets, as its provider or that machine's usage readings say; it
+is null while recovery may still move the Agent and once the Agent runs on
+another account. Both are null while the Agent isn't in error, when nothing says
+and from backends that predate them.`,
     },
     {
       about: ["list", "show"],

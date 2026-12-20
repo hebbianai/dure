@@ -17,24 +17,6 @@ use hmux_host::local_protocol::{
     RuntimeContext, VersionRange,
 };
 
-fn frame(value: &impl serde::Serialize) -> Vec<u8> {
-    let payload = serde_json::to_vec(value).unwrap();
-    let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
-    frame.extend_from_slice(&payload);
-    frame
-}
-
-fn decode_frames<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Vec<T> {
-    let mut remaining = bytes;
-    let mut decoded = Vec::new();
-    while !remaining.is_empty() {
-        let length = u32::from_be_bytes(remaining[..4].try_into().unwrap()) as usize;
-        decoded.push(serde_json::from_slice(&remaining[4..4 + length]).unwrap());
-        remaining = &remaining[4 + length..];
-    }
-    decoded
-}
-
 fn launch_request(root: &std::path::Path) -> WorkflowSessionLaunchRequestV1 {
     WorkflowSessionLaunchRequestV1 {
         runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
@@ -65,7 +47,7 @@ fn runtime_fixture(
     response: &ManagedCreateAdvanceBrokerResponse,
 ) -> RuntimeFixture {
     let response_path = root.join("advance-response.bin");
-    fs::write(&response_path, frame(response)).unwrap();
+    fs::write(&response_path, framed(response)).unwrap();
     let executable = root.join("hmux-runtime-fixture");
     let calls = root.join("runtime-calls.txt");
     let requests = root.join("advance-requests.bin");

@@ -1,17 +1,24 @@
-import { useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
+	readAgentHostBuilds,
+	readAgentHostBuildsAtPass,
+	useAgentHostBuildStore,
+} from "@/lib/agents/agentHostBuildRead";
+import {
 	type AgentUpdateCandidate,
-	agentSessionSummary,
-	olderLocalAgent,
-	olderLocalAgents,
+	olderAgent,
+	olderAgents,
 	restingState,
 } from "@/lib/agents/agentUpdate";
+import { automaticAgentUpdateSupported } from "@/lib/agents/agentUpdateAutomatic";
+import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import {
 	type AgentUpdateRow,
 	type AgentUpdateRunState,
 	agentUpdateRowInHand,
 	getAgentUpdateRun,
+	startAutomaticAgentUpdate,
 	subscribeAgentUpdateRun,
 } from "@/lib/agents/agentUpdateRun";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
@@ -31,6 +38,47 @@ export function useInstalledDureVersion(): string | null {
 	return useBackendCompatibilityStore((state) =>
 		state.localBackend?.kind === "current" ? state.localBackend.version : null,
 	);
+}
+
+/** The release each backend starts Hosts on, by backend profile, for the
+ * backends a restart reaches it on: this computer's, while it is current. */
+function useAgentUpdateReleases(): Readonly<Record<string, string>> {
+	const version = useInstalledDureVersion();
+	const profileId = useBackendCompatibilityStore(
+		(state) => state.localBackend?.profileId ?? null,
+	);
+	return useMemo(
+		() =>
+			version === null || profileId === null ? {} : { [profileId]: version },
+		[version, profileId],
+	);
+}
+
+/** Asks each backend again which Dure its agents' Hosts run, at the moments
+ * a read may start: once its release is known and each time it changes, when
+ * the list opens, and at the backend watch's next pass after a read that
+ * failed or left an agent unprobed. The main window runs this once. */
+export function useAgentHostBuildReads(): void {
+	const releases = useAgentUpdateReleases();
+	const pass = useBackendCompatibilityStore((state) => state.profiles);
+	const listOpen = useSyncExternalStore(
+		subscribeAgentUpdateRun,
+		() => getAgentUpdateRun().dialogOpen,
+	);
+	// Each watch pass is a moment to read a backend whose last read asks for it.
+	useEffect(() => {
+		for (const [profileId, release] of Object.entries(releases)) {
+			readAgentHostBuildsAtPass(profileId, release);
+		}
+	}, [releases, pass]);
+	// Only the list's opening is a moment to read; a release that changes
+	// while it is open is read above.
+	useEffect(() => {
+		if (!listOpen) return;
+		for (const profileId of Object.keys(releases)) {
+			void readAgentHostBuilds(profileId);
+		}
+	}, [listOpen]);
 }
 
 /** What `agentId`'s pane says while the agent moves to a newer Dure:
@@ -98,30 +146,30 @@ export function usePaneAgentUpdate(agentId: string | undefined): {
 		: { offer };
 }
 
-/** This computer's terminal agents whose Host runs an older Dure than the
- * installed one, by name; none until that is known. */
+/** The terminal agents whose Host, as their backend last listed it, runs an
+ * older Dure than that backend starts Hosts on, by name; none until that is
+ * known. */
 export function useOlderAgents(): AgentUpdateCandidate[] {
-	const version = useInstalledDureVersion();
+	const releases = useAgentUpdateReleases();
+	const reads = useAgentHostBuildStore((state) => state.backends);
 	const agents = useStore((state) => state.agents);
 	const projects = useStore((state) => state.projects);
-	const sessions = useStore((state) => state.hmuxSessionMetadata);
 	return useMemo(
-		() =>
-			version === null
-				? []
-				: olderLocalAgents(agents, projects, sessions, version),
-		[version, agents, projects, sessions],
+		() => olderAgents(agents, projects, reads, releases),
+		[releases, reads, agents, projects],
 	);
 }
 
 /** The update `agentId`'s pane offers: while the agent runs an older Dure
- * than the installed one, as Update agents counts it. Reads only the agent,
- * its project and its session, so a pane wakes for nothing else. */
+ * than its backend starts Hosts on, as Update agents counts it. Reads only
+ * the agent, its project and the backends' reads, so a pane wakes for
+ * nothing else. */
 function useAgentUpdateOffer(
 	agentId: string | undefined,
 ): AgentUpdateCandidate | undefined {
-	const version = useInstalledDureVersion();
-	const [agent, project, session] = useStore(
+	const releases = useAgentUpdateReleases();
+	const reads = useAgentHostBuildStore((state) => state.backends);
+	const [agent, project] = useStore(
 		useShallow((state) => {
 			const found =
 				agentId === undefined
@@ -130,16 +178,15 @@ function useAgentUpdateOffer(
 			return [
 				found,
 				found && state.projects.find((one) => one.id === found.projectId),
-				found && agentSessionSummary(found, state.hmuxSessionMetadata),
 			] as const;
 		}),
 	);
 	return useMemo(
 		() =>
-			version === null || agent === undefined
+			agent === undefined
 				? undefined
-				: olderLocalAgent(agent, project, session, version),
-		[version, agent, project, session],
+				: olderAgent(agent, project, reads, releases),
+		[releases, reads, agent, project],
 	);
 }
 
@@ -176,6 +223,54 @@ export function useAgentUpdateRows(
 		const listed = new Set(run.rows.map((row) => row.agentId));
 		return [...run.rows, ...resting.filter((row) => !listed.has(row.agentId))];
 	}, [run.rows, resting]);
+}
+
+/** Whether "Update agents after each update" is on, and how to set it. */
+function useAgentUpdateAutomatic(): [boolean, (on: boolean) => void] {
+	const on = useStore((state) => state.uiPrefs.agentUpdateAutomatic === true);
+	const setUiPrefs = useStore((state) => state.setUiPrefs);
+	return [on, (next) => setUiPrefs({ agentUpdateAutomatic: next })];
+}
+
+/** Whether the backend on this computer can restart agents so that their
+ * scheduled tasks hold them, as the main window's backend watch last read
+ * it; null until it has read this computer's backend. */
+function useAutomaticAgentUpdateSupport(): boolean | null {
+	const profiles = useBackendCompatibilityStore((state) => state.profiles);
+	return automaticAgentUpdateSupported(profiles);
+}
+
+/** The "Update agents after each update" switch, as Settings and the list
+ * show it: it turns on only where the backend can wait for scheduled tasks,
+ * and says so where it can't. */
+export function useAgentUpdateAutomaticSwitch(): {
+	checked: boolean;
+	disabled: boolean;
+	unsupported: boolean;
+	onCheckedChange: (on: boolean) => void;
+} {
+	const [on, setOn] = useAgentUpdateAutomatic();
+	const supported = useAutomaticAgentUpdateSupport();
+	return {
+		checked: on && supported === true,
+		disabled: supported !== true,
+		unsupported: supported === false,
+		onCheckedChange: setOn,
+	};
+}
+
+/** While "Update agents after each update" is on and the backend can wait
+ * for scheduled tasks, the run takes each agent on an older Dure by itself,
+ * once per app session. The main window runs this once. */
+export function useAutomaticAgentUpdate(): void {
+	const [on] = useAgentUpdateAutomatic();
+	const supported = useAutomaticAgentUpdateSupport();
+	const older = useOlderAgents();
+	useEffect(() => {
+		if (on && supported === true) {
+			startAutomaticAgentUpdate(older, agentUpdateBackend);
+		}
+	}, [on, supported, older]);
 }
 
 /** The version the card was answered "Not now" for, and how to answer it. */

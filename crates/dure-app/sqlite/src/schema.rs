@@ -456,6 +456,9 @@ CREATE TABLE IF NOT EXISTS agent_runtime_closes (
 )
 "#;
 
+const ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN: &str =
+    "ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn_json TEXT";
+
 pub(crate) const CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX: &str = r#"
 CREATE UNIQUE INDEX IF NOT EXISTS agent_runtime_closes_active_idx
 ON agent_runtime_closes (
@@ -2138,6 +2141,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_runtime_transition::request_replay::CREATE_REQUEST_RECEIPTS,
     CREATE_AGENT_RUNTIME_CLOSES,
     CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX,
+    ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN,
     CREATE_OPERATION_EVENTS,
     CREATE_OPERATION_RECEIPTS,
     CREATE_REVIEW_TARGETS,
@@ -3752,6 +3756,28 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     86,
                     &[],
                     "migrate_v85_to_v86",
+                )
+                .await?;
+            }
+            86 => {
+                // Only a new stop can establish which turn the Agent rested
+                // after. Earlier closes keep NULL, so they still notify.
+                let statements =
+                    if table_column_exists(pool, "agent_runtime_closes", "resting_turn_json")
+                        .await?
+                    {
+                        Vec::new()
+                    } else {
+                        vec![ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN]
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    86,
+                    87,
+                    &statements,
+                    "migrate_v86_to_v87",
                 )
                 .await?;
             }

@@ -805,7 +805,7 @@ async fn stop_structured_source(
             (
                 StructuredProviderRuntimeErrorKindV1::SourceBusy,
                 AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
-            ) => structured_source_busy_reason(state, &transition.intent.source, binding).await,
+            ) => structured_source_busy_reason(state, binding).await,
             _ => None,
         };
         return Err(structured_stop_failure(error, busy));

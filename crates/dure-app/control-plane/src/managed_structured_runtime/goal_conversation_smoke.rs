@@ -266,7 +266,10 @@ async fn run_goal_phase(previous: Option<GoalPhase>) -> GoalPhase {
         .unwrap()
         .unwrap();
     if restarted || !matches!(&outcome, Ok(Ok(()))) {
-        assert!(manager.stop_binding(&current, false).await.unwrap());
+        assert_eq!(
+            manager.stop_binding(&current, false).await.unwrap().outcome,
+            hmux_client::ManagedStopOutcome::Stopped
+        );
         wait_for_descriptor_absence(&descriptors);
         println!("goal-real-provider: owned runtime stopped");
     }

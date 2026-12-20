@@ -42,7 +42,10 @@ pub(crate) struct InputTimingCorrelation {
 /// A write that waits for the Host (an agent prompt, a draft-guarded write)
 /// waits outside the PTY writer, then takes the input frame, settles the
 /// provider's output and decides again. If the settled output says it still
-/// waits, it goes back to waiting with what remains of its budget.
+/// waits, it goes back to waiting with what remains of its budget. A prompt
+/// that waits for the person's own Enter waits in line behind those that came
+/// before it (`PlaceInLine`), and is not written once `sender_left` says the
+/// client that sent it left.
 pub(crate) fn apply_pty_input(
     state: &ServerState,
     input: PtyInput<'_>,
@@ -51,6 +54,7 @@ pub(crate) fn apply_pty_input(
     requested_controller_generation: Option<u64>,
     #[cfg(feature = "terminal-state-stream")] timing_correlation: Option<InputTimingCorrelation>,
     #[cfg(not(feature = "terminal-state-stream"))] _timing_correlation: Option<()>,
+    sender_left: Option<&mut dyn FnMut() -> bool>,
 ) -> Result<InputApplication> {
     // A person at one of the Host's panes: its program is inspected at the
     // first step while they are.
@@ -63,9 +67,26 @@ pub(crate) fn apply_pty_input(
             .agent_prompt_admission
             .fresh_prompt_write(&state.host, &state.fence, target)
     });
+    #[cfg(feature = "terminal-state-stream")]
+    let (place, mut sender_left) = if admission.waits_in_line() {
+        (
+            Some(state.agent_prompt_admission.take_place()?),
+            sender_left,
+        )
+    } else {
+        (None, None)
+    };
+    #[cfg(not(feature = "terminal-state-stream"))]
+    let _ = sender_left;
     loop {
         #[cfg(feature = "terminal-state-stream")]
-        if let Some(refused) = wait_for_host_admission(state, &admission, started)? {
+        if let Some(refused) = wait_for_host_admission(
+            state,
+            &admission,
+            started,
+            place.as_ref(),
+            sender_left.as_deref_mut(),
+        )? {
             return Ok(refused);
         }
         // What the settle degraded is reported when `output_reports` drops,
@@ -122,12 +143,15 @@ pub(crate) fn host_exiting(state: &ServerState) -> bool {
 /// and at least every `RECHECK_AFTER` for parts of it that lapse with time.
 /// The serialized writer reads the same fact before the first byte, so this
 /// wait only spares a sender an early refusal while a person finishes typing
-/// or answering.
+/// or answering. A write with a `place` in line waits for those before it
+/// too, and gives up once its sender left.
 #[cfg(feature = "terminal-state-stream")]
 fn wait_for_host_admission(
     state: &ServerState,
     admission: &InputAdmission,
     started: std::time::Instant,
+    place: Option<&crate::agent_prompt_admission::PlaceInLine<'_>>,
+    mut sender_left: Option<&mut (dyn FnMut() -> bool + '_)>,
 ) -> Result<Option<InputApplication>> {
     use crate::agent_prompt_admission::AgentPromptWaitOutcome;
     use hmux_host::terminal_replay::AgentPromptAdmission;
@@ -151,8 +175,8 @@ fn wait_for_host_admission(
     }
     let waited = state
         .agent_prompt_admission
-        .wait(wait.saturating_sub(started.elapsed()), || {
-            if host_exiting(state) {
+        .wait(wait.saturating_sub(started.elapsed()), place, || {
+            if host_exiting(state) || sender_left.as_mut().is_some_and(|left| left()) {
                 return Ok(AgentPromptAdmission::Refused);
             }
             let host = lock(&state.host)?;

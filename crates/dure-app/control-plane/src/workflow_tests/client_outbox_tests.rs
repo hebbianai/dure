@@ -10,9 +10,9 @@ use super::child_result_delivery_tests::{
 use super::*;
 use crate::child_result_delivery::{self, ChildResultDeliveries};
 
-const COMPUTER: &str = "computer-0123456789abcdef";
+pub(super) const COMPUTER: &str = "computer-0123456789abcdef";
 
-async fn outbox_request(
+pub(super) async fn outbox_request(
     state: &ServiceState,
     operation: &str,
     body: Value,
@@ -35,7 +35,7 @@ fn read_body(wait_ms: u64) -> Value {
     read_body_accepting(wait_ms, &["message"])
 }
 
-fn read_body_accepting(wait_ms: u64, accepts: &[&str]) -> Value {
+pub(super) fn read_body_accepting(wait_ms: u64, accepts: &[&str]) -> Value {
     json!({
         "schemaVersion": 1,
         "client": { "clientId": COMPUTER, "label": "a computer" },

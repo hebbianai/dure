@@ -300,6 +300,8 @@ pub(super) struct LineView {
     reading: Option<DraftText>,
     /// The program drew something after the last key.
     drew_since_key: bool,
+    /// The program drew something after the last Enter.
+    drew_since_submit: bool,
     /// Text was typed or submitted since the program last drew, so a line
     /// that reads empty may be from before it. Other keys, and an Enter on
     /// an empty line, may draw nothing at all.
@@ -336,6 +338,7 @@ impl LineView {
         *self = Self {
             prompt: std::mem::take(&mut self.prompt),
             text_undrawn: self.text_undrawn,
+            drew_since_submit: self.drew_since_submit,
             ..Self::default()
         };
     }
@@ -351,6 +354,7 @@ impl LineView {
     ) -> Option<LineAnchor> {
         self.prompt.submitted = start.or_else(|| self.anchor.take());
         self.text_undrawn |= !cleared;
+        self.drew_since_submit = false;
         self.empty_looks = SteadyLooks::default();
         self.prompt.submitted.clone()
     }
@@ -360,6 +364,7 @@ impl LineView {
     /// stopped following may stand before the cursor.
     pub(super) fn submitted_nothing(&mut self) {
         self.prompt.submitted = None;
+        self.drew_since_submit = false;
         self.empty_looks = SteadyLooks::default();
     }
 
@@ -414,6 +419,7 @@ impl LineView {
     /// The program changed its screen.
     pub(super) fn program_drew(&mut self) {
         self.drew_since_key = true;
+        self.drew_since_submit = true;
         self.text_undrawn = false;
     }
 
@@ -421,6 +427,13 @@ impl LineView {
     #[must_use]
     pub(super) fn drew_since_key(&self) -> bool {
         self.drew_since_key
+    }
+
+    /// Whether the last Enter submitted text the program has drawn nothing
+    /// since: the screen shows nothing yet that the Enter opened.
+    #[must_use]
+    pub(super) fn submitted_text_undrawn(&self) -> bool {
+        self.text_undrawn && !self.drew_since_submit
     }
 
     /// Forgets what was read. Returns whether there was a reading.
@@ -533,12 +546,25 @@ impl LineView {
         pressed_at: Option<&PromptFrame>,
         now: Instant,
     ) -> bool {
-        let empty = !self.text_undrawn
-            && self
-                .prompt_line_on(row, pressed_at)
-                .is_some_and(|text| text.chars() == 0);
+        let empty = self.shows_empty_prompt(row, pressed_at);
         self.empty_looks
             .seen_for(empty, TURNLESS_SUBMIT_SETTLE, now)
+    }
+
+    /// Whether `row` shows the program's prompt after an Enter with nothing
+    /// typed there: the known one, or else the one that Enter was
+    /// `pressed_at`, on a screen that shows all the text typed or submitted
+    /// so far.
+    #[must_use]
+    pub(super) fn shows_empty_prompt(
+        &self,
+        row: &CursorRow,
+        pressed_at: Option<&PromptFrame>,
+    ) -> bool {
+        !self.text_undrawn
+            && self
+                .prompt_line_on(row, pressed_at)
+                .is_some_and(|text| text.chars() == 0)
     }
 
     /// The text the line showed once the program had drawn the last key, if

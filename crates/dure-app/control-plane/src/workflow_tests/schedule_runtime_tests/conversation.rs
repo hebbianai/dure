@@ -272,7 +272,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BackgroundWorkRu
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         self.inner.stop_current(binding)
     }
 
@@ -286,7 +286,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BackgroundWorkRu
         Box::pin(async {
             Ok(Some(
                 crate::hmux_session_inspection::AgentActivityEvidence {
-                    background_work: true,
+                    background_work: Some(true),
                     ..Default::default()
                 },
             ))
