@@ -608,6 +608,28 @@ describe("headless runtime command", () => {
     expect(formatAgentRuntimeCommand(await command("switch"))).not.toContain("dure remove");
   });
 
+  it.each([
+    ["agent_runtime_provider_conversation_unavailable", "Dure can't tell which conversation this runtime runs"],
+    ["agent_runtime_transition_request_invalid", "The backend refused to record this restart."],
+  ])("explains a restart that wakes after its stop refused %s without offering a removal", async (code, reason) => {
+    const report = await collectAgentRuntimeCommand({
+      args: ["hibernate", "agent-1"],
+      expectedRevision: 1,
+      wakeAfterStop: true,
+      requestId: "fresh-restart",
+      resolveBackend: async () => ({ profile: { id: "selected" } }),
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
+      },
+    });
+    expect(report).toMatchObject({ ok: false, error: { remoteCode: code } });
+    const output = formatAgentRuntimeCommand(report);
+    expect(output).toContain(`${code}: ${reason}`);
+    expect(output).toContain("Nothing was stopped.");
+    expect(output).not.toContain("no provider conversation to resume");
+    expect(output).not.toContain("dure remove");
+  });
+
   it("rejects an unknown target before resolving or starting a backend", async () => {
     const report = await collectAgentRuntimeCommand({
       args: ["switch", "agent-1", "automatic"],

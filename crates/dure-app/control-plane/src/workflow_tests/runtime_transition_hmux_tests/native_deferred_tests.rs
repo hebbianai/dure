@@ -3,6 +3,7 @@ use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention};
 
 mod admission_regressions;
 mod ended_source;
+mod fresh_restart;
 mod removal;
 mod resume_interop;
 mod scheduled_lifecycle;

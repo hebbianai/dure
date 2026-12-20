@@ -21,8 +21,8 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     HmuxSessionInspection, RuntimeWorkspaceError, ServiceState, TargetStartFailure, advance,
-    clock_at_least, inspect_native_source, quiescent_stop_identity, runtime_workspace,
-    stop_identity, store_error, validate_source_observation,
+    clock_at_least, fresh_restart_input, inspect_native_source, quiescent_stop_identity,
+    restarts_fresh, runtime_workspace, stop_identity, store_error, validate_source_observation,
 };
 use crate::agent_runtime_stop_boundary::SourceStopFailure;
 use crate::hmux_session_inspection::HmuxSessionInspectionFailure;
@@ -100,12 +100,7 @@ pub(super) async fn stop_source(
     if !transition.intent.source_stop_policy.requires_idle() {
         match observed {
             SourceObservation::Inspected(inspection) => {
-                validate_source_observation(
-                    &transition.intent.source,
-                    &transition.intent.provider_conversation_ref,
-                    &inspection,
-                )
-                .map_err(|_| SourceStopFailure::SourceRetained(None))?;
+                admit_stop(transition, &inspection)?;
                 if !inspection.is_exited_exact() {
                     stop_exact(
                         state,
@@ -139,12 +134,7 @@ pub(super) async fn stop_source(
                 break;
             }
         };
-        validate_source_observation(
-            &transition.intent.source,
-            &transition.intent.provider_conversation_ref,
-            &inspection,
-        )
-        .map_err(|_| SourceStopFailure::SourceRetained(None))?;
+        admit_stop(transition, &inspection)?;
         if inspection.is_exited_exact() {
             break;
         }
@@ -188,12 +178,7 @@ pub(super) async fn stop_source(
                             continue;
                         }
                     };
-                validate_source_observation(
-                    &transition.intent.source,
-                    &transition.intent.provider_conversation_ref,
-                    &refreshed,
-                )
-                .map_err(|_| SourceStopFailure::SourceRetained(None))?;
+                admit_stop(transition, &refreshed)?;
                 if refreshed.is_exited_exact() {
                     break;
                 }
@@ -207,6 +192,28 @@ pub(super) async fn stop_source(
         }
     }
     finish_source_stop(state, transition, authority).await
+}
+
+/// What each look at a live source must show before the stop may end it:
+/// the conversation the transition plans for, and for a restart that starts
+/// fresh, no typed text left unsent since admission saw none. A first message
+/// sent meanwhile gives the source a turn or a conversation, so it no longer
+/// matches the fresh plan. Either way the source keeps running.
+fn admit_stop(
+    transition: &AgentRuntimeTransitionRecordV1,
+    inspection: &HmuxSessionInspection,
+) -> Result<(), SourceStopFailure> {
+    validate_source_observation(
+        &transition.intent.source,
+        &transition.intent.provider_conversation_ref,
+        inspection,
+    )
+    .map_err(|_| SourceStopFailure::SourceRetained(None))?;
+    if restarts_fresh(transition) {
+        fresh_restart_input(inspection)
+            .map_err(|reason| SourceStopFailure::SourceRetained(Some(reason.code().to_owned())))?;
+    }
+    Ok(())
 }
 
 /// Advances a stopped source. Re-check first: if Hmux replaced the source

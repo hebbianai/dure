@@ -118,8 +118,24 @@ const UNRESUMABLE_HIBERNATE = {
     "The backend refused to record this hibernation. Older backends refuse a runtime with no provider conversation to resume this way, for example a Run whose first turn never started.",
 };
 
-function withHibernateGuidance(error, { agentId, backendProfileId }) {
-  const reason = UNRESUMABLE_HIBERNATE[error?.remoteCode ?? error?.code];
+/** A restart that wakes after its stop starts a terminal runtime never given
+ * a message fresh. The backend refuses one whose conversation it can't tell,
+ * such as one that ran a turn its Host named no conversation for; backends
+ * before that refuse a runtime never given a message the same way. */
+const UNCLEAR_RESTART = {
+  agent_runtime_provider_conversation_unavailable:
+    "Dure can't tell which conversation this runtime runs, so a restart could lose it. Older backends also refuse a runtime never given a message this way.",
+  agent_runtime_transition_request_invalid:
+    "The backend refused to record this restart. Older backends refuse a runtime with no provider conversation this way, for example a Run whose first turn never started.",
+};
+
+function withHibernateGuidance(error, { agentId, backendProfileId, wakeAfterStop }) {
+  const code = error?.remoteCode ?? error?.code;
+  if (wakeAfterStop) {
+    const reason = UNCLEAR_RESTART[code];
+    return reason ? { ...error, message: `${reason} Nothing was stopped.` } : error;
+  }
+  const reason = UNRESUMABLE_HIBERNATE[code];
   if (!reason) return error;
   const backend = backendProfileId ? ` with DURE_BACKEND_PROFILE=${backendProfileId}` : "";
   return {
@@ -285,7 +301,7 @@ export async function collectAgentRuntimeCommand({
       return failure(targetFailure ? { ...refusal, targetFailure } : refusal);
     }
     if (action === "hibernate") {
-      return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId }));
+      return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId, wakeAfterStop }));
     }
     return failure(refusal);
   }
