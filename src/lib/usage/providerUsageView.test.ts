@@ -1,13 +1,14 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import type {
+	AntigravityUsageSnapshot,
 	ClaudeCollectorState,
 	ClaudeUsageSnapshot,
 	CodexUsageSnapshot,
 	UsageRecentReport,
 } from "@/lib/ipc";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
-import { claudeUsageView, codexUsageView } from "./providerUsageView";
+import { usageSurface } from "./providerUsageView";
 import type { ClaudeAccountRateLimit, CodexAccountUsage } from "./usageAccounts";
 import type { ProviderUsage } from "./usageMeter";
 
@@ -54,7 +55,7 @@ function claude(
 		u24?: UsageRecentReport | null;
 	} = {},
 ) {
-	return claudeUsageView({
+	return usageSurface("claude").view({
 		u5,
 		u24: options.u24 ?? null,
 		working: 2,
@@ -91,7 +92,7 @@ const sharedTokens = t("usage.attribution.sharedTokens").replace(
 	" %",
 );
 
-describe("claudeUsageView notices", () => {
+describe("the Claude usage view: notices", () => {
 	it.each<[string, UsageRecentReport, ClaudeCollectorState | null, string[]]>([
 		[
 			"the account usage check measured the limits",
@@ -229,7 +230,7 @@ describe("claudeUsageView notices", () => {
 	});
 });
 
-describe("claudeUsageView limits and metrics", () => {
+describe("the Claude usage view: limits and metrics", () => {
 	it("gives each limit row the reset of its own window", () => {
 		// Weekly is in the danger band above the 5-hour use, so it drives the
 		// ring; the 5-hour row still resets with the 5-hour window.
@@ -388,12 +389,14 @@ function codex(
 	u5: UsageRecentReport,
 	options: { credentialId?: string; u24?: UsageRecentReport | null } = {},
 ) {
-	return codexUsageView({
+	return usageSurface("codex").view({
 		u5,
 		u24: options.u24 ?? null,
 		working: 1,
 		nowSec: NOW,
-		credentialId: options.credentialId,
+		account: { id: options.credentialId },
+		collector: null,
+		language: "en",
 	});
 }
 
@@ -429,7 +432,7 @@ function codexAccount(over: Partial<CodexAccountUsage>): CodexAccountUsage {
 	};
 }
 
-describe("codexUsageView notices", () => {
+describe("the Codex usage view: notices", () => {
 	const noneTotal = t("usage.attribution.noneTotal");
 	it.each<[string, UsageRecentReport, string | undefined, string[]]>([
 		[
@@ -501,7 +504,7 @@ describe("codexUsageView notices", () => {
 	});
 });
 
-describe("codexUsageView limits", () => {
+describe("the Codex usage view: limits", () => {
 	it("shows the general budget's 5-hour and weekly windows beside each model's own limit", () => {
 		const view = codex(
 			report({
@@ -604,5 +607,105 @@ describe("codexUsageView limits", () => {
 			{ label: t("usage.tokens.last24hTotal"), value: "3k" },
 			{ label: t("usage.agents.working"), value: "1" },
 		]);
+	});
+});
+
+describe("the Antigravity usage view", () => {
+	const quota = (
+		group: string,
+		window: string,
+		usedPercent: number,
+		resetsAt: number | null,
+	) => ({ id: window, name: "Quota", group, window, usedPercent, resetsAt });
+	const check = (
+		over: Partial<AntigravityUsageSnapshot> = {},
+	): AntigravityUsageSnapshot => ({
+		credentialId: "acc-g",
+		capturedAt: NOW - 120,
+		attemptedAt: NOW - 120,
+		error: null,
+		buckets: [
+			quota("Gemini Models", "weekly", 72, NOW + 2 * 86_400),
+			quota("Gemini Models", "5h", 20, NOW + 3_600),
+			quota("Claude and GPT models", "5h", 0, null),
+			quota("Claude and GPT models", "weekly", 100, NOW + 86_400),
+		],
+		...over,
+	});
+	const antigravity = (
+		snapshots: AntigravityUsageSnapshot[],
+		account: { id: string } | null = { id: "acc-g" },
+	) =>
+		usageSurface("antigravity").view({
+			u5: report({ antigravityAccountSnapshots: snapshots }),
+			u24: null,
+			working: 1,
+			nowSec: NOW,
+			account: account ?? undefined,
+			collector: "not_installed",
+			language: "en",
+		});
+
+	it("draws the fullest quota and lists each group's five hours and week", () => {
+		const view = antigravity([check()]);
+		expect(view.pct).toBe(100);
+		expect(
+			view.limits.map(({ label, value, reset, reached }) => [
+				label,
+				value,
+				reset,
+				reached,
+			]),
+		).toEqual([
+			["5 hours · Gemini Models", "20%", "Resets in 1h", false],
+			["Weekly · Gemini Models", "72%", "Resets in 2d", false],
+			["5 hours · Claude and GPT models", "0%", null, false],
+			["Weekly · Claude and GPT models", "100%", "Resets in 1d", true],
+		]);
+		expect(view.tip.split("\n")).toEqual([
+			"Gemini Models 5h — 20% of limit · resets in 1h",
+			"Gemini Models weekly — 72% of limit · resets in 2d",
+			"Claude and GPT models 5h — 0% of limit",
+			"Claude and GPT models weekly — 100% of limit · resets in 1d",
+		]);
+		// agy reports no tokens, and nothing needs installing.
+		expect(view.metrics).toEqual([
+			{ label: t("usage.agents.working"), value: "1" },
+		]);
+		expect(view.offerCollectorInstall).toBe(false);
+	});
+
+	it.each([
+		["a reading", check(), t("usage.source.accountCheckCaptured", { ago: "2m" })],
+		[
+			"a check that failed since",
+			check({ attemptedAt: NOW, error: "antigravity_usage_timeout" }),
+			t("usage.source.accountCheckFailedKeepLast", { ago: "2m" }),
+		],
+		[
+			"a check that never succeeded",
+			check({ capturedAt: null, error: "antigravity_usage_timeout", buckets: [] }),
+			t("usage.status.checkFailed"),
+		],
+		[
+			"no check yet",
+			check({ credentialId: "acc-other" }),
+			t("usage.status.noneObserved"),
+		],
+	])("says where the numbers came from after %s", (_, snapshot, notice) => {
+		expect(antigravity([snapshot]).notices).toEqual([notice]);
+	});
+
+	it("says that the person's own login is not read instead of borrowing an account's quotas", () => {
+		const view = antigravity([check()], null);
+		const notice = t("usage.source.defaultLoginNotRead", {
+			provider: "Antigravity",
+		});
+		expect(view).toMatchObject({
+			pct: null,
+			tip: notice,
+			limits: [],
+			notices: [notice],
+		});
 	});
 });

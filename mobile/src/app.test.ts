@@ -1729,7 +1729,7 @@ describe("전체 세션 화면", () => {
   });
 
   /** 다른 기계의 같은 이름 세션을 구분할 수 있어야 한다. */
-  it("shows each session machine when Machine is enabled", async () => {
+  it("names the server of each session, whatever fields are shown", async () => {
     censusReports = [
       {
         server_id: "a",
@@ -1743,7 +1743,7 @@ describe("전체 세션 화면", () => {
       },
     ];
 
-    localStorage.setItem("dure.homeView.v1", JSON.stringify({ groupBy: "space", visibleFields: ["machine"] }));
+    localStorage.setItem("dure.homeView.v1", JSON.stringify({ groupBy: "space", visibleFields: [] }));
     const root = await openAllSessions();
 
     // 기계 이름은 줄 안의 글자 칸에 있다. 이 화면이 다른 두 목록 화면과 같은
@@ -1751,8 +1751,8 @@ describe("전체 세션 화면", () => {
     const labels = [...root.querySelectorAll(".list__open .session-row__text")].map(
       (node) => node.textContent,
     );
-    expect(labels.some((text) => text?.startsWith("가 서버"))).toBe(true);
-    expect(labels.some((text) => text?.startsWith("나 서버"))).toBe(true);
+    for (const location of ["가 서버", "나 서버"])
+      expect(labels).toContain(t("agents.row.runsOn", { location }));
   });
 
   // QA606: Home no longer duplicates connection failures as server cards.

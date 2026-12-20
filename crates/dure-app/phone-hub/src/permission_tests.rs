@@ -208,6 +208,10 @@ impl AgentChatSink for Sides {
 }
 
 impl PersonalBackend for Sides {
+    fn has_any(&self) -> bool {
+        true
+    }
+
     fn request(
         &self,
         operation: &str,
