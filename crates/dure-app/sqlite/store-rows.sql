@@ -391,3 +391,7 @@ INSERT INTO remote_servers (profile_id, server_id, destination_json, host_key_pi
 VALUES ('remote_servers.profile_id', 'remote_servers.server_id', '{"host":"build.example.test","port":22,"user":"dev","endpoint":"unix /tmp/dure.sock","backendId":"dure-local"}', 'remote_servers.host_key_pin', 1699999980000);
 INSERT INTO remote_manager_choices (server_id, agent_id, manager_agent_id, chosen_at_ms)
 VALUES ('remote_manager_choices.server_id', 'remote_manager_choices.agent_id', 'remote_manager_choices.manager_agent_id', 1699999980000);
+
+-- step 88 -> 89
+-- drops agent_checkpoint_receipts
+-- drops agent_checkpoints

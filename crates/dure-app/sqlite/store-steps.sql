@@ -2382,3 +2382,7 @@ CREATE TABLE IF NOT EXISTS remote_manager_choices (
     chosen_at_ms INTEGER NOT NULL,
     PRIMARY KEY (server_id, agent_id)
 );
+
+-- step 88 -> 89 (oldest reader 53, oldest writer 53)
+DROP TABLE agent_checkpoint_receipts;
+DROP TABLE agent_checkpoints;

@@ -92,11 +92,6 @@ pub trait AgentRuntimeTransitionStore: Send + Sync {
         request: &'a AgentRuntimeTransitionWakeRequestV1,
     ) -> DomainStoreFuture<'a, AgentRuntimeTransitionEffectAuthorizationV1>;
 
-    fn authorize_agent_runtime_transition_repair<'a>(
-        &'a self,
-        request: &'a AgentRuntimeTransitionRepairRequestV1,
-    ) -> DomainStoreFuture<'a, AgentRuntimeTransitionEffectAuthorizationV1>;
-
     fn resume_agent_runtime_transition<'a>(
         &'a self,
         operation_id: &'a OperationIdV1,

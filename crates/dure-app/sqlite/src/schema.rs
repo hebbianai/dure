@@ -867,6 +867,13 @@ CREATE TABLE IF NOT EXISTS agent_checkpoint_receipts (
 )
 "#;
 
+/// The checkpoint texts and their receipts, which no operation reads or writes
+/// any more (#2833). Agents' bindings stay.
+const DROP_AGENT_CHECKPOINTS: [&str; 2] = [
+    "DROP TABLE agent_checkpoint_receipts",
+    "DROP TABLE agent_checkpoints",
+];
+
 const CREATE_CLIENT_VIEW_AUTHORITIES: &str = r#"
 CREATE TABLE IF NOT EXISTS client_view_authorities (
     tenant_id TEXT NOT NULL,
@@ -2151,8 +2158,6 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_PLUGIN_APPLY_RECEIPTS,
     CREATE_PLUGIN_NATIVE_OWNERSHIP_EVENTS,
     CREATE_PLUGIN_NATIVE_OWNERSHIP,
-    CREATE_AGENT_CHECKPOINTS,
-    CREATE_AGENT_CHECKPOINT_RECEIPTS,
     CREATE_PLUGIN_NATIVE_TARGET_BINDINGS,
     CREATE_AGENT_CHECKPOINT_BINDING_AUTHORITIES,
     CREATE_CLIENT_VIEW_AUTHORITIES,
@@ -3795,6 +3800,18 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     88,
                     &crate::remote_servers::CREATE_ALL,
                     "migrate_v87_to_v88",
+                )
+                .await?;
+            }
+            88 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    88,
+                    89,
+                    &DROP_AGENT_CHECKPOINTS,
+                    "migrate_v88_to_v89",
                 )
                 .await?;
             }

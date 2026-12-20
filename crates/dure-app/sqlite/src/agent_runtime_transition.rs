@@ -3,10 +3,9 @@ use dure_app::{
     AgentRuntimeDeferredTargetV1, AgentRuntimeNativeRehostCommitV1, AgentRuntimeSelectionV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionRepairRequestV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionSupersedeRequestV1, DomainStoreErrorV1,
-    OperationIdV1, advance_agent_runtime_transition_v1,
-    authorize_agent_runtime_transition_repair_v1, supersede_agent_runtime_transition_v1,
+    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
+    AgentRuntimeTransitionSupersedeRequestV1, DomainStoreErrorV1, OperationIdV1,
+    advance_agent_runtime_transition_v1, supersede_agent_runtime_transition_v1,
     supersede_agent_runtime_transition_with_native_rehost_v1,
 };
 use sqlx::sqlite::SqliteRow;
@@ -396,34 +395,6 @@ async fn require_current_runtime_generation_authority_on(
         ));
     }
     Ok(())
-}
-
-pub(crate) async fn authorize_repair(
-    pool: &SqlitePool,
-    request: &AgentRuntimeTransitionRepairRequestV1,
-) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
-    request.validate()?;
-    let mut connection = pool
-        .acquire()
-        .await
-        .map_err(|error| map_sqlx("repair_agent_runtime_transition", error))?;
-    begin_immediate(&mut connection, "repair_agent_runtime_transition").await?;
-    let result = async {
-        let current = transition_on(&mut connection, &request.operation_id)
-            .await?
-            .ok_or_else(|| DomainStoreErrorV1::NotFound {
-                entity: "agent runtime transition",
-                id: request.operation_id.as_str().into(),
-            })?;
-        ensure_transition_source_on(&mut connection, &current).await?;
-        let outcome = authorize_agent_runtime_transition_repair_v1(&current, request)?;
-        if let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(next) = &outcome {
-            update_transition(&mut connection, &current, next).await?;
-        }
-        Ok(outcome)
-    }
-    .await;
-    finish_transaction(&mut connection, "repair_agent_runtime_transition", result).await
 }
 
 pub(crate) async fn supersede(

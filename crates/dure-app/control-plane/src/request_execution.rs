@@ -96,7 +96,6 @@ pub(super) fn policy_for(
         | "agent_runtime.transition"
         | "agent_runtime.hibernate"
         | "agent_runtime.wake"
-        | "agent_runtime.repair"
         | "agent_runtime.stop"
         | "agent_runtime.remove"
         | agent_conversation_api::RECOVER_OPERATION
@@ -294,7 +293,6 @@ mod tests {
             "agent_runtime.transition",
             "agent_runtime.hibernate",
             "agent_runtime.wake",
-            "agent_runtime.repair",
             "agent_runtime.stop",
             "agent_runtime.remove",
             agent_conversation_api::RECOVER_OPERATION,

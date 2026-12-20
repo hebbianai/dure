@@ -887,15 +887,15 @@ async fn schema_six_migrates_plugin_apply_receipts_for_compensated_state() {
 }
 
 #[tokio::test]
-async fn schema_seven_migrates_additively_to_complete_authority_tables() {
+async fn schema_seven_gains_the_target_bindings_and_ends_without_checkpoint_texts() {
     let temp_dir = TempDir::new().unwrap();
     let path = database_path(&temp_dir);
     create_v7_fixture(&path).await;
 
     let store = SqliteDomainStore::open(&path).await.unwrap();
-    let table_count: i64 = sqlx::query_scalar(
+    let tables: Vec<String> = sqlx::query_scalar(
         r#"
-        SELECT COUNT(*)
+        SELECT name
         FROM sqlite_master
         WHERE type = 'table'
           AND name IN (
@@ -905,10 +905,10 @@ async fn schema_seven_migrates_additively_to_complete_authority_tables() {
           )
         "#,
     )
-    .fetch_one(&store.pool)
+    .fetch_all(&store.pool)
     .await
     .unwrap();
-    assert_eq!(table_count, 3);
+    assert_eq!(tables, ["plugin_native_target_bindings"]);
     assert_eq!(
         store.schema_info().schema_version,
         CURRENT_STORE_SCHEMA_VERSION
@@ -923,9 +923,9 @@ async fn divergent_schema_eight_authority_shapes_converge_to_schema_nine() {
         create_v8_fixture(&path, native_target_only).await;
 
         let store = SqliteDomainStore::open(&path).await.unwrap();
-        let table_count: i64 = sqlx::query_scalar(
+        let tables: Vec<String> = sqlx::query_scalar(
             r#"
-            SELECT COUNT(*)
+            SELECT name
             FROM sqlite_master
             WHERE type = 'table'
               AND name IN (
@@ -935,18 +935,18 @@ async fn divergent_schema_eight_authority_shapes_converge_to_schema_nine() {
               )
             "#,
         )
-        .fetch_one(&store.pool)
+        .fetch_all(&store.pool)
         .await
         .unwrap();
-        assert_eq!(table_count, 3);
+        assert_eq!(tables, ["plugin_native_target_bindings"]);
         if !native_target_only {
-            let checkpoint_text: String = sqlx::query_scalar(
-                "SELECT checkpoint_text FROM agent_checkpoints WHERE agent_id = 'agent-v8'",
-            )
-            .fetch_one(&store.pool)
-            .await
-            .unwrap();
-            assert_eq!(checkpoint_text, "checkpoint-v8");
+            // The agent whose text went stays.
+            let display_name: String =
+                sqlx::query_scalar("SELECT display_name FROM agents WHERE agent_id = 'agent-v8'")
+                    .fetch_one(&store.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(display_name, "Agent v8");
         }
         assert_eq!(
             store.schema_info().schema_version,

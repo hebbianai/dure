@@ -227,8 +227,8 @@ fn start_old_backend(root: &Path, generation: &str, hmux: &Path) -> thread::Join
         None,
         vec![
             "agent_checkpoint.binding.ensure",
-            "agent_checkpoint.read",
-            "agent_checkpoint.write",
+            "agent_runtime.inspect",
+            "agent_runtime.stop",
         ],
         Some(hmux),
     )
@@ -3721,8 +3721,8 @@ fn bootstrap_requires_current_capabilities_and_build_protocol_identity() {
             Some("dure-control-plane/v2-observe"),
             vec![
                 "agent_checkpoint.binding.ensure",
-                "agent_checkpoint.read",
-                "agent_checkpoint.write",
+                "agent_runtime.inspect",
+                "agent_runtime.stop",
             ],
         ),
         (
@@ -3730,9 +3730,9 @@ fn bootstrap_requires_current_capabilities_and_build_protocol_identity() {
             None,
             vec![
                 "agent_checkpoint.binding.ensure",
-                "agent_checkpoint.observe",
-                "agent_checkpoint.read",
-                "agent_checkpoint.write",
+                "agent_runtime.hibernate",
+                "agent_runtime.inspect",
+                "agent_runtime.stop",
             ],
         ),
     ];
@@ -3851,7 +3851,7 @@ fn old_daemon_and_profile_upgrade_once_without_touching_remote_profiles() {
                 "minimum": { "major": 1, "minor": 0 },
                 "maximum": { "major": 1, "minor": 0 }
             },
-            "capabilities": ["agent_checkpoint.read", "agent_checkpoint.write"]
+            "capabilities": ["agent_runtime.inspect", "agent_runtime.stop"]
         },
         "deadlineMs": 10_000
     });
@@ -3883,8 +3883,8 @@ fn old_daemon_and_profile_upgrade_once_without_touching_remote_profiles() {
                         },
                         "capabilities": [
                             "agent_checkpoint.binding.ensure",
-                            "agent_checkpoint.read",
-                            "agent_checkpoint.write"
+                            "agent_runtime.inspect",
+                            "agent_runtime.stop"
                         ]
                     },
                     "deadlineMs": 10_000
@@ -3956,8 +3956,8 @@ fn mismatched_control_plane_build_fails_before_replacement_is_journaled() {
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     let capabilities = [
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
     ];
     let source = start_backend_fixture(
         root,
@@ -4035,9 +4035,9 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
     let source_generation = "local-v1-11111111111111111111111111111111";
     let capabilities = vec![
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.observe",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.hibernate",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
         "sessions.list",
         "sessions.show",
     ];
@@ -4208,8 +4208,8 @@ fn normal_upgrade_never_exposes_an_absent_backend_interval() {
     let source_generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -4305,8 +4305,8 @@ fn incompatible_database_is_rejected_before_replacement_state_or_process_mutatio
     let generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -4373,8 +4373,8 @@ fn a_request_to_stop_that_got_no_answer_is_sent_again_by_the_new_backend() {
     let source_generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");

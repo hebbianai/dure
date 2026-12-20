@@ -111,15 +111,6 @@ impl AgentRuntimeTransitionStore for SqliteDomainStore {
         Box::pin(agent_runtime_transition::advance(&self.pool, request))
     }
 
-    fn authorize_agent_runtime_transition_repair<'a>(
-        &'a self,
-        request: &'a dure_app::AgentRuntimeTransitionRepairRequestV1,
-    ) -> DomainStoreFuture<'a, dure_app::AgentRuntimeTransitionEffectAuthorizationV1> {
-        Box::pin(agent_runtime_transition::authorize_repair(
-            &self.pool, request,
-        ))
-    }
-
     fn supersede_agent_runtime_transition<'a>(
         &'a self,
         request: &'a dure_app::AgentRuntimeTransitionSupersedeRequestV1,

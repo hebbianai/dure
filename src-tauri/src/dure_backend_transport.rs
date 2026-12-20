@@ -1233,7 +1233,6 @@ mod tests {
             Some("agent_conversation.read.v7")
         );
         assert_eq!(SUBSCRIBE_CAPABILITY, "agent_conversation.subscribe.v7");
-        assert_eq!(operation_capability("agent_conversation.create"), None);
         assert_eq!(operation_capability("agent_conversation.subscribe"), None);
     }
 

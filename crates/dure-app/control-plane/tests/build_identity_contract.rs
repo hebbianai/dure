@@ -70,7 +70,6 @@ fn runtime_lifecycle_is_fully_advertised() {
         "agent_runtime.native_rehost.reconcile",
         "agent_runtime.native_resume.publish",
         "agent_runtime.projection.inspect",
-        "agent_runtime.repair",
         "agent_runtime.repair_intent.inspect.v1",
         "agent_runtime.stop",
         "agent_runtime.remove",

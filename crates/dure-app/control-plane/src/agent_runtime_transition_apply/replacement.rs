@@ -46,7 +46,7 @@ pub(super) async fn admit_replacement(
     Ok(AdmissionOutcome::Transition(Box::new(successor), None))
 }
 
-pub(super) async fn corrected_successor_intent(
+async fn corrected_successor_intent(
     state: &ServiceState,
     current: &AgentRuntimeTransitionRecordV1,
     operation_id: OperationIdV1,
