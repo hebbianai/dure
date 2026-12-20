@@ -17,6 +17,7 @@ import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked,
   staysBehindLines } from "./account-conversation-sharing.mjs";
 import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
 import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { accountFolderEntries } from "./contracts/account-preparation-check.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { callerIsSource, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel, retryWhileSourceBusy,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
@@ -231,9 +232,13 @@ export async function collectRunAccountSwitch({
     });
     const why = TARGET_LOGIN[ownLoginFailure(report.error.remoteCode)];
     const login = why && `The login of ${accountLabel ?? account} ${why}`;
+    // The account folder's own entries the backend names, said as a start
+    // says them, with what to do (#2733).
+    const folder = why && accountFolderEntries(report.error.message) ? sentence(report.error.message) : undefined;
     if (outcome === "not_changed") {
       return { ...applied, ok: false, state: "refused", execution: "refused", error: { ...report.error,
-        message: login ? `${login}, so nothing was stopped or switched.`
+        message: folder ? `${login}. ${folder} Nothing was stopped or switched.`
+          : login ? `${login}, so nothing was stopped or switched.`
           : `${sentence(report.error.message)} Nothing was stopped or switched.` } };
     }
     // Only a login that comes back lets an admitted switch finish by itself.
