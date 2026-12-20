@@ -183,6 +183,14 @@ if (scene === "unreachable") {
 }
 if (scene === "files-opening" || scene === "files-failed") {
 	const chips = () => [...document.querySelectorAll<HTMLButtonElement>(".chat__file--opens")];
-	while (chips().length === 0) await new Promise((drawn) => setTimeout(drawn, 10));
-	for (const chip of scene === "files-opening" ? chips().slice(-1) : chips()) chip.click();
+	const soon = () => new Promise((passed) => setTimeout(passed, 10));
+	while (chips().length === 0) await soon();
+	if (scene === "files-opening") for (const last of chips().slice(-1)) last.click();
+	// One file opens at a time: each is answered before the next is tapped.
+	else
+		for (const chip of chips()) {
+			chip.click();
+			while (chip.getAttribute("aria-busy") === "true") await soon();
+		}
+	document.documentElement.dataset.tapped = "all";
 }
