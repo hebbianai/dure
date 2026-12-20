@@ -131,9 +131,12 @@ function notEnded(state, agentId) {
 /** The client owns the name; the backend supplies the source. This does not admit an operation.
  * With `onlyIfEnded` a native source that is not shown to have ended is refused.
  * `conversationId` is the conversation the caller continues: an ended source's
- * restart is fenced to it, also when nobody recorded one. */
+ * restart is fenced to it, also when nobody recorded one. `runtime` is the
+ * runtime get report of the Agent the caller just read on the same backend,
+ * which this then does not read again. */
 export async function collectManagedRehostPreview({
   opts, registry, agentId: durableAgentId, resolveBackend, requestBackend, command, run, onlyIfEnded = false, conversationId,
+  runtime,
 }) {
   const name = (opts.name || opts.rest[1]).trim();
   const base = { schemaVersion: 1, name, nativeExecution: "not_requested" };
@@ -159,7 +162,7 @@ export async function collectManagedRehostPreview({
   }
   // Wake and restart are backend transitions, so they reach a remote backend
   // too; only a native rehost needs the execution host's own Hmux.
-  const report = await collectAgentRuntimeCommand({
+  const report = runtime ?? await collectAgentRuntimeCommand({
     args: ["get", agentId], resolveBackend: async () => backend, requestBackend,
   });
   if (!report.ok) return failure(report.error, { agentId });

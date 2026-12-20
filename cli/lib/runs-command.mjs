@@ -14,7 +14,8 @@ import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project
 import { collectAgentManager, collectAgentManagerChoice, formatAgentManager, formatAgentManagerChoice }
   from "./agent-manager-choice.mjs";
 import { assertNoConversationProjectOptions } from "./conversation-project-options.mjs";
-import { formatRunCandidates, listRunRecords, resolveRunAgent, runtimeStateLabel, withSelector } from "./run-agent-selection.mjs";
+import { formatRunCandidates, listRunRecords, resolveRunAgent, runtimeStateLabel, runtimeToActOn, withSelector }
+  from "./run-agent-selection.mjs";
 import { collectConversationAgentResume, conversationAgentArgs, formatConversationAgentResume }
   from "./conversation-agent-resume.mjs";
 import { conversationHolders, runningSessions } from "./conversation-holders.mjs";
@@ -23,7 +24,7 @@ import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
-import { collectRunLaunch, formatRunLaunch, readRunReceipt } from "./run-launch.mjs";
+import { collectRunLaunch, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 
@@ -61,6 +62,8 @@ person put it, otherwise the parent its Run recorded (managerLink and manager in
 For a Run that did not launch, show names the launch state, the stage and the error
 (launch in --json). It prints the open, switch-account and resume commands only for
 an Agent whose runtime the backend has recorded, as they are refused without one.
+Switch-account and resume read such an Agent's runtime once more before they refuse,
+and go on if the backend has recorded it since; otherwise they say how far its launch got.
 launchState describes the original launch, not current process liveness. List is
 bounded to 64 records; continue with nextCursor until null. A name shared by
 several listed Agents, or by several Runs when no listed Agent has it, is refused
@@ -250,6 +253,13 @@ export function parseRunsOptions(args) {
 
 const PARENT_OPTIONS = new Set(["parent", "no-parent", "run-parent", "backend", "json"]);
 
+/** The actions that act on an Agent's runtime, each with its refusal of a
+ * runtime it cannot act on, also when the backend records none. */
+const NO_RUNTIME_CODES = Object.freeze({
+  resume: "rehost_native_source_unavailable",
+  "switch-account": "account_switch_source_unavailable",
+});
+
 /** Retry the same action with one exact Agent ID. Execution flags are left
  * out so the retry previews first and returns its own exact Apply command. */
 function exactRunRetry({ action, agentId, opts, backendId }) {
@@ -335,14 +345,22 @@ export async function collectRunsCommand({
       return error ? failure(error) : { ...base, ok: true, backend: listedBackend, ...page,
         runs: page.runs.map((entry) => withSelector(registry, entry)) };
     }
-    const resolved = await resolveRunAgent({ selector, registry, backend, requestBackend,
+    const found = await resolveRunAgent({ selector, registry, backend, requestBackend,
       retry: (agentId) => exactRunRetry({ action, agentId, opts, backendId: backend.profile.id }) });
+    // Switch and resume act on the Agent's runtime, read once more where it
+    // showed none; resume asks the backend itself, as its preview did.
+    const resolved = Object.hasOwn(NO_RUNTIME_CODES, action)
+      ? await runtimeToActOn({ resolved: found, backend, requestBackend, fresh: action === "resume" }) : found;
     if (resolved.error) return failure(resolved.error);
     // App-launched, resumed and imported Agents have no spawn receipt; the
     // backend runtime projection still owns their account and recovery.
     const selected = resolved.run ?? resolved.agent;
     const observed = resolved.observation;
     const owner = () => ({ ...asked, ...(resolved.run ? { run: selected } : { agent: selected }) });
+    if (resolved.runtime?.result?.state === "unmanaged") {
+      return failure({ code: NO_RUNTIME_CODES[action], message: noRuntimeReason({ run: resolved.run,
+        agentId: selected.agentId, backendId: backend.profile.id }) }, owner());
+    }
     if (action === "notify") {
       // Only a Run started by another agent reports to anyone.
       if (!resolved.run) return failure({ code: "run_record_required", message: `${selector} has no Run record. ` +
@@ -367,7 +385,8 @@ export async function collectRunsCommand({
     if (action === "resume") {
       const recover = opts.confirmRestart ? collectManagedRehostNamed : collectManagedRehostPreview;
       const recovery = await recover({ opts: { rest: ["rehost", selector], confirmRestart: opts.confirmRestart },
-        agentId: selected.agentId, resolveBackend: async () => backend, requestBackend, command, run, settle });
+        agentId: selected.agentId, runtime: resolved.runtime, resolveBackend: async () => backend, requestBackend,
+        command, run, settle });
       return { ...base, ok: recovery.ok, ...owner(), recovery, ...(!recovery.ok ? { error: recovery.error } : {}) };
     }
     const app = action === "open" ? (typeof descriptor === "function" ? descriptor() : descriptor) : undefined;
@@ -380,8 +399,8 @@ export async function collectRunsCommand({
     }
     const launch = action === "show" && resolved.run
       ? await collectRunLaunch({ run: resolved.run, backend, requestBackend }) : {};
-    const runtime = observed ? { ok: true, result: observed } : await collectAgentRuntimeCommand({
-      args: ["get", selected.agentId], resolveBackend: async () => backend, requestBackend });
+    const runtime = resolved.runtime ?? (observed ? { ok: true, result: observed } : await collectAgentRuntimeCommand({
+      args: ["get", selected.agentId], resolveBackend: async () => backend, requestBackend }));
     if (!runtime.ok) return failure(runtime.error, owner());
     if (action === "open" && !selected.operationId) {
       const presentation = await presentRuntime({ agent: selected, currentRuntime: runtime.result,

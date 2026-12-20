@@ -1,6 +1,7 @@
 // How far a Run's launch got. A Run record lists only the launch state; its
 // spawn receipt holds the stage and the error.
 import { collectAgentSpawnQuery, plannedStages } from "./agent-spawn-query.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { runReceiptSummary } from "./run-presentation.mjs";
 
 /** As long as the runtime read beside it: over SSH each request dials anew. */
@@ -33,6 +34,33 @@ export async function collectRunLaunch({ run, backend, requestBackend }) {
   const { error } = runReceiptSummary(report);
   return { launch: { state: receipt.state, stage: plannedStages(receipt.plan)[receipt.completed.length] ?? null,
     error: error && { code: error.code, detail: error.detail } } };
+}
+
+/** Run launch states whose launch goes on by itself, and those that stopped
+ * short of a known end. */
+const LAUNCHING = new Set(["applying", "ready_to_succeed"]);
+const LAUNCH_STOPPED = new Set(["inspect_before_retry", "retry_required", "failed", "manual_intervention_required"]);
+
+/**
+ * Why a switch or resume finds no runtime recorded for `agentId` on backend
+ * `backendId`, also when it read again (runtimeToActOn), with the one step
+ * that helps, by how far the launch of its Run (`run`, the record) got: a
+ * launch still under way records one by itself; one that stopped says why in
+ * dure runs show; after one that finished, or with no Run, the Agent may run
+ * on another backend. It is never a reason to stop, start or switch anything.
+ */
+export function noRuntimeReason({ run, agentId, backendId }) {
+  const none = `Backend ${backendId} has no runtime recorded for ${agentId}, also when read again, ` +
+    "so nothing was stopped, started or switched.";
+  const show = dureCommandLine(["runs", "show", agentId, "--backend", backendId]);
+  if (LAUNCHING.has(run?.launchState)) {
+    return `${none} Its launch has not recorded one yet and goes on by itself; try again once ${show} names its runtime.`;
+  }
+  if (LAUNCH_STOPPED.has(run?.launchState)) {
+    return `${none} Its launch stopped (${run.launchState}) before it recorded one; ${show} names the stage and the error.`;
+  }
+  return `${none} ${run ? "Its launch finished, so it" : "It has no Run record either, so it"} may run on another ` +
+    "backend: select that one with --backend.";
 }
 
 /** The lines `dure runs show` prints for collectRunLaunch's facts, if any. */
