@@ -254,6 +254,48 @@ describe("projectStructuredRunAgent", () => {
 		});
 	});
 
+	it("reads a Chat moved outside this app from its backend once, then opens it (#2905)", async () => {
+		const destination: Project = { ...project, id: "project-2", path: "/destination" };
+		const listed = projectStructuredRunAgent(state(), run, project).agent;
+		let current: CliManagedRunPresentationState = {
+			...state(),
+			projects: [project, destination],
+			agents: [listed],
+		};
+		// The backend's record of the move, as the shared runtime writer applies it.
+		const refreshRuntime = vi.fn(async () => {
+			current = { ...current, agents: [{ ...listed, projectId: destination.id, worktreePath: destination.path }] };
+		});
+		const dependencies: StructuredRunPresentationDependencies = {
+			windowLabel: () => "main",
+			readState: () => current,
+			setState: (producer) => {
+				current = { ...current, ...producer(current) };
+			},
+			ensureProject: vi.fn(async () => destination),
+			refreshRuntime,
+			requestSpaceMount: vi.fn(),
+			waitForSpace: vi.fn(async () => ({})),
+			resolveReference: vi.fn(),
+			openAgent: vi.fn(() => "presented-pane"),
+		};
+		const moved = { ...run, projectId: "project-2" };
+
+		const agent = await presentStructuredRunInBackground(moved, { projectPath: destination.path }, dependencies);
+
+		expect(refreshRuntime).toHaveBeenCalledTimes(1);
+		expect(agent).toMatchObject({ id: run.agentId, projectId: destination.id, worktreePath: destination.path });
+		expect(current.agents).toHaveLength(1);
+
+		// A record the backend doesn't bring up to date is still refused.
+		current = { ...current, agents: [listed] };
+		refreshRuntime.mockImplementation(async () => {});
+		await expect(
+			presentStructuredRunInBackground(moved, { projectPath: destination.path }, dependencies),
+		).rejects.toMatchObject({ code: "client_agent_identity_conflict" });
+		expect(refreshRuntime).toHaveBeenCalledTimes(2);
+	});
+
 	it("projects an SSH Chat run onto the uniquely mapped remote project", async () => {
 		const remoteProject: Project = {
 			...project,
