@@ -71,7 +71,12 @@ pub(super) async fn load_or_admit_with_activation(
     fingerprint: &str,
     activation: TargetActivation,
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
-    let mut observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
+    // Callers reach here only for an intent whose key has no transition
+    // yet. Nothing has been admitted or reconciled, so a commit that landed
+    // between the selection and binding reads is read once more, and every
+    // check below applies to that read.
+    let mut observed =
+        crate::agent_runtime_projection::read_locked_before_effects(state, &body.agent_id).await?;
     if let Some(expected) = &body.expected_operation_id {
         if !matches!(&observed,
             crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning { transition, .. }

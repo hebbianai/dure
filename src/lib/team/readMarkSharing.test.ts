@@ -71,6 +71,22 @@ describe("shareReadMarks", () => {
 	});
 });
 
+describe("shareReadMarks in one window", () => {
+	it("shows read in this window's other stores what is read in one, until it stops sharing", () => {
+		const team = fakeStore();
+		const work = fakeStore();
+		const stopTeam = shareReadMarks(team.store);
+		const stopWork = shareReadMarks(work.store);
+		work.read(mark);
+		expect(team.heard).toEqual([mark]);
+		expect(work.heard).toEqual([]);
+		stopWork();
+		team.read({ ...mark, seq: 8 });
+		expect(work.heard).toEqual([]);
+		stopTeam();
+	});
+});
+
 describe("readReadMark", () => {
 	it("reads a mark, and nothing else", () => {
 		expect(readReadMark(mark)).toEqual(mark);
