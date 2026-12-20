@@ -629,6 +629,8 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.noCommit": "此仓库还没有提交，因此无法为代理创建工作树。",
 	"agents.quickDispatch.projectGone": "该项目已不在 Dure 中。",
 	"agents.quickDispatch.useFullDialog": "无法用这些设置从新建代理启动。请使用完整对话框。",
+	"agents.quickDispatch.claudeChanged": "{host} 上的 Claude 程序在 Dure 安装后被更改，因此 Dure 不会运行它。要重新下载，请在该计算机上删除此文件夹后重试：\n{folder}",
+	"agents.quickDispatch.claudeChangedHere": "Claude 程序在 Dure 安装后被更改，因此 Dure 不会运行它。要重新下载，请删除此文件夹后重试：\n{folder}",
 	"agents.quickDispatch.claudeRoom": "Claude 聊天运行时需要 {host} 的主文件夹中有 {needed} MB 空间，但目前只有 {free} MB 可用。",
 	"agents.quickDispatch.claudeRoomHere": "Claude 聊天运行时需要主文件夹中有 {needed} MB 空间，但目前只有 {free} MB 可用。",
 	"agents.quickDispatch.unreachableHere": "无法连接到本机的 Dure 后端。",
