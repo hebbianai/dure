@@ -303,6 +303,13 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Whether [`Self::source_activity`] says if work the provider started
+    /// still runs after its turn ended. A reader that wants only that fact
+    /// asks no provider that never gives it.
+    fn reports_background_work(&self) -> bool {
+        false
+    }
+
     /// The binding of the live Chat runtime of this adapter that runs in this
     /// exact Hmux Session generation. A provider there, and every tool it
     /// starts, carries that Session's `HMUX_*` identity, yet no Agent binds
@@ -419,6 +426,31 @@ impl StructuredProviderRuntimeRegistry {
             .await
             .ok()
             .flatten()
+    }
+
+    /// Whether work the provider of `binding`'s exact live runtime started
+    /// still runs after its turn ended, as that provider reports it. `None`
+    /// when its provider doesn't report it, can't say now or hasn't answered
+    /// by `deadline`. The read goes on past the deadline rather than being
+    /// cut short, so a host it was asking keeps its bookkeeping whole.
+    pub(crate) async fn source_background_work(
+        self: &Arc<Self>,
+        binding: &AgentInteractionBindingV1,
+        deadline: tokio::time::Instant,
+    ) -> Option<bool> {
+        if !self
+            .resolve(&binding.provider_id)?
+            .reports_background_work()
+        {
+            return None;
+        }
+        let (runtimes, binding) = (Arc::clone(self), binding.clone());
+        let read = tokio::spawn(async move { runtimes.source_activity(&binding).await });
+        tokio::time::timeout_at(deadline, read)
+            .await
+            .ok()?
+            .ok()??
+            .background_work
     }
 
     /// The pinned program version of this provider's Chat runtime.
@@ -584,6 +616,11 @@ pub(crate) async fn retire_transition_replacement_source(
 impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainStore> {
     fn runtime_version(&self) -> Option<&str> {
         self.claude_code_version()
+    }
+
+    /// The SDK host counts each Query's background tasks.
+    fn reports_background_work(&self) -> bool {
+        true
     }
 
     fn workspace_move_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {

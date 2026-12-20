@@ -6,8 +6,8 @@
 //! to each live row a Chat runtime runs in that runtime's Agent, the name this
 //! backend records for it, the account it runs on, and its state as the app
 //! reads it (`agent_conversation_activity`), with the background work its
-//! provider reports, as a Host adds it (`background_work`). Clients that
-//! predate the field ignore it.
+//! provider reports, as a Host reports it (`AgentActivityV1::add_background_work`).
+//! Clients that predate the field ignore it.
 
 use dure_app::{
     AgentExecutionProfileV1, AgentInteractionBindingV1, DomainStore as _, ProviderIdV1,
@@ -16,7 +16,9 @@ use dure_app::{
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::agent_conversation_activity::{ActivityLifecycle, AgentActivityV1, observe};
+use tokio::time::{Duration, Instant};
+
+use crate::agent_conversation_activity::{AgentActivityV1, observe};
 use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
 use crate::limit_stop::chat_limit_stop;
 use crate::{ServiceState, now_ms};
@@ -27,19 +29,20 @@ const FIELD: &str = "chatRuntime";
 /// catalog bound still fits what clients read of a listing (that bound and
 /// 128 KiB more). A row adds a few hundred bytes; rows past it carry none.
 const MAX_ADDED_BYTES: usize = 96 * 1024;
+/// How long one answer waits, in all, on what the rows' providers report
+/// about their background work. A row whose provider hasn't answered by then
+/// leaves the fact out.
+const PROVIDER_READS: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(1)
+};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionChatRuntimeV1 {
     #[serde(flatten)]
     activity: AgentActivityV1,
-    /// Whether work its provider started, such as a shell or a subagent,
-    /// still runs after the turn ended, as the provider reports it. In a
-    /// Host's shape: such work keeps the row `working`, so a client that
-    /// predates the field reads it busy. Absent when its provider can't say,
-    /// and during a turn or while it waits on a person or an error (#2723).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    background_work: Option<bool>,
     /// The Agent's name as this backend records it: its Run's name, or the
     /// one the app registered. A listing names the Agent by it, as it names
     /// a terminal Run (#2003). Absent when the record cannot be read.
@@ -71,11 +74,12 @@ pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
         .hosted_bindings(&state.store, &sessions)
         .await;
     let mut added = 0;
+    let deadline = Instant::now() + PROVIDER_READS;
     for (index, binding) in indices.into_iter().zip(bindings) {
         let Some(binding) = binding else {
             continue;
         };
-        let Some(chat) = chat_runtime(state, binding).await else {
+        let Some(chat) = chat_runtime(state, binding, deadline).await else {
             continue;
         };
         added += chat.to_string().len();
@@ -86,16 +90,19 @@ pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
     }
 }
 
-async fn chat_runtime(state: &ServiceState, binding: AgentInteractionBindingV1) -> Option<Value> {
+async fn chat_runtime(
+    state: &ServiceState,
+    binding: AgentInteractionBindingV1,
+    deadline: Instant,
+) -> Option<Value> {
     let mut activity = observe(&state.store, &binding.agent_id).await.ok()??;
     // The Agent's chat runtime has moved on from this Session's conversation.
     if activity.interaction_session_id != binding.interaction_session_id {
         return None;
     }
-    let background_work = background_work(state, &binding, &activity).await;
-    if background_work == Some(true) {
-        activity.activity = "working";
-    }
+    activity
+        .add_background_work(&state.structured_runtimes, &binding, deadline)
+        .await;
     let failed = if activity.attention == ConversationAttention::Error.as_str() {
         read_tail(&state.store, &binding, 1).await.ok().flatten()
     } else {
@@ -119,34 +126,12 @@ async fn chat_runtime(state: &ServiceState, binding: AgentInteractionBindingV1) 
     let name = state.store.agent(&binding.agent_id).await.ok().flatten();
     serde_json::to_value(SessionChatRuntimeV1 {
         activity,
-        background_work,
         name: name.map(|agent| agent.display_name),
         execution_profile: binding.execution_profile,
         turn_failure: failure.map(|failure| failure.reason.as_token()),
         limit_resets_at_ms,
     })
     .ok()
-}
-
-/// Whether the provider of a runtime whose conversation ended its turn, with
-/// nothing to answer, reports work it started still running. Only there can
-/// it be, as a Host reports it: no provider is asked during a turn.
-async fn background_work(
-    state: &ServiceState,
-    binding: &AgentInteractionBindingV1,
-    activity: &AgentActivityV1,
-) -> Option<bool> {
-    if activity.lifecycle != ActivityLifecycle::Running
-        || activity.activity != "waiting"
-        || activity.attention != ConversationAttention::None.as_str()
-    {
-        return None;
-    }
-    state
-        .structured_runtimes
-        .source_activity(binding)
-        .await?
-        .background_work
 }
 
 /// The exact generation of a row Hmux observed live.
