@@ -85,12 +85,22 @@ impl Server {
         let body = sent(operation, body)?;
         let answer = ask(requests, operation.name(), body)
             .await
-            .map_err(|error| failed(error.wire_code(), false))?;
+            .map_err(|error| server_failed(error.wire_code()))?;
         let reader = Foreign {
             person: self.person.as_ref(),
             now_ms: now_ms()?,
         };
         heard(operation, answer, &reader)
+    }
+}
+
+/// Why a server did not answer, as a window says it: its own storage or
+/// release, never this computer's.
+fn server_failed(code: &str) -> TeamError {
+    match failed(code, false).because {
+        Some("storage") => TeamError::hosting("server_storage"),
+        Some("update") => TeamError::hosting("server_update"),
+        _ => TeamError::unreachable(),
     }
 }
 
@@ -537,6 +547,22 @@ mod tests {
                 Err(TeamError::unreachable()),
                 "{code}"
             );
+        }
+    }
+
+    /// A window has words for this computer's full disk and old backend that
+    /// would name the wrong computer here.
+    #[test]
+    fn what_a_server_could_not_do_is_told_as_the_servers() {
+        for (code, because) in [
+            ("team_storage_failed", Some("server_storage")),
+            ("team_operation_unknown", Some("server_update")),
+            ("team_personal_off", None),
+            ("team_switch_not_kept", None),
+        ] {
+            let told = Scripted::new(Err(code)).ask(PersonalOperation::Command, &post());
+            let expected = because.map_or_else(TeamError::unreachable, TeamError::hosting);
+            assert_eq!(told, Err(expected), "{code}");
         }
     }
 
