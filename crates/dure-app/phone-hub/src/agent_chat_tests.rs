@@ -1082,6 +1082,49 @@ fn skipped_hooks_cross_as_their_row() {
     );
 }
 
+/// What a Codex Chat's runtime runs at (#2718) stays on the desktop: the
+/// hub, this one and one that predates the row, draws nothing for it,
+/// leaves the messages around it whole, and counts it as no activity.
+#[test]
+fn a_chats_turn_settings_stay_on_the_desktop() {
+    let settings = |phase: &str| {
+        json!({"type": "provider_evidence", "namespace": "provider.codex",
+            "kind": "turn_settings",
+            "value": {"phase": phase, "model": "gpt-5.4", "effort": "high"}})
+    };
+    let timeline = shown(read(
+        &chats(&backend_with_prompt_states(vec![
+            row(7, settings("started")),
+            row(8, said("assistant", "Done.")),
+            row(9, settings("ran")),
+        ])),
+        "agent-1",
+        None,
+        None,
+    ));
+    assert_eq!(
+        timeline.items[3..],
+        [AgentChatItem::Message {
+            sequence: 8,
+            role: AgentChatRole::Agent,
+            text: "Done.".to_string(),
+            truncated: false,
+            held: false,
+            client_message_id: None,
+            notice: None,
+        }]
+    );
+    let mark = |kind: &str, created_at_ms: i64| crate::row_state::TimelineMark {
+        kind: kind.into(),
+        state: None,
+        created_at_ms,
+    };
+    assert_eq!(
+        crate::row_state::chat_activity_at(&[mark("message", 8), mark("provider_evidence", 9),]),
+        Some(8)
+    );
+}
+
 /// A compaction crosses as its own row, as the desktop chat draws it. It and
 /// the person's messages name their prompt, so the phone draws a typed
 /// `/compact` as that row across every page it holds. Evidence that does not
