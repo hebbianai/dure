@@ -543,6 +543,40 @@ mod tests {
         );
     }
 
+    /// A launch Codex refuses leaves nothing behind, so the backend's next
+    /// attach, as the whole-thread `thread/resume` after a refusal of
+    /// `excludeTurns`, goes to Codex as a launch of its own (#2653).
+    #[test]
+    fn a_refused_launch_leaves_the_next_attach_to_codex() {
+        let mut state = DriverState::new(json!({}));
+        let launch = ThreadAttachIntent {
+            method: "thread/resume".into(),
+            params: json!({ "threadId": "thread-1", "excludeTurns": true }),
+        };
+        let mut request = json!({ "id": 7, "method": "thread/resume", "params": launch.params });
+        state
+            .route_client_request(1, &mut request, ClientRequestKind::ThreadLaunch(launch))
+            .unwrap();
+
+        let (route, response) = complete_client_request(
+            &mut state,
+            &json!({
+                "id": request["id"],
+                "error": {
+                    "code": -32600,
+                    "message": "thread/resume.excludeTurns requires experimentalApi capability",
+                },
+            }),
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(route.downstream_id, 7);
+        assert_eq!(response["error"]["code"], -32600);
+        assert!(state.attached_thread.is_none());
+        assert!(state.client_requests.is_empty());
+    }
+
     #[test]
     fn server_requests_become_replayable_when_the_client_detaches() {
         let mut retained = RetainedUpstream::default();
