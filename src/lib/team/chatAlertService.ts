@@ -18,9 +18,13 @@ import {
 import { createChatAlertNotifier } from "@/lib/team/chatAlertNotifier";
 import { senderName } from "@/lib/team/chatAlerts";
 import { listenChatViews, windowChatViews } from "@/lib/team/chatViews";
-import { isPausedTeamClient } from "@/lib/team/client/pausedTeamClient";
+import {
+	isPausedTeamClient,
+	servesPersonalWhilePaused,
+} from "@/lib/team/client/pausedTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
+import type { OrganizationId } from "@/lib/team/teamModel";
 import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 
 /** Whether team chat was off in this window since its alerts last ran. */
@@ -30,14 +34,16 @@ export function installChatAlerts(
 	store: TeamClientStore,
 	client: Pick<TeamClient, "query">,
 ): () => void {
-	// Off, nothing alerts. On again, nothing from before or meanwhile
-	// alerts (#1853): the first catch-up only marks.
-	if (isPausedTeamClient(client)) {
-		offMeanwhile = true;
-		return () => {};
-	}
-	const marksFirst = offMeanwhile;
-	offMeanwhile = false;
+	// Team chat off, none of its workspaces alerts. On again, nothing from
+	// before or meanwhile alerts there (#1853): the first catch-up there
+	// only marks. This computer's personal workspace, which that switch
+	// leaves on, alerts all along (#2651).
+	const paused = isPausedTeamClient(client);
+	const teamOffMeanwhile = offMeanwhile && !paused;
+	offMeanwhile = paused;
+	if (paused && !servesPersonalWhilePaused(client)) return () => {};
+	const personal = (organization: OrganizationId) =>
+		store.getState().workspaces.get(organization)?.workspace.personal === true;
 	const stopViews = listenChatViews(windowChatViews);
 	const wanted = () => {
 		const prefs = notifyPrefs();
@@ -85,7 +91,8 @@ export function installChatAlerts(
 		wanted,
 		stored: (organization) => readAlertMarks(organization),
 		prune: (joined) => pruneAlertMarks(joined),
-		marksFirst,
+		marksFirst: (organization) =>
+			teamOffMeanwhile && !personal(organization),
 		notifier,
 	});
 	return () => {

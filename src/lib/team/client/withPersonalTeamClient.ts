@@ -38,6 +38,7 @@ export function withPersonalTeamClient(
 		tryAllAgain: (organization, except) => of(organization)?.tryAllAgain(organization, except) ?? elsewhere(),
 		takeDown: (organization, message) => of(organization)?.takeDown(organization, message) ?? elsewhere(),
 	};
-	// Team chat off is still off: nothing of the team link's alerts.
+	// Team chat off is still off: nothing of the team link's alerts. The
+	// personal workspace's still alert.
 	return other && isPausedTeamClient(other) ? pausedLike(combined) : combined;
 }

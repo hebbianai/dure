@@ -514,6 +514,120 @@ describe("senderName", () => {
 		expect(senderName(held(), "zoe")).toBeUndefined();
 		expect(senderName(undefined, "ray")).toBeUndefined();
 	});
+
+	it("names an agent only in this computer's personal workspace, as this app names it", () => {
+		expect(senderName(personal(), "agt-ada")).toBe("release-notes");
+		const team = withAnswer(
+			held(),
+			{ answer: "people", people: [ada] },
+			{ read: "people" },
+		);
+		expect(team.people.get("agt-ada")).toBeDefined();
+		expect(senderName(team, "agt-ada")).toBeUndefined();
+	});
+});
+
+const notes: Listed = {
+	conversation: {
+		id: "notes",
+		kind: "channel",
+		visibility: "open",
+		name: "notes",
+		lastSeq: 4,
+	},
+	lastReadSeq: 4,
+	unread: 0,
+	mentions: 0,
+};
+const ada = {
+	kind: "agent",
+	id: "agt-ada",
+	name: "release-notes",
+	handle: "release-notes",
+	owner: "mina",
+	agentId: "agent-ada",
+} as const;
+
+/** Mina's personal workspace on this computer (#2651): her agent
+ * release-notes posts in #notes. Nobody signs there. */
+function personal(items: Listed[] = [notes]): WorkspaceState {
+	let state = emptyWorkspace({
+		id: "mine",
+		principal: "mina",
+		personal: true,
+		founded: true,
+	});
+	state = withAnswer(
+		state,
+		{ answer: "conversations", items },
+		{ read: "conversations", replace: true },
+	);
+	return withAnswer(
+		state,
+		{
+			answer: "people",
+			people: [
+				{ kind: "person", id: "mina", name: "You", handle: "you" },
+				ada,
+			],
+		},
+		{ read: "people" },
+	);
+}
+
+describe("in this computer's personal workspace (#2651)", () => {
+	const agent = (seq: number, extra: Partial<TeamMessage> = {}) =>
+		message("notes", seq, { author: "agt-ada", shownAs: "agent", ...extra });
+	const posted = (...messages: TeamMessage[]) =>
+		batch(messages.map((each) => ({ event: "posted", message: each })));
+
+	it("alerts an agent's post that names the person, and not news, the person's own or what was deleted", () => {
+		const alerts = alertsOf(
+			personal(),
+			posted(
+				agent(5, { mentions: ["mina"], body: "Release notes are ready" }),
+				agent(6, { body: "Drafted the changelog" }),
+				message("notes", 7, {
+					author: "mina",
+					shownAs: "local",
+					mentions: ["mina"],
+				}),
+				agent(8, { mentions: ["mina"], deletedAtMs: 9 }),
+			),
+		);
+		expect(alerts).toEqual([
+			{
+				organization: "mine",
+				conversation: "notes",
+				seq: 5,
+				reason: "mention",
+				author: "agt-ada",
+				channel: "notes",
+				preview: "Release notes are ready",
+			},
+		]);
+	});
+
+	it("follows what the person chose for the channel", () => {
+		const quiet = personal([{ ...notes, notifications: { level: "none" } }]);
+		expect(alertsOf(quiet, posted(agent(5, { mentions: ["mina"] })))).toEqual(
+			[],
+		);
+	});
+
+	it("keeps an agent's post that came before its channel was listed, to judge once it is", () => {
+		const start = personal([]);
+		const brought = posted(agent(5, { mentions: ["mina"] }), agent(6));
+		const after = applyWatched(start, brought);
+		expect(unlistedMessages(brought, after).map((each) => each.seq)).toEqual([
+			5, 6,
+		]);
+		expect(listedAlert(agent(5, { mentions: ["mina"] }), personal(), 0)).toMatchObject({
+			reason: "mention",
+			seq: 5,
+		});
+		expect(listedAlert(agent(6), personal(), 0)).toBeUndefined();
+	});
 });
 
 describe("chatAlertNotices", () => {

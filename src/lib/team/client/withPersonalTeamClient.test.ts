@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createPausedTeamClient, isPausedTeamClient } from "@/lib/team/client/pausedTeamClient";
+import {
+	createPausedTeamClient,
+	isPausedTeamClient,
+	servesPersonalWhilePaused,
+} from "@/lib/team/client/pausedTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { withPersonalTeamClient } from "@/lib/team/client/withPersonalTeamClient";
 
@@ -54,10 +58,13 @@ describe("the personal workspace's client beside the team link's", () => {
 		expect(isPausedTeamClient(alone)).toBe(false);
 	});
 
-	it("is still team chat's paused client while team chat is off: nothing alerts", () => {
+	it("is still team chat's paused client while team chat is off, one whose personal workspace alerts", () => {
 		const mine = fakeClient(["org-mine"], "mine");
 		const paused = createPausedTeamClient(fakeClient(["org-harbor"], "team"));
-		expect(isPausedTeamClient(withPersonalTeamClient({ organization: "org-mine", client: mine }, paused))).toBe(true);
+		const both = withPersonalTeamClient({ organization: "org-mine", client: mine }, paused);
+		expect(isPausedTeamClient(both)).toBe(true);
+		expect(servesPersonalWhilePaused(both)).toBe(true);
+		expect(servesPersonalWhilePaused(paused)).toBe(false);
 		expect(
 			isPausedTeamClient(withPersonalTeamClient({ organization: "org-mine", client: mine }, fakeClient([], "team"))),
 		).toBe(false);

@@ -21,7 +21,7 @@ const CHANNEL_HELP = `dure channel — talk with your agents in your personal wo
 
   dure channel list [--backend ID] [--json]
   dure channel post CHANNEL TEXT... [--reply-to N] [--mention AGENT]...
-                    [--request-id KEY] [--backend ID] [--json]
+                    [--mention-user] [--request-id KEY] [--backend ID] [--json]
   dure channel read CHANNEL N [--backend ID] [--json]
 
 Your personal workspace is kept by the backend that runs your agents. Only you
@@ -34,8 +34,10 @@ the speaker reads. CHANNEL is a channel's name, with or without #, or its id.
 After a lone --, the rest is TEXT, even what looks like an option. --reply-to N
 posts in the thread of message N. --mention AGENT names an agent, found as every
 dure command finds it (its name, project/name or ID); it gets the message when
-its turn ends. A post sent again with the same --request-id is posted once by
-the same speaker; a post that may not have gone through says its request id.
+its turn ends. --mention-user names the user, whose app shows a notification
+for it; any other post only marks the channel unread for them. A post sent
+again with the same --request-id is posted once by the same speaker; a post
+that may not have gone through says its request id.
 
 read shows message N with its thread: the thread's first message, its newest
 replies and N, each cut short. It marks the channel read up to N for the
@@ -54,6 +56,12 @@ const VALUE_FLAGS = {
 };
 /** The options that may be given more than once, each value kept. */
 const REPEATED = new Set(["--mention"]);
+/** The options that take no value. */
+const SWITCHES = {
+  list: new Set(["--json"]),
+  post: new Set(["--json", "--mention-user"]),
+  read: new Set(["--json"]),
+};
 
 /** What `dure channel ARGS` asks for. A usage error throws. */
 export function parseChannelCommand(args) {
@@ -73,9 +81,10 @@ export function parseChannelCommand(args) {
       break;
     }
     if (argument === "--help" || argument === "-h") return { action: "help" };
-    if (argument === "--json") {
-      if (options.json) throw usage("--json was given twice.");
-      options.json = true;
+    if (SWITCHES[action].has(argument)) {
+      const key = argument.slice(2);
+      if (options[key]) throw usage(`${argument} was given twice.`);
+      options[key] = true;
       continue;
     }
     if (VALUE_FLAGS[action].has(argument)) {
@@ -129,6 +138,7 @@ export function parseChannelCommand(args) {
     text,
     ...(replyTo === undefined ? {} : { replyTo: Number(replyTo) }),
     ...(mentions.length === 0 ? {} : { mentions }),
+    ...(options["mention-user"] ? { mentionUser: true } : {}),
     ...(requestId === undefined ? {} : { requestId }),
   };
 }
@@ -183,6 +193,12 @@ export async function runChannelCommand(
       const answer = (await requestBackend(backend.profile, request, backend.transportOptions)).result;
       return Array.isArray(answer?.agents) ? answer.agents : [];
     };
+    // Whose the workspace is, by their principal there.
+    const user = async () => {
+      const request = { operation: "team.status", body: { schemaVersion: 1 }, requiredCapabilities: [TEAM_CAPABILITY] };
+      const person = (await requestBackend(backend.profile, request, backend.transportOptions)).result?.personal?.person;
+      return typeof person === "string" && person ? person : undefined;
+    };
     if (command.action === "list") {
       const listed = await channels(ask);
       if (listed.refused) return refused(listed.refused, command, { output, errorOutput });
@@ -227,13 +243,25 @@ export async function runChannelCommand(
     }
     const named = await mentioned(command.mentions ?? [], { agentsIn, loadRegistry });
     if (named.refused) return refused(named.refused, command, { output, errorOutput });
+    const mentions = [...named.principals];
+    if (command.mentionUser) {
+      const person = await user();
+      if (person === undefined) {
+        return refused(
+          { code: "user_unknown", message: "Your personal workspace didn't say whose it is, so nothing was posted. Try again in a moment." },
+          command,
+          { output, errorOutput },
+        );
+      }
+      mentions.push(person);
+    }
     sent = true;
     const posted = await run({
       do: "post",
       conversation: found.conversation.id,
       ...(command.replyTo === undefined ? {} : { thread: command.replyTo }),
       body: command.text,
-      ...(named.principals.length === 0 ? {} : { mentions: named.principals }),
+      ...(mentions.length === 0 ? {} : { mentions }),
       clientId: requestId,
     });
     const answer = decided(posted);

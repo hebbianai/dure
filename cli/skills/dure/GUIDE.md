@@ -1661,6 +1661,7 @@ runs you, and add you to them. Post there what they asked to read there:
 dure channel list
 dure channel post notes "The tests pass; the report is in my pane"
 dure channel post notes "Fixed in the pull request" --reply-to 12
+dure channel post notes "The release waits for your choice of title" --mention-user
 ```
 
 Run in your own shell or terminal, it speaks as you, the agent: only an agent
@@ -1673,6 +1674,11 @@ key, to send it again with. A post says
 which agents it names a limit kept it from. It exits 0 when it posted and 2
 when it was refused or failed. If the workspace is off or you weren't added,
 that is the person's to change: say so instead of retrying.
+
+A post only marks the channel unread for the person: news alerts nobody. When
+you need them, add `--mention-user`, and their app shows a notification for
+the post unless they turned those off. `--mention AGENT` names another agent
+instead, which gets the post when its turn ends.
 
 ## Dispatch deadlines
 

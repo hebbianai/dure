@@ -81,6 +81,8 @@ describe("dure channel", () => {
     [["read", "notes", "1", "2"], /needs the number of one message/u],
     [["read", "notes", "1", "--reply-to", "1"], /Unknown option --reply-to/u],
     [["post", "notes", "hi", "--mention", " "], /--mention needs an agent's name/u],
+    [["post", "notes", "hi", "--mention-user", "--mention-user"], /--mention-user was given twice/u],
+    [["list", "--mention-user"], /Unknown option --mention-user/u],
   ])("refuses %j before reaching a backend", (args, message) => {
     expect(() => parseChannelCommand(args)).toThrow(message);
   });
@@ -317,6 +319,34 @@ describe("dure channel", () => {
       const post = sent(answers.requestBackend, 2).body;
       expect(post.agent).toEqual({ agentId: "agent-lead" });
       expect(post.command).toMatchObject({ do: "post", body: "please look", mentions: ["prn-rev", "prn-docs"] });
+    });
+
+    it("names the user by whose the workspace is, beside the agents it names", async () => {
+      const posted = { schemaVersion: 1, reply: { reply: "posted", seq: 8 } };
+      const status = { schemaVersion: 1, personal: { on: true, organizationId: "org-mine", person: "prn-user" } };
+      const answers = backend(page([[notes, 0]]), agents(["agent-rev", "prn-rev"]), status, posted);
+      const args = ["post", "notes", "which", "title?", "--mention-user", "--mention", "reviewer"];
+      const environment = { DURE_AGENT_ID: "agent-lead" };
+      expect(parseChannelCommand(args)).toMatchObject({ mentions: ["reviewer"], mentionUser: true });
+      expect(await runChannelCommand(args, { ...answers, environment, loadRegistry })).toBe(0);
+      expect(sent(answers.requestBackend, 2)).toEqual({
+        operation: "team.status",
+        body: { schemaVersion: 1 },
+        requiredCapabilities: ["team.v1"],
+      });
+      const post = sent(answers.requestBackend, 3).body;
+      expect(post.agent).toEqual({ agentId: "agent-lead" });
+      expect(post.command).toMatchObject({ do: "post", body: "which title?", mentions: ["prn-rev", "prn-user"] });
+      expect(answers.output).toHaveBeenCalledWith("Posted message 8 in #notes.");
+    });
+
+    it("posts nothing with --mention-user when the workspace doesn't say whose it is", async () => {
+      const unavailable = { schemaVersion: 1, personal: { on: true, unavailable: "store closed" } };
+      const answers = backend(page([[notes, 0]]), unavailable);
+      const args = ["post", "notes", "hi", "--mention-user"];
+      expect(await runChannelCommand(args, { ...answers, environment: {}, loadRegistry })).toBe(2);
+      expect(answers.requestBackend).toHaveBeenCalledTimes(2);
+      expect(answers.errorOutput.mock.calls[0][0]).toMatch(/^Your personal workspace didn't say whose it is, so nothing was posted\./u);
     });
 
     it.each([

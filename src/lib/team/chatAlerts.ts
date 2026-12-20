@@ -1,5 +1,6 @@
 // Which team messages alert this person while Dure runs (#1631): a direct
-// message or a mention that is new to this app, that a person signed, and
+// message or a mention that is new to this app, that a person signed or, in
+// this computer's personal workspace, one of its agents posted (#2651), and
 // that what the person chose for the conversation lets through. The reasons
 // and that choice are the core's (`crates/dure-app/team/src/notify.rs`).
 // The host does not serve its own queue of alerts to devices, so the app
@@ -115,23 +116,32 @@ export function chatAlertCandidates(
 	});
 }
 
+/** Whether `message` may alert the person in `state`'s workspace: someone
+ * else's, not deleted, and checked to be from whom it says. A person signed
+ * it, or it is an agent's in this computer's personal workspace, whose host
+ * is this computer's backend (#2651). What only a team host vouches for, an
+ * agent's there, never alerts. */
+function mayAlert(message: TeamMessage, state: WorkspaceState): boolean {
+	return (
+		message.author !== state.workspace.principal &&
+		message.deletedAtMs === undefined &&
+		(message.shownAs === "signed" ||
+			(message.shownAs === "agent" && state.workspace.personal === true))
+	);
+}
+
 /** The messages one applied batch brings in conversations the workspace
  * does not list yet, as when the app starts: whether one alerts depends on
  * its conversation and what the person chose there, so it is judged once
- * the conversation is listed (`listedAlert`). Only what a person other than
- * this one signed, and nothing deleted. */
+ * the conversation is listed (`listedAlert`). Only what may alert. */
 export function unlistedMessages(
 	watched: TeamWatched,
 	after: WorkspaceState,
 ): TeamMessage[] {
 	if (watched.gap) return [];
-	const viewer = after.workspace.principal;
 	return postedIn(watched).filter(
 		(message) =>
-			!after.listed.has(message.conversation) &&
-			message.author !== viewer &&
-			message.shownAs === "signed" &&
-			message.deletedAtMs === undefined,
+			!after.listed.has(message.conversation) && mayAlert(message, after),
 	);
 }
 
@@ -149,23 +159,17 @@ export function listedAlert(
 }
 
 /** What `message` alerts this person for, as it reads in `after`: nothing
- * when it is theirs, deleted or not signed by a person, or when it neither
- * names them nor is in their direct conversation, or what they chose for
- * the conversation does not let its reason through. */
+ * when it may not alert (`mayAlert`), when it neither names them nor is in
+ * their direct conversation, or when what they chose for the conversation
+ * does not let its reason through. A post that only tells news alerts
+ * nobody: it marks its channel unread. */
 function alertOf(
 	message: TeamMessage,
 	after: WorkspaceState,
 	nowMs: number,
 ): ChatAlertCandidate | undefined {
 	const viewer = after.workspace.principal;
-	// Only what a person signed: whom it is from is checked, and their
-	// name is the membership log's. Nothing taken down or deleted.
-	if (
-		message.author === viewer ||
-		message.shownAs !== "signed" ||
-		message.deletedAtMs !== undefined
-	)
-		return undefined;
+	if (!mayAlert(message, after)) return undefined;
 	const listed = after.listed.get(message.conversation);
 	const conversation = listed?.conversation;
 	const reason: ChatAlertReason | undefined = message.mentions.includes(viewer)
@@ -254,13 +258,17 @@ export function waitingMessageAfter(
 }
 
 /** The name an alert's author is shown by: a person's, from the membership
- * log this app followed, or nothing while it does not name them. */
+ * log this app followed, or, in this computer's personal workspace, an
+ * agent's, as this app names it (#2651). Nothing while neither names them. */
 export function senderName(
 	state: WorkspaceState | undefined,
 	author: PrincipalId,
 ): string | undefined {
 	const principal = state?.people.get(author);
-	return principal?.kind === "person" ? principal.name : undefined;
+	if (principal?.kind === "person") return principal.name;
+	return principal?.kind === "agent" && state?.workspace.personal === true
+		? principal.name
+		: undefined;
 }
 
 /** More alerts than this at once go out as one summary. */

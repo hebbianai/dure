@@ -268,7 +268,7 @@ export function NotificationsPage() {
 					{teamShown && (
 						<SwitchRow
 							title={t("settings.notifications.event.teamMessages.title")}
-							desc={t("settings.notifications.event.teamMessages.desc")}
+							desc={t("settings.notifications.event.teamMessages.descWithAgents")}
 							checked={np.teamMessages}
 							onCheckedChange={(v) => set({ teamMessages: v })}
 						/>

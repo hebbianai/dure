@@ -168,9 +168,10 @@ export interface CatchUpPorts {
 	stored(organization: OrganizationId): KeptAlertMarks | undefined;
 	/** Lets go the marks of the workspaces this computer no longer has. */
 	prune(joined: ReadonlySet<OrganizationId>): void;
-	/** Team chat was just turned on again: each workspace's first catch-up
-	 * only marks, so nothing from before or meanwhile alerts. */
-	marksFirst?: boolean;
+	/** Whether team chat was just turned on again for a workspace: its
+	 * first catch-up only marks, so nothing from before or meanwhile
+	 * alerts. */
+	marksFirst?(organization: OrganizationId): boolean;
 	notifier: {
 		marks(organization: OrganizationId): AlertMarks;
 		catchUp(
@@ -229,7 +230,8 @@ export function startChatAlertCatchUp(ports: CatchUpPorts): () => void {
 		let rest: UncountedAlerts = { messages: 0, conversations: 0 };
 		// None kept, or lost: a first run, which only marks. So does the first
 		// once team chat is on again.
-		const marksOnly = ports.marksFirst === true && !marked.has(organization);
+		const marksOnly =
+			ports.marksFirst?.(organization) === true && !marked.has(organization);
 		marked.add(organization);
 		if (stored !== undefined && ports.wanted() && !marksOnly) {
 			const caughtUp = caughtUpReader(ports, organization);

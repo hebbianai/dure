@@ -602,7 +602,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.agentMessage.title": "エージェントからのメッセージ",
 	"settings.notifications.event.agentMessage.desc": "エージェントまたはコマンドが dure notify でメッセージを送ります。そのエージェントのパネルを表示していても通知され、スマートフォンにも届きます。",
 	"settings.notifications.event.teamMessages.title": "ダイレクトメッセージとメンション",
-	"settings.notifications.event.teamMessages.desc": "チームメンバーがダイレクトメッセージを送るか、チャンネルであなたをメンションします。",
+	"settings.notifications.event.teamMessages.descWithAgents": "チームメンバーがダイレクトメッセージを送るか、チームメンバーまたは自分のエージェントがチャンネルであなたをメンションします。",
 	"settings.notifications.event.managedAgentDone.title": "他のエージェントが管理するエージェントのターン完了",
 	"settings.notifications.event.managedAgentDone.desc": "オフにすると、他のエージェントに管理されていないエージェントだけがターンの完了を通知します。承認、質問、終了はすべてのエージェントで通知されます。",
 	"notifications.agentMessage.personTitle": "コマンドからのメッセージ",

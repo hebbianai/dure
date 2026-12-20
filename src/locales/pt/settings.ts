@@ -603,7 +603,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.agentMessage.title": "Mensagens dos agentes",
 	"settings.notifications.event.agentMessage.desc": "Um agente ou um comando envia uma mensagem para você com dure notify. Ela aparece mesmo quando você está vendo o painel desse agente, e chega também ao seu telefone.",
 	"settings.notifications.event.teamMessages.title": "Mensagens diretas e menções",
-	"settings.notifications.event.teamMessages.desc": "Um colega envia uma mensagem direta para você ou menciona você em um canal.",
+	"settings.notifications.event.teamMessages.descWithAgents": "Um colega envia uma mensagem direta para você, ou um colega ou um dos seus agentes menciona você em um canal.",
 	"settings.notifications.event.managedAgentDone.title": "Turnos concluídos de agentes que outro agente gerencia",
 	"settings.notifications.event.managedAgentDone.desc": "Desativado: só os agentes que nenhum outro agente gerencia avisam você ao terminar um turno. Aprovações, perguntas e encerramentos avisam você para todos os agentes.",
 	"notifications.agentMessage.personTitle": "Mensagem de um comando",

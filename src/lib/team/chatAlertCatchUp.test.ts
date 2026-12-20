@@ -482,7 +482,7 @@ describe("startChatAlertCatchUp", () => {
 		const reading = { ...listed(dm("dm-ray", 9, 3)), stale: true };
 		const { ports, pages, set } = harness([listed(dm("dm-ray", 9, 3))], {
 			stored: vi.fn(() => kept(["dm-ray", 5])),
-			marksFirst: true,
+			marksFirst: (organization) => organization === "studio",
 		});
 		pages.set("dm-ray", page(...from(4, 9)));
 		await settled();

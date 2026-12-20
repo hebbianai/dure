@@ -605,7 +605,7 @@ export const settingsEnglishTranslations = {
 	"settings.notifications.event.agentMessage.title": "Messages from agents",
 	"settings.notifications.event.agentMessage.desc": "An agent or a command sends you a message with dure notify. It appears even while you are viewing that agent's pane, and reaches your phone too.",
 	"settings.notifications.event.teamMessages.title": "Direct messages and mentions",
-	"settings.notifications.event.teamMessages.desc": "A teammate sends you a direct message or mentions you in a channel.",
+	"settings.notifications.event.teamMessages.descWithAgents": "A teammate sends you a direct message, or a teammate or one of your agents mentions you in a channel.",
 	"settings.notifications.event.managedAgentDone.title": "Finished turns of agents another agent manages",
 	"settings.notifications.event.managedAgentDone.desc": "Off: only agents that no other agent manages notify you when they finish a turn. Approvals, questions and exits notify you for every agent.",
 	"notifications.agentMessage.personTitle": "Message from a command",
