@@ -833,12 +833,21 @@ impl AccountUsageCollector {
         }
     }
 
-    /// Put every provider's latest account readings on a usage report.
-    pub(crate) fn attach_snapshots(&self, report: &mut UsageReport) {
-        report.codex_account_snapshots = self.shared.codex.snapshots();
-        report.claude_account_snapshots = self.shared.claude.snapshots();
-        report.claude_logins = self.shared.claude.login_usage(now_millis());
-        report.antigravity_account_snapshots = self.shared.antigravity.snapshots();
+    /// Put every provider's latest account readings on each of `reports`.
+    /// Each Claude account's limits are read from the app home's files once
+    /// for all of them, off the async runtime.
+    pub(crate) async fn attach_snapshots(&self, reports: &mut [&mut UsageReport]) {
+        let shared = Arc::clone(&self.shared);
+        let claude_logins =
+            tokio::task::spawn_blocking(move || shared.claude.login_usage(now_millis()))
+                .await
+                .unwrap_or_default();
+        for report in reports.iter_mut() {
+            report.codex_account_snapshots = self.shared.codex.snapshots();
+            report.claude_account_snapshots = self.shared.claude.snapshots();
+            report.claude_logins = claude_logins.clone();
+            report.antigravity_account_snapshots = self.shared.antigravity.snapshots();
+        }
     }
 
     fn sync_profiles(&self, profiles: Vec<AccountUsageProfileInput>) -> Result<(), String> {
@@ -1237,8 +1246,8 @@ mod tests {
     /// Each Claude account of the catalog carries its limits as the backend
     /// reads them: the check, with a newer statusLine reading's 5-hour and
     /// weekly windows, and the default login under its own reading.
-    #[test]
-    fn each_claude_account_carries_its_limits_as_the_backend_reads_them() {
+    #[tokio::test]
+    async fn each_claude_account_carries_its_limits_as_the_backend_reads_them() {
         let root = tempfile::tempdir().unwrap();
         let collector = collector_in(root.path());
         let now = now_secs();
@@ -1301,7 +1310,7 @@ mod tests {
         std::fs::write(readings.join("default.json"), status_line(10.0)).unwrap();
 
         let mut report = UsageReport::default();
-        collector.attach_snapshots(&mut report);
+        collector.attach_snapshots(&mut [&mut report]).await;
         let wire = serde_json::to_value(&report).unwrap();
         let logins = wire["claudeLogins"].as_array().unwrap();
         assert_eq!(logins.len(), 2);
@@ -1324,8 +1333,8 @@ mod tests {
 
     /// A usage report carries every provider's account readings, each window
     /// typed, in the shape the desktop reads.
-    #[test]
-    fn a_usage_report_carries_every_providers_account_readings() {
+    #[tokio::test]
+    async fn a_usage_report_carries_every_providers_account_readings() {
         let root = tempfile::tempdir().unwrap();
         let collector = collector_in(root.path());
         let account = UsageAccount {
@@ -1340,7 +1349,7 @@ mod tests {
             .record_result(&account, 100, Ok(reading(100.0)));
 
         let mut report = UsageReport::default();
-        collector.attach_snapshots(&mut report);
+        collector.attach_snapshots(&mut [&mut report]).await;
         let wire = serde_json::to_value(&report).unwrap();
         assert_eq!(
             wire["claudeAccountSnapshots"],
