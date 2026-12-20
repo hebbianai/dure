@@ -16,18 +16,22 @@ import "@/index.css";
 // turns (`waiting`), the same pick once Codex says it runs it (`confirmed`),
 // a turn that runs with the effort menu open (`turn`), a pick made during
 // that turn (`turn-picked`), and a narrow pane with a pick waiting (`narrow`).
+// Between turns, with Ultra running, `menu-model` and `menu-permissions` open
+// a menu to show what a pick does before it is made: Auto, and Luna, which
+// offers no Ultra, restart the agent.
 const scene = new URLSearchParams(location.search).get("scene") ?? "waiting";
 const turnRunning = scene.startsWith("turn");
 const narrow = scene === "narrow";
+const menuScene = scene.startsWith("menu-");
 setLang("en");
 exposeQaHarnessGlobals(window, useStore, undefined);
 // Pro shows the permissions pill, which a turn keeps closed.
 useStore.getState().setUiPrefs({ interfaceMode: "pro" });
 
-const runs = { model: "gpt-5.6-sol", effort: "high" };
+const runs = { model: "gpt-5.6-sol", effort: menuScene ? "ultra" : "high" };
 const picked: DureAgentRuntimeLaunchSelectionV1 = {
 	model: "gpt-5.6-sol",
-	effort: scene === "turn" ? "high" : "xhigh",
+	effort: scene === "turn" || menuScene ? runs.effort : "xhigh",
 	permissionMode: "default",
 };
 const reported = scene === "confirmed" ? { ...runs, effort: "xhigh" } : runs;
@@ -164,6 +168,7 @@ function useLaunch(): AgentRuntimeLaunchSelectionView {
 		...selection,
 		ownerKey: "fixture-chat",
 		paneId: "agent:fixture-chat",
+		conversationId: "fixture-thread",
 		loaded: true,
 		hydrationError: false,
 		switching: false,
@@ -182,13 +187,21 @@ function useLaunch(): AgentRuntimeLaunchSelectionView {
 	};
 }
 
-/** Opens the effort menu, as a person does during the turn. */
-function useOpenEffortMenu() {
+/** Opens the scene's menu, as a person does: effort during the turn. */
+function useOpenMenu() {
 	useEffect(() => {
-		if (scene !== "turn") return;
+		const label =
+			scene === "turn"
+				? t("agents.chat.effortLabel")
+				: scene === "menu-model"
+					? t("agents.chat.modelLabel")
+					: scene === "menu-permissions"
+						? t("agents.chat.permissionLabel")
+						: undefined;
+		if (!label) return;
 		const timer = window.setTimeout(() => {
 			const trigger = document.querySelector<HTMLElement>(
-				`[role="combobox"][aria-label^="${t("agents.chat.effortLabel")}"]`,
+				`[role="combobox"][aria-label^="${label}"]`,
 			);
 			trigger?.focus();
 			trigger?.dispatchEvent(
@@ -201,7 +214,7 @@ function useOpenEffortMenu() {
 
 function Pane() {
 	const launch = useLaunch();
-	useOpenEffortMenu();
+	useOpenMenu();
 	return (
 		<div
 			className="flex justify-center bg-background text-foreground"

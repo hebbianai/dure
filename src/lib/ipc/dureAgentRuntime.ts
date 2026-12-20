@@ -43,6 +43,7 @@ import {
 	parseAgentInteractionBindingV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import { parseTurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import type { HmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
@@ -554,6 +555,12 @@ function parseRuntimeReceipt(
 	) {
 		throw contractError();
 	}
+	// A reason this client does not know continues nothing it can say.
+	const continuesTurnStoppedBy = parseTurnFailureReason(
+		typeof receipt.continuesTurnStoppedBy === "string"
+			? receipt.continuesTurnStoppedBy
+			: undefined,
+	);
 	const common = {
 		backend,
 		backendProfileId: routeAuthority.profileId,
@@ -563,6 +570,7 @@ function parseRuntimeReceipt(
 		...(receipt.transitionLineage
 			? { transitionLineage: receipt.transitionLineage }
 			: {}),
+		...(continuesTurnStoppedBy ? { continuesTurnStoppedBy } : {}),
 		providerId: receipt.providerId,
 		executionProfile,
 		providerConversationRef: receipt.providerConversationRef,

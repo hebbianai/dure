@@ -15,6 +15,30 @@ use crate::{
 /// limit that refused the turn resets.
 pub const AGENT_USAGE_LIMIT_RESET_EVIDENCE_KIND_V1: &str = "usage_limit_reset";
 
+/// What stopped the previous turn, as the prompt that continues it says.
+#[must_use]
+pub const fn turn_stopped_by(cause: Option<crate::AccountRecoveryCauseV1>) -> &'static str {
+    match cause {
+        Some(crate::AccountRecoveryCauseV1::SignedOut) => {
+            "Your previous turn stopped because this account's sign-in expired."
+        }
+        Some(crate::AccountRecoveryCauseV1::Limit) | None => {
+            "Your previous turn stopped at a usage limit."
+        }
+    }
+}
+
+/// What automatic recovery continues a Chat's turn with when that turn has no
+/// input of its own to send again: one Claude ran on its own, to read what its
+/// background work returned (#2790).
+#[must_use]
+pub fn continue_stopped_turn(cause: crate::AccountRecoveryCauseV1) -> String {
+    format!(
+        "{} Continue where you left off.",
+        turn_stopped_by(Some(cause))
+    )
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentRecoveryRecordV1 {

@@ -668,3 +668,33 @@ async fn schema_52_upgrade_preserves_legacy_move_and_fences_old_journal_readers(
     let reopened = SqliteDomainStore::open(&path).await.unwrap();
     assert_eq!(reopened.schema_info(), schema);
 }
+
+/// A project move starts its conversation somewhere else than where its turn
+/// stopped, so it never continues that turn (#2790): the policy drops the
+/// fact, and the store refuses a move that carries it anyway.
+#[tokio::test]
+async fn a_project_move_does_not_continue_the_turn_its_source_stopped() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let mut plan = move_plan(&store).await;
+    plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "account-home".into(),
+        credential_generation: Some("home-generation".into()),
+    };
+    let mut plan =
+        plan.continuing_turn_stopped_by(Some(dure_app::AgentTurnFailureReasonV1::RateLimit));
+    assert_eq!(plan.continues_turn_stopped_by, None);
+    plan.continues_turn_stopped_by = Some(dure_app::AgentTurnFailureReasonV1::RateLimit);
+    let refused = store
+        .admit_agent_runtime_transition(&plan)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("continuesTurnStoppedBy"),
+        "{refused:?}"
+    );
+}

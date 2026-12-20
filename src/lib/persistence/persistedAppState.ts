@@ -261,6 +261,15 @@ function normalizeCanonicalPersistedState(
     uiPrefs.sessionsViewOptions,
   );
   delete uiPrefs.spacesGroupBy;
+  // Until 0.4.0: each ring had a preference of its own before this list (#2859).
+  if (!Array.isArray(uiPrefs.hiddenUsageProviders)) {
+    uiPrefs.hiddenUsageProviders = [
+      ...(uiPrefs.showClaudeUsage === false ? ["claude"] : []),
+      ...(uiPrefs.showCodexUsage === false ? ["codex"] : []),
+    ];
+  }
+  delete uiPrefs.showClaudeUsage;
+  delete uiPrefs.showCodexUsage;
   const themeScheme = normalizePersistedThemeScheme(uiPrefs.themeScheme);
   if (themeScheme) uiPrefs.themeScheme = themeScheme;
   else delete uiPrefs.themeScheme;

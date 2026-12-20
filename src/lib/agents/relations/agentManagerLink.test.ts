@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	type AgentManagerLinkV1,
-	withoutAgentManagerChoices,
 	withReportedAgentManagerLinks,
 } from "@/lib/agents/relations/agentManagerLink";
 import { managedAgentFixture } from "@/test/agentFixtures";
@@ -19,7 +18,8 @@ describe("withReportedAgentManagerLinks", () => {
 		});
 		const missing = agent("work-2");
 		const unreported = agent("work-3", { managerChoice: { agentId: "lead" } });
-		const agents = [unchanged, missing, unreported];
+		const gone = agent("work-4", { managerChoice: { agentId: "lead" } });
+		const agents = [unchanged, missing, unreported, gone];
 		const reported = new Map<string, AgentManagerLinkV1>([
 			[
 				"work-1",
@@ -30,6 +30,7 @@ describe("withReportedAgentManagerLinks", () => {
 			],
 			["work-2", { runParent: session, managerChoice: { agentId: "work-1" } }],
 			["work-3", { runParent: session }],
+			["work-4", { managerChoice: null }],
 		]);
 		const next = withReportedAgentManagerLinks(agents, reported);
 		expect(next[0]).toBe(unchanged);
@@ -38,19 +39,10 @@ describe("withReportedAgentManagerLinks", () => {
 			runParent: session,
 			managerChoice: { agentId: "work-1" },
 		});
-		// A fact the backend did not report stays.
+		// A choice the backend said nothing of stays, and one it has not goes.
 		expect(next[2]).toEqual({ ...unreported, runParent: session });
+		expect(next[3]).not.toHaveProperty("managerChoice");
 		expect(withReportedAgentManagerLinks(next, reported)).toBe(next);
 		expect(withReportedAgentManagerLinks(agents, new Map())).toBe(agents);
-	});
-
-	it("drops only the named choices", () => {
-		const chosen = agent("work-1", { managerChoice: { topLevel: true } });
-		const other = agent("work-2", { managerChoice: { agentId: "work-1" } });
-		const agents = [chosen, other];
-		const next = withoutAgentManagerChoices(agents, new Set(["work-1"]));
-		expect(next[0]).not.toHaveProperty("managerChoice");
-		expect(next[1]).toBe(other);
-		expect(withoutAgentManagerChoices(next, new Set(["work-1"]))).toBe(next);
 	});
 });
