@@ -88,7 +88,7 @@ pub(super) async fn tell_committed_target(
     committed: &AgentRuntimeTransitionRecordV1,
 ) {
     let recovery_continues = committed.intent.continues_turn_stopped_by.is_some()
-        && recovery_made(state, &committed.intent).await;
+        && recovery_continues(state, &committed.intent).await;
     let (Some(notice), Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority })) = (
         successor_notice(&committed.intent, recovery_continues),
         committed.target_authority.as_ref(),
@@ -108,18 +108,20 @@ pub(super) async fn tell_committed_target(
     .await;
 }
 
-/// Whether automatic recovery made the move `intent` records. A store that
-/// cannot say counts as yes: recovery keeps its own prompt's delivery, and
-/// the turn is better continued once than twice.
-async fn recovery_made(state: &ServiceState, intent: &AgentRuntimeTransitionIntentV1) -> bool {
+/// Whether an automatic-recovery attempt that has not stopped made the move
+/// `intent` records: that attempt sends its own continuation once the target
+/// is ready. A stopped one sends nothing more, so the commit tells the
+/// session. A store that cannot say counts as yes: recovery keeps its own
+/// prompt's delivery, and the turn is better continued once than twice.
+async fn recovery_continues(state: &ServiceState, intent: &AgentRuntimeTransitionIntentV1) -> bool {
     match state
         .store
         .agent_recovery_attempts(&intent.source.agent_id)
         .await
     {
-        Ok(attempts) => attempts
-            .iter()
-            .any(|attempt| attempt.owns_runtime_operation(&intent.operation_id)),
+        Ok(attempts) => attempts.iter().any(|attempt| {
+            attempt.stopped().is_none() && attempt.owns_runtime_operation(&intent.operation_id)
+        }),
         Err(error) => {
             eprintln!(
                 "Runtime change {} does not tell its new session to continue its stopped turn: \

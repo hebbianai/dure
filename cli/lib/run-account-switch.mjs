@@ -236,7 +236,7 @@ export async function collectRunAccountSwitch({
   // local Hmux can show that exit.
   if (target !== "terminal" || backend.profile.transport?.kind !== "local" ||
       !await nativeTargetExited({ receipt, command: native.command, run: native.run })) {
-    return { ...completed, ...landedTurnFailure(undone, receipt) };
+    return { ...completed, ...landedTurnFailure(undone, receipt, { agentId: run.agentId, backend }) };
   }
   // A restarted target was not told to continue, so the command that does
   // is named as before.

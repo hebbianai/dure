@@ -78,15 +78,16 @@ export async function readLastTurnFailure({ agentId, interactionProfile, observa
   }
 }
 
-/** The `lastTurnFailure` of a switch that landed, as part of its report:
- * `{ reason, continued: true }` when the receipt names the turn the backend
- * told the new session to continue, with the command read before (`undone`)
- * for a session that does not go on; else `undone`. */
-export function landedTurnFailure(undone, receipt) {
+/** The `lastTurnFailure` of a switch of `agentId` on `backend` that landed,
+ * as part of its report: `{ reason, continued: true, continueWith }` when the
+ * receipt names the turn the backend told the new session to continue, the
+ * command for a session that does not go on; else what was read before
+ * (`undone`). */
+export function landedTurnFailure(undone, receipt, { agentId, backend }) {
   const reason = receipt?.continuesTurnStoppedBy;
-  if (typeof reason !== "string") return undone;
-  const { continueWith } = undone?.lastTurnFailure ?? {};
-  return { lastTurnFailure: { reason, continued: true, ...(continueWith ? { continueWith } : {}) } };
+  return typeof reason === "string"
+    ? { lastTurnFailure: { reason, continued: true, ...continueWith(reason, agentId, backend) } }
+    : undone;
 }
 
 /** Text lines for a switch of an Agent whose last turn failed: whether the

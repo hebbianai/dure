@@ -132,26 +132,53 @@ async fn only_a_move_to_an_account_that_can_go_on_continues_a_turn() {
 }
 
 /// Automatic recovery's own move continues the turn through recovery's
-/// prompt, so its commit sends none. When that move could not start and a
-/// person replaces it with a move to another account, recovery no longer
-/// sends one, and the person's move tells its new session.
+/// prompt, so its commit sends none; a move whose attempt stopped before it
+/// committed gets nothing more from recovery, so its commit tells the
+/// session. When recovery's move could not start and a person replaces it
+/// with a move to another account, the person's move tells its new session.
 #[tokio::test]
 async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_session() {
-    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
-    let deliverer = FakePromptDeliverer::new([]);
-    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
-    write_restart_inspection(&mut state, "claude", settled_on("rate_limit"), false, None);
-    let attempt = recovery_attempt_id(&state).await;
-    let switch = switch_to(AgentInteractionProfileV1::NativeCli);
-    let _ = agent_runtime_transition_apply::apply(&state, &attempt, switch.clone()).await;
-    let admitted = active_switch(&state).await.unwrap();
-    assert_eq!(
-        admitted.intent.continues_turn_stopped_by,
-        Some(AgentTurnFailureReasonV1::RateLimit)
-    );
-    let (told, receipt) = commit(&state, &deliverer, &attempt, switch).await;
-    assert_eq!(receipt["continuesTurnStoppedBy"], "rate_limit", "{receipt}");
-    assert!(told.is_empty(), "recovery's own prompt continues its move");
+    for (case, attempt_stops, tells) in [
+        ("recovery still runs", false, 0),
+        ("recovery stopped before the commit", true, 1),
+    ] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), "claude").await;
+        let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Fail(
+            workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START,
+            true,
+        )]);
+        state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+        write_restart_inspection(&mut state, "claude", settled_on("rate_limit"), false, None);
+        let recovery = recovery_attempt(&state).await;
+        let attempt = recovery.runtime_attempt_id();
+        let switch = switch_to(AgentInteractionProfileV1::NativeCli);
+        let _ = agent_runtime_transition_apply::apply(&state, &attempt, switch.clone()).await;
+        let admitted = active_switch(&state).await.unwrap();
+        assert_eq!(
+            admitted.intent.continues_turn_stopped_by,
+            Some(AgentTurnFailureReasonV1::RateLimit),
+            "{case}"
+        );
+        if attempt_stops {
+            state
+                .store
+                .stop_agent_recovery(
+                    recovery.attempt_id(),
+                    &dure_app::AgentRecoveryStopV1::Failed {
+                        code: "fixture_drive_failed".into(),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let (told, receipt) = commit(&state, &deliverer, &attempt, switch).await;
+        assert_eq!(
+            receipt["continuesTurnStoppedBy"], "rate_limit",
+            "{case}: {receipt}"
+        );
+        assert_eq!(told.len(), tells, "{case}");
+    }
 
     let (root, _destination, mut state, launcher) = setup_provider(
         vec![
@@ -168,7 +195,7 @@ async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_
     )]);
     state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
     write_restart_inspection(&mut state, "claude", settled_on("rate_limit"), false, None);
-    let attempt = recovery_attempt_id(&state).await;
+    let attempt = recovery_attempt(&state).await.runtime_attempt_id();
     let _ = agent_runtime_transition_apply::apply(&state, &attempt, switch.clone()).await;
     let admitted = active_switch(&state).await.unwrap();
     assert!(admitted.intent.continues_turn_stopped_by.is_some());
@@ -270,9 +297,9 @@ async fn to_another_account(
     }
 }
 
-/// The runtime attempt of the move recovery prepares for the source's limit,
-/// with recovery on for its two accounts.
-async fn recovery_attempt_id(state: &ServiceState) -> String {
+/// The attempt recovery prepares for the source's limit, with recovery on
+/// for its two accounts.
+async fn recovery_attempt(state: &ServiceState) -> dure_app::AgentRecoveryAttemptV1 {
     let agent_id = AgentIdV1::new("coordinator-1").unwrap();
     let selection = state
         .store
@@ -341,5 +368,4 @@ async fn recovery_attempt_id(state: &ServiceState) -> String {
         .await
         .unwrap()
         .expect("recovery prepares a move")
-        .runtime_attempt_id()
 }
