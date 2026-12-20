@@ -645,8 +645,8 @@ async function sendCommand(args, {
     throw invalidSendArguments("--from cannot label a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
   }
   // An inbox message carries the header as its title and keeps its body
-  // exact; a provider command goes without one.
-  const client = remote ? await callerAsClient(backend, { environment, identify }) : undefined;
+  // exact; a provider command goes without one, and names no sender there.
+  const client = remote && !command ? await callerAsClient(backend, { environment, identify }) : undefined;
   const header = command ? undefined : formatDureSendHeader({
     agentName: client ? `${client.agentId} on client ${client.clientId}`
       : await senderName({ loadRegistry: named ? loadRegistry : () => registry, environment,
@@ -658,9 +658,10 @@ async function sendCommand(args, {
   // Session to its Agent, and keeps the label and replace key apart from it.
   opts.messageSender = { ...(remote ? {} : { session: callerSession(environment) }), label: sender, replaceKey };
   // Once that backend took the message, this computer records that the
-  // sender wrote there, so that its agents' answers may reach the sender.
+  // sender wrote there, so that its agents' answers may reach the sender. A
+  // draft (--no-enter) may never be sent, and introduces nobody.
   const introduced = async () => {
-    if (!client || await introduce({ profileId: backend.profile.id, caller: { agentId: client.agentId } })) return;
+    if (!client || !opts.enter || await introduce({ profileId: backend.profile.id, caller: { agentId: client.agentId } })) return;
     process.stderr.write(`Sent, but this computer's backend didn't record that ${client.agentId} wrote to ` +
       `${backend.profile.id}: answers from there reach it only while consent there has scope any ` +
       "(dure profiles messages).\n");

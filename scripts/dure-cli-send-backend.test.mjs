@@ -362,6 +362,31 @@ describe("dure send to an Agent the app's list places on a remote backend", () =
     expect(c.introduce).not.toHaveBeenCalled();
   });
 
+  it("names the sender to a Chat agent there, and introduces it once its conversation took the message, not for a " +
+    "draft", async () => {
+    const chatty = { id: "agent-chat", name: "chatty", project: "qa", interactionProfile: { schemaVersion: 1,
+      kind: "structured_protocol", backendProfileId: "build-box", interactionSessionId: "claude-chat-conversation" } };
+    const environment = { ...CALLER_ENV, ...scratchHome() };
+    const c = await listedRemote(["chatty", "hello"], { listed: [chatty], environment });
+    expect(c.failures).toEqual([]);
+    expect(c.f.writes()[0].body.input).toBe(`${FROM_CLIENT} hello`);
+    expect(c.introduce).toHaveBeenCalledWith({ profileId: "build-box", caller: { agentId: "agent-coordinator" } });
+
+    const draft = await listedRemote(["chatty", "--no-enter", "hello"], { listed: [chatty], environment });
+    expect(draft.failures).toEqual([]);
+    expect(draft.send.mock.calls[0][2]).toBe(`${FROM_CLIENT} hello`);
+    expect(draft.send.mock.calls[0][3]).toBe(false);
+    expect(draft.introduce).not.toHaveBeenCalled();
+  });
+
+  it("names nobody and introduces nobody for a provider command, which carries no header", async () => {
+    const c = await listedRemote(["worker", "/compact"]);
+    expect(c.failures).toEqual([]);
+    expect(c.send.mock.calls[0][2]).toBe("/compact");
+    expect(c.identify).not.toHaveBeenCalled();
+    expect(c.introduce).not.toHaveBeenCalled();
+  });
+
   it("refuses --replaces, which needs the backend to know the sending Agent", async () => {
     const c = await listedRemote(["worker", "--track", "--replaces", "status", "hello"]);
     expect(c.failures).toEqual(["--replaces needs the backend to know the sending Agent, and build-box does not run it. " +
