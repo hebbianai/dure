@@ -1,5 +1,88 @@
 use super::*;
 
+/// A backend up to v135 could start a failed target again in the same journal
+/// (`agent_runtime.repair`). One that ended before the target answered left the
+/// journal like this.
+#[tokio::test]
+async fn a_journal_an_older_backend_repaired_is_driven_to_its_commit() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (agent_id, provider_id, operation_id) =
+        admit_structured_credential_transition(&state).await;
+    let stop_count = Arc::new(AtomicUsize::new(0));
+    let open_count = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes.register(provider_id, Arc::new(RepairableReplacementRuntime {
+        store: Arc::clone(&state.store),
+        stop_count: Arc::clone(&stop_count),
+        open_count: Arc::clone(&open_count),
+        first_failure_kind: structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+        second_failure_kind: None,
+        succeed_on_retry: true,
+    })).unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    let journal = || async {
+        state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&state, journal().await)
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
+    ));
+
+    let mut repaired = journal().await;
+    let repair = OperationIdV1::new("runtime-repair-1").unwrap();
+    repaired.state = AgentRuntimeTransitionStateV1::SourceStopped;
+    repaired.target_failure = None;
+    repaired.last_repair_operation_id = Some(repair.clone());
+    repaired.journal_revision += 1;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE agent_runtime_transitions SET state = ?2, journal_revision = ?3, \
+         record_json = ?4 WHERE operation_id = ?1",
+    )
+    .bind(operation_id.as_str())
+    .bind(repaired.state.as_str())
+    .bind(repaired.journal_revision)
+    .bind(serde_json::to_string(&repaired).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let stored = journal().await;
+    assert_eq!(stored, repaired);
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&state, stored)
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
+    ));
+    let committed = journal().await;
+    assert_eq!(committed.last_repair_operation_id, Some(repair));
+    let selected = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        selected.execution_profile,
+        committed.intent.target_execution_profile
+    );
+    assert_eq!(stop_count.load(Ordering::SeqCst), 1);
+    assert_eq!(open_count.load(Ordering::SeqCst), 2);
+}
+
 #[tokio::test]
 async fn explicit_transition_replaces_an_unchanged_failed_target() {
     explicit_transition_replaces_failed_target(false).await;

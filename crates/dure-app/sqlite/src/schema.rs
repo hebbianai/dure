@@ -870,8 +870,8 @@ CREATE TABLE IF NOT EXISTS agent_checkpoint_receipts (
 /// The checkpoint texts and their receipts, which no operation reads or writes
 /// any more (#2833). Agents' bindings stay.
 const DROP_AGENT_CHECKPOINTS: [&str; 2] = [
-    "DROP TABLE agent_checkpoint_receipts",
-    "DROP TABLE agent_checkpoints",
+    "DROP TABLE IF EXISTS agent_checkpoint_receipts",
+    "DROP TABLE IF EXISTS agent_checkpoints",
 ];
 
 const CREATE_CLIENT_VIEW_AUTHORITIES: &str = r#"

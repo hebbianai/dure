@@ -24,6 +24,7 @@ mod checkout_handoff;
 mod deferred;
 mod idle_candidates;
 mod in_place;
+mod older_repairs;
 mod queued_input;
 mod recorded_session_agents;
 mod request_replay;

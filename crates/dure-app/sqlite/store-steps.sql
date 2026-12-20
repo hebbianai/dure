@@ -2384,5 +2384,5 @@ CREATE TABLE IF NOT EXISTS remote_manager_choices (
 );
 
 -- step 88 -> 89 (oldest reader 53, oldest writer 53)
-DROP TABLE agent_checkpoint_receipts;
-DROP TABLE agent_checkpoints;
+DROP TABLE IF EXISTS agent_checkpoint_receipts;
+DROP TABLE IF EXISTS agent_checkpoints;

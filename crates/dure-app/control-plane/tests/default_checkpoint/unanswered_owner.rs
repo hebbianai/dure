@@ -345,7 +345,7 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
     let refused = backend_request(
         root,
         &successor,
-        "agent_runtime.inspect",
+        "agent_checkpoint.binding.ensure",
         &[],
         json!({ "schemaVersion": 1 }),
     );

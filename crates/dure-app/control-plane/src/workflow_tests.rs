@@ -3641,7 +3641,7 @@ async fn a_busy_backend_can_still_be_stopped_and_one_without_authority_says_whos
     assert!(admit("backend.shutdown").is_ok());
     drop(busy);
     assert_eq!(
-        admit("agent_runtime.inspect").unwrap_err().code,
+        admit("agent_checkpoint.binding.ensure").unwrap_err().code,
         "recovering"
     );
 }
