@@ -135,10 +135,14 @@ describe("TeamAgentNow", () => {
 		expect(showWork()).toBeNull();
 	});
 
-	it("says the session ended", () => {
+	it("says the session ended, and never calls one it can't reach ended", () => {
 		runsHere("exited");
 		shows();
-		expect(line()).toBe(t("agents.chat.lifecycle.session_exited"));
+		expect(line()).toBe(t("common.exited"));
+		cleanup();
+		runsHere("unknown");
+		shows();
+		expect(line()).toBe(t("agents.status.unknown"));
 	});
 
 	it("shows nothing while the agent rests, or for a person", () => {
@@ -155,5 +159,12 @@ describe("TeamAgentNow", () => {
 		cleanup();
 		shows({ ...helper, state: "needs_owner" });
 		expect(line()).toBe(t("agents.status.approvalRequired"));
+		cleanup();
+		shows({ ...helper, state: "offline" });
+		expect(line()).toBe(t("common.exited"));
+		// A workspace that says nothing of it has not said it can't be reached.
+		cleanup();
+		shows(helper);
+		expect(line()).toBeNull();
 	});
 });
