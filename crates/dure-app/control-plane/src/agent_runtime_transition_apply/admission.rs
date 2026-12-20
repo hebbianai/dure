@@ -293,7 +293,8 @@ pub(super) async fn load_or_admit_with_activation(
             && activation.may_end_scheduled_prompts()
             && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli;
         let mut pending_scheduled_prompts = None;
-        // Why the source's turn stopped, where it settled on a failure.
+        // Why the source's turn stopped, where it settled on a failure: as
+        // a terminal source's Host or a Chat source's conversation says.
         let mut stopped_turn = None;
         let (source_authority, provider_conversation_ref) = match source_authority {
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
@@ -412,11 +413,11 @@ pub(super) async fn load_or_admit_with_activation(
                 if body.only_if_ended && !source_already_stopped {
                     return Err(source_not_ended());
                 }
-                if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority
-                    && !source_already_stopped
-                    && body.source_stop_policy.requires_idle()
-                {
-                    refuse_busy_structured_source(state, &source, binding).await?;
+                if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority {
+                    if !source_already_stopped && body.source_stop_policy.requires_idle() {
+                        refuse_busy_structured_source(state, &source, binding).await?;
+                    }
+                    stopped_turn = chat_stopped_turn(state, binding).await;
                 }
                 // A Chat's host doesn't report scheduled prompts at all.
                 if activation.scheduled_work_holds() && !source_already_stopped {
@@ -744,4 +745,25 @@ async fn validate_replay_source_fences(
         }
     }
     Ok((direct_revision, direct_operation))
+}
+
+/// Why a Chat conversation's last turn stopped, as its timeline keeps it
+/// until a later turn: also while its runtime is stopped. A store that cannot
+/// say gives nothing, so the switch goes on untold and its person is shown
+/// the command that continues the turn.
+async fn chat_stopped_turn(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> Option<dure_app::AgentTurnFailureReasonV1> {
+    match crate::agent_conversation_outcome::read_tail(&state.store, binding, 1).await {
+        Ok(page) => page?.latest_failure.map(|failure| failure.reason),
+        Err(error) => {
+            eprintln!(
+                "Agent {} switches without knowing why its last turn stopped: its \
+                 conversation could not be read ({error})",
+                binding.agent_id.as_str()
+            );
+            None
+        }
+    }
 }

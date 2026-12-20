@@ -1561,6 +1561,24 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
         expect(mocks.chatResend).not.toHaveBeenCalled();
     });
 
+	it("offers no resend once the switch tells the new conversation to continue the stopped turn", async () => {
+		const id = "handoff-continues";
+		const continues = switchCredentialMock().mockResolvedValue({
+			kind: "completed",
+			conversationId: null,
+			runtime: { continuesTurnStoppedBy: "usage_limit" },
+		} as AgentCredentialTransitionResult);
+		renderPinned(continues, id);
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
+		await act(async () => { await invokePaneAction(`agent:${id}`, "handoff"); });
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff"));
+		expect(continues).toHaveBeenCalledExactlyOnceWith(id, "acc-b");
+		expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("resend_last_message");
+		expect((mocks.chatProps?.recovery as { handedOff?: object } | undefined)?.handedOff).toMatchObject({ toName: "work" });
+		expect(resendFromSurface()).toBeUndefined();
+		expect(mocks.chatResend).not.toHaveBeenCalled();
+	});
+
 	it.each(["gui", "cli"])("awaits the retained failed message through the shared resend handler (%s)", async (surface) => {
 		const id = `resend-awaited-${surface}`;
 		renderPinned(switchCredentialMock(), id);

@@ -583,6 +583,90 @@ async fn an_agent_on_another_account_is_past_the_limit_that_stopped_it() {
     }
 }
 
+/// A person who moves a Chat agent its limit stopped to another account has
+/// it continue there, unasked (#2790): the commit queues one input of Dure's,
+/// which starts the turn once the new runtime is idle. A move recovery makes
+/// is continued by recovery's own resend alone.
+#[tokio::test]
+async fn a_persons_switch_continues_the_chat_turn_its_limit_stopped() {
+    for by_recovery in [false, true] {
+        let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
+        let policy = state
+            .store
+            .provider_recovery_policy(&ProviderIdV1::new("codex").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let key = if by_recovery {
+            state
+                .store
+                .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
+                .await
+                .unwrap()
+                .and_then(AgentRecoveryAttemptV1::into_conversation)
+                .unwrap()
+                .attempt_id
+        } else {
+            "a-person-switches".into()
+        };
+        let receipt = agent_runtime_transition_apply::apply(
+            &state,
+            &key,
+            agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+                target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+                expected_source_revision: Some(1),
+                expected_operation_id: None,
+                source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+                only_if_ended: false,
+                share_conversations: false,
+                target_execution_profile: Some(policy.accounts[0].execution_profile()),
+                target_launch_selection: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&receipt).unwrap()["continuesTurnStoppedBy"],
+            "usage_limit",
+            "{by_recovery}"
+        );
+        let binding = state
+            .store
+            .agent_interaction_for_agent(&agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let queued = state
+            .store
+            .read_queued_agent_turns(&binding.interaction_session_id, 0)
+            .await
+            .unwrap()
+            .inputs;
+        if by_recovery {
+            assert!(queued.is_empty(), "{queued:?}");
+            continue;
+        }
+        assert_eq!(queued.len(), 1, "{queued:?}");
+        // The continuation loop's step for the Agent starts it.
+        crate::agent_conversation::continuation::advance(&state, &agent_id, None)
+            .await
+            .unwrap();
+        let inputs = runtime.commands.inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].runtime.runtime_generation, "recovery-target");
+        assert_eq!(
+            inputs[0].input,
+            format!(
+                "Your previous turn stopped at a usage limit. Dure moved this conversation to \
+                 another account, as requested; continue where you left off. {}",
+                crate::agent_recovery::ACCOUNT_MOVE_ENDED
+            )
+        );
+    }
+}
+
 #[tokio::test]
 async fn duplicate_recovery_requests_share_the_runtime_and_turn_effects() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
@@ -1750,6 +1834,109 @@ async fn recovery_skips_a_login_its_provider_reports_signed_out() {
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
     assert_eq!(selected_reference(&state, &agent_id).await, "working");
+}
+
+/// Before the reset recovery waits for, Claude runs a turn of its own to
+/// read what its background work returned, and the same limit refuses it
+/// too (#2790). That newer stop is where the conversation stopped: the same
+/// step gives it an attempt of its own, which continues it after its reset.
+#[tokio::test]
+async fn a_turn_claude_ran_on_its_own_that_the_limit_refused_is_continued_after_its_reset() {
+    let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset_at_ms)).await;
+    let hold = crate::agent_recovery::advance(&state, &agent_id).await;
+    assert!(
+        matches!(
+            hold,
+            Ok(crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_))
+        ),
+        "{hold:?}"
+    );
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let own_turn = |id: &str, body| dure_app::AgentTimelineMutationV1::Append {
+        item: dure_app::AgentTimelineItemDraftV1 {
+            item_id: dure_app::AgentTimelineItemIdV1::new(id).unwrap(),
+            turn_id: None,
+            client_message_id: Some(
+                dure_app::AgentClientMessageIdV1::new("provider-turn-result-2").unwrap(),
+            ),
+            provider_message_id: None,
+            body,
+            created_at_ms: now_ms().unwrap(),
+        },
+    };
+    let own_reset_at_ms = reset_at_ms + 60 * 60 * 1000;
+    state
+        .agent_conversations
+        .service()
+        .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: binding.runtime.clone(),
+                sequence: 2,
+            },
+            source_fingerprint: "own-turn-fixture".into(),
+            recorded_at_ms: now_ms().unwrap(),
+            mutations: vec![
+                own_turn(
+                    "own-turn-reset",
+                    dure_app::AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: "provider.claude".into(),
+                        kind: dure_app::AGENT_USAGE_LIMIT_RESET_EVIDENCE_KIND_V1.into(),
+                        value: json!({ "resetsAtMs": own_reset_at_ms }),
+                    },
+                ),
+                own_turn(
+                    "own-turn-failure",
+                    dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                        state: dure_app::AgentTimelineLifecycleStateV1::TurnFailed,
+                        detail: Some("usage_limit".into()),
+                    },
+                ),
+            ],
+        })
+        .await
+        .unwrap();
+
+    let hold = crate::agent_recovery::advance(&state, &agent_id).await;
+    let attempts = state
+        .store
+        .agent_recovery_attempts(&agent_id)
+        .await
+        .unwrap();
+    let [prompts, continues] = attempts.as_slice() else {
+        panic!("{attempts:?}");
+    };
+    assert_eq!(
+        prompts.stopped(),
+        Some(&dure_app::AgentRecoveryStopV1::Superseded)
+    );
+    let continues = continues.clone().into_conversation().unwrap();
+    assert_eq!(continues.stopped, None);
+    assert_eq!(continues.failure.item_id.as_str(), "own-turn-failure");
+    assert_eq!(
+        continues.input,
+        "Your previous turn stopped at a usage limit. Continue where you left off."
+    );
+    let resume_at_ms = continues.resume_at_ms.unwrap();
+    assert!(
+        (own_reset_at_ms + 60_000..=own_reset_at_ms + 180_000).contains(&resume_at_ms),
+        "{resume_at_ms} vs {own_reset_at_ms}"
+    );
+    assert_eq!(
+        hold,
+        Ok(crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(
+            resume_at_ms
+        ))
+    );
+    assert!(runtime.commands.inputs.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

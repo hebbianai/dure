@@ -3096,6 +3096,75 @@ async fn a_reported_reset_resends_once_on_the_same_account_and_never_waits_twice
 }
 
 #[tokio::test]
+async fn a_turn_claude_ran_on_its_own_that_the_limit_refused_is_told_to_continue() {
+    // A prompt's turn fails at the limit and its attempt waits for the
+    // reset. Before then, Claude's own turn, reading what its background
+    // work returned, is refused too, with nothing of its own to send again
+    // (#2790).
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("own-turn.sqlite");
+    let input = start_turn().client_message_id;
+    let store = initialized_with(
+        &path,
+        continue_policy(),
+        vec![
+            reset_evidence(1, input.as_str(), 10_000),
+            limit_failure(2, input.as_str()),
+        ],
+    )
+    .await;
+    let prompts = prepare(&store).await;
+    let own = "provider-turn-result-1";
+    store
+        .apply_agent_provider_event(&provider_event(
+            2,
+            vec![reset_evidence(3, own, 20_000), limit_failure(4, own)],
+        ))
+        .await
+        .unwrap();
+
+    // The prompt's attempt is resumed, but its turn is not sent: its failure
+    // is no longer where the conversation stopped, so the control plane
+    // stops it as superseded.
+    assert_eq!(prepare(&store).await, prompts);
+    assert!(
+        store
+            .prepare_agent_recovery_turn(&prompts.attempt_id, prompts.resume_at_ms.unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store
+        .stop_agent_recovery(&prompts.attempt_id, &AgentRecoveryStopV1::Superseded)
+        .await
+        .unwrap();
+    // The newer stop is where the conversation stopped: it continues from
+    // there, after its own reset.
+    let continued = prepare(&store).await;
+    assert_ne!(continued.attempt_id, prompts.attempt_id);
+    assert_eq!(
+        continued.input,
+        "Your previous turn stopped at a usage limit. Continue where you left off."
+    );
+    assert!(!continued.is_goal_continuation);
+    assert_eq!(continued.target, None);
+    assert_eq!(continued.stopped, None);
+    let resume_at_ms = continued.resume_at_ms.unwrap();
+    assert!((80_000..=200_000).contains(&resume_at_ms), "{resume_at_ms}");
+    let sent = store
+        .prepare_agent_recovery_turn(&continued.attempt_id, resume_at_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.intent.input, continued.input);
+    assert_eq!(
+        sent.intent.runtime,
+        runtime(1),
+        "the same account continues"
+    );
+}
+
+#[tokio::test]
 async fn a_limit_without_a_reported_reset_or_the_switch_off_stops_as_exhausted() {
     for (policy, with_reset) in [
         (continue_policy(), false),

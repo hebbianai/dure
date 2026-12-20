@@ -489,10 +489,10 @@ pub struct AgentRuntimeTransitionIntentV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_scheduled_prompts: Option<Vec<AgentRuntimeScheduledPromptV1>>,
     /// Present when the source's turn had stopped at its account's limit or
-    /// expired sign-in and this restart moves its terminal conversation to
-    /// another account: why the turn stopped. The target continues it, told
-    /// by the commit or, for a move automatic recovery made, by recovery's
-    /// own prompt (#2790).
+    /// expired sign-in and this restart moves its conversation, in a terminal
+    /// session or a Chat, to another account: why the turn stopped. The
+    /// target continues it, told by the commit or, for a move automatic
+    /// recovery made, by recovery's own prompt (#2790).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_turn_stopped_by: Option<AgentTurnFailureReasonV1>,
     pub requested_at_ms: i64,
@@ -1771,11 +1771,12 @@ mod tests {
         }
     }
 
-    /// Only a requested move of a terminal session to another account
-    /// continues the turn its account stopped, and only a turn another
-    /// account can continue (#2790); every other intent keeps its old shape.
+    /// A requested move to another account continues the turn its account
+    /// stopped, from and into a terminal session or a Chat, and only a turn
+    /// another account can continue (#2790); every other intent keeps its old
+    /// shape.
     #[test]
-    fn only_a_terminal_move_to_another_account_continues_a_turn_its_account_stopped() {
+    fn a_move_to_another_account_continues_a_turn_its_account_stopped() {
         let mut moved = intent();
         moved.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
         moved.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
@@ -1788,20 +1789,36 @@ mod tests {
                 .get("continuesTurnStoppedBy")
                 .is_none()
         );
-        for reason in [
-            AgentTurnFailureReasonV1::UsageLimit,
-            AgentTurnFailureReasonV1::RateLimit,
-            AgentTurnFailureReasonV1::AuthenticationFailed,
+        let mut from_chat = moved.clone();
+        from_chat.source.interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+        from_chat.source_authority = structured_authority();
+        for (source, target) in [
+            (&moved, AgentInteractionProfileV1::NativeCli),
+            (&moved, AgentInteractionProfileV1::StructuredProtocol),
+            (&from_chat, AgentInteractionProfileV1::StructuredProtocol),
+            (&from_chat, AgentInteractionProfileV1::NativeCli),
         ] {
-            let continued = moved.clone().continuing_turn_stopped_by(Some(reason));
-            assert_eq!(continued.continues_turn_stopped_by, Some(reason));
-            continued.validate().unwrap();
-            let encoded = serde_json::to_value(&continued).unwrap();
-            assert_eq!(encoded["continuesTurnStoppedBy"], reason.as_token());
-            assert_eq!(
-                serde_json::from_value::<AgentRuntimeTransitionIntentV1>(encoded).unwrap(),
-                continued
-            );
+            let mut kinds = source.clone();
+            kinds.target_interaction_profile = target;
+            for reason in [
+                AgentTurnFailureReasonV1::UsageLimit,
+                AgentTurnFailureReasonV1::RateLimit,
+                AgentTurnFailureReasonV1::AuthenticationFailed,
+            ] {
+                let continued = kinds.clone().continuing_turn_stopped_by(Some(reason));
+                assert_eq!(
+                    continued.continues_turn_stopped_by,
+                    Some(reason),
+                    "{target:?}"
+                );
+                continued.validate().unwrap();
+                let encoded = serde_json::to_value(&continued).unwrap();
+                assert_eq!(encoded["continuesTurnStoppedBy"], reason.as_token());
+                assert_eq!(
+                    serde_json::from_value::<AgentRuntimeTransitionIntentV1>(encoded).unwrap(),
+                    continued
+                );
+            }
         }
 
         // A renewed login of the same account is not a move.
@@ -1810,60 +1827,47 @@ mod tests {
             reference_id: "account-work".into(),
             credential_generation: Some("credential-v2".into()),
         };
-        let mut to_chat = moved.clone();
-        to_chat.target_interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
         let mut observed = moved.clone();
         observed.source_stop_policy = AgentRuntimeSourceStopPolicyV1::PreserveObserved {
             runtime_revision: 3,
             observed_through_output_seq: 9,
         };
         // The policy drops each when the intent is made. A stored one that
-        // carries the field anyway stays readable unless its shape is wrong,
-        // so a later change to the policy never hides a recorded switch.
-        for (case, other, reason, shape_wrong) in [
+        // carries the field anyway stays readable, so a later change to the
+        // policy never hides a recorded switch; only a project move has the
+        // wrong shape (agent_runtime_transition_tests::workspace_move).
+        for (case, other, reason) in [
             (
                 "full context",
                 moved.clone(),
                 AgentTurnFailureReasonV1::ContextWindowExceeded,
-                false,
             ),
             (
                 "provider error",
                 moved,
                 AgentTurnFailureReasonV1::ProviderError,
-                false,
             ),
             (
                 "renewed login",
                 renewed,
                 AgentTurnFailureReasonV1::RateLimit,
-                false,
             ),
             (
                 "observed stop",
                 observed,
                 AgentTurnFailureReasonV1::RateLimit,
-                false,
-            ),
-            (
-                "to chat",
-                to_chat,
-                AgentTurnFailureReasonV1::RateLimit,
-                true,
             ),
         ] {
             let mut forced = other.clone().continuing_turn_stopped_by(Some(reason));
             assert_eq!(forced.continues_turn_stopped_by, None, "{case}");
             forced.continues_turn_stopped_by = Some(reason);
-            assert_eq!(forced.validate().is_err(), shape_wrong, "{case}");
-            if !shape_wrong {
-                let stored = serde_json::to_value(&forced).unwrap();
-                assert_eq!(
-                    serde_json::from_value::<AgentRuntimeTransitionIntentV1>(stored).unwrap(),
-                    forced,
-                    "{case}"
-                );
-            }
+            forced.validate().unwrap();
+            let stored = serde_json::to_value(&forced).unwrap();
+            assert_eq!(
+                serde_json::from_value::<AgentRuntimeTransitionIntentV1>(stored).unwrap(),
+                forced,
+                "{case}"
+            );
         }
     }
 

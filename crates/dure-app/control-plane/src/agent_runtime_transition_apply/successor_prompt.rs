@@ -1,19 +1,22 @@
-//! The one prompt a restarted Terminal conversation starts with when its
-//! change recorded something the new session must know: that its account
-//! had stopped its turn, which it continues on the new one
-//! (`continues_turn_stopped_by`, #2790), or which of its provider's scheduled
-//! prompts carried over (`scheduled_prompts_notice`). It also says how that
-//! prompt reaches the new session. A move automatic recovery made is not told
-//! to continue here: recovery's own prompt does that once the target is ready
+//! What a restarted conversation is told first when its change recorded
+//! something the new session must know: that its account had stopped its
+//! turn, which it continues on the new one (`continues_turn_stopped_by`,
+//! #2790), or which of its provider's scheduled prompts carried over
+//! (`scheduled_prompts_notice`). It also says how that reaches the new
+//! session. A move automatic recovery made is not told to continue here:
+//! recovery's own prompt does that once the target is ready
 //! ([`crate::agent_recovery`]).
 //!
-//! The launch never carries it: Claude takes no prompt on its command line
-//! (#865), and a launch refused for its prompt would come after the source
-//! had already stopped (#2431). It is sent once, right after the change
-//! commits, as the new session's first prompt, through the path a spawn's
-//! brief takes. The Host writes it once the provider reports that it can
-//! take input, or holds it and writes it then. When the Host certainly wrote
-//! nothing and holds nothing, the notice is left as a Message in the
+//! A Chat takes it as Dure's own input, as it takes a child's result: queued
+//! input its conversation starts a turn with once its new runtime is idle.
+//!
+//! A terminal launch never carries it: Claude takes no prompt on its command
+//! line (#865), and a launch refused for its prompt would come after the
+//! source had already stopped (#2431). It is sent once, right after the
+//! change commits, as the new session's first prompt, through the path a
+//! spawn's brief takes. The Host writes it once the provider reports that it
+//! can take input, or holds it and writes it then. When the Host certainly
+//! wrote nothing and holds nothing, the notice is left as a Message in the
 //! session's inbox ([`crate::agent_inbox`]), which wakes the session to read
 //! it. The commit moved the Agent's inbox to that session, so the Message
 //! reaches it.
@@ -29,12 +32,13 @@ use super::ServiceState;
 use super::native::target_attempt_operation_id;
 use super::source_background_work::scheduled_prompts_notice;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
-use crate::agent_recovery::{NATIVE_MOVE_ENDED, turn_stopped_by};
+use crate::agent_recovery::ACCOUNT_MOVE_ENDED;
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 
-/// What the new session is told, as one prompt or one Message.
+/// What the new session or Chat is told: one prompt, or one Message.
 struct SuccessorNotice {
-    /// The Message's title, should the Host take no prompt.
+    /// The Message's title, should a terminal's Host take no prompt; a Chat
+    /// takes the text alone.
     title: &'static str,
     text: String,
 }
@@ -76,12 +80,12 @@ fn successor_notice(
 fn stopped_turn_notice(reason: AgentTurnFailureReasonV1) -> String {
     format!(
         "{} Dure moved this conversation to another account, as requested; continue where you \
-        left off. {NATIVE_MOVE_ENDED}",
-        turn_stopped_by(reason.account_recovery_cause()),
+        left off. {ACCOUNT_MOVE_ENDED}",
+        dure_app::turn_stopped_by(reason.account_recovery_cause()),
     )
 }
 
-/// Tells the Terminal session that `committed` started what its change
+/// Tells the session or Chat that `committed` started what its change
 /// recorded for it; nothing when it recorded nothing.
 pub(super) async fn tell_committed_target(
     state: &ServiceState,
@@ -89,23 +93,42 @@ pub(super) async fn tell_committed_target(
 ) {
     let recovery_continues = committed.intent.continues_turn_stopped_by.is_some()
         && recovery_continues(state, &committed.intent).await;
-    let (Some(notice), Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority })) = (
+    let (Some(notice), Some(target)) = (
         successor_notice(&committed.intent, recovery_continues),
         committed.target_authority.as_ref(),
     ) else {
         return;
     };
-    send_successor_prompt(
-        state,
-        notice,
-        &authority.binding.runtime_kind_id,
-        &WorkflowSessionGenerationV1::from_checkpoint_authority(
-            authority,
-            &committed.intent.source.provider_id,
-        ),
-        target_attempt_operation_id(committed),
-    )
-    .await;
+    let operation_id = target_attempt_operation_id(committed);
+    match target {
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+            send_successor_prompt(
+                state,
+                notice,
+                &authority.binding.runtime_kind_id,
+                &WorkflowSessionGenerationV1::from_checkpoint_authority(
+                    authority,
+                    &committed.intent.source.provider_id,
+                ),
+                operation_id,
+            )
+            .await;
+        }
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            let title = notice.title;
+            if let Err(error) = AgentInbox::Conversation(binding.clone())
+                .deliver(state, inbox_message(notice, operation_id))
+                .await
+            {
+                eprintln!(
+                    "Runtime change {} could not tell its new conversation {} \"{title}\": {}",
+                    operation_id.as_str(),
+                    binding.interaction_session_id.as_str(),
+                    error.code,
+                );
+            }
+        }
+    }
 }
 
 /// Whether an automatic-recovery attempt that has not stopped made the move
@@ -162,17 +185,7 @@ async fn send_successor_prompt(
         "not_sent".to_owned()
     } else {
         match AgentInbox::Session(session.clone())
-            .deliver(
-                state,
-                InboxMessage {
-                    ids: inbox_message_ids(operation_id),
-                    title: title.into(),
-                    markdown: notice.text,
-                    from: None,
-                    hearing: Hearing::NextStep,
-                    chat_notice: false,
-                },
-            )
+            .deliver(state, inbox_message(notice, operation_id))
             .await
         {
             Ok(()) => return,
@@ -186,6 +199,18 @@ async fn send_successor_prompt(
         session.session_id,
         host.code,
     );
+}
+
+/// `notice` as Dure's own Message, heard at the recipient's next step.
+fn inbox_message(notice: SuccessorNotice, operation_id: &OperationIdV1) -> InboxMessage {
+    InboxMessage {
+        ids: inbox_message_ids(operation_id),
+        title: notice.title.into(),
+        markdown: notice.text,
+        from: None,
+        hearing: Hearing::NextStep,
+        chat_notice: false,
+    }
 }
 
 /// One Message per target start, so a retried send finds it already opened.
