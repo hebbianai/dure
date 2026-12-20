@@ -57,16 +57,7 @@ export function AppUpdatesSection() {
 				desc={
 					version === undefined
 						? t("common.loading")
-						: version === null
-							? t("settings.general.appUpdates.versionUnavailable")
-							: worktreeRelease
-								? version
-								: t("settings.general.appUpdates.versionOnChannel", {
-										version,
-										channel: beta
-											? t("settings.general.appUpdates.channelBeta")
-											: t("settings.general.appUpdates.channelStable"),
-									})
+						: (version ?? t("settings.general.appUpdates.versionUnavailable"))
 				}
 				align="center"
 			>

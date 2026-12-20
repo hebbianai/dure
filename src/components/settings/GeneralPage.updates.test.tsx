@@ -71,7 +71,7 @@ describe("General app updates", () => {
 			render(<GeneralPage />);
 		});
 		const button = screen.getByRole("button", { name: "Check for updates" });
-		expect(screen.getByText("91.2.3 · Beta")).toBeTruthy();
+		expect(screen.getByText("91.2.3")).toBeTruthy();
 		expect(screen.queryByText("Dure is up to date.")).toBeNull();
 		expect(mocks.check).not.toHaveBeenCalled();
 		await act(async () => {
@@ -228,16 +228,17 @@ describe("General app updates", () => {
 	});
 
 	// Last: the check status it leaves behind is module state.
-	it("turns Beta versions off and on, shows the channel beside the version and checks that feed (#2865)", async () => {
+	it("turns Beta versions off and on and checks the chosen feed each time (#2865)", async () => {
 		await act(async () => {
 			render(<GeneralPage />);
 		});
 		const beta = screen.getByRole("switch", { name: "Get Beta versions" });
 		expect(beta.getAttribute("aria-checked")).toBe("true");
-		expect(screen.getByText("91.2.3 · Beta")).toBeTruthy();
+		// The version stands alone: the build can't know which feed it came from.
+		expect(screen.getByText("91.2.3")).toBeTruthy();
 		expect(
 			screen.getByText(
-				"Every version as soon as it is built. Off: only versions that have proved themselves on Beta; you keep the version you have until Stable reaches it.",
+				"New versions as soon as they're built. Off: only versions proven on Beta; Dure keeps this version until Stable has a newer one.",
 			),
 		).toBeTruthy();
 
@@ -246,14 +247,13 @@ describe("General app updates", () => {
 		});
 		expect(useStore.getState().uiPrefs.appUpdateBeta).toBe(false);
 		expect(beta.getAttribute("aria-checked")).toBe("false");
-		expect(screen.getByText("91.2.3 · Stable")).toBeTruthy();
+		expect(screen.getByText("91.2.3")).toBeTruthy();
 		expect(mocks.check).toHaveBeenLastCalledWith(false);
 
 		await act(async () => {
 			fireEvent.click(beta);
 		});
 		expect(useStore.getState().uiPrefs.appUpdateBeta).toBe(true);
-		expect(screen.getByText("91.2.3 · Beta")).toBeTruthy();
 		expect(mocks.check).toHaveBeenLastCalledWith(true);
 	});
 });
