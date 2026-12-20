@@ -3,16 +3,18 @@
 // writes the marks. ActivityRail only renders what this returns.
 import { useEffect, useState } from "react";
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
-import { useBasicFoldedRailTabs } from "@/components/workspace/useInterfaceMode";
+import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { createScheduleClient } from "@/lib/ipc/dureSchedule";
 import { createSlackConnectorClient } from "@/lib/ipc/slackConnector";
 import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import {
-	GITHUB_PLUGIN_VIEW_KEY,
+	GITHUB_PLUGIN_ID,
 	RAIL_VIEWS,
 	type RailViewId,
 	type RailViewPlace,
+	railView,
+	railViewAvailable,
 	railViewMarksKeptForContent,
 	railViewPlace,
 	withRailViewMark,
@@ -37,23 +39,30 @@ async function hasTagTask(): Promise<boolean> {
 	return false;
 }
 
-/** Asks once, while `asking`, whether a view whose items live on the backend
- * has one. A failed read finds nothing: the view stays in "More". */
-function useFoundOnce(asking: boolean, find: () => Promise<boolean>): boolean {
+/** Asks, while `asking`, whether a view whose items live on the backend has
+ * one: once now, and again each time the window comes back, since items come
+ * while the app runs (a Slack mention, a schedule an agent made). A failed
+ * read finds nothing: the view stays in "More". */
+function useFound(asking: boolean, find: () => Promise<boolean>): boolean {
 	const [found, setFound] = useState(false);
 	useEffect(() => {
 		if (!asking) return;
 		let current = true;
-		Promise.resolve()
-			.then(find)
-			.then(
-				(value) => {
-					if (current && value) setFound(true);
-				},
-				() => undefined,
-			);
+		const ask = () => {
+			Promise.resolve()
+				.then(find)
+				.then(
+					(value) => {
+						if (current && value) setFound(true);
+					},
+					() => undefined,
+				);
+		};
+		ask();
+		window.addEventListener("focus", ask);
 		return () => {
 			current = false;
+			window.removeEventListener("focus", ask);
 		};
 	}, [asking, find]);
 	return found;
@@ -82,17 +91,21 @@ export function useRailViews({
 	waiting: ReadonlySet<RailViewId>;
 }): RailViewsProjection {
 	const marks = useStore((state) => state.uiPrefs.railViews);
-	const folded = useBasicFoldedRailTabs();
+	const mode = useInterfaceMode();
 	const channels = useChannelsTabShown();
-	// Work belongs to the main window, like Next up: it reveals agents into
-	// that window's Spaces. The main window alone keeps views for content.
+	// The main window alone keeps views for content.
 	const main = isMainWindow();
-	const available = (id: RailViewId) =>
-		!folded.has(id) && (id !== "work" || main) && (id !== "channels" || channels);
+	const available = (id: RailViewId) => {
+		const view = railView(id);
+		return (
+			view !== undefined &&
+			railViewAvailable(view, { mode, teamSpace: channels, mainWindow: main })
+		);
+	};
 	const asking = (id: RailViewId) => main && available(id) && !marks[id];
 	const server = useStore((state) => state.sshHosts.length > 0);
-	const schedule = useFoundOnce(asking("automations"), hasSchedule);
-	const task = useFoundOnce(asking("tag"), hasTagTask);
+	const schedule = useFound(asking("automations"), hasSchedule);
+	const task = useFound(asking("tag"), hasTagTask);
 	const content: Partial<Record<RailViewId, boolean>> = {
 		channels,
 		ssh: server,
@@ -119,7 +132,7 @@ export function useRailViews({
 	}, [main, keptForContent]);
 	return {
 		place: (id) => {
-			const view = RAIL_VIEWS.find((entry) => entry.id === id);
+			const view = railView(id);
 			return view
 				? railViewPlace(view.rule, marks[id], {
 						available: available(id),
@@ -130,14 +143,12 @@ export function useRailViews({
 		},
 		// A plugin's own view shows once the person turned the plugin on for
 		// this workspace (PluginRailItem); GitHub needs no turning on.
-		pluginPlace: (contribution) => {
-			const key = pluginSidebarContainerKey(contribution);
-			return railViewPlace(
-				key === GITHUB_PLUGIN_VIEW_KEY ? "more" : "content",
-				marks[key],
+		pluginPlace: (contribution) =>
+			railViewPlace(
+				contribution.plugin.manifest.id === GITHUB_PLUGIN_ID ? "more" : "content",
+				marks[pluginSidebarContainerKey(contribution)],
 				{ available: true, content: true },
-			);
-		},
+			),
 		keep: (key) => markRailView(key, "shown"),
 		hide: (key) => markRailView(key, "hidden"),
 	};

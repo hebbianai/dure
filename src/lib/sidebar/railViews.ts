@@ -1,6 +1,7 @@
 /**
  * The rail's views and the one rule that places each (#2847): on the rail,
- * in "More", or nowhere. The rail and "More" read this list; nothing else
+ * in "More", or nowhere. The rail, "More" and which view a window may show
+ * read this list, with each view's rule and where it can open; nothing else
  * keeps a second one.
  *
  * A rail nobody arranged starts with Work, Spaces, Files and Source Control.
@@ -14,6 +15,7 @@
 
 import { t } from "@/lib/i18n";
 import type { SidebarTab } from "@/lib/sidebar/sidebarTabs";
+import type { InterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 
 /** How a view earns its icon on a rail the person has not changed. */
 type RailViewRule = "start" | "content" | "more";
@@ -22,15 +24,32 @@ interface RailViewDescriptor {
 	readonly id: Exclude<SidebarTab, "plugin">;
 	readonly rule: RailViewRule;
 	readonly label: () => string;
+	/** Basic folds a Pro view away: it opens nowhere, its icon included. */
+	readonly tier?: InterfaceMode;
+	/** Channels opens only while the team space shows (TeamSpaceRoot). */
+	readonly needsTeamSpace?: boolean;
+	/** Work's icon is the main window's, like Next up: it reveals agents into
+	 * that window's Spaces. The view itself opens anywhere something asks. */
+	readonly iconInMainWindowOnly?: boolean;
 }
 
 // Labels are thunks so t() resolves at render time: a module-scope t() call
 // would freeze the boot language.
 export const RAIL_VIEWS = [
-	{ id: "work", rule: "start", label: () => t("work.title") },
+	{
+		id: "work",
+		rule: "start",
+		label: () => t("work.title"),
+		iconInMainWindowOnly: true,
+	},
 	{ id: "spaces", rule: "start", label: () => t("common.space") },
-	// With the first team: the team space shows (TeamSpaceRoot).
-	{ id: "channels", rule: "content", label: () => t("team.title") },
+	// With the first team, which is when the team space shows.
+	{
+		id: "channels",
+		rule: "content",
+		label: () => t("team.title"),
+		needsTeamSpace: true,
+	},
 	// With the first task a Slack mention brought in.
 	{ id: "tag", rule: "content", label: () => t("tag.title") },
 	// The id is the persisted key of the panel that became Sessions.
@@ -40,13 +59,47 @@ export const RAIL_VIEWS = [
 	{ id: "ssh", rule: "content", label: () => "SSH" },
 	// The id is the persisted key of Source Control.
 	{ id: "github", rule: "start", label: () => t("common.sourceControl") },
-	// With the first schedule.
-	{ id: "automations", rule: "content", label: () => t("automations.title") },
+	// With the first schedule. Dure Tag stays in Basic; Automations needs Pro.
+	{
+		id: "automations",
+		rule: "content",
+		label: () => t("automations.title"),
+		tier: "pro",
+	},
 	// Plugins, with the first plugin the person added that has a view.
 	{ id: "extension", rule: "content", label: () => t("common.plugin") },
 ] as const satisfies readonly RailViewDescriptor[];
 
 export type RailViewId = (typeof RAIL_VIEWS)[number]["id"];
+
+/** The view a tab names, if it is one of the list's. */
+export function railView(tab: string): RailViewDescriptor | undefined {
+	return RAIL_VIEWS.find((view) => view.id === tab);
+}
+
+/** What a window offers: its interface mode and whether the team space
+ * shows. */
+export interface RailViewHost {
+	readonly mode: InterfaceMode;
+	readonly teamSpace: boolean;
+}
+
+/** Whether a view can open in this window at all. A window whose saved tab
+ * cannot shows Spaces instead, the saved tab untouched. */
+export function railViewOpens(view: RailViewDescriptor, host: RailViewHost): boolean {
+	return (
+		(view.tier !== "pro" || host.mode === "pro") &&
+		(!view.needsTeamSpace || host.teamSpace)
+	);
+}
+
+/** Whether a view's entry may be offered, on the rail or in "More". */
+export function railViewAvailable(
+	view: RailViewDescriptor,
+	host: RailViewHost & { readonly mainWindow: boolean },
+): boolean {
+	return railViewOpens(view, host) && (!view.iconInMainWindowOnly || host.mainWindow);
+}
 
 /** What the person, or the rail on their behalf, said about one view. Keys
  * are view ids, or a plugin container's key for a plugin's own view. */
@@ -56,8 +109,7 @@ export type RailViewMarks = Readonly<Record<string, RailViewMark>>;
 export type RailViewPlace = "rail" | "more" | "none";
 
 interface RailViewSignals {
-	/** False where the view cannot open at all: Work outside the main
-	 * window, Channels without a team space, a view Basic folds away. */
+	/** railViewAvailable, or true for a plugin's own view. */
 	readonly available: boolean;
 	/** The view has something in it now. */
 	readonly content?: boolean;
@@ -97,11 +149,15 @@ export function withRailViewMark(
 	return { ...marks, [id]: mark };
 }
 
-/** The key of the bundled GitHub plugin's view (pluginSidebarContainerKey).
- * It needs no turning on, so a rail that shows every plugin view the person
- * turned on would show it from the start; it starts in "More" instead. */
-export const GITHUB_PLUGIN_VIEW_KEY = JSON.stringify([
-	"dure.github",
+/** The bundled GitHub plugin. Its view needs no turning on, so a rail that
+ * shows every plugin view the person turned on would show it from the start;
+ * it starts in "More" instead. */
+export const GITHUB_PLUGIN_ID = "dure.github";
+
+/** The key of GitHub's view (pluginSidebarContainerKey), which the rail of an
+ * install from before the marks showed. */
+const GITHUB_PLUGIN_VIEW_KEY = JSON.stringify([
+	GITHUB_PLUGIN_ID,
 	"dure.github.views",
 	"dure.github.issues",
 ]);

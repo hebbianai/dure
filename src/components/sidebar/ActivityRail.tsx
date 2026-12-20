@@ -54,7 +54,11 @@ import {
 	RAIL_ITEM_BASE,
 	railItemSurface,
 } from "@/lib/sidebar/railTone";
-import { RAIL_VIEWS, type RailViewId } from "@/lib/sidebar/railViews";
+import {
+	GITHUB_PLUGIN_ID,
+	RAIL_VIEWS,
+	type RailViewId,
+} from "@/lib/sidebar/railViews";
 import { cn } from "@/lib/utils";
 import {
 	dismissUpdateNotice,
@@ -68,8 +72,8 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
-/** 왼쪽 아이콘 레일 — 항상 고정. 아이콘 클릭으로 오른쪽 패널 내용을 전환하고,
- *  이미 활성인 아이콘을 다시 클릭하면 패널을 접는다 (VS Code 액티비티 바).
+/** The icon rail on the far left. A click on an icon switches the panel
+ *  beside it; a click on the icon already selected folds or unfolds it.
  *
  *  Which views it shows, and in what order, is lib/sidebar/railViews's one
  *  list and rule (#2847); useRailViews feeds it. This file only draws. */
@@ -104,8 +108,8 @@ function PluginRailItem({
 	pluginId: string;
 	children: ReactNode;
 }) {
-	// GitHub is a permanent navigation entry; visibility grants no access.
-	const alwaysVisible = pluginId === "dure.github";
+	// GitHub needs no turning on; visibility grants no access.
+	const alwaysVisible = pluginId === GITHUB_PLUGIN_ID;
 	const focus = useStore((state) => state.focusCtx);
 	const projects = useStore((state) => state.projects);
 	const workspace = useMemo(
@@ -294,8 +298,8 @@ export function ActivityRail({
 	const viewItem = (view: (typeof RAIL_VIEWS)[number]) => {
 		const { id, label } = view;
 		const Icon = RAIL_ICONS[id];
-		// 선택 표시는 접힌 상태에서도 유지한다. aria-pressed는 칩과 같은 뜻으로
-		// "이 탭이 선택돼 있다", aria-expanded는 "그 패널이 지금 보인다".
+		// The chip stays while the sidebar is folded. aria-pressed says what the
+		// chip says, "this tab is selected"; aria-expanded, "its panel shows".
 		const selected = sidebarTab === id;
 		const labelText = label();
 		const counted = railCounts[id];

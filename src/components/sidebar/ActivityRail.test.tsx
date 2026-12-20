@@ -35,11 +35,10 @@ import {
 const backend = vi.hoisted(() => ({
 	schedules: [] as unknown[],
 	tagTasks: [] as unknown[],
+	listSchedules: vi.fn(),
 }));
 vi.mock("@/lib/ipc/dureSchedule", () => ({
-	createScheduleClient: () => ({
-		list: async () => ({ schedules: backend.schedules }),
-	}),
+	createScheduleClient: () => ({ list: backend.listSchedules }),
 }));
 vi.mock("@/lib/ipc/slackConnector", () => ({
 	createSlackConnectorClient: () => ({
@@ -556,6 +555,10 @@ describe("ActivityRail", () => {
 		beforeEach(() => {
 			backend.schedules = [];
 			backend.tagTasks = [];
+			backend.listSchedules.mockReset();
+			backend.listSchedules.mockImplementation(async () => ({
+				schedules: backend.schedules,
+			}));
 			useStore.setState((state) => ({
 				uiPrefs: { ...state.uiPrefs, railViews: {} },
 				sshHosts: [],
@@ -660,6 +663,37 @@ describe("ActivityRail", () => {
 				automations: "shown",
 				tag: "shown",
 			});
+		});
+
+		it("asks again for a first schedule each time the window comes back", async () => {
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			await waitFor(() => expect(backend.listSchedules).toHaveBeenCalledTimes(1));
+			expect(screen.queryByRole("button", { name: t("automations.title") })).toBeNull();
+			backend.schedules = [{ id: "made-by-an-agent" }];
+			act(() => {
+				window.dispatchEvent(new Event("focus"));
+			});
+			expect(
+				await screen.findByRole("button", { name: t("automations.title") }),
+			).toBeTruthy();
+			// Kept now, so the rail stops asking.
+			act(() => {
+				window.dispatchEvent(new Event("focus"));
+			});
+			expect(backend.listSchedules).toHaveBeenCalledTimes(2);
+		});
+
+		it("offers Automations nowhere in Basic, the default, and asks for no schedule", async () => {
+			useStore.setState((state) => ({
+				uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
+			}));
+			backend.schedules = [{ id: "nightly" }];
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const listed = await openMore();
+			expect(listed).not.toContain(t("automations.title"));
+			expect(listed).toContain(t("common.session"));
+			expect(screen.queryByRole("button", { name: t("automations.title") })).toBeNull();
+			expect(backend.listSchedules).not.toHaveBeenCalled();
 		});
 
 		it("adds Plugins with the first plugin the person added that has a view", () => {
