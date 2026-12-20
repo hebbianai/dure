@@ -107,6 +107,11 @@ impl PushActivation {
         }
         Some(activation)
     }
+
+    /// Whether it brings back an answer the person typed, which is nowhere else.
+    fn has_words(&self) -> bool {
+        self.talk.as_ref().is_some_and(|talk| talk.unsent.is_some())
+    }
 }
 
 /// The paired computer `hub` names (`HubEntry::id`), or None.
@@ -681,11 +686,12 @@ pub fn push_alert_actions(
 type ActivationReceiver = Box<dyn Fn(PushActivation) -> bool + Send>;
 
 /// Taps on alerts, between the system and the screen. A tap that launches
-/// the app arrives before the WebView listens, so the latest one waits here;
-/// an earlier unread tap is superseded, as only one agent can be opened.
+/// the app arrives before the WebView listens, so the latest one waits here.
+/// An earlier unread tap is superseded, as only one agent can be opened, but
+/// not one that has the person's words.
 #[derive(Default)]
 pub struct PushActivations {
-    inner: Mutex<(Option<PushActivation>, Option<ActivationReceiver>)>,
+    inner: Mutex<(Vec<PushActivation>, Option<ActivationReceiver>)>,
 }
 
 impl PushActivations {
@@ -699,16 +705,18 @@ impl PushActivations {
             // The screen that listened is gone; the next one reads this tap.
             inner.1 = None;
         }
-        inner.0 = Some(activation);
+        inner.0.retain(PushActivation::has_words);
+        inner.0.push(activation);
     }
 
-    /// The screen listens. A waiting tap is delivered first; a newer screen
-    /// replaces an older one.
+    /// The screen listens. What waits is delivered first, the latest tap last; a
+    /// newer screen replaces an older one.
     fn listen(&self, receiver: ActivationReceiver) {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(waiting) = inner.0.take() {
-            if !receiver(waiting.clone()) {
-                inner.0 = Some(waiting);
+        let mut waiting = std::mem::take(&mut inner.0).into_iter();
+        while let Some(tap) = waiting.next() {
+            if !receiver(tap.clone()) {
+                inner.0 = std::iter::once(tap).chain(waiting).collect();
                 return;
             }
         }
@@ -992,6 +1000,22 @@ mod tests {
         activations.offer(tap("agent-4"));
         activations.listen(screen(&seen, true));
         assert_eq!(*seen.lock().unwrap(), ["agent-2", "agent-3", "agent-4"]);
+        // What the person typed waits too, whatever was tapped after it.
+        let mut typed = tap("agent-5");
+        typed.talk = Some(ActivationTalk {
+            conversation: "cnv-1".into(),
+            unsent: Some(UnsentAnswer {
+                text: "B, please.".into(),
+                client_id: None,
+            }),
+        });
+        activations.listen(screen(&seen, false));
+        for each in [typed, tap("agent-6"), tap("agent-7")] {
+            activations.offer(each);
+        }
+        activations.listen(screen(&seen, false));
+        activations.listen(screen(&seen, true));
+        assert_eq!(seen.lock().unwrap()[3..], ["agent-5", "agent-7"]);
     }
 
     fn approval_alert(owner_check: Option<bool>) -> (PushAlertContext, Option<AlertActions>) {

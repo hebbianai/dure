@@ -55,6 +55,8 @@ function computer(personal = true) {
 		tap: undefined as ((activation: PushActivation) => void) | undefined,
 		/** Whether the list has the conversation yet. */
 		listed: true,
+		/** Whether it answers what is asked of its messages. */
+		answers: true,
 	};
 	native.invoke.mockImplementation(async (command, args) => {
 		const { channel, input } = (args ?? {}) as {
@@ -81,6 +83,7 @@ function computer(personal = true) {
 				state.notify = (notice) => channel?.onmessage?.(notice);
 				return 1;
 			case "hub_personal_query": {
+				if (!state.answers) throw new Error("unreachable");
 				const newest = messages[messages.length - 1];
 				if (input?.query?.read === "timeline")
 					return { result: { answer: { answer: "messages", with: { messages, more: false } } } };
@@ -174,7 +177,11 @@ describe("a conversation with an agent, from home to the answer", () => {
 	});
 
 	const field = () => root.querySelector<HTMLTextAreaElement>(".talk textarea");
-	const tapped = (talk: PushActivation["talk"]): PushActivation => ({ hub: HUB.id, sessionId: "terminal-1", talk });
+	const tapped = (talk: PushActivation["talk"], sessionId = "terminal-1"): PushActivation => ({
+		hub: HUB.id,
+		sessionId,
+		talk,
+	});
 
 	it("opens the conversation a tapped alert's message is in, though home doesn't list it yet", async () => {
 		const kept = computer();
@@ -206,6 +213,48 @@ describe("a conversation with an agent, from home to the answer", () => {
 		field()!.dispatchEvent(new Event("input"));
 		root.querySelector<HTMLButtonElement>(".talk .chat__send")?.click();
 		await vi.waitFor(() => expect(kept.messages[1]).toMatchObject({ body: "Wait.", clientId: "alert-1-9" }));
+	});
+
+	it("keeps an answer given back for a computer it never read, until its conversation opens", async () => {
+		const kept = computer();
+		kept.answers = false;
+		dispose = startApp(root);
+		await vi.waitFor(() => expect(kept.tap).toBeDefined());
+		kept.tap?.(tapped({ conversation: "cnv-1", unsent: { text: "B, please." } }, "terminal-9"));
+		await vi.waitFor(() => expect(root.textContent).toContain(t("notifications.push.open.unavailable")));
+		kept.answers = true;
+		kept.notify?.("changed");
+		await vi.waitFor(() => expect(root.querySelector(".talks__open")).not.toBeNull());
+		root.querySelector<HTMLButtonElement>(".talks__open")?.click();
+		await vi.waitFor(() => expect(field()?.value).toBe("B, please."));
+	});
+
+	it("leaves the chat that is open alone when an answer goes back into another conversation", async () => {
+		const kept = computer();
+		dispose = startApp(root);
+		await vi.waitFor(() => expect(kept.tap).toBeDefined());
+		kept.tap?.(tapped({ conversation: "cnv-1" }));
+		await vi.waitFor(() => expect(field()).not.toBeNull());
+		const open = field();
+		kept.tap?.(tapped({ conversation: "cnv-9", unsent: { text: "B, please." } }, "terminal-9"));
+		await vi.waitFor(() => expect(root.textContent).toContain(t("notifications.push.open.unavailable")));
+		expect(field()).toBe(open);
+		expect(open?.value).toBe("");
+	});
+
+	it("opens what was tapped last, and keeps the words of the tap before", async () => {
+		const kept = computer();
+		kept.listed = false;
+		dispose = startApp(root);
+		await vi.waitFor(() => expect(kept.tap).toBeDefined());
+		kept.listed = true;
+		kept.tap?.(tapped({ conversation: "cnv-1", unsent: { text: "B, please." } }));
+		kept.tap?.({ hub: HUB.id, sessionId: "terminal-1" });
+		await vi.waitFor(() =>
+			expect(native.invoke.mock.calls.map(([command]) => command)).toContain("attach_hub_session"),
+		);
+		expect(root.querySelector(".talk")).toBeNull();
+		expect(JSON.stringify({ ...localStorage })).toContain("B, please.");
 	});
 
 	it("opens the agent where its computer lists no such conversation", async () => {

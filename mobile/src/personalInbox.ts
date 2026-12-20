@@ -79,10 +79,11 @@ export function createPersonalInbox(options: {
 	/** What was kept when the app started, of computers not seen since. */
 	const atStart = new Map(keptLists(options.storage));
 	let shown: string | undefined;
+	let pairedNow: ReadonlySet<string> = new Set();
 
 	function keep(): void {
 		const kept = [...entries].flatMap(([id, entry]): [string, Kept][] => (entry.kept ? [[id, entry.kept]] : []));
-		keepLists(options.storage, new Map(kept));
+		keepLists(options.storage, new Map(kept), pairedNow);
 	}
 
 	function read(id: string, entry: Entry): void {
@@ -176,6 +177,8 @@ export function createPersonalInbox(options: {
 
 	return {
 		observe(paired, listed, failed) {
+			const pairedBefore = pairedNow;
+			pairedNow = new Set(paired.map(({ id }) => id));
 			const serving = new Set<string>();
 			for (const { id, label } of paired) {
 				const hub = listed[id];
@@ -193,7 +196,7 @@ export function createPersonalInbox(options: {
 			}
 			const gone = [...entries].filter(([id]) => !serving.has(id));
 			for (const [id, entry] of gone) leave(id, entry);
-			if (gone.length) keep();
+			if (gone.length || [...pairedBefore].some((id) => !pairedNow.has(id))) keep();
 		},
 		show(hubId) {
 			const before = shown;

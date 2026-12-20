@@ -24,6 +24,9 @@ base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
+# The time an answer typed on an alert may take (`hub_personal.rs`), on the
+# runtime Tauri brings: no new crate is built.
+tokio = { version = "1", features = ["time"] }
 # The system file picker, for one purpose: reading an SSH private key the
 # person already has. A file this app never wrote is a file it must not go
 # looking for, so the picker is the OS's own — it hands back one path the

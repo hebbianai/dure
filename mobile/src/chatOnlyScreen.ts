@@ -8,7 +8,7 @@
  * on one of the first two is `chat.opensChatOnly`.
  */
 
-import { type RecentListRow, recentAgent } from "@/lib/team/recentConversations";
+import { type RecentListRow, recentAgent, recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
@@ -143,7 +143,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     /** An answer typed on an alert was not sent: it goes into the conversation's
      * field. One that is open is made again, to show it. */
     putBack(hubId: string, conversation: string, unsent: Unsent): void {
-      if (kept?.hubId === hubId) letGo();
+      if (kept?.key === recentKey(hubId, conversation)) letGo();
       putBack(localStorage, hubId, conversation, unsent);
     },
     /** This computer told of a change in what agents said to the person. */

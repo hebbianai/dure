@@ -38,6 +38,9 @@ interface AlertTapsApp {
 /** @returns what the app does with each tap. It does nothing once the app is
  * gone, which `screen` says by `undefined`. */
 export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation) => Promise<void> {
+	/** Taps so far. */
+	let taps = 0;
+
 	/** What `find` finds now, or else after one fresh read. `undefined` where the
 	 * person moved on meanwhile, `null` where there is none. */
 	async function look<T>(find: () => T | undefined | Promise<T | undefined>): Promise<T | null | undefined> {
@@ -64,13 +67,15 @@ export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation)
 
 	/**
 	 * The conversation opens as a tap on its row would, with an answer that did
-	 * not get there in its field. The agent opens instead where its computer
-	 * lists no such conversation.
+	 * not get there in its field, unless another alert was tapped meanwhile. The
+	 * agent opens instead where its computer lists no such conversation.
 	 */
 	async function openTalk(activation: PushActivation, talk: NonNullable<PushActivation["talk"]>): Promise<void> {
 		const { hub } = activation;
+		const tap = taps;
 		if (talk.unsent) app.putBack(hub, talk.conversation, talk.unsent);
 		const row = await look(() => app.talk(hub, talk.conversation));
+		if (tap !== taps) return;
 		if (row) app.openTalk(row);
 		else if (row === null) await openAgent(activation);
 	}
@@ -91,6 +96,7 @@ export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation)
 	}
 
 	return async (activation) => {
+		taps += 1;
 		if (activation.answer) await answer(activation, activation.answer);
 		else if (activation.talk) await openTalk(activation, activation.talk);
 		else await openAgent(activation);
