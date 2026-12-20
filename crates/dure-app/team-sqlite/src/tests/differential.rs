@@ -291,7 +291,8 @@ impl Script {
             | Command::MarkRead { conversation, .. }
             | Command::FollowThread { conversation, .. }
             | Command::OpenDm {
-                via: conversation, ..
+                via: Some(conversation),
+                ..
             } => Some(self.member(conversation)),
             _ => None,
         };
@@ -326,7 +327,7 @@ impl Script {
             },
             4..9 => Command::OpenDm {
                 with: self.person(),
-                via: conversation,
+                via: Some(conversation),
             },
             9..14 => Command::Join { conversation },
             14..16 => Command::Leave { conversation },

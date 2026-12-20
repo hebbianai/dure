@@ -1,6 +1,5 @@
-//! The personal workspace over this backend's local operations (#2651): off
-//! until its person turns it on, where they and this backend's agents talk,
-//! and nobody else.
+//! The personal workspace over this backend's local operations (#2651),
+//! where its person and this backend's agents talk, and nobody else.
 
 use dure_team::conversation::{Range, Visibility};
 use dure_team::home::{HomeChange, Origin, TeamOrigin, Turn};
@@ -143,10 +142,12 @@ fn feature_missing(feature: &str) -> Value {
     json!({ "refused": "feature_missing", "why": { "feature": feature } })
 }
 
-/// Off until the person turns it on, and kept so for the next backend. Off
-/// again, nothing reaches it, and what it holds stays for when it is on.
+/// Its switch says only whether the old Channels tab shows (#2651): off,
+/// nothing is written until the workspace is used, and turned off, what it
+/// holds can still be read and written. On, it is founded, and kept so for
+/// the next backend.
 #[tokio::test]
-async fn the_personal_workspace_is_off_until_its_person_turns_it_on() {
+async fn the_switch_says_only_whether_the_channels_tab_shows() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let unhosted = request(&state, "team.status", json!({ "schemaVersion": 1 })).await;
     assert_eq!(refused(unhosted), "team_not_hosted");
@@ -158,19 +159,14 @@ async fn the_personal_workspace_is_off_until_its_person_turns_it_on() {
     assert_eq!(off["personal"]["on"], false, "{off}");
     assert_eq!(off["personal"].get("organizationId"), None, "{off}");
     assert_eq!(off["unsaved"], false);
-    // It says what it offers, on or off: its agents, and no join.
+    // It says what it offers, on or off: its agents, the list, kept
+    // notices, and no join.
     let features = off["personal"]["features"].as_array().unwrap();
-    assert!(features.contains(&json!("agents.v1")), "{off}");
+    for offered in ["agents.v1", "conversations.recent.v1", "kept_notices.v1"] {
+        assert!(features.contains(&json!(offered)), "{off}");
+    }
     assert!(!features.contains(&json!("join.v1")), "{off}");
-    let read = Query::Conversations {
-        after: None,
-        limit: 10,
-    };
-    assert_eq!(
-        refused(query(&state, None, &read).await),
-        "team_personal_off"
-    );
-    // Off, nothing of it is written.
+    // Nothing of it is written while nothing is kept.
     let place = state.home.join("team").join("personal");
     assert!(!place.exists(), "{}", place.display());
 
@@ -185,21 +181,17 @@ async fn the_personal_workspace_is_off_until_its_person_turns_it_on() {
     let kept = status(&state).await;
     assert_eq!(kept["personal"], on["personal"], "the same workspace, on");
 
-    switch(&state, false).await;
-    assert_eq!(
-        refused(query(&state, None, &read).await),
-        "team_personal_off"
-    );
-    assert_eq!(
-        refused(command(&state, None, &post(&conversation, "hi", "c-1")).await),
-        "team_personal_off"
-    );
-    let off = status(&state).await;
+    let off = switch(&state, false).await;
     assert_eq!(off["personal"]["on"], false, "{off}");
-    assert_eq!(off["personal"].get("organizationId"), None, "{off}");
-
-    let again = switch(&state, true).await;
-    assert_eq!(again["personal"]["organizationId"], organization);
+    assert_eq!(off["personal"]["organizationId"], organization, "{off}");
+    let posted = command(&state, None, &post(&conversation, "hi", "c-1"))
+        .await
+        .unwrap();
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    let read = Query::Conversations {
+        after: None,
+        limit: 10,
+    };
     let listed = query(&state, None, &read).await.unwrap();
     let items = &listed["answer"]["with"]["items"];
     assert_eq!(

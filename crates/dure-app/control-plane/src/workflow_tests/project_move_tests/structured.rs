@@ -286,6 +286,40 @@ async fn a_move_refused_for_its_own_login_stops_nothing_and_answers_the_registry
 }
 
 #[tokio::test]
+async fn a_move_whose_source_changed_since_its_preview_is_stale_and_stops_nothing() {
+    let (_root, _destination, state, runtime) = fixture("codex", false, false).await;
+    let plan = preview(&state, "structured-changed-source").await.unwrap()["plan"].clone();
+    // The Chat's account is switched between the move's preview and its
+    // apply, a moment later, as a person would.
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    agent_runtime_transition_apply::apply(&state, "switch-after-preview", chat_account_switch())
+        .await
+        .unwrap();
+    let (stops, opens) = (
+        runtime.stops.load(Ordering::SeqCst),
+        runtime.opens.lock().unwrap().len(),
+    );
+
+    let error = apply(&state, plan.clone()).await.unwrap_err();
+
+    // The clients start over on this code: the plan no longer describes the
+    // source, and no retry of it can apply (#2662).
+    assert_eq!(error.code, "agent_project_move_preview_stale", "{error:?}");
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), stops);
+    assert_eq!(runtime.opens.lock().unwrap().len(), opens);
+    let intent: dure_app::AgentRuntimeTransitionIntentV1 = serde_json::from_value(plan).unwrap();
+    assert!(
+        state
+            .store
+            .agent_runtime_transition(&intent.operation_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing was journaled"
+    );
+}
+
+#[tokio::test]
 async fn structured_move_source_repair_keeps_failed_destination_and_exact_lineage() {
     for provider in ["codex", "claude"] {
         let (_root, _destination, mut state, runtime) = fixture(provider, true, false).await;

@@ -24,6 +24,7 @@ features! {
     CONVERSATIONS_READ = "conversations.read.v1",
     CONVERSATIONS_MANAGE = "conversations.manage.v1",
     CONVERSATIONS_MEMBERS = "conversations.members.v1",
+    CONVERSATIONS_RECENT = "conversations.recent.v1",
     MESSAGES_POST = "messages.post.v1",
     THREADS = "threads.v1",
     REACTIONS = "reactions.v1",
@@ -83,6 +84,7 @@ pub const PERSONAL_FEATURES: &[&str] = &[
     CONVERSATIONS_MEMBERS,
     MESSAGES_READ,
     AGENTS,
+    CONVERSATIONS_RECENT,
 ];
 
 fn offered<'r>(
@@ -193,6 +195,7 @@ impl Query {
                 Some(CONVERSATIONS_READ)
             }
             Self::ChannelMembers { .. } => Some(CONVERSATIONS_MEMBERS),
+            Self::Recent { .. } => Some(CONVERSATIONS_RECENT),
             Self::Thread { .. } => Some(THREADS),
             Self::Messages { .. } => Some(MESSAGES_READ),
             Self::Members { .. } => Some(MEMBERS),

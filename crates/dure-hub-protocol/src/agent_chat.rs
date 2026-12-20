@@ -57,10 +57,9 @@
 
 use crate::allow::AllowShown;
 use crate::catalog::SessionPresentation;
-use crate::conversation::{
-    ConversationError, read_versioned_as, serialized_len, truncate_on_char_boundary,
-};
+use crate::conversation::{serialized_len, truncate_on_char_boundary};
 use crate::frame::{self, FrameError};
+use crate::versioned::{Document, DocumentError};
 use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1048,42 +1047,32 @@ pub fn encode_watch_event(event: &HubAgentChatWatchEvent) -> Result<Vec<u8>, Fra
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_timeline<R: Read>(
-    reader: &mut R,
-) -> Result<HubAgentChatTimelineResult, ConversationError> {
-    read_versioned(reader, MAX_AGENT_CHAT_TIMELINE_BYTES)
+pub fn read_timeline<R: Read>(reader: &mut R) -> Result<HubAgentChatTimelineResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_AGENT_CHAT_TIMELINE_BYTES)
 }
 
 /// Phone side: read an action answer. Another version is refused.
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_action<R: Read>(reader: &mut R) -> Result<HubAgentChatActionResult, ConversationError> {
-    read_versioned(reader, MAX_AGENT_CHAT_ACTION_RESULT_BYTES)
+pub fn read_action<R: Read>(reader: &mut R) -> Result<HubAgentChatActionResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_AGENT_CHAT_ACTION_RESULT_BYTES)
 }
 
 /// Phone side: read the next watch event. Another version is refused.
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_watch_event<R: Read>(
-    reader: &mut R,
-) -> Result<HubAgentChatWatchEvent, ConversationError> {
-    read_versioned(reader, MAX_WATCH_EVENT_BYTES)
+pub fn read_watch_event<R: Read>(reader: &mut R) -> Result<HubAgentChatWatchEvent, DocumentError> {
+    DOCUMENT.read(reader, MAX_WATCH_EVENT_BYTES)
 }
 
-fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
-    reader: &mut R,
-    limit: usize,
-) -> Result<T, ConversationError> {
-    read_versioned_as(
-        reader,
-        limit,
-        "hub_agent_chat_version",
-        HUB_AGENT_CHAT_VERSION,
-        "Could not read the chat answer",
-    )
-}
+const DOCUMENT: Document = Document {
+    name: "chat answer",
+    field: "hub_agent_chat_version",
+    version: HUB_AGENT_CHAT_VERSION,
+    unreadable: "Could not read the chat answer",
+};
 
 #[cfg(test)]
 mod tests {
@@ -1615,7 +1604,7 @@ mod tests {
         let framed = encode_action(&result).expect("encodes");
         assert!(matches!(
             read_action(&mut framed.as_slice()),
-            Err(ConversationError::UnsupportedVersion { .. })
+            Err(DocumentError::UnsupportedVersion { .. })
         ));
     }
 

@@ -2232,6 +2232,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::child_result_notices::CREATE_ALL[1],
     crate::client_link_consents::CREATE_RELAY_CONSENTS,
     crate::remote_message_notices::CREATE_ALL[0],
+    crate::remote_servers::CREATE_ALL[0],
+    crate::remote_servers::CREATE_ALL[1],
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3782,6 +3784,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             87 => {
+                // The servers this computer's SSH profiles reach, and which
+                // of its agents each server's agents are under (#2823). An
+                // older host cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    87,
+                    88,
+                    &crate::remote_servers::CREATE_ALL,
+                    "migrate_v87_to_v88",
+                )
+                .await?;
+            }
+            88 => {
                 // A notice in a Chat's timeline or queue can be of a kind an
                 // older host refuses, such as an account move (#2790), and
                 // it carries its summary, so later kinds need no step. The
@@ -3791,10 +3808,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    87,
                     88,
+                    89,
                     &[],
-                    "migrate_v87_to_v88",
+                    "migrate_v88_to_v89",
                 )
                 .await?;
             }

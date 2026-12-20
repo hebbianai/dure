@@ -74,7 +74,7 @@ fn every_command(team: &mut Team) -> Vec<Command> {
         },
         Command::OpenDm {
             with: team.id("theo"),
-            via: general(),
+            via: Some(general()),
         },
         Command::Join {
             conversation: general(),

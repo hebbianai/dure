@@ -69,7 +69,7 @@ fn a_command_keeps_its_shape() {
         serde_json::from_value::<Command>(open).expect("decodes"),
         Command::OpenDm {
             with: principal("prn-theo"),
-            via: conversation("general"),
+            via: Some(conversation("general")),
         }
     );
     let register = Command::RegisterAgent {

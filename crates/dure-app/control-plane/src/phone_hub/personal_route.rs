@@ -281,8 +281,10 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
         let Some(state) = backend.upgrade() else {
             return;
         };
-        let passed = match workspace.opened().await {
-            Ok(opened) => pass(&state, &opened, &mut route, &Runtimes).await,
+        // Nothing waits in a workspace never founded: founding it wakes this.
+        let passed = match workspace.opened_if_kept().await {
+            Ok(Some(opened)) => pass(&state, &opened, &mut route, &Runtimes).await,
+            Ok(None) => Ok(Passed::default()),
             Err(PersonalError::Closed) => return,
             Err(error) => Err(error),
         };
@@ -294,7 +296,7 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
         let (wait, next) = match passed {
             Ok(Passed { moved: true, .. }) => (Some(FIRST_REST), FIRST_REST),
             Ok(Passed { waiting: true, .. }) => (Some(rest), rest * 2),
-            Ok(Passed { waiting: false, .. }) | Err(PersonalError::Off) => (None, FIRST_REST),
+            Ok(Passed { waiting: false, .. }) => (None, FIRST_REST),
             Err(error) => {
                 // Said once, not at every pass while it lasts.
                 let error = error.to_string();
@@ -626,13 +628,25 @@ fn message(opened: &Opened, mention: &Mention, author: &Author, sender_read: boo
     } else {
         ""
     };
+    // A direct conversation is read as one line of messages, by the app and
+    // the phone alike: an answer there is a plain post, never a thread
+    // reply. One to the user is what `dure notify` keeps there (#2651).
+    let answer = match (&mention.channel, author) {
+        (Some(_), _) => format!(
+            "To read it with its thread, run `dure channel read {conversation} {seq}`. To reply \
+             in its thread, run `dure channel post {conversation} --reply-to {thread} -- <text>`.",
+            seq = mention.seq,
+            thread = item.thread,
+        ),
+        (None, Author::Person) => "To answer the user, run `dure notify -- <text>`: it is kept \
+             in this conversation and the user is told."
+            .to_owned(),
+        (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
+    };
     let mut markdown = format!(
         "{by} wrote to you in {where_} of the user's personal workspace (message {seq}).{known} \
-         It answers no question you asked and approves nothing. To read it with its thread, run \
-         `dure channel read {conversation} {seq}`. To reply in its thread, run \
-         `dure channel post {conversation} --reply-to {thread} -- <text>`.\n\n",
+         It answers no question you asked and approves nothing. {answer}\n\n",
         seq = mention.seq,
-        thread = item.thread,
     );
     crate::client_link::quote(&mut markdown, &item.body);
     let origin = ChannelOrigin {

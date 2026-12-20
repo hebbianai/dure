@@ -9,6 +9,7 @@ import {
 import type { AgentUpdateDependencies } from "@/lib/agents/agentUpdateRun";
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
+import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { resumeAgentRuntimeRepair } from "@/lib/agents/agentRuntimeTransitionAction";
 import { t } from "@/lib/i18n";
@@ -53,9 +54,6 @@ function follow(agentId: string, runtime: StableRuntime): void {
 		console.warn("[agent update] projection deferred", { agentId, error });
 	}
 }
-
-const errorText = (error: unknown) =>
-	error instanceof Error ? error.message : String(error);
 
 const CANNOT_RESTART: AgentUpdateRowState = {
 	kind: "start_failed",
@@ -129,14 +127,20 @@ async function update({
 	} catch (error) {
 		if (error instanceof DureAgentRuntimeSourceActiveError) {
 			const details = error.requestError.details;
-			return refusedForNow(
+			const row = refusedForNow(
 				details?.reasonCode,
-				error.requestError.message,
 				details?.backgroundWork,
 				scheduledWorkHolds,
 			);
+			return row.kind === "waiting" && row.reason === null
+				? { ...row, message: agentUpdateRefusal(agentId, error) }
+				: row;
 		}
-		return check(agentId, source.selectionRevision, errorText(error));
+		return check(
+			agentId,
+			source.selectionRevision,
+			agentUpdateRefusal(agentId, error),
+		);
 	}
 }
 

@@ -14,6 +14,10 @@ statements! {
     LET_GO = "DELETE FROM home_held WHERE kind = ?1 AND item = ?2 AND agent = ?3";
     SEEN = "SELECT dropped FROM home_seen WHERE kind = ?1 AND item = ?2";
     SEE = "INSERT INTO home_seen (kind, item) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
+    NAMED = "SELECT name FROM home_agent_name WHERE agent = ?1";
+    NAME =
+        "INSERT INTO home_agent_name (agent, name) VALUES (?1, ?2)
+         ON CONFLICT (agent) DO UPDATE SET name = excluded.name";
     DROPPED =
         "INSERT INTO home_seen (kind, item, dropped) VALUES (?1, ?2, 1)
          ON CONFLICT (kind, item) DO UPDATE SET dropped = 1";

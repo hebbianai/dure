@@ -23,6 +23,7 @@
 //! 아니다.
 
 use crate::frame::{self, FrameError};
+use crate::versioned::{Document, DocumentError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -363,53 +364,16 @@ pub fn encode(result: &HubGitStatusResult) -> Result<Vec<u8>, FrameError> {
 ///
 /// # Errors
 /// 프레임이 깨졌거나, 판이 다르거나, 문서를 읽지 못하면.
-pub fn read<R: Read>(reader: &mut R) -> Result<HubGitStatusResult, GitStatusError> {
-    let payload = frame::read_bytes(reader, MAX_GIT_STATUS_BYTES)?;
-    // 두 번 읽는다. 느슨한 탐침이 먼저 판을 본다 — 엄격한 파싱을 먼저 하면
-    // 판이 다른 문서는 "형식 오류" 로 보이고, 그건 사람에게 다른 조치를
-    // 뜻한다(한쪽을 갱신하라 vs 버그 신고).
-    let probe: VersionProbe = serde_json::from_slice(&payload)
-        .map_err(|_| GitStatusError::Frame(FrameError::Malformed("판 번호가 없습니다")))?;
-    if probe.hub_git_status_version != HUB_GIT_STATUS_VERSION {
-        return Err(GitStatusError::UnsupportedVersion {
-            found: probe.hub_git_status_version,
-        });
-    }
-    serde_json::from_slice(&payload)
-        .map_err(|_| GitStatusError::Frame(FrameError::Malformed("변경 목록을 읽지 못했습니다")))
+pub fn read<R: Read>(reader: &mut R) -> Result<HubGitStatusResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_GIT_STATUS_BYTES)
 }
 
-#[derive(Deserialize)]
-struct VersionProbe {
-    hub_git_status_version: u16,
-}
-
-#[derive(Debug)]
-pub enum GitStatusError {
-    Frame(FrameError),
-    UnsupportedVersion { found: u16 },
-}
-
-impl From<FrameError> for GitStatusError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
-impl std::fmt::Display for GitStatusError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Frame(error) => write!(formatter, "{error}"),
-            Self::UnsupportedVersion { found } => write!(
-                formatter,
-                "이 폰이 모르는 변경 목록 판입니다 (기대 {HUB_GIT_STATUS_VERSION}, 받음 {found}). \
-                 컴퓨터와 폰 중 한쪽이 낡았습니다"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for GitStatusError {}
+const DOCUMENT: Document = Document {
+    name: "change list",
+    field: "hub_git_status_version",
+    version: HUB_GIT_STATUS_VERSION,
+    unreadable: "Could not read the change list",
+};
 
 #[cfg(test)]
 mod tests {
@@ -550,7 +514,7 @@ mod tests {
 
         assert!(matches!(
             read(&mut cursor),
-            Err(GitStatusError::UnsupportedVersion { found })
+            Err(DocumentError::UnsupportedVersion { found, .. })
                 if found == HUB_GIT_STATUS_VERSION + 1
         ));
     }
