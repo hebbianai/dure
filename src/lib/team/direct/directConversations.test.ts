@@ -16,7 +16,7 @@ interface Row {
 	kind?: string;
 }
 
-/** A backend with a list, as `hub_personal` and `hub_server_personal` pass
+/** A backend with a list, as `hub_personal` passes
  * its answers on. */
 function backend(name: string, rows: Row[] = []) {
 	const there = {

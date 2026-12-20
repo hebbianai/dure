@@ -1,4 +1,6 @@
-//! The windows' way to the personal workspace of a server (#2825). Each
+//! What goes to the personal workspace of a server and comes back (#2825),
+//! for the one command the windows ask it with
+//! ([`hub_personal`](super::personal::hub_personal)). Each
 //! backend keeps what its own agents say to the person, so an agent on a
 //! server is read and answered on that server, over the connection the app
 //! has to it.
@@ -18,7 +20,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Webview};
+use tauri::AppHandle;
 
 use dure_phone_hub::host::LOCAL_PROFILE;
 use dure_team::conversation::Range;
@@ -31,35 +33,38 @@ use dure_team::id::{OrgId, PrincipalId};
 use super::backend_hub::{ask, PhoneHubRequests, ProfileBackend};
 use super::personal::{failed, PersonalOperation};
 use crate::dure_backend_transport::{knows_profile, now_ms};
-use crate::team::commands::{caller, is_name, shown, strictly, TeamError};
+use crate::team::commands::{is_name, shown, strictly, TeamError};
 
-/// The server a window asks: its backend's profile, and who the person is
-/// in its workspace, once its status said so.
+/// The backend a window asks: its profile, and who the person is in a
+/// server's workspace, once its status said so.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Server {
+pub struct Backend {
     profile: String,
     #[serde(default)]
     person: Option<PrincipalId>,
 }
 
-/// Sends `body` to the `operation` of the backend on `server` and gives back
-/// what a window may be shown of its answer.
-#[tauri::command]
-pub async fn hub_server_personal(
-    app: AppHandle,
-    webview: Webview,
-    server: Server,
-    operation: PersonalOperation,
-    body: Value,
-) -> Result<Value, TeamError> {
-    caller(&webview)?;
-    let backend = ProfileBackend::new(&app, server.profile(knows_profile)?);
-    let now_ms = || now_ms().map_err(|_| TeamError::unreachable());
-    server.ask(&backend, operation, &body, now_ms).await
-}
+impl Backend {
+    /// Whether it is this computer's, by the one name that one has.
+    pub(super) fn is_this_computer(&self) -> bool {
+        self.profile == LOCAL_PROFILE
+    }
 
-impl Server {
+    /// Sends `body` to the `operation` of a server's backend, over the
+    /// connection the app has to it, and gives back what a window may be
+    /// shown of the answer.
+    pub(super) async fn ask_server(
+        &self,
+        app: &AppHandle,
+        operation: PersonalOperation,
+        body: &Value,
+    ) -> Result<Value, TeamError> {
+        let backend = ProfileBackend::new(app, self.profile(knows_profile)?);
+        let now_ms = || now_ms().map_err(|_| TeamError::unreachable());
+        self.ask(&backend, operation, body, now_ms).await
+    }
+
     /// The profile to ask, one of those the app has (`known`). Without a name
     /// the transport would take the default one, and this computer's is asked
     /// as itself.
@@ -454,15 +459,25 @@ mod tests {
     /// app's list can't be read, it may have any.
     #[test]
     fn a_server_is_one_the_app_has_and_not_this_computer() {
+        let backend = |profile: &str| {
+            serde_json::from_value::<Backend>(json!({ "profile": profile })).unwrap()
+        };
         let named = |profile: &str, known: fn(&str) -> bool| {
-            let server: Server = serde_json::from_value(json!({ "profile": profile })).unwrap();
-            server.profile(known).map(str::to_owned)
+            backend(profile).profile(known).map(str::to_owned)
         };
         let build: fn(&str) -> bool = |profile| profile == "ssh-build";
         assert_eq!(named("ssh-build", build), Ok("ssh-build".to_owned()));
         assert_eq!(named("ssh-gone", build), Err(TeamError::not_allowed()));
         for profile in ["", "local"] {
             assert_eq!(named(profile, |_| true), Err(TeamError::not_allowed()));
+        }
+        // This computer is a name a window says, and never what it left out.
+        assert!(backend("local").is_this_computer());
+        for profile in ["", " ", "Local", "ssh-build"] {
+            assert!(!backend(profile).is_this_computer(), "{profile:?}");
+        }
+        for unnamed in [json!({}), json!(null), json!({ "person": "prn-me" })] {
+            assert!(serde_json::from_value::<Backend>(unnamed).is_err());
         }
     }
 
@@ -484,7 +499,7 @@ mod tests {
         }
 
         fn ask(&self, operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> {
-            let server = Server {
+            let server = Backend {
                 profile: "ssh-build".to_owned(),
                 person: None,
             };

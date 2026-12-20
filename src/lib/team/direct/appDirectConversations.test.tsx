@@ -35,13 +35,13 @@ beforeEach(() => {
 	catalog = [HERE, ssh("build", "10.0.0.1"), ssh("unused", "10.0.0.2")];
 	asked.length = 0;
 	useDirectMemory.setState({ servers: {}, kept: {} }, true);
-	mocks.invoke.mockImplementation(async (command: string, args?: { server?: { profile: string } }) => {
+	mocks.invoke.mockImplementation(async (command: string, args?: { backend?: { profile: string } }) => {
 		if (command === "dure_backend_profiles") {
 			if (!catalog) throw new Error("not read");
 			return { schemaVersion: 1, profiles: catalog };
 		}
-		if (command === "hub_personal" || command === "hub_server_personal") {
-			asked.push(args?.server?.profile ?? "local");
+		if (command === "hub_personal") {
+			asked.push(args?.backend?.profile ?? "none named");
 			throw { code: "team_unreachable" };
 		}
 		return undefined;

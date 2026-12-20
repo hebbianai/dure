@@ -16,8 +16,8 @@ describe("a server's workspace", () => {
 	it("is asked as that server's, never as this computer's", async () => {
 		says({ ...OPEN, features: KEEPS });
 		await backendWorkspace("ssh-build");
-		expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("hub_server_personal", {
-			server: { profile: "ssh-build" },
+		expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("hub_personal", {
+			backend: { profile: "ssh-build" },
 			operation: "status",
 			body: {},
 		});
@@ -29,8 +29,8 @@ describe("a server's workspace", () => {
 		mocks.invoke.mockResolvedValue({});
 		await backendCalls("local", "prn-me").watch(undefined, 100);
 		expect(mocks.invoke.mock.calls).toEqual([
-			["hub_personal", { operation: "status", body: {} }],
-			["hub_personal", { operation: "watch", body: { limit: 100 } }],
+			["hub_personal", { backend: { profile: "local" }, operation: "status", body: {} }],
+			["hub_personal", { backend: { profile: "local" }, operation: "watch", body: { limit: 100 } }],
 		]);
 	});
 
@@ -72,16 +72,16 @@ describe("a server's workspace", () => {
 	it("is told who the person is there with every request", async () => {
 		mocks.invoke.mockResolvedValue({});
 		const calls = backendCalls("ssh-build", "prn-me");
-		const server = { profile: "ssh-build", person: "prn-me" };
+		const backend = { profile: "ssh-build", person: "prn-me" };
 		await calls.query({ read: "recent" });
 		await calls.command({ do: "mark_read" });
 		await calls.watch(undefined, 50);
 		await calls.watch("k1", 50);
 		expect(mocks.invoke.mock.calls).toEqual([
-			["hub_server_personal", { server, operation: "query", body: { query: { read: "recent" } } }],
-			["hub_server_personal", { server, operation: "command", body: { command: { do: "mark_read" } } }],
-			["hub_server_personal", { server, operation: "watch", body: { limit: 50 } }],
-			["hub_server_personal", { server, operation: "watch", body: { limit: 50, cursor: "k1" } }],
+			["hub_personal", { backend, operation: "query", body: { query: { read: "recent" } } }],
+			["hub_personal", { backend, operation: "command", body: { command: { do: "mark_read" } } }],
+			["hub_personal", { backend, operation: "watch", body: { limit: 50 } }],
+			["hub_personal", { backend, operation: "watch", body: { limit: 50, cursor: "k1" } }],
 		]);
 	});
 });

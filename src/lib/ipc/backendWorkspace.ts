@@ -1,12 +1,8 @@
-// The person's personal workspace on one of their backends (#2825). This
-// computer's own is asked over the app's local link; a server's through one
-// native command, `hub_server_personal`
-// (`src-tauri/src/hub/server_workspace.rs`), over the connection this app has
-// to it. That command says which requests may go to a server and checks what
-// one answers.
-import { invoke } from "@tauri-apps/api/core";
+// The person's personal workspace on any of their backends (#2825): whether
+// it is there, and the requests that go to it. A server is asked over the
+// connection this app has to it.
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import { personalCalls, readPersonalAnswer } from "@/lib/ipc/personalWorkspace";
+import { askWorkspace, personalCalls, workspaceCalls } from "@/lib/ipc/personalWorkspace";
 import { readTeamError } from "@/lib/team/client/contract";
 import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
 
@@ -18,16 +14,6 @@ const KEEPS_WHAT_AGENTS_SAY = ["kept_notices.v1", "conversations.recent.v1"];
 const FROM_BEFORE: ReadonlySet<string> = new Set(["hosting.update", "hosting.server_update"]);
 /** The longest page a server may be asked for. */
 const MOST_ITEMS = 50;
-
-/** How a server is named in a request: by its backend profile, with who the
- * person is there once known. */
-interface Server {
-	profile: string;
-	person?: string;
-}
-
-const call = (server: Server, operation: string, body: Record<string, unknown>) =>
-	invoke<unknown>("hub_server_personal", { server, operation, body });
 
 /** A backend's word on its workspace: open, from before it kept what its
  * agents say, or no word for now. */
@@ -44,7 +30,7 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 export async function backendWorkspace(profile: string): Promise<WorkspaceStatus> {
 	let answered: unknown;
 	try {
-		answered = await (profile === LOCAL_BACKEND_PROFILE ? readPersonalAnswer() : call({ profile }, "status", {}));
+		answered = await askWorkspace({ profile }, "status", {});
 	} catch (error) {
 		return { says: FROM_BEFORE.has(readTeamError(error).refused.reason) ? "old" : "unreachable" };
 	}
@@ -63,14 +49,6 @@ export async function backendWorkspace(profile: string): Promise<WorkspaceStatus
  * the list says who it is with. */
 export function backendCalls(profile: string, person: string): PersonalCalls {
 	if (profile === LOCAL_BACKEND_PROFILE) return personalCalls;
-	const server: Server = { profile, person };
-	return {
-		query: (query) => call(server, "query", { query }),
-		command: (command) => call(server, "command", { command }),
-		watch: (cursor, limit) =>
-			call(server, "watch", {
-				limit: Math.min(limit, MOST_ITEMS),
-				...(cursor === undefined ? {} : { cursor }),
-			}),
-	};
+	const calls = workspaceCalls({ profile, person });
+	return { ...calls, watch: (cursor, limit) => calls.watch(cursor, Math.min(limit, MOST_ITEMS)) };
 }
