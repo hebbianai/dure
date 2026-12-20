@@ -139,8 +139,8 @@ function resetMs(seconds) {
 /** When the limit that refused the turn resets: the SDK's rejected rate-limit
  * reading first, then the legacy "Claude AI usage limit reached|<epoch>"
  * result. Only this number crosses the boundary, never the text. */
-function usageLimitResetsAtMs(message, rejectedResetsAtMs) {
-	if (rejectedResetsAtMs !== undefined) return rejectedResetsAtMs;
+function usageLimitResetsAtMs(message, rejectedReading) {
+	if (rejectedReading?.resetsAtMs !== undefined) return rejectedReading.resetsAtMs;
 	const text = typeof message.result === "string" ? message.result : "";
 	const [prefix, epoch] = text.split("|");
 	return LEGACY_USAGE_LIMIT_RESULT_PREFIXES.includes(prefix) && /^\d{1,12}$/u.test(epoch ?? "")
@@ -160,14 +160,18 @@ function usageLimitResultPrefixes(sdkPrefixes) {
 /** Classifies a failed result into the shared turn-failure vocabulary
  * (usage_limit | rate_limit | authentication_failed | context_window_exceeded
  * | provider_error) from the SDK's own typed signals first and the CLI's
- * usage-limit result text last. */
-function turnFailureReason(message, assistantError, usageLimitPrefixes) {
+ * usage-limit result text last. A rejected rate-limit reading is one of the
+ * account's usage windows refusing the turn: Claude labels that refusal
+ * `rate_limit` too, but it is a usage limit (#2790). */
+function turnFailureReason(message, signals, usageLimitPrefixes) {
+	const assistantError = signals.lastAssistantError;
 	if (
 		assistantError === "authentication_failed" ||
 		assistantError === "oauth_org_not_allowed"
 	) {
 		return "authentication_failed";
 	}
+	if (signals.rejectedReading !== undefined) return "usage_limit";
 	if (assistantError === "rate_limit") return "rate_limit";
 	if (assistantError === "billing_error") return "usage_limit";
 	if (message.terminal_reason === "blocking_limit") return "usage_limit";
@@ -236,14 +240,15 @@ function turnFailureCause(message, assistantError) {
 /** Why a turn failed, as the host turn's rejection and a turn Claude ran on
  * its own both carry it: the reason, Claude's own cause and, at a limit,
  * when that resets. `signals` are what the turn's main thread reported: its
- * newest assistant error and the reset of a rejected rate-limit reading. */
+ * newest assistant error and its rejected rate-limit reading, with the reset
+ * that names. */
 function turnFailure(message, signals, usageLimitPrefixes) {
-	const reason = turnFailureReason(message, signals.lastAssistantError, usageLimitPrefixes);
+	const reason = turnFailureReason(message, signals, usageLimitPrefixes);
 	return {
 		reason,
 		providerCause: turnFailureCause(message, signals.lastAssistantError),
 		...(reason === "usage_limit" || reason === "rate_limit"
-			? { resetsAtMs: usageLimitResetsAtMs(message, signals.rejectedResetsAtMs) }
+			? { resetsAtMs: usageLimitResetsAtMs(message, signals.rejectedReading) }
 			: {}),
 	};
 }
@@ -555,7 +560,7 @@ function validateSpawnedProcess(value) {
 	return value;
 }
 
-function resultSummary(message, sdkUserMessageId, assistantError, usageLimitPrefixes) {
+function resultSummary(message, sdkUserMessageId, signals, usageLimitPrefixes) {
 	const isError = resultFailed(message);
 	const number = (value, reason) => {
 		if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
@@ -573,11 +578,7 @@ function resultSummary(message, sdkUserMessageId, assistantError, usageLimitPref
 		// Present only on failure, so a successful summary keeps its shape.
 		...(isError
 			? {
-					failureReason: turnFailureReason(
-						message,
-						assistantError,
-						usageLimitPrefixes,
-					),
+					failureReason: turnFailureReason(message, signals, usageLimitPrefixes),
 				}
 			: {}),
 		isError,
@@ -744,6 +745,8 @@ export function createClaudeAgentSdkQueryFactory({
 		// Claude's own.
 		const runningTurn = () => activeTurn ?? ownTurn;
 		let closing = false;
+		// Whether the session ends on Dure's own failure (`recordHostFailure`).
+		let hostFailed = false;
 		let initialized = false;
 		let providerSessionId = binding.providerSessionId;
 		let sdkQuery;
@@ -787,13 +790,21 @@ export function createClaudeAgentSdkQueryFactory({
 				deliverTerminal({ reason: "process_exit_invalid" });
 				return;
 			}
-			deliverTerminal({ code, signal: exitSignal });
+			// A close the host asked for, for a switch or an idle stop, ends the
+			// session as planned, whatever status Claude Code exits with on it
+			// (#2790); only a close on Dure's own failure says what failed.
+			deliverTerminal(
+				closing && !hostFailed ? { reason: "closed" } : { code, signal: exitSignal },
+			);
 		};
 		const processError = () => deliverTerminal({ reason: "relay_transport_error" });
 		// Dure's side ends the session on its own failure. The relay ends with
 		// a failure status that names it, so the session's record says why
 		// rather than reading as a stop the host asked for.
-		const recordHostFailure = (reason) => spawnedProcess?.recordHostFailure(reason);
+		const recordHostFailure = (reason) => {
+			hostFailed = true;
+			spawnedProcess?.recordHostFailure(reason);
+		};
 		const spawnClaudeCodeProcess = (options) => {
 			if (spawnedProcess) throw adapterError("spawn_repeated");
 			validateSpawnOptions(options, binding, environment, runtime);
@@ -1179,12 +1190,12 @@ export function createClaudeAgentSdkQueryFactory({
 					return;
 				}
 			}
-			// A rejected reading names the reset of the limit that refuses the
-			// turn; a later allowed reading means it no longer does.
+			// A rejected reading is the usage window that refuses the turn,
+			// with its reset; a later allowed reading means it no longer does.
 			if (message.type === "rate_limit_event") {
 				const info = message.rate_limit_info;
-				runningTurn().rejectedResetsAtMs =
-					info?.status === "rejected" ? resetMs(info.resetsAt) : undefined;
+				runningTurn().rejectedReading =
+					info?.status === "rejected" ? { resetsAtMs: resetMs(info.resetsAt) } : undefined;
 			}
 			// Claude reports each prompt it queued as started once it folds the
 			// prompt into the running turn or begins a turn for it, or as
@@ -1229,7 +1240,7 @@ export function createClaudeAgentSdkQueryFactory({
 				const summary = resultSummary(
 					message,
 					turn.sdkUserMessageId,
-					turn.lastAssistantError,
+					turn,
 					usageLimitPrefixes,
 				);
 				// Pinned partial streams are complete; result.result fills only an absent final text block.

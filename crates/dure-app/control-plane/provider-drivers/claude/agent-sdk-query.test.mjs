@@ -390,6 +390,9 @@ function scriptedQuery(
 		supportedModels = null,
 		supportedCommands = null,
 		initialization = null,
+		// The status Claude Code exits with when the query is closed: 1 for
+		// a real one, which an abort ends.
+		closeExit = [0, null],
 	} = {},
 ) {
 	return ({ prompt, options }) => {
@@ -499,7 +502,7 @@ function scriptedQuery(
 				if (closed) return;
 				closed = true;
 				observations.closeCalls += 1;
-				child.exit(0, null);
+				child.exit(...closeExit);
 				output.close();
 			},
 			...(supportedModels
@@ -1363,7 +1366,7 @@ test("one persistent SDK Query receives turns through immutable relay-backed opt
 	);
 
 	await controller.close();
-	assert.deepEqual(observed.terminals, [{ code: 0, signal: null }]);
+	assert.deepEqual(observed.terminals, [{ reason: "closed" }]);
 	assert.equal(observed.closeCalls, 1);
 });
 
@@ -2212,6 +2215,26 @@ test("a planned close names no host failure to the relay", async () => {
 	await controller.close();
 	assert.equal(observed.closeCalls, 1);
 	assert.deepEqual(observed.children[0].hostFailures, []);
+});
+
+// A switch or an idle stop closes the query, and Claude Code exits 1 on it
+// (#2790): the session ends as planned. A close on Dure's own failure keeps
+// the status Claude Code exited with.
+test("a close the host asked for ends as closed, whatever status Claude Code exits with", async () => {
+	for (const [end, expected] of [
+		[(controller) => controller.close(), { reason: "closed" }],
+		[(controller) => controller.invalidate("host_failed"), { code: 1, signal: null }],
+	]) {
+		const prepared = binding(5, null);
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			scriptedQuery(observed, { closeExit: [1, null] }),
+		);
+		await end(controller);
+		assert.deepEqual(observed.terminals, [expected]);
+	}
 });
 
 // Once without settings, once with the managed memory folder, which goes
@@ -3096,7 +3119,9 @@ for (const ownTurn of OWN_TURNS) {
 			[
 				{
 					turnId: `provider-turn-${OWN_RESULT_UUID}`,
-					reason: "rate_limit",
+					// Claude labels the refusal `rate_limit`; the rejected
+					// reading says a usage window refused it.
+					reason: "usage_limit",
 					resetsAtMs: soon * 1000,
 					cause: { error: "rate_limit", message: WEEKLY_LIMIT, requiredRuntimeVersion: null, status: 429 },
 				},
@@ -3151,7 +3176,7 @@ for (const ownTurn of OWN_TURNS) {
 		await ownTurnOpened(observed, "message-api-error");
 		await assert.rejects(
 			controller.startTurn({ clientMessageId: "own-held-limit-message-2", input: "hello" }),
-			(error) => error.reason === "rate_limit" && error.resetsAtMs === soon * 1000,
+			(error) => error.reason === "usage_limit" && error.resetsAtMs === soon * 1000,
 		);
 		assert.deepEqual(
 			observed.events.filter(({ kind }) => kind === "provider_turn_failed"),
@@ -3382,6 +3407,40 @@ test("a failure's words keep no credential they quote", async () => {
 		},
 	);
 	await controller.close();
+});
+
+// Claude Code 2.1.351 labels a turn its weekly limit refuses `rate_limit`,
+// beside a rejected reading of that usage window (#2790).
+test("a refusal with a rejected rate-limit reading is a usage limit, and one without stays a rate limit", async () => {
+	const soon = Math.floor(Date.now() / 1000) + 3600;
+	const throttled = "API Error: 429 Too many requests";
+	for (const [beforeResult, words, expected] of [
+		[[rejectedReading(soon), apiErrorMessage("rate_limit", WEEKLY_LIMIT)], WEEKLY_LIMIT, "usage_limit"],
+		[[apiErrorMessage("rate_limit", throttled)], throttled, "rate_limit"],
+	]) {
+		const prepared = binding(3, null);
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			scriptedQuery(observed, {
+				assistantMessages: false,
+				beforeResult,
+				resultPatch: { api_error_status: 429, is_error: true, result: words },
+			}),
+			{ usageLimitErrorPrefixes: SDK_USAGE_LIMIT_PREFIXES },
+		);
+		await assert.rejects(
+			controller.startTurn({ clientMessageId: "refused-turn-1", input: "go" }),
+			(error) => error.reason === expected,
+		);
+		assert.equal(
+			observed.events.find(({ kind }) => kind === "provider_turn_result").payload
+				.failureReason,
+			expected,
+		);
+		await controller.close();
+	}
 });
 
 test("an API auth status classifies as authentication_failed and other errors stay provider_error", async () => {
