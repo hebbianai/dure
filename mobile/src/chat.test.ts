@@ -261,8 +261,9 @@ describe("promptAdmission", () => {
         expect(promptAdmission(runtime({ ...background, programStatus }), offer)).toBe("idle");
       }
     }
-    // The chat still says the agent works, and a dialog still holds the text.
-    expect(agentReadiness(background)).toBe("working");
+    // The agent is at its prompt, as after any turn (#2886), and a dialog
+    // still holds the text.
+    expect(agentReadiness(background)).toBe("idle");
     expect(promptAdmission(runtime({ ...background, programStatus: "blocked" }), offered)).toBe("later");
   });
 });
@@ -310,6 +311,14 @@ describe("refreshMark", () => {
     expect(refreshMark(runtime({ turnCompletedCount: "3" }))).not.toBe(idle);
     expect(refreshMark(runtime({ activity: "working" }))).not.toBe(idle);
     expect(refreshMark(undefined)).toBeUndefined();
+  });
+
+  /** The Host keeps such a turn working and counts nothing (#2886). */
+  it("moves when a turn ends with background work left, and when one starts from it", () => {
+    const turn = refreshMark(runtime({ activity: "working" }));
+    const background = refreshMark(runtime({ activity: "working", backgroundWork: true }));
+    expect(background).not.toBe(turn);
+    expect(refreshMark(runtime({ activity: "working", backgroundWork: true, revision: "13" }))).toBe(background);
   });
 });
 

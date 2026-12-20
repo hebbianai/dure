@@ -7,17 +7,18 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
-use tokio::time::{Duration, Instant, timeout};
+use tokio::time::{Duration, timeout};
 use tokio_tungstenite::client_async_with_config;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
+use crate::managed_provider_connection::{REQUEST_TIMEOUT, RequestPatience};
+
 pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FRAME_BYTES: usize = MAX_MESSAGE_BYTES;
 const COMMAND_CAPACITY: usize = 64;
 const INCOMING_CAPACITY: usize = 256;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct JsonRpcSocketClientError {
@@ -102,8 +103,7 @@ pub(crate) struct JsonRpcSocketClient {
     connected: Arc<AtomicBool>,
     delivered: Arc<AtomicU64>,
     next_request_id: Arc<AtomicU64>,
-    /// Until when its requests wait, if longer than they usually do.
-    patient_until: Option<Instant>,
+    patience: RequestPatience,
 }
 
 pub(crate) struct JsonRpcSocketIncoming {
@@ -276,7 +276,7 @@ impl JsonRpcSocketClient {
                 connected,
                 delivered,
                 next_request_id: Arc::new(AtomicU64::new(1)),
-                patient_until: None,
+                patience: RequestPatience::default(),
             },
             JsonRpcSocketIncoming {
                 receiver: incoming_receiver,
@@ -284,22 +284,9 @@ impl JsonRpcSocketClient {
         ))
     }
 
-    /// The same connection, whose requests have until `until` to be
-    /// answered, all of them together, and each at least its usual time.
-    pub(crate) fn patient_until(self, until: Instant) -> Self {
-        Self {
-            patient_until: Some(until),
-            ..self
-        }
-    }
-
-    /// How long a request made now waits for its answer.
-    fn request_timeout(&self) -> Duration {
-        self.patient_until.map_or(REQUEST_TIMEOUT, |until| {
-            until
-                .saturating_duration_since(Instant::now())
-                .max(REQUEST_TIMEOUT)
-        })
+    /// The same connection, whose requests wait as `patience` says.
+    pub(crate) fn with_patience(self, patience: RequestPatience) -> Self {
+        Self { patience, ..self }
     }
 
     pub(crate) async fn request(
@@ -307,7 +294,7 @@ impl JsonRpcSocketClient {
         method: impl Into<String>,
         params: Value,
     ) -> Result<Value, JsonRpcSocketClientError> {
-        self.request_with_timeout(method, params, self.request_timeout())
+        self.request_with_timeout(method, params, self.patience.request_timeout())
             .await
             .map(|reply| reply.result)
     }
@@ -319,7 +306,7 @@ impl JsonRpcSocketClient {
         method: impl Into<String>,
         params: Value,
     ) -> Result<OrderedReply, JsonRpcSocketClientError> {
-        self.request_with_timeout(method, params, self.request_timeout())
+        self.request_with_timeout(method, params, self.patience.request_timeout())
             .await
     }
 
@@ -1101,8 +1088,9 @@ mod tests {
             let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path)
                 .await
                 .expect("connect");
-            let asked = Instant::now();
-            let client = client.patient_until(asked + Duration::from_secs(patience));
+            let asked = tokio::time::Instant::now();
+            let until = asked + Duration::from_secs(patience);
+            let client = client.with_patience(RequestPatience::until(until));
 
             let error = client.request("fixture/hang", json!({})).await.unwrap_err();
 

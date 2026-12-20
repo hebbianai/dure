@@ -1,11 +1,12 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AttachmentChip } from "@/components/agents/chat/ChatAttachments";
 import {
 	ChatMessageImages,
 	type ShownMessageImage,
 } from "@/components/agents/chat/ChatMessageImages";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
-import { inlineImage, showsInline } from "@/lib/team/attachmentKind";
+import { t } from "@/lib/i18n";
+import { fileKindLabel, inlineImage, showsInline } from "@/lib/team/attachmentKind";
 import type { ConversationKey, TeamAttachment, TeamMessage } from "@/lib/team/teamModel";
 import { formatBytes } from "@/lib/usage/systemResources";
 
@@ -17,7 +18,7 @@ interface ShownAttachment extends ShownMessageImage {
 
 /** A message's files: PNG, JPEG, GIF and WebP as thumbnails that open in the
  * image viewer, once their bytes prove what they are; every other file as a
- * chip with its size that opens it outside the app. */
+ * chip with its kind and size, which the source opens. */
 export function TeamAttachments({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { actions } = useTeamChannels();
 	const attachments = message.attachments ?? NONE;
@@ -37,13 +38,42 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 			const { dataB64 } = await actions.readAttachment(
 				conversation,
 				attachment,
+				message.seq,
 			);
 			const image = inlineImage(attachment, dataB64);
 			if (!image) throw new Error("team_attachment_not_an_image");
 			return image;
 		},
-		[actions, conversation],
+		[actions, conversation, message.seq],
 	);
+	const [opening, setOpening] = useState<ReadonlySet<string>>(new Set());
+	const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+	const mark = (set: typeof setOpening, id: string, on: boolean) =>
+		set((now) => {
+			const next = new Set(now);
+			if (on) next.add(id);
+			else next.delete(id);
+			return next;
+		});
+	const open = async (attachment: TeamAttachment) => {
+		if (opening.has(attachment.id)) return;
+		mark(setOpening, attachment.id, true);
+		mark(setFailed, attachment.id, false);
+		try {
+			await actions.openAttachment(conversation, attachment, message.seq);
+		} catch {
+			mark(setFailed, attachment.id, true);
+		} finally {
+			mark(setOpening, attachment.id, false);
+		}
+	};
+	const detailOf = (attachment: TeamAttachment) => {
+		if (opening.has(attachment.id)) return t("team.attachment.opening");
+		if (failed.has(attachment.id)) return t("team.attachment.notOpened");
+		const kind = fileKindLabel(attachment.name);
+		const size = formatBytes(attachment.bytes);
+		return kind ? `${kind} · ${size}` : size;
+	};
 	const files = attachments.filter((attachment) => !showsInline(attachment));
 	if (attachments.length === 0) return null;
 	return (
@@ -55,10 +85,8 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 						<AttachmentChip
 							key={attachment.id}
 							fileName={attachment.name}
-							detail={formatBytes(attachment.bytes)}
-							onOpen={() =>
-								actions.openAttachment(conversation, attachment)
-							}
+							detail={detailOf(attachment)}
+							onOpen={() => void open(attachment)}
 						/>
 					))}
 				</div>
