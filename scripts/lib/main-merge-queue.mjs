@@ -23,7 +23,7 @@ const QUEUE_STATE = `query($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       id state headRefOid isMergeQueueEnabled
       mergeCommit { oid }
-      mergeQueueEntry { state position }
+      mergeQueueEntry { state position headCommit { oid } }
       timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
         nodes { ... on RemovedFromMergeQueueEvent { id reason beforeCommit { oid } } }
       }

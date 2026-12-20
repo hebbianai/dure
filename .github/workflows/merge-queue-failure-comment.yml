@@ -3,7 +3,8 @@ name: Merge queue failure comment
 # When the public checks of an entry of main's merge queue fail, GitHub takes its
 # pull request out of the queue and says nothing on the pull request. This says
 # which jobs failed, with a link to the run (scripts/merge-queue-failure-comment.mjs),
-# so that an author without write access knows what to fix.
+# so that an author without write access knows what to fix. GitHub takes the entry
+# out once those ahead of it are done, so every finished run of the queue looks.
 #
 # workflow_run runs this file and its script from the default branch, never from
 # the pull request, so its token can comment. Nothing of the pull request's runs
@@ -16,18 +17,21 @@ on:
 permissions:
   contents: read
 
+# One comments at a time. A newer run replaces the one that waits, and looks at
+# the same runs.
+concurrency:
+  group: merge-queue-failure-comment
+  cancel-in-progress: false
+
 jobs:
   comment:
     name: Say why the queue gave the pull request back
-    if: >-
-      github.repository == 'hebbianai/dure' &&
-      github.event.workflow_run.event == 'merge_group' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled')
+    if: github.repository == 'hebbianai/dure' && github.event.workflow_run.event == 'merge_group'
     runs-on: ubuntu-24.04
     # Longer than the script's looks for the removal (LOOKS × LOOK_MS).
     timeout-minutes: 5
     permissions:
-      actions: read # the run and its jobs
+      actions: read # the queue's runs and their jobs
       contents: read
       pull-requests: write # read the queue state, comment
     steps:
@@ -43,5 +47,4 @@ jobs:
       - name: Comment on the pull request
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
         run: node scripts/merge-queue-failure-comment.mjs

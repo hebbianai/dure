@@ -3,11 +3,12 @@
 // checks of an entry fail, GitHub takes the pull request out of the queue and
 // says nothing on its page, and an author without write access can neither
 // rerun the jobs nor queue it again. merge-queue-failure-comment.yml runs this
-// from the default branch for every failed merge queue run of the public
-// checks:
+// from the default branch after every merge queue run of the public checks:
 //
-//   GITHUB_REPOSITORY=<owner>/<name> RUN_ID=<run> node scripts/merge-queue-failure-comment.mjs
+//   GITHUB_REPOSITORY=<owner>/<name> node scripts/merge-queue-failure-comment.mjs
 //
+// GitHub takes a failed entry out only once those ahead of it are done, up to 13
+// minutes after its run. So each time it looks at all recent runs that failed.
 // It comments only when the queue took the pull request out for this run's
 // commit, once per run. A run of an entry that GitHub replaced before it failed
 // says nothing about the pull request, which then stands in the queue again. A
@@ -18,15 +19,20 @@ import { setTimeout as delay } from "node:timers/promises";
 import { latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi, gitHubGraphql } from "./lib/github-api.mjs";
 import { lastQueueRemoval, mergeQueueEntryPullRequest, readQueueState } from "./lib/main-merge-queue.mjs";
+import { RELEASE_CI_REQUIRED_JOB } from "./lib/release-gate.mjs";
 
-// GitHub records the removal a few seconds after the run ends (14 s for #1868).
-// A maintainer's removal carries the entry's commit as well, and is theirs to explain.
+// GitHub records a removal within 20 seconds after a run of the queue ends: the
+// entry's own, or that of the one ahead. A maintainer's removal carries the
+// entry's commit as well, and is theirs to explain.
 export const LOOKS = 8;
 export const LOOK_MS = 15_000;
+// More runs than the queue finishes while a failed entry stands in it.
+const RECENT_RUNS = 50;
+const STOPPED = new Set(["failure", "cancelled"]);
 const PASSED = new Set(["success", "skipped", "neutral"]);
-// Fails in every cancelled queue run, whatever the reason.
-const REQUIRED_JOB = "Public repository checks";
-const failedItself = (job) => !PASSED.has(job.conclusion) && job.conclusion !== "cancelled" && job.name !== REQUIRED_JOB;
+// The required result fails in every cancelled queue run, whatever the reason.
+const failedItself = (job) =>
+  !PASSED.has(job.conclusion) && job.conclusion !== "cancelled" && job.name !== RELEASE_CI_REQUIRED_JOB;
 // Who writes with the workflow's token.
 const BOT = "github-actions[bot]";
 const marker = (runId) => `<!-- merge-queue-run ${runId} -->`;
@@ -38,7 +44,7 @@ const asCode = (text) => `\`${String(text).replace(/[`\r\n]/g, "").slice(0, 200)
 export function removalComment({ run, jobs, reason }) {
   // A job that was cancelled because another failed says nothing about the change.
   const failed = jobs.some(failedItself)
-    ? jobs.filter((job) => failedItself(job) || (job.name === REQUIRED_JOB && !PASSED.has(job.conclusion)))
+    ? jobs.filter((job) => failedItself(job) || (job.name === RELEASE_CI_REQUIRED_JOB && !PASSED.has(job.conclusion)))
     : jobs.filter((job) => !PASSED.has(job.conclusion));
   const why = reason ? ` (${String(reason).replaceAll("_", " ")})` : "";
   return [
@@ -54,47 +60,65 @@ export function removalComment({ run, jobs, reason }) {
   ].join("\n");
 }
 
-/** Comments on the pull request of a failed merge queue run when the queue took it out. Resolves with what it did. */
-export async function commentOnRemoval({ api, graphql, gh, repository, runId, sleep = delay }) {
-  const run = api(`repos/${repository}/actions/runs/${runId}`);
-  const number = run.event === "merge_group" ? mergeQueueEntryPullRequest(run.head_branch) : null;
-  if (!number) return `Run ${runId} is no entry of main's merge queue.`;
-  const jobs = latestRunJobs(api, repository, run.id);
-  if (run.conclusion === "cancelled" && !jobs.some(failedItself)) return `Run ${runId} was cancelled before one of its jobs failed.`;
-  let removal = null;
-  for (let look = 1; look <= LOOKS && !removal; look += 1) {
+/**
+ * Comments on every pull request the queue gave back for one of its recent runs,
+ * once per run. Resolves with a line for each run that needs no further look.
+ */
+export async function commentOnRemovals({ api, graphql, gh, repository, sleep = delay }) {
+  // One look at a run's pull request: what came of it, or null while its entry still stands in the queue.
+  const look = (run) => {
+    const number = mergeQueueEntryPullRequest(run.head_branch);
     const pull = readQueueState({ graphql, repository, number });
     if (pull.state !== "OPEN") return `#${number} is ${pull.state.toLowerCase()}.`;
-    const last = lastQueueRemoval(pull);
-    if (last?.beforeCommit?.oid === run.head_sha && last.reason !== "manual") removal = last;
-    else if (look < LOOKS) await sleep(LOOK_MS);
+    if (pull.mergeQueueEntry) return pull.mergeQueueEntry.headCommit?.oid === run.head_sha ? null : `#${number} is in the queue again.`;
+    const removal = lastQueueRemoval(pull);
+    if (removal?.beforeCommit?.oid !== run.head_sha || removal.reason === "manual") {
+      return `The merge queue did not take #${number} out for run ${run.id}.`;
+    }
+    const comments = api(`repos/${repository}/issues/${number}/comments?per_page=100&since=${run.created_at}`);
+    // Only this workflow's own comment counts: anybody can write the marker.
+    const said = comments.some((comment) => comment.user?.login === BOT && comment.body?.includes(marker(run.id)));
+    if (said) return `#${number} has the comment for run ${run.id}.`;
+    const jobs = latestRunJobs(api, repository, run.id);
+    if (run.conclusion === "cancelled" && !jobs.some(failedItself)) return `Run ${run.id} was cancelled before one of its jobs failed.`;
+    const body = removalComment({ run, jobs, reason: removal.reason });
+    gh(["api", "--method", "POST", `repos/${repository}/issues/${number}/comments`, "-f", `body=${body}`]);
+    return `Said on #${number} why the merge queue gave it back.`;
+  };
+  const listing = api(`repos/${repository}/actions/workflows/public-repository.yml/runs?event=merge_group&status=completed&per_page=${RECENT_RUNS}`);
+  let open = listing.workflow_runs.filter((run) => STOPPED.has(run.conclusion) && mergeQueueEntryPullRequest(run.head_branch));
+  const outcomes = [];
+  for (let looks = 1; looks <= LOOKS && open.length > 0; looks += 1) {
+    if (looks > 1) await sleep(LOOK_MS);
+    open = open.filter((run) => {
+      try {
+        const outcome = look(run);
+        if (outcome) outcomes.push(outcome);
+        return outcome === null;
+      } catch (error) {
+        // It says nothing about the other runs, and the next look may read it.
+        if (looks === LOOKS) outcomes.push(`::warning::Could not look at run ${run.id}: ${error.message.split("\n")[0]}`);
+        return true;
+      }
+    });
   }
-  if (!removal) return `The merge queue did not take #${number} out for run ${runId}.`;
-  const comments = api(`repos/${repository}/issues/${number}/comments?per_page=100&since=${run.created_at}`);
-  // Only this workflow's own comment counts: anybody can write the marker.
-  const said = comments.some((comment) => comment.user?.login === BOT && comment.body?.includes(marker(run.id)));
-  if (said) return `#${number} has the comment for run ${runId}.`;
-  const body = removalComment({ run, jobs, reason: removal.reason });
-  gh(["api", "--method", "POST", `repos/${repository}/issues/${number}/comments`, "-f", `body=${body}`]);
-  return `Said on #${number} why the merge queue gave it back.`;
+  return outcomes;
 }
 
 if (import.meta.main) {
-  const { GITHUB_REPOSITORY: repository, RUN_ID: runId } = process.env;
-  if (!repository || !/^[1-9]\d*$/.test(runId ?? "") || process.argv.length > 2) {
-    console.error("Usage: GITHUB_REPOSITORY=<owner>/<name> RUN_ID=<run> node scripts/merge-queue-failure-comment.mjs");
+  const { GITHUB_REPOSITORY: repository } = process.env;
+  if (!repository || process.argv.length > 2) {
+    console.error("Usage: GITHUB_REPOSITORY=<owner>/<name> node scripts/merge-queue-failure-comment.mjs");
     process.exit(1);
   }
   try {
-    console.log(
-      await commentOnRemoval({
-        api: gitHubApi,
-        graphql: gitHubGraphql,
-        gh: (args) => execFileSync("gh", args, { stdio: ["ignore", "ignore", "inherit"] }),
-        repository,
-        runId,
-      }),
-    );
+    const outcomes = await commentOnRemovals({
+      api: gitHubApi,
+      graphql: gitHubGraphql,
+      gh: (args) => execFileSync("gh", args, { stdio: ["ignore", "ignore", "inherit"] }),
+      repository,
+    });
+    console.log(outcomes.join("\n") || "No run of the queue failed lately.");
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
