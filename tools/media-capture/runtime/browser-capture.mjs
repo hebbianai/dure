@@ -169,7 +169,6 @@ async function installCaptureInit(page, scenario, buildInfo) {
         providerConversations: scenario.fixture.providerConversations ?? [],
         providerConversationDetails:
           scenario.fixture.providerConversationDetails ?? [],
-        diffBadges: scenario.fixture.diffBadges,
         diffReviews: scenario.fixture.diffReviews,
         gitStatuses: scenario.fixture.gitStatuses,
         terminalScreensByCwd: scenario.fixture.terminalScreensByCwd,
@@ -214,13 +213,12 @@ async function installCaptureInit(page, scenario, buildInfo) {
 
 async function applyFixture(page, scenario, pageErrors) {
   await page.addScriptTag({ type: "module", content: `
-    import { useDiffBadges } from "/src/lib/scm/status/diffBadgesStore.ts";
     import { useAgentAttention } from "/src/lib/agents/agentAttentionStore.ts";
-    window.__DURE_CAPTURE_STORES__ = { useDiffBadges, useAgentAttention };
+    window.__DURE_CAPTURE_STORES__ = { useAgentAttention };
   ` });
   await page.waitForFunction(() => Boolean(window.__DURE_CAPTURE_STORES__));
   await page.evaluate(({ captureScenario, interfacePreferences }) => {
-    const { useDiffBadges, useAgentAttention } = window.__DURE_CAPTURE_STORES__;
+    const { useAgentAttention } = window.__DURE_CAPTURE_STORES__;
     const store = window.__DURE_STORE__;
     const current = store.getState();
     const fixture = captureScenario.fixture;
@@ -235,7 +233,6 @@ async function applyFixture(page, scenario, pageErrors) {
       sshHosts: fixture.sshHosts,
       installedAgents: fixture.installedAgents,
       agentActivity: fixture.agentActivity,
-      gitStatuses: fixture.gitStatuses,
       language: fixture.language,
       terminalFontSize: captureScenario.terminalFontSize ?? 11.5,
       uiPrefs: {
@@ -257,7 +254,6 @@ async function applyFixture(page, scenario, pageErrors) {
         since: Date.parse(captureScenario.clock) - 86_400_000,
       },
     });
-    useDiffBadges.setState({ badges: fixture.diffBadges ?? {} });
     useAgentAttention.setState({
       displayStates: fixture.agentDisplayStates ?? {},
     });

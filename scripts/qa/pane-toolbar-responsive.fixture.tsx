@@ -12,7 +12,6 @@ import { SelectField, SelectOption } from "@/components/ui/select-field";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
-import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
@@ -35,6 +34,13 @@ const evidence = (window.__PANE_TOOLBAR_FIXTURE__ = {
 	switches: 0,
 } as Window["__PANE_TOOLBAR_FIXTURE__"]);
 const agent = managedAgentFixture();
+const project = {
+	id: agent.projectId,
+	name: "repo",
+	path: "/repo",
+	kind: "local" as const,
+	isRepo: true,
+};
 const account = {
 	id: "toolbar-account",
 	provider: "codex" as const,
@@ -47,20 +53,6 @@ useStore.setState({
 		...useStore.getState().uiPrefs,
 		interfaceMode: "pro",
 		hiddenToolbarControls: ["launch-permissions"],
-	},
-});
-useDiffBadges.setState({
-	badges: {
-		[agent.id]: {
-			added: 20,
-			deleted: 4,
-			binary: 0,
-			files: 5,
-			committed: { added: 12, deleted: 1, binary: 0, files: 2 },
-			worktree: { added: 8, deleted: 3, binary: 0, files: 3 },
-			ahead: 1,
-			behind: 10,
-		},
 	},
 });
 const catalogSource = {
@@ -137,7 +129,7 @@ function ToolbarPane() {
 						evidence.switches += 1;
 					}}
 				/>
-				<AgentPanelWindowActions agent={agent} showDiff />
+				<AgentPanelWindowActions agent={agent} project={project} />
 			</AgentPanelToolbarFrame>
 		</div>
 	);
