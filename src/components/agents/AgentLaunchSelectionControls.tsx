@@ -350,7 +350,7 @@ export function AgentLaunchSelectionSurfaceControls({
 		<div className={cn("flex min-w-0 items-center gap-0.5", className)}>
 			{launch.hydrationError && (
 				<div className="flex min-w-0 items-center gap-1">
-					<ErrorText className="min-w-0 truncate">
+					<ErrorText className="min-w-0 truncate text-[0.85em]">
 						{t("agents.runtime.launchSelectionUnavailable")}
 					</ErrorText>
 					<Button
@@ -366,7 +366,11 @@ export function AgentLaunchSelectionSurfaceControls({
 			)}
 			{launch.error && (
 				<div className="flex min-w-0 items-center gap-0.5">
-					<ErrorText className="max-w-40 truncate" title={launch.error}>
+					{/* The row's scale, as its pills have, wherever the row sits. */}
+					<ErrorText
+						className="max-w-40 truncate text-[0.85em]"
+						title={launch.error}
+					>
 						{launch.errorMessage ?? t("agents.runtime.switchFailed")}
 					</ErrorText>
 					<IconButton
