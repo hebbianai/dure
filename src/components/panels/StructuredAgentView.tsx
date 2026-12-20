@@ -24,14 +24,13 @@ import { useStructuredAgentPanelState } from "@/components/panels/useAgentPanelS
 import { Alert } from "@/components/ui/alert";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type {
 	StructuredAgentPaneCommand,
 	StructuredAgentPaneSurface,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
-import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import {
 	supportsAccounts,
 	supportsStructuredChat,
@@ -69,11 +68,14 @@ export interface StructuredAgentViewRuntime {
 	>;
 	/** Pane presence indicators that are not toolbar controls. */
 	readonly paneStatus?: ReactNode;
+	/** The pane's launch pills: its own, or followed in its large window
+	 * (#2718). None while the source pane offers none. */
+	readonly launchSelection?: AgentLaunchSelectionSurface;
 	/** Composer inputs only the pane owns. */
 	readonly composer?: {
 		readonly paneApi: IDockviewPanelProps["api"];
-		readonly launchSelection: AgentRuntimeLaunchSelectionView;
-		readonly catalogSource?: ProviderCatalogSource;
+		/** The pane's switch replaces the runtime. */
+		readonly replacing: boolean;
 	};
 }
 
@@ -364,8 +366,8 @@ function StructuredAgentViewContent({
 						paneApi={runtime.composer?.paneApi}
 						disabled={presentation.inputLocked || locked}
 						attachmentTarget={attachmentTarget}
-						launchSelection={runtime.composer?.launchSelection}
-						catalogSource={runtime.composer?.catalogSource}
+						launchSelection={runtime.launchSelection}
+						replacing={runtime.composer?.replacing}
 						onReady={onReady}
 						onNewConversation={
 							presentation.newConversation && !locked

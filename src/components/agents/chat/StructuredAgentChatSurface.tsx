@@ -4,8 +4,7 @@ import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendin
 import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
-import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { ChatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
 
@@ -18,7 +17,8 @@ export function StructuredAgentChatSurface({
 	disabled,
 	attachmentTarget,
 	launchSelection,
-	catalogSource,
+	replacing,
+	onOpenLaunchPane,
 	onReady,
 	recovery,
 	onNewConversation,
@@ -28,8 +28,9 @@ export function StructuredAgentChatSurface({
 	paneApi?: IDockviewPanelProps["api"];
 	disabled?: boolean;
 	attachmentTarget?: ChatAttachmentTarget;
-	launchSelection?: AgentRuntimeLaunchSelectionView;
-	catalogSource?: ProviderCatalogSource;
+	launchSelection?: AgentLaunchSelectionSurface;
+	replacing?: boolean;
+	onOpenLaunchPane?: () => void;
 	onReady?: () => void;
 	recovery?: ChatTurnFailureRecovery;
 	onNewConversation?: () => void;
@@ -44,7 +45,8 @@ export function StructuredAgentChatSurface({
 			attachmentTarget={attachmentTarget}
 			typography={typography}
 			launchSelection={launchSelection}
-			catalogSource={catalogSource}
+			replacing={replacing}
+			onOpenLaunchPane={onOpenLaunchPane}
 			onReady={onReady}
 			recovery={recovery}
 			onNewConversation={onNewConversation}

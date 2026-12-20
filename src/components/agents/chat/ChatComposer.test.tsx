@@ -11,6 +11,7 @@ import {
 import { type ComponentProps, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
+import { PaneChatComposer } from "@/test/paneChatComposer";
 import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
@@ -1427,7 +1428,7 @@ describe("ChatComposer launch-selection controls", () => {
 	it("dismisses a failed launch-selection action without another runtime mutation", () => {
 		mocks.launch.error = "Chat is unavailable";
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1442,7 +1443,7 @@ describe("ChatComposer launch-selection controls", () => {
 
 	it("shows the committed model and effort as picker values", () => {
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1480,7 +1481,7 @@ describe("ChatComposer launch-selection controls", () => {
 			name: `${t("agents.chat.effortLabel")}: ${t("agents.runtime.fromNextTurn")}`,
 		};
 		const { rerender } = render(
-			<ChatComposer
+			<PaneChatComposer
 				session={running([...page.rows, reported])}
 				disabled={false}
 				launch={mocks.launch}
@@ -1496,13 +1497,13 @@ describe("ChatComposer launch-selection controls", () => {
 
 		// A turn longer than the page pushes the report out; the composer keeps it.
 		rerender(
-			<ChatComposer session={running(page.rows)} disabled={false} launch={mocks.launch} />,
+			<PaneChatComposer session={running(page.rows)} disabled={false} launch={mocks.launch} />,
 		);
 		expect(screen.getByRole("combobox", waitingEffort)).toBeTruthy();
 
 		// A pick the runtime takes replaces nothing.
 		rerender(
-			<ChatComposer
+			<PaneChatComposer
 				session={running(page.rows)}
 				disabled={false}
 				launch={{ ...mocks.launch, switching: true, switchingInPlace: true }}
@@ -1512,8 +1513,8 @@ describe("ChatComposer launch-selection controls", () => {
 		expect(screen.getByRole("combobox", waitingEffort).hasAttribute("disabled")).toBe(true);
 
 		// Between turns, the draft stays and nothing sends until the backend answers.
-		const idle = (launch: ComponentProps<typeof ChatComposer>["launch"]) => (
-			<ChatComposer
+		const idle = (launch: ComponentProps<typeof PaneChatComposer>["launch"]) => (
+			<PaneChatComposer
 				session={{ ...running([...page.rows, reported]), activeTurn: undefined }}
 				disabled={false}
 				launch={launch}
@@ -1531,7 +1532,7 @@ describe("ChatComposer launch-selection controls", () => {
 
 		// A pick that restarts the runtime says so.
 		rerender(
-			<ChatComposer
+			<PaneChatComposer
 				session={running(page.rows)}
 				disabled={false}
 				launch={{ ...mocks.launch, switching: true }}
@@ -1551,7 +1552,7 @@ describe("ChatComposer launch-selection controls", () => {
 			},
 		};
 		rerender(
-			<ChatComposer
+			<PaneChatComposer
 				session={running([...page.rows, reported, ready])}
 				disabled={false}
 				launch={mocks.launch}
@@ -1565,7 +1566,7 @@ describe("ChatComposer launch-selection controls", () => {
 
 		// Another runtime has said nothing: its pills wait for the turn.
 		rerender(
-			<ChatComposer
+			<PaneChatComposer
 				session={running(page.rows, { runtimeGeneration: "runtime-2", providerEpoch: "query-2" })}
 				disabled={false}
 				launch={mocks.launch}
@@ -1584,7 +1585,7 @@ describe("ChatComposer launch-selection controls", () => {
 		reconnecting.reconnecting = true;
 
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={reconnecting}
 				disabled={false}
 				launch={mocks.launch}
@@ -1602,7 +1603,7 @@ describe("ChatComposer launch-selection controls", () => {
 		mocks.launch.model = "gpt-5.6-sol";
 		mocks.launch.effort = "ultra";
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1627,7 +1628,7 @@ describe("ChatComposer launch-selection controls", () => {
 	it("preserves an authoritative skip-permissions selection across a model switch", () => {
 		mocks.launch.permissionMode = "skip_permissions";
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1651,7 +1652,7 @@ describe("ChatComposer launch-selection controls", () => {
 
 	it("switches the permission mode with the danger option marked", () => {
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1670,7 +1671,7 @@ describe("ChatComposer launch-selection controls", () => {
 
 	it("offers auto-edit as a plain (non-danger) permission mode", () => {
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1710,7 +1711,7 @@ describe("ChatComposer launch-selection controls", () => {
 			},
 		];
 		render(
-			<ChatComposer session={value} disabled={false} launch={mocks.launch} />,
+			<PaneChatComposer session={value} disabled={false} launch={mocks.launch} />,
 		);
 		expect(screen.getByText("Fable 5")).toBeTruthy();
 	});
@@ -1718,7 +1719,7 @@ describe("ChatComposer launch-selection controls", () => {
 	it("keeps unloaded pickers actionable without inventing committed values", () => {
 		mocks.launch.loaded = false;
 		const view = render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1732,7 +1733,7 @@ describe("ChatComposer launch-selection controls", () => {
 
 		mocks.launch.loaded = true;
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("unknown-provider")}
 				disabled={false}
 				launch={mocks.launch}
@@ -1747,7 +1748,7 @@ describe("ChatComposer launch-selection controls", () => {
 		mocks.launch.loaded = false;
 		mocks.launch.hydrationError = true;
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={session("codex")}
 				disabled={false}
 				launch={mocks.launch}

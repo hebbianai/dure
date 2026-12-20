@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -197,6 +198,11 @@ function ProbeSurface() {
 		() => current,
 	);
 	const typography = useChatContentTypography();
+	const session = sessionView(scenario);
+	const pills = useChatLaunchSelectionOwner(session, {
+		launch: launchSelection,
+		busy: false,
+	});
 	return (
 		<div
 			data-qa-turn-failure
@@ -204,9 +210,9 @@ function ProbeSurface() {
 			style={{ background: typography.background }}
 		>
 			<AgentChatSurface
-				session={sessionView(scenario)}
+				session={session}
 				typography={typography}
-				launchSelection={launchSelection}
+				launchSelection={pills}
 				recovery={scenario.recovery}
 			/>
 		</div>

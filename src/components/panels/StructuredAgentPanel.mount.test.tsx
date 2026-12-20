@@ -14,6 +14,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { StructuredAgentPanel as StructuredAgentPanelImpl } from "@/components/panels/StructuredAgentPanel";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import type {
+	AgentLaunchSelectionPresentationV1,
+	AgentLaunchSelectionSurface,
+} from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { dispatchCliPaneActionRequest } from "@/lib/cli/cliPaneActions";
 import { t } from "@/lib/i18n";
@@ -26,6 +30,7 @@ import {
 import type { StructuredAgentPaneSurface } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { agentPaneLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { setAgentSessionSourceOpen } from "@/lib/workspace/window/agentSessionWindowSource";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
@@ -527,6 +532,66 @@ describe("StructuredAgentPanel mount", () => {
 		}
 
 		expect(screen.getByTestId("structured-chat")).toBeTruthy();
+	});
+
+	it("owns the launch pills and publishes them, also while its large window presents the conversation (#2718)", async () => {
+		mocks.chatHook.mockReturnValue(
+			qaChatSessionView({
+				identity: {
+					agentId: agent.id,
+					backendProfileId: "local",
+					interactionSessionId: "interaction-1",
+				},
+				rows: [],
+			}),
+		);
+		const source = {
+			windowLabel: "main",
+			paneOwnerId: "desktop-1:agent:agent-1",
+		};
+		const switchSelection = vi.fn<
+			AgentRuntimeLaunchSelectionView["switchSelection"]
+		>(async () => ({ outcome: "applied" }));
+		render(
+			<StructuredAgentPanel
+				agent={agent}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={{ ...launchSelection, switchSelection }}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		const pills = mocks.chatProps?.launchSelection as
+			| AgentLaunchSelectionSurface
+			| undefined;
+		expect(pills?.presentation.model).toBe("gpt-5.6-sol");
+		expect(mocks.chatProps?.replacing).toBe(false);
+
+		const mirror = agentPaneLaunchSelection(panelProps.api.id);
+		let followed: AgentLaunchSelectionPresentationV1 | null = null;
+		const stop = mirror.watch((presentation) => {
+			followed = presentation;
+		});
+		try {
+			expect(followed).toMatchObject({ model: "gpt-5.6-sol", effort: "high" });
+			act(() => setAgentSessionSourceOpen(agent.id, source, true));
+			expect(screen.queryByTestId("structured-chat")).toBeNull();
+			// The composer is gone, and the pills are still the pane's to give.
+			expect(followed).toMatchObject({ model: "gpt-5.6-sol", effort: "high" });
+			await act(() =>
+				mirror.run({
+					kind: "select",
+					field: "permissionMode",
+					value: "skip_permissions",
+				}),
+			);
+			expect(switchSelection).toHaveBeenCalledOnce();
+		} finally {
+			stop();
+			act(() => setAgentSessionSourceOpen(agent.id, source, false));
+		}
 	});
 
 	it("keeps its conversation while a large window presents another pane", () => {

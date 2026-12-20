@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -214,6 +215,8 @@ function useOpenMenu() {
 
 function Pane() {
 	const launch = useLaunch();
+	// The pane owns the pills its composer shows (#2718).
+	const pills = useChatLaunchSelectionOwner(session, { launch, busy: false });
 	useOpenMenu();
 	return (
 		<div
@@ -227,7 +230,7 @@ function Pane() {
 			>
 				<AgentChatSurface
 					session={session}
-					launchSelection={launch}
+					launchSelection={pills}
 					typography={{ fontSize: 13, lineHeight: 1.5 }}
 				/>
 			</div>

@@ -9,6 +9,7 @@ import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
 import { ChatStatusCardMessage } from "@/components/agents/chat/ChatStatusCardMessage";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions";
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
@@ -37,6 +38,7 @@ import {
 	useAgentLargeViewSource,
 } from "@/components/workspace/AgentLargeViewSourceProxy";
 import { useAgentSessionPanePublication } from "@/components/workspace/useAgentSessionPaneChannel";
+import { useAgentSessionLaunchSelectionPublication } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
 import { StructuredAgentView } from "@/components/panels/StructuredAgentView";
 import {
 	type StructuredAgentPaneSurface,
@@ -183,6 +185,15 @@ export function StructuredAgentPanel({
 	const projectMoveBusy = ownedProjectMoveBusy ?? false;
 	const chatInputLocked = accountBusy || profileBusy || projectMoveBusy;
 	const paneId = panelProps.api.id;
+	// The pane owns the Agent's launch pills and keeps them while its large
+	// window or the Work view shows the conversation, or its status card does:
+	// those follow the pills it publishes, and every pick runs here (#2718).
+	const launchControls = useChatLaunchSelectionOwner(session, {
+		launch: launchSelection,
+		catalogSource: agentProviderCatalogSource(agent, project, accounts),
+		busy: chatInputLocked || launchSelection.switching,
+	});
+	useAgentSessionLaunchSelectionPublication(paneId, launchControls);
 	const paneDesktopId = useWorkspaceRuntimeDesktopId();
 	const largeView = useAgentLargeViewSource(
 		{
@@ -657,10 +668,11 @@ export function StructuredAgentPanel({
 				transitioning: false,
 				setTransitioning: setProjectMoveBusy,
 				paneStatus,
+				launchSelection: launchControls,
 				composer: {
 					paneApi: panelProps.api,
-					launchSelection,
-					catalogSource: agentProviderCatalogSource(agent, project, accounts),
+					replacing:
+						launchSelection.switching && launchSelection.switchingInPlace !== true,
 				},
 				history,
 			}}
