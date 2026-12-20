@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
+	readAgentHostBuilds,
+	useAgentHostBuildStore,
+} from "@/lib/agents/agentHostBuildRead";
+import {
 	type AgentUpdateCandidate,
-	agentSessionSummary,
-	olderLocalAgent,
-	olderLocalAgents,
+	olderAgent,
+	olderAgents,
 	restingState,
 } from "@/lib/agents/agentUpdate";
 import { automaticAgentUpdateSupported } from "@/lib/agents/agentUpdateAutomatic";
@@ -34,6 +37,53 @@ export function useInstalledDureVersion(): string | null {
 	return useBackendCompatibilityStore((state) =>
 		state.localBackend?.kind === "current" ? state.localBackend.version : null,
 	);
+}
+
+/** The release each backend starts Hosts on, by backend profile, for the
+ * backends a restart reaches it on: this computer's, while it is current. */
+function useAgentUpdateReleases(): Readonly<Record<string, string>> {
+	const version = useInstalledDureVersion();
+	const profileId = useBackendCompatibilityStore(
+		(state) => state.localBackend?.profileId ?? null,
+	);
+	return useMemo(
+		() =>
+			version === null || profileId === null ? {} : { [profileId]: version },
+		[version, profileId],
+	);
+}
+
+/** Asks each backend again which Dure its agents' Hosts run, at the moments
+ * a read may start: once its release is known and each time it changes, when
+ * the list opens, and at the backend watch's next pass after a read that
+ * failed. The main window runs this once. */
+export function useAgentHostBuildReads(): void {
+	const releases = useAgentUpdateReleases();
+	const pass = useBackendCompatibilityStore((state) => state.profiles);
+	const listOpen = useSyncExternalStore(
+		subscribeAgentUpdateRun,
+		() => getAgentUpdateRun().dialogOpen,
+	);
+	const readFor = useRef(new Map<string, string>());
+	// Each watch pass is a moment to read a failed backend again.
+	useEffect(() => {
+		for (const [profileId, release] of Object.entries(releases)) {
+			const failed =
+				useAgentHostBuildStore.getState().backends[profileId]?.failed === true;
+			if (readFor.current.get(profileId) !== release || failed) {
+				readFor.current.set(profileId, release);
+				void readAgentHostBuilds(profileId);
+			}
+		}
+	}, [releases, pass]);
+	// Only the list's opening is a moment to read; a release that changes
+	// while it is open is read above.
+	useEffect(() => {
+		if (!listOpen) return;
+		for (const profileId of Object.keys(releases)) {
+			void readAgentHostBuilds(profileId);
+		}
+	}, [listOpen]);
 }
 
 /** What `agentId`'s pane says while the agent moves to a newer Dure:
@@ -101,30 +151,30 @@ export function usePaneAgentUpdate(agentId: string | undefined): {
 		: { offer };
 }
 
-/** This computer's terminal agents whose Host runs an older Dure than the
- * installed one, by name; none until that is known. */
+/** The terminal agents whose Host, as their backend last listed it, runs an
+ * older Dure than that backend starts Hosts on, by name; none until that is
+ * known. */
 export function useOlderAgents(): AgentUpdateCandidate[] {
-	const version = useInstalledDureVersion();
+	const releases = useAgentUpdateReleases();
+	const reads = useAgentHostBuildStore((state) => state.backends);
 	const agents = useStore((state) => state.agents);
 	const projects = useStore((state) => state.projects);
-	const sessions = useStore((state) => state.hmuxSessionMetadata);
 	return useMemo(
-		() =>
-			version === null
-				? []
-				: olderLocalAgents(agents, projects, sessions, version),
-		[version, agents, projects, sessions],
+		() => olderAgents(agents, projects, reads, releases),
+		[releases, reads, agents, projects],
 	);
 }
 
 /** The update `agentId`'s pane offers: while the agent runs an older Dure
- * than the installed one, as Update agents counts it. Reads only the agent,
- * its project and its session, so a pane wakes for nothing else. */
+ * than its backend starts Hosts on, as Update agents counts it. Reads only
+ * the agent, its project and the backends' reads, so a pane wakes for
+ * nothing else. */
 function useAgentUpdateOffer(
 	agentId: string | undefined,
 ): AgentUpdateCandidate | undefined {
-	const version = useInstalledDureVersion();
-	const [agent, project, session] = useStore(
+	const releases = useAgentUpdateReleases();
+	const reads = useAgentHostBuildStore((state) => state.backends);
+	const [agent, project] = useStore(
 		useShallow((state) => {
 			const found =
 				agentId === undefined
@@ -133,16 +183,15 @@ function useAgentUpdateOffer(
 			return [
 				found,
 				found && state.projects.find((one) => one.id === found.projectId),
-				found && agentSessionSummary(found, state.hmuxSessionMetadata),
 			] as const;
 		}),
 	);
 	return useMemo(
 		() =>
-			version === null || agent === undefined
+			agent === undefined
 				? undefined
-				: olderLocalAgent(agent, project, session, version),
-		[version, agent, project, session],
+				: olderAgent(agent, project, reads, releases),
+		[releases, reads, agent, project],
 	);
 }
 

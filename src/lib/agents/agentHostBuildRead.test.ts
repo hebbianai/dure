@@ -1,23 +1,17 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
 	type AgentHostAsk,
+	noteAgentRestarted,
 	readAgentHostBuilds,
 	readBackendHostBuilds,
 	useAgentHostBuildStore,
 } from "@/lib/agents/agentHostBuildRead";
-import {
-	agentHostAsk,
-	olderAgents,
-	olderLocalAgents,
-} from "@/lib/agents/agentUpdate";
-import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
-import type { HmuxSessionSummary } from "@/lib/ipc";
+import { agentHostAsk, olderAgents } from "@/lib/agents/agentUpdate";
 import type {
 	DureBackendRequester,
 	DureBackendResponse,
 } from "@/lib/ipc/dureBackend";
 import {
-	hmuxSessionSummaryFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 } from "@/test/agentFixtures";
@@ -116,7 +110,7 @@ beforeEach(() => {
 });
 
 describe("Update agents reads its agents' Hosts from their backend", () => {
-	it("finds the same older agents on this computer as Hmux's census did", async () => {
+	it("finds the older agents on this computer that Hmux's census found", async () => {
 		const agents = [
 			// One shows in a pane and one doesn't: the backend is asked about
 			// the agents it owns, not about the panes.
@@ -146,24 +140,6 @@ describe("Update agents reads its agents' Hosts from their backend", () => {
 			row("session-gone", "exited", "0.2.142+abc"),
 			row("session-chat", "healthy", "0.2.142+abc"),
 		];
-		const census: Record<string, HmuxSessionSummary> = Object.fromEntries(
-			catalog.map((entry) => [
-				hmuxSessionMetadataKey("workspace-1", String(entry.session_id)),
-				hmuxSessionSummaryFixture({
-					sessionId: String(entry.session_id),
-					workspaceId: "workspace-1",
-					sessionClass: "managed",
-					lifecycle: entry.health === "exited" ? "exited" : "ready",
-					health:
-						entry.health === "exited"
-							? "exited"
-							: entry.host_build_version === "0.2.153+def"
-								? "current_healthy"
-								: "compatible_old_healthy",
-					hostBuildVersion: String(entry.host_build_version),
-				}),
-			]),
-		);
 		const { request, bodies } = backend(catalog);
 
 		const read = await readBackendHostBuilds(asks(agents), request);
@@ -174,10 +150,24 @@ describe("Update agents reads its agents' Hosts from their backend", () => {
 			{ local: INSTALLED },
 		);
 
-		expect(fromBackend).toEqual(
-			olderLocalAgents(agents, [project], census, INSTALLED),
-		);
-		expect(fromBackend.map((one) => one.agentId)).toEqual(["pane", "nopane"]);
+		// What Hmux's census rule found on this fixture, before the reads
+		// replaced it (#2694).
+		expect(fromBackend).toEqual([
+			{
+				agentId: "pane",
+				sessionId: "session-pane",
+				name: "Builder",
+				fromVersion: "0.2.142",
+				toVersion: INSTALLED,
+			},
+			{
+				agentId: "nopane",
+				sessionId: "session-nopane",
+				name: "Reviewer",
+				fromVersion: "0.2.136",
+				toVersion: INSTALLED,
+			},
+		]);
 		expect(bodies).toEqual([
 			{
 				schemaVersion: 1,
@@ -295,5 +285,36 @@ describe("Update agents reads its agents' Hosts from their backend", () => {
 		};
 
 		expect(olderAgents([older], [project], reads, { local: INSTALLED })).toEqual([]);
+	});
+
+	it("counts an agent its restart answered for as on the new release until the next read", () => {
+		const older = agent("older", "Older");
+		useStore.setState({ agents: [older], projects: [project] });
+		useAgentHostBuildStore.setState({
+			backends: {
+				local: {
+					agents: {
+						older: {
+							sessionId: "session-older",
+							workspaceId: "workspace-1",
+							build: { kind: "running", release: "0.2.150" },
+						},
+					},
+					failed: false,
+				},
+			},
+		});
+		const count = () =>
+			olderAgents(
+				[older],
+				[project],
+				useAgentHostBuildStore.getState().backends,
+				{ local: INSTALLED },
+			).length;
+		expect(count()).toBe(1);
+
+		noteAgentRestarted("older", INSTALLED);
+
+		expect(count()).toBe(0);
 	});
 });

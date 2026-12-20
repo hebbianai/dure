@@ -48,7 +48,7 @@ export type AgentHostBuild =
 	| { readonly kind: "unchecked" };
 
 /** What one read said of one agent, with the session it was asked about. */
-export interface AgentHostRead {
+interface AgentHostRead {
 	readonly sessionId: string;
 	readonly workspaceId: string;
 	readonly build: AgentHostBuild;
@@ -190,4 +190,38 @@ export function readAgentHostBuilds(
 		.finally(() => reading.delete(profileId));
 	reading.set(profileId, read);
 	return read;
+}
+
+/** Records what a restart answered: `agentId`'s Host now runs `release`, the
+ * one its backend starts Hosts on, so it no longer counts as older before
+ * the next read. */
+export function noteAgentRestarted(agentId: string, release: string): void {
+	const { agents, projects } = useStore.getState();
+	const agent = agents.find((one) => one.id === agentId);
+	const owner =
+		agent &&
+		agentHostAsk(
+			agent,
+			projects.find((project) => project.id === agent.projectId),
+		);
+	if (!owner) return;
+	useAgentHostBuildStore.setState((state) => {
+		const backend = state.backends[owner.profileId];
+		return {
+			backends: {
+				...state.backends,
+				[owner.profileId]: {
+					agents: {
+						...backend?.agents,
+						[agentId]: {
+							sessionId: owner.ask.sessionId,
+							workspaceId: owner.ask.workspaceId,
+							build: { kind: "running", release },
+						},
+					},
+					failed: backend?.failed ?? false,
+				},
+			},
+		};
+	});
 }

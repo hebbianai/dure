@@ -49,6 +49,9 @@ export interface AgentUpdateDependencies {
 	): Promise<AgentUpdateRowState>;
 	/** Start an agent the run found not running. */
 	startAgain(agentId: string): Promise<AgentUpdateRowState>;
+	/** Records that `row`'s agent now runs `row.toVersion`, as its restart
+	 * answered: it no longer counts as older. */
+	restarted(row: AgentUpdateRow): void;
 	/** The Host's report: its revision and what it reads as. */
 	host(agentId: string): { revision?: string; resting: AgentUpdateRowState };
 	/** Agents in a pane that has the focus. */
@@ -125,6 +128,10 @@ function settleRow(
 	outcome: AgentUpdateRowState,
 ): void {
 	setRow(agentId, outcome);
+	if (outcome.kind === "updated") {
+		const row = state.rows.find((one) => one.agentId === agentId);
+		if (row) deps.restarted(row);
+	}
 	if (holdsRun(outcome)) {
 		lastLook.set(agentId, {
 			at: deps.now(),

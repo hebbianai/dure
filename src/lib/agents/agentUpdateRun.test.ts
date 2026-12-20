@@ -75,6 +75,7 @@ function fakeBackend(
 		startAgain: vi.fn(
 			async (): Promise<AgentUpdateRowState> => ({ kind: "updated" }),
 		),
+		restarted: vi.fn(),
 		host: (agentId) => hosts[agentId] ?? { revision: "1", resting: READY },
 		focused: () => new Set(["focused"]),
 		watchHosts: (wake) => {
@@ -460,6 +461,13 @@ describe("the Update agents run", () => {
 			message: "backend_unreachable",
 		});
 		expect(states()).toEqual({ a: "refused", b: "updated" });
+		// Only the agent that restarted stops counting as older.
+		expect(
+			vi.mocked(backend.deps.restarted).mock.calls.map(([row]) => [
+				row.agentId,
+				row.toVersion,
+			]),
+		).toEqual([["b", candidate("b").toVersion]]);
 	});
 
 	it("keeps a finished run's rows listed when another starts", async () => {

@@ -6,8 +6,7 @@ import {
 	type AgentRuntimeRepairCause,
 	agentRuntimeFailureCause,
 } from "@/lib/agents/agentRuntimeRepair";
-import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
-import type { HmuxAgentRuntimeState, HmuxSessionSummary } from "@/lib/ipc";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import type {
 	AgentHostAsk,
@@ -108,74 +107,6 @@ export interface AgentUpdateCandidate {
 /** The release a build id names: the id up to `+`. */
 export function buildRelease(buildId: string): string {
 	return buildId.split("+", 1)[0] ?? buildId;
-}
-
-/** The terminal agents on this computer whose healthy Host runs an older
- * release than `installedVersion` and that the backend can restart, by name. */
-export function olderLocalAgents(
-	agents: readonly Agent[],
-	projects: readonly AgentRuntimeProjectionProjectV1[],
-	sessions: Readonly<Record<string, HmuxSessionSummary>>,
-	installedVersion: string,
-): AgentUpdateCandidate[] {
-	return agents
-		.flatMap((agent) => {
-			const candidate = olderLocalAgent(
-				agent,
-				projects.find((project) => project.id === agent.projectId),
-				agentSessionSummary(agent, sessions),
-				installedVersion,
-			);
-			return candidate ? [candidate] : [];
-		})
-		.sort((left, right) => left.name.localeCompare(right.name));
-}
-
-/** The session record of `agent`'s Hmux binding. */
-export function agentSessionSummary(
-	agent: Agent,
-	sessions: Readonly<Record<string, HmuxSessionSummary>>,
-): HmuxSessionSummary | undefined {
-	const binding = agent.runtimeBinding;
-	return binding?.runtime === "hmux_managed_v1"
-		? sessions[hmuxSessionMetadataKey(binding.workspaceId, binding.sessionId)]
-		: undefined;
-}
-
-/** `agent`'s update, when its healthy Host on this computer runs an older
- * release than `installedVersion` and the backend can restart it; `session`
- * is its binding's record. Hmux calls every other build
- * `compatible_old_healthy`, a newer one after a downgrade too, so the
- * release decides; a Host it cannot reach is recovery's, not an update's. */
-export function olderLocalAgent(
-	agent: Agent,
-	project: AgentRuntimeProjectionProjectV1 | undefined,
-	session: HmuxSessionSummary | undefined,
-	installedVersion: string,
-): AgentUpdateCandidate | undefined {
-	const binding = agent.runtimeBinding;
-	if (
-		binding?.runtime !== "hmux_managed_v1" ||
-		binding.source !== "local" ||
-		binding.sessionId !== agent.sessionId ||
-		agent.interactionProfile !== undefined ||
-		session?.sessionClass !== "managed" ||
-		session.lifecycle !== "ready" ||
-		session.health !== "compatible_old_healthy" ||
-		!session.hostBuildVersion ||
-		!agentRuntimeTransitionRoute(agent, project)
-	) {
-		return undefined;
-	}
-	const fromVersion = buildRelease(session.hostBuildVersion);
-	if (!isNewerVersion(installedVersion, fromVersion)) return undefined;
-	return {
-		agentId: agent.id,
-		sessionId: binding.sessionId,
-		name: agent.name.trim() || agent.id,
-		fromVersion,
-		toVersion: installedVersion,
-	};
 }
 
 /** The session Update agents asks `agent`'s backend about, with that
