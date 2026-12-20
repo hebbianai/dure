@@ -50,8 +50,10 @@ describe("a server's workspace", () => {
 	});
 
 	it("needs an update when the server does not know the request", async () => {
-		mocks.invoke.mockRejectedValue({ code: "team_hosting_failed", because: "update" });
+		mocks.invoke.mockRejectedValue({ code: "team_hosting_failed", because: "server_update" });
 		expect(await backendWorkspace("ssh-build")).toEqual({ says: "old" });
+		mocks.invoke.mockRejectedValue({ code: "team_hosting_failed", because: "update" });
+		expect(await backendWorkspace("local")).toEqual({ says: "old" });
 	});
 
 	it("can't be reached otherwise, and when the workspace there is not open yet", async () => {

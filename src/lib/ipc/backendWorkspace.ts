@@ -13,6 +13,9 @@ import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/pe
 /** What a backend lists once it keeps what its agents say to the person and
  * lists it: before that, none of it is asked for. */
 const KEEPS_WHAT_AGENTS_SAY = ["kept_notices.v1", "conversations.recent.v1"];
+/** What a backend from before the request itself comes to: this computer's,
+ * and a server's. */
+const FROM_BEFORE: ReadonlySet<string> = new Set(["hosting.update", "hosting.server_update"]);
 /** The longest page a server may be asked for. */
 const MOST_ITEMS = 50;
 
@@ -43,7 +46,7 @@ export async function backendWorkspace(profile: string): Promise<WorkspaceStatus
 	try {
 		answered = await (profile === LOCAL_BACKEND_PROFILE ? readPersonalAnswer() : call({ profile }, "status", {}));
 	} catch (error) {
-		return { says: readTeamError(error).refused.reason === "hosting.update" ? "old" : "unreachable" };
+		return { says: FROM_BEFORE.has(readTeamError(error).refused.reason) ? "old" : "unreachable" };
 	}
 	const personal = record(record(answered)?.personal);
 	const offered = Array.isArray(personal?.features) ? personal.features : [];

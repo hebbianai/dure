@@ -318,6 +318,8 @@ export const team: Record<string, string> = {
 	"team.notice.hostingRouteSettings": "設定 → モバイル",
 	"team.notice.hostingFull": "このコンピュータは、ホストできる上限までワークスペースをホストしています。",
 	"team.notice.hostingStorage": "このコンピュータにワークスペースを保存できませんでした。ディスクの空き容量を確認して、もう一度お試しください。",
+	"team.notice.serverStorage": "サーバーに保存できませんでした。サーバーのディスクの空き容量を確認して、もう一度お試しください。",
+	"team.notice.serverUpdate": "先にサーバーの Dure を更新してください。",
 	"team.notice.hostingSwitch": "このコンピュータに変更を保存できませんでした。もう一度お試しください。",
 	"team.notice.hostingSwitchOff": "チームチャットはオフになりましたが、このコンピュータに保存できませんでした。再起動後にオンに戻ることがあります。",
 	"team.notice.hostingOff": "このコンピュータではチームチャットがオフです。設定 → ワークスペース でオンにできます。",
