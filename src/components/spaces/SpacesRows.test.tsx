@@ -662,7 +662,7 @@ describe("OpenSpaceRow managed promotion", () => {
   });
 });
 
-describe("UnopenedAgentRow diff badge", () => {
+describe("UnopenedAgentRow", () => {
   const agent: Agent = {
     id: "agent-diff",
     name: "Claude Code",

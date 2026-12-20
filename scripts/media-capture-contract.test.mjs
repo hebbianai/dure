@@ -1275,7 +1275,8 @@ describe("media capture scenarios", () => {
         direction: "below",
       },
     ]);
-    expect(overview.fixture.diffBadges["agent-keyboard-nav"]).toBeUndefined();
+    // The rows lost their Git marks (#2906), and the counts that fed them.
+    expect(overview.fixture).not.toHaveProperty("diffBadges");
     expect(
       Object.values(overview.fixture.agentDisplayStates).filter(
         (state) => state === "working",
@@ -1287,12 +1288,6 @@ describe("media capture scenarios", () => {
         agentId: "agent-session-recovery",
       }),
     );
-    expect(Object.keys(overview.fixture.diffBadges)).toHaveLength(2);
-    expect(overview.fixture.diffBadges["agent-session-recovery"]).toMatchObject({
-      added: 318,
-      deleted: 7,
-      files: 3,
-    });
     const review = overview.fixture.diffReviews["agent-session-recovery"];
     const diffLines = review.diff.split("\n");
     expect(diffLines.filter((line) => line.startsWith("diff --git "))).toHaveLength(

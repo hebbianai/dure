@@ -69,7 +69,6 @@ export function createOnboardingWalkthroughScenario({ schemaVersion, clock }) {
       installedAgents: ["codex", "claude", "kimi"],
       agentActivity: {},
       gitStatuses: {},
-      diffBadges: {},
       diffReviews: {},
       sshHosts: [
         {

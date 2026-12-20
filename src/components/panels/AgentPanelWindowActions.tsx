@@ -1,6 +1,7 @@
 import type * as React from "react";
 import { FileDiff, GitBranch } from "lucide-react";
 import type { AgentToolbarGroupPresentation } from "@/components/agents/useAgentToolbarControls";
+import { useProjectRepository } from "@/components/agents/useProjectRepository";
 import { useGitAvailability } from "@/components/scm/useGitAvailability";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
@@ -35,6 +36,10 @@ export function AgentPanelWindowActions({
       : presentation.hidden.has(id)
         ? null
         : presentation.slot(id, node);
+  // Opening the pane looks at a folder on this computer once, so one that
+  // became a repository since it was registered gains the launchers, and one
+  // that stopped being one loses them; the project keeps the answer.
+  useProjectRepository(project ?? null);
   const repositoryUsable = project?.isRepo ?? false;
   const git = useGitAvailability(
     project?.kind === "ssh" ? (project.sshHostId ?? "") : null,

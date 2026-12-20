@@ -275,7 +275,13 @@ function cardFacts(key: string) {
 	return {
 		columnWidth: root?.getBoundingClientRect().width ?? null,
 		controls: controls?.querySelectorAll("button").length ?? 0,
-		gitMarks: /(^|\s)[CW]\d+|[↑↓]\d+/.test(first?.textContent ?? ""),
+		// Each mark was its own element ("C2", "W3", "↑1"); the line's whole
+		// text runs the title into them with no space between.
+		gitMarks: Array.from(first?.querySelectorAll("*") ?? []).some(
+			(element) =>
+				element.childElementCount === 0 &&
+				/^(?:[CW]\d+|[↑↓]\d+)$/.test(element.textContent?.trim() ?? ""),
+		),
 		titleWidth: first?.firstElementChild?.getBoundingClientRect().width ?? null,
 		firstLineEnd: first
 			? Math.max(...Array.from(first.children, end), 0)

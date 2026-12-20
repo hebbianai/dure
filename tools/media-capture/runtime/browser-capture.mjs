@@ -169,7 +169,6 @@ async function installCaptureInit(page, scenario, buildInfo) {
         providerConversations: scenario.fixture.providerConversations ?? [],
         providerConversationDetails:
           scenario.fixture.providerConversationDetails ?? [],
-        diffBadges: scenario.fixture.diffBadges,
         diffReviews: scenario.fixture.diffReviews,
         gitStatuses: scenario.fixture.gitStatuses,
         terminalScreensByCwd: scenario.fixture.terminalScreensByCwd,

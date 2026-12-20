@@ -34,6 +34,13 @@ const evidence = (window.__PANE_TOOLBAR_FIXTURE__ = {
 	switches: 0,
 } as Window["__PANE_TOOLBAR_FIXTURE__"]);
 const agent = managedAgentFixture();
+const project = {
+	id: agent.projectId,
+	name: "repo",
+	path: "/repo",
+	kind: "local" as const,
+	isRepo: true,
+};
 const account = {
 	id: "toolbar-account",
 	provider: "codex" as const,
@@ -122,7 +129,7 @@ function ToolbarPane() {
 						evidence.switches += 1;
 					}}
 				/>
-				<AgentPanelWindowActions agent={agent} showDiff />
+				<AgentPanelWindowActions agent={agent} project={project} />
 			</AgentPanelToolbarFrame>
 		</div>
 	);

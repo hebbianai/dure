@@ -7,9 +7,12 @@ vi.mock("@/lib/ipc", async (original) => ({
 }));
 
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { installRemoteRepositoryKeys } from "@/lib/spaces/remoteRepositoryKeys";
+import {
+	installRemoteRepositoryKeys,
+	serverGitAnswered,
+} from "@/lib/spaces/remoteRepositoryKeys";
 import { useStore } from "@/store";
-import type { Agent, Project, SshHostConfig } from "@/types";
+import type { Project, SshHostConfig } from "@/types";
 
 const host = (id: string): SshHostConfig => ({
 	id,
@@ -27,8 +30,6 @@ const project = (id: string, sshHostId?: string): Project => ({
 	...(sshHostId ? { sshHostId } : {}),
 	isRepo: true,
 });
-const agentOf = (projectId: string) =>
-	({ id: `agent-${projectId}`, projectId }) as Agent;
 /** These servers' backends reported their release. */
 const reported = new Set<string>();
 const reports = (hostId: string) => {
@@ -58,11 +59,7 @@ const keys = () =>
 describe("installRemoteRepositoryKeys", () => {
 	let stop = () => {};
 	function start(projects: Project[]) {
-		useStore.setState({
-			projects,
-			sshHosts: [host("one"), host("two")],
-			agents: projects.map(({ id }) => agentOf(id)),
-		});
+		useStore.setState({ projects, sshHosts: [host("one"), host("two")] });
 		stop = installRemoteRepositoryKeys();
 	}
 	beforeEach(() => {
@@ -74,7 +71,7 @@ describe("installRemoteRepositoryKeys", () => {
 	});
 	afterEach(() => {
 		stop();
-		useStore.setState({ projects: [], sshHosts: [], agents: [] });
+		useStore.setState({ projects: [], sshHosts: [] });
 		useBackendCompatibilityStore.setState({ backends: [], profiles: [] });
 		reported.clear();
 	});
@@ -89,6 +86,25 @@ describe("installRemoteRepositoryKeys", () => {
 		expect(JSON.stringify(useStore.getState().projects)).not.toContain(
 			"secret",
 		);
+	});
+
+	it("reads a server with no backend once git answered there, as a view opened", async () => {
+		start([project("a", "one"), project("b", "two")]);
+		await settle();
+		expect(readPaths()).toEqual([]);
+		serverGitAnswered("one");
+		serverGitAnswered("one");
+		await settle();
+		expect(readPaths()).toEqual(["/srv/a"]);
+		expect(keys()).toEqual({ a: "git.example.com/o/app", b: undefined });
+	});
+
+	it("hears no answer once it stopped", async () => {
+		start([project("a", "one")]);
+		stop();
+		serverGitAnswered("one");
+		await settle();
+		expect(readPaths()).toEqual([]);
 	});
 
 	it("takes a backend's report as its server's answer, not its silence", async () => {

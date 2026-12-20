@@ -1,7 +1,8 @@
 // Keeps the repository key of server projects as their origin is now, as
 // localProjectReconciliation does at every start for this computer's. It
 // never goes looking for a server: each project is read once per app session,
-// after the server's backend check found that it answers.
+// after the server's backend check, or git there as one of the app's views
+// opened, found that it answers.
 import { remoteProjectDirectory } from "@/lib/ipc";
 import { sshHostOfProfile } from "@/lib/ipc/dureBackendProfiles";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -12,8 +13,11 @@ import {
 import { useStore } from "@/store";
 import type { Project } from "@/types";
 
-/** The Hosts whose backend's last check reported its release. */
-function answeringHosts(): ReadonlySet<string | undefined> {
+/** The Hosts whose backend's last check reported its release, and the ones
+ * git answered on. */
+function answeringHosts(
+	gitAnswered: ReadonlySet<string>,
+): ReadonlySet<string | undefined> {
 	const { sshHosts } = useStore.getState();
 	const { backends, profiles } = useBackendCompatibilityStore.getState();
 	// Any other status can come from this computer's own records.
@@ -22,9 +26,19 @@ function answeringHosts(): ReadonlySet<string | undefined> {
 			? profiles.filter(({ id }) => id === backend.profileId)
 			: [],
 	);
-	return new Set(
-		heard.map((it) => sshHostOfProfile(it, profiles, sshHosts)?.id),
-	);
+	return new Set([
+		...heard.map((it) => sshHostOfProfile(it, profiles, sshHosts)?.id),
+		...gitAnswered,
+	]);
+}
+
+/** What the running watch does when git answers on a server. */
+let gitAnsweredOn: ((hostId: string) => void) | undefined;
+
+/** Git answered on SSH Host `hostId` as a view opened, such as an agent's
+ * pane: the server answers, also where no Dure backend runs to report it. */
+export function serverGitAnswered(hostId: string): void {
+	gitAnsweredOn?.(hostId);
 }
 
 async function readKey(read: Project): Promise<void> {
@@ -46,6 +60,7 @@ async function readKey(read: Project): Promise<void> {
 /** Returns the stop. */
 export function installRemoteRepositoryKeys(): () => void {
 	const asked = new Set<string>();
+	const gitAnswered = new Set<string>();
 	let reads = Promise.resolve();
 	const follow = () => {
 		const unread = useStore
@@ -54,7 +69,7 @@ export function installRemoteRepositoryKeys(): () => void {
 				({ id, sshHostId, isRepo }) => sshHostId && isRepo && !asked.has(id),
 			);
 		if (unread.length === 0) return;
-		const answering = answeringHosts();
+		const answering = answeringHosts(gitAnswered);
 		for (const project of unread) {
 			if (!answering.has(project.sshHostId)) continue;
 			asked.add(project.id);
@@ -62,6 +77,12 @@ export function installRemoteRepositoryKeys(): () => void {
 			reads = reads.then(() => readKey(project)).catch(() => undefined);
 		}
 	};
+	const onGitAnswered = (hostId: string) => {
+		if (gitAnswered.has(hostId)) return;
+		gitAnswered.add(hostId);
+		follow();
+	};
+	gitAnsweredOn = onGitAnswered;
 	follow();
 	const stops = [
 		useStore.subscribe((state, previous) => {
@@ -70,6 +91,7 @@ export function installRemoteRepositoryKeys(): () => void {
 		useBackendCompatibilityStore.subscribe(follow),
 	];
 	return () => {
+		if (gitAnsweredOn === onGitAnswered) gitAnsweredOn = undefined;
 		for (const stop of stops) stop();
 	};
 }

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
+import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import type { Agent, Project } from "@/types";
 
@@ -9,11 +10,16 @@ const mocks = vi.hoisted(() => ({
 	openAgentDiffWindow: vi.fn(),
 	openSourceControlWindow: vi.fn(),
 	gitAvailability: vi.fn(),
+	localRepositoryStatus: vi.fn(),
 }));
 
 vi.mock("@/lib/workspace/window/windows", () => mocks);
 vi.mock("@/components/scm/useGitAvailability", () => ({
 	useGitAvailability: mocks.gitAvailability,
+}));
+vi.mock("@/lib/ipc/git", async (actual) => ({
+	...(await actual<typeof import("@/lib/ipc/git")>()),
+	localRepositoryStatus: mocks.localRepositoryStatus,
 }));
 
 const project: Project = {
@@ -26,6 +32,10 @@ const project: Project = {
 
 beforeEach(() => {
 	mocks.gitAvailability.mockReturnValue({ state: { status: "available" } });
+	mocks.localRepositoryStatus.mockResolvedValue({
+		status: "unknown",
+		detail: "not read in this test",
+	});
 });
 
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
@@ -34,9 +44,36 @@ function agent(): Agent {
 	return agentFixture({ displayName: "UI polish" });
 }
 
+/** The pane as its toolbar mounts it: with the project the store holds now,
+ * whose repository answer the store keeps. */
+function PaneOfStoredProject() {
+	const stored = useStore((state) => state.projects[0]);
+	return <AgentPanelWindowActions agent={agent()} project={stored} />;
+}
+
+function storeProject(registered: Project): void {
+	useStore.setState({
+		projects: [registered],
+		observeProjectRepository: async (observed, isRepo) => {
+			useStore.setState(({ projects }) => ({
+				projects: projects.map((it) =>
+					it.id === observed.id ? { ...it, isRepo } : it,
+				),
+			}));
+		},
+	});
+}
+
+const { projects: initialProjects, observeProjectRepository: initialObserve } =
+	useStore.getState();
+
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	useStore.setState({
+		projects: initialProjects,
+		observeProjectRepository: initialObserve,
+	});
 });
 
 describe("AgentPanelWindowActions", () => {
@@ -49,6 +86,34 @@ describe("AgentPanelWindowActions", () => {
 		);
 		expect(screen.queryAllByRole("button")).toHaveLength(0);
 		expect(mocks.gitAvailability).toHaveBeenCalledWith(null, false);
+	});
+
+	it("gains the launchers when the folder it opens on became a repository after it was registered", async () => {
+		mocks.localRepositoryStatus.mockResolvedValue({ status: "repository" });
+		storeProject({ ...project, isRepo: false });
+		render(<PaneOfStoredProject />);
+		expect(mocks.localRepositoryStatus).toHaveBeenCalledWith("/repo");
+		await waitFor(() => expect(screen.getAllByRole("button")).toHaveLength(2));
+		fireEvent.click(screen.getAllByRole("button")[0]);
+		expect(mocks.openAgentDiffWindow).toHaveBeenCalledWith("agent-1", "UI polish");
+	});
+
+	it("loses the launchers when the repository it opens on is now an ordinary folder", async () => {
+		mocks.localRepositoryStatus.mockResolvedValue({ status: "not_repository" });
+		storeProject(project);
+		render(<PaneOfStoredProject />);
+		expect(screen.getAllByRole("button")).toHaveLength(2);
+		await waitFor(() => expect(screen.queryAllByRole("button")).toHaveLength(0));
+	});
+
+	it("reads a server's folder on no computer but that server", () => {
+		render(
+			<AgentPanelWindowActions
+				agent={agent()}
+				project={{ ...project, kind: "ssh", sshHostId: "remote-1" }}
+			/>,
+		);
+		expect(mocks.localRepositoryStatus).not.toHaveBeenCalled();
 	});
 
 	it.each(["missing", "unknown", "checking"])(

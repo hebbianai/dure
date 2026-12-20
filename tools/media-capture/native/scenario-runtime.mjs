@@ -326,7 +326,6 @@ export function installNativeMediaFixtureConfig({
     fixture: {
       agents: scenario.fixture.agents,
       providerConversations: scenario.fixture.providerConversations ?? [],
-      diffBadges: scenario.fixture.diffBadges,
       diffReviews: scenario.fixture.diffReviews,
       gitStatuses: scenario.fixture.gitStatuses,
       terminalScreensByCwd: scenario.fixture.terminalScreensByCwd,
