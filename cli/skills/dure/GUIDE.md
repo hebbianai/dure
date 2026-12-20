@@ -405,7 +405,8 @@ Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and
 wait for its next finished turn with `dure wait <agent-id>`, not `dure read`. A local Run the connected app adopts stays a terminal
-session. If that exact Session
+session, unless `--runtime chat` asks for its chat runtime; the app lists either without a pane.
+If that exact Session
 is visible in multiple Spaces, specify `--space`; Dure will not guess. A pane
 failure never replays or stops a successful Run: `dure run` exits 3 with
 `presentation.state: failed`, and the agent keeps working headlessly, so do not

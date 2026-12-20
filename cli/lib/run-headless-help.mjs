@@ -3,7 +3,8 @@
 export const RUN_HEADLESS_HELP = `In a terminal or CI environment without a verified calling pane, the Run executes headlessly.
 A pane follows the connected app's Default agent pane setting. A headless Run uses the provider's
 chat runtime when the host has one (read it with dure transcript AGENT_ID) and a terminal session
-otherwise. A local Run the connected app adopts stays a terminal session. When that default is a
+otherwise. A local Run the connected app adopts stays a terminal session, unless --runtime chat asks
+for its chat runtime; the app lists either without a pane. When that default is a
 terminal session but the execution host has no Dure-managed terminal integration for the provider,
 the Run starts in the provider's chat runtime instead and says so on stderr.
 A headless Run asks for approvals as any other does, and waits until a person answers. What a Chat

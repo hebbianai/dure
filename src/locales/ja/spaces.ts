@@ -7,7 +7,6 @@ export const spaces: Record<string, string> = {
 	"spaces.projectInfo.folder": "フォルダー",
 	"spaces.projectInfo.sshHost": "SSH ホスト",
 	"spaces.pane.details": "詳細",
-	"spaces.pane.gitStatus": "Git 状態",
 	"spaces.pane.nothingToShow": "表示する値なし",
 	"spaces.locations.removeConfirm": "「{name}」のプロジェクトを一覧から削除しますか？",
 	"spaces.locations.openFolderFailed": "'{path}' を開けませんでした: {e}",

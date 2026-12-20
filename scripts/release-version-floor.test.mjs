@@ -147,6 +147,27 @@ describe("the newest release tag a release may follow (#1598)", () => {
     expect(reads.filter((path) => path.startsWith("selection"))).toEqual(["selection 4242"]);
   });
 
+  test("follows a 0.2.x release whose run recorded the short check under its former name (#2865)", () => {
+    const { value, lines } = floor({
+      routes: { [route.published]: release(provenance({ verification: "emergency-0.2" })) },
+      selections: { 4242: record({ verification: "emergency-0.2" }) },
+    });
+    expect({ value, lines }).toEqual({ value: "0.2.120", lines: [] });
+  });
+
+  test("follows a 0.3.x tag whose run recorded the Beta short check (#2865)", () => {
+    const { value, lines } = floor({
+      routes: {
+        [route.tags]: refs("v0.3.0"),
+        [`repos/${repository}/releases/tags/v0.3.0`]: null,
+        [`repos/${repository}/git/ref/tags/v0.3.0`]: { object: { type: "commit", sha: tagSha } },
+        [route.manifest]: manifest("0.3.0"),
+      },
+      selections: { 4242: record({ tag: "v0.3.0", verification: "beta" }) },
+    });
+    expect({ value, lines }).toEqual({ value: "0.3.0", lines: [] });
+  });
+
   test("is the highest version tag, compared by number", () => {
     expect(releaseTagsNewestFirst(refs("v0.2.99", "v0.2.120", "v0.2.119", "mobile-v0.1.10", "v1.0.0-rc.1", "v0.2.120"))).toEqual([
       "v0.2.120",

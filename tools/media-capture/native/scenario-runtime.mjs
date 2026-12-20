@@ -326,7 +326,6 @@ export function installNativeMediaFixtureConfig({
     fixture: {
       agents: scenario.fixture.agents,
       providerConversations: scenario.fixture.providerConversations ?? [],
-      diffBadges: scenario.fixture.diffBadges,
       diffReviews: scenario.fixture.diffReviews,
       gitStatuses: scenario.fixture.gitStatuses,
       terminalScreensByCwd: scenario.fixture.terminalScreensByCwd,
@@ -357,10 +356,9 @@ export async function applyNativeMediaFixture(
   scenario,
   { desktopId, surface = "desktop" },
 ) {
-  const [{ useDiffBadges }, { useAgentAttention }] = await Promise.all([
-    import("/src/lib/scm/status/diffBadgesStore.ts"),
-    import("/src/lib/agents/agentAttentionStore.ts"),
-  ]);
+  const { useAgentAttention } = await import(
+    "/src/lib/agents/agentAttentionStore.ts"
+  );
   const store = window.__DURE_STORE__;
   const current = store.getState();
   const fixture = scenario.fixture;
@@ -378,7 +376,6 @@ export async function applyNativeMediaFixture(
     sshHosts: fixture.sshHosts,
     installedAgents: fixture.installedAgents,
     agentActivity: fixture.agentActivity,
-    gitStatuses: fixture.gitStatuses,
     language: fixture.language,
     terminalFontSize: scenario.terminalFontSize ?? 11.5,
     uiPrefs: {
@@ -397,7 +394,6 @@ export async function applyNativeMediaFixture(
       since: Date.parse(scenario.clock) - 86_400_000,
     },
   });
-  useDiffBadges.setState({ badges: fixture.diffBadges ?? {} });
   useAgentAttention.setState({ displayStates: fixture.agentDisplayStates ?? {} });
   document.documentElement.dataset.dureMediaCapture = scenario.id;
   document.documentElement.dataset.captureSchema = String(scenario.schemaVersion);
