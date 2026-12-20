@@ -417,15 +417,21 @@ impl PendingControllerInput {
 
     /// Ends the wait of a submit `acknowledgement` proves was taken up. A
     /// draft typed after it stays pending on its own.
+    /// Whether `acknowledgement` settles the submit still waiting.
+    pub(super) fn settles_on(self, acknowledgement: InputAcknowledgement) -> bool {
+        self.unacknowledged_submit()
+            .is_some_and(|submit| submit.acknowledged_by(acknowledgement))
+    }
+
     fn acknowledged(self, acknowledgement: InputAcknowledgement) -> Self {
-        match self.unacknowledged_submit() {
-            Some(submit) if submit.acknowledged_by(acknowledgement) => match self {
-                Self::Submitted(_) => Self::None,
-                _ => Self::Draft {
-                    after_unacknowledged_submit: None,
-                },
+        if !self.settles_on(acknowledgement) {
+            return self;
+        }
+        match self {
+            Self::Submitted(_) => Self::None,
+            _ => Self::Draft {
+                after_unacknowledged_submit: None,
             },
-            _ => self,
         }
     }
 }

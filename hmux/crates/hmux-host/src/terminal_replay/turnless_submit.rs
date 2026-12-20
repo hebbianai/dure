@@ -120,11 +120,12 @@ pub(super) enum SubmitWaitEnd {
     EmptyPrompt,
     /// The program left the dialog the Enter answered: `REPORT_DELAY` later,
     /// a turn the answer began has been reported or none began
-    /// (`settle_dialog_answer`), whatever the program does since.
+    /// (`settle_dialog_answer`), whatever the program does since. Not for
+    /// text the Host counted, sent since, which waits for its own report.
     DialogLeft,
-    /// The program, still at rest, has drawn nothing since the text the
-    /// Enter submitted, or text typed since: it shows its prompt again or
-    /// works, within `REPORT_DELAY` of the Enter.
+    /// The program, still at rest, has drawn nothing since the Enter, which
+    /// submitted text: it shows its prompt again or works, within
+    /// `REPORT_DELAY` of the Enter.
     Unanswered,
     /// The program works since the Enter, which may have begun a turn: that
     /// turn's report is due within `REPORT_DELAY` of the Enter.
@@ -318,10 +319,11 @@ impl TerminalReplay {
     pub(super) fn submit_wait_end(&self, now: Instant) -> Option<SubmitWaitEnd> {
         let note = self.submit_note.as_ref()?;
         match note.standing {
-            Standing::InDialog {
-                left_at: Some(_), ..
-            } => Some(SubmitWaitEnd::DialogLeft),
-            Standing::InDialog { left_at: None, .. }
+            Standing::InDialog { left_at: Some(_) } => self
+                .pending_controller_input
+                .settles_on(InputAcknowledgement::DialogClosed)
+                .then_some(SubmitWaitEnd::DialogLeft),
+            Standing::InDialog { left_at: None }
             | Standing::BeforeItsPrompt(_)
             | Standing::Rested {
                 brief_at: Some(_), ..
@@ -335,7 +337,7 @@ impl TerminalReplay {
                     if shown {
                         return Some(SubmitWaitEnd::EmptyPrompt);
                     }
-                    return (self.line_view.text_undrawn() && report_due)
+                    return (self.line_view.submitted_text_undrawn() && report_due)
                         .then_some(SubmitWaitEnd::Unanswered);
                 }
                 (self.program_worked_since_submit()
