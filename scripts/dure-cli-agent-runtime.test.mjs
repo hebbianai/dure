@@ -609,7 +609,7 @@ describe("headless runtime command", () => {
   });
 
   it.each([
-    ["agent_runtime_provider_conversation_unavailable", "Dure can't tell which conversation this runtime runs"],
+    ["agent_runtime_provider_conversation_unavailable", "Dure knows no conversation to restart this runtime in"],
     ["agent_runtime_transition_request_invalid", "The backend refused to record this restart."],
   ])("explains a restart that wakes after its stop refused %s without offering a removal", async (code, reason) => {
     const report = await collectAgentRuntimeCommand({

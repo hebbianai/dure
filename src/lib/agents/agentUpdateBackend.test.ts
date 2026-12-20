@@ -169,7 +169,7 @@ describe("an agent's restart", () => {
 			message: "",
 		});
 		expect(warn).toHaveBeenCalledWith(
-			"[agent update] not updated",
+			"[agent update] no sentence for this answer",
 			expect.objectContaining({
 				agentId: AGENT,
 				code: "agent_runtime_source_busy",
@@ -207,7 +207,7 @@ describe("an agent's restart", () => {
 				message: "",
 			});
 			expect(warn).toHaveBeenCalledWith(
-				"[agent update] not updated",
+				"[agent update] no sentence for this answer",
 				expect.objectContaining({
 					agentId: AGENT,
 					message: "request timed out",

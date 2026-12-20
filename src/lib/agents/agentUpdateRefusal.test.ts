@@ -31,6 +31,24 @@ describe("agentUpdateRefusal", () => {
 		expect(warn).not.toHaveBeenCalled();
 	});
 
+	it("says why a session was kept on its own login in the app's sentence", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const kept = new DureAgentRuntimeSourceActiveError(
+			refusal("agent_runtime_source_retained", {
+				reasonCode: "managed_provider_credential_stale",
+			}),
+		);
+
+		expect(kept.loginFailure).toBeDefined();
+		expect(agentUpdateRefusal("agent-1", kept)).toBe(kept.message);
+		expect(kept.message).toBe(
+			t("agents.runtime.sourceKeptLogin", {
+				reason: t("agents.runtime.keptLogin.stale"),
+			}),
+		);
+		expect(warn).not.toHaveBeenCalled();
+	});
+
 	it("says nothing of a code or text it has no sentence for, and logs them instead", () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -48,7 +66,7 @@ describe("agentUpdateRefusal", () => {
 		expect(agentUpdateRefusal("agent-3", "offline")).toBe("");
 		expect(warn.mock.calls).toEqual([
 			[
-				"[agent update] not updated",
+				"[agent update] no sentence for this answer",
 				{
 					agentId: "agent-1",
 					code: "agent_runtime_source_busy",
@@ -57,7 +75,7 @@ describe("agentUpdateRefusal", () => {
 				},
 			],
 			[
-				"[agent update] not updated",
+				"[agent update] no sentence for this answer",
 				{
 					agentId: "agent-2",
 					code: undefined,
@@ -66,7 +84,7 @@ describe("agentUpdateRefusal", () => {
 				},
 			],
 			[
-				"[agent update] not updated",
+				"[agent update] no sentence for this answer",
 				{
 					agentId: "agent-3",
 					code: undefined,

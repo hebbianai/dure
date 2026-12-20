@@ -461,7 +461,7 @@ describe("the Update agents run", () => {
 			message: "",
 		});
 		expect(warn).toHaveBeenCalledWith(
-			"[agent update] not updated",
+			"[agent update] no sentence for this answer",
 			expect.objectContaining({ agentId: "a", message: "backend_unreachable" }),
 		);
 		warn.mockRestore();

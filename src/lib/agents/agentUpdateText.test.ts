@@ -36,7 +36,7 @@ describe("Update agents texts", () => {
 				agentUpdateRowText({ kind: "waiting", reason, message: "" }, versions),
 			);
 		}
-		// A reason this client does not know is the backend's own words.
+		// A reason this client does not know shows the app's sentence for it.
 		expect(waits(null, "Busy elsewhere")).toBe("Busy elsewhere");
 		expect(agentUpdatePaneText({ kind: "updating" }, versions)).toBe(
 			t("agents.update.state.updating"),

@@ -22,7 +22,7 @@ const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 	chat_move_pending: "agents.update.state.chatMove",
 };
 
-/** A backend's message as a sentence inside one of ours. */
+/** A row's message, which is the app's own, as a sentence inside another. */
 const sentence = (message: string) =>
 	/[.!?。！？]$/u.test(message) ? message : `${message}.`;
 

@@ -119,15 +119,22 @@ const UNRESUMABLE_HIBERNATE = {
 };
 
 /** A restart that wakes after its stop starts a terminal runtime never given
- * a message fresh. The backend refuses one whose conversation it can't tell,
- * such as one that ran a turn its Host named no conversation for; backends
- * before that refuse a runtime never given a message the same way. */
+ * a message fresh. The backend refuses one with no conversation it knows that
+ * something was said to, such as one that ran a turn its Host named no
+ * conversation for; backends before that refuse a runtime never given a
+ * message the same way. Both refusals come before anything is stopped. */
 const UNCLEAR_RESTART = {
   agent_runtime_provider_conversation_unavailable:
-    "Dure can't tell which conversation this runtime runs, so a restart could lose it. Older backends also refuse a runtime never given a message this way.",
+    "Dure knows no conversation to restart this runtime in, and a fresh start could lose what was said there. Older backends also refuse a runtime never given a message this way.",
   agent_runtime_transition_request_invalid:
     "The backend refused to record this restart. Older backends refuse a runtime with no provider conversation this way, for example a Run whose first turn never started.",
 };
+
+/** Whether a restart that wakes after its stop was refused for a reason
+ * `UNCLEAR_RESTART` names, before anything was stopped. */
+export function restartRefusedBeforeStop(error) {
+  return Object.hasOwn(UNCLEAR_RESTART, error?.remoteCode ?? error?.code ?? "");
+}
 
 function withHibernateGuidance(error, { agentId, backendProfileId, wakeAfterStop }) {
   const code = error?.remoteCode ?? error?.code;

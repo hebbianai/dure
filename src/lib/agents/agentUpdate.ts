@@ -17,7 +17,8 @@ import type { Agent } from "@/types";
 // build and its bugs until they restart. The backend restarts one with a
 // single guarded request (`agent_runtime.hibernate` with `wakeAfterStop`): it
 // refuses an agent that is not resting, with the reason, and otherwise stops
-// it and starts the same conversation on the installed build.
+// it and starts it on the installed build: in the same conversation, or fresh
+// for one never given a message (#2821).
 
 /** Why the backend holds an agent's restart back: the `reasonCode` of its
  * `agent_runtime_source_busy` refusal (`cli/lib/runtime-source-busy.mjs`). */
@@ -70,7 +71,7 @@ export type AgentUpdateRowState =
 	| { kind: "checking"; sourceRevision: number | null; message: string };
 
 /** A row's state as a script reads it: its kind, and why it waits. Not its
- * message, which can carry the backend's own text. */
+ * message, which is copy in the person's language. */
 export function agentUpdateStateValue(rowState: AgentUpdateRowState): {
 	state: AgentUpdateRowState["kind"];
 	reason?: AgentUpdateWaitReason | null;
