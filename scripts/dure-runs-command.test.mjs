@@ -1494,9 +1494,14 @@ describe("Run account switching", () => {
     expect(text).not.toContain("Retry once the session is idle");
   });
 
-  it("names the entries of the new account's folder and what to do when a switch is refused for them (#2733)", async () => {
+  it.each([
+    ["the runtime is as it was", undefined],
+    // Only a refusal before admission names them, so this switch changed
+    // nothing, whatever else changed the Agent meanwhile.
+    ["another change since", (f) => selected(f.runtime.receipt.executionProfile)(f)],
+  ])("names the entries of the new account's folder and what to do when a switch is refused for them and %s (#2733)", async (_, after) => {
     const code = "provider_credential_profile_unavailable";
-    const { f, report, text } = await switchRefused(code, undefined, "credential_overlay_wrong_type: the account " +
+    const { f, report, text } = await switchRefused(code, after, "credential_overlay_wrong_type: the account " +
       "folder has its own skills where Dure links the shared ones from the provider's home; move them out of the " +
       "folder and try again");
     expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused", error: { remoteCode: code } });
