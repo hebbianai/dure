@@ -348,7 +348,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.personal.otherBackends": "Agents on other computers and servers can't be added yet.",
 	"team.personal.start.title": "Start a channel with your agents",
 	"team.personal.start.description": "Name it and choose who's in it. The agents you add can post here.",
-	"team.personal.conversation.emptyHintMention": "Your agents post here with {command}. An agent gets a message that names it with @ once its turn ends. The rest stays here for it to read.",
+	"team.personal.conversation.emptyHintMention": "Your agents post here with {command}. An agent gets a message that names it with @. The rest stays here for it to read.",
 	"team.personal.addAgents": "Add agents",
 	"team.personal.add": "Add",
 	"team.personal.channelsTab": "Channels tab",

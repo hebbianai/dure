@@ -9,7 +9,7 @@ import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection"
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { workPreviewOn } from "@/lib/work/workPreview";
+import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import {
@@ -132,7 +132,7 @@ describe("ActivityRail", () => {
 		expect(useWindowSidebarStore.getState().tab).toBe("files");
 	});
 
-	it("turns the new Work screen on and off with Alt and Shift on Work, and goes nowhere", () => {
+	it("turns the new Work screen off and on with Alt and Shift on Work, and goes nowhere", () => {
 		useWindowSidebarStore.setState({ open: true });
 		useWindowSidebarStore.getState().setTab("files");
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
@@ -142,10 +142,10 @@ describe("ActivityRail", () => {
 				work.dispatchEvent(new MouseEvent("click", { bubbles: true, altKey: true, shiftKey: true }));
 			});
 		altShiftClick();
-		expect(workPreviewOn()).toBe(true);
+		expect(workPreviewOn()).toBe(false);
 		expect(useWindowSidebarStore.getState().tab).toBe("files");
 		altShiftClick();
-		expect(workPreviewOn()).toBe(false);
+		expect(workPreviewOn()).toBe(true);
 	});
 
 	it("leaves Work out of other windows' rails", () => {
@@ -196,6 +196,14 @@ describe("ActivityRail", () => {
 			});
 			expect(workItem.textContent).toContain("3");
 			expect(screen.getByRole("button", { name: "스페이스" }).textContent).toBe("");
+			// a1 waits with its words unread: it adds 1, not 2 (#2970).
+			act(() => useTeamUnread.setState({ agents: 1, unreadFrom: ["a1"] }));
+			expect(
+				screen.getByRole("button", {
+					name: `${t("work.title")} · ${t("spaces.rail.needsAttention", { n: 2 })}, ${t("team.rail.unread", { count: 1 })}`,
+				}).textContent,
+			).toBe("3");
+			act(() => useTeamUnread.setState({ agents: 0, unreadFrom: [] }));
 			cleanup();
 			// A window without Work keeps the count on Spaces.
 			windows.isMainWindow.mockReturnValue(false);
@@ -221,21 +229,58 @@ describe("ActivityRail", () => {
 	it("badges Channels with the unread direct messages and mentions", () => {
 		teamSpace.shown = true;
 		try {
-			useTeamUnread.setState({ count: 0 });
+			useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
 			expect(screen.getByRole("button", { name: t("team.title") }).textContent).toBe("");
-			act(() => useTeamUnread.setState({ count: 4 }));
+			act(() => useTeamUnread.setState({ channels: 4 }));
 			const channels = screen.getByRole("button", {
 				name: `${t("team.title")} · ${t("team.rail.unread", { count: 4 })}`,
 			});
 			expect(channels.textContent).toBe("4");
-			act(() => useTeamUnread.setState({ count: 140 }));
+			act(() => useTeamUnread.setState({ channels: 140 }));
 			expect(
 				screen.getByRole("button", { name: new RegExp(`^${t("team.title")} · `) }).textContent,
 			).toBe("99");
 		} finally {
 			teamSpace.shown = false;
-			useTeamUnread.setState({ count: 0 });
+			useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+		}
+	});
+
+	it("counts what agents told the person on Work, where it is read, and on Channels only without Work", () => {
+		teamSpace.shown = true;
+		try {
+			useTeamUnread.setState({ channels: 1, agents: 2 });
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const work = screen.getByRole("button", {
+				name: `${t("work.title")} · ${t("team.rail.unread", { count: 2 })}`,
+			});
+			expect(work.textContent).toBe("2");
+			expect(
+				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 1 })}` })
+					.textContent,
+			).toBe("1");
+			// The old Work screen does not read them.
+			act(() => {
+				turnWorkPreview();
+			});
+			expect(screen.getByRole("button", { name: t("work.title") }).textContent).toBe("");
+			expect(
+				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 3 })}` }),
+			).toBeTruthy();
+			act(() => {
+				turnWorkPreview();
+			});
+			cleanup();
+			windows.isMainWindow.mockReturnValue(false);
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(
+				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 3 })}` })
+					.textContent,
+			).toBe("3");
+		} finally {
+			teamSpace.shown = false;
+			useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 		}
 	});
 

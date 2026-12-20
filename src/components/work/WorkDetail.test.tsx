@@ -295,6 +295,8 @@ function columnKeys(): string[] {
 
 beforeEach(() => {
 	// jsdom has no layout; expose a visible viewport to the virtualizer.
+	// The old Work screen, until 0.3.1 removes it with these tests.
+	if (workPreviewOn()) turnWorkPreview();
 	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
 		function (this: HTMLElement) {
 			return this.hasAttribute("data-index") ? 32 : 600;
