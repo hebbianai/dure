@@ -25,6 +25,22 @@ pub(crate) fn chat_backend(
     super::chats::BackendChats::new(backend)
 }
 
+/// What the person's phones read and answer their agents through, as the hub
+/// gives it. Call it off the runtime's threads, as [`chat_backend`].
+pub(crate) async fn personal_phones(
+    state: &Arc<crate::ServiceState>,
+) -> impl dure_phone_hub::personal::PersonalBackend + use<> {
+    let hosting = state.phone_hub.hosting.lock().await;
+    let workspace = Arc::clone(&hosting.as_ref().expect("it hosts").personal);
+    let phones = super::chats::BackendChats::new(Arc::downgrade(state));
+    super::personal_phones::PersonalPhones::new(Arc::new(phones), workspace)
+}
+
+/// The hub as whoever turns it on or off holds it, until this is dropped.
+pub(crate) async fn held(hub: &PhoneHubService) -> impl Sized + '_ {
+    hub.hosting.lock().await
+}
+
 /// The host lock of `dure_home`, which no other backend holds in the test.
 pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
     HubHome::in_dure_home(dure_home).lock_host_in_test()

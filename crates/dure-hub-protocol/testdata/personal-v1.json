@@ -1,0 +1,117 @@
+{
+  "about": "What agents say to the person, on the phone (#2824). `requests` are the hello's kinds. `queries` and `commands` are everything a phone may ask and do; a hub refuses `refused_queries` and `refused_commands` whole. `answers` carry the backend's own document (#2651) or why there is none. A phone reads `unknown_answers` as a reason it doesn't know, and `answers_of_another_version` as a computer that needs an update, or a phone that does.",
+  "catalog": {
+    "hub_catalog_version": 5,
+    "sessions": [],
+    "unreachable": [],
+    "personal": { "version": 1 }
+  },
+  "requests": [
+    { "kind": "personal_query_v1", "box_id": "this-laptop" },
+    { "kind": "personal_command_v1", "box_id": "this-laptop" },
+    { "kind": "personal_watch_v1", "box_id": "this-laptop" }
+  ],
+  "queries": [
+    { "read": "direct", "limit": 50 },
+    {
+      "read": "direct",
+      "after": { "atMs": 1797763200000, "conversation": "cnv-0b" },
+      "limit": 50
+    },
+    { "read": "timeline", "conversation": "cnv-0b", "range": "latest", "limit": 50 },
+    { "read": "timeline", "conversation": "cnv-0b", "range": { "before": 9 }, "limit": 50 },
+    { "read": "timeline", "conversation": "cnv-0b", "range": { "after": 9 }, "limit": 50 }
+  ],
+  "refused_queries": [
+    { "read": "conversations", "limit": 50 },
+    { "read": "members", "after": 0, "limit": 50 },
+    { "read": "audit", "after": 0, "limit": 50 },
+    { "read": "a_later_question" },
+    { "read": "direct", "limit": 50, "agent": { "agentId": "agent-login" } },
+    { "read": "direct", "limit": -1 },
+    { "read": "timeline", "conversation": "cnv-0b", "range": "everything", "limit": 50 },
+    { "read": "timeline", "range": "latest", "limit": 50 },
+    { "limit": 50 },
+    []
+  ],
+  "commands": [
+    { "do": "open", "agentId": "agent-login" },
+    { "do": "post", "conversation": "cnv-0b", "body": "B, please.", "clientId": "c-ans-1" },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "B, please.",
+      "clientId": "c-ans-1",
+      "readThrough": 9
+    },
+    { "do": "mark_read", "conversation": "cnv-0b", "seq": 9 }
+  ],
+  "refused_commands": [
+    { "do": "create_channel", "name": "notes", "visibility": "open", "clientId": "c-1" },
+    { "do": "register_agent", "agent": "agent-login", "managers": [] },
+    { "do": "open_dm", "with": "prn-c3" },
+    { "do": "open", "agentId": "agent-login", "managers": [] },
+    { "do": "a_later_command" },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "B, please.",
+      "clientId": "c-ans-1",
+      "attachments": ["att-9a"]
+    },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "B, please.",
+      "clientId": "c-ans-1",
+      "agent": { "agentId": "agent-login" }
+    },
+    { "do": "post", "conversation": "cnv-0b", "body": "B, please." },
+    { "do": "mark_read", "conversation": "cnv-0b" },
+    { "read": "direct", "limit": 50 }
+  ],
+  "answers": [
+    {
+      "hub_personal_version": 1,
+      "result": {
+        "schemaVersion": 1,
+        "items": [
+          {
+            "conversation": "cnv-0b",
+            "principal": "prn-c3",
+            "agent": { "id": "agent-login", "name": "login-fix", "here": true },
+            "newest": {
+              "seq": 9,
+              "atMs": 1797763200000,
+              "author": "prn-c3",
+              "text": "Two ways to fix the login bug. A keeps…",
+              "files": 1
+            },
+            "unread": 2,
+            "lastReadSeq": 7
+          }
+        ],
+        "next": { "atMs": 1797763200000, "conversation": "cnv-0b" }
+      }
+    },
+    {
+      "hub_personal_version": 1,
+      "result": { "schemaVersion": 1, "refused": { "refused": "not_found" } }
+    },
+    { "hub_personal_version": 1, "failed": "invalid_request" },
+    { "hub_personal_version": 1, "failed": "agent_unknown" },
+    { "hub_personal_version": 1, "failed": "remote_unsupported" },
+    { "hub_personal_version": 1, "failed": "unavailable" }
+  ],
+  "unknown_answers": [{ "hub_personal_version": 1, "failed": "a_later_reason" }],
+  "answers_of_another_version": [
+    { "hub_personal_version": 2, "result": {} },
+    { "hub_personal_version": 2, "a_later_outcome": true }
+  ],
+  "watch_events": [
+    { "hub_personal_version": 1, "signal": "watching" },
+    { "hub_personal_version": 1, "signal": "changed" },
+    { "hub_personal_version": 1, "signal": "quiet" },
+    { "hub_personal_version": 1, "signal": "refused", "failed": "unavailable" }
+  ]
+}

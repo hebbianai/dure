@@ -19,13 +19,14 @@ use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::{
     agent_chat, agent_mute, agent_read, agent_setting, attach, catalog, conversation,
-    conversation_watch, file_diff, folder_browser, git_status, prompt_images, push,
+    conversation_watch, file_diff, folder_browser, git_status, personal, prompt_images, push,
     session_account, session_file, start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::personal::{self as personal_wire, HubPersonal};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use std::io::Write;
@@ -88,6 +89,7 @@ pub(super) fn serve(
                     hub.box_route(box_id) == conversation::BoxRoute::Local
                 });
             }
+            catalog.personal = hub.personal.map(|_| HubPersonal::SERVED);
             write_frame(&mut tls, catalog::encode(&catalog), "the session list");
         }
 
@@ -503,6 +505,39 @@ pub(super) fn serve(
             &agent_id,
             agent_chat::WATCH_PACE,
         ),
+
+        // What this box's agents say to the person (`personal.rs`). The catalog
+        // says where it is kept, and a hub without it answers each as one
+        // that predates the question. The question follows the greeting.
+        HubRequest::PersonalQueryV1 { box_id } => {
+            if let Some(backend) = hub.personal {
+                let query = personal_wire::read_query(&mut tls);
+                let answer = personal::answer_query(backend, hub.box_route(&box_id), query);
+                write_frame(&mut tls, personal_wire::encode_answer(&answer), "a message");
+            }
+        }
+        HubRequest::PersonalCommandV1 { box_id } => {
+            if let Some(backend) = hub.personal {
+                let command = personal_wire::read_command(&mut tls);
+                let answer = personal::answer_command(
+                    backend,
+                    hub.box_route(&box_id),
+                    command,
+                    &hub.permission,
+                );
+                write_frame(&mut tls, personal_wire::encode_answer(&answer), "a message");
+            }
+        }
+        HubRequest::PersonalWatchV1 { box_id } => {
+            if let Some(backend) = hub.personal {
+                personal::serve_watch(
+                    &mut tls,
+                    backend,
+                    hub.box_route(&box_id),
+                    personal::WATCH_PACE,
+                );
+            }
+        }
 
         // Source control. 어느 저장소인지 아는 것은 화면이다 — 폰이 보낸 것은
         // hmux 세션 id 이고, 그것을 워크트리로 옮기는 표는 앱의 개념 위에 있다

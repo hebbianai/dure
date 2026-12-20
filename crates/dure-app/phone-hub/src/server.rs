@@ -150,6 +150,10 @@ pub(super) struct ServedHub<'a> {
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
     /// The side that reads and drives a chat-owned agent's conversation.
     pub agent_chats: Option<&'a dyn super::agent_chat::AgentChatSink>,
+    /// The side that keeps what this box's agents say to the person: its
+    /// backend. None: it keeps nothing, and a phone's question reads as
+    /// unknown.
+    pub personal: Option<&'a dyn super::personal::PersonalBackend>,
     pub terminal_widths: Option<&'a Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in. None opens no folder.
     pub home: Option<&'a std::path::Path>,
@@ -211,6 +215,8 @@ pub struct HubServices {
     pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The side that reads and drives a chat-owned agent's conversation.
     pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
+    /// The side that keeps what this box's agents say to the person.
+    pub(crate) personal: Option<Arc<dyn super::personal::PersonalBackend>>,
     pub(crate) terminal_widths: Option<Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in.
     pub(crate) home: Option<PathBuf>,
@@ -263,6 +269,7 @@ impl HubServices {
             agent_mutes: None,
             conversations: None,
             agent_chats: None,
+            personal: None,
             terminal_widths: None,
             home: None,
             attachments: None,
@@ -307,6 +314,7 @@ impl HubServices {
             agent_mutes: self.agent_mutes.as_deref(),
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
+            personal: self.personal.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
             home: self.home.as_deref(),
             attachments: self.attachments.as_deref(),
@@ -483,6 +491,14 @@ impl HubServices {
         agent_chats: Arc<dyn super::agent_chat::AgentChatSink>,
     ) -> Self {
         self.agent_chats = Some(agent_chats);
+        self
+    }
+
+    /// Let phones read and answer what this box's agents say to the person,
+    /// which `personal` keeps, and say so in the catalog (#2824).
+    #[must_use]
+    pub fn serving_personal(mut self, personal: Arc<dyn super::personal::PersonalBackend>) -> Self {
+        self.personal = Some(personal);
         self
     }
 
@@ -1256,6 +1272,7 @@ impl CatalogSource for LocalSessions {
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                personal: None,
             };
             let recovery = recovery
                 .map(|task| task.join().unwrap_or_default())
@@ -1799,6 +1816,7 @@ mod tests {
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         }))
     }
 

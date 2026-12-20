@@ -69,9 +69,26 @@ pub(crate) async fn dispatch(
             let (workspace, unsaved) = state.phone_hub.switch_personal(request.on).await?;
             Ok(status(&workspace, unsaved).await)
         }
+        _ => {
+            let (workspace, _) = state.phone_hub.personal().await?;
+            serve(state, &workspace, operation, body).await
+        }
+    }
+}
+
+/// Serves an operation on `workspace`. It waits for nothing the hub does: a
+/// phone's request is served while the hub may be waiting for its phones to be
+/// let go.
+pub(super) async fn serve(
+    state: &ServiceState,
+    workspace: &PersonalWorkspace,
+    operation: &str,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    match operation {
         QUERY => {
             let request: QueryRequest = parse(body)?;
-            let (workspace, opened, home) = opened(state).await?;
+            let (opened, home) = opened(state, workspace).await?;
             let who = match speaker(state, request.agent.as_ref()).await? {
                 Some(agent) => Who::Agent(agent),
                 None => Who::Person {
@@ -80,7 +97,7 @@ pub(crate) async fn dispatch(
             };
             let asked = match opened.ask(&home, who, request.query).await {
                 Ok(asked) => asked,
-                Err(error) => return Err(failed(&workspace, error).await),
+                Err(error) => return Err(failed(workspace, error).await),
             };
             Ok(decided(
                 asked,
@@ -89,7 +106,7 @@ pub(crate) async fn dispatch(
         }
         COMMAND => {
             let request: CommandRequest = parse(body)?;
-            let (workspace, opened, home) = opened(state).await?;
+            let (opened, home) = opened(state, workspace).await?;
             let who = match speaker(state, request.agent.as_ref()).await? {
                 Some(agent) => Who::Agent(agent),
                 None => Who::Person {
@@ -98,7 +115,7 @@ pub(crate) async fn dispatch(
             };
             let ran = match opened.run(&home, who, request.command).await {
                 Ok(ran) => ran,
-                Err(error) => return Err(failed(&workspace, error).await),
+                Err(error) => return Err(failed(workspace, error).await),
             };
             Ok(decided(
                 ran,
@@ -107,7 +124,7 @@ pub(crate) async fn dispatch(
         }
         WATCH => {
             let request: WatchRequest = parse(body)?;
-            let (workspace, opened, home) = opened(state).await?;
+            let (opened, home) = opened(state, workspace).await?;
             let watched = opened
                 .watch(&home, request.cursor, request.limit, WATCH_WAIT)
                 .await;
@@ -116,7 +133,7 @@ pub(crate) async fn dispatch(
                     watched,
                     |answer| json!({ "schemaVersion": 1, "answer": answer }),
                 )),
-                Err(error) => Err(failed(&workspace, error).await),
+                Err(error) => Err(failed(workspace, error).await),
             }
         }
         AGENTS => {
@@ -124,7 +141,7 @@ pub(crate) async fn dispatch(
             if request.agents.len() > MOST_ASKED || request.principals.len() > MOST_ASKED {
                 return Err(BackendDispatchError::terminal("team_request_invalid"));
             }
-            let (workspace, opened, home) = opened(state).await?;
+            let (opened, home) = opened(state, workspace).await?;
             match opened
                 .agents(&home, request.agents, request.principals)
                 .await
@@ -138,7 +155,7 @@ pub(crate) async fn dispatch(
                         .collect();
                     Ok(json!({ "schemaVersion": 1, "agents": agents }))
                 }
-                Err(error) => Err(failed(&workspace, error).await),
+                Err(error) => Err(failed(workspace, error).await),
             }
         }
         _ => Err(BackendDispatchError::terminal("team_operation_unknown")),
@@ -203,21 +220,21 @@ async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
 /// The workspace, open, and this backend as the home of its agents.
 async fn opened(
     state: &ServiceState,
-) -> Result<(Arc<PersonalWorkspace>, Opened, HomeId), BackendDispatchError> {
+    workspace: &PersonalWorkspace,
+) -> Result<(Opened, HomeId), BackendDispatchError> {
     // The backend's own data scope names it as the home of its agents: it
     // is the one id this backend's data has wherever it runs.
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))?;
-    let (workspace, _) = state.phone_hub.personal().await?;
     let opened = workspace.opened().await.map_err(personal_error)?;
-    Ok((workspace, opened, home))
+    Ok((opened, home))
 }
 
 /// The workspace, open: for a test to reach what a request does not.
 #[cfg(test)]
 pub(crate) async fn opened_at_home(state: &ServiceState) -> Opened {
-    let (_, opened, _) = opened(state).await.expect("the workspace opens");
-    opened
+    let (workspace, _) = state.phone_hub.personal().await.expect("it hosts");
+    workspace.opened().await.expect("the workspace opens")
 }
 
 /// What failed, as the caller is told. A store that closed under a request
@@ -354,7 +371,7 @@ fn decided<T>(decided: Decided<T>, done: impl FnOnce(T) -> Value) -> Value {
     }
 }
 
-fn personal_error(error: PersonalError) -> BackendDispatchError {
+pub(super) fn personal_error(error: PersonalError) -> BackendDispatchError {
     match error {
         PersonalError::Off => BackendDispatchError::terminal("team_personal_off")
             .with_message("the personal workspace is off on this backend"),

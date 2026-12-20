@@ -3693,6 +3693,7 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -3729,6 +3730,7 @@ mod tests {
             chat_sessions: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
         let newer = |newest_phone_feature| {
             let ack = HubHelloAck {
@@ -3782,6 +3784,7 @@ mod tests {
         let older = dure_hub_protocol::catalog::HubCatalog {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
             ..catalog
         };
         let value =
@@ -3856,6 +3859,7 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -3924,6 +3928,7 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         }
     }
 

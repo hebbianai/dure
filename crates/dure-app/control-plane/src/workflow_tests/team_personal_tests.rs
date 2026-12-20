@@ -57,7 +57,7 @@ pub(super) async fn command(
     request(state, "team.personal_command", body).await
 }
 
-async fn query(
+pub(super) async fn query(
     state: &ServiceState,
     agent: Option<&str>,
     query: &Query,
@@ -131,7 +131,7 @@ pub(super) fn post(conversation: &ResourceId, body: &str, id: &str) -> Command {
     }
 }
 
-fn latest(conversation: &ResourceId) -> Query {
+pub(super) fn latest(conversation: &ResourceId) -> Query {
     Query::Timeline {
         conversation: conversation.clone(),
         range: Range::Latest,
