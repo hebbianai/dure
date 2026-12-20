@@ -298,6 +298,35 @@ async fn a_message_that_attached_a_file_over_the_record_bound_is_read_with_the_f
     server.await.unwrap();
 }
 
+/// Nobody waits longer than usual for the list of models, which only fills the
+/// pickers, however patient the client's other requests are (#2512).
+#[tokio::test]
+async fn the_list_of_models_never_gets_longer() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let asked = tokio::time::Instant::now();
+    let client = OpenCodeSessionClient::new(
+        listener.local_addr().unwrap().port(),
+        "fixture-only".into(),
+        Path::new("/fixture"),
+    )
+    .unwrap()
+    .with_patience(RequestPatience::until(asked + Duration::from_secs(90)));
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 1024];
+        assert_ne!(socket.read(&mut request).await.unwrap(), 0);
+        // It says nothing from here on, and the clock jumps ahead.
+        tokio::time::pause();
+        while matches!(socket.read(&mut request).await, Ok(size) if size > 0) {}
+    });
+
+    assert_eq!(client.catalog().await, Err(Error::Unavailable));
+
+    let waited = asked.elapsed().as_secs();
+    assert!((30..40).contains(&waited), "{waited}");
+    server.await.unwrap();
+}
+
 /// An event stream, chunked as OpenCode sends it, that writes each part after
 /// the server is quiet for its time, in small pieces, as a large event
 /// arrives in many chunks. The stream never ends: the server then goes away,
