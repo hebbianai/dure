@@ -1,22 +1,25 @@
-// 터미널 pane에 떨어진 외부 파일 → 셸에 넣을 경로 문자열. 준비(임시 저장)와
-// 판정은 lib/files/externalFileDrop이 소유하고, 여기는 "터미널 입력으로 어떻게
-// 바꾸는가"만 결정한다 — pane 없이 vitest로 검증하려고 분리했다.
+// External files dropped on a terminal pane, as the paths typed into it. The
+// save and the check of its answer belong to lib/files (sessionFileTransfer);
+// this module only decides how those paths become terminal input. It is apart
+// from the pane so that vitest can check it without one.
 
 import { getPanelData } from "dockview-react";
 import {
 	type DroppedFileLike,
 	type DroppedFilePayload,
 	isExternalFileDrag,
+	isWindowsFilePath,
 	prepareDroppedFilePayloads,
-	preparedFilePaths,
 } from "@/lib/files/externalFileDrop";
+import { shellQuote } from "@/lib/platform/shell";
 
 /**
- * 떨어진 파일을 셸이 열 수 있는 곳에 두고 그 절대 경로들을 돌려준다. 로컬이면
- * 임시 저장, 원격이면 업로드 — 어느 쪽인지는 세션을 아는 호출자가 고르고, 이
- * 모듈은 그 결과를 입력으로 바꾸는 일만 한다.
+ * Puts the dropped files where the session's shell can open them and answers
+ * their absolute paths, one per file, already checked (`preparedFilePaths`):
+ * saved on this computer, or uploaded to the Host. The caller knows the
+ * session and picks which; this module only turns the answer into input.
  */
-type PrepareFiles = (files: DroppedFilePayload[]) => Promise<unknown>;
+type PrepareFiles = (files: DroppedFilePayload[]) => Promise<string[]>;
 
 export interface TerminalFileDropOptions {
 	readonly prepareFiles: PrepareFiles;
@@ -31,22 +34,23 @@ interface TerminalFileDragEvent {
 	stopImmediatePropagation(): void;
 }
 
-/** 공백·따옴표가 든 경로도 한 인자로 남도록 작은따옴표로 감싼다. */
+/** A saved file's path as one word of the shell that reads it, which the
+ * path's form tells. A Windows path is read by cmd.exe or PowerShell on this
+ * computer and gets double quotes, which both read as one word. Inside them
+ * cmd.exe still expands `%…%`, and PowerShell `$` and a backtick, and no
+ * quoting keeps those literal in both; a dropped file's own name holds none
+ * of them. A POSIX path, here or on a server, gets single quotes. */
 export function quoteTerminalFilePath(path: string): string {
-	return `'${path.split("'").join("'\\''")}'`;
+	return isWindowsFilePath(path) ? `"${path}"` : shellQuote(path);
 }
 
 export async function prepareTerminalFileDrop(
 	filesLike: ArrayLike<DroppedFileLike>,
 	options: Pick<TerminalFileDropOptions, "prepareFiles">,
 ): Promise<string> {
-	const files = Array.from(filesLike);
-	const payloads = await prepareDroppedFilePayloads(files);
-	const paths = preparedFilePaths(
-		await options.prepareFiles(payloads),
-		files.length,
+	const paths = await options.prepareFiles(
+		await prepareDroppedFilePayloads(filesLike),
 	);
-
 	return `${paths.map(quoteTerminalFilePath).join(" ")} `;
 }
 

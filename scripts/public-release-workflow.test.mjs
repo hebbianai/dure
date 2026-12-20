@@ -30,6 +30,77 @@ const isCertificatePresenceCheck = (step) =>
   JSON.stringify(step.env) === JSON.stringify({ CERTIFICATE_CONFIGURED: CERTIFICATE_PRESENCE });
 const isCertificateImport = (step) =>
   step.name === "Import the signing certificate into a job keychain";
+// Only a release whose source is its workflow commit, main itself, hands its
+// compiled dependencies on.
+const RELEASE_OF_MAIN = "${{ steps.admission.outputs.sourceSha == github.sha }}";
+const DEPENDENCIES_IN = [
+  "Find the compiled dependencies of the last release",
+  "Download the compiled dependencies",
+  "Unpack the compiled dependencies",
+];
+const DEPENDENCIES_OUT = [
+  "Pack the compiled dependencies for the next release",
+  "Keep the compiled dependencies for the next release",
+];
+// The steps that bring a job the compiled dependencies the last release run
+// kept, and keep this one's: `gate` is the condition of the first of each,
+// `script` how the job runs release-dependencies.mjs.
+function expectDependencySteps(steps, { gate, script, artifact, workspaces, name }) {
+  const named = (step) => steps.find((candidate) => candidate.name === step);
+  const [find, download, unpack] = DEPENDENCIES_IN.map(named);
+  const [packing, keep] = DEPENDENCIES_OUT.map(named);
+  for (const step of [find, download, unpack, packing, keep]) {
+    expect(step, name).toBeDefined();
+    // Without them, or when one fails, Cargo compiles every crate, as before.
+    expect(step["continue-on-error"], `${name}: ${step.name}`).toBe(true);
+    expect(step["timeout-minutes"], `${name}: ${step.name}`).toBeLessThanOrEqual(15);
+    expect(JSON.stringify(step), `${name}: ${step.name}`).not.toContain("secrets.");
+  }
+  expect(find).toMatchObject({ id: "dependencies", if: gate, env: { GH_TOKEN: "${{ github.token }}" } });
+  expect(`${find.run}`.replace('"$ARTIFACT"', find.env.ARTIFACT)).toBe(`node ${script} find ${artifact}`);
+  expect(download).toMatchObject({
+    id: "dependencies-download",
+    if: "steps.dependencies.outputs.artifact-id != ''",
+    with: {
+      "artifact-ids": "${{ steps.dependencies.outputs.artifact-id }}",
+      "run-id": "${{ steps.dependencies.outputs.run-id }}",
+      "github-token": "${{ github.token }}",
+      path: "${{ runner.temp }}/release-dependencies-in",
+    },
+  });
+  expect(download.uses).toMatch(/^actions\/download-artifact@[0-9a-f]{40}$/);
+  expect(unpack).toMatchObject({
+    if: "steps.dependencies-download.outcome == 'success'",
+    run: `node ${script} unpack "$RUNNER_TEMP/release-dependencies-in/dependencies.tar" ${workspaces}`,
+  });
+  expect(packing).toMatchObject({
+    id: "dependencies-pack",
+    if: gate,
+    run: `node ${script} pack "$RUNNER_TEMP/release-dependencies/dependencies.tar" ${workspaces}`,
+  });
+  expect(keep).toMatchObject({
+    if: "steps.dependencies-pack.outcome == 'success'",
+    with: {
+      name: artifact,
+      path: "${{ runner.temp }}/release-dependencies/dependencies.tar",
+      "if-no-files-found": "ignore",
+      "retention-days": 14,
+      overwrite: true,
+    },
+  });
+  expect(keep.uses).toMatch(/^actions\/upload-artifact@[0-9a-f]{40}$/);
+  // In before anything compiles, out last, after the job's own uploads.
+  const index = (step) => steps.indexOf(step);
+  expect([index(download), index(unpack)], name).toEqual([index(find) + 1, index(find) + 2]);
+  expect(index(find), name).toBeGreaterThan(steps.findIndex((step) => step.uses?.startsWith("actions/setup-node@")));
+  expect(steps.slice(-2), name).toEqual([packing, keep]);
+  // No cache holds Cargo outputs, and nothing cleans the Cargo targets before they are packed.
+  for (const step of steps) {
+    expect(step.uses ?? "", `${name}: ${step.name}`).not.toMatch(/rust-cache/i);
+    if (/cache/i.test(step.uses ?? "")) expect(JSON.stringify(step.with), `${name}: ${step.name}`).not.toMatch(/target/);
+    expect(step.run ?? "", `${name}: ${step.name}`).not.toMatch(/\bgit\b[^\n]*\bclean\b|rm -rf[^\n]*target/);
+  }
+}
 
 function runStep(run, env = {}) {
   return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", run], {
@@ -153,6 +224,8 @@ test("release admission is manual, canonical-main-only and read-only by default"
   expect(workflow.on.workflow_dispatch.inputs.verification.default).toBe(
     "full",
   );
+  // For Beta the short check is the rule, whatever the number (#2865).
+  expect(workflow.on.workflow_dispatch.inputs.verification.options).toEqual(["full", "beta"]);
   expect(
     workflow.jobs.source.steps.find((step) => step.id === "admission").run,
   ).toBe('node scripts/release-public.mjs preflight "$RUNNER_TEMP/selection.json"');
@@ -303,7 +376,7 @@ test("full verification and owned target cleanup precede the independently valid
     "needs.verification.result == 'success'",
   );
   expect(workflow.jobs.version.if).toContain(
-    "needs.verification.result == 'skipped' && inputs.verification == 'emergency-0.2'",
+    "needs.verification.result == 'skipped' && inputs.verification == 'beta'",
   );
   expect(
     workflow.jobs.version.steps.find((step) => step.id === "version").run,
@@ -313,9 +386,9 @@ test("full verification and owned target cleanup precede the independently valid
   );
 });
 
-test("an emergency release approves signing and checks the Mac before any version ref exists", () => {
+test("a Beta release approves signing and checks the Mac before any version ref exists", () => {
   const preflight = workflow.jobs["host-preflight"];
-  expect(preflight.if).toBe("inputs.verification == 'emergency-0.2'");
+  expect(preflight.if).toBe("inputs.verification == 'beta'");
   expect(preflight.needs).toEqual(["source", "candidate"]);
   expect(preflight["runs-on"]).toEqual(workflow.jobs.build["runs-on"]);
   expect(preflight.environment).toBe(workflow.jobs.build.environment);
@@ -353,9 +426,11 @@ test("an emergency release approves signing and checks the Mac before any versio
       () => true,
       () => false,
     );
-  expect(admitted("emergency-0.2", "skipped", "success")).toBe(true);
+  expect(admitted("beta", "skipped", "success")).toBe(true);
   for (const result of ["failure", "cancelled", "skipped"])
-    expect(admitted("emergency-0.2", "skipped", result)).toBe(false);
+    expect(admitted("beta", "skipped", result)).toBe(false);
+  // The short check's former name no longer admits a version.
+  expect(admitted("emergency-0.2", "skipped", "success")).toBe(false);
   expect(admitted("full", "success", "skipped")).toBe(true);
   expect(admitted("full", "skipped", "success")).toBe(false);
   for (const result of ["failure", "cancelled"])
@@ -371,71 +446,6 @@ test("keeps the selection and signed assets for the promotion and recovery windo
     );
   expect(upload("source", "release-selection").with["retention-days"]).toBe(90);
   expect(upload("build", "release-assets-").with["retention-days"]).toBe(90);
-});
-
-test("the build removes only its own release checkout outputs after uploading", () => {
-  const steps = workflow.jobs.build.steps;
-  const cleanup = steps.at(-1);
-  expect(cleanup).toMatchObject({
-    if: "always()",
-    "continue-on-error": true,
-    "working-directory": "${{ github.workspace }}",
-    env: { RELEASE_SHA: "${{ needs.version.outputs.release_sha }}" },
-  });
-  expect(steps.indexOf(cleanup)).toBeGreaterThan(
-    steps.findIndex((step) => step.uses?.startsWith("actions/upload-artifact@")),
-  );
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-cleanup-"));
-  try {
-    const workspace = path.join(root, "work", "dure", "dure");
-    const source = path.join(workspace, "source");
-    const lease = path.join(root, "work", "_hebbian-ci-targets-v1", "verify");
-    const write = (file, body = "output") => {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, body);
-    };
-    const env = { PATH: "/usr/bin:/bin", HOME: root };
-    const git = (...args) =>
-      execFileSync(
-        "git",
-        ["-C", source, "-c", "core.hooksPath=/dev/null", ...args],
-        { env, encoding: "utf8" },
-      ).trim();
-    write(path.join(source, "package.json"), "{}\n");
-    write(path.join(source, ".gitignore"), "target/\nnode_modules/\n");
-    git("init", "-q");
-    git("add", ".");
-    git(
-      "-c", "user.name=Release fixture", "-c", "user.email=release@example.test",
-      "-c", "commit.gpgsign=false", "commit", "-qm", "release",
-    );
-    const outputs = [
-      path.join(source, "src-tauri", "target", "release", "dure"),
-      path.join(source, "hmux", "target", "release", "hmux"),
-      path.join(source, "node_modules", ".modules.yaml"),
-      path.join(source, "latest.json"),
-    ];
-    const outside = [
-      path.join(workspace, "workflow-helper.mjs"),
-      path.join(lease, "0123456789abcdef", "target", "release", "dure"),
-    ];
-    for (const file of [...outputs, ...outside]) write(file);
-    const clean = (releaseSha) =>
-      execFileSync(
-        "bash",
-        ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", cleanup.run],
-        { cwd: workspace, env: { ...env, RELEASE_SHA: releaseSha }, encoding: "utf8" },
-      );
-    expect(clean("0".repeat(40))).toContain("No release checkout from this job");
-    expect(outputs.every((file) => fs.existsSync(file))).toBe(true);
-    clean(git("rev-parse", "HEAD"));
-    expect(outputs.filter((file) => fs.existsSync(file))).toEqual([]);
-    expect(outside.filter((file) => !fs.existsSync(file))).toEqual([]);
-    expect(fs.readFileSync(path.join(source, "package.json"), "utf8")).toBe("{}\n");
-    expect(git("status", "--porcelain", "--ignored")).toBe("");
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
 });
 
 test("only the protected build step receives signing credentials and offers the Beta interface", () => {
@@ -658,15 +668,16 @@ const evaluateIf = (expression, needs, vars = {}) =>
 
 test("Linux packages stay off until the repository variable switches them on", () => {
   const packages = workflow.jobs["linux-packages"];
-  expect(packages.needs).toBe("version");
+  expect(packages.needs).toEqual(["source", "version"]);
   expect(packages.uses).toBe("./.github/workflows/linux-desktop-build.yml");
   expect(packages.with).toEqual({
     ref: "${{ needs.version.outputs.release_sha }}",
     "tauri-config": "src-tauri/tauri.beta.conf.json",
     "artifact-prefix": "linux-packages-${{ needs.version.outputs.tag }}",
     telemetry: true,
+    "release-dependencies": "${{ needs.source.outputs.release_of_main == 'true' }}",
   });
-  expect(packages.permissions).toEqual({ contents: "read" });
+  expect(packages.permissions).toEqual({ contents: "read", actions: "read" });
   const version = { result: "success" };
   expect(evaluateIf(packages.if, { version }, { DURE_RELEASE_LINUX: "true" })).toBe(true);
   for (const value of [undefined, "", "false", "1"])
@@ -676,6 +687,51 @@ test("Linux packages stay off until the repository variable switches them on", (
   for (const name of ["source", "candidate", "verification", "host-preflight", "version", "build"]) {
     const needs = [workflow.jobs[name].needs ?? []].flat();
     expect(needs.some((need) => need.startsWith("linux-")), name).toBe(false);
+  }
+});
+
+test("compiled dependencies pass from one release run of main to the next, never through a cache", () => {
+  expect(workflow.jobs.source.outputs.release_of_main).toBe(RELEASE_OF_MAIN);
+  const build = workflow.jobs.build;
+  expect(build.permissions).toEqual({ contents: "read", actions: "read" });
+  expectDependencySteps(build.steps, {
+    name: "build",
+    gate: "needs.source.outputs.release_of_main == 'true'",
+    script: "../scripts/release-dependencies.mjs",
+    artifact: "release-dependencies-macos",
+    workspaces: "hmux crates/dure-app src-tauri",
+  });
+  const index = (name) => build.steps.findIndex((step) => step.name === name);
+  for (const setup of ["Isolate Cargo home", "Install the Ghostty VT proof toolchain"])
+    expect(index(DEPENDENCIES_IN[0]), setup).toBeGreaterThan(index(setup));
+  expect(index(DEPENDENCIES_IN[2])).toBeLessThan(index("Build signed and notarized beta"));
+  expect(index(DEPENDENCIES_OUT[0])).toBeGreaterThan(
+    build.steps.findIndex((step) => step.with?.name === "release-assets-${{ needs.version.outputs.tag }}"),
+  );
+  // The Linux builds of a release do the same, each under a name of its own;
+  // the nightly and pull request builds don't.
+  expect(linuxWorkflow.on.workflow_call.inputs["release-dependencies"]).toMatchObject({ default: false, type: "boolean" });
+  for (const [name, artifact, workspaces] of [
+    ["supply", "release-dependencies-linux-supply", "hmux crates/dure-app"],
+    ["package", "release-dependencies-linux-package-${{ matrix.arch }}", "crates/dure-app src-tauri"],
+  ]) {
+    const job = linuxWorkflow.jobs[name];
+    expect(job.permissions, name).toEqual({ contents: "read", actions: "read" });
+    expectDependencySteps(job.steps, {
+      name,
+      gate: "inputs.release-dependencies",
+      script: "scripts/release-dependencies.mjs",
+      artifact,
+      workspaces,
+    });
+  }
+  const nightly = YAML.parse(fs.readFileSync(".github/workflows/linux-desktop.yml", "utf8"));
+  expect(nightly.jobs.packages.with ?? {}).not.toHaveProperty("release-dependencies");
+  // No other workflow reads or keeps them.
+  for (const file of fs.readdirSync(".github/workflows")) {
+    if (file === "release.yml" || file === "linux-desktop-build.yml") continue;
+    const text = fs.readFileSync(path.join(".github/workflows", file), "utf8");
+    expect(text, file).not.toMatch(/release-dependencies/);
   }
 });
 

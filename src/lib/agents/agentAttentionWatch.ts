@@ -476,6 +476,13 @@ function collectSources(): AgentAttentionSource[] {
   });
 }
 
+function pruneRemovedAgents(agents: readonly Agent[]): void {
+  useAgentAttention.getState().prune(
+    new Set(agents.map((agent) => agent.sessionId)),
+    new Set(agents.map((agent) => agent.id)),
+  );
+}
+
 /** 감지자 설치 — 모든 창에서 1회 (dot/unread는 창별 스토어). 반환값으로 해제. */
 export function installAgentAttentionWatch(): () => void {
   const previousDisplay = new Map<string, AgentDisplayState>();
@@ -557,6 +564,9 @@ export function installAgentAttentionWatch(): () => void {
   };
 
   const unsubStore = useStore.subscribe((state, previous) => {
+    // A removed Agent's attention records go with it, before the recompute
+    // reads them.
+    if (state.agents !== previous.agents) pruneRemovedAgents(state.agents);
     if (
       state.agents !== previous.agents ||
       state.agentActivity !== previous.agentActivity ||

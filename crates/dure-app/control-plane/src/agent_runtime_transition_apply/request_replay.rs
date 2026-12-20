@@ -48,7 +48,7 @@ pub(crate) async fn apply_locked(
         if existing.predecessor_operation_id.is_some() {
             return observe_replayed_repair(state, &existing).await;
         }
-        AdmissionOutcome::Transition(Box::new(existing))
+        AdmissionOutcome::Transition(Box::new(existing), None)
     } else {
         load_or_admit(
             state,
@@ -59,7 +59,7 @@ pub(crate) async fn apply_locked(
         )
         .await?
     };
-    let transition = match admission {
+    let (transition, prepared) = match admission {
         AdmissionOutcome::AlreadySelected(source) => {
             let (selection, authority) = *source;
             let receipt = state
@@ -74,14 +74,14 @@ pub(crate) async fn apply_locked(
                 .map_err(store_error)?;
             return respond(state, &fingerprint, receipt).await;
         }
-        AdmissionOutcome::Transition(transition) => *transition,
+        AdmissionOutcome::Transition(transition, prepared) => (*transition, prepared),
         AdmissionOutcome::Replayed(transition) => {
             return observe_replayed_repair(state, &transition).await;
         }
     };
 
     state.agent_runtime_recovery_wake.notify_one();
-    drive_outcome(drive_locked(state, transition).await?)
+    drive_outcome(drive_prepared(state, transition, prepared.map(|prepared| *prepared)).await?)
 }
 
 pub(super) fn fingerprint(body: &AgentRuntimeTransitionApplyBodyV1) -> Result<String, String> {

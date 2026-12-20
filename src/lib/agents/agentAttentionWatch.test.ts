@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
   type AgentAttentionSource,
   deriveAttentionResolution,
+  installAgentAttentionWatch,
 } from "@/lib/agents/agentAttentionWatch";
+import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 import {
   type AgentDisplayState,
   SIGN_OUT_RECOVERY_GRACE_MS,
@@ -827,5 +831,27 @@ describe("deriveAttentionResolution — observed wait and episode times", () => 
     );
     expect(afterSleep.bumps).toHaveLength(1);
     expect(afterSleep.bumps[0]).not.toHaveProperty("observedAtMs");
+  });
+});
+
+describe("installAgentAttentionWatch", () => {
+  it("drops a removed Agent's attention records when it leaves the agent list", () => {
+    const kept = agentFixture({ id: "agent-kept", sessionId: "session-kept" });
+    const removed = agentFixture({ id: "agent-removed", sessionId: "session-removed" });
+    useStore.setState({ agents: [kept, removed] });
+    const stop = installAgentAttentionWatch();
+    try {
+      useAgentAttention.setState({
+        readMarksKnown: { [kept.id]: true, [removed.id]: true },
+        armedCompletions: { [kept.sessionId]: true, [removed.sessionId]: true },
+      });
+      useStore.setState({ agents: [kept] });
+      const attention = useAgentAttention.getState();
+      expect(Object.keys(attention.readMarksKnown)).toEqual([kept.id]);
+      // Only the prune clears it: no recompute reads a session of no Agent.
+      expect(attention.armedCompletions).not.toHaveProperty(removed.sessionId);
+    } finally {
+      stop();
+    }
   });
 });

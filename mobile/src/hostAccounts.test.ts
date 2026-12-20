@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { heldAccounts, heldRowKey, sameAccount } from "./hostAccounts";
+import { heldAccounts, heldRowKey, oneOfEachAccount, sameAccount } from "./hostAccounts";
 import type { HubRow } from "./ipc";
 
 /** The table the protocol crate reads too (`HostMachine::is_reached_as`). */
@@ -102,6 +102,31 @@ describe("heldAccounts", () => {
     expect(named([{ hubId: "SHA256:b", reachable: true }])).toBe("New");
     expect(named([{ hubId: "SHA256:b", reachable: false }])).toBe("New");
     expect(named([{ hubId: "SHA256:a", reachable: true }, { hubId: "SHA256:b", reachable: false }])).toBe("Old");
+  });
+});
+
+describe("oneOfEachAccount", () => {
+  const account = { user: "dev", host_key_fingerprints: ["SHA256:key"] };
+  const { hubs } = heldAccounts(
+    [hub("SHA256:a", "Old", account), hub("SHA256:b", "New", account), hub("SHA256:c", "Laptop")],
+    [],
+    [],
+    (row) => row.box_label,
+  );
+  const said = (id: string, reachable: boolean, readAtMs: number) => ({ id, reachable, readAtMs });
+  const ids = (...sources: ReturnType<typeof said>[]) => oneOfEachAccount(sources, hubs).map((source) => source.id);
+
+  it("lists a Host that was set up again once, by the pairing that can be reached", () => {
+    expect(ids(said("SHA256:a", false, 9), said("SHA256:b", true, 1), said("SHA256:c", false, 1))).toEqual([
+      "SHA256:b",
+      "SHA256:c",
+    ]);
+    expect(ids(said("SHA256:a", true, 1), said("SHA256:b", false, 9))).toEqual(["SHA256:a"]);
+  });
+
+  it("takes the one read last where both answer, or neither", () => {
+    expect(ids(said("SHA256:a", false, 1), said("SHA256:b", false, 9))).toEqual(["SHA256:b"]);
+    expect(ids(said("SHA256:a", true, 9), said("SHA256:b", true, 1))).toEqual(["SHA256:a"]);
   });
 });
 

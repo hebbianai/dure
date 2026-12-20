@@ -112,6 +112,12 @@ export function useAgentSessionWindowChatRuntime(
 		};
 	}, [agentId, windowLabel, paneOwnerId]);
 	const presentation = useAgentSessionPaneMirror(ports.pane);
+	// The pane's launch pills, as a terminal Agent's large window has them.
+	const launchSelection = useAgentSessionWindowLaunchSelection({
+		agentId,
+		sourceWindowLabel: windowLabel,
+		...(paneOwnerId ? { sourcePaneOwnerId: paneOwnerId } : {}),
+	});
 	const sourceMissing = t("workspace.agentWindow.sourcePaneMissing");
 	return {
 		surface: "large_window",
@@ -129,5 +135,6 @@ export function useAgentSessionWindowChatRuntime(
 		projectMove: ports.projectMove,
 		transitioning: ownedTransitioning ?? false,
 		setTransitioning,
+		...(launchSelection ? { launchSelection } : {}),
 	};
 }

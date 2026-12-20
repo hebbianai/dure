@@ -41,7 +41,6 @@ const SPACES_VISIBLE_FIELDS = [
 	"branch",
 	"machine",
 	"details",
-	"gitStatus",
 ] as const;
 export type SpacesVisibleField = (typeof SPACES_VISIBLE_FIELDS)[number];
 /** What the Show list offers: the fields, plus the space tier toggle. */
@@ -108,7 +107,6 @@ const DEFAULT_SPACES_VISIBLE_FIELDS: readonly SpacesVisibleField[] = [
 	"updated",
 	"branch",
 	"details",
-	"gitStatus",
 ];
 
 export const EMPTY_SPACES_FILTERS: SpacesFilters = {
