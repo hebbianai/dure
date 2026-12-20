@@ -3517,7 +3517,7 @@ mod tests {
         );
         assert_eq!(
             logins[0].usage.as_ref().and_then(|usage| usage.weekly),
-            Some(crate::provider_login_observation::UsageWindowV1 {
+            Some(dure_provider_profile::login_usage::UsageWindowV1 {
                 used_percent: 40.0,
                 resets_at_ms: Some((NOW_S + 600) * 1000),
                 captured_at_ms: (NOW_S - 60) * 1000,

@@ -16,7 +16,7 @@ use dure_provider_profile::login_usage::{
     ANTIGRAVITY_USAGE_CHECK, CODEX_NOT_SIGNED_IN, LoginUsageLocation, read_json, read_login_usage,
     shown_identifier,
 };
-pub(crate) use dure_provider_profile::login_usage::{LoginUsageV1, UsageCheckV1, UsageWindowV1};
+pub(crate) use dure_provider_profile::login_usage::{LoginUsageV1, UsageCheckV1};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -481,8 +481,6 @@ fn jwt_claims(token: &str) -> Option<Value> {
         .ok()?;
     serde_json::from_slice(&source).ok()
 }
-
-type CheckEntry<'a> = (i64, &'a Value);
 
 /// Whether a Codex login was stored in `auth` since `check` found the profile
 /// signed out: a file where it found none, or one written since it found the

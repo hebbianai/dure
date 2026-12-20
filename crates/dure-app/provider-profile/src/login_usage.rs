@@ -193,7 +193,9 @@ impl LoginUsageV1 {
 
 /// Which login's readings to read: the application home that keeps them, and
 /// the login by its registered profile directory and every account ID
-/// registered for it, or neither for the provider's default login.
+/// registered for it, or neither for the provider's default login. A login
+/// with account IDs is never the default one, even when its folder is not
+/// known.
 pub struct LoginUsageLocation<'a> {
     pub application_home: &'a Path,
     pub profile_directory: Option<&'a Path>,
@@ -250,9 +252,14 @@ pub fn read_login_usage(
             let check = cache(CLAUDE_USAGE_CHECK)
                 .map(|cache| claude_check(&cache, location, observed_at_ms))
                 .unwrap_or_default();
+            // The collector keeps a reading per profile folder, and the
+            // default login's as `default`. A registered login whose folder
+            // is not known reads none: the default login's would describe
+            // another login.
             let key = match location.profile_directory {
                 Some(directory) => directory.file_name().and_then(|name| name.to_str()),
-                None => Some("default"),
+                None if location.reference_ids.is_empty() => Some("default"),
+                None => None,
             };
             let status_line = key
                 .and_then(|key| {

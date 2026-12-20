@@ -109,9 +109,9 @@ fn the_newer_reading_gives_the_windows_over_every_model_and_a_tie_goes_to_the_ch
 }
 
 /// The default login reads the statusLine reading the collector keeps as
-/// `default` and the check's entry without an account ID; a provider the
-/// reader does not know, and the person's own Antigravity login, read
-/// nothing.
+/// `default` and the check's entry without an account ID; a registered
+/// login whose folder is not known, a provider the reader does not know,
+/// and the person's own Antigravity login read nothing.
 #[test]
 fn the_default_login_reads_its_own_entries_and_an_unknown_provider_nothing() {
     const NOW_S: i64 = NOW_MS / 1000;
@@ -135,6 +135,18 @@ fn the_default_login_reads_its_own_entries_and_an_unknown_provider_nothing() {
     };
     let usage = read_login_usage("claude", &location, NOW_MS).usage;
     assert_eq!(usage.five_hour.map(|window| window.used_percent), Some(7.0));
+    let unfound = ["acc-moved".to_owned()];
+    assert_eq!(
+        read_login_usage(
+            "claude",
+            &LoginUsageLocation {
+                reference_ids: &unfound,
+                ..location
+            },
+            NOW_MS,
+        ),
+        LoginUsageReading::default()
+    );
     assert_eq!(
         read_login_usage("antigravity", &location, NOW_MS),
         LoginUsageReading::default()

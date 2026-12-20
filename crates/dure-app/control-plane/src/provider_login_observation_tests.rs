@@ -2,7 +2,7 @@ use super::*;
 use dure_provider_profile::login_usage::{
     ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK,
     CODEX_LOGIN_EXPIRED, CODEX_USAGE_CHECK, GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1,
-    OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, UsageCreditsV1,
+    OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, UsageCreditsV1, UsageWindowV1,
 };
 use serde_json::json;
 
