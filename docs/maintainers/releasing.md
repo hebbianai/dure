@@ -547,19 +547,25 @@ the crates it compiled to the next release of `main`
 (`scripts/release-dependencies.mjs`). The macOS build, the Linux supply and each
 Linux package keep the Cargo outputs their builds used as a
 `release-dependencies-…` artifact of their run, for 14 days, with the commit
-they were built from. Cargo's fingerprints say which outputs those are, so a
-version that an update replaced, or everything an earlier toolchain compiled,
-is left behind. The same job of the next release starts from the newest one.
+they were built from and the runner image they were built on. Cargo's
+fingerprints say which outputs those are, so a version that an update
+replaced, or everything an earlier toolchain compiled, is left behind, and so
+are the programs that take the release version, which every release compiles.
+The same job of the next release starts from the newest one, unless its runner
+image is another: a new image brings another Xcode, SDK or system compiler,
+which Cargo does not compare, so Cargo then compiles every crate.
 
 A fresh checkout gives every file a new time, which Cargo takes for a change.
 So before the build, every tracked file that is the same as at that commit gets
 an old time: one not changed between that commit and the release's, not changed
 in the checkout, and not among the files that differed from the commit when the
-outputs were built. The others keep their time, and Cargo compiles the crates
-that read them and what is built on them, as on a developer's machine. An output
-whose files changed during its build is not kept. When the archive names no
-commit, or the checkout can't be compared with it, every file keeps its time and
-Cargo compiles all of Dure's own crates. Only the programs take the release
+outputs were built. The others get the time of that moment, and Cargo compiles the
+crates that read them and what is built on them, as on a developer's machine;
+so does a file that a tracked link leads to, as Cargo reads it through the link.
+An output whose files changed during its build is not kept, nor a build
+script's run whose watched files changed after it ran. When the archive names
+no commit, the checkout can't be compared with it, or `.gitattributes` changed
+since, every file keeps its time and Cargo compiles all of Dure's own crates. Only the programs take the release
 version (see [Reconcile versions after each release](#reconcile-versions-after-each-release)),
 so a release that changes no Rust compiles only them.
 

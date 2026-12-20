@@ -10,6 +10,7 @@ import {
   ownCrateNames,
   pack,
   releaseDependencies,
+  runnerImage,
   settleFileTimes,
   unpack,
 } from "./release-dependencies.mjs";
@@ -205,6 +206,57 @@ describe("dependencyEntries", () => {
     ]);
   });
 
+  test("keeps an own build script's run only while no file it watches is newer than its output, and no unit of a program", () => {
+    const root = scratch();
+    const ran = new Date("2026-12-01T10:00:00Z");
+    const before = new Date("2026-12-01T09:00:00Z");
+    const after = new Date("2026-12-01T11:00:00Z");
+    write(root, ["ws/core/resources/Info.plist", "ws/view/data.txt", "shared/proof.h", "ws/assets/logo.svg"]);
+    for (const file of ["ws/core/resources/Info.plist", "shared/proof.h"]) fs.utimesSync(path.join(root, file), before, before);
+    // view's watched file was written back during the build, after its script ran.
+    fs.utimesSync(path.join(root, "ws/view/data.txt"), after, after);
+    const run = (name, number, paths) => {
+      const folder = path.join(root, host, ".fingerprint", name);
+      fs.mkdirSync(folder, { recursive: true });
+      const bytes = Buffer.alloc(8);
+      bytes.writeBigUInt64LE(BigInt(number));
+      fs.writeFileSync(path.join(folder, "run-build-script-build-script-build"), bytes.toString("hex"));
+      const local = paths ? [{ RerunIfChanged: { output: "x", paths } }, { RerunIfEnvChanged: { var: "X", val: null } }] : [];
+      fs.writeFileSync(path.join(folder, "run-build-script-build-script-build.json"), JSON.stringify({ deps: [], local }));
+      const output = path.join(root, host, "build", name, "output");
+      write(root, [path.relative(root, output)]);
+      fs.utimesSync(output, ran, ran);
+    };
+    const names = new Set(["app", "core", "view", "assets", "lost", "hmux-cli"]);
+    unit(root, host, `app-${ID("1")}`, N("1"), [N("2"), N("3"), N("4"), N("5"), N("6")]);
+    compiled(root, host, `app-${ID("1")}`, [], ran);
+    run(`core-${ID("2")}`, N("2"), ["resources/Info.plist", path.join(root, "shared/proof.h")]);
+    run(`view-${ID("3")}`, N("3"), ["data.txt"]);
+    // A script that watches a folder, one whose package has no known folder,
+    // and the run of a program's script.
+    run(`assets-${ID("4")}`, N("4"), ["."]);
+    run(`lost-${ID("5")}`, N("5"), ["data.txt"]);
+    run(`hmux-cli-${ID("6")}`, N("6"));
+    const folders = new Map([
+      ["core", path.join(root, "ws/core")],
+      ["view", path.join(root, "ws/view")],
+      ["assets", path.join(root, "ws/assets")],
+    ]);
+    expect(dependencyEntries(root, ["ws/target"], names, { folders, programs: new Set(["hmux-cli"]) })).toEqual([
+      `${host}/.fingerprint/app-${ID("1")}`,
+      `${host}/.fingerprint/core-${ID("2")}`,
+      `${host}/build/core-${ID("2")}`,
+      `${host}/deps/app-${ID("1")}.d`,
+    ]);
+    // A program's own units are left out too; what it was built from stays.
+    expect(dependencyEntries(root, ["ws/target"], names, { folders, programs: new Set(["app"]) })).toEqual([
+      `${host}/.fingerprint/core-${ID("2")}`,
+      `${host}/.fingerprint/hmux-cli-${ID("6")}`,
+      `${host}/build/core-${ID("2")}`,
+      `${host}/build/hmux-cli-${ID("6")}`,
+    ]);
+  });
+
   test("keeps nothing when no own crate was built, and finds nothing where no Cargo target is", () => {
     const root = scratch();
     unit(root, host, `serde-${ID("2")}`, N("2"));
@@ -267,13 +319,14 @@ describe("pack and unpack", () => {
     const archive = path.join(scratch(), "dependencies.tar");
     // One workspace's own crate may be built from another's units.
     expect(pack(archive, ["hmux", "src-tauri"], { root, names })).toBe(7);
-    expect(archiveRecord(archive)).toEqual({ commit, changed: ["hmux/Cargo.toml"] });
+    const record = { commit, changed: ["hmux/Cargo.toml"], runner: runnerImage() };
+    expect(archiveRecord(archive)).toEqual(record);
 
     const fresh = scratch();
     const settled = [];
-    const settle = (where, record) => settled.push([where, record]);
+    const settle = (where, kept) => settled.push([where, kept]);
     expect(unpack(archive, ["hmux", "src-tauri"], { root: fresh, settle })).toBe(true);
-    expect(settled).toEqual([[fresh, { commit, changed: ["hmux/Cargo.toml"] }]]);
+    expect(settled).toEqual([[fresh, record]]);
     const restored = path.join(fresh, `hmux/target/release/build/ring-${ID("3")}/build-script-build`);
     expect(fs.statSync(restored).mode & 0o777).toBe(0o755);
     expect(fs.statSync(restored).mtimeMs).toBe(time.getTime());
@@ -283,6 +336,26 @@ describe("pack and unpack", () => {
     expect(fs.existsSync(path.join(fresh, "release-dependencies.json"))).toBe(false);
     // Nothing of the packing or the extraction stays beside the archive.
     expect(fs.readdirSync(path.dirname(archive))).toEqual(["dependencies.tar"]);
+  });
+
+  test("unpack leaves out an archive built on another runner image, or on one it does not name", () => {
+    const { root } = built();
+    const archive = path.join(scratch(), "dependencies.tar");
+    pack(archive, ["hmux", "src-tauri"], { root, names, runner: "darwin arm64 macos15 20261201.1" });
+    const fresh = scratch();
+    const settle = () => {
+      throw new Error("nothing is settled");
+    };
+    expect(unpack(archive, ["hmux", "src-tauri"], { root: fresh, settle, runner: "darwin arm64 macos15 20261208.1" })).toBe(false);
+    expect(fs.readdirSync(fresh)).toEqual([]);
+    expect(fs.readdirSync(path.dirname(archive))).toEqual(["dependencies.tar"]);
+
+    // An archive from before the record named its runner.
+    const unnamed = path.join(scratch(), "dependencies.tar");
+    execFileSync("tar", ["-cf", unnamed, "-C", root, `hmux/target/release/.fingerprint/ring-${ID("3")}`]);
+    expect(unpack(unnamed, ["hmux"], { root: fresh, settle })).toBe(false);
+    expect(fs.readdirSync(fresh)).toEqual([]);
+    expect(runnerImage({ ImageOS: "macos15", ImageVersion: "20261201.1" })).toBe(`${process.platform} ${process.arch} macos15 20261201.1`);
   });
 
   test("pack writes no archive when there is nothing to keep", () => {
@@ -332,26 +405,33 @@ describe("pack and unpack", () => {
 describe("settleFileTimes", () => {
   const SETTLED = new Date("2000-01-01T00:00:00Z").getTime();
 
-  test("gives the files that are as at the archive's commit the old time, and every changed one its checkout time", () => {
+  test("gives the files that are as at the archive's commit the old time, and every other one the time now", () => {
     const root = scratch();
     const outside = path.join(scratch(), "outside.rs");
-    write(root, ["numbers/src/lib.rs", "words/src/lib.rs", "app/src/main.rs", "Cargo.toml", "Cargo.lock"]);
+    write(root, ["numbers/src/lib.rs", "numbers/src/table.rs", "words/src/lib.rs", "app/src/main.rs", "Cargo.toml", "Cargo.lock"]);
     write(path.dirname(outside), ["outside.rs"]);
     fs.symlinkSync(outside, path.join(root, "linked.rs"));
+    // Cargo reads table.rs through this link, which may have led elsewhere.
+    fs.symlinkSync("numbers/src/table.rs", path.join(root, "table.rs"));
     const commit = commitAll(root);
     fs.writeFileSync(path.join(root, "words/src/lib.rs"), "changed since");
     commitAll(root, "next");
     fs.writeFileSync(path.join(root, "app/src/main.rs"), "changed in this checkout");
     write(root, ["untracked.rs"]);
     const checkout = new Date(Math.floor(Date.now() / 1000) * 1000);
-    const files = ["numbers/src/lib.rs", "words/src/lib.rs", "app/src/main.rs", "Cargo.toml", "Cargo.lock", "untracked.rs", ".gitignore"];
+    const files = ["numbers/src/lib.rs", "numbers/src/table.rs", "app/src/main.rs", "Cargo.toml", "Cargo.lock", "untracked.rs", ".gitignore"];
     for (const file of [...files, outside]) fs.utimesSync(path.resolve(root, file), checkout, checkout);
+    // A changed file that is older than the archive's units gets the time now as well.
+    const old = new Date("2026-01-01T00:00:00Z");
+    fs.utimesSync(path.join(root, "words/src/lib.rs"), old, old);
     const logs = [];
     // Cargo.lock differed from the commit when the units were built.
-    expect(settleFileTimes(root, { commit, changed: ["Cargo.lock"] }, { log: (line) => logs.push(line) })).toBe(4);
+    expect(settleFileTimes(root, { commit, changed: ["Cargo.lock"] }, { log: (line) => logs.push(line) })).toBe(5);
     const time = (file) => fs.lstatSync(path.resolve(root, file)).mtimeMs;
-    expect(Object.fromEntries([...files, "linked.rs", outside].map((file) => [file, time(file) === SETTLED]))).toEqual({
+    const all = [...files, "words/src/lib.rs", "linked.rs", "table.rs", outside];
+    expect(Object.fromEntries(all.map((file) => [file, time(file) === SETTLED]))).toEqual({
       "numbers/src/lib.rs": true,
+      "numbers/src/table.rs": false,
       "words/src/lib.rs": false,
       "app/src/main.rs": false,
       "Cargo.toml": true,
@@ -359,13 +439,21 @@ describe("settleFileTimes", () => {
       "untracked.rs": false,
       ".gitignore": true,
       "linked.rs": true,
+      "table.rs": true,
       [outside]: false,
     });
-    expect(time("words/src/lib.rs")).toBe(checkout.getTime());
-    expect(logs).toEqual([`4 files are as at ${commit} and keep the old time; 3 changed since keep their checkout time`]);
+    for (const file of ["words/src/lib.rs", "numbers/src/table.rs", "app/src/main.rs", "Cargo.lock"])
+      expect(time(file)).toBeGreaterThanOrEqual(checkout.getTime());
+    expect(time("untracked.rs")).toBe(checkout.getTime());
+    expect(time(outside)).toBe(checkout.getTime());
+    // Git's index has the old times, so git status need not read those files again.
+    const stale = git(root, "diff-files", "--name-only").split("\n");
+    expect(stale).toContain("app/src/main.rs");
+    for (const file of ["numbers/src/lib.rs", "Cargo.toml", ".gitignore"]) expect(stale).not.toContain(file);
+    expect(logs).toEqual([`5 files are as at ${commit} and get the old time; 4 others get the time now`]);
   });
 
-  test("leaves every file its checkout time without a record, or with a commit this checkout cannot be compared with", () => {
+  test("leaves every file its checkout time without a record, with a commit this checkout cannot be compared with, or another .gitattributes", () => {
     const root = scratch();
     write(root, ["numbers/src/lib.rs"]);
     const commit = commitAll(root);
@@ -378,24 +466,32 @@ describe("settleFileTimes", () => {
     expect(settleFileTimes(root, { commit: "f".repeat(40), changed: [] }, { log })).toBe(0);
     // A folder of a checkout is not its top.
     expect(settleFileTimes(path.join(root, "numbers"), { commit, changed: [] }, { log })).toBe(0);
+    // Another .gitattributes may check the same commit out as other bytes.
+    write(root, [".gitattributes"]);
+    commitAll(root, "attributes");
+    fs.utimesSync(path.join(root, "numbers/src/lib.rs"), checkout, checkout);
+    expect(settleFileTimes(root, { commit, changed: [] }, { log })).toBe(0);
     expect(fs.statSync(path.join(root, "numbers/src/lib.rs")).mtimeMs).toBe(checkout.getTime());
     expect(logs).toEqual([
       ...Array(3).fill("Every file keeps its checkout time: the archive does not say which commit its units were built from"),
       `Every file keeps its checkout time: this checkout cannot be compared with ${"f".repeat(40)}`,
       `Every file keeps its checkout time: this checkout cannot be compared with ${commit}`,
+      `Every file keeps its checkout time: .gitattributes changed since ${commit}`,
     ]);
   });
 });
 
 describe("a release that starts from the archive, with Cargo", () => {
-  // The fixture's Cargo builds in its own target, as a release does.
+  // The fixture's Cargo builds in its own target, as a release does, whatever
+  // Cargo's own configuration says.
   const environment = Object.fromEntries(
     Object.entries(process.env).filter(
       ([name]) => !/^(CARGO_TARGET_DIR|CARGO_BUILD_.+|CARGO_INCREMENTAL|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTC_WRAPPER)$/.test(name),
     ),
   );
   function cargo(root, ...args) {
-    const result = spawnSync("cargo", args, { cwd: path.join(root, "ws"), encoding: "utf8", env: environment });
+    const env = { ...environment, CARGO_TARGET_DIR: path.join(root, "ws/target") };
+    const result = spawnSync("cargo", args, { cwd: path.join(root, "ws"), encoding: "utf8", env });
     if (result.status !== 0) throw new Error(`cargo ${args.join(" ")} failed: ${result.error ?? result.stderr}`);
     return result.stderr;
   }
@@ -414,10 +510,9 @@ describe("a release that starts from the archive, with Cargo", () => {
       fs.writeFileSync(path.join(root, file), text);
     }
   }
-
-  test("compiles a path crate whose file changed and what is built on it, and nothing else", () => {
-    const parent = scratch();
-    const root = path.join(parent, "checkout");
+  // app prints what numbers and words give; words' build script makes its
+  // value from data.txt, which it watches. Returns the commit.
+  function workspace(root) {
     files(root, {
       "ws/Cargo.toml": '[workspace]\nmembers = ["app", "numbers", "words"]\nresolver = "2"\n',
       "ws/app/Cargo.toml": crate("app", '\n[dependencies]\nnumbers = { path = "../numbers" }\nwords = { path = "../words" }\n'),
@@ -425,36 +520,99 @@ describe("a release that starts from the archive, with Cargo", () => {
       "ws/numbers/Cargo.toml": crate("numbers"),
       "ws/numbers/src/lib.rs": "pub fn value() -> u32 {\n    1\n}\n",
       "ws/words/Cargo.toml": crate("words"),
-      "ws/words/src/lib.rs": 'pub fn value() -> &\'static str {\n    "one"\n}\n',
+      "ws/words/build.rs": [
+        "fn main() {",
+        '    println!("cargo:rerun-if-changed=data.txt");',
+        '    let value = std::fs::read_to_string("data.txt").unwrap();',
+        '    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());',
+        '    std::fs::write(out.join("value.txt"), value.trim()).unwrap();',
+        "}",
+        "",
+      ].join("\n"),
+      "ws/words/data.txt": "one\n",
+      "ws/words/src/lib.rs": 'pub fn value() -> &\'static str {\n    include_str!(concat!(env!("OUT_DIR"), "/value.txt"))\n}\n',
     });
     cargo(root, "generate-lockfile", "--offline");
-    const built = commitAll(root);
+    return commitAll(root);
+  }
+  const printed = (root) => execFileSync(path.join(root, "ws/target/release/app"), { encoding: "utf8" });
+  // Each release checks out afresh from `source`, where the last one built,
+  // and starts from an archive.
+  function releases(parent, source) {
+    const root = path.join(parent, "checkout");
+    let count = 0;
+    return (commit, archive, settle) => {
+      if (fs.existsSync(root)) fs.renameSync(root, path.join(parent, `release-${++count}`));
+      git(parent, "clone", "-q", source, root);
+      git(root, "checkout", "-q", "--detach", commit);
+      expect(unpack(archive, ["ws"], { root, ...(settle ? { settle } : {}) })).toBe(true);
+      return build(root);
+    };
+  }
+  function source(parent, root) {
+    const moved = path.join(parent, "source");
+    fs.renameSync(root, moved);
+    return moved;
+  }
+
+  test("compiles a path crate whose file changed and what is built on it, and nothing else", () => {
+    const parent = scratch();
+    const root = path.join(parent, "checkout");
+    const built = workspace(root);
     expect(build(root).Compiling).toEqual(["app", "numbers", "words"]);
     const archive = path.join(parent, "kept", "dependencies.tar");
     pack(archive, ["ws"], { root });
     fs.writeFileSync(path.join(root, "ws/numbers/src/lib.rs"), "pub fn value() -> u32 {\n    2\n}\n");
     const changed = commitAll(root, "numbers changes");
-    const source = path.join(parent, "source");
-    fs.renameSync(root, source);
-    // Each release checks out afresh, where the last one built, and starts
-    // from the archive.
-    let releases = 0;
-    function release(commit, settle) {
-      if (fs.existsSync(root)) fs.renameSync(root, path.join(parent, `release-${++releases}`));
-      git(parent, "clone", "-q", source, root);
-      git(root, "checkout", "-q", "--detach", commit);
-      expect(unpack(archive, ["ws"], { root, ...(settle ? { settle } : {}) })).toBe(true);
-      return build(root);
-    }
+    const release = releases(parent, source(parent, root));
 
-    expect(release(built)).toEqual({ Compiling: [], Fresh: ["app", "numbers", "words"] });
-    expect(release(changed)).toEqual({ Compiling: ["app", "numbers"], Fresh: ["words"] });
-    expect(execFileSync(path.join(root, "ws/target/release/app"), { encoding: "utf8" })).toBe("2 one\n");
+    expect(release(built, archive)).toEqual({ Compiling: [], Fresh: ["app", "numbers", "words"] });
+    expect(release(changed, archive)).toEqual({ Compiling: ["app", "numbers"], Fresh: ["words"] });
+    expect(printed(root)).toBe("2 one\n");
     // Without the commit, every file is new to Cargo.
-    expect(release(changed, (where) => settleFileTimes(where, null))).toEqual({
+    expect(release(changed, archive, (where) => settleFileTimes(where, null))).toEqual({
       Compiling: ["app", "numbers", "words"],
       Fresh: [],
     });
+  });
+
+  test("hands what it built on to the next release, without the programs", () => {
+    const parent = scratch();
+    const root = path.join(parent, "checkout");
+    workspace(root);
+    build(root);
+    const first = path.join(parent, "kept", "first.tar");
+    pack(first, ["ws"], { root });
+    fs.writeFileSync(path.join(root, "ws/numbers/src/lib.rs"), "pub fn value() -> u32 {\n    2\n}\n");
+    const numbers = commitAll(root, "numbers changes");
+    const moved = source(parent, root);
+    const release = releases(parent, moved);
+
+    expect(release(numbers, first)).toEqual({ Compiling: ["app", "numbers"], Fresh: ["words"] });
+    const second = path.join(parent, "kept", "second.tar");
+    pack(second, ["ws"], { root, programs: new Set(["app"]) });
+    fs.writeFileSync(path.join(moved, "ws/words/data.txt"), "two\n");
+    const words = commitAll(moved, "words changes");
+
+    expect(release(numbers, second)).toEqual({ Compiling: ["app"], Fresh: ["numbers", "words"] });
+    expect(release(words, second)).toEqual({ Compiling: ["app", "words"], Fresh: ["numbers"] });
+    expect(printed(root)).toBe("2 two\n");
+  });
+
+  test("runs a build script again whose watched file the build changed and wrote back", () => {
+    const parent = scratch();
+    const root = path.join(parent, "checkout");
+    const built = workspace(root);
+    build(root);
+    fs.writeFileSync(path.join(root, "ws/words/data.txt"), "temporary\n");
+    expect(build(root).Compiling).toEqual(["app", "words"]);
+    git(root, "checkout", "--", "ws/words/data.txt");
+    const archive = path.join(parent, "kept", "dependencies.tar");
+    pack(archive, ["ws"], { root });
+    const release = releases(parent, source(parent, root));
+
+    expect(release(built, archive)).toEqual({ Compiling: ["app", "words"], Fresh: ["numbers"] });
+    expect(printed(root)).toBe("1 one\n");
   });
 });
 
