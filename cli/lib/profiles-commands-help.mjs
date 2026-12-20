@@ -63,7 +63,7 @@ export const PROFILES_COMMANDS = Object.freeze({
       text: `Messages records your consent that agents on the backend profile <ID> reaches may leave
 messages for agents on this computer: by default only for the agents this
 computer introduced to that backend (one that started a Run there with dure
-run, or sent a message there with dure send --backend), with --scope any for
+run, or sent a message to an agent there with dure send), with --scope any for
 any of yours. This computer's backend keeps the
 consent, and it holds only while the profile points at the same host, port and
 user and pins the same host key. While it holds, this computer's backend reads
