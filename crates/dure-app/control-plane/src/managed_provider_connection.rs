@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -49,6 +50,20 @@ pub(crate) trait ManagedProviderConnection: AgentProviderCommands {
     fn unhandled(&self) -> u64 {
         0
     }
+}
+
+/// What an attach confirms of the login its provider runs on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AttachLogin<'a> {
+    /// The connection serves the Chat: its provider must run on the login
+    /// the binding names, whose folder is `home` (`None`: the provider's
+    /// own default home).
+    Serves { home: Option<&'a Path> },
+    /// The connection only stops a provider whose login a switch leaves
+    /// behind because it failed (#2662). It asks nothing of that login,
+    /// records no ready session for it and lets no other home stand in for
+    /// it: it reads only whether a turn runs and the history up to there.
+    StopsOnly,
 }
 
 pub(crate) struct AttachedProviderConnection {
