@@ -105,7 +105,9 @@ describe("whose turn it is on the hosted macOS runners", () => {
 describe("a release", () => {
   const release = (...jobs) => ({ run: run(10), jobs });
   const named = (name, status, overrides) => mac(status, { name, ...overrides });
-  const preflight = named("host-preflight", "completed");
+  // A Beta release approves signing on Linux before its tag (#2866).
+  const linuxPreflight = (status, overrides) => job("ubuntu-24.04", status, { name: "host-preflight", ...overrides });
+  const preflight = linuxPreflight("completed");
   const build = (status, overrides) => named("build", status, overrides);
   const supply = (status, overrides) => named("linux-packages / Hmux for Linux", status, overrides);
   const decide = (jobs, overrides = {}) => decideTurn(state({ release: release(...jobs), ...overrides }));
@@ -114,7 +116,9 @@ describe("a release", () => {
     for (const [jobs, reason] of [
       // GitHub lists a stage's jobs only once they are queued.
       [[], "has not queued its builds yet"],
-      [[linux("completed"), named("host-preflight", "queued")], "has hosted macOS jobs waiting for a runner"],
+      [[linux("completed"), linuxPreflight("queued")], "has not queued its builds yet"],
+      // Full verification still waits for a Mac before the tag.
+      [[linux("completed"), named("verification", "queued")], "has hosted macOS jobs waiting for a runner"],
       [[preflight], "has not queued its builds yet"],
       [[preflight, build("in_progress")], "has not queued its builds yet"],
       [[preflight, build("queued"), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
@@ -132,7 +136,7 @@ describe("a release", () => {
     expect(decide([preflight, build("completed"), supply("completed"), linux("in_progress")]).start).toBe(true);
     // A release whose checks failed skips both, and one without Linux skips one.
     const skipped = { conclusion: "skipped", runner_name: null };
-    expect(decide([named("host-preflight", "completed", { conclusion: "failure" }), build("completed", skipped), named("linux-packages", "completed", skipped)]).start).toBe(true);
+    expect(decide([linuxPreflight("completed", { conclusion: "failure" }), build("completed", skipped), named("linux-packages", "completed", skipped)]).start).toBe(true);
     expect(decide([preflight, build("in_progress"), named("linux-packages", "completed", skipped)]).start).toBe(true);
     // A build on the maintainers' own machine needs no hosted runner.
     expect(decide([build("queued", { labels: ["self-hosted", "macOS"] }), supply("in_progress")]).start).toBe(true);
