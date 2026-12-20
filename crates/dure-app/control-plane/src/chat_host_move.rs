@@ -169,10 +169,10 @@ pub(crate) async fn move_if_quiet(
     }
     let page = read_tail(&state.store, &current, 1)
         .await
-        .map_err(|_| "chat_move_conversation_unavailable".to_owned())?
-        .ok_or_else(|| "chat_move_conversation_changed".to_owned())?;
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "agent_conversation_conflict".to_owned())?;
     let activity = ConversationActivity::from_page(&page);
-    let now = now_ms().map_err(|_| "chat_move_clock_unavailable".to_owned())?;
+    let now = now_ms().map_err(|error| error.to_string())?;
     let quiet_since = activity.last_activity_ms.max(selection.updated_at_ms);
     let Some(conversation) = binding.provider_conversation_ref.as_deref() else {
         return Ok(false);
@@ -181,11 +181,10 @@ pub(crate) async fn move_if_quiet(
         return Ok(false);
     }
     // A Chat whose folder is gone or out of reach can't start there.
-    if crate::agent_runtime_transition_apply::runtime_workspace(state, &selection)
-        .await
-        .is_err()
+    if let Err(error) =
+        crate::agent_runtime_transition_apply::runtime_workspace(state, &selection).await
     {
-        return Err("chat_move_workspace_unavailable".to_owned());
+        return Err(error.message().to_owned());
     }
     // Claude Code drops a pending wakeup as it resumes a conversation, and a
     // Chat can't be told to set it again without a turn nobody asked for. So
@@ -230,7 +229,7 @@ pub(crate) async fn settle_interrupted_moves(state: &ServiceState) -> Result<(),
         .store
         .agent_runtime_incomplete_recovery_candidates()
         .await
-        .map_err(|_| "chat_move_transitions_unavailable".to_owned())?;
+        .map_err(|error| error.to_string())?;
     for agent_id in agents {
         let _guard = state.agent_operations.acquire(&agent_id).await;
         if !stopped_unstarted(state, &agent_id).await {
@@ -314,14 +313,14 @@ async fn close_withheld_session(
         .store
         .agent_interaction_for_agent(agent_id)
         .await
-        .map_err(|_| "chat_move_conversation_unavailable".to_owned())?
+        .map_err(|error| error.to_string())?
     else {
         return Ok(false);
     };
     let page = read_tail(&state.store, &binding, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1)
         .await
-        .map_err(|_| "chat_move_conversation_unavailable".to_owned())?
-        .ok_or_else(|| "chat_move_conversation_changed".to_owned())?;
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "agent_conversation_conflict".to_owned())?;
     let ended = page.rows.iter().rev().find_map(|row| match row.item.body {
         AgentTimelineItemBodyV1::Lifecycle {
             state: AgentTimelineLifecycleStateV1::SessionReady,
@@ -340,13 +339,13 @@ async fn close_withheld_session(
     let cursor = service
         .provider_cursor(&binding.interaction_session_id, &binding.runtime)
         .await
-        .map_err(|_| "chat_move_cursor_unavailable".to_owned())?;
-    let at = now_ms().map_err(|_| "chat_move_clock_unavailable".to_owned())?;
+        .map_err(|error| error.code)?;
+    let at = now_ms().map_err(|error| error.to_string())?;
     let item_id = AgentTimelineItemIdV1::new(format!(
         "query-exited-{}",
         move_attempt(&binding, cursor.committed_through_sequence)
     ))
-    .map_err(|_| "chat_move_row_invalid".to_owned())?;
+    .map_err(|error| error.to_string())?;
     service
         .commit_provider_event(&AgentProviderEventCommitV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
@@ -372,7 +371,7 @@ async fn close_withheld_session(
             recorded_at_ms: at,
         })
         .await
-        .map_err(|_| "chat_move_row_unwritten".to_owned())?;
+        .map_err(|error| error.code)?;
     Ok(true)
 }
 

@@ -1156,7 +1156,7 @@ async fn a_message_in_the_middle_of_a_move_is_delivered_once_after_it() {
     assert_ne!(current.runtime, binding.runtime);
     assert_eq!(
         *runtime.commands.started_on.lock().unwrap(),
-        [current.runtime.runtime_generation.clone()]
+        std::slice::from_ref(&current.runtime.runtime_generation)
     );
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
     assert_eq!(*runtime.move_marks.lock().unwrap(), [true, false]);
