@@ -164,6 +164,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		// Another workspace than before: nothing read of that one is in it.
 		rows = [];
 		next = undefined;
+		heard.clear();
 		const client = createPersonalTeamClient({ organization, person }, calls, {
 			known: agents,
 			personName: options.personName,
@@ -220,6 +221,16 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		if (before?.seq !== row.newest.seq || before.atMs >= row.newest.atMs) return row;
 		return { ...row, newest: { ...row.newest, atMs: before.atMs } };
 	};
+	/** How far the person read each conversation in this window, which the
+	 * backend may not have been told yet when it is next read. */
+	const heard = new Map<string, number>();
+	/** `row` read as far as this window read it: one read through its newest
+	 * message waits for nothing. */
+	const asHeard = (row: TeamRecentConversation): TeamRecentConversation => {
+		const seq = heard.get(row.conversation);
+		if (seq === undefined || seq <= row.lastReadSeq) return row;
+		return { ...row, lastReadSeq: seq, unread: seq >= row.newest.seq ? 0 : row.unread };
+	};
 	/** Reads the newest page. */
 	const read = async () => {
 		const mine = run;
@@ -227,7 +238,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		mine.turn = mine.turn.then(async () => {
 			const page = await ask();
 			if (!page) return;
-			const items = page.items.map(asFirstSeen);
+			const items = page.items.map(asFirstSeen).map(asHeard);
 			const end = page.next;
 			const inPage = new Set(items.map((item) => item.conversation));
 			// What changed stands above what did not. So beyond a page with a
@@ -274,6 +285,13 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		},
 		read: () => ({ state, rows, more: state === "ready" && hasMore() }),
 		workspace: () => workspace,
+		/** The person read `conversation` up to `seq` here. */
+		heardReadMark(conversation: string, seq: number) {
+			if (seq <= (heard.get(conversation) ?? 0)) return;
+			heard.set(conversation, seq);
+			rows = rows.map(asHeard);
+			changed();
+		},
 		/** Asks for the workspace now, when there was none: the backend makes it
 		 * with the first conversation. */
 		async reach() {
@@ -404,6 +422,11 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		},
 		/** The workspace a backend's conversations are in, once it was reached. */
 		workspaceOf: (profile: string): DirectWorkspace | undefined => lists.get(profile)?.list.workspace(),
+		/** The person read a conversation of `profile`'s up to `seq` in this
+		 * window: it waits no longer, also before its backend was told. */
+		heardReadMark(profile: string, conversation: string, seq: number) {
+			lists.get(profile)?.list.heardReadMark(conversation, seq);
+		},
 		/** The person's conversation with an agent, for them to write first: the
 		 * same one each time, or why there is none. Once it resolves,
 		 * `workspaceOf` has its client. */

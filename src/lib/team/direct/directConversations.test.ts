@@ -449,6 +449,33 @@ describe("the conversations with the person's agents", () => {
 		expect(build.status).not.toHaveBeenCalled();
 	});
 
+	it("wait no longer once the person read one here, also while its backend still says unread", async () => {
+		const here = backend("local", [
+			{ conversation: "a", atMs: 200, seq: 3, unread: 2 },
+			{ conversation: "b", atMs: 100, seq: 1, unread: 1 },
+		]);
+		const { made } = list({ local: here });
+		made.setSources(sources("local"));
+		const stop = made.watch();
+		await settle();
+		const unread = () => made.getState().rows.map((row) => [row.conversation, row.unread]);
+		expect(unread()).toEqual([["a", 2], ["b", 1]]);
+		made.heardReadMark("local", "a", 3);
+		expect(unread()).toEqual([["a", 0], ["b", 1]]);
+		expect(made.getState().unread).toBe(1);
+		// Read again before the backend was told: what was read here stands.
+		await here.tell();
+		expect(unread()).toEqual([["a", 0], ["b", 1]]);
+		// A newer message waits again.
+		here.rows = [
+			{ conversation: "a", atMs: 300, seq: 4, unread: 3 },
+			{ conversation: "b", atMs: 100, seq: 1, unread: 1 },
+		];
+		await here.tell();
+		expect(unread()).toEqual([["a", 3], ["b", 1]]);
+		stop();
+	});
+
 	it("keep the time a message was first seen with when its server's clock runs ahead", async () => {
 		// Such a server's times are cut to now, so each read says a later one.
 		const build = backend("build", [{ conversation: "ahead", atMs: 100 }]);
