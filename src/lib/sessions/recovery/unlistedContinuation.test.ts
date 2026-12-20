@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
+import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { listContinuingAgent } from "./unlistedContinuation";
 
 const ended = managedAgentFixture({
@@ -50,14 +51,29 @@ const run = {
 };
 
 const project = { id: "app-project", name: "repo", path: "/repo", kind: "local", isRepo: true } as Project;
-const deps = (patch: Partial<Parameters<typeof listContinuingAgent>[3]> = {}) => ({
-	readSessionAgentId: vi.fn().mockResolvedValue("agent-moved"),
-	readAgentRun: vi.fn().mockResolvedValue(run),
-	inspect: vi.fn().mockResolvedValue(runtime),
-	readProjects: () => [project],
-	present: vi.fn().mockResolvedValue(undefined),
-	...patch,
-});
+/** The continuation's own lookups and the shared lister's backend reads,
+ * with the lister itself real. */
+const deps = (patch: Record<string, unknown> = {}) => {
+	const using = {
+		readSessionAgentId: vi.fn().mockResolvedValue("agent-moved"),
+		readAgentRun: vi.fn().mockResolvedValue(run),
+		inspect: vi.fn().mockResolvedValue(runtime),
+		readProjects: () => [project],
+		present: vi.fn().mockResolvedValue(undefined),
+		...patch,
+	};
+	return {
+		...using,
+		list: (agentId: string, scope: Parameters<typeof listUnlistedAgent>[1]) =>
+			listUnlistedAgent(agentId, scope, {
+				inspect: using.inspect,
+				readAgentRun: using.readAgentRun,
+				readProjects: using.readProjects,
+				presentTerminal: using.present,
+				presentChat: vi.fn(),
+			} as never),
+	};
+};
 
 describe("listContinuingAgent", () => {
 	it("registers a Run an older CLI started, in the ended Agent's folder and on its conversation", async () => {
@@ -143,6 +159,7 @@ describe("listContinuingAgent", () => {
 		["the backend records another conversation", { inspect: vi.fn().mockResolvedValue({ ...runtime, providerConversationRef: "conversation-9" }) }],
 		["the backend records another session", { inspect: vi.fn().mockResolvedValue({ ...runtime, sessionId: "session-9" }) }],
 		["its runtime is changing", { inspect: vi.fn().mockResolvedValue({ ...runtime, state: "transitioning" }) }],
+		["the backend runs it as a Chat", { inspect: vi.fn().mockResolvedValue({ ...runtime, interactionProfile: "structured_protocol" }) }],
 	])("lists nothing when %s", async (_why, patch) => {
 		const using = deps(patch);
 		expect(
