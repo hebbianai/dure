@@ -120,6 +120,35 @@ async fn a_chat_reading_lapses_when_the_conversation_moves_before_stop() {
     );
 }
 
+/// A Chat child whose provider still runs work it started after the turn is
+/// not resting, as one whose Host shows background work isn't (#2723).
+#[tokio::test]
+async fn a_chat_child_whose_background_work_still_runs_is_not_resting() {
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let chat = finish_chat_turn(&mut state, &child.plan.agent_id).await;
+    run_chat_provider(
+        &mut state,
+        &chat.binding,
+        ProviderActivity::background_work(Some(true)),
+    );
+    assert!(
+        child_result_delivery::resting_chat(&state, &chat.binding)
+            .await
+            .is_none()
+    );
+    run_chat_provider(
+        &mut state,
+        &chat.binding,
+        ProviderActivity::background_work(Some(false)),
+    );
+    assert!(
+        child_result_delivery::resting_chat(&state, &chat.binding)
+            .await
+            .is_some()
+    );
+}
+
 #[tokio::test]
 async fn stopping_a_resting_child_keeps_the_stop_without_waking_its_parent_again() {
     let (_root, mut state, _, wakes) = fixture_with_delivery(
