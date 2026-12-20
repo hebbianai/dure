@@ -34,8 +34,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
     viewport: { width: 900, height: 560 },
-    scenes: ["waiting", "confirmed", "turn", "turn-picked", "narrow"],
-    about: "A Codex Chat that takes a pick of its model and effort from its next turn: a pick waiting, confirmed, and one made during a turn",
+    scenes: ["waiting", "confirmed", "turn", "turn-picked", "narrow", "menu-model", "menu-permissions"],
+    about: "A Codex Chat that takes a pick of its model and effort from its next turn: a pick waiting, confirmed, one made during a turn, and what a pick does, said in its menu",
   },
   "iphone-mirroring": {
     page: "scripts/qa/iphone-mirroring.fixture.html",
@@ -45,8 +45,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["terminal", "empty", "few", "many", "narrow", "pending", "pending-narrow", "work", "work-pending", "work-elsewhere", "work-busy", "refused", "refused-narrow", "terminal-refused-busy", "work-refused-busy"],
-    about: "A terminal agent's pane seen as Chat, and the agent in the Work view: toolbar, Conversation and composer with the launch pills, or the way to its pane, locked while the pane is busy, and a pick it refused",
+    scenes: ["terminal", "empty", "few", "many", "narrow", "pending", "pending-narrow", "work", "work-pending", "work-elsewhere", "work-busy", "refused", "refused-narrow", "terminal-refused-busy", "work-refused-busy", "menu"],
+    about: "A terminal agent's pane seen as Chat, and the agent in the Work view: toolbar, Conversation and composer with the launch pills, or the way to its pane, locked while the pane is busy, a pick it refused, and the model menu saying a pick restarts the agent",
   },
   "pane-toolbar-responsive": {
     page: "scripts/qa/pane-toolbar-responsive.fixture.html",
