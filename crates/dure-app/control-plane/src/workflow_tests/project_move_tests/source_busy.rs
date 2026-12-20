@@ -803,14 +803,11 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
 #[tokio::test]
 async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
     for (due_in_ms, when) in [
-        (
-            1_680_000,
-            "it is due in 28 minutes: set it again with ScheduleWakeup {\"delaySeconds\":",
-        ),
+        (1_680_000, "It is due in 28 minutes, at "),
         (
             -60_000,
-            "its time has passed, so it is due now: set it again with the shortest delay with \
-            ScheduleWakeup {\"delaySeconds\":60,",
+            "has passed, so it is due now: if you still need it, set it again with the shortest \
+            delay with ScheduleWakeup {\"delaySeconds\":60,",
         ),
     ] {
         let (root, _destination, mut state, launcher) =

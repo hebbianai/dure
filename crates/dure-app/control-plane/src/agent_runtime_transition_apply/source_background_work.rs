@@ -161,14 +161,14 @@ pub(super) async fn refuse_pending_scheduled_prompts(
 
 /// The wakeup a restarted Claude conversation had set, which Claude Code
 /// (2.1.353) drops as it resumes it, read from the records of the account
-/// it ran on as of `as_of_unix_ms`, when the restart was asked for. `None`
-/// when they can't be read, `Some(None)` when they name none.
+/// it ran on as of `as_of_unix_ms`, when the restart was asked for; `None`
+/// when they name none or can't be read.
 pub(super) async fn dropped_wakeup(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     conversation: &str,
     as_of_unix_ms: u64,
-) -> Option<Option<PendingWakeup>> {
+) -> Option<PendingWakeup> {
     let conversation = conversation.to_owned();
     read_records(state, source, move |projects| {
         wakeup_in_projects(projects, &conversation, as_of_unix_ms)
@@ -180,12 +180,12 @@ fn wakeup_in_projects(
     projects: &Path,
     conversation_id: &str,
     as_of_unix_ms: u64,
-) -> Option<Option<PendingWakeup>> {
+) -> Option<PendingWakeup> {
     if !safe_id(conversation_id) {
         return None;
     }
     let (_, file) = find_claude_conversation(projects, conversation_id)?;
-    Some(read_claude_pending_wakeup(&file, as_of_unix_ms))
+    read_claude_pending_wakeup(&file, as_of_unix_ms)
 }
 
 /// `ScheduleWakeup`'s shortest delay: it takes a shorter one as this.
@@ -199,13 +199,13 @@ const MAX_WAKEUP_CALL_BYTES: usize = 8 * 1024;
 /// provider held scheduled prompts. Claude Code (2.1.337 to 2.1.353) brings
 /// cron jobs back as it resumes, with the same ids, and drops a pending
 /// wakeup. So this says which carried over, and has the agent check before
-/// it creates one again, which would run it twice. A wakeup the records
-/// name (`wakeup`, `None` when they can't be read) is handed over to be set
-/// again, with the call that sets it as of `now_unix_ms`. Fixed text around
-/// ids, schedules and that call.
+/// it creates one again, which would run it twice. A `wakeup` the records
+/// name is handed over with the call that sets it again as of
+/// `now_unix_ms`; where they name none, which they can miss, any is
+/// covered. Fixed text around ids, schedules and that call.
 pub(super) fn scheduled_prompts_notice(
     prompts: &[AgentRuntimeScheduledPromptV1],
-    wakeup: Option<Option<&PendingWakeup>>,
+    wakeup: Option<&PendingWakeup>,
     now_unix_ms: u64,
 ) -> String {
     let named = prompts
@@ -228,34 +228,44 @@ pub(super) fn scheduled_prompts_notice(
     } else {
         format!("These cron jobs you had scheduled carried over: {named}.")
     };
-    let wakeup = match wakeup {
-        None => " A pending ScheduleWakeup does not carry over: set it again if you still need it."
-            .to_owned(),
-        Some(None) => String::new(),
-        Some(Some(wakeup)) => wakeup_notice(wakeup, now_unix_ms),
-    };
+    let wakeup = wakeup.map_or_else(
+        || {
+            " A pending ScheduleWakeup does not carry over: set it again if you still need it."
+                .to_owned()
+        },
+        |wakeup| wakeup_notice(wakeup, now_unix_ms),
+    );
     format!(
         "Dure restarted this conversation in a new session, as requested. {carried_over} Do not \
         create one again unless CronList shows that it is missing.{wakeup}"
     )
 }
 
-/// Has the new session set again the wakeup its restart dropped, with the
-/// time left, or now when its time has passed. A call too long to give, or
-/// with characters a prompt can't carry, is left to the session's own
-/// record of it.
+/// Has the new session set again the wakeup its restart dropped, if it
+/// still needs it: due in the time left, or with the shortest delay once
+/// its time has passed. The time it was due is given too, for a notice read
+/// later. A call too long to give, or with characters a prompt can't carry,
+/// is left to the session's own record of it.
 fn wakeup_notice(wakeup: &PendingWakeup, now_unix_ms: u64) -> String {
     let left_secs = wakeup
         .due_unix_ms
         .saturating_sub(now_unix_ms)
         .div_ceil(1000);
     let delay_secs = left_secs.max(MIN_WAKEUP_DELAY_SECS);
+    let at = i64::try_from(wakeup.due_unix_ms)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|due| due.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default();
     let when = if left_secs == 0 {
-        "its time has passed, so it is due now: set it again with the shortest delay".to_owned()
+        format!(
+            "Its time, {at}, has passed, so it is due now: if you still need it, set it again \
+            with the shortest delay"
+        )
     } else {
         let minutes = left_secs.div_ceil(60);
         let unit = if minutes == 1 { "minute" } else { "minutes" };
-        format!("it is due in {minutes} {unit}: set it again")
+        format!("It is due in {minutes} {unit}, at {at}: if you still need it, set it again")
     };
     let call = serde_json::json!({
         "delaySeconds": delay_secs,
@@ -271,7 +281,7 @@ fn wakeup_notice(wakeup: &PendingWakeup, now_unix_ms: u64) -> String {
             one you set"
         )
     };
-    format!(" The wakeup you had set with ScheduleWakeup did not carry over, and {when} {call}.")
+    format!(" The wakeup you had set with ScheduleWakeup did not carry over. {when} {call}.")
 }
 
 /// The conversation whose records describe this session: the Host's own
@@ -686,9 +696,8 @@ mod tests {
         );
     }
 
-    /// The jobs are not to be created twice, whatever the provider restores.
-    /// Where the records can't be read, any wakeup is covered; where they
-    /// name none, none is.
+    /// The jobs are not to be created twice, whatever the provider restores,
+    /// and a wakeup no record names is covered too.
     #[test]
     fn the_restarted_conversation_is_told_which_scheduled_prompts_carried_over() {
         let advice = " Do not create one again unless CronList shows that it is missing.";
@@ -713,13 +722,6 @@ mod tests {
             format!("{opening}Any cron job you had scheduled carried over.{advice}{any_wakeup}")
         );
         assert!(dure_app::agent_provider_launch_prompt_is_valid(&unnamed));
-        assert_eq!(
-            scheduled_prompts_notice(&jobs[..1], Some(None), STARTED),
-            format!(
-                "{opening}These cron jobs you had scheduled carried over: e5a8992b (41 * * * *, \
-                recurring).{advice}"
-            )
-        );
     }
 
     fn wakeup(prompt: &str, due_unix_ms: u64) -> PendingWakeup {
@@ -742,18 +744,15 @@ mod tests {
             "Check the deploy, then \"report\"\nback",
             STARTED + 1_680_000,
         );
-        let notice = scheduled_prompts_notice(
-            std::slice::from_ref(&job),
-            Some(Some(&pending)),
-            STARTED + 400,
-        );
+        let notice =
+            scheduled_prompts_notice(std::slice::from_ref(&job), Some(&pending), STARTED + 400);
         assert_eq!(
             notice,
             "Dure restarted this conversation in a new session, as requested. These cron jobs \
             you had scheduled carried over: e5a8992b (41 * * * *, recurring). Do not create one \
             again unless CronList shows that it is missing. The wakeup you had set with \
-            ScheduleWakeup did not carry over, and it is due in 28 minutes: set it again with \
-            ScheduleWakeup {\"delaySeconds\":1680,\"prompt\":\"Check the deploy, then \\\"report\\\"\\nback\",\
+            ScheduleWakeup did not carry over. It is due in 28 minutes, at 2026-11-02T06:41:20Z: \
+            if you still need it, set it again with ScheduleWakeup {\"delaySeconds\":1680,\"prompt\":\"Check the deploy, then \\\"report\\\"\\nback\",\
             \"reason\":\"Watch the deploy\"}."
         );
         assert_eq!(notice.matches("e5a8992b").count(), 1);
@@ -766,21 +765,22 @@ mod tests {
     #[test]
     fn a_dropped_wakeup_whose_time_passed_is_due_now() {
         let pending = wakeup("Check the deploy", STARTED);
-        let notice = scheduled_prompts_notice(&[], Some(Some(&pending)), STARTED + 1);
+        let notice = scheduled_prompts_notice(&[], Some(&pending), STARTED + 1);
         assert!(
             notice.ends_with(
-                " The wakeup you had set with ScheduleWakeup did not carry over, and its time \
-                has passed, so it is due now: set it again with the shortest delay with \
-                ScheduleWakeup {\"delaySeconds\":60,\"prompt\":\"Check the deploy\",\"reason\":\
-                \"Watch the deploy\"}."
+                " The wakeup you had set with ScheduleWakeup did not carry over. Its time, \
+                2026-11-02T06:13:20Z, has passed, so it is due now: if you still need it, set it \
+                again with the shortest delay with ScheduleWakeup {\"delaySeconds\":60,\"prompt\":\
+                \"Check the deploy\",\"reason\":\"Watch the deploy\"}."
             ),
             "{notice}"
         );
         // Less than a minute left is set as the shortest delay too.
-        let soon = scheduled_prompts_notice(&[], Some(Some(&pending)), STARTED - 20_000);
+        let soon = scheduled_prompts_notice(&[], Some(&pending), STARTED - 20_000);
         assert!(
             soon.contains(
-                "due in 1 minute: set it again with ScheduleWakeup {\"delaySeconds\":60,"
+                "It is due in 1 minute, at 2026-11-02T06:13:20Z: if you still need it, set it \
+                again with ScheduleWakeup {\"delaySeconds\":60,"
             ),
             "{soon}"
         );
@@ -791,15 +791,13 @@ mod tests {
     #[test]
     fn a_wakeup_too_long_or_unsafe_to_quote_is_named_without_its_prompt() {
         for prompt in ["x".repeat(MAX_WAKEUP_CALL_BYTES), "Check\u{7f} it".into()] {
-            let notice = scheduled_prompts_notice(
-                &[],
-                Some(Some(&wakeup(&prompt, STARTED + 120_000))),
-                STARTED,
-            );
+            let notice =
+                scheduled_prompts_notice(&[], Some(&wakeup(&prompt, STARTED + 120_000)), STARTED);
             assert!(
                 notice.ends_with(
-                    "it is due in 2 minutes: set it again with ScheduleWakeup, delaySeconds 120, \
-                    and the prompt and reason of the last one you set."
+                    "It is due in 2 minutes, at 2026-11-02T06:15:20Z: if you still need it, set it \
+                    again with ScheduleWakeup, delaySeconds 120, and the prompt and reason of the \
+                    last one you set."
                 ),
                 "{notice}"
             );
@@ -809,7 +807,7 @@ mod tests {
     }
 
     /// The wakeup is read from the conversation's records; an unknown or
-    /// unsafe conversation can't say.
+    /// unsafe conversation names none.
     #[test]
     fn the_records_name_the_wakeup_the_conversation_set() {
         let home = tempfile::tempdir().unwrap();
@@ -817,10 +815,7 @@ mod tests {
         let mut lines = Vec::new();
         cron_job(&mut lines, STARTED, "17ab3c4d", "0 9 3 11 *");
         write_conversation(&projects, &lines);
-        assert_eq!(
-            wakeup_in_projects(&projects, CONVERSATION, STARTED),
-            Some(None)
-        );
+        assert_eq!(wakeup_in_projects(&projects, CONVERSATION, STARTED), None);
         lines.push(
             json!({"type": "assistant", "timestamp": iso(STARTED + 1_000), "message": {
                 "id": "message-wake", "role": "assistant", "content": [{
@@ -839,7 +834,7 @@ mod tests {
         write_conversation(&projects, &lines);
         assert_eq!(
             wakeup_in_projects(&projects, CONVERSATION, STARTED + 2_000),
-            Some(Some(wakeup("Check the deploy", STARTED + 901_000)))
+            Some(wakeup("Check the deploy", STARTED + 901_000))
         );
         // It is not a cron job.
         assert_eq!(

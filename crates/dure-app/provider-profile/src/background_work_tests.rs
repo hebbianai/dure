@@ -1283,3 +1283,37 @@ fn a_wakeup_long_past_its_time_is_not_pending() {
     );
     assert_eq!(pending_wakeup(&s, at + EARLY_FIRE_ROOM_MS + 1), None);
 }
+
+/// A cron job's fire, and the prompt a terminal session writes after it,
+/// are the job's own, even with the wakeup's prompt.
+#[test]
+fn a_cron_job_firing_with_the_wakeups_prompt_leaves_it() {
+    let mut s = Session::new();
+    cron(&mut s, T0, "tu-cron", "e5a8992b", "7 * * * *", true);
+    let at = wakeup(
+        &mut s,
+        T0 + 1_000,
+        "tu-wake",
+        "Check the deploy secret-prompt",
+        60,
+    );
+    fire(&mut s, at, "e5a8992b");
+    record(
+        &mut s,
+        at,
+        json!("Check the deploy secret-prompt"),
+        json!({"isMeta":true}),
+    );
+    assert_eq!(
+        pending_wakeup(&s, at + 1_000),
+        due("Check the deploy secret-prompt", at)
+    );
+    s.push(json!({"type":"system","subtype":"scheduled_task_fire","timestamp":iso(at + 2_000),"content":"Claude resumed as scheduled","taskId":"2537c9d4","prompt":"Check the deploy secret-prompt"}));
+    record(
+        &mut s,
+        at + 2_000,
+        json!("Check the deploy secret-prompt"),
+        json!({"isMeta":true}),
+    );
+    assert_eq!(pending_wakeup(&s, at + 3_000), None);
+}

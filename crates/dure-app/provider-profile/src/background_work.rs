@@ -336,6 +336,9 @@ struct Scan {
     events: HashMap<String, u64>,
     /// The one wakeup pending, as the last record that says so names it.
     wakeup: Option<PendingWakeup>,
+    /// The prompt of a cron job whose fire record came last: a terminal
+    /// session writes the fired prompt right after it.
+    cron_fire: Option<u64>,
 }
 
 const MAX_SCANS: usize = 256;
@@ -492,7 +495,9 @@ impl Scan {
                     && let Some(at) = at
                 {
                     self.fired(prompt_key(text), at);
-                    self.wakeup_fired(text, at);
+                    if self.cron_fire.take() != Some(prompt_key(text)) {
+                        self.wakeup_fired(text, at);
+                    }
                 }
                 self.resolve_results(&record, at);
                 if let Some(text) = record.pointer("/message/content").and_then(Value::as_str) {
@@ -508,12 +513,17 @@ impl Scan {
             Some("system")
                 if record.get("subtype").and_then(Value::as_str) == Some("scheduled_task_fire") =>
             {
-                if let Some(job) = record.get("taskId").and_then(Value::as_str) {
+                let job = record.get("taskId").and_then(Value::as_str);
+                // A known cron job's fire is its own, whatever its prompt.
+                let cron_job = job
+                    .is_some_and(|job| self.scheduled.iter().any(|known| known.prompt.id == job));
+                if let Some(job) = job {
                     self.scheduled
                         .retain(|known| known.prompt.recurring || known.prompt.id != job);
                 }
-                if let (Some(prompt), Some(at)) = (record.get("prompt").and_then(Value::as_str), at)
-                {
+                let prompt = record.get("prompt").and_then(Value::as_str);
+                self.cron_fire = prompt.filter(|_| cron_job).map(prompt_key);
+                if !cron_job && let (Some(prompt), Some(at)) = (prompt, at) {
                     self.wakeup_fired(prompt, at);
                 }
             }
@@ -580,7 +590,7 @@ fn unix_ms(value: &Value) -> Option<u64> {
 const EARLY_FIRE_ROOM_MS: u64 = 3 * 60 * 1_000;
 
 /// What a job's prompt is known by in this process: the reader keeps no
-/// prompt text.
+/// prompt text, but for the one pending wakeup, which a restart hands back.
 fn prompt_key(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

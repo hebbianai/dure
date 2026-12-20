@@ -24,6 +24,7 @@ use dure_app::{
     AgentRuntimeTransitionRecordV1, AgentTurnFailureReasonV1, OperationIdV1, RuntimeKindIdV1,
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
+use dure_provider_profile::background_work::PendingWakeup;
 use sha2::{Digest, Sha256};
 
 use super::ServiceState;
@@ -32,7 +33,6 @@ use super::source_background_work::{dropped_wakeup, scheduled_prompts_notice};
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_recovery::{NATIVE_MOVE_ENDED, turn_stopped_by};
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
-use dure_provider_profile::background_work::PendingWakeup;
 
 /// What the new session is told, as one prompt or one Message.
 struct SuccessorNotice {
@@ -48,7 +48,7 @@ struct SuccessorNotice {
 fn successor_notice(
     intent: &AgentRuntimeTransitionIntentV1,
     recovery_continues: bool,
-    wakeup: Option<Option<&PendingWakeup>>,
+    wakeup: Option<&PendingWakeup>,
     now_unix_ms: u64,
 ) -> Option<SuccessorNotice> {
     let stopped_turn = intent
@@ -101,7 +101,7 @@ pub(super) async fn tell_committed_target(
     let recovery_continues =
         intent.continues_turn_stopped_by.is_some() && recovery_continues(state, intent).await;
     // Read now that the source has stopped, so the prompt it sets never
-    // goes into the journal.
+    // goes into the transition's journal; only the notice carries it.
     let wakeup = match (
         &intent.pending_scheduled_prompts,
         intent.provider_conversation_ref.as_option(),
@@ -112,15 +112,14 @@ pub(super) async fn tell_committed_target(
         }
         _ => None,
     };
-    let now_unix_ms = crate::now_ms()
-        .ok()
-        .and_then(|now| u64::try_from(now).ok())
-        .unwrap_or_default();
+    let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
+    // Without the time, a wakeup is covered as one the records don't name.
+    let wakeup = now_unix_ms.and(wakeup);
     let Some(notice) = successor_notice(
         intent,
         recovery_continues,
-        wakeup.as_ref().map(Option::as_ref),
-        now_unix_ms,
+        wakeup.as_ref(),
+        now_unix_ms.unwrap_or_default(),
     ) else {
         return;
     };
