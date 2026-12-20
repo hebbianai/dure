@@ -1803,7 +1803,8 @@ impl TerminalSurfaceAttachment {
         expected: &crate::ProviderConversationIdentitySeed,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        self.send_existing_agent_prompt_confirmed(prompt, expected, false, timeout)
+        let target = self.existing_conversation_target(expected, false);
+        self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
     }
 
     /// A message from another agent or an automation, such as an inbox wake,

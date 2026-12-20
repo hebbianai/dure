@@ -197,6 +197,22 @@ impl TerminalReplay {
         }
     }
 
+    /// Whether the prompt shows again after the person's Enter that holds
+    /// the keys, empty or with what they typed there since: once every look
+    /// for `TURNLESS_SUBMIT_SETTLE` saw it, the hold ends
+    /// (`settle_person_enter`).
+    pub(super) fn person_enter_sees_prompt(&self) -> bool {
+        let Some(enter) = &self.person_enter else {
+            return false;
+        };
+        let typed_since = self.has_unsubmitted_controller_draft();
+        self.cursor_row().is_ok_and(|row| {
+            self.line_view
+                .line_after_enter(&row, enter.pressed_at.as_ref())
+                .is_some_and(|line| typed_since || line.chars() == 0)
+        })
+    }
+
     /// Looks for the prompt after a person's Enter, once per periodic tick,
     /// and ends the hold once it is back. Also notes that the program rests
     /// now.
@@ -207,17 +223,11 @@ impl TerminalReplay {
         let rests = self
             .program_rests()
             .then(|| self.program_status.busy_reports());
-        let typed_since = self.has_unsubmitted_controller_draft();
-        let row = self.cursor_row();
+        let at_prompt = self.person_enter_sees_prompt();
         let Some(enter) = &mut self.person_enter else {
             return;
         };
         enter.rested_after = enter.rested_after.or(rests);
-        let at_prompt = row.is_ok_and(|row| {
-            self.line_view
-                .line_after_enter(&row, enter.pressed_at.as_ref())
-                .is_some_and(|line| typed_since || line.chars() == 0)
-        });
         if enter
             .prompt_back
             .seen_for(at_prompt, TURNLESS_SUBMIT_SETTLE, now)

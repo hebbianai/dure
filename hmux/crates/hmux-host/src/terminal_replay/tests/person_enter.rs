@@ -231,9 +231,7 @@ fn the_prompt_is_back_whatever_the_person_typed_there() {
 }
 
 /// The turn that ran at the Enter goes on behind what it opened, and its end
-/// says nothing of it. Nor does a report that the agent still waits. Only
-/// the person's Enter holds a prompt meanwhile, so a sender that may wait
-/// waits (#2705).
+/// says nothing of it. Nor does a report that the agent still waits.
 #[test]
 fn only_a_turn_that_began_after_the_enter_ends_its_wait() {
     let provider = AgentRuntimeStateSource::ProviderEvent;
@@ -250,7 +248,7 @@ fn only_a_turn_that_began_after_the_enter_ends_its_wait() {
             reports(&mut replay, AgentRuntimeObservation::waiting(provider));
             ticks_for(&mut replay, LONG);
             assert!(holds(&replay), "{name}: the panel is open");
-            assert_eq!(admission(&replay), AgentPromptAdmission::Pending, "{name}");
+            assert_eq!(admission(&replay), AgentPromptAdmission::Refused, "{name}");
 
             draws(&mut replay, &(program.screen)(""));
             ticks_for(&mut replay, LONG);

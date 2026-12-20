@@ -4,7 +4,7 @@
 //! submitted a prompt (`SubmittedInput::Prompt`) and refuses agent prompts
 //! meanwhile, so that a message cannot overtake the person's. A sender that
 //! says how long it may wait keeps its prompt waiting instead, while that
-//! wait ends by itself (`submit_wait_ends_by_itself`, #2705). Some Enters
+//! wait ends without the person (`submit_wait_end`, #2705). Some Enters
 //! start no turn, and no report follows them: Enter on an empty prompt, or a
 //! local command such as `/model` or `/status` that opens a picker or a
 //! panel and is closed again. Only the next turn would end that wait, and
@@ -79,6 +79,8 @@ use crate::local_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle, Progra
 pub(super) struct SubmitNote {
     /// How many times the program had reported itself busy by then.
     pub(super) busy_reports: u64,
+    /// When it arrived: a turn it began is reported within `REPORT_DELAY`.
+    pub(super) at: Instant,
     pub(super) standing: Standing,
 }
 
@@ -112,6 +114,27 @@ pub(super) enum Standing {
         pressed_at: Option<PromptFrame>,
         last_report: u64,
     },
+}
+
+/// What may end the wait of an Enter nothing acknowledged yet without the
+/// person (`TerminalReplay::submit_wait_end`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SubmitWaitEnd {
+    /// The program stands as it did at the Enter and shows its prompt empty
+    /// again: once it has for `TURNLESS_SUBMIT_SETTLE`, the Enter began no
+    /// turn (`settle_submit_at_prompt`).
+    EmptyPrompt,
+    /// The program left the dialog the Enter answered: `REPORT_DELAY` later,
+    /// a turn the answer began has been reported or none began
+    /// (`settle_dialog_answer`), whatever the program does since.
+    DialogLeft,
+    /// The program, still at rest, has drawn nothing since the text the
+    /// Enter submitted, or text typed since: it shows its prompt again or
+    /// works, within `REPORT_DELAY` of the Enter.
+    Unanswered,
+    /// The program works since the Enter, which may have begun a turn: that
+    /// turn's report is due within `REPORT_DELAY` of the Enter.
+    TurnReport,
 }
 
 // The look at the empty prompt starts over at each Enter
@@ -172,6 +195,7 @@ impl TerminalReplay {
                 None if write == Some(SubmitWrite::BriefResubmit) => {
                     self.submit_note = Some(SubmitNote {
                         busy_reports: self.program_status.busy_reports(),
+                        at: now,
                         standing: Standing::Rested {
                             pressed_at,
                             brief_at: Some(now),
@@ -207,6 +231,7 @@ impl TerminalReplay {
         };
         self.submit_note = standing.map(|standing| SubmitNote {
             busy_reports: self.program_status.busy_reports(),
+            at: now,
             standing,
         });
     }
@@ -266,19 +291,34 @@ impl TerminalReplay {
 
     /// Ends the wait of an Enter at the program's prompt once it is back
     /// there empty, so a frame the program is still drawing is not taken
-    /// for its prompt. Only while the submit itself waits, with nothing
-    /// typed since (typed text has its own look, `counted_text_gone`), and
-    /// while the program has reported itself busy no more and still rests,
-    /// or the agent still rests beside its background work and no report
-    /// since said the provider's own turn works.
+    /// for its prompt (`look_for_empty_prompt`).
     fn settle_submit_at_prompt(&mut self, now: Instant) {
-        let Some(SubmitNote {
-            busy_reports,
-            standing,
-        }) = &self.submit_note
-        else {
+        let Some(pressed_at) = self.look_for_empty_prompt().map(|frame| frame.cloned()) else {
             return;
         };
+        let back_at_empty_prompt = match self.cursor_row() {
+            Ok(row) => self
+                .line_view
+                .back_at_empty_prompt(&row, pressed_at.as_ref(), now),
+            Err(_) => false,
+        };
+        if back_at_empty_prompt {
+            self.acknowledge_controller_submit(InputAcknowledgement::NoTurnStarted);
+        }
+    }
+
+    /// The prompt the Enter nothing acknowledged yet was pressed at, if any,
+    /// while a look at the empty prompt may still end its wait: the submit
+    /// itself waits, with nothing typed since (typed text has its own look,
+    /// `counted_text_gone`), and the program has reported itself busy no
+    /// more and still rests, or the agent still rests beside its background
+    /// work and no report since said the provider's own turn works.
+    fn look_for_empty_prompt(&self) -> Option<Option<&PromptFrame>> {
+        let SubmitNote {
+            busy_reports,
+            standing,
+            ..
+        } = self.submit_note.as_ref()?;
         // Whether it still rests as it did. Beside background work the
         // program says it works throughout, so only the provider tells a
         // turn the Enter began.
@@ -291,55 +331,56 @@ impl TerminalReplay {
                 pressed_at,
                 self.rests_beside_its_work() && !self.turn_work_reported_since(*last_report),
             ),
-            Standing::BeforeItsPrompt(_) | Standing::InDialog { .. } => return,
+            Standing::BeforeItsPrompt(_) | Standing::InDialog { .. } => return None,
         };
-        if !(self.pending_controller_input.is_submitted()
+        (self.pending_controller_input.is_submitted()
             && *busy_reports == self.program_status.busy_reports()
             && rests)
-        {
-            return;
-        }
-        let back_at_empty_prompt = match self.cursor_row() {
-            Ok(row) => self
-                .line_view
-                .back_at_empty_prompt(&row, pressed_at.as_ref(), now),
-            Err(_) => false,
-        };
-        if back_at_empty_prompt {
-            self.acknowledge_controller_submit(InputAcknowledgement::NoTurnStarted);
+            .then_some(pressed_at.as_ref())
+    }
+
+    /// What may still end the wait of the Enter nothing acknowledged yet
+    /// without the person, as the program stands `now`; `None` where only
+    /// the person or a report that may never come would. A fresh brief's
+    /// Enter waits for the program to show it took the brief up, which a
+    /// program still starting may never do (`brief_submit`).
+    pub(super) fn submit_wait_end(&self, now: Instant) -> Option<SubmitWaitEnd> {
+        let note = self.submit_note.as_ref()?;
+        match note.standing {
+            Standing::InDialog {
+                left_at: Some(_), ..
+            } => Some(SubmitWaitEnd::DialogLeft),
+            Standing::InDialog { left_at: None, .. }
+            | Standing::BeforeItsPrompt(_)
+            | Standing::Rested {
+                brief_at: Some(_), ..
+            } => None,
+            Standing::Rested { brief_at: None, .. } | Standing::BesideWork { .. } => {
+                let report_due = now < note.at + REPORT_DELAY;
+                if let Some(pressed_at) = self.look_for_empty_prompt() {
+                    let shown = self
+                        .cursor_row()
+                        .is_ok_and(|row| self.line_view.shows_empty_prompt(&row, pressed_at));
+                    if shown {
+                        return Some(SubmitWaitEnd::EmptyPrompt);
+                    }
+                    return (self.line_view.text_undrawn() && report_due)
+                        .then_some(SubmitWaitEnd::Unanswered);
+                }
+                (self.program_worked_since_submit()
+                    && self.program_state() == Some(ProgramStatusState::Working)
+                    && report_due)
+                    .then_some(SubmitWaitEnd::TurnReport)
+            }
         }
     }
 
-    /// Whether the wait of the Enter nothing acknowledged yet ends by itself:
-    /// the Host settles it as one that began no turn (`settle_turnless_submit`),
-    /// or the provider reports the turn it began. Once the program worked
-    /// since the Enter, that wait ends at an agent still at work, so only
-    /// where the provider takes input while it works
-    /// (`takes_input_while_working`) does a sender wait for it. A fresh
-    /// brief's Enter and an Enter into a dialog the program still reports
-    /// open wait on what only the program or the person ends.
-    pub(super) fn submit_wait_ends_by_itself(&self, takes_input_while_working: bool) -> bool {
-        let Some(SubmitNote {
-            busy_reports,
-            standing,
-        }) = &self.submit_note
-        else {
-            return false;
-        };
-        let ends = match standing {
-            Standing::Rested { brief_at: None, .. }
-            | Standing::BesideWork { .. }
-            | Standing::InDialog {
-                left_at: Some(_), ..
-            } => true,
-            Standing::Rested {
-                brief_at: Some(_), ..
-            }
-            | Standing::BeforeItsPrompt(_)
-            | Standing::InDialog { left_at: None, .. } => false,
-        };
-        let worked_since = *busy_reports != self.program_status.busy_reports();
-        ends && (!worked_since || takes_input_while_working)
+    /// Whether the program has reported itself busy since the Enter nothing
+    /// acknowledged yet.
+    pub(super) fn program_worked_since_submit(&self) -> bool {
+        self.submit_note
+            .as_ref()
+            .is_some_and(|note| note.busy_reports != self.program_status.busy_reports())
     }
 
     /// Whether the agent rests beside the background work its provider's

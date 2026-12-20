@@ -7,6 +7,7 @@
 //! Once its turn ended beside a background agent, Claude Code 2.1.351 says
 //! `working` until that agent ends, and draws its prompt as at rest (#2705).
 use super::super::line_reading::{LINE_SETTLE, TURNLESS_SUBMIT_SETTLE};
+use super::super::provider_prompt::REPORT_DELAY;
 use super::emptied_line::{after_a_turn, at_prompt, input_box};
 use super::line_steps::{draws, ticks_for, ticks_from, types};
 use super::*;
@@ -97,12 +98,28 @@ fn admission(replay: &TerminalReplay) -> AgentPromptAdmission {
     replay.agent_prompt_admission(&existing_conversation_prompt_target())
 }
 
-/// The Enter still holds prompts back: none goes in. A sender that may wait
-/// for it waits where nothing else holds its prompt, and is refused
-/// otherwise; `a_prompt_waits_*` and `*_refuses_it_at_once_*` pin which.
 fn assert_waits(replay: &TerminalReplay, case: &str) {
     assert!(replay.has_pending_controller_input(), "{case}");
-    assert_ne!(admission(replay), AgentPromptAdmission::Eligible, "{case}");
+    assert_eq!(admission(replay), AgentPromptAdmission::Refused, "{case}");
+}
+
+/// `assert_waits` for a prompt that arrives `at`, the time the last ticks
+/// reached: the Host's wait for a program that has not answered the Enter
+/// yet, or for a turn's report, is over by then.
+fn assert_waits_at(replay: &TerminalReplay, at: Instant, case: &str) {
+    assert!(replay.has_pending_controller_input(), "{case}");
+    assert_eq!(
+        replay.agent_prompt_admission_at(&existing_conversation_prompt_target(), at),
+        AgentPromptAdmission::Refused,
+        "{case}"
+    );
+}
+
+/// The Enter still holds prompts back, but it will settle without the person,
+/// so a sender that may wait for it waits (#2705).
+fn assert_sender_waits(replay: &TerminalReplay, case: &str) {
+    assert!(replay.has_pending_controller_input(), "{case}");
+    assert_eq!(admission(replay), AgentPromptAdmission::Pending, "{case}");
 }
 
 fn assert_released(replay: &TerminalReplay, case: &str) {
@@ -119,18 +136,18 @@ fn an_enter_on_an_empty_prompt_stops_refusing_prompts_once_the_program_rests_the
         ("after a turn", resting_after_a_turn()),
     ] {
         presses_enter(&mut replay);
-        assert_waits(&replay, case);
+        assert_sender_waits(&replay, case);
         // Claude draws nothing for it.
         let start = Instant::now();
         ticks_from(&mut replay, start, TURNLESS_SUBMIT_SETTLE / 2);
-        assert_waits(&replay, case);
+        assert_sender_waits(&replay, case);
         ticks_from(&mut replay, start, TURNLESS_SUBMIT_SETTLE);
         assert_released(&replay, case);
         // The next Enter is looked at on its own.
         presses_enter(&mut replay);
         let later = start + LONG;
         ticks_from(&mut replay, later, TURNLESS_SUBMIT_SETTLE / 2);
-        assert_waits(&replay, case);
+        assert_sender_waits(&replay, case);
         ticks_from(&mut replay, later, TURNLESS_SUBMIT_SETTLE);
         assert_released(&replay, case);
     }
@@ -145,9 +162,14 @@ fn closes_a_picker(case: &str, mut replay: TerminalReplay, closes: impl Fn(&mut 
     draws(&mut replay, MODEL_PICKER);
     ticks_for(&mut replay, LONG);
     assert_waits(&replay, &format!("{case}: the picker is open"));
+    let closed_at = Instant::now();
     closes(&mut replay);
-    ticks_for(&mut replay, LONG);
-    assert_waits(&replay, &format!("{case}: the picker is still drawn"));
+    ticks_from(&mut replay, closed_at, LONG);
+    assert_waits_at(
+        &replay,
+        closed_at + LONG,
+        &format!("{case}: the picker is still drawn"),
+    );
     // Claude notes the model above its prompt.
     draws(&mut replay, &input_box(28, 100, &[""]));
     ticks_for(
@@ -242,14 +264,14 @@ fn a_prompt_the_program_took_up_waits_for_its_provider_report() {
 fn an_enter_beside_background_work_stops_refusing_prompts_once_no_turn_was_reported() {
     let mut replay = resting_beside_background_work();
     presses_enter(&mut replay);
-    assert_waits(&replay, "the Enter");
+    assert_sender_waits(&replay, "the Enter");
     let start = Instant::now();
     ticks_from(
         &mut replay,
         start,
         TURNLESS_SUBMIT_SETTLE - Duration::from_millis(1),
     );
-    assert_waits(&replay, "a turn it began may still be reported");
+    assert_sender_waits(&replay, "a turn it began may still be reported");
     ticks_from(&mut replay, start, TURNLESS_SUBMIT_SETTLE);
     assert_released(&replay, "it started no turn");
     let state = replay.agent_runtime_state().unwrap();
@@ -273,7 +295,7 @@ fn a_prompt_typed_beside_background_work_waits_for_its_report() {
         &mut replay,
         TURNLESS_SUBMIT_SETTLE - Duration::from_millis(1),
     );
-    assert_waits(&replay, "its turn is reported in time");
+    assert_sender_waits(&replay, "its turn is reported in time");
     replay
         .apply_agent_state_report(hook(3, "turn-2", AgentRuntimeActivity::Working, false))
         .unwrap();
@@ -350,7 +372,7 @@ fn an_enter_after_a_denied_approval_stops_refusing_prompts_too() {
     draws(&mut replay, &input_box(30, 100, &[""]));
     assert_released(&replay, "the denied approval left nothing waiting");
     presses_enter(&mut replay);
-    assert_waits(&replay, "an Enter at the prompt");
+    assert_sender_waits(&replay, "an Enter at the prompt");
     ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
     assert_released(&replay, "the Enter started no turn");
 }
@@ -388,13 +410,13 @@ fn an_enter_with_text_counts_only_from_a_draw_after_it() {
         submits(&mut replay);
         let entered_at = Instant::now();
         ticks_from(&mut replay, entered_at, LONG);
-        assert_waits(&replay, case);
+        assert_waits_at(&replay, entered_at + LONG, case);
         // Its first frame after the stall is still the prompt from before.
         draws(&mut replay, &input_box(30, 100, &[""]));
         let drawn_at = entered_at + LONG + Duration::from_secs(1);
         let short_of_the_wait = TURNLESS_SUBMIT_SETTLE - Duration::from_millis(1);
         ticks_from(&mut replay, drawn_at, short_of_the_wait);
-        assert_waits(&replay, case);
+        assert_sender_waits(&replay, case);
         // Then it reads the text and reports the turn.
         draws(&mut replay, WORKING);
         ticks_from(&mut replay, drawn_at + TURNLESS_SUBMIT_SETTLE, LONG);
@@ -507,7 +529,7 @@ fn an_enter_on_a_line_the_screen_shows_cleared_is_judged_at_once() {
     draws(&mut replay, &input_box(30, 100, &[""]));
     assert!(replay.has_unsubmitted_controller_draft(), "still counted");
     presses_enter(&mut replay);
-    assert_waits(&replay, "just pressed");
+    assert_sender_waits(&replay, "just pressed");
     ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
     assert_released(&replay, "the Enter submitted nothing");
 }
@@ -529,7 +551,11 @@ fn an_enter_after_a_key_the_program_never_drew_counts_only_from_a_draw() {
     assert!(!replay.has_unsubmitted_controller_draft());
     presses_enter(&mut replay);
     ticks_from(&mut replay, start + LINE_SETTLE * 2, LONG);
-    assert_waits(&replay, "nothing shows what the key did");
+    assert_waits_at(
+        &replay,
+        start + LINE_SETTLE * 2 + LONG,
+        "nothing shows what the key did",
+    );
     // Once the program drew, its empty prompt counts.
     draws(&mut replay, &input_box(28, 100, &[""]));
     let drawn_at = start + LINE_SETTLE * 2 + LONG + Duration::from_secs(1);
@@ -582,7 +608,7 @@ fn a_key_that_draws_nothing_leaves_the_empty_prompt_to_be_judged() {
     ] {
         let mut replay = resting_after_a_turn();
         keys(&mut replay);
-        assert_waits(&replay, case);
+        assert_sender_waits(&replay, case);
         ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE + Duration::from_secs(1));
         assert_released(&replay, case);
     }
@@ -601,7 +627,7 @@ fn a_key_after_an_empty_enter_holds_it_until_the_program_draws() {
         )
         .unwrap();
     ticks_from(&mut replay, start, LONG);
-    assert_waits(&replay, "nothing shows what the key did");
+    assert_waits_at(&replay, start + LONG, "nothing shows what the key did");
 }
 
 #[test]
@@ -616,20 +642,9 @@ fn a_key_after_the_enter_starts_the_look_again() {
     replay.record_controller_non_inserting_key().unwrap();
     let after_key = start + half;
     ticks_from(&mut replay, after_key, TURNLESS_SUBMIT_SETTLE - half / 2);
-    assert_waits(&replay, "settled since the Enter, not since the key");
+    assert_sender_waits(&replay, "settled since the Enter, not since the key");
     ticks_from(&mut replay, after_key, TURNLESS_SUBMIT_SETTLE);
     assert_released(&replay, "settled since the key");
-}
-
-/// A prompt to the conversation whose provider takes input while it works,
-/// as Claude Code's does.
-fn takes_input_while_working() -> AgentPromptTarget {
-    AgentPromptTarget::ExistingConversation {
-        expected_provider_id: "codex".into(),
-        expected_conversation_id: "conversation-1".into(),
-        accepts_input_while_working: true,
-        limit_hold_until_unix_ms: None,
-    }
 }
 
 /// A prompt the person sends from Chat or the phone while their own Enter
@@ -647,7 +662,7 @@ fn a_prompt_waits_through_an_enter_that_began_no_turn() {
         let start = Instant::now();
         for target in [
             existing_conversation_prompt_target(),
-            takes_input_while_working(),
+            while_working_prompt_target(),
         ] {
             assert_eq!(
                 replay.agent_prompt_admission(&target),
@@ -660,17 +675,27 @@ fn a_prompt_waits_through_an_enter_that_began_no_turn() {
     }
 }
 
-/// Nothing tells a picker the person leaves open from one about to close:
-/// the prompt waits until it closes or its sender's wait ends.
+/// A picker the Enter opened stands until the person closes it, which
+/// nothing but the end of a sender's wait would tell: the prompt is refused
+/// at once, as anything else the person must end refuses it.
 #[test]
-fn a_prompt_waits_while_a_picker_the_enter_opened_stands() {
+fn a_prompt_is_refused_at_once_while_a_picker_the_enter_opened_stands() {
     let mut replay = resting_after_a_turn();
     types(&mut replay, "/model");
     draws(&mut replay, &input_box(30, 100, &["/model"]));
     presses_enter(&mut replay);
+    assert_sender_waits(&replay, "the program has not answered the Enter yet");
     draws(&mut replay, MODEL_PICKER);
-    ticks_for(&mut replay, LONG);
-    assert_eq!(admission(&replay), AgentPromptAdmission::Pending);
+    for target in [
+        existing_conversation_prompt_target(),
+        while_working_prompt_target(),
+    ] {
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Refused,
+            "the picker is open"
+        );
+    }
 }
 
 /// The person's own prompt began a turn. Where the provider takes input while
@@ -682,19 +707,11 @@ fn a_prompt_waits_for_the_persons_turn_only_where_its_provider_takes_input_meanw
     types(&mut replay, "Say hi.");
     draws(&mut replay, &input_box(30, 100, &["Say hi."]));
     presses_enter(&mut replay);
-    assert_eq!(
-        admission(&replay),
-        AgentPromptAdmission::Pending,
-        "the program has not read the Enter yet"
-    );
+    assert_sender_waits(&replay, "the program has not answered the Enter yet");
     draws(&mut replay, WORKING);
+    assert_waits(&replay, "the provider takes no input while it works");
     assert_eq!(
-        admission(&replay),
-        AgentPromptAdmission::Refused,
-        "the provider takes no input while it works"
-    );
-    assert_eq!(
-        replay.agent_prompt_admission(&takes_input_while_working()),
+        replay.agent_prompt_admission(&while_working_prompt_target()),
         AgentPromptAdmission::Pending,
         "the turn's report ends the wait"
     );
@@ -705,9 +722,67 @@ fn a_prompt_waits_for_the_persons_turn_only_where_its_provider_takes_input_meanw
         .unwrap();
     assert!(!replay.has_pending_controller_input());
     assert_eq!(
-        replay.agent_prompt_admission(&takes_input_while_working()),
+        replay.agent_prompt_admission(&while_working_prompt_target()),
         AgentPromptAdmission::Eligible
     );
+}
+
+/// A wait that nothing may end without the person refuses a prompt, at once
+/// or once a program that answered nothing, or a turn its provider has not
+/// reported, has had the time a report takes: a shell command runs no turn
+/// of the provider's, and a program may never draw (#2705).
+#[test]
+fn a_prompt_is_refused_once_nothing_may_end_the_persons_enter_without_them() {
+    let both = [
+        existing_conversation_prompt_target(),
+        while_working_prompt_target(),
+    ];
+    let refuses = |replay: &TerminalReplay, at: Instant, case: &str| {
+        assert!(replay.has_pending_controller_input(), "{case}");
+        for target in &both {
+            assert_eq!(
+                replay.agent_prompt_admission_at(target, at),
+                AgentPromptAdmission::Refused,
+                "{case}"
+            );
+        }
+    };
+
+    let mut replay = resting_after_a_turn();
+    types(&mut replay, "Say hi.");
+    draws(&mut replay, &input_box(30, 100, &["Say hi."]));
+    presses_enter(&mut replay);
+    let pressed = Instant::now();
+    assert_sender_waits(&replay, "the program has not answered the Enter yet");
+    refuses(
+        &replay,
+        pressed + REPORT_DELAY,
+        "the program never answered it",
+    );
+
+    let mut replay = resting_after_a_turn();
+    types(&mut replay, "!make");
+    draws(&mut replay, &input_box(30, 100, &["!make"]));
+    presses_enter(&mut replay);
+    let pressed = Instant::now();
+    draws(&mut replay, WORKING);
+    refuses(
+        &replay,
+        pressed + REPORT_DELAY,
+        "no report of a turn came in time",
+    );
+    for rest in [IDLE, DONE] {
+        draws(&mut replay, WORKING);
+        draws(&mut replay, rest);
+        refuses(&replay, pressed, "the program rests, and no report came");
+    }
+
+    let mut replay = resting_at_prompt();
+    presses_enter(&mut replay);
+    let pressed = Instant::now();
+    draws(&mut replay, b"\x1bc");
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    refuses(&replay, pressed, "the program dropped its status");
 }
 
 /// Whatever else holds a prompt back during the person's Enter refuses it at
@@ -720,7 +795,7 @@ fn whatever_else_holds_a_prompt_refuses_it_at_once_during_the_persons_enter() {
     presses_enter(&mut replay);
     types(&mut replay, "and then");
     assert_eq!(
-        replay.agent_prompt_admission(&takes_input_while_working()),
+        replay.agent_prompt_admission(&while_working_prompt_target()),
         AgentPromptAdmission::Refused,
         "text typed since"
     );
@@ -729,7 +804,7 @@ fn whatever_else_holds_a_prompt_refuses_it_at_once_during_the_persons_enter() {
     presses_enter(&mut replay);
     draws(&mut replay, PERMISSION);
     assert_eq!(
-        replay.agent_prompt_admission(&takes_input_while_working()),
+        replay.agent_prompt_admission(&while_working_prompt_target()),
         AgentPromptAdmission::Refused,
         "a dialog the program reports open"
     );
@@ -754,7 +829,7 @@ fn whatever_else_holds_a_prompt_refuses_it_at_once_during_the_persons_enter() {
         .unwrap();
     assert!(replay.has_pending_controller_input());
     assert_eq!(
-        replay.agent_prompt_admission(&takes_input_while_working()),
+        replay.agent_prompt_admission(&while_working_prompt_target()),
         AgentPromptAdmission::Refused,
         "a fresh brief's Enter"
     );
@@ -762,30 +837,27 @@ fn whatever_else_holds_a_prompt_refuses_it_at_once_during_the_persons_enter() {
 
 /// A sender's prompt the Host wrote holds the next one as the person's Enter
 /// does: where the provider takes input while it works, the next waits for
-/// the first one's report, even once the program rests again.
+/// the first one's report.
 #[test]
 fn a_prompt_waits_for_the_report_of_one_a_sender_wrote_before_it() {
-    for rest in [IDLE, DONE] {
-        let mut replay = resting_after_a_turn();
-        replay.record_controller_input();
-        replay
-            .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
-            .unwrap();
-        draws(&mut replay, WORKING);
-        draws(&mut replay, rest);
-        assert_eq!(
-            replay.agent_prompt_admission(&takes_input_while_working()),
-            AgentPromptAdmission::Pending
-        );
-        assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
-        replay
-            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
-                AgentRuntimeStateSource::ProviderEvent,
-            ))
-            .unwrap();
-        assert_eq!(
-            replay.agent_prompt_admission(&takes_input_while_working()),
-            AgentPromptAdmission::Eligible
-        );
-    }
+    let mut replay = resting_after_a_turn();
+    replay.record_controller_input();
+    replay
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+        .unwrap();
+    draws(&mut replay, WORKING);
+    assert_waits(&replay, "the provider takes no input while it works");
+    assert_eq!(
+        replay.agent_prompt_admission(&while_working_prompt_target()),
+        AgentPromptAdmission::Pending
+    );
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&while_working_prompt_target()),
+        AgentPromptAdmission::Eligible
+    );
 }

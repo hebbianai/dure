@@ -1,5 +1,6 @@
 use super::line_reading::{LineAnchor, PromptFrame};
 use super::terminal_dialog::SignInConfirmation;
+use super::turnless_submit::SubmitWaitEnd;
 use super::{
     DEFAULT_WORKING_TTL_MS, DraftText, ReportArrival, TerminalReplay, TerminalReplayError,
     WorkingDeadline, validate_agent_runtime_observation,
@@ -769,20 +770,35 @@ impl TerminalReplay {
     }
 
     /// Whether all of the person's input that holds an agent prompt back is
-    /// their last Enter, in a wait that ends by itself: nothing they typed
-    /// since stands unsent, and the Enter waits for its report or to settle
-    /// as one that began no turn (`submit_wait_ends_by_itself`), or for the
-    /// prompt to show again where the Enter may have opened something
-    /// (`person_enter`). What it opened can stand until the person closes
-    /// it, which only the end of a sender's wait tells.
-    pub(super) fn only_their_enter_holds_prompt(&self, takes_input_while_working: bool) -> bool {
-        match self.pending_controller_input {
-            PendingControllerInput::Draft { .. } => false,
-            PendingControllerInput::Submitted(_) => {
-                self.submit_wait_ends_by_itself(takes_input_while_working)
-            }
+    /// their last Enter, in a wait that something other than the person ends
+    /// as things stand `now`: nothing they typed since stands unsent, the
+    /// Enter's wait ends as the program stands (`submit_wait_end`), and the
+    /// prompt shows again where the Enter may have opened something
+    /// (`person_enter_sees_prompt`). A turn the Enter began, whether the
+    /// program goes on from a dialog it answered or works since, leaves the
+    /// agent at work, so a prompt waits for it only where its provider takes
+    /// input while it works (`takes_input_while_working`).
+    pub(super) fn only_their_enter_holds_prompt(
+        &self,
+        takes_input_while_working: bool,
+        now: Instant,
+    ) -> bool {
+        let submit_ends = match self.pending_controller_input {
+            PendingControllerInput::Draft { .. } => return false,
+            PendingControllerInput::Submitted(_) => match self.submit_wait_end(now) {
+                // Nothing the program drew since the Enter can have opened
+                // anything yet.
+                Some(SubmitWaitEnd::Unanswered) => return true,
+                Some(SubmitWaitEnd::EmptyPrompt) => true,
+                Some(SubmitWaitEnd::DialogLeft) => {
+                    !self.program_worked_since_submit() || takes_input_while_working
+                }
+                Some(SubmitWaitEnd::TurnReport) => takes_input_while_working,
+                None => false,
+            },
             PendingControllerInput::None => true,
-        }
+        };
+        submit_ends && (!self.person_enter_holds_keys() || self.person_enter_sees_prompt())
     }
 
     /// Whether draft-capable input reached the PTY after its last submit
