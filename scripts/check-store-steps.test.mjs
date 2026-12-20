@@ -37,9 +37,11 @@ const APP_MAIN = [
 ].join("\n");
 const TEAM_MAIN = "-- The team store's steps.\n\n-- step 0 -> 1\nCREATE TABLE organization (id TEXT);\n";
 
-function write(root, store, text) {
-  fs.mkdirSync(path.dirname(path.join(root, store.steps)), { recursive: true });
-  fs.writeFileSync(path.join(root, store.steps), text);
+const APP_ROWS = "-- The app store's sample rows.\n\n-- version 1\nINSERT INTO agents (id) VALUES ('agents.id');\n";
+
+function write(root, store, text, file = store.steps) {
+  fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  fs.writeFileSync(path.join(root, file), text);
 }
 
 // A repository whose main holds both stores' lists, or none.
@@ -51,6 +53,7 @@ function repository({ lists = true } = {}) {
   git(root, "config", "user.email", "store-steps@example.com");
   if (lists) {
     write(root, APP, APP_MAIN);
+    write(root, APP, APP_ROWS, APP.rows);
     write(root, TEAM, TEAM_MAIN);
   }
   git(root, "add", "-A");
@@ -98,6 +101,20 @@ describe("check-store-steps", () => {
     expect(output).toContain("Store steps check failed.");
     expect(status).toBe(1);
     expect(fs.readFileSync(summary, "utf8")).toContain("- **Refused:** This change's step 0 -> 1 must be 1 -> 2");
+  });
+
+  it("refuses a change to the sample rows of a step on main, and passes new rows under a new step", () => {
+    const { root, main } = repository();
+    write(root, APP, APP_ROWS.replace("'agents.id'", "'agent'"), APP.rows);
+    const changed = check(root, { DURE_STORE_STEPS_BASE: main });
+    expect(changed.output).toContain("  refused: The sample rows of version 1 here are not main's: those of a step on main never change");
+    expect(changed.status).toBe(1);
+    write(root, APP, `${APP_MAIN}\n-- step 2 -> 3 (oldest reader 1, oldest writer 1)\nCREATE TABLE marks (id TEXT);\n`);
+    write(root, APP, `${APP_ROWS}\n-- step 2 -> 3\nINSERT INTO marks (id) VALUES ('marks.id');\n`, APP.rows);
+    write(root, TEAM, "-- The team store's sample rows.\n\n-- step 0 -> 1\nINSERT INTO organization (id) VALUES ('o');\n", TEAM.rows);
+    const added = check(root, { DURE_STORE_STEPS_BASE: main });
+    expect(added.output).toContain("Store steps check passed.");
+    expect(added.status).toBe(0);
   });
 
   it("compares a contributor's checkout with the fetched upstream main", () => {

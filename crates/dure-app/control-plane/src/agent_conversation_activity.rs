@@ -109,7 +109,11 @@ impl AgentActivityV1 {
         {
             return;
         }
-        self.background_work = runtimes.source_background_work(binding, deadline).await;
+        self.background_work = runtimes
+            .source_background_work(binding, deadline)
+            .await
+            .ok()
+            .flatten();
         if self.background_work == Some(true) {
             self.activity = "working";
         }

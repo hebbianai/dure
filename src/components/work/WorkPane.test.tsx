@@ -9,6 +9,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as rowFacts from "@/components/agents/useAgentRowFacts";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { IDLE_AFTER_MS } from "@/lib/agents/agentIdle";
 import {
@@ -20,7 +21,7 @@ import {
 	completeQuickDispatchIntent,
 	pinQuickDispatchIntentResolution,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
-import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
+import { publishConversationMetadata, publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { shellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { t } from "@/lib/i18n";
@@ -198,6 +199,29 @@ afterEach(() => {
 });
 
 describe("Work list", () => {
+	it("updates one prompt without redrawing the other agents", () => {
+		const facts = vi.spyOn(rowFacts, "useAgentRowFacts");
+		try {
+			const pane = render(<WorkPane />);
+			expect(rowTitles()).toContain("coordinator");
+			facts.mockClear();
+			act(() => {
+				useStore.setState({
+					sessionActivity: {
+						"s-solo": { text: "Check the response", at: Date.now() },
+					},
+				});
+			});
+			pane.rerender(<WorkPane />);
+			expect(rowWords("solo")).toContain(
+				t("agents.row.asked", { prompt: "Check the response" }),
+			);
+			expect(new Set(facts.mock.calls.map(([id]) => id))).toEqual(new Set(["solo"]));
+		} finally {
+			facts.mockRestore();
+		}
+	});
+
 	it("comes back where it was scrolled when it mounts again, though it had no rows at first", () => {
 		scrollMemory.clear();
 		const viewport = () =>
@@ -382,6 +406,32 @@ describe("Work list", () => {
 		expect(summary.textContent).toBe(`Agent helper · ${t("work.list.idle")} · 1`);
 		expect(workListLevel(summary)).toBe(2);
 		expect(levelOf("helper", app)).toBe(2);
+	});
+
+	it("keeps a nested fold in sync when only the provider renames its manager", () => {
+		const manager = {
+			...agent("nested", "p-app"),
+			displayName: undefined,
+			nameSupplied: false,
+			managerChoice: { agentId: "worker" },
+		};
+		useStore.setState({
+			agents: [...agents, manager, agent("deep", "p-app", "s-nested")],
+		});
+		useAgentAttention.setState({
+			displayStates: {
+				...useAgentAttention.getState().displayStates,
+				nested: "working",
+				deep: "exited",
+			},
+		});
+		useWorkViewStore.setState({ managerRowsOpen: { nested: true } });
+		publishConversationTitle("nested", "First title");
+		render(<WorkPane />);
+		const label = (title: string) => `${title} · ${t("work.list.ended")} · 1`;
+		expect(foldOfRow("deep")).toBe(label("First title"));
+		act(() => publishConversationTitle("nested", "Updated title"));
+		expect(foldOfRow("deep")).toBe(label("Updated title"));
 	});
 
 	it("keeps a lead whose agents all rested or ended closed until the person opens it", () => {

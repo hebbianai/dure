@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Compares each store's list of steps with the list on the main a change
 // merges into (lib/store-steps.mjs, #2774): refuses a change to a step that is
-// on main and a new step that is not numbered next, and says for each new
-// step whether it is additive or needs the lead.
+// on main, or to its sample rows, and a new step that is not numbered next,
+// and says for each new step whether it is additive or needs the lead.
 //
 // Public CI names the commit in DURE_STORE_STEPS_BASE: on a pull request the
 // main it merges into, in the merge queue the entry ahead of it (or main). An
@@ -16,7 +16,10 @@ import process from "node:process";
 import { resolveComparisonBase } from "./lib/comparison-base.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import {
+  compareStoreRows,
   compareStoreSteps,
+  newestVersion,
+  parseStoreRows,
   parseStoreSteps,
   STORES,
   storeReport,
@@ -49,17 +52,32 @@ function listAt(root, sha, file) {
   return git(root, ["show", `${sha}:${file}`]);
 }
 
+// A file of the checkout, or null when it has none.
+function readOptional(root, file) {
+  try {
+    return readFileSync(path.join(root, file), "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  }
+}
+
 export function checkStores(root, base) {
   return STORES.map((store) => {
-    let text;
-    try {
-      text = readFileSync(path.join(root, store.steps), "utf8");
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-      return { store, result: null, missing: true };
-    }
+    const text = readOptional(root, store.steps);
+    if (text === null) return { store, result: null, missing: true };
     const kept = base.sha ? listAt(root, base.sha, store.steps) : null;
-    const result = compareStoreSteps({ base: kept === null ? null : parseStoreSteps(kept), head: parseStoreSteps(text) });
+    const main = kept === null ? null : parseStoreSteps(kept);
+    const result = compareStoreSteps({ base: main, head: parseStoreSteps(text) });
+    const keptRows = main && listAt(root, base.sha, store.rows);
+    const rows = readOptional(root, store.rows);
+    result.problems.push(
+      ...compareStoreRows({
+        base: keptRows ? parseStoreRows(keptRows) : null,
+        head: rows === null ? null : parseStoreRows(rows),
+        newest: main ? newestVersion(main) : 0,
+      }),
+    );
     return { store, result, compared: kept !== null };
   });
 }

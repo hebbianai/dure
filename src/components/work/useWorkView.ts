@@ -12,6 +12,7 @@ import {
 	useAgentRevealSpaceNames,
 	useNextUp,
 } from "@/components/agents/useNextUp";
+import { useStableRows } from "@/components/common/useStableRows";
 import { useClockValue, useLocalDayTick } from "@/components/spaces/useNowTick";
 import { type SpaceRow, useSpaces } from "@/components/spaces/useSpaces";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -41,7 +42,7 @@ import { useStore } from "@/store";
  * provider found running in it, or that agents were started from. It has
  * no Agent record, so it has no conversation or large window: only its pane,
  * and the agents it started. */
-export interface WorkShellEntry {
+export type WorkShellEntry = {
 	/** Its relation node (`shellNodeKey`). */
 	readonly key: string;
 	/** The first pane that shows it, and that pane's terminal session, which
@@ -63,7 +64,7 @@ export interface WorkShellEntry {
 	readonly spaceName?: string;
 	/** The server it is on, as its Spaces row names it. */
 	readonly computer?: string;
-}
+};
 
 export interface WorkView {
 	readonly list: WorkViewList;
@@ -161,9 +162,10 @@ export function useWorkView(): WorkView {
 	const agentRests = useAgentRests((state) => state.agents);
 	const sessionRests = useAgentRests((state) => state.sessions);
 
-	const shells = useMemo(
-		() => shellEntries(spaceRows, relations),
-		[spaceRows, relations],
+	// A prompt can change a Spaces row without changing any listed shell
+	// or the idle fold. Keep those inputs stable across such updates.
+	const shells = useStableRows(
+		useMemo(() => shellEntries(spaceRows, relations), [spaceRows, relations]),
 	);
 	const agentIds = useMemo(() => agents.map((agent) => agent.id), [agents]);
 	const spaceNames = useAgentRevealSpaceNames(agentIds, "pane");
@@ -224,13 +226,15 @@ export function useWorkView(): WorkView {
 			.flatMap(([key, since]) => (isIdle(since, now) ? [key] : []))
 			.join("\n"),
 	);
-	const idle = useMemo(
-		() =>
-			idleKeys.split("\n").flatMap((key) => {
-				const since = restTimes.get(key);
-				return since === undefined ? [] : [{ key, restingSince: since }];
-			}),
-		[idleKeys, restTimes],
+	const idle = useStableRows(
+		useMemo(
+			() =>
+				idleKeys.split("\n").flatMap((key) => {
+					const since = restTimes.get(key);
+					return since === undefined ? [] : [{ key, restingSince: since }];
+				}),
+			[idleKeys, restTimes],
+		),
 	);
 	const list = useMemo(
 		() =>

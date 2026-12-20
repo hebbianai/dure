@@ -60,7 +60,18 @@ export type AgentRowPlacement = Pick<
 export function useAgentRowTitles(
 	keys: readonly string[],
 ): readonly (string | undefined)[] {
-	return useStore(
+	return useAgentRowPresentation(keys).titles;
+}
+
+// Titles and prompts can change outside the app store. Follow the provider
+// once per reader, including paths and fold labels rendered on their own.
+function useAgentRowPresentation(keys: readonly string[]) {
+	const presentationRevision = useSyncExternalStore(
+		subscribeConversationPresentation,
+		conversationPresentationRevision,
+		conversationPresentationRevision,
+	);
+	const titles = useStore(
 		useShallow((state) => {
 			const agents = agentIndexOf(state.agents);
 			const shells = shellRelationNodeIndexOf(state).byKey;
@@ -72,6 +83,7 @@ export function useAgentRowTitles(
 			});
 		}),
 	);
+	return { titles, presentationRevision };
 }
 
 /** The name of the project `agentId`'s agent belongs to; undefined for no
@@ -181,13 +193,6 @@ export function useAgentRowFacts(
 		(state) => state.switchingAccount[agentId],
 	);
 	const projectName = useAgentProjectName(agentId);
-	// Titles read provider-reported conversation titles too, so a new one
-	// re-renders the row.
-	const presentationRevision = useSyncExternalStore(
-		subscribeConversationPresentation,
-		conversationPresentationRevision,
-		conversationPresentationRevision,
-	);
 	const title = useStore((state) =>
 		agent ? agentTitle(agent, state) : undefined,
 	);
@@ -196,7 +201,8 @@ export function useAgentRowFacts(
 		() => relations.chain(agentId, below),
 		[relations, agentId, below],
 	);
-	const managerTitles = useAgentRowTitles(managerIds);
+	const { titles: managerTitles, presentationRevision } =
+		useAgentRowPresentation(managerIds);
 	const path = useMemo(
 		() => managerTitles.filter((title) => title !== undefined),
 		[managerTitles],

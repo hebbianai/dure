@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { AGENT_BUSY_REASONS } from "../cli/lib/contracts/agent-busy-reasons.mjs";
-import { AGENT_LOGIN_FAILURES } from "../cli/lib/contracts/agent-login-failures.mjs";
-import { withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
+import { AGENT_LOGIN_FAILURES, OWN_LOGIN_REFUSALS, ownLoginFailure } from "../cli/lib/contracts/agent-login-failures.mjs";
+import { withOwnLoginGuidance, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
 
 // The backend keeps a session whose own login failed with these reason
 // codes. Rust's `login_failure_codes_are_the_clients_list` reads the same
@@ -23,4 +23,19 @@ test("the CLI words each login failure its own way", () => {
     expect(message, AGENT_LOGIN_FAILURES[index]).not.toBe(kept("agent_unknown_reason"));
   }
   expect(new Set(words).size).toBe(AGENT_LOGIN_FAILURES.length);
+});
+
+test("a refusal of the session's own login before anything stops names one of those failures", () => {
+  const refusals = Object.entries(OWN_LOGIN_REFUSALS);
+  expect(refusals.length).toBeGreaterThan(0);
+  for (const [code, failure] of refusals) {
+    expect(AGENT_LOGIN_FAILURES, code).toContain(failure);
+    expect(ownLoginFailure(code), code).toBe(failure);
+    const message = withOwnLoginGuidance({ code: "backend_transport_remote_error", remoteCode: code,
+      message: "the backend rejected the request" }).message;
+    expect(message, code).not.toBe("the backend rejected the request");
+  }
+  for (const other of ["provider_credential_profile_conflict", "toString", "", undefined]) {
+    expect(ownLoginFailure(other), String(other)).toBeUndefined();
+  }
 });
