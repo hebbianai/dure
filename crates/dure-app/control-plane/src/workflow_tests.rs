@@ -311,11 +311,25 @@ struct ReplacementLineageRuntime {
 }
 
 /// A Chat runtime that runs one binding in exactly one Hmux Session
-/// generation, and whose launch record may name its relay Session.
+/// generation, whose launch record may name its relay Session, and whose
+/// provider answers for that binding as `activity` says.
 struct HostingChatRuntime {
     session: WorkflowSessionGenerationV1,
     binding: AgentInteractionBindingV1,
     recorded_relay: Option<String>,
+    activity: ProviderActivity,
+}
+
+/// What a test Chat runtime's provider says when asked what it is doing.
+#[derive(Clone, Copy)]
+enum ProviderActivity {
+    /// It doesn't report background work. Asked anyway, it answers that
+    /// background work runs, so a reader that asks it shows that.
+    Unreported,
+    /// It reports background work, and answers this; `None` can't say now.
+    Reports(Option<crate::hmux_session_inspection::AgentActivityEvidence>),
+    /// It reports background work, and never answers.
+    Hangs,
 }
 
 impl HostingChatRuntime {
@@ -342,6 +356,7 @@ impl HostingChatRuntime {
             session,
             binding,
             recorded_relay: None,
+            activity: ProviderActivity::Unreported,
         }
     }
 }
@@ -406,6 +421,31 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
         Option<AgentInteractionBindingV1>,
     > {
         Box::pin(async move { Ok((*session == self.session).then(|| self.binding.clone())) })
+    }
+
+    fn source_activity<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::hmux_session_inspection::AgentActivityEvidence>,
+    > {
+        let answer = match self.activity {
+            ProviderActivity::Unreported => {
+                Some(crate::hmux_session_inspection::AgentActivityEvidence {
+                    background_work: Some(true),
+                    ..Default::default()
+                })
+            }
+            ProviderActivity::Reports(activity) => activity,
+            ProviderActivity::Hangs => return Box::pin(std::future::pending()),
+        };
+        let exact = binding.same_runtime_authority(&self.binding);
+        Box::pin(async move { Ok(answer.filter(|_| exact)) })
+    }
+
+    fn reports_background_work(&self) -> bool {
+        !matches!(self.activity, ProviderActivity::Unreported)
     }
 
     fn recorded_relay_session(&self, binding: &AgentInteractionBindingV1) -> Option<String> {

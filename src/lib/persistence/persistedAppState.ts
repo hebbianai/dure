@@ -250,6 +250,7 @@ function normalizeCanonicalPersistedState(
   delete uiPrefs.surfaceOpacity;
   if (!isDureBackendProfileIdV1(uiPrefs.slackTeamProfileId)) delete uiPrefs.slackTeamProfileId;
   if (typeof uiPrefs.agentUpdateNotNow !== "string") delete uiPrefs.agentUpdateNotNow;
+  if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
   uiPrefs.terminalLineHeight = normalizeTerminalLineHeight(uiPrefs.terminalLineHeight);
   uiPrefs.spacesViewOptions = normalizeSpacesViewOptions(
     uiPrefs.spacesViewOptions,

@@ -86,6 +86,7 @@ fn write_once_admitted(
             admission.clone(),
             None,
             None,
+            None,
         ) else {
             return;
         };
@@ -106,7 +107,7 @@ fn wait_until_admitted(
 ) -> Option<AgentPromptWaitOutcome> {
     state
         .agent_prompt_admission
-        .wait(HELD_PROMPT_PASS, || {
+        .wait(HELD_PROMPT_PASS, None, || {
             if host_exiting(state) {
                 return Ok(AgentPromptAdmission::Refused);
             }
