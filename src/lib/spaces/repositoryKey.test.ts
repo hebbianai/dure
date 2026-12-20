@@ -63,6 +63,14 @@ describe("repositoryKeyFromOrigin", () => {
 		"git@git.example.com:owner/name\ngit@git.example.com:other/name",
 		"git@git.example.com:owner/na\0me",
 		"git@git.example.com:owner/na\rme",
+		"git@git.example.com:owner/na me",
+		"ext::sh -c connect",
+		"helper::address",
+		// The host ends at the first slash or colon, inside the password.
+		"https://user:pa/ss@git.example.com/owner/name.git",
+		"https://user:123/ss@git.example.com/owner/name.git",
+		"oauth2:s3cret@git.example.com/owner/name.git",
+		"user:s3cret@git.example.com:owner/name.git",
 	])("gives no key for %j", (origin) => {
 		expect(repositoryKeyFromOrigin(origin)).toBeUndefined();
 	});

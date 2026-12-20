@@ -348,6 +348,24 @@ describe("SpacesPane repository on several computers", () => {
 		expect(rowOf("Uniform").textContent).toContain("gpu");
 		useStore.setState({ sshHosts: [] });
 	});
+
+	it("starts a row's path with its copy's folder when one computer holds two", () => {
+		seedStore();
+		useStore.setState({
+			projects: PROJECTS.map((project) => ({
+				...project,
+				name: "app",
+				repositoryKey,
+			})),
+		});
+		setGroupBy("repository");
+		render(<SpacesPane />);
+		const words = (agentId: string) =>
+			document.querySelector(`[data-space-key="agent:${agentId}"]`)
+				?.textContent;
+		expect(words("agent-a")).toContain("repo-one/wt-agent-a");
+		expect(words("agent-b")).toContain("repo-two/wt-agent-b");
+	});
 });
 
 describe("SpacesPane hierarchy", () => {

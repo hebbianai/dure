@@ -280,16 +280,23 @@ export function useSpaces() {
 			// Where the pane sits inside its repository. The repository heading
 			// already names the folder, so the root is "" (nothing to add), a
 			// worktree or subfolder is its path below the root, and a cwd outside
-			// every registered repository keeps its last two segments.
+			// every registered repository keeps its last two segments. With
+			// another copy on the same computer the heading names neither folder,
+			// so the path starts with those two segments of its own.
+			const lastFolders = (path: string) =>
+				path.split("/").filter(Boolean).slice(-2).join("/");
 			const relativePath = project
-				? cwd === project.path
-					? ""
-					: cwd.startsWith(`${project.path}/`)
-						? cwd
-								.slice(project.path.length + 1)
-								.replace(/^\.worktrees\//, "worktree/")
-						: cwd.split("/").filter(Boolean).slice(-2).join("/")
-				: cwd.split("/").filter(Boolean).slice(-2).join("/");
+				? [
+						projectIndex.besideAnotherCopy(project.id)
+							? lastFolders(project.path)
+							: "",
+						cwd
+							.slice(project.path.length + 1)
+							.replace(/^\.worktrees\//, "worktree/"),
+					]
+						.filter(Boolean)
+						.join("/")
+				: lastFolders(cwd);
 			const runtimeTitle = agent
 				? (conversationTitle(agent.id) ??
 					observedTitle(sessionTitle[sessionId], agent.conversationId))

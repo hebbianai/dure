@@ -285,6 +285,22 @@ describe("withListedRepositories", () => {
 		filters: { ...DEFAULT_SPACES_VIEW_OPTIONS.filters, repository },
 	});
 
+	it("names a copy that stays when the one it is listed under goes", () => {
+		const [here, there, other] = projects;
+		const keys = (left: typeof projects) =>
+			withListedRepositories(
+				saved(repositoryGroupKeyForProject("here")),
+				projects,
+				left,
+			).filters.repository;
+		expect(keys([there, other])).toEqual([
+			repositoryGroupKeyForProject("there"),
+		]);
+		expect(keys([here, other])).toEqual([repositoryGroupKeyForProject("here")]);
+		// Nothing is left of it: the filter stays as it was.
+		expect(keys([other])).toEqual([repositoryGroupKeyForProject("here")]);
+	});
+
 	it("keeps a filter saved on a server's copy finding the repository", () => {
 		const { filters } = withListedRepositories(
 			saved(

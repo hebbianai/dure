@@ -30,6 +30,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
+import { t } from "@/lib/i18n";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { type WorkViewList, workViewList } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
@@ -59,6 +60,8 @@ export interface WorkShellEntry {
 	readonly projectId?: string;
 	readonly projectName?: string;
 	readonly spaceName?: string;
+	/** The server it is on, as its Spaces row names it. */
+	readonly computer?: string;
 }
 
 export interface WorkView {
@@ -104,6 +107,7 @@ function shellEntries(
 				? { projectName: row.projectName }
 				: {}),
 			...(row.desktopName ? { spaceName: row.desktopName } : {}),
+			...(row.computer ? { computer: row.computer } : {}),
 		});
 	}
 	return [...entries.values()];
@@ -123,6 +127,9 @@ export function workShellRowFacts(
 		...(shell.needsPerson ? { needsPerson: { reason: shell.needsPerson } } : {}),
 		...(shell.projectName ? { projectName: shell.projectName } : {}),
 		...(shell.spaceName ? { spaceName: shell.spaceName } : {}),
+		...(shell.computer
+			? { location: t("agents.row.runsOn", { location: shell.computer }) }
+			: {}),
 		...(managed ? { managed } : {}),
 	};
 }

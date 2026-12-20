@@ -117,8 +117,7 @@ export function unopenedAgentRows(input: UnopenedAgentRowsInput): {
 			),
 		);
 	// A hidden row returns on its own once a newer attention episode than the
-	// one observed at hide time arrives — the same "new activity revives it"
-	// rule the detected-worktree section uses.
+	// one observed at hide time arrives.
 	const visible = rows
 		.filter(
 			({ agent }) =>

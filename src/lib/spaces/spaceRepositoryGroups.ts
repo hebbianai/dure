@@ -185,17 +185,23 @@ export function withRegisteredRepositories<
 }
 
 /** `options` with a repository filter saved on any copy naming the one its
- *  repository is listed under, so it goes on finding those rows. */
+ *  repository is listed under, so it goes on finding those rows. When some of
+ *  `projects` are about to go, `left` are those that stay listed. */
 export function withListedRepositories(
 	options: SpacesViewOptions,
 	projects: readonly ProjectPathRecord[],
+	left: readonly ProjectPathRecord[] = projects,
 ): SpacesViewOptions {
 	const { repository } = options.filters;
 	if (repository.length === 0) return options;
+	const { copiesOf } = projectIndexFor(projects);
+	const stays = projectIndexFor(left).byId;
 	const listed = new Map(
 		projects.map(({ id }) => [
 			repositoryGroupKeyForProject(id),
-			repositoryGroupKeyForProject(projectIndexFor(projects).repositoryId(id)),
+			repositoryGroupKeyForProject(
+				copiesOf(id).find((copy) => stays.has(copy.id))?.id ?? id,
+			),
 		]),
 	);
 	const keys = new Set(repository.map((key) => listed.get(key) ?? key));

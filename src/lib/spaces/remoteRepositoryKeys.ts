@@ -1,8 +1,7 @@
-// Fills the repository key of server projects added before projects kept one.
-// It never goes looking for a server: each project is read once per app
-// session, after another read found that its server answers. A project added
-// now has its key from the start (projectsStoreSlice), and this computer's
-// are read at every start (localProjectReconciliation).
+// Keeps the repository key of server projects as their origin is now, as
+// localProjectReconciliation does at every start for this computer's. It
+// never goes looking for a server: each project is read once per app session,
+// after another read found that its server answers.
 import { remoteProjectDirectory } from "@/lib/ipc";
 import { sshHostOfProfile } from "@/lib/ipc/dureBackendProfiles";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -14,15 +13,17 @@ import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { useStore } from "@/store";
 import type { Project } from "@/types";
 
-/** The Hosts whose backend's last check heard from its server, or where git
+/** The Hosts whose backend's last check reported its release, or where git
  * status was last read for one of their agents. */
 function answeringHosts(): ReadonlySet<string | undefined> {
 	const { agents, projects, sshHosts, gitStatuses, gitStatusErrors } =
 		useStore.getState();
 	const { backends, profiles } = useBackendCompatibilityStore.getState();
-	const silent = ["checking", "unreachable", "notPinned"];
-	const heard = backends.flatMap(({ profileId, kind }) =>
-		silent.includes(kind) ? [] : profiles.filter(({ id }) => id === profileId),
+	// Any other status can come from this computer's own records.
+	const heard = backends.flatMap((backend) =>
+		"version" in backend && backend.version
+			? profiles.filter(({ id }) => id === backend.profileId)
+			: [],
 	);
 	const { byId } = projectIndexFor(projects);
 	return new Set([
@@ -37,7 +38,8 @@ async function readKey(read: Project): Promise<void> {
 	const { sshHosts } = useStore.getState();
 	const host = sshHosts.find(({ id }) => id === read.sshHostId);
 	if (!host) return;
-	const { origin } = await remoteProjectDirectory(host, read.path);
+	const { isRepo, origin } = await remoteProjectDirectory(host, read.path);
+	if (!isRepo) return;
 	const { repositoryKey } = repositoryOriginFacts(read.path, origin);
 	useStore.setState(({ projects }) => ({
 		projects: projects.map((project) =>
@@ -56,15 +58,14 @@ export function installRemoteRepositoryKeys(): () => void {
 		const unread = useStore
 			.getState()
 			.projects.filter(
-				({ id, sshHostId, isRepo, repositoryKey }) =>
-					sshHostId && isRepo && !repositoryKey && !asked.has(id),
+				({ id, sshHostId, isRepo }) => sshHostId && isRepo && !asked.has(id),
 			);
 		if (unread.length === 0) return;
 		const answering = answeringHosts();
 		for (const project of unread) {
 			if (!answering.has(project.sshHostId)) continue;
 			asked.add(project.id);
-			// One at a time; one that fails keeps its project apart.
+			// One at a time; one that fails leaves its project as it was.
 			reads = reads.then(() => readKey(project)).catch(() => undefined);
 		}
 	};

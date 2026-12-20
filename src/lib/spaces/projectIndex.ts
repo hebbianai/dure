@@ -34,6 +34,9 @@ export interface ProjectIndex<P extends ProjectPathRecord> {
 	/** Whether those copies are on more than one computer, so that a row of
 	 *  one has to say which it is on. */
 	onSeveralComputers(id: string): boolean;
+	/** Whether `id`'s computer holds another of those copies, so that a row's
+	 *  path has to start with its copy's folder. */
+	besideAnotherCopy(id: string): boolean;
 }
 
 function ownsPath(projectPath: string, cwd: string): boolean {
@@ -64,6 +67,11 @@ function buildProjectIndex<P extends ProjectPathRecord>(
 		repositoryId: (id) => copiesOf(id)[0]?.id ?? id,
 		onSeveralComputers: (id) =>
 			new Set(copiesOf(id).map((copy) => copy.sshHostId)).size > 1,
+		besideAnotherCopy: (id) =>
+			copiesOf(id).some(
+				(copy) =>
+					copy.id !== id && copy.sshHostId === byId.get(id)?.sshHostId,
+			),
 		resolveByCwd(cwd: string): P | undefined {
 			if (byCwd.has(cwd)) return byCwd.get(cwd);
 			const match = byLongestPath.find((project) =>

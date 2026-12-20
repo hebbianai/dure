@@ -22,6 +22,7 @@ import {
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
 import { shellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
+import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -1297,6 +1298,61 @@ describe("providers in plain shell panes", () => {
 		);
 		// Going to its pane brings the Spaces deck forward.
 		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
+	});
+
+	it("names the server of a shell whose repository is on several computers", () => {
+		const repositoryKey = "git.example.com/owner/app";
+		const [app] = useStore.getState().projects;
+		useStore.setState({
+			projects: [
+				{ ...app, repositoryKey },
+				{
+					...app,
+					id: "p-server",
+					path: "/srv/app",
+					kind: "ssh",
+					sshHostId: "h1",
+					repositoryKey,
+				},
+			],
+			sshHosts: [
+				{
+					id: "h1",
+					name: "Build server",
+					host: "build.example.com",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
+			layouts: {
+				"space-a": {
+					grid: { width: 1200, height: 800 },
+					panels: {
+						"ssh:claude": {
+							contentComponent: "ssh",
+							params: {
+								hostId: "h1",
+								sessionId: "shell-server",
+								cwd: "/srv/app",
+								binding: remoteHmuxStandaloneBinding(
+									"hmux-server",
+									"workspace-1",
+									"h1",
+									"nonce",
+								),
+							},
+						},
+					},
+				},
+			},
+			sessionAgent: { "shell-server": "claude" },
+		});
+		render(<WorkPane />);
+		expect(rowOf(shellKeyOf("hmux-server"))?.textContent).toContain(
+			t("agents.row.runsOn", { location: "Build server" }),
+		);
+		act(() => useStore.setState({ sshHosts: [] }));
 	});
 });
 
