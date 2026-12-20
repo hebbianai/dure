@@ -25,24 +25,46 @@ pub struct Foreign<'a> {
 }
 
 impl Foreign<'_> {
-    /// Makes `message` one that may be shown.
+    /// Makes `message` one that may be shown. Every field is named here, so
+    /// one that a message gains is not shown before it is said how.
     pub fn message(&self, message: &mut Message) {
-        let mut words = plain(&message.body);
-        if self.person != Some(&message.author) {
+        let Message {
+            id: _,
+            conversation: _,
+            seq: _,
+            thread_root: _,
+            author,
+            on_behalf_of: _,
+            body,
+            mentions: _,
+            client_id: _,
+            created_at_ms,
+            edited_at_ms,
+            deleted_at_ms,
+            replies: _,
+            not_delivered,
+            reactions,
+            attachments,
+            device: _,
+            sent_at_ms,
+            signed: _,
+        } = message;
+        let mut words = plain(body);
+        if self.person != Some(&*author) {
             // Before the cut, which could leave half a secret that no longer
             // looks like one.
             words = redact(&words).text;
         }
-        message.body = cut(words, MAX_BODY_BYTES);
-        message.created_at_ms = self.past(message.created_at_ms);
-        message.edited_at_ms = message.edited_at_ms.map(|at_ms| self.past(at_ms));
-        message.deleted_at_ms = message.deleted_at_ms.map(|at_ms| self.past(at_ms));
+        *body = cut(words, MAX_BODY_BYTES);
+        *created_at_ms = self.past(*created_at_ms);
+        *edited_at_ms = edited_at_ms.map(|at_ms| self.past(at_ms));
+        *deleted_at_ms = deleted_at_ms.map(|at_ms| self.past(at_ms));
         let now = u64::try_from(self.now_ms).unwrap_or_default();
-        message.sent_at_ms = message.sent_at_ms.map(|at_ms| at_ms.min(now));
-        self.not_delivered(&mut message.not_delivered);
-        message.reactions.retain(is_shown);
-        message.attachments.retain(is_file);
-        message.attachments.truncate(MAX_ATTACHMENTS);
+        *sent_at_ms = sent_at_ms.map(|at_ms| at_ms.min(now));
+        self.not_delivered(not_delivered);
+        reactions.retain(is_shown);
+        attachments.retain(is_file);
+        attachments.truncate(MAX_ATTACHMENTS);
     }
 
     /// Makes `event` one that may be shown.
