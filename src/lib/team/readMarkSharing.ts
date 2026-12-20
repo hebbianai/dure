@@ -1,7 +1,9 @@
 // What the person read in one window, shown read in every window (#1631):
-// each window's team client store keeps its own read marks and tells the
-// host, and the watch does not carry them, so a conversation read in a
-// torn-out window would stay unread in the others, the app badge with them.
+// each team client store keeps its own read marks and tells the host, and
+// the watch does not carry them, so a conversation read in a torn-out window
+// would stay unread in the others, the app badge with them. The same holds
+// for two stores of one window: what the Work screen reads counts no more on
+// the rail, which counts the team space's store (#2970).
 import {
 	currentWindowLabel,
 	hearWindows,
@@ -28,13 +30,19 @@ export function readReadMark(value: unknown): ReadMark | undefined {
 		: undefined;
 }
 
-/** Tells every other window what the person reads in this one, and shows
- * read here what they read in another, until the returned stop. */
+/** The stores of this window that share what is read in them. */
+const sharing = new Set<TeamClientStore>();
+
+/** Tells every other store, in this window and the others, what the person
+ * reads in `store`, and shows read in it what they read in another, until
+ * the returned stop. */
 export function shareReadMarks(store: TeamClientStore): () => void {
 	const own = currentWindowLabel();
-	const stopTelling = store.observeReadMarks((mark) =>
-		tellWindows(READ_MARK_EVENT, mark),
-	);
+	sharing.add(store);
+	const stopTelling = store.observeReadMarks((mark) => {
+		for (const other of sharing) if (other !== store) other.heardReadMark(mark);
+		tellWindows(READ_MARK_EVENT, mark);
+	});
 	const stopHearing = hearWindows(
 		READ_MARK_EVENT,
 		readReadMark,
@@ -43,6 +51,7 @@ export function shareReadMarks(store: TeamClientStore): () => void {
 		},
 	);
 	return () => {
+		sharing.delete(store);
 		stopTelling();
 		stopHearing();
 	};

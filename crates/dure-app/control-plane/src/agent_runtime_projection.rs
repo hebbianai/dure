@@ -8,6 +8,9 @@ use dure_app_sqlite::SqliteDomainStore;
 use serde::Serialize;
 
 use crate::ServiceState;
+use crate::reread::ReadFailure;
+
+const STORE_FAILED: ReadFailure = ReadFailure::Refused("agent_runtime_observation_store_failed");
 
 pub(super) enum AgentRuntimeObservedV1 {
     Unmanaged,
@@ -138,6 +141,17 @@ pub(super) async fn read_locked(
     read_from(&state.store, agent_id).await
 }
 
+/// [`read_locked`] for a request that has run nothing yet. The selection and
+/// its binding are separate reads; when a commit landed between them they
+/// disagree, and the whole observation is read once more under the same
+/// guard. The caller reapplies its own checks to that read (#2909).
+pub(super) async fn read_locked_before_effects(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<AgentRuntimeObservedV1, String> {
+    crate::reread::once(|| read(&state.store, agent_id)).await
+}
+
 /// [`read_locked`], for a reader that waits for no operation on the Agent,
 /// since one can take minutes (#2512), and whether the Agent's lock was taken.
 /// Then its runtime may be another one than its records say, or it may have
@@ -158,14 +172,23 @@ pub(super) async fn read_from(
     store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
 ) -> Result<AgentRuntimeObservedV1, String> {
+    read(store, agent_id).await.map_err(String::from)
+}
+
+async fn read(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<AgentRuntimeObservedV1, ReadFailure> {
+    const AUTHORITY_UNAVAILABLE: ReadFailure =
+        ReadFailure::Refused("agent_runtime_observation_authority_unavailable");
     let transition = store
         .active_agent_runtime_transition(agent_id)
         .await
-        .map_err(|_| "agent_runtime_observation_store_failed".to_string())?;
+        .map_err(|_| STORE_FAILED)?;
     let close = store
         .effective_agent_runtime_close(agent_id)
         .await
-        .map_err(|_| "agent_runtime_observation_store_failed".to_string())?;
+        .map_err(|_| STORE_FAILED)?;
     match (close, transition) {
         (Some(close), Some(transition)) => {
             if !store
@@ -174,7 +197,7 @@ pub(super) async fn read_from(
                     &close.intent.operation_id,
                 )
                 .await
-                .map_err(|_| "agent_runtime_observation_store_failed".to_string())?
+                .map_err(|_| STORE_FAILED)?
             {
                 return closed(store, close).await;
             }
@@ -195,31 +218,32 @@ pub(super) async fn read_from(
     let Some(selection) = store
         .agent_runtime_selection(agent_id)
         .await
-        .map_err(|_| "agent_runtime_observation_store_failed".to_string())?
+        .map_err(|_| STORE_FAILED)?
     else {
         return Ok(AgentRuntimeObservedV1::Unmanaged);
     };
+    crate::reread::seam::between_looks(agent_id.as_str()).await;
     let authority = match selection.interaction_profile {
         dure_app::AgentInteractionProfileV1::NativeCli => {
             let authority = store
                 .agent_checkpoint_binding_authority(agent_id)
                 .await
-                .map_err(|_| "agent_runtime_observation_store_failed".to_string())?
-                .ok_or_else(|| "agent_runtime_observation_authority_unavailable".to_string())?;
+                .map_err(|_| STORE_FAILED)?
+                .ok_or(AUTHORITY_UNAVAILABLE)?;
             AgentRuntimeBindingAuthorityV1::NativeCli { authority }
         }
         dure_app::AgentInteractionProfileV1::StructuredProtocol => {
             let binding = store
                 .agent_interaction_for_agent(agent_id)
                 .await
-                .map_err(|_| "agent_runtime_observation_store_failed".to_string())?
-                .ok_or_else(|| "agent_runtime_observation_authority_unavailable".to_string())?;
+                .map_err(|_| STORE_FAILED)?
+                .ok_or(AUTHORITY_UNAVAILABLE)?;
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }
         }
     };
     authority
         .validate_for_selection(&selection)
-        .map_err(|_| "agent_runtime_observation_authority_stale".to_string())?;
+        .map_err(|_| ReadFailure::Changed("agent_runtime_observation_authority_stale"))?;
     Ok(AgentRuntimeObservedV1::Stable {
         selection: Box::new(selection),
         authority: Box::new(authority),
@@ -229,11 +253,11 @@ pub(super) async fn read_from(
 async fn closed(
     store: &SqliteDomainStore,
     close: AgentRuntimeCloseRecordV1,
-) -> Result<AgentRuntimeObservedV1, String> {
+) -> Result<AgentRuntimeObservedV1, ReadFailure> {
     let owner = store
         .agent_runtime_close_owner(&close.intent.operation_id)
         .await
-        .map_err(|_| "agent_runtime_observation_store_failed".to_string())?;
+        .map_err(|_| STORE_FAILED)?;
     Ok(AgentRuntimeObservedV1::Closed {
         close: Box::new(close),
         owner,
