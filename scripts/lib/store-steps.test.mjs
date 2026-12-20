@@ -129,6 +129,22 @@ describe("store steps", () => {
     );
     expect(remade).toMatchObject({ kind: NEEDS_THE_LEAD, reasons: ["makes table notes again"] });
     expect([...remade.tables].sort()).toEqual(["agents", "notes"]);
+
+    // A virtual table holds rows too: making one of its name later makes no
+    // new table, so dropping that one drops the rows.
+    const virtual = classifyStep(
+      parseStoreSteps(list(["-- step 3 -> 4", "CREATE VIRTUAL TABLE agent_search USING fts5(name);"])).steps[0],
+      remade.tables,
+    );
+    expect(virtual.reasons).toEqual(["can't tell what `create virtual table agent_search using fts5` does"]);
+    const hidden = classifyStep(
+      parseStoreSteps(list(["-- step 4 -> 5", "CREATE TABLE IF NOT EXISTS agent_search (name TEXT);\nDROP TABLE agent_search;"])).steps[0],
+      virtual.tables,
+    );
+    expect(hidden).toMatchObject({
+      kind: NEEDS_THE_LEAD,
+      reasons: ["creates table agent_search, which exists already", "drops table agent_search"],
+    });
   });
 
   it("passes new steps that follow main's newest, and names the next free one when there are none", () => {
@@ -173,6 +189,12 @@ describe("store steps", () => {
     expect(problems[0]).toContain(problem);
   });
 
+  it("says main took a number below the version its stores start at", () => {
+    expect(compare([START], [START, ["-- step 0 -> 1", "CREATE TABLE marks (id TEXT);"]]).problems).toEqual([
+      "This change's step 0 -> 1 must be 1 -> 2, the next free one. Step 0 -> 1 is taken on main.",
+    ]);
+  });
+
   it("checks a list's own numbering when main has none", () => {
     expect(compare(null, MAIN)).toMatchObject({ problems: [], added: [], newest: { from: 2, to: 3 }, next: { from: 3, to: 4 } });
     expect(compare(null, [START, MAIN[1], ["-- step 1 -> 2", "CREATE TABLE marks (id TEXT);"]]).problems).toEqual([
@@ -186,6 +208,7 @@ describe("store steps", () => {
   it("writes the lists with the store_steps test of each store", () => {
     expect(storeStepsTestArgs("Cargo.toml")).toEqual([
       "test",
+      "--locked",
       "--manifest-path",
       "Cargo.toml",
       "-p",

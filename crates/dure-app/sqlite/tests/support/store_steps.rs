@@ -55,6 +55,14 @@ impl StoreSteps {
                     .any(|line| HEADERS.iter().any(|header| line.starts_with(header))),
                 "a statement has a line that reads as a section of the list: {statement}"
             );
+            // SQLite ends a `/*` comment at the end of a statement, but in the
+            // list it would go on over the statements after it.
+            assert!(
+                statement
+                    .rfind("/*")
+                    .is_none_or(|open| statement[open..].contains("*/")),
+                "a statement ends inside a /* comment; close it: {statement}"
+            );
             section.push('\n');
             section.push_str(statement);
             // A `;` after a `--` comment would be part of it, and the next

@@ -24,6 +24,7 @@ export const WRITE_COMMAND = "pnpm store:write";
 /** The cargo arguments that run the stores' `store_steps` tests. */
 export const storeStepsTestArgs = (manifest) => [
   "test",
+  "--locked",
   "--manifest-path",
   manifest,
   ...STORES.flatMap((store) => ["-p", store.crate]),
@@ -214,11 +215,14 @@ function effect(statement) {
   const unknown = { type: "unknown", head: tokens.slice(0, 6).map((token) => token.text).join(" ") };
 
   if (accept("create")) {
+    // A temporary or virtual table is no step to tell apart, but it is a
+    // table: a later step that makes one of its name does not make a new one.
+    const other = accept("temp", "temporary", "virtual");
     const unique = accept("unique");
     if (accept("table") && !unique) {
       skip("if", "not", "exists");
       const table = name();
-      return { type: "createTable", table, fromRows: word() === "as" };
+      return other ? { ...unknown, makes: table } : { type: "createTable", table, fromRows: word() === "as" };
     }
     if (accept("index")) {
       skip("if", "not", "exists");
@@ -294,6 +298,7 @@ function tablesAfter(tables, statements) {
   const present = new Set(tables);
   for (const each of statements.map(effect)) {
     if (each.type === "createTable") present.add(each.table);
+    if (each.makes) present.add(each.makes);
     if (each.type === "dropTable") present.delete(each.table);
     if (each.type === "renameTable") {
       present.delete(each.table);
@@ -391,6 +396,7 @@ export function classifyStep(step, tables, previous = null) {
         reasons.push(`deletes rows of ${each.table}`);
         break;
       default:
+        if (each.makes) present.add(each.makes);
         reasons.push(`can't tell what \`${each.head}\` does`);
     }
   }
@@ -477,7 +483,7 @@ export function compareStoreSteps({ base, head }) {
     if (step.from !== expected || step.to !== expected + 1) {
       const taken = step.from >= expected
         ? ""
-        : base.steps.some((kept) => kept.from === step.from)
+        : step.from < startVersion(base) || base.steps.some((kept) => kept.from === step.from)
           ? ` Step ${stepName(step)} is taken on main.`
           : ` A step before it here takes ${stepName(step)}.`;
       problems.push(`This change's step ${stepName(step)} must be ${expected} -> ${expected + 1}, the next free one.${taken}`);
