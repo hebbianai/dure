@@ -16,6 +16,9 @@ pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_FILE_NAME_BYTES: usize = 255;
 /// The most files one message carries.
 pub const MAX_ATTACHMENTS: usize = 10;
+/// The most bytes of a file one part of an upload brings, or one read
+/// gives: in base64, well under what one request over a link may be.
+pub const MAX_PART_BYTES: usize = 128 * 1024;
 
 /// The longest media type, in bytes.
 const MAX_MEDIA_TYPE_BYTES: usize = 127;
@@ -65,6 +68,21 @@ pub struct Upload {
 /// Why a file is not one that is kept. The name is its uploader's word;
 /// the rest is the adapter's, and is held to its shape all the same.
 pub(crate) fn check_file(name: &str, received: &Received) -> Result<(), &'static str> {
+    check_named(name, received.bytes)?;
+    if !is_media_type(&received.media_type) {
+        return Err("media_type");
+    }
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    if received.sha256.len() != 64 || !received.sha256.bytes().all(hex) {
+        return Err("sha256");
+    }
+    Ok(())
+}
+
+/// Why a file named `name`, of `bytes` bytes, is not one that is kept, as
+/// far as its name and size say: what an upload is checked for before its
+/// bytes come. The rules check the rest when they come.
+pub fn check_named(name: &str, bytes: u64) -> Result<(), &'static str> {
     check_line(name, MAX_FILE_NAME_BYTES)?;
     // No path in it: no folder, and no drive or stream either.
     if name.contains(['/', '\\', ':']) || matches!(name, "." | "..") {
@@ -74,18 +92,11 @@ pub(crate) fn check_file(name: &str, received: &Received) -> Result<(), &'static
     if name.chars().any(is_format) {
         return Err("hidden_character");
     }
-    if received.bytes == 0 {
+    if bytes == 0 {
         return Err("no_bytes");
     }
-    if received.bytes > MAX_FILE_BYTES {
+    if bytes > MAX_FILE_BYTES {
         return Err("too_large");
-    }
-    if !is_media_type(&received.media_type) {
-        return Err("media_type");
-    }
-    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    if received.sha256.len() != 64 || !received.sha256.bytes().all(hex) {
-        return Err("sha256");
     }
     Ok(())
 }

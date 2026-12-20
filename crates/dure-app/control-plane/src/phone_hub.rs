@@ -71,6 +71,7 @@ mod local_box;
 mod mutes;
 pub(crate) mod notices;
 mod personal_direct;
+mod personal_files;
 pub(crate) mod personal_ops;
 mod personal_phones;
 pub(crate) mod personal_route;
@@ -1315,6 +1316,7 @@ impl PhoneHubService {
             Weak::clone(&backend),
             Arc::clone(&personal),
         ));
+        tokio::spawn(personal_route::sweep_files(Arc::downgrade(&personal)));
         let screen = ScreenHost::new(
             self.runtime_root.clone(),
             &self.generation,

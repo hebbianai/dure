@@ -16,6 +16,7 @@
 //! anything: it only says whether the old Channels tab shows (#2651).
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,11 +33,13 @@ use dure_team::host::{
 use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId};
 use dure_team::policy::{Attested, Context};
 use dure_team::principal::OrganizationKind;
-use dure_team_sqlite::{HomeRecords, Ports, StoreError, Stored, TeamStore};
+use dure_team_sqlite::{HomeRecords, Ports, Staged, StoreError, Stored, TeamStore};
 
 mod direct;
+mod files;
 mod route;
 
+pub(crate) use files::{Beginning, Carried, UploadError};
 pub(crate) use route::{Mention, Planned, Reading};
 
 use super::cursor::{CursorKey, SealedCursors};
@@ -82,6 +85,11 @@ pub(crate) struct Opened {
     store: TeamStore,
     clock: Clock,
     wake: Arc<Wake>,
+    /// The files coming in now ([`files`]).
+    uploads: Arc<std::sync::Mutex<files::Uploads>>,
+    /// Where the files the person sends an agent are put for it to open,
+    /// each in a folder of its own: beside the store, and gone with it.
+    pub(crate) received: PathBuf,
 }
 
 /// Why the workspace could not be reached.
@@ -227,6 +235,8 @@ impl PersonalWorkspace {
                         store,
                         clock: Arc::clone(&self.clock),
                         wake: Arc::clone(&self.wake),
+                        uploads: Arc::default(),
+                        received: directory.join(files::RECEIVED),
                     }),
                     Err(error) => {
                         let _ = store.close().await;
@@ -284,6 +294,8 @@ impl PersonalWorkspace {
                     store,
                     clock: Arc::clone(&self.clock),
                     wake: Arc::clone(&self.wake),
+                    uploads: Arc::default(),
+                    received: directory.join(files::RECEIVED),
                 })
             }
             // Made a moment ago, and nothing has it open.
@@ -435,6 +447,19 @@ impl Opened {
         serve: impl FnOnce(&Host<'_>, &Caller, &mut dyn IdSource) -> Served<T> + Send + 'static,
         keep: Vec<HomeChange>,
     ) -> Result<Decided<T>, PersonalError> {
+        self.serve_bringing(home, who, serve, keep, None).await
+    }
+
+    /// [`Self::serve_as`], for a request that may bring a file's bytes for
+    /// the store to keep with it.
+    async fn serve_bringing<T: Send + 'static>(
+        &self,
+        home: &HomeId,
+        who: &Who,
+        serve: impl FnOnce(&Host<'_>, &Caller, &mut dyn IdSource) -> Served<T> + Send + 'static,
+        keep: Vec<HomeChange>,
+        file: Option<Staged>,
+    ) -> Result<Decided<T>, PersonalError> {
         let agent = match who {
             Who::Person { .. } => None,
             Who::Agent(agent) => Some(agent.clone()),
@@ -442,7 +467,7 @@ impl Opened {
         let (organization, person, home) =
             (self.organization.clone(), self.person.clone(), home.clone());
         let now_ms = (self.clock)();
-        let served = self.store.serve_home(move |host, records, ids| {
+        let decide = move |host: &Host<'_>, records: &HomeRecords<'_>, ids: &mut dyn IdSource| {
             let acting = match &agent {
                 None => None,
                 Some(agent) => {
@@ -481,8 +506,12 @@ impl Opened {
                 effects,
             };
             (served, keep)
-        });
-        Ok(match served.await.map_err(PersonalError::Store)? {
+        };
+        let served = match file {
+            Some(file) => self.store.serve_home_keeping(file, decide).await,
+            None => self.store.serve_home(decide).await,
+        };
+        Ok(match served.map_err(PersonalError::Store)? {
             Ok(Ok(done)) => Decided::Done(done),
             Ok(Err(refusal)) => Decided::RefusedAtHome(refusal),
             Err(refusal) => Decided::Refused(refusal),
