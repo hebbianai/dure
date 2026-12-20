@@ -210,16 +210,32 @@ describe("a merge queue entry and the release", () => {
   const decide = (release, waited = 5, extra = {}) =>
     decideQueueTurn({ now: NOW, askedAt: NOW - waited * MINUTE, switchedOff: false, release, ...extra });
 
-  it("lets a release go first while it still has to get its hosted macOS runners", () => {
-    for (const jobs of [[], [mac("in_progress", { name: "verification" })], [...building, mac("queued", { name: "launch / macOS 11" })]]) {
-      expect(decide({ run: release(2), jobs }).start).toBe(false);
+  const linux = (name, status = "in_progress") => ({ name, labels: ["ubuntu-24.04"], status, conclusion: null, runner_name: "GitHub Actions 7" });
+  const verified = mac("completed", { name: "verification", conclusion: "success" });
+
+  it("lets a release go first while one of its hosted macOS jobs waits, or just before it queues its builds", () => {
+    const waiting = { run: release(2), jobs: [...building, mac("queued", { name: "launch / macOS 11" })] };
+    expect(decide(waiting)).toEqual({ start: false, run: release(2), reason: "has hosted macOS jobs waiting for a runner" });
+    for (const jobs of [[], [linux("source")], [verified, linux("version")]]) {
+      expect(decide({ run: release(2), jobs }), JSON.stringify(jobs)).toEqual({
+        start: false,
+        run: release(2),
+        reason: "is about to queue its builds",
+      });
     }
-    expect(decide({ run: release(2), jobs: [] })).toEqual({ start: false, run: release(2), reason: "has not queued its builds yet" });
   });
 
-  it("starts at once when no release asks, and never waits for another entry or a pull request", () => {
-    expect(decide(null)).toEqual({ start: true, because: "turn" });
+  it("doesn't hold back while the release needs no runner: a Mac of its own, an approval, or its builds running", () => {
+    // A full verification holds its Mac for hours; waiting would free no runner for the build.
+    expect(decide({ run: release(2), jobs: [linux("source", "completed"), mac("in_progress", { name: "verification" })] })).toEqual({
+      start: true,
+      because: "turn",
+    });
+    // A build that waits for a person's approval is listed without its labels.
+    const approval = { name: "build", labels: [], status: "waiting", conclusion: null, runner_name: "" };
+    expect(decide({ run: release(2), jobs: [verified, approval] }).start).toBe(true);
     expect(decide({ run: release(2), jobs: building })).toEqual({ start: true, because: "turn" });
+    expect(decide(null)).toEqual({ start: true, because: "turn" });
   });
 
   it("starts after the longest time allowed, at once when GitHub can't be read, and while the line is switched off", () => {
@@ -671,7 +687,7 @@ describe("hosted macOS turn wiring", () => {
         expect(asked.stdout).toBe("The release has hosted macOS jobs waiting for a runner, so this merge queue run lets it have the hosted macOS runners first.\n");
         const free = start(["check"], { ...entry, BUILD: "in_progress" });
         expect(free.output).toBe("");
-        expect(free.stdout).toBe("No release has to get hosted macOS runners, so this merge queue run starts its hosted macOS jobs now.\n");
+        expect(free.stdout).toBe("No release asks for hosted macOS runners, so this merge queue run starts its hosted macOS jobs now.\n");
         const waited = start(["wait"], { ...entry, BUILD: "in_progress", ASKED_AT: String(Date.now()) });
         expect(waited.status, waited.stderr).toBe(0);
         expect(waited.stdout).not.toContain("::warning::");

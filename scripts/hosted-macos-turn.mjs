@@ -4,10 +4,11 @@
 // scarcest; scripts/lib/hosted-macos-line.mjs says who gets them next, and why.
 //
 // `check` lets main and release work start at once and sends every other run to
-// its line. `wait` runs only for the run at the front of a line, because the
-// workflow queues the others without a runner: a waiting job holds one of the
-// jobs the account may run at once (#1379). So the number of waiting runs changes
-// neither the runners nor the API requests this takes.
+// its line. A merge queue entry gets a line of its own only while the release
+// asks for runners first (#2866). `wait` runs only for the run at the front of a
+// line, because the workflow queues the others without a runner: a waiting job
+// holds one of the jobs the account may run at once (#1379). So the number of
+// waiting runs changes neither the runners nor the API requests this takes.
 //
 // The wait can only delay checks. It never fails them: it ends after a limit, and
 // the hosted macOS jobs then start.
@@ -16,7 +17,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { formatDuration, latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { repositoryHasLabel } from "./lib/github-labels.mjs";
-import { decideQueueTurn, decideTurn, lastMove, releaseNeed } from "./lib/hosted-macos-line.mjs";
+import { decideQueueTurn, decideTurn, lastMove, releaseAsksFirst, releaseNeed } from "./lib/hosted-macos-line.mjs";
 import { MERGE_QUEUE_BRANCH_PREFIX } from "./lib/main-merge-queue.mjs";
 import { isReleaseTag } from "./lib/public-release-contract.mjs";
 
@@ -243,13 +244,13 @@ const MODES = Object.freeze({
       let needed;
       try {
         const { release } = readRelease({ api: gitHubApi, repository });
-        needed = release && releaseNeed(release);
+        needed = release && releaseAsksFirst(release);
       } catch (error) {
         console.log(`GitHub is unreadable, so this merge queue run starts its hosted macOS jobs now: ${messageOf(error)}`);
         return;
       }
       if (!needed) {
-        console.log("No release has to get hosted macOS runners, so this merge queue run starts its hosted macOS jobs now.");
+        console.log("No release asks for hosted macOS runners, so this merge queue run starts its hosted macOS jobs now.");
         return;
       }
       console.log(`The release ${needed}, so this merge queue run lets it have the hosted macOS runners first.`);
