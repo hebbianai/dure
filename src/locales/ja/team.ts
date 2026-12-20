@@ -324,6 +324,8 @@ export const team: Record<string, string> = {
 	"team.notice.serverAgentUnknown": "そのエージェントはもうサーバーにいません。",
 	"team.notice.uploadBusy": "送信中のファイルが多すぎます。数分後にもう一度お試しください。",
 	"team.notice.uploadLost": "ファイルが完全に届きませんでした。もう一度送信してください。",
+	"team.attachment.opening": "開いています…",
+	"team.attachment.notOpened": "開けませんでした",
 	"team.notice.fileGone": "このメッセージのファイルはもうありません。",
 	"team.notice.noRoom": "保存先の空き容量が足りません。",
 	"team.notice.tooManyFiles": "1つのメッセージに添付できるファイルは10個までです。",

@@ -12,7 +12,7 @@ function queryFactory() {
 	return async ({ binding, emit, signal, terminal }) => {
 		const refusal = binding.env.DURE_FIXTURE_REFUSES;
 		if (refusal !== undefined) {
-			throw Object.assign(new Error("dure_claude_runtime_provision_no_room"), { detail: refusal });
+			throw Object.assign(new Error(`dure_claude_runtime_${binding.env.DURE_FIXTURE_REFUSAL}`), { detail: refusal });
 		}
 		const selected = binding.identity.runtimeGeneration.endsWith("-1");
 		if (

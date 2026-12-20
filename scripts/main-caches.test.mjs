@@ -63,9 +63,11 @@ test("names the job that keeps each cache on main, and only main's runs keep the
     ["hub-protocol", "runSharedProtocolChecks"],
     ["mobile-rust", "runMobileRustChecks"],
     ["windows-check", "runWindowsChecks"],
+    ["app-core", "runAppChecks"],
+    ["desktop", "runDesktopChecks"],
   ]);
   const main = "${{ github.ref == 'refs/heads/main' }}";
-  for (const job of ["shared-protocol", "mobile-rust", "windows"]) {
+  for (const job of ["shared-protocol", "mobile-rust", "windows", "app", "desktop"]) {
     const rust = workflow.jobs[job].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(MAIN_CACHES.some((cache) => cache.job === planKey(job) && cache.rustCache)).toBe(true);
     expect(rust.with["save-if"], job).toBe(main);
@@ -109,13 +111,15 @@ test("computes both hashes in this checkout, as the jobs' step does", () => {
 });
 
 test.each([
-  ["hub-protocol", "shared-protocol"],
-  ["mobile-rust", "mobile-rust"],
-  ["windows-check", "windows"],
-])("reads the %s Rust cache's prefixes, the files its key reads and its step from the workflow", (family, name) => {
+  ["hub-protocol", "shared-protocol", "os"],
+  ["mobile-rust", "mobile-rust", "os"],
+  ["windows-check", "windows", "os"],
+  ["app-core", "app", "part"],
+  ["desktop", "desktop", null],
+])("reads the %s Rust cache's prefixes, the files its key reads and its step from the workflow", (family, name, axis) => {
   const job = workflow.jobs[name];
   const rust = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-  expect(rust.with["shared-key"]).toBe(`${family}-\${{ matrix.os }}`);
+  expect(rust.with["shared-key"]).toBe(axis ? `${family}-\${{ matrix.${axis} }}` : family);
   // Its keys start with v0-rust- only while the step sets no prefix of its own.
   expect(rust.with["prefix-key"]).toBeUndefined();
   // Its key also hashes these variables, which the plan does not compare.
@@ -125,7 +129,7 @@ test.each([
   const folders = rust.with.workspaces.trim().split("\n");
   const key = rustCacheKey(workflowText, family);
   expect(key).toEqual({
-    prefixes: job.strategy.matrix.os.map((os) => `v0-rust-${family}-${os}-`),
+    prefixes: axis ? job.strategy.matrix[axis].map((value) => `v0-rust-${family}-${value}-`) : [`v0-rust-${family}-`],
     inputs: [
       ...folders.flatMap((folder) => [`${folder}/Cargo.toml`, `${folder}/Cargo.lock`]),
       "rust-toolchain.toml",
@@ -144,7 +148,7 @@ test("names every Rust cache that only main keeps, with one cache family for eac
   const families = Object.entries(workflow.jobs).flatMap(([name, { steps = [] }]) =>
     steps
       .filter((step) => step.uses?.startsWith("Swatinem/rust-cache@") && step.with?.["shared-key"])
-      .map((step) => [step.with["shared-key"].replace("-${{ matrix.os }}", ""), planKey(name)]),
+      .map((step) => [step.with["shared-key"].replace(/-\$\{\{ matrix\.\w+ \}\}$/, ""), planKey(name)]),
   );
   expect(families.sort()).toEqual(
     MAIN_CACHES.filter((cache) => cache.rustCache).map(({ rustCache, job }) => [rustCache, job]).sort(),
@@ -269,6 +273,8 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
     ...["ubuntu-24.04", "windows-2025", "macos-15"].map((name) => ({ key: `v0-rust-hub-protocol-${name}-x-e-l`, created_at })),
     ...["ubuntu-24.04", "macos-15"].map((name) => ({ key: `v0-rust-mobile-rust-${name}-x-e-l`, created_at })),
     { key: "v0-rust-windows-check-windows-2025-x-e-l", created_at },
+    ...["tests", "backend-tests", "lints"].map((name) => ({ key: `v0-rust-app-core-${name}-x-e-l`, created_at })),
+    { key: "v0-rust-desktop-Darwin-arm64-e-l", created_at },
   ];
   const routes = [];
   const read = ({ head, lastRun, caches = current, broken = null }) =>
@@ -293,6 +299,8 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
     "hub-protocol": false,
     "mobile-rust": false,
     "windows-check": false,
+    "app-core": false,
+    "desktop": false,
   });
   expect(routes).toEqual(
     [
@@ -301,6 +309,8 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
       "v0-rust-hub-protocol-",
       "v0-rust-mobile-rust-",
       "v0-rust-windows-check-",
+      "v0-rust-app-core-",
+      "v0-rust-desktop-",
     ].map(
       (prefix) => `repos/hebbianai/dure/actions/caches?key=${prefix}&ref=refs%2Fheads%2Fmain&sort=created_at&direction=desc&per_page=100`,
     ),
@@ -313,6 +323,8 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
     "hub-protocol": false,
     "mobile-rust": false,
     "windows-check": false,
+    "app-core": false,
+    "desktop": false,
   });
   // The Rust cache refills when the range since main's last checked run touches
   // what its key reads, and not again once a run there finished.
@@ -324,7 +336,7 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
   const phone = repo.commit({ "mobile/src-tauri/Cargo.lock": "version = 4\n# changed\n" });
   expect(read({ head: phone, lastRun: protocol })).toMatchObject({ "hub-protocol": false, "mobile-rust": true });
   const desktop = repo.commit({ "src-tauri/Cargo.lock": "version = 4\n# changed\n" });
-  expect(read({ head: desktop, lastRun: phone })).toMatchObject({ "mobile-rust": false, "windows-check": true });
+  expect(read({ head: desktop, lastRun: phone })).toMatchObject({ "mobile-rust": false, "windows-check": true, "app-core": false, "desktop": true });
   // So does a change to the step's settings, but not to its comments.
   const workflowAt = (edit) => repo.commit({ [CACHE_WORKFLOW]: edit(fs.readFileSync(path.join(repo.root, CACHE_WORKFLOW), "utf8")) });
   const commented = workflowAt((text) => text.replace("shared-key: hub-protocol-", "# A note.\n          shared-key: hub-protocol-"));
@@ -334,6 +346,8 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
   // So does a missing copy for one system, or an unknown last run.
   const noWindows = current.filter((cache) => !cache.key.includes("windows"));
   expect(read({ head: setting, lastRun: setting, caches: noWindows })["hub-protocol"]).toBe(true);
+  const noLints = current.filter((cache) => !cache.key.includes("app-core-lints"));
+  expect(read({ head: setting, lastRun: setting, caches: noLints })).toMatchObject({ "hub-protocol": false, "app-core": true });
   expect(read({ head: setting, lastRun: null })["hub-protocol"]).toBe(true);
   // One cache that can't be read leaves the others as they are. A hashed one
   // waits for the next push; the Rust cache refills, since that push's range
@@ -344,6 +358,8 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
     "hub-protocol": false,
     "mobile-rust": false,
     "windows-check": false,
+    "app-core": false,
+    "desktop": false,
   });
   expect(read({ head: setting, lastRun: setting, broken: "v0-rust-hub-protocol-" })["hub-protocol"]).toBe(
     "true: main_cache_listing_invalid: hub-protocol",

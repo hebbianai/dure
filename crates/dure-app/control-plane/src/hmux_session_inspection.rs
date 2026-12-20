@@ -136,6 +136,27 @@ impl HmuxSessionInspection {
             .is_some_and(|state| state.source.as_deref() == Some("provider_event"))
     }
 
+    /// Whether the Host shows nothing said here yet: no conversation and no
+    /// finished turn.
+    pub(crate) fn before_first_turn(&self) -> bool {
+        self.provider_conversation_identity.is_none() && self.turn_completed_count() == Some(0)
+    }
+
+    /// Why a restart can't start this source fresh, beyond a turn or a
+    /// conversation, or `None` when its Host can say there is nothing more to
+    /// lose. Only the provider's own reports count its turns, so a provider
+    /// that never reported from this process can't show none ran, and the
+    /// first prompt a Host holds for a start no report confirmed waits there
+    /// unseen. Typed text left unsent is lost with the session too. A Host
+    /// that can't say keeps the source (#2821).
+    pub(crate) fn fresh_start_refusal(&self) -> Option<AgentBusyReason> {
+        match self.controller_input_pending {
+            Some(true) => Some(AgentBusyReason::InputPending),
+            Some(false) if self.provider_reported() => None,
+            _ => Some(AgentBusyReason::StateUnavailable),
+        }
+    }
+
     /// The Host's count of the changes to what it publishes about the agent.
     pub(crate) fn runtime_revision(&self) -> Option<&str> {
         self.agent_runtime_state
@@ -871,6 +892,56 @@ mod tests {
         let mut none = inspection();
         none["agentRuntimeState"] = json!(null);
         assert!(!parsed(none).provider_reported());
+    }
+
+    /// A fresh start needs the provider's own report and the Host's word that
+    /// nothing typed waits; anything less keeps the source (#2821).
+    #[test]
+    fn a_fresh_start_needs_the_providers_report_and_nothing_typed() {
+        let mut fresh = inspection();
+        fresh["controllerInputPending"] = json!(false);
+        fresh
+            .as_object_mut()
+            .unwrap()
+            .remove("providerConversationIdentity");
+        fresh["agentRuntimeState"]
+            .as_object_mut()
+            .unwrap()
+            .remove("turn_completed_count");
+        let parsed = |value: &serde_json::Value| {
+            serde_json::from_value::<HmuxSessionInspection>(value.clone()).unwrap()
+        };
+        assert!(parsed(&fresh).before_first_turn());
+        assert_eq!(parsed(&fresh).fresh_start_refusal(), None);
+
+        let mut answered = fresh.clone();
+        answered["agentRuntimeState"]["turn_completed_count"] = json!("1");
+        assert!(!parsed(&answered).before_first_turn());
+        let mut resumed = fresh.clone();
+        resumed["providerConversationIdentity"] =
+            inspection()["providerConversationIdentity"].clone();
+        assert!(!parsed(&resumed).before_first_turn());
+
+        let mut typed = fresh.clone();
+        typed["controllerInputPending"] = json!(true);
+        assert_eq!(
+            parsed(&typed).fresh_start_refusal(),
+            Some(AgentBusyReason::InputPending)
+        );
+        let mut unknown = fresh.clone();
+        unknown
+            .as_object_mut()
+            .unwrap()
+            .remove("controllerInputPending");
+        let mut inferred = fresh.clone();
+        inferred["agentRuntimeState"]["source"] = json!("process_lifecycle");
+        for cannot_say in [unknown, inferred] {
+            assert_eq!(
+                parsed(&cannot_say).fresh_start_refusal(),
+                Some(AgentBusyReason::StateUnavailable),
+                "{cannot_say}"
+            );
+        }
     }
 
     /// The managed class implies semantic idle observation, so a managed
