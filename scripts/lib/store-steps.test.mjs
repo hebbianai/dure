@@ -4,8 +4,11 @@ import { describe, expect, it } from "vitest";
 import {
   ADDITIVE,
   classifyStep,
+  compareStoreRows,
   compareStoreSteps,
   NEEDS_THE_LEAD,
+  newestVersion,
+  parseStoreRows,
   parseStoreSteps,
   splitStatements,
   STORES,
@@ -221,6 +224,54 @@ describe("store steps", () => {
     for (const test of ["crates/dure-app/sqlite/src/schema/migration/steps.rs", "crates/dure-app/team-sqlite/src/tests/steps.rs"]) {
       expect(readFileSync(path.join(repositoryRoot, test), "utf8")).toContain("fn store_steps_lists_what_every_step_runs()");
     }
+  });
+
+  it("reads sample rows by version, with what a step says it does to older rows and not other comments", () => {
+    const rows = parseStoreRows(
+      list(
+        ["-- version 1", "-- an agent\nINSERT INTO agents (id)\nVALUES ('agents.id');"],
+        ["-- step 2 -> 3", "-- sets  agents.name = 'x'\n-- drops notes\n-- why: names are kept"],
+      ),
+    );
+    expect([...rows]).toEqual([
+      [1, { name: "version 1", line: 3, contents: ["insert into agents ( id ) values ( 'agents.id' )"] }],
+      [3, { name: "step 2 -> 3", line: 8, contents: ["-- sets  agents.name = 'x'", "-- drops notes"] }],
+    ]);
+    expect(() => parseStoreRows(list(["-- step 0 -> 1", ""], ["-- step 0 -> 1", ""]))).toThrow(
+      "line 6: version 1 has rows above already",
+    );
+    expect(() => parseStoreRows(list(["-- step 0 -> 1 (oldest reader 1, oldest writer 1)", ""]))).toThrow(
+      "line 3: a section of sample rows names its step without its oldest reader and writer",
+    );
+  });
+
+  it("keeps the sample rows of every step on main as main's, and takes new ones under a new step", () => {
+    const main = parseStoreRows(list(["-- version 1", "INSERT INTO agents (id) VALUES ('a');"], ["-- step 1 -> 2", "-- drops agents.name"]));
+    const rows = (...sections) => parseStoreRows(list(...sections));
+    const newest = newestVersion(parseStoreSteps(list(...MAIN)));
+    expect(newest).toBe(3);
+    const compared = (head) => compareStoreRows({ base: main, head, newest });
+    const kept = [
+      ["-- version 1", "-- the first agent\nINSERT INTO agents (id)\n  VALUES ('a');"],
+      ["-- step 1 -> 2", "-- drops agents.name"],
+    ];
+    expect(compared(rows(...kept, ["-- step 3 -> 4", "INSERT INTO marks (id) VALUES ('m');\n-- sets agents.id = 'b'"]))).toEqual([]);
+    const refused = (where) =>
+      `The sample rows of ${where} here are not main's: those of a step on main never change, since the stores main made hold them. New rows, and what a new step does to older ones, go under the new step.`;
+    expect(compared(rows(["-- version 1", "INSERT INTO agents (id) VALUES ('b');"], kept[1]))).toEqual([refused("version 1")]);
+    expect(compared(rows(kept[0], ["-- step 1 -> 2", "-- drops agents"]))).toEqual([refused("step 1 -> 2")]);
+    expect(compared(rows(kept[0], ["-- step 1 -> 2", "-- drops  agents.name"]))).toEqual([refused("step 1 -> 2")]);
+    expect(compared(rows(kept[0]))).toEqual([refused("step 1 -> 2")]);
+    expect(compared(rows(...kept, ["-- step 2 -> 3", "INSERT INTO notes (id) VALUES ('n');"]))).toEqual([refused("step 2 -> 3")]);
+    expect(compared(null)).toEqual(["The sample rows are on main but not here: a store's tests build its older stores with them."]);
+    expect(compareStoreRows({ base: null, head: rows(["-- step 0 -> 1", "INSERT INTO x VALUES (1);"]), newest })).toEqual([]);
+  });
+
+  it.each(STORES)("reads the $name's sample rows, which follow its steps", (store) => {
+    const steps = parseStoreSteps(readFileSync(path.join(repositoryRoot, store.steps), "utf8"));
+    const rows = parseStoreRows(readFileSync(path.join(repositoryRoot, store.rows), "utf8"));
+    const versions = new Set([steps.start?.version, ...steps.steps.map((step) => step.to)]);
+    expect([...rows.keys()].filter((version) => !versions.has(version))).toEqual([]);
   });
 
   it.each(STORES)("reads the $name's list, which numbers its steps one by one from its start", (store) => {
