@@ -10,6 +10,7 @@ import {
 	transcriptTailFacts,
 } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
+import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
 
 function page(sequence = 1): AgentTimelinePageV1 {
 	return {
@@ -1216,6 +1217,37 @@ describe("turn failure reason projection", () => {
 		const [plain] = projectAgentChatTranscript([start, failed]);
 		expect(plain).toMatchObject({ kind: "turn", state: "failed" });
 		expect(plain && "failure" in plain).toBe(false);
+	});
+
+	it("draws nothing for a Chat's turn settings and leaves its turn whole, as a window that predates them does", () => {
+		const start = row(1);
+		start.item.clientMessageId = "message-1";
+		start.item.body = { type: "lifecycle", state: "turn_started", detail: null };
+		const settings = (sequence: number, phase: string) => {
+			const evidence = row(sequence);
+			evidence.item.body = {
+				type: "provider_evidence",
+				namespace: "provider.codex",
+				kind: "turn_settings",
+				value: { phase, model: "gpt-5.4", effort: "high" },
+			};
+			return evidence;
+		};
+		const answer = row(3);
+		answer.item.clientMessageId = "message-1";
+		const completed = row(4);
+		completed.item.clientMessageId = "message-1";
+		completed.item.body = { type: "lifecycle", state: "turn_completed", detail: null };
+		const plain = [start, answer, completed];
+		const withSettings = [start, settings(2, "started"), answer, completed, settings(5, "ran")];
+
+		expect(projectAgentChatTranscript(withSettings)).toEqual(
+			projectAgentChatTranscript(plain),
+		);
+		const current = page(5);
+		current.rows = withSettings;
+		// Nor is it the agent's activity.
+		expect(observedConversationActivity(current).at).toBe(4);
 	});
 
 	it("reads a failed turn's provider cause into its failure, not as rows of its own", () => {
