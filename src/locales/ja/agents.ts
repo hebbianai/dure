@@ -804,7 +804,7 @@ export const agents: Record<string, string> = {
 	"agents.update.updateNow": "今すぐ更新",
 	"agents.update.state.scheduledTasks": "予定済みのタスクがあるため、あなたを待っています。",
 	"agents.update.auto.title": "更新のたびにエージェントも更新",
-	"agents.update.auto.desc": "Dure を更新すると、エージェントは手が空いたときに新しいリリースで再起動します。予定済みのタスク、送信されていないテキスト、質問があるエージェントはあなたを待ちます。",
+	"agents.update.auto.desc": "Dure を更新すると、エージェントは手が空いたときに新しいリリースで再起動します。予定済みのタスク、送信されていないテキスト、質問があるエージェントはあなたを待ちます。10 分たってもバックグラウンド作業が残っているエージェントには、終えるよう一度だけ依頼します。",
 	"agents.update.auto.needsBackend": "このコンピューターに新しい Dure バックエンドが必要です。",
 	"agents.update.askOne": "1 件に終了を依頼",
 	"agents.update.askMany": "{count} 件に終了を依頼",
