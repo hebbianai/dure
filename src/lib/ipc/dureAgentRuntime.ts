@@ -1,4 +1,5 @@
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
+import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
 	type AgentProjectMovePlan,
 	isAgentProjectMovePlan,
@@ -103,6 +104,16 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 			),
 		);
 		this.name = "DureAgentRuntimeSourceActiveError";
+	}
+
+	/** The session was busy: refused before admission, or kept by a stop
+	 * that found it busy (#2662). A later idle moment can admit the same
+	 * change; a session kept for another cause can't be waited out. */
+	get sourceBusy(): boolean {
+		return isSourceBusyRefusal(
+			this.requestError.code,
+			this.requestError.details?.reasonCode,
+		);
 	}
 }
 

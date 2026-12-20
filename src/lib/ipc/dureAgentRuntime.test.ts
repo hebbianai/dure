@@ -1566,6 +1566,43 @@ describe("agentRuntimeTransitionFailure", () => {
 	});
 });
 
+describe("DureAgentRuntimeSourceActiveError.sourceBusy", () => {
+	const kept = (details?: Record<string, unknown>) =>
+		new DureAgentRuntimeSourceActiveError(
+			new DureBackendRequestError(
+				"agent_runtime_source_retained",
+				"kept",
+				{ kind: "operation", disposition: "terminal" },
+				details,
+			),
+			7,
+		);
+
+	it("is busy when refused before admission", () => {
+		const refusal = new DureAgentRuntimeSourceActiveError(
+			new DureBackendRequestError("agent_runtime_source_busy", "busy", {
+				kind: "operation",
+				disposition: "retry_same",
+			}),
+		);
+		expect(refusal.sourceBusy).toBe(true);
+	});
+
+	it("is busy when the stop kept the session for a busy reason", () => {
+		expect(kept({ reasonCode: "agent_working" }).sourceBusy).toBe(true);
+		expect(kept({ reasonCode: "agent_state_unavailable" }).sourceBusy).toBe(
+			true,
+		);
+	});
+
+	it("is not busy when the stop kept the session for another cause", () => {
+		expect(kept().sourceBusy).toBe(false);
+		expect(
+			kept({ reasonCode: "managed_provider_recovery_pending" }).sourceBusy,
+		).toBe(false);
+	});
+});
+
 describe("agent runtime transition refusals across a window bridge", () => {
 	const failure = { kind: "operation", disposition: "retry_same" } as const;
 	/** What crosses the bridge: plain JSON, then parsed on the other side. */
@@ -1599,6 +1636,24 @@ describe("agent runtime transition refusals across a window bridge", () => {
 			code: "agent_runtime_source_busy",
 			reason: "agent_working",
 		});
+	});
+
+	it("keeps why a stop kept a busy session", () => {
+		const error = agentRuntimeTransitionRefusalError(
+			transfer(
+				new DureAgentRuntimeSourceActiveError(
+					new DureBackendRequestError(
+						"agent_runtime_source_retained",
+						"kept",
+						{ kind: "operation", disposition: "terminal" },
+						{ reasonCode: "agent_attention_required" },
+					),
+					7,
+				),
+			)!,
+		);
+		expect(error).toBeInstanceOf(DureAgentRuntimeSourceActiveError);
+		expect((error as DureAgentRuntimeSourceActiveError).sourceBusy).toBe(true);
 	});
 
 	it("rebuilds any other backend refusal with its code and reason", () => {
