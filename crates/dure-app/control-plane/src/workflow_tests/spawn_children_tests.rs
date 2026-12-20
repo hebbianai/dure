@@ -3,7 +3,9 @@ use super::child_result_delivery_tests::{
     move_child_to_chat, report_child, run_chat_provider, spawn_child_linked_to, spawn_linked_child,
 };
 use super::*;
-use dure_app::{AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1};
+use dure_app::{
+    AgentPendingRequestKindV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+};
 
 const CHILDREN_CAPABILITY: &str = "agent_spawn.children.v1";
 
@@ -290,6 +292,19 @@ async fn a_chat_child_settles_on_its_turn_only_once_its_background_work_ends() {
         assert_eq!(settlement(&state).await["state"], "turn_completed");
         assert!(outcome_id(&state).await.is_some());
     }
+
+    // Background work holds back only a finished turn, never a question.
+    run_chat_provider(
+        &mut state,
+        &binding,
+        ProviderActivity::background_work(Some(true)),
+    );
+    chat.commit(
+        &state,
+        vec![chat.ask("question-2", AgentPendingRequestKindV1::Question)],
+    )
+    .await;
+    assert_eq!(settlement(&state).await["state"], "input_required");
 }
 
 #[tokio::test]
