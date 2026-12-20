@@ -121,6 +121,10 @@ export function hasFileExtension(path: string): boolean {
 	return FILE_EXTENSION.test(path);
 }
 
+/** A destination `fileLocationFromHref` reads back as `path`, at its line and column; `%` and `#` stay in the name. */
+export const fileHref = (path: string, line?: number, column?: number) =>
+	[path.replace(/[%#]/g, encodeURIComponent), line, column].filter((part) => part !== undefined).join(":");
+
 /** The file a Markdown link's destination names, or null when it is a web
  * address, another scheme or a place in the same text. */
 export function fileLocationFromHref(href: string): FileLocation | null {

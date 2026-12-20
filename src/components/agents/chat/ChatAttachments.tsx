@@ -1,9 +1,11 @@
 import { File, ImageIcon, X } from "lucide-react";
+import { useChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { IconButton } from "@/components/ui/icon-button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import type { PresentedMessageFile } from "@/lib/agents/chat/messageImages";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
+import { fileHref } from "@/lib/files/fileLocation";
 import { t } from "@/lib/i18n";
 
 /** One attached file by name, marked as an image or another file, with a way
@@ -117,8 +119,9 @@ export function ChatComposerAttachments<T extends Pick<DroppedFilePayload, "file
 }
 
 /** The files a sent message references that show by name, not as an image:
- * the same chips, quiet, under its thumbnails. Images it sent to a Host stay
- * there, so they are one quiet line first: how many, and where they went. */
+ * the same chips, quiet, under its thumbnails, each opening its file where a
+ * path in the conversation opens (`ChatFileLinks`). Images it sent to a Host
+ * stay there, so they are one quiet line first: how many, and where they went. */
 export function ChatMessageFiles({
 	files,
 	imagesOnHost,
@@ -128,6 +131,7 @@ export function ChatMessageFiles({
 	imagesOnHost?: { host: string; count: number };
 	align: "start" | "end";
 }) {
+	const openerOf = useChatFileLinks();
 	return (
 		<span
 			data-slot="message-files"
@@ -145,7 +149,7 @@ export function ChatMessageFiles({
 				</span>
 			)}
 			{files.map((file) => (
-				<AttachmentChip key={file.path} fileName={file.fileName} />
+				<AttachmentChip key={file.path} fileName={file.fileName} onOpen={openerOf?.(fileHref(file.path)) ?? undefined} />
 			))}
 		</span>
 	);
