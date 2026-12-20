@@ -161,6 +161,7 @@ mod tests {
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
         assert!(catalog.sessions.iter().all(|row| !row.mark_read));
         offer(&mut catalog, true, |box_id| box_id == "this-laptop");

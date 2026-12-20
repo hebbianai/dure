@@ -1,12 +1,7 @@
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import type { ReactNode } from "react";
-import { GitBranch } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
-import { ActivityDot } from "@/components/agents/StatusBits";
-import { ProviderBadge } from "@/components/agents/ProviderLogo";
-import type { Provider } from "@/types";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
 /** 사이드바 공용 프리미티브 — Figma 187-3698 (Sidebar/Project Item 등).
  *  프레젠테이션 전용: 상태·핸들러는 호출 쪽(Sidebar)이 소유한다. */
@@ -236,121 +231,6 @@ export function SectionHeaderRow({
         <div className="flex min-w-0 flex-1 items-center gap-2">{labelContent}</div>
       )}
       {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
-    </div>
-  );
-}
-
-/** 프로젝트 헤더 행 — 폴더 아이콘(12px) + 이름(12px semibold) + 셰브런(12px, 45%) */
-export function ProjectHeaderRow({
-  icon,
-  name,
-  expanded,
-  badge,
-  actions,
-  className,
-  onKeyDown,
-  ...rest
-}: {
-  icon: ReactNode;
-  name: string;
-  expanded: boolean;
-  badge?: ReactNode;
-  actions?: ReactNode;
-  className?: string;
-} & React.HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      className={cn(
-        "group group/label flex cursor-pointer items-center gap-1.5 px-4 pt-3 pb-1.5",
-        className,
-      )}
-      role="button"
-      tabIndex={0}
-      aria-expanded={expanded}
-      onKeyDown={(event) => {
-        onKeyDown?.(event);
-        if (event.defaultPrevented || event.target !== event.currentTarget) return;
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        event.currentTarget.click();
-      }}
-      {...rest}
-    >
-      <span className="flex size-3 shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-3">
-        {icon}
-      </span>
-      <OverflowRevealText className={cn("text-xs leading-4 font-semibold", sidebarLabelTone())} text={name} />
-      <DisclosureChevron
-        open={expanded}
-        className="text-sidebar-foreground opacity-45"
-      />
-      {badge}
-      <span className="ml-auto hidden shrink-0 items-center gap-1 group-hover:flex">{actions}</span>
-    </div>
-  );
-}
-
-/** 에이전트 행 — 1행: 프로바이더 아이콘(16px)+이름(12px medium)+상태 점(5px, 이름 우측),
- *  2행: 브랜치 아이콘(10px)+브랜치명(11px mono). 호버/메뉴 열림 시 우측에 메뉴 슬롯. */
-export function AgentItemRow({
-  provider,
-  name,
-  info,
-  activity,
-  menu,
-  menuOpen,
-  title,
-  className,
-  onKeyDown,
-  ...rest
-}: {
-  provider: Provider;
-  name: string;
-  /** The second line, after its branch glyph. */
-  info: ReactNode;
-  activity: AgentDisplayState;
-  /** 우측 22px 슬롯 (점 세개 메뉴) — group-hover 시 표시 */
-  menu?: ReactNode;
-  menuOpen?: boolean;
-  title?: string;
-  className?: string;
-} & React.HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      className={cn(
-        "group/item flex cursor-pointer items-center gap-2 rounded-md p-2 hover:bg-glass-tint-hover",
-        menuOpen && "bg-glass-tint-selected",
-        className,
-      )}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(event) => {
-        onKeyDown?.(event);
-        if (event.defaultPrevented || event.target !== event.currentTarget) return;
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        event.currentTarget.click();
-      }}
-      {...rest}
-    >
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex items-center gap-1">
-          <ProviderBadge provider={provider} className="size-4 rounded-[6px] border-0" />
-          <OverflowRevealText className="text-xs leading-none font-medium text-sidebar-foreground" text={name} />
-          <ActivityDot activity={activity} className="ml-0.5 size-[5px]" />
-        </div>
-        <div className="flex w-full items-center gap-1">
-          <GitBranch className="size-[10px] shrink-0 text-muted-foreground" />
-          {info}
-        </div>
-      </div>
-      {/* opacity가 아니라 display로 숨김 — 안 보일 때 이름 공간을 뺏지 않게 */}
-      <span
-        className={cn("hidden shrink-0 group-hover/item:block", menuOpen && "block")}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {menu}
-      </span>
     </div>
   );
 }

@@ -64,7 +64,7 @@ async fn send_to(
 }
 
 /// A phone that has a chat open is cut off at once when it is removed, alone or
-/// with all of a server's phones.
+/// with all of a server's phones, and whoever does it waits no longer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_phones_open_watch_ends_at_once() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -110,11 +110,13 @@ async fn a_removed_phones_open_watch_ends_at_once() {
         .expect("cut off")
         .unwrap();
     assert!(!last.is_finished(), "the other one goes on");
-    hub(
+    let off = hub(
         "phone_hub.disable",
         json!({ "schemaVersion": 1, "host": true }),
-    )
-    .await;
+    );
+    tokio::time::timeout(soon, off)
+        .await
+        .expect("it doesn't wait for a quiet watch");
     tokio::time::timeout(soon, last)
         .await
         .expect("cut off")

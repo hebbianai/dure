@@ -505,6 +505,11 @@ pub struct HubCatalog {
     /// older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held_hosts: bool,
+    /// Whether this computer serves what its agents say to the person
+    /// (`personal.rs`, #2824). Absent from an older one, and from one that
+    /// keeps no such messages; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<crate::personal::HubPersonal>,
 }
 
 /// The most boxes a catalog names ([`HubCatalog::boxes`]).
@@ -1236,6 +1241,7 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
             boxes: Vec::new(),
             held_hosts: false,
         }

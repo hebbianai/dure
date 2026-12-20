@@ -12,11 +12,50 @@ import {
 	inspectLocalDirectory,
 } from "@/lib/ipc";
 import { repositoryDisplayName } from "@/lib/spaces/repositoryDisplayName";
+import { repositoryKeyFromOrigin } from "@/lib/spaces/repositoryKey";
 import type { Project } from "@/types";
 
-export interface LocalProjectIdentity {
-	readonly path: string;
+/** What a repository's `origin` says of it. The address itself goes no
+ * further: it can hold a password or token. */
+export interface RepositoryOriginFacts {
 	readonly name: string;
+	/** Null when it names no repository on a host; absent when it could not be
+	 * read, which says nothing about a key known before. */
+	readonly repositoryKey?: string | null;
+}
+
+export interface LocalProjectIdentity extends RepositoryOriginFacts {
+	readonly path: string;
+}
+
+/** The facts of the repository at `path`, from its origin: null for one
+ * without, undefined when the read failed. */
+export function repositoryOriginFacts(
+	path: string,
+	origin: string | null | undefined,
+): RepositoryOriginFacts {
+	return {
+		name: repositoryDisplayName(path, origin ?? undefined),
+		...(origin === undefined
+			? {}
+			: { repositoryKey: origin ? (repositoryKeyFromOrigin(origin) ?? null) : null }),
+	};
+}
+
+/** `project` with the key its origin was read to have, itself when that
+ * changes nothing. */
+export function withRepositoryKey(
+	project: Project,
+	repositoryKey: string | null | undefined,
+): Project {
+	if (
+		repositoryKey === undefined ||
+		repositoryKey === (project.repositoryKey ?? null)
+	) {
+		return project;
+	}
+	const { repositoryKey: _previous, ...rest } = project;
+	return repositoryKey === null ? rest : { ...rest, repositoryKey };
 }
 
 /** 경로의 마지막 이름을 프로젝트 표시 이름으로. */
@@ -40,7 +79,8 @@ export function projectAtPath(
 }
 
 /** Decide identity once against the latest stored list, not a window cache.
- * Preserve chosen names and positive repository observations. */
+ * Preserve chosen names and positive repository observations, and take the
+ * repository key the folder was just read to have. */
 export function planProjectRegistration(
 	projects: Project[],
 	candidate: Project,
@@ -48,10 +88,13 @@ export function planProjectRegistration(
 	const existing = projectAtPath(projects, candidate.path, candidate.sshHostId);
 	if (!existing)
 		return { projects: [...projects, candidate], project: candidate };
-	if (existing.kind !== "local" || existing.isRepo || !candidate.isRepo) {
-		return { projects, project: existing };
-	}
-	const project = { ...existing, isRepo: true };
+	const becomesRepo =
+		existing.kind === "local" && !existing.isRepo && candidate.isRepo;
+	const project = withRepositoryKey(
+		becomesRepo ? { ...existing, isRepo: true } : existing,
+		candidate.repositoryKey,
+	);
+	if (project === existing) return { projects, project: existing };
 	return {
 		projects: projects.map((item) =>
 			item.id === existing.id ? project : item,
@@ -96,26 +139,33 @@ async function canonicalLocalProjectPath(path: string): Promise<string> {
 	return primaryWorktreePath(result.stdout) ?? path;
 }
 
-async function localRepositoryDisplayName(path: string): Promise<string> {
+/** What `git remote get-url` exits with when there is no such remote. */
+const NO_SUCH_REMOTE = 2;
+
+async function localRepositoryOrigin(
+	path: string,
+): Promise<string | null | undefined> {
 	const result = await gitExecLocal(path, [
 		"remote",
 		"get-url",
 		"origin",
 	]).catch(() => undefined);
-	return repositoryDisplayName(
-		path,
-		result?.code === 0 ? result.stdout : undefined,
-	);
+	if (result?.code === 0) return result.stdout;
+	return result?.code === NO_SUCH_REMOTE ? null : undefined;
 }
 
-/** Canonical checkout and display name observed from the same repository. */
+/** Canonical checkout, display name and repository key observed from the same
+ * repository. */
 export async function inspectLocalProjectIdentity(
 	path: string,
 ): Promise<LocalProjectIdentity> {
 	const canonicalPath = await canonicalLocalProjectPath(path);
 	return {
 		path: canonicalPath,
-		name: await localRepositoryDisplayName(canonicalPath),
+		...repositoryOriginFacts(
+			canonicalPath,
+			await localRepositoryOrigin(canonicalPath),
+		),
 	};
 }
 
@@ -131,6 +181,9 @@ export async function inspectLocalProject(path: string): Promise<Project> {
 		path: identity.path,
 		kind: "local",
 		isRepo: status.isRepo,
+		...(status.isRepo && identity.repositoryKey
+			? { repositoryKey: identity.repositoryKey }
+			: {}),
 	};
 }
 

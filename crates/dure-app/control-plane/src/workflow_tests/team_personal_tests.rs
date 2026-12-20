@@ -57,7 +57,7 @@ pub(super) async fn command(
     request(state, "team.personal_command", body).await
 }
 
-async fn query(
+pub(super) async fn query(
     state: &ServiceState,
     agent: Option<&str>,
     query: &Query,
@@ -131,7 +131,7 @@ pub(super) fn post(conversation: &ResourceId, body: &str, id: &str) -> Command {
     }
 }
 
-fn latest(conversation: &ResourceId) -> Query {
+pub(super) fn latest(conversation: &ResourceId) -> Query {
     Query::Timeline {
         conversation: conversation.clone(),
         range: Range::Latest,
@@ -150,6 +150,9 @@ async fn the_personal_workspace_is_off_until_its_person_turns_it_on() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let unhosted = request(&state, "team.status", json!({ "schemaVersion": 1 })).await;
     assert_eq!(refused(unhosted), "team_not_hosted");
+    // A request nobody can read is told apart, also by a backend that doesn't host.
+    let unread = request(&state, "team.personal_query", json!({ "schemaVersion": 2 })).await;
+    assert_eq!(refused(unread), "team_request_invalid");
     state.phone_hub.host(Weak::new()).await.unwrap();
     let off = status(&state).await;
     assert_eq!(off["personal"]["on"], false, "{off}");

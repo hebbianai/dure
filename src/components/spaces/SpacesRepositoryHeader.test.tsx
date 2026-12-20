@@ -28,6 +28,7 @@ vi.mock("@/lib/agents/resourceLifecycle", () => ({
 
 import { SpacesRepositoryHeader } from "@/components/spaces/SpacesRepositoryHeader";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import type { Project, SshHostConfig } from "@/types";
 
@@ -275,6 +276,111 @@ describe("SpacesRepositoryHeader project menu", () => {
 		expect(
 			await screen.findByRole("menuitem", { name: /핀 해제/ }),
 		).toBeTruthy();
+	});
+
+	it("a repository on two computers asks which one, and has one pin", async () => {
+		const copy = {
+			repositoryKey: "git.example.com/owner/dure",
+			isRepo: true,
+			name: "Dure",
+		};
+		const projects: Project[] = [
+			{ ...PROJECT, ...copy },
+			{ ...copy, id: "p2", path: "/srv/dure", kind: "ssh", sshHostId: "h1" },
+		];
+		const onAddRepositoryAgent = vi.fn(async () => {});
+		useStore.setState({ projects, pinnedProjects: ["p2"] });
+		render(
+			<SpacesRepositoryHeader
+				group={{ key: "p1", label: "Dure", projectId: "p1", spaces: [] }}
+				headingId="repo-heading"
+				level="group"
+				desktopId="d1"
+				collapsed={false}
+				onToggleCollapsed={vi.fn()}
+				projects={projects}
+				sshHosts={[
+					{
+						id: "h1",
+						name: "Build server",
+						host: "build.example.com",
+						port: 22,
+						user: "dev",
+						auth: "auto",
+					},
+				]}
+				onAddRepositoryTerminal={vi.fn()}
+				onAddRepositoryAgent={onAddRepositoryAgent}
+				onAddRepositoryAgentWithOptions={vi.fn()}
+			/>,
+		);
+		// No button starts anything before the computer is chosen.
+		expect(screen.queryByRole("button", { name: /Claude/ })).toBeNull();
+		expect(screen.queryByText("SSH")).toBeNull();
+		fireEvent.keyDown(
+			screen.getByRole("button", {
+				name: t("spaces.repository.addTo", { name: "Dure" }),
+			}),
+			{ key: "Enter" },
+		);
+		const server = await screen.findByRole("menuitem", { name: /Build server/ });
+		expect(server.textContent).toContain("/srv/dure");
+		fireEvent.keyDown(server, { key: "ArrowRight" });
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Claude/ }));
+		expect(onAddRepositoryAgent).toHaveBeenCalledWith(
+			"d1",
+			expect.objectContaining({ projectId: "p2", hostId: "h1" }),
+			"claude",
+		);
+
+		fireEvent.contextMenu(screen.getByText("Dure"));
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: t("spaces.locations.unpin") }),
+		);
+		expect(useStore.getState().pinnedProjects).toEqual([]);
+		// Every copy is pinned, so removing one leaves the repository pinned.
+		fireEvent.contextMenu(screen.getByText("Dure"));
+		fireEvent.click(
+			await screen.findByRole("menuitem", {
+				name: t("spaces.locations.pinToTop"),
+			}),
+		);
+		expect(useStore.getState().pinnedProjects).toEqual(["p1", "p2"]);
+		fireEvent.contextMenu(screen.getByText("Dure"));
+		const here = await screen.findByRole("menuitem", {
+			name: new RegExp(t("common.backend.thisComputer")),
+		});
+		fireEvent.keyDown(here, { key: "ArrowRight" });
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: t("spaces.locations.remove") }),
+		);
+		expect(removal.plan).toHaveBeenCalledWith("p1");
+		useStore.setState({ projects: [] });
+	});
+
+	it("says whose repository it is while another has its name", () => {
+		renderHeader(
+			"p1",
+			{
+				...PROJECT,
+				id: "p2",
+				path: "/srv/repo",
+				kind: "ssh",
+				sshHostId: "h1",
+			},
+			[
+				{
+					id: "h1",
+					name: "build-server",
+					host: "build.example.com",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
+		);
+		expect(screen.getByRole("heading", { name: "Dure · repo" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Dure · repo" })).toBeTruthy();
 	});
 
 	it("a registered project in the unopened queue (quickAdd off) has no menu", () => {

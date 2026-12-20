@@ -31,6 +31,9 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
+import { t } from "@/lib/i18n";
+import { projectIndexFor } from "@/lib/spaces/projectIndex";
+import { repositoryNameHint } from "@/lib/spaces/repositoryNameHint";
 import { type WorkViewList, workViewList } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
@@ -59,6 +62,8 @@ export type WorkShellEntry = {
 	readonly projectId?: string;
 	readonly projectName?: string;
 	readonly spaceName?: string;
+	/** The server it is on, as its Spaces row names it. */
+	readonly computer?: string;
 };
 
 export interface WorkView {
@@ -99,11 +104,12 @@ function shellEntries(
 			runsProvider,
 			...(row.activityAt === undefined ? {} : { activityAt: row.activityAt }),
 			...(row.needsPerson ? { needsPerson: row.needsPerson } : {}),
-			...(row.projectId ? { projectId: row.projectId } : {}),
+			...(row.repositoryId ? { projectId: row.repositoryId } : {}),
 			...(row.projectId && row.projectName
 				? { projectName: row.projectName }
 				: {}),
 			...(row.desktopName ? { spaceName: row.desktopName } : {}),
+			...(row.computer ? { computer: row.computer } : {}),
 		});
 	}
 	return [...entries.values()];
@@ -123,6 +129,9 @@ export function workShellRowFacts(
 		...(shell.needsPerson ? { needsPerson: { reason: shell.needsPerson } } : {}),
 		...(shell.projectName ? { projectName: shell.projectName } : {}),
 		...(shell.spaceName ? { spaceName: shell.spaceName } : {}),
+		...(shell.computer
+			? { location: t("agents.row.runsOn", { location: shell.computer }) }
+			: {}),
 		...(managed ? { managed } : {}),
 	};
 }
@@ -140,6 +149,7 @@ export function useWorkShell(key: string): WorkShellEntry | undefined {
 export function useWorkView(): WorkView {
 	const agents = useStore((state) => state.agents);
 	const projects = useStore((state) => state.projects);
+	const sshHosts = useStore((state) => state.sshHosts);
 	const relations = useAgentRelations();
 	const dayStart = useLocalDayTick();
 	const nextUp = useNextUp(dayStart);
@@ -231,7 +241,7 @@ export function useWorkView(): WorkView {
 			workViewList({
 				agents: agents.map((agent) => ({
 					key: agent.id,
-					projectId: agent.projectId,
+					projectId: projectIndexFor(projects).repositoryId(agent.projectId),
 				})),
 				shells,
 				relations,
@@ -239,11 +249,15 @@ export function useWorkView(): WorkView {
 				resultsToday: nextUp.results.map((entry) => entry.agentId),
 				ended,
 				idle,
-				projects,
+				projects: projects.map(({ id, name }) => ({
+					id,
+					name,
+					hint: repositoryNameHint(id, projects, sshHosts),
+				})),
 				depth,
 				grouping,
 			}),
-		[agents, shells, relations, nextUp, ended, idle, projects, depth, grouping],
+		[agents, shells, relations, nextUp, ended, idle, projects, sshHosts, depth, grouping],
 	);
 	return useMemo(
 		() => ({

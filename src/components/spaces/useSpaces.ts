@@ -22,6 +22,7 @@ import {
 	conversationTitle,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
+import { pathLastFolders } from "@/lib/files/paths";
 import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
@@ -267,6 +268,8 @@ export function useSpaces() {
 				? projectIndex.byId.get(agent.projectId)
 				: undefined;
 			const repositoryProject = space.kind === "agent" ? agentProject : project;
+			const repository =
+				repositoryProject && projectIndex.copiesOf(repositoryProject.id)[0];
 			const hostId =
 				space.hostId ??
 				(agent && REMOTE_SESSION_KINDS.has(agent.sessionKind)
@@ -278,16 +281,21 @@ export function useSpaces() {
 			// Where the pane sits inside its repository. The repository heading
 			// already names the folder, so the root is "" (nothing to add), a
 			// worktree or subfolder is its path below the root, and a cwd outside
-			// every registered repository keeps its last two segments.
+			// every registered repository keeps its last two segments. With
+			// another copy on the same computer the heading names neither folder,
+			// so the path starts with those two segments of its own.
 			const relativePath = project
-				? cwd === project.path
-					? ""
-					: cwd.startsWith(`${project.path}/`)
-						? cwd
-								.slice(project.path.length + 1)
-								.replace(/^\.worktrees\//, "worktree/")
-						: cwd.split("/").filter(Boolean).slice(-2).join("/")
-				: cwd.split("/").filter(Boolean).slice(-2).join("/");
+				? [
+						projectIndex.besideAnotherCopy(project.id)
+							? pathLastFolders(project.path)
+							: "",
+						cwd
+							.slice(project.path.length + 1)
+							.replace(/^\.worktrees\//, "worktree/"),
+					]
+						.filter(Boolean)
+						.join("/")
+				: pathLastFolders(cwd);
 			const runtimeTitle = agent
 				? (conversationTitle(agent.id) ??
 					observedTitle(sessionTitle[sessionId], agent.conversationId))
@@ -397,7 +405,16 @@ export function useSpaces() {
 				),
 				/** 시안의 프로젝트 그룹 머리행에 쓰는 소속 프로젝트 */
 				projectId: repositoryProject?.id,
-				projectName: repositoryProject?.name ?? hostLabel,
+				repositoryId: repository?.id,
+				projectName: repository?.name ?? hostLabel,
+				/** The server's name, where the repository's heading stands for
+				 *  copies on several computers. */
+				computer:
+					hostId &&
+					repositoryProject &&
+					projectIndex.onSeveralComputers(repositoryProject.id)
+						? hostLabel
+						: undefined,
 				relativePath,
 				branch: agent?.branch,
 				hostLabel,

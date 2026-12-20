@@ -613,7 +613,7 @@ describe("push-gate-scope", () => {
     expect(
       classifyChangedPaths([
         "scripts/lib/disk-space.mjs",
-        "scripts/runner-disk-maintenance.mjs",
+        "scripts/run-with-build-storage.mjs",
       ]),
     ).toEqual(["script-tests"]);
     expect(

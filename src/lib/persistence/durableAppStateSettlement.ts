@@ -31,11 +31,6 @@ export async function settleDurableAppState(
 					removed.agentIds,
 					removed.sessionIds,
 				),
-				detected: Object.fromEntries(
-					Object.entries(state.detected).filter(
-						([projectId]) => !removed.projectIds.has(projectId),
-					),
-				),
 			})),
 	});
 }

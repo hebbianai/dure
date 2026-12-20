@@ -1991,6 +1991,7 @@ const PACE: WatchPace = WatchPace {
 fn watch(backend: &Arc<Scripted>, phone: &mut Phone, pace: WatchPace) {
     serve_watch(
         phone,
+        None,
         Some(&chats(backend)),
         BoxRoute::Local,
         "agent-1",
@@ -2066,6 +2067,7 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
         let mut phone = Phone::staying();
         serve_watch(
             &mut phone,
+            None,
             chats.map(|chats| chats as &dyn AgentChatSink),
             route,
             agent_id,

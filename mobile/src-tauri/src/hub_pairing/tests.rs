@@ -193,6 +193,7 @@ fn empty_catalog() -> HubCatalog {
         unreachable: Vec::new(),
         ssh_key_asks: Vec::new(),
         ssh_key_answer: false,
+        personal: None,
     }
 }
 
