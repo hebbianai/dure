@@ -199,3 +199,44 @@ export function readMainCaches({ cwd, head, lastRun, repository, api }) {
     }
   });
 }
+
+/** The copies of main's caches that a newer copy of the same cache replaced. A
+ * key ends in its hashes, and what comes before them names the cache: its job
+ * and its system. Runs restore the newest copy, so nothing reads the others. */
+export function replacedCopies(caches) {
+  const newest = new Set();
+  return caches
+    .toSorted((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+    .filter(({ key }) => {
+      const cache = key.replace(/(-[0-9a-f]{8,64})+$/, "");
+      return newest.has(cache) || !newest.add(cache);
+    });
+}
+
+/** Removes the replaced copies through `remove(id)`, so that they don't push the
+ * ones in use out of GitHub's room for a repository's caches. Returns the step
+ * summary and how many copies could not be removed; one failure does not stop
+ * the others. */
+export function removeReplacedCopies({ api, remove, repository }) {
+  // Newest first: a copy beyond the first page is older than every one on it.
+  const caches = api(
+    `repos/${repository}/actions/caches?ref=${encodeURIComponent("refs/heads/main")}&sort=created_at&direction=desc&per_page=100`,
+  )?.actions_caches;
+  if (!Array.isArray(caches)) throw new Error("main_cache_listing_invalid");
+  const gigabytes = (copies) => `${(copies.reduce((total, { size_in_bytes: size }) => total + size, 0) / 1e9).toFixed(2)} GB`;
+  const lines = ["### Main's caches", ""];
+  const removed = new Set();
+  const replaced = replacedCopies(caches);
+  for (const copy of replaced) {
+    try {
+      remove(copy.id);
+      removed.add(copy);
+      lines.push(`- Removed \`${copy.key}\` (${gigabytes([copy])}): a newer copy replaced it.`);
+    } catch (error) {
+      lines.push(`- Could not remove \`${copy.key}\`: ${error.message}`);
+    }
+  }
+  const kept = caches.filter((copy) => !removed.has(copy));
+  lines.push(`${removed.size > 0 ? "\n" : ""}Main keeps ${kept.length} copies, ${gigabytes(kept)}.`);
+  return { summary: `${lines.join("\n")}\n`, failures: replaced.length - removed.size };
+}

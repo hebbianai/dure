@@ -13,6 +13,8 @@ import {
   externalLockEntries,
   hashedCacheStale,
   readMainCaches,
+  removeReplacedCopies,
+  replacedCopies,
   rustCacheKey,
   rustCacheStale,
   rustInputsChanged,
@@ -394,4 +396,77 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
   expect(read({ head: setting, lastRun: setting, broken: "v0-rust-hub-protocol-" })["hub-protocol"]).toBe(
     "true: main_cache_listing_invalid: hub-protocol",
   );
+});
+
+// main's caches on 2026-12-20, when six of them were older copies of another.
+const copies = [
+  ["2026-12-20T03:03:14.273473Z", 503, "v0-rust-windows-check-windows-2025-Windows_NT-x64-f2435387-a1dd9cfd"],
+  ["2026-12-19T09:26:59.174125Z", 533, "v0-rust-hmux-Darwin-arm64-33d7b076-92191774"],
+  ["2026-12-19T09:13:08.382292Z", 862, "v0-rust-linux-lints-Linux-x64-ecf7c4e2-8c5626ac"],
+  ["2026-12-19T09:12:39.380935Z", 107, "hmux-ghostty-vt-proof-aarch64-apple-darwin-macOS-ARM64-cea009126aa003c1cf11"],
+  ["2026-12-19T06:26:36.152914Z", 533, "v0-rust-hmux-Darwin-arm64-33d7b076-a7537264", "replaced"],
+  ["2026-12-19T06:12:12.793545Z", 107, "hmux-ghostty-vt-proof-aarch64-apple-darwin-macOS-ARM64-79e8562863af4b4a77b6", "replaced"],
+  ["2026-12-19T06:00:26.992757Z", 860, "v0-rust-linux-lints-Linux-x64-ecf7c4e2-fd17b575", "replaced"],
+  ["2026-12-19T03:19:27.922455Z", 498, "v0-rust-windows-check-windows-2025-Windows_NT-x64-f2435387-75c4903d", "replaced"],
+  ["2026-12-17T08:09:28.482090Z", 214, "hmux-runtime-build-macOS-ARM64-0955f49e963107a87df2"],
+  ["2026-12-17T07:44:52.665322Z", 847, "v0-rust-linux-lints-Linux-x64-ecf7c4e2-ad72af77", "replaced"],
+  ["2026-12-15T22:21:45.569383Z", 1922, "v0-rust-desktop-Darwin-arm64-33d7b076-fbd64e7d"],
+  ["2026-12-15T22:06:58.757947Z", 620, "v0-rust-app-Linux-x64-ecf7c4e2-e3b8ba9b"],
+  ["2026-12-15T08:04:30.547752Z", 595, "v0-rust-mobile-rust-macos-15-Darwin-arm64-33d7b076-dbb05bfe"],
+  ["2026-12-15T08:04:27.150230Z", 1254, "v0-rust-mobile-rust-ubuntu-24.04-Linux-x64-ecf7c4e2-dbb05bfe"],
+  ["2026-12-15T02:52:41.596385Z", 145, "v0-rust-hub-protocol-macos-15-Darwin-arm64-33d7b076-4a5fbbd1"],
+  ["2026-12-15T02:42:28.261968Z", 148, "v0-rust-hub-protocol-windows-2025-Windows_NT-x64-f2435387-4a5fbbd1"],
+  ["2026-12-15T02:42:06.775864Z", 177, "v0-rust-hub-protocol-ubuntu-24.04-Linux-x64-ecf7c4e2-4a5fbbd1"],
+  ["2026-12-15T01:01:15.687641Z", 502, "v0-rust-hmux-Darwin-arm64-33d7b076-67bb3a6f", "replaced"],
+  ["2026-12-14T20:06:00.104540Z", 135, "hmux-ghostty-vt-provenance-v2-macOS-ARM64"],
+  ["2026-12-12T16:00:36.379845Z", 84, "v0-rust-relay-Linux-x64-ecf7c4e2-15c7fde4"],
+  ["2026-12-08T18:09:59.105272Z", 4, "zsh-packages-ubuntu-24.04-X64"],
+].map(([created_at, megabytes, key, replaced], id) => ({ id, key, created_at, size_in_bytes: megabytes * 1e6, replaced: Boolean(replaced) }));
+
+test("a copy of one of main's caches is replaced once a newer one of the same job and system exists", () => {
+  const expected = copies.filter((copy) => copy.replaced).map((copy) => copy.key);
+  expect(expected).toHaveLength(6);
+  expect(replacedCopies(copies).map((copy) => copy.key)).toEqual(expected);
+  // Whatever order they are listed in, the newest copy stays.
+  expect(replacedCopies(copies.toReversed()).map((copy) => copy.key)).toEqual(expected);
+  expect(replacedCopies(copies.filter((copy) => !copy.replaced))).toEqual([]);
+  // A new toolchain changes the first of a Rust key's two hashes.
+  const [older, newer] = ["ecf7c4e2", "0badc0de"].map((toolchain, day) => ({
+    key: `v0-rust-relay-Linux-x64-${toolchain}-15c7fde4`,
+    created_at: `2026-12-1${day}T00:00:00Z`,
+  }));
+  expect(replacedCopies([older, newer])).toEqual([older]);
+});
+
+test("removes main's replaced copies, says what main keeps, and goes on after a failure", () => {
+  const trim = (caches, refused = []) => {
+    const routes = [];
+    const removed = [];
+    const result = removeReplacedCopies({
+      repository: "hebbianai/dure",
+      api: (route) => {
+        routes.push(route);
+        return { actions_caches: caches };
+      },
+      remove: (id) => {
+        if (refused.includes(id)) throw new Error("HTTP 502");
+        removed.push(id);
+      },
+    });
+    return { ...result, routes, removed };
+  };
+  const all = trim(copies);
+  // Only main's copies: a pull request's are its own.
+  expect(all.routes).toEqual(["repos/hebbianai/dure/actions/caches?ref=refs%2Fheads%2Fmain&sort=created_at&direction=desc&per_page=100"]);
+  expect(all.removed).toEqual(copies.filter((copy) => copy.replaced).map((copy) => copy.id));
+  expect(all.failures).toBe(0);
+  expect(all.summary).toContain("Main keeps 15 copies, 7.30 GB.");
+  const [first] = all.removed;
+  const one = trim(copies, [first]);
+  expect(one.removed).toEqual(all.removed.slice(1));
+  expect(one.failures).toBe(1);
+  expect(one.summary).toContain(`Could not remove \`${copies[first].key}\`: HTTP 502`);
+  expect(one.summary).toContain("Main keeps 16 copies, 7.84 GB.");
+  expect(trim(copies.slice(0, 4))).toMatchObject({ removed: [], failures: 0 });
+  expect(() => trim(undefined)).toThrow("main_cache_listing_invalid");
 });
