@@ -208,6 +208,98 @@ pub(crate) fn rows_of(table: &str, columns: &[String]) -> String {
     format!("SELECT {} FROM {}", values.join(", "), quoted(table))
 }
 
+/// The text a value as SQLite quotes it holds, or `None` for one that isn't
+/// text (`NULL`, a number, a blob).
+pub(crate) fn text(quoted: &str) -> Option<String> {
+    let inner = quoted.strip_prefix('\'')?.strip_suffix('\'')?;
+    Some(inner.replace("''", "'"))
+}
+
+/// Reads a column's text as the type this build reads it with, or says why
+/// it can't.
+pub(crate) type Read = fn(&str) -> Result<(), String>;
+
+/// Reads JSON text as `T`.
+pub(crate) fn read<T: serde::de::DeserializeOwned>(text: &str) -> Result<(), String> {
+    serde_json::from_str::<T>(text)
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// Reads a name, a value that is one of a few kept as its bare text, as `T`.
+pub(crate) fn read_name<T: serde::de::DeserializeOwned>(text: &str) -> Result<(), String> {
+    serde_json::from_value::<T>(serde_json::Value::String(text.into()))
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// How this build reads a store's columns that hold JSON or names.
+pub(crate) struct StoredReads {
+    /// Each such column, `table.column`, with what reads it.
+    pub(crate) reads: &'static [(&'static str, Read)],
+    /// JSON columns this build reads no type from.
+    pub(crate) kept: &'static [&'static str],
+    /// How the store ends the name of a column holding JSON, if it does.
+    pub(crate) ending: Option<&'static str>,
+}
+
+impl StoredReads {
+    /// What a store holds that this build can't read: each value of a
+    /// listed column that its read refuses, and each column that isn't
+    /// listed but holds JSON: one named with `ending`, or one holding a JSON
+    /// object or array in some row.
+    pub(crate) fn unreadable(&self, tables: &Tables) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for (name, table) in tables {
+            for (at, column) in table.columns.iter().enumerate() {
+                let qualified = format!("{name}.{column}");
+                let values: Vec<String> =
+                    table.rows.iter().filter_map(|row| text(&row[at])).collect();
+                if let Some((_, read)) = self.reads.iter().find(|(listed, _)| *listed == qualified)
+                {
+                    wrong.extend(values.iter().filter_map(|value| {
+                        let error = read(value).err()?;
+                        Some(format!(
+                            "{qualified} holds what this build can't read: {error}"
+                        ))
+                    }));
+                    continue;
+                }
+                let named = self.ending.is_some_and(|ending| column.ends_with(ending));
+                let json = values.iter().any(|value| is_object_or_array(value));
+                if !self.kept.contains(&qualified.as_str()) && (named || json) {
+                    wrong.push(format!(
+                        "{qualified} holds JSON, and no type it is read with is listed"
+                    ));
+                }
+            }
+        }
+        wrong
+    }
+
+    /// What is listed (`table.column`) that `tables` don't have.
+    pub(crate) fn unlisted(&self, tables: &Tables) -> Vec<&'static str> {
+        let has = |name: &str| {
+            name.split_once('.').is_some_and(|(table, column)| {
+                tables
+                    .get(table)
+                    .is_some_and(|table| table.columns.iter().any(|held| held == column))
+            })
+        };
+        let listed = self.reads.iter().map(|(name, _)| *name);
+        let listed = listed.chain(self.kept.iter().copied());
+        listed.filter(|name| !has(name)).collect()
+    }
+}
+
+/// Whether `text` is a JSON object or array.
+fn is_object_or_array(text: &str) -> bool {
+    matches!(
+        serde_json::from_str::<serde_json::Value>(text),
+        Ok(serde_json::Value::Object(_) | serde_json::Value::Array(_))
+    )
+}
+
 /// What the step to `version` says it did that the store right `after` it
 /// doesn't show: a table or column it drops that is still there, or a
 /// column it sets that isn't.
@@ -468,6 +560,7 @@ fn said_once(found: Vec<(u32, Vec<String>)>) -> Vec<String> {
     for (version, differences) in found {
         for difference in differences {
             match said.iter_mut().find(|(text, _)| *text == difference) {
+                Some((_, versions)) if versions.last() == Some(&version) => {}
                 Some((_, versions)) => versions.push(version),
                 None => said.push((difference, vec![version])),
             }
@@ -524,9 +617,84 @@ mod tests {
         INSERT INTO marks (id) VALUES (1);\n";
 
     #[test]
+    fn what_a_listed_read_refuses_or_no_read_is_listed_for_is_named() {
+        let row = |values: &[&str]| values.iter().map(|value| value.to_string()).collect();
+        let tables = tables(&[(
+            "runs",
+            Table {
+                columns: ["plan", "tags", "note", "sent", "state", "step_json"]
+                    .map(String::from)
+                    .to_vec(),
+                defaults: vec!["NULL".into(); 6],
+                rows: vec![
+                    row(&[
+                        "'{\"steps\":1}'",
+                        "'[\"a\"]'",
+                        "'plain'",
+                        "'{}'",
+                        "'new'",
+                        "'x'",
+                    ]),
+                    row(&[
+                        "'{\"steps\":\"one\"}'",
+                        "NULL",
+                        "'{x'",
+                        "'{}'",
+                        "'gone'",
+                        "NULL",
+                    ]),
+                ],
+            },
+        )]);
+        #[derive(serde::Deserialize)]
+        struct Plan {
+            #[allow(dead_code)]
+            steps: u32,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum State {
+            New,
+        }
+        let stored = StoredReads {
+            reads: &[
+                ("runs.plan", read::<Plan>),
+                ("runs.state", read_name::<State>),
+            ],
+            kept: &["runs.sent", "runs.gone"],
+            ending: Some("_json"),
+        };
+        let wrong = stored.unreadable(&tables);
+        assert_eq!(wrong.len(), 4, "{wrong:?}");
+        assert!(wrong[0].starts_with("runs.plan holds what this build can't read: invalid type"));
+        assert_eq!(
+            wrong[1],
+            "runs.tags holds JSON, and no type it is read with is listed"
+        );
+        assert!(
+            wrong[2]
+                .starts_with("runs.state holds what this build can't read: unknown variant `gone`")
+        );
+        assert_eq!(
+            wrong[3], "runs.step_json holds JSON, and no type it is read with is listed",
+            "named as JSON, whatever its sample holds"
+        );
+        assert_eq!(stored.unlisted(&tables), ["runs.gone"]);
+    }
+
+    #[test]
+    fn text_is_what_a_quoted_value_holds() {
+        assert_eq!(text("'it''s'").as_deref(), Some("it's"));
+        assert_eq!(text("''").as_deref(), Some(""));
+        assert_eq!(text("NULL"), None);
+        assert_eq!(text("12"), None);
+        assert_eq!(text("X'00'"), None);
+    }
+
+    #[test]
     fn a_difference_is_said_once_with_the_versions_it_came_from() {
         let found = vec![
-            (3, vec!["late".to_string()]),
+            (3, vec!["late".to_string(), "late".to_string()]),
             (1, vec!["gone".to_string(), "late".to_string()]),
             (2, vec!["late".to_string()]),
             (7, vec!["late".to_string()]),

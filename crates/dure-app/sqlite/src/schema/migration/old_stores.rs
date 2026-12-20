@@ -32,6 +32,7 @@ use crate::schema::execute_statements;
 
 #[path = "../../../tests/support/store_rows.rs"]
 mod store_rows;
+mod stored_json;
 
 use store_rows::{Rows, Samples, Table, Tables};
 
@@ -233,6 +234,7 @@ async fn opened(rows: &Rows, path: &Path, version: u32) -> Said {
         tables.remove("store_metadata");
     }
     let mut wrong = store_rows::differences(rows, version, &before, &after);
+    wrong.extend(stored_json::STORED.unreadable(&after));
     let reached: i64 = sqlx::query_scalar("SELECT schema_version FROM store_metadata")
         .fetch_one(&mut *connection)
         .await
@@ -510,5 +512,23 @@ fn a_check_heard_one_way_only_is_a_branch_no_store_took() {
                     .to_string()
             ]
         )]
+    );
+}
+
+#[tokio::test]
+async fn every_column_stored_json_lists_is_one_the_store_has() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(directory.path().join("domain.sqlite"))
+        .await
+        .unwrap();
+    let mut connection = store.pool.acquire().await.unwrap();
+    let tables = tables(&mut connection).await;
+    drop(connection);
+    store.close().await;
+    let unlisted = stored_json::STORED.unlisted(&tables);
+    assert_eq!(
+        unlisted,
+        [] as [&str; 0],
+        "stored_json.rs lists columns the store doesn't have"
     );
 }
