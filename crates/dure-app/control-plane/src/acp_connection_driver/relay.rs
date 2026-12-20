@@ -165,7 +165,11 @@ impl AcpRelay {
                 self.initialized = Some(answer.clone());
             }
             RouteKind::Initialize => {}
-            RouteKind::Prompt(key) => self.prompts.answer(key, answer.clone()),
+            // The turn has ended, and with it what the agent asked during it.
+            RouteKind::Prompt(key) => {
+                self.prompts.answer(key, answer.clone());
+                self.open.clear();
+            }
         }
         if route.connection != self.connection {
             return Vec::new();
@@ -180,8 +184,12 @@ impl AcpRelay {
         if let Some(answer) = &self.initialized {
             return vec![Output::Client(answered(id, answer))];
         }
-        if self.adopt(&id, &RouteKind::Initialize) {
-            return Vec::new();
+        if let Some(outputs) = self.adopt(
+            &id,
+            &RouteKind::Initialize,
+            "ACP initialize is still pending",
+        ) {
+            return outputs;
         }
         self.forward(id, "initialize", params, RouteKind::Initialize)
     }
@@ -206,23 +214,30 @@ impl AcpRelay {
                 }
                 outputs
             }
-            Admission::Pending if self.adopt(&id, &RouteKind::Prompt(key.clone())) => Vec::new(),
-            Admission::Pending => vec![refusal(id, "ACP prompt acceptance is still pending")],
+            Admission::Pending => {
+                let pending = "ACP prompt acceptance is still pending";
+                self.adopt(&id, &RouteKind::Prompt(key), pending)
+                    .unwrap_or_else(|| vec![refusal(id, pending)])
+            }
             Admission::Answered(answer) => vec![Output::Client(answered(id, &answer))],
             Admission::Conflict => vec![refusal(id, "ACP prompt identity conflict")],
             Admission::Busy => vec![refusal(id, "ACP prompt admission unavailable")],
         }
     }
 
-    /// Hands the answer the agent still owes for `kind` to the request `id`
-    /// of this connection, as after a reconnect; false if it owes none.
-    fn adopt(&mut self, id: &Value, kind: &RouteKind) -> bool {
-        let Some(route) = self.routes.values_mut().find(|route| route.kind == *kind) else {
-            return false;
-        };
-        route.connection = self.connection;
+    /// Hands the answer the agent still owes an earlier connection for
+    /// `kind` to the request `id` of this one, as a retry after a reconnect.
+    /// A retry on the same connection is refused as `pending`, so its first
+    /// request keeps the answer. `None` if the agent owes no such answer.
+    fn adopt(&mut self, id: &Value, kind: &RouteKind, pending: &str) -> Option<Vec<Output>> {
+        let connection = self.connection;
+        let route = self.routes.values_mut().find(|route| route.kind == *kind)?;
+        if route.connection == connection {
+            return Some(vec![refusal(id.clone(), pending)]);
+        }
+        route.connection = connection;
         route.id = id.clone();
-        true
+        Some(Vec::new())
     }
 
     /// What became of the prompt with a client message ID: never sent,

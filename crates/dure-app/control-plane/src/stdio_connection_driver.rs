@@ -90,8 +90,9 @@ pub(crate) async fn run(
         .take()
         .ok_or_else(|| format!("{agent} stdout missing"))?;
     let listener = crate::private_driver_socket::bind_endpoint(&endpoint)?;
-    // An agent that writes while it reads is read meanwhile. One that reads
-    // nothing for 30 seconds is stuck.
+    // The agent's input is written apart from this loop, so an agent that
+    // writes while it reads is read meanwhile. One that leaves a write unread
+    // for 30 seconds, or 256 messages queued, is stuck.
     let (queue, mut queued) = mpsc::channel::<Vec<u8>>(MAX_QUEUED);
     let mut writer = tokio::spawn(async move {
         while let Some(bytes) = queued.recv().await {
@@ -180,9 +181,10 @@ async fn deliver(
             Output::Agent(message) => {
                 let mut bytes = serde_json::to_vec(&message)?;
                 bytes.push(b'\n');
-                queue
-                    .try_send(bytes)
-                    .map_err(|_| "the agent is not reading its input")?;
+                queue.try_send(bytes).map_err(|error| match error {
+                    mpsc::error::TrySendError::Full(_) => "the agent is not reading its input",
+                    mpsc::error::TrySendError::Closed(_) => "the agent's input closed",
+                })?;
             }
             Output::Client(message) => {
                 send(socket, Message::Text(message.to_string().into())).await;

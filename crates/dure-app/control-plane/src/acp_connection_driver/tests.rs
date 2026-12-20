@@ -74,6 +74,11 @@ fn a_prompt_reaches_the_agent_once_without_its_client_message_id() {
         json!({"sessionId": "s", "prompt": [{"type": "text", "text": "hello"}]})
     );
     assert_eq!(status(&mut relay, "m1"), json!({"status": "pending"}));
+    // The same connection's first request keeps the answer.
+    assert_eq!(
+        refused(relay.on_client(prompt(2, "m1", "hello"))),
+        "ACP prompt acceptance is still pending"
+    );
     assert_eq!(
         refused(relay.on_client(prompt(3, "m2", "another"))),
         "ACP prompt admission unavailable"
@@ -166,6 +171,10 @@ fn the_agent_is_initialized_once_and_every_later_connection_reads_its_answer() {
     let mut relay = connected();
     let params = json!({"protocolVersion": 1, "clientCapabilities": {}});
     let sent = agent(relay.on_client(json!({"id": 1, "method": "initialize", "params": params})));
+    assert_eq!(
+        refused(relay.on_client(json!({"id": 9, "method": "initialize", "params": params}))),
+        "ACP initialize is still pending"
+    );
     relay.connect();
     // A second connection takes over the answer the agent owes.
     none(relay.on_client(json!({"id": 2, "method": "initialize", "params": params})));
@@ -224,6 +233,21 @@ fn an_agent_request_stays_open_until_a_client_answers_it() {
         json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": "q"}});
     assert_eq!(client(relay.on_agent(cancel.clone())), cancel);
     assert_eq!(open(&mut relay), json!([]));
+}
+
+#[test]
+fn what_the_agent_asked_during_a_turn_ends_with_the_turn() {
+    let mut relay = connected();
+    agent(relay.on_client(prompt(1, "m1", "hello")));
+    client(relay.on_agent(
+        json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": {}}),
+    ));
+    // The agent gave the request up without withdrawing it.
+    client(relay.on_agent(
+        json!({"jsonrpc": "2.0", "id": "dure-1", "result": {"stopReason": "cancelled"}}),
+    ));
+    assert_eq!(open(&mut relay), json!([]));
+    none(relay.on_client(json!({"id": 7, "result": {}})));
 }
 
 #[test]
