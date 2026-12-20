@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
 	readAgentHostBuilds,
+	readAgentHostBuildsAtPass,
 	useAgentHostBuildStore,
 } from "@/lib/agents/agentHostBuildRead";
 import {
@@ -56,7 +57,7 @@ function useAgentUpdateReleases(): Readonly<Record<string, string>> {
 /** Asks each backend again which Dure its agents' Hosts run, at the moments
  * a read may start: once its release is known and each time it changes, when
  * the list opens, and at the backend watch's next pass after a read that
- * failed. The main window runs this once. */
+ * failed or left an agent unprobed. The main window runs this once. */
 export function useAgentHostBuildReads(): void {
 	const releases = useAgentUpdateReleases();
 	const pass = useBackendCompatibilityStore((state) => state.profiles);
@@ -64,16 +65,10 @@ export function useAgentHostBuildReads(): void {
 		subscribeAgentUpdateRun,
 		() => getAgentUpdateRun().dialogOpen,
 	);
-	const readFor = useRef(new Map<string, string>());
-	// Each watch pass is a moment to read a failed backend again.
+	// Each watch pass is a moment to read a backend whose last read asks for it.
 	useEffect(() => {
 		for (const [profileId, release] of Object.entries(releases)) {
-			const failed =
-				useAgentHostBuildStore.getState().backends[profileId]?.failed === true;
-			if (readFor.current.get(profileId) !== release || failed) {
-				readFor.current.set(profileId, release);
-				void readAgentHostBuilds(profileId);
-			}
+			readAgentHostBuildsAtPass(profileId, release);
 		}
 	}, [releases, pass]);
 	// Only the list's opening is a moment to read; a release that changes

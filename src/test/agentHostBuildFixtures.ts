@@ -3,6 +3,7 @@ import {
 	type AgentHostBuild,
 	useAgentHostBuildStore,
 } from "@/lib/agents/agentHostBuildRead";
+import { hmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { Agent } from "@/types";
 
 /** Records that the backend `profileId` last listed `agent`'s Host as
@@ -27,12 +28,16 @@ export function seedAgentHostBuild(
 					agents: {
 						...backend?.agents,
 						[agent.id]: {
+							agentId: agent.id,
 							sessionId: binding.sessionId,
 							workspaceId: binding.workspaceId,
+							...(binding.stopFence
+								? { stopFence: hmuxManagedGeneration(binding.stopFence) }
+								: {}),
 							build,
 						},
 					},
-					failed: backend?.failed ?? false,
+					readAgain: backend?.readAgain ?? false,
 				},
 			},
 		};

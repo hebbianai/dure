@@ -40,10 +40,15 @@ function reads(entries: Record<string, AgentHostBuild>) {
 			agents: Object.fromEntries(
 				Object.entries(entries).map(([id, build]) => [
 					id,
-					{ sessionId: `session-${id}`, workspaceId: "workspace-1", build },
+					{
+						agentId: id,
+						sessionId: `session-${id}`,
+						workspaceId: "workspace-1",
+						build,
+					},
 				]),
 			),
-			failed: false,
+			readAgain: false,
 		},
 	};
 }
@@ -129,7 +134,7 @@ describe("olderAgents", () => {
 
 	it("leaves out an agent whose Host wasn't checked, that has no backend route, or whose backend's release isn't known", () => {
 		const agents = [agent("a", "Builder"), agent("b", "Other")];
-		const observed = reads({ a: { kind: "unchecked" }, b: running("0.2.142") });
+		const observed = reads({ a: { kind: "unprobed" }, b: running("0.2.142") });
 
 		expect(olderAgents(agents, [project], observed, releases)).toEqual([
 			{

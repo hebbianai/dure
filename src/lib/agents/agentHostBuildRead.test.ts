@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type AgentHostAsk,
-	noteAgentRestarted,
 	readAgentHostBuilds,
+	readAgentHostBuildsAtPass,
 	readBackendHostBuilds,
+	resetAgentHostBuildReadsForTest,
 	useAgentHostBuildStore,
 } from "@/lib/agents/agentHostBuildRead";
 import { agentHostAsk, olderAgents } from "@/lib/agents/agentUpdate";
@@ -11,9 +12,11 @@ import type {
 	DureBackendRequester,
 	DureBackendResponse,
 } from "@/lib/ipc/dureBackend";
+import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import {
 	managedAgentFixture,
 	managedBindingFixture,
+	stopFenceFixture,
 } from "@/test/agentFixtures";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -105,15 +108,15 @@ const asks = (agents: readonly Agent[]): AgentHostAsk[] =>
 		return owner ? [owner.ask] : [];
 	});
 
-beforeEach(() => {
-	useAgentHostBuildStore.setState({ backends: {} });
-});
+const backends = () => useAgentHostBuildStore.getState().backends;
+const older = (agents: readonly Agent[]) =>
+	olderAgents(agents, [project], backends(), { local: INSTALLED });
+
+beforeEach(resetAgentHostBuildReadsForTest);
 
 describe("Update agents reads its agents' Hosts from their backend", () => {
 	it("finds the older agents on this computer that Hmux's census found", async () => {
 		const agents = [
-			// One shows in a pane and one doesn't: the backend is asked about
-			// the agents it owns, not about the panes.
 			agent("pane", "Builder"),
 			agent("nopane", "Reviewer"),
 			agent("current", "Current"),
@@ -124,14 +127,29 @@ describe("Update agents reads its agents' Hosts from their backend", () => {
 					backendProfileId: "local",
 					interactionSessionId: "interaction-1",
 				} as unknown as Agent["interactionProfile"],
-				runtimeBinding: undefined,
 			}),
 		];
+		// One agent shows in a pane and one doesn't: the backend is asked about
+		// the agents it owns, not about the panes.
+		const layouts = {
+			desktop: {
+				panels: {
+					"agent:pane": {
+						contentComponent: "agent",
+						params: { agentRef: { agentId: "pane" } },
+					},
+				},
+			},
+		};
+		useStore.setState({ agents, projects: [project], layouts });
+		expect(agentPaneLocations(layouts).map((one) => one.agentId)).toEqual([
+			"pane",
+		]);
 		// More ended sessions than a list holds come before the agents.
 		const ended = Array.from({ length: 130 }, (_, index) =>
 			row(`ended-${index}`, "exited", "0.2.120+old"),
 		);
-		const catalog = [
+		const { request, bodies } = backend([
 			...ended,
 			row("shell", "healthy", "0.2.140+abc"),
 			row("session-pane", "healthy", "0.2.142+f384a6bb3981"),
@@ -139,20 +157,13 @@ describe("Update agents reads its agents' Hosts from their backend", () => {
 			row("session-current", "healthy", "0.2.153+def"),
 			row("session-gone", "exited", "0.2.142+abc"),
 			row("session-chat", "healthy", "0.2.142+abc"),
-		];
-		const { request, bodies } = backend(catalog);
+		]);
 
-		const read = await readBackendHostBuilds(asks(agents), request);
-		const fromBackend = olderAgents(
-			agents,
-			[project],
-			{ local: { agents: read, failed: false } },
-			{ local: INSTALLED },
-		);
+		await readAgentHostBuilds("local", request);
 
 		// What Hmux's census rule found on this fixture, before the reads
 		// replaced it (#2694).
-		expect(fromBackend).toEqual([
+		expect(older(agents)).toEqual([
 			{
 				agentId: "pane",
 				sessionId: "session-pane",
@@ -179,31 +190,24 @@ describe("Update agents reads its agents' Hosts from their backend", () => {
 				})),
 			},
 		]);
+		expect(backends().local?.readAgain).toBe(false);
 	});
 
 	it("asks about more agents than a list holds in batches of 128", async () => {
 		const agents = Array.from({ length: 130 }, (_, index) =>
 			agent(`a${index}`, `Agent ${String(index).padStart(3, "0")}`),
 		);
+		useStore.setState({ agents, projects: [project] });
 		const { request, bodies } = backend(
-			agents.map((one) =>
-				row(String(one.sessionId), "healthy", "0.2.150+abc"),
-			),
+			agents.map((one) => row(String(one.sessionId), "healthy", "0.2.150+abc")),
 		);
 
-		const read = await readBackendHostBuilds(asks(agents), request);
+		await readAgentHostBuilds("local", request);
 
 		expect(
 			bodies.map((body) => (body.prioritized as unknown[]).length),
 		).toEqual([128, 2]);
-		expect(
-			olderAgents(
-				agents,
-				[project],
-				{ local: { agents: read, failed: false } },
-				{ local: INSTALLED },
-			),
-		).toHaveLength(130);
+		expect(older(agents)).toHaveLength(130);
 	});
 
 	it("keeps of each asked session only its Host build and liveness, and drops every other row", async () => {
@@ -226,95 +230,97 @@ describe("Update agents reads its agents' Hosts from their backend", () => {
 
 		const read = await readBackendHostBuilds(asks(agents), request);
 
-		const session = (id: string) => ({
+		const asked = (id: string) => ({
+			agentId: id,
 			sessionId: `session-${id}`,
 			workspaceId: "workspace-1",
 		});
 		expect(read).toEqual({
 			older: {
-				...session("older"),
+				...asked("older"),
 				build: { kind: "running", release: "0.2.150" },
 			},
-			dev: { ...session("dev"), build: { kind: "unchecked" } },
-			ended: { ...session("ended"), build: { kind: "stopped" } },
-			unprobed: { ...session("unprobed"), build: { kind: "unchecked" } },
-			missing: { ...session("missing"), build: { kind: "unchecked" } },
+			dev: { ...asked("dev"), build: { kind: "unreleased" } },
+			ended: { ...asked("ended"), build: { kind: "stopped" } },
+			unprobed: { ...asked("unprobed"), build: { kind: "unprobed" } },
+			missing: { ...asked("missing"), build: { kind: "unprobed" } },
 		});
 	});
 
-	it("keeps the last answer through a failed read, and says that it failed", async () => {
-		useStore.setState({ agents: [agent("older", "Older")], projects: [project] });
+	it("keeps the last answer through a failed read, and reads it again at the next watch pass", async () => {
+		const agents = [agent("older", "Older")];
+		useStore.setState({ agents, projects: [project] });
 		const good = backend([row("session-older", "healthy", "0.2.150+abc")]);
-		const answered = {
-			older: {
+		const failing: DureBackendRequester = async () => {
+			throw new Error("backend_unreachable");
+		};
+
+		await readAgentHostBuilds("local", good.request);
+		await readAgentHostBuilds("local", failing);
+		expect(backends().local?.readAgain).toBe(true);
+		expect(older(agents)).toHaveLength(1);
+
+		readAgentHostBuildsAtPass("local", INSTALLED, good.request);
+		await vi.waitFor(() => expect(good.bodies).toHaveLength(2));
+		await vi.waitFor(() => expect(backends().local?.readAgain).toBe(false));
+		// A pass that finds nothing to read again reads nothing.
+		readAgentHostBuildsAtPass("local", INSTALLED, good.request);
+		expect(good.bodies).toHaveLength(2);
+	});
+
+	it("reads a backend again at the next watch pass when an asked session came back unprobed", async () => {
+		const agents = [agent("older", "Older")];
+		useStore.setState({ agents, projects: [project] });
+		const slow = backend([row("session-older", "unprobed", "0.2.150+abc")]);
+
+		readAgentHostBuildsAtPass("local", INSTALLED, slow.request);
+		await vi.waitFor(() => expect(backends().local?.readAgain).toBe(true));
+		expect(older(agents)).toEqual([]);
+
+		const probed = backend([row("session-older", "healthy", "0.2.150+abc")]);
+		readAgentHostBuildsAtPass("local", INSTALLED, probed.request);
+		await vi.waitFor(() => expect(older(agents)).toHaveLength(1));
+	});
+
+	it("reads once more after a read that was going when it was asked", async () => {
+		const agents = [agent("older", "Older")];
+		useStore.setState({ agents, projects: [project] });
+		const { request, bodies } = backend([
+			row("session-older", "healthy", "0.2.150+abc"),
+		]);
+
+		const first = readAgentHostBuilds("local", request);
+		readAgentHostBuildsAtPass("local", "0.2.154", request);
+		void readAgentHostBuilds("local", request);
+		await first;
+
+		await vi.waitFor(() => expect(bodies).toHaveLength(2));
+	});
+
+	it("says nothing of an agent that moved to another Host since it was asked", async () => {
+		const before = agent("older", "Older", {
+			runtimeBinding: managedBindingFixture({
 				sessionId: "session-older",
 				workspaceId: "workspace-1",
-				build: { kind: "running", release: "0.2.150" },
-			},
-		};
+				stopFence: stopFenceFixture({ terminalEpoch: "terminal-1" }),
+			}),
+		});
+		useStore.setState({ agents: [before], projects: [project] });
+		await readAgentHostBuilds(
+			"local",
+			backend([row("session-older", "healthy", "0.2.150+abc")]).request,
+		);
+		expect(older([before])).toHaveLength(1);
 
-		await readAgentHostBuilds("local", good.request);
-		expect(useAgentHostBuildStore.getState().backends).toEqual({
-			local: { agents: answered, failed: false },
+		// A restart or Refresh records the new Host in its binding.
+		const after = agent("older", "Older", {
+			runtimeBinding: managedBindingFixture({
+				sessionId: "session-older",
+				workspaceId: "workspace-1",
+				stopFence: stopFenceFixture({ terminalEpoch: "terminal-2" }),
+			}),
 		});
 
-		await readAgentHostBuilds("local", async () => {
-			throw new Error("backend_unreachable");
-		});
-		expect(useAgentHostBuildStore.getState().backends).toEqual({
-			local: { agents: answered, failed: true },
-		});
-
-		await readAgentHostBuilds("local", good.request);
-		expect(useAgentHostBuildStore.getState().backends.local?.failed).toBe(false);
-	});
-
-	it("doesn't count an agent by a read about another session than its own", () => {
-		const older = agent("older", "Older");
-		const reads = {
-			local: {
-				agents: {
-					older: {
-						sessionId: "session-before",
-						workspaceId: "workspace-1",
-						build: { kind: "running", release: "0.2.150" } as const,
-					},
-				},
-				failed: false,
-			},
-		};
-
-		expect(olderAgents([older], [project], reads, { local: INSTALLED })).toEqual([]);
-	});
-
-	it("counts an agent its restart answered for as on the new release until the next read", () => {
-		const older = agent("older", "Older");
-		useStore.setState({ agents: [older], projects: [project] });
-		useAgentHostBuildStore.setState({
-			backends: {
-				local: {
-					agents: {
-						older: {
-							sessionId: "session-older",
-							workspaceId: "workspace-1",
-							build: { kind: "running", release: "0.2.150" },
-						},
-					},
-					failed: false,
-				},
-			},
-		});
-		const count = () =>
-			olderAgents(
-				[older],
-				[project],
-				useAgentHostBuildStore.getState().backends,
-				{ local: INSTALLED },
-			).length;
-		expect(count()).toBe(1);
-
-		noteAgentRestarted("older", INSTALLED);
-
-		expect(count()).toBe(0);
+		expect(older([after])).toEqual([]);
 	});
 });

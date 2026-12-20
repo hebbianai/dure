@@ -30,6 +30,8 @@ import { useStore } from "@/store";
 import {
 	hmuxSessionMetadataFixture,
 	managedAgentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
 } from "@/test/agentFixtures";
 import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
 import type { AgentActivity, Project } from "@/types";
@@ -159,7 +161,6 @@ async function updating() {
 			update: () => new Promise((resolve) => (answer = resolve)),
 			check: async () => ({ kind: "updated" }),
 			startAgain: async () => ({ kind: "updated" }),
-			restarted: () => {},
 			host: () => ({ resting: { kind: "ready", scheduled: false } }),
 			focused: () => new Set(),
 			watchHosts: () => () => {},
@@ -293,12 +294,9 @@ describe("a status card whose agent is gone", () => {
 			] as Project[],
 			agentActivity: { [agent.id]: "waiting" },
 		});
-		// Its backend lists its Host on `release`; the pane reads it as live.
-		const host = (release: string) => {
-			metadata({ lifecycle: "ready", inputAllowed: true });
-			seedAgentHostBuild(agent, release);
-		};
-		host("0.2.142");
+		// Its backend lists its Host on 0.2.142; the pane reads it as live.
+		metadata({ lifecycle: "ready", inputAllowed: true });
+		seedAgentHostBuild(agent, "0.2.142");
 		render(<Card activity="waiting" />);
 		expect(updateLine()).toBeNull();
 
@@ -311,7 +309,19 @@ describe("a status card whose agent is gone", () => {
 			t("agents.update.paneUpdating", { version: "0.2.150" }),
 		]);
 		// The new Host is recorded a moment before the request settles.
-		act(() => host("0.2.150"));
+		act(() =>
+			useStore.setState({
+				agents: [
+					{
+						...agent,
+						runtimeBinding: {
+							...managedBindingFixture(),
+							stopFence: stopFenceFixture({ terminalEpoch: "terminal-2" }),
+						},
+					},
+				],
+			}),
+		);
 		expect(updateLine()).toBeTruthy();
 		act(finish);
 		expect(updateLine()).toBeNull();

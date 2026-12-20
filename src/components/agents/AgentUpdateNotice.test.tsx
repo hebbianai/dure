@@ -40,7 +40,6 @@ vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 		update: vi.fn(),
 		check: vi.fn(),
 		startAgain: vi.fn(),
-		restarted: vi.fn(),
 		host: () => ({
 			revision: "1",
 			resting: { kind: "ready", scheduled: false },

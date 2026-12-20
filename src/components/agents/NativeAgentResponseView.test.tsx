@@ -87,7 +87,6 @@ vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 		update: (...args: unknown[]) => mocks.update(...args),
 		check: vi.fn(),
 		startAgain: vi.fn(),
-		restarted: vi.fn(),
 		host: () => ({
 			revision: "1",
 			resting: { kind: "waiting", reason: "agent_working", message: "" },

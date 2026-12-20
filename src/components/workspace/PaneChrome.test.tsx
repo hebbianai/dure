@@ -96,7 +96,6 @@ vi.mock("@/lib/agents/agentUpdateBackend", () => ({
     update: updateMocks.update,
     check: vi.fn(),
     startAgain: vi.fn(),
-    restarted: vi.fn(),
     host: () => updateMocks.host,
     focused: () => new Set(),
     watchHosts: (wake: () => void) => {
@@ -294,8 +293,6 @@ function olderLocalAgent(
       workspaceId: binding.workspaceId,
       sessionName: "codex-1",
       terminalEpoch: "1",
-      health: "compatible_old_healthy",
-      hostBuildVersion: "0.2.142+abc",
     }),
   });
   seedAgentHostBuild(agent, "0.2.142");

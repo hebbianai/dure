@@ -6,6 +6,10 @@ import {
 	type AgentRuntimeRepairCause,
 	agentRuntimeFailureCause,
 } from "@/lib/agents/agentRuntimeRepair";
+import {
+	hmuxManagedGeneration,
+	sameHmuxManagedGeneration,
+} from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import type {
@@ -110,8 +114,8 @@ export function buildRelease(buildId: string): string {
 }
 
 /** The session Update agents asks `agent`'s backend about, with that
- * backend's profile: a terminal agent on this computer that the backend can
- * restart. */
+ * backend's profile and the agent's Host generation: a terminal agent on this
+ * computer that the backend can restart. */
 export function agentHostAsk(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
@@ -133,6 +137,9 @@ export function agentHostAsk(
 					agentId: agent.id,
 					sessionId: binding.sessionId,
 					workspaceId: binding.workspaceId,
+					...(binding.stopFence
+						? { stopFence: hmuxManagedGeneration(binding.stopFence) }
+						: {}),
 				},
 			}
 		: undefined;
@@ -141,7 +148,7 @@ export function agentHostAsk(
 /** `agent`'s update, when the backend that owns it last listed its session
  * (`reads`) with a live Host on an older release than the one that backend
  * starts Hosts on (`releases`, by backend profile). A read about another
- * session than the agent's now says nothing of it. */
+ * session or Host than the agent's now says nothing of it. */
 export function olderAgent(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
@@ -157,6 +164,7 @@ export function olderAgent(
 		read === undefined ||
 		read.sessionId !== owner.ask.sessionId ||
 		read.workspaceId !== owner.ask.workspaceId ||
+		!sameHmuxManagedGeneration(read.stopFence, owner.ask.stopFence) ||
 		read.build.kind !== "running" ||
 		!isNewerVersion(toVersion, read.build.release)
 	) {

@@ -5,12 +5,18 @@
 // row only its session, workspace, Host build and liveness are kept. A list
 // holds at most 128 rows, so more agents are asked about in batches.
 //
-// It reads at three moments only, since each read starts a Hmux process and
-// probes Hosts on the backend's computer: at start, when a backend's release
-// changes, and when the list opens; and once more at the backend watch's next
-// pass after a read that failed. A failed read keeps the last answer.
+// An answer stands for the Host the agent had when it was asked: once the
+// agent moves to another Host, as by a restart or Refresh, it says nothing of
+// the agent until the next read.
+//
+// It reads at a few moments only, since each read starts a Hmux process and
+// probes Hosts on the backend's computer: once a backend's release is known
+// and when it changes, when the list opens, and at the backend watch's next
+// pass after a read that failed or left an asked session unprobed. A failed
+// read keeps the last answer.
 import { create } from "zustand";
 import { agentHostAsk, buildRelease } from "@/lib/agents/agentUpdate";
+import { t } from "@/lib/i18n";
 import {
 	createDureBackendRequester,
 	DureBackendRequestError,
@@ -18,8 +24,8 @@ import {
 } from "@/lib/ipc/dureBackend";
 import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
 import { asRecord } from "@/lib/payloadGuards";
-import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
+import type { HmuxManagedStopFenceV1 } from "@/types";
 import {
 	MAX_SESSIONS_LIST_ITEMS,
 	parseSessionsListResult,
@@ -30,35 +36,36 @@ import {
  * first, and one it had no time for comes back unprobed. */
 const PROBE_BUDGET_MS = 5_000;
 
-/** One agent's session, as its backend is asked about it. */
+/** One agent's session, as its backend is asked about it, with the Host
+ * generation the agent had then (its binding's stop fence, when it has one). */
 export interface AgentHostAsk {
 	agentId: string;
 	sessionId: string;
 	workspaceId: string;
+	stopFence?: HmuxManagedStopFenceV1;
 }
 
 /** What a backend's list said of one asked session:
  * - `running`: a live Host on that Dure release;
  * - `stopped`: probed, and no live Host runs it;
- * - `unchecked`: not probed, not in the answer, or on a build that isn't a
- *   Dure release. */
+ * - `unprobed`: not probed, or not in the answer: asked again at the next
+ *   watch pass;
+ * - `unreleased`: a live Host on a build that isn't a Dure release. */
 export type AgentHostBuild =
 	| { readonly kind: "running"; readonly release: string }
 	| { readonly kind: "stopped" }
-	| { readonly kind: "unchecked" };
+	| { readonly kind: "unprobed" }
+	| { readonly kind: "unreleased" };
 
-/** What one read said of one agent, with the session it was asked about. */
-interface AgentHostRead {
-	readonly sessionId: string;
-	readonly workspaceId: string;
-	readonly build: AgentHostBuild;
-}
+/** What one read said of one agent, with what it was asked about. */
+type AgentHostRead = AgentHostAsk & { readonly build: AgentHostBuild };
 
-/** One backend's last answer, by agent. `failed`: its last read failed, and
- * `agents` is from the one before. */
+/** One backend's last answer, by agent. `readAgain`: its last read failed,
+ * and `agents` is from the one before, or it left an asked session
+ * unprobed. */
 export interface BackendHostReads {
 	readonly agents: Readonly<Record<string, AgentHostRead>>;
-	readonly failed: boolean;
+	readonly readAgain: boolean;
 }
 
 /** Each backend's last answer, by backend profile. */
@@ -66,8 +73,9 @@ export const useAgentHostBuildStore = create<{
 	backends: Readonly<Record<string, BackendHostReads>>;
 }>(() => ({ backends: {} }));
 
-const UNCHECKED: AgentHostBuild = { kind: "unchecked" };
+const UNPROBED: AgentHostBuild = { kind: "unprobed" };
 const STOPPED: AgentHostBuild = { kind: "stopped" };
+const UNRELEASED: AgentHostBuild = { kind: "unreleased" };
 // A probe found no Host there to talk to.
 const ENDED = new Set(["exited", "stale_transport", "incompatible_protocol"]);
 
@@ -81,11 +89,11 @@ function hostBuild(row: Record<string, unknown>): AgentHostBuild {
 		const release = typeof id === "string" ? buildRelease(id) : undefined;
 		return isBackendReleaseVersion(release)
 			? { kind: "running", release }
-			: UNCHECKED;
+			: UNRELEASED;
 	}
 	return typeof row.health === "string" && ENDED.has(row.health)
 		? STOPPED
-		: UNCHECKED;
+		: UNPROBED;
 }
 
 function invalidResponse(): DureBackendRequestError {
@@ -132,12 +140,11 @@ export async function readBackendHostBuilds(
 		}
 	}
 	return Object.fromEntries(
-		asked.map(({ agentId, sessionId, workspaceId }) => [
-			agentId,
+		asked.map((ask) => [
+			ask.agentId,
 			{
-				sessionId,
-				workspaceId,
-				build: listed.get(sessionKey(workspaceId, sessionId)) ?? UNCHECKED,
+				...ask,
+				build: listed.get(sessionKey(ask.workspaceId, ask.sessionId)) ?? UNPROBED,
 			},
 		]),
 	);
@@ -155,73 +162,81 @@ function requester(profileId: string): DureBackendRequester {
 	});
 }
 
+/** The backends with a read going, and those asked to read again after it. */
 const reading = new Map<string, Promise<void>>();
+const readAfter = new Set<string>();
+/** The release each backend was last read for. */
+const readFor = new Map<string, string>();
 
-/** Reads again what `profileId`'s backend lists of its agents, as the store
- * holds them now; one read at a time per backend. */
-export function readAgentHostBuilds(
-	profileId: string,
-	request: DureBackendRequester = requester(profileId),
-): Promise<void> {
-	const current = reading.get(profileId);
-	if (current) return current;
+/** The agents `profileId`'s backend owns, as the store holds them now. */
+function askedOf(profileId: string): AgentHostAsk[] {
 	const { agents, projects } = useStore.getState();
-	const asked = agents.flatMap((agent) => {
+	return agents.flatMap((agent) => {
 		const owner = agentHostAsk(
 			agent,
 			projects.find((project) => project.id === agent.projectId),
 		);
 		return owner?.profileId === profileId ? [owner.ask] : [];
 	});
-	const read = readBackendHostBuilds(asked, request)
+}
+
+/** Reads again what `profileId`'s backend lists of its agents. One read goes
+ * at a time per backend: asked during one, it reads once more after it, for
+ * the agents the store holds then. */
+export function readAgentHostBuilds(
+	profileId: string,
+	request: DureBackendRequester = requester(profileId),
+): Promise<void> {
+	const current = reading.get(profileId);
+	if (current) {
+		readAfter.add(profileId);
+		return current;
+	}
+	const read = readBackendHostBuilds(askedOf(profileId), request)
 		.then(
-			(answered) => ({ agents: answered, failed: false }),
-			() => ({
+			(agents): BackendHostReads => ({
+				agents,
+				readAgain: Object.values(agents).some(
+					({ build }) => build.kind === "unprobed",
+				),
+			}),
+			(): BackendHostReads => ({
 				agents:
 					useAgentHostBuildStore.getState().backends[profileId]?.agents ?? {},
-				failed: true,
+				readAgain: true,
 			}),
 		)
-		.then((reads) => {
+		.then((answer) => {
 			useAgentHostBuildStore.setState((state) => ({
-				backends: { ...state.backends, [profileId]: reads },
+				backends: { ...state.backends, [profileId]: answer },
 			}));
 		})
-		.finally(() => reading.delete(profileId));
+		.finally(() => {
+			reading.delete(profileId);
+			if (readAfter.delete(profileId)) void readAgentHostBuilds(profileId, request);
+		});
 	reading.set(profileId, read);
 	return read;
 }
 
-/** Records what a restart answered: `agentId`'s Host now runs `release`, the
- * one its backend starts Hosts on, so it no longer counts as older before
- * the next read. */
-export function noteAgentRestarted(agentId: string, release: string): void {
-	const { agents, projects } = useStore.getState();
-	const agent = agents.find((one) => one.id === agentId);
-	const owner =
-		agent &&
-		agentHostAsk(
-			agent,
-			projects.find((project) => project.id === agent.projectId),
-		);
-	if (!owner) return;
-	useAgentHostBuildStore.setState((state) => {
-		const backend = state.backends[owner.profileId];
-		return {
-			backends: {
-				...state.backends,
-				[owner.profileId]: {
-					agents: {
-						...backend?.agents,
-						[agentId]: {
-							sessionId: owner.ask.sessionId,
-							workspaceId: owner.ask.workspaceId,
-							build: { kind: "running", release },
-						},
-					},
-					failed: backend?.failed ?? false,
-				},
-			},
-		};
-	});
+/** A pass of the backend watch found `profileId`'s backend on `release`: it
+ * is read when that release wasn't read yet, or when its last read asks for
+ * another. */
+export function readAgentHostBuildsAtPass(
+	profileId: string,
+	release: string,
+	request?: DureBackendRequester,
+): void {
+	const readAgain =
+		useAgentHostBuildStore.getState().backends[profileId]?.readAgain === true;
+	if (readFor.get(profileId) === release && !readAgain) return;
+	readFor.set(profileId, release);
+	void readAgentHostBuilds(profileId, request);
+}
+
+export function resetAgentHostBuildReadsForTest(): void {
+	reading.clear();
+	readAfter.clear();
+	readFor.clear();
+	useAgentHostBuildStore.setState({ backends: {} });
 }

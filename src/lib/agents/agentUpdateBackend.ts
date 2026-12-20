@@ -7,7 +7,6 @@ import {
 	restingState,
 } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateDependencies } from "@/lib/agents/agentUpdateRun";
-import { noteAgentRestarted } from "@/lib/agents/agentHostBuildRead";
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
@@ -209,7 +208,6 @@ export const agentUpdateBackend: AgentUpdateDependencies = {
 	update,
 	check,
 	startAgain,
-	restarted: ({ agentId, toVersion }) => noteAgentRestarted(agentId, toVersion),
 	host,
 	focused,
 	watchHosts,

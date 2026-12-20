@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentHostBuildReads } from "@/components/agents/useAgentUpdate";
 import {
 	readAgentHostBuilds,
-	useAgentHostBuildStore,
+	readAgentHostBuildsAtPass,
 } from "@/lib/agents/agentHostBuildRead";
 import {
 	closeAgentUpdate,
@@ -16,6 +16,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 vi.mock("@/lib/agents/agentHostBuildRead", async (importActual) => ({
 	...(await importActual<typeof import("@/lib/agents/agentHostBuildRead")>()),
 	readAgentHostBuilds: vi.fn(async () => {}),
+	readAgentHostBuildsAtPass: vi.fn(),
 }));
 
 function release(version: string | null) {
@@ -31,57 +32,40 @@ function release(version: string | null) {
 const watchPass = () =>
 	useBackendCompatibilityStore.setState({ profiles: [] });
 
-const reads = () => vi.mocked(readAgentHostBuilds).mock.calls.length;
-
 beforeEach(() => {
 	release(null);
-	useAgentHostBuildStore.setState({ backends: {} });
 	resetAgentUpdateRunForTest();
 });
 afterEach(() => {
 	cleanup();
 	vi.mocked(readAgentHostBuilds).mockClear();
+	vi.mocked(readAgentHostBuildsAtPass).mockClear();
 });
 
-describe("when Update agents reads its agents' Hosts", () => {
-	it("reads once a backend's release is known and when it changes, not at every watch pass", () => {
+describe("when the main window asks for Update agents' reads", () => {
+	it("hands each watch pass to the reads once a backend's release is known", () => {
 		renderHook(() => useAgentHostBuildReads());
-		expect(reads()).toBe(0);
+		expect(readAgentHostBuildsAtPass).not.toHaveBeenCalled();
 
 		act(() => release("0.2.150"));
-		expect(vi.mocked(readAgentHostBuilds).mock.calls).toEqual([["local"]]);
-
 		act(watchPass);
-		act(watchPass);
-		expect(reads()).toBe(1);
-
 		act(() => release("0.2.151"));
-		expect(reads()).toBe(2);
+
+		expect(vi.mocked(readAgentHostBuildsAtPass).mock.calls).toEqual([
+			["local", "0.2.150"],
+			["local", "0.2.150"],
+			["local", "0.2.151"],
+		]);
+		expect(readAgentHostBuilds).not.toHaveBeenCalled();
 	});
 
-	it("reads a backend whose last read failed again at the next watch pass", () => {
+	it("reads when the list opens, not when it closes", () => {
 		release("0.2.150");
 		renderHook(() => useAgentHostBuildReads());
-		expect(reads()).toBe(1);
-
-		act(() =>
-			useAgentHostBuildStore.setState({
-				backends: { local: { agents: {}, failed: true } },
-			}),
-		);
-		expect(reads()).toBe(1);
-		act(watchPass);
-		expect(reads()).toBe(2);
-	});
-
-	it("reads when the list opens", () => {
-		release("0.2.150");
-		renderHook(() => useAgentHostBuildReads());
-		expect(reads()).toBe(1);
 
 		act(openAgentUpdate);
-		expect(reads()).toBe(2);
 		act(closeAgentUpdate);
-		expect(reads()).toBe(2);
+
+		expect(vi.mocked(readAgentHostBuilds).mock.calls).toEqual([["local"]]);
 	});
 });
