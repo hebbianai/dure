@@ -9,10 +9,27 @@
 // A change's list is compared here with the one on the main it merges into: a
 // step on main never changes, new steps follow main's newest one by one, and
 // each new step is `additive` or `needs the lead`, with the reasons.
+//
+// Beside it, `store-rows.sql` holds sample rows in the same sections: the
+// rows written right after each step, and what the step says it does to rows
+// from before it (`-- sets table.column = value`, `-- drops table` or
+// `-- drops table.column`). The store's tests build the store each older
+// version held from both and open it. The rows of a step on main never
+// change either: the stores main made hold them already.
 
 export const STORES = Object.freeze([
-  Object.freeze({ name: "App store", crate: "dure-app-sqlite", steps: "crates/dure-app/sqlite/store-steps.sql" }),
-  Object.freeze({ name: "Team store", crate: "dure-team-sqlite", steps: "crates/dure-app/team-sqlite/store-steps.sql" }),
+  Object.freeze({
+    name: "App store",
+    crate: "dure-app-sqlite",
+    steps: "crates/dure-app/sqlite/store-steps.sql",
+    rows: "crates/dure-app/sqlite/store-rows.sql",
+  }),
+  Object.freeze({
+    name: "Team store",
+    crate: "dure-team-sqlite",
+    steps: "crates/dure-app/team-sqlite/store-steps.sql",
+    rows: "crates/dure-app/team-sqlite/store-rows.sql",
+  }),
 ]);
 
 export const ADDITIVE = "additive";
@@ -43,33 +60,77 @@ const HEADER = /^-- (?:version (\d+)|step (\d+) -> (\d+)(?: \(oldest reader (\d+
 export function parseStoreSteps(text) {
   let start = null;
   const steps = [];
-  let current = null;
-  let sql = [];
-  const close = () => {
-    if (current) current.statements = splitStatements(sql.join("\n"));
-    sql = [];
-  };
-  for (const [index, line] of text.split("\n").entries()) {
-    const match = HEADER.exec(line);
-    if (!match) {
-      if (current) sql.push(line);
-      else if (line.trim() !== "" && !line.startsWith("--")) {
-        throw new Error(`line ${index + 1} comes before the first section: ${line}`);
-      }
-      continue;
-    }
-    close();
+  for (const { match, line, lines } of sections(text)) {
+    const statements = splitStatements(lines.join("\n"));
     if (match[1] !== undefined) {
-      if (start || steps.length > 0) throw new Error(`line ${index + 1}: only the first section may be a version`);
-      current = start = { version: Number(match[1]), line: index + 1 };
+      if (start || steps.length > 0) throw new Error(`line ${line}: only the first section may be a version`);
+      start = { version: Number(match[1]), line, statements };
     } else {
-      current = { from: Number(match[2]), to: Number(match[3]), line: index + 1 };
-      if (match[4] !== undefined) Object.assign(current, { reader: Number(match[4]), writer: Number(match[5]) });
-      steps.push(current);
+      const step = { from: Number(match[2]), to: Number(match[3]), line, statements };
+      if (match[4] !== undefined) Object.assign(step, { reader: Number(match[4]), writer: Number(match[5]) });
+      steps.push(step);
     }
   }
-  close();
   return { start, steps };
+}
+
+// A file's sections: each header's match and line, and the lines under it.
+// Only comments and blank lines may come before the first.
+function sections(text) {
+  const found = [];
+  for (const [index, line] of text.split("\n").entries()) {
+    const match = HEADER.exec(line);
+    if (match) found.push({ match, line: index + 1, lines: [] });
+    else if (found.length > 0) found.at(-1).lines.push(line);
+    else if (line.trim() !== "" && !line.startsWith("--")) {
+      throw new Error(`line ${index + 1} comes before the first section: ${line}`);
+    }
+  }
+  return found;
+}
+
+// What a section of sample rows says its step does to rows from before it.
+const DECLARATION = /^-- (?:sets|drops) /;
+
+/**
+ * A store's sample rows by the version each section brings the store to:
+ * `Map(version → { name, line, contents })`, where `contents` are what the
+ * section says its step does to older rows, then its statements, each
+ * normalized. Other comments are free to change.
+ */
+export function parseStoreRows(text) {
+  const rows = new Map();
+  for (const { match, line, lines } of sections(text)) {
+    const version = Number(match[1] ?? match[3]);
+    const name = match[1] === undefined ? `step ${match[2]} -> ${match[3]}` : `version ${version}`;
+    if (rows.has(version)) throw new Error(`line ${line}: version ${version} has rows above already`);
+    const said = lines.filter((each) => DECLARATION.test(each)).map((each) => each.trim().replaceAll(/\s+/g, " "));
+    rows.set(version, { name, line, contents: [...said, ...splitStatements(lines.join("\n"))] });
+  }
+  return rows;
+}
+
+/**
+ * A change's sample rows against main's: the problems that refuse it. The
+ * rows of every version main's steps reach (`newest`) are main's, as its
+ * steps are. Without main's rows (`base` null) nothing is compared.
+ */
+export function compareStoreRows({ base, head, newest }) {
+  if (!base) return [];
+  if (!head) return ["The sample rows are on main but not here: a store's tests build its older stores with them."];
+  const problems = [];
+  const versions = [...new Set([...base.keys(), ...head.keys()])].filter((version) => version <= newest);
+  for (const version of versions.sort((left, right) => left - right)) {
+    const kept = base.get(version);
+    const rows = head.get(version);
+    const where = (kept ?? rows).name;
+    if (!kept || !rows || !sameStatements(kept.contents, rows.contents)) {
+      problems.push(
+        `The sample rows of ${where} here are not main's: those of a step on main never change, since the stores main made hold them. New rows, and what a new step does to older ones, go under the new step.`,
+      );
+    }
+  }
+  return problems;
 }
 
 export const stepName = (step) => `${step.from} -> ${step.to}`;
@@ -417,9 +478,11 @@ export function classifyStep(step, tables, previous = null) {
 }
 
 const startVersion = (list) => list.start?.version ?? 0;
+/** The version a list's newest step brings its store to. */
+export const newestVersion = (list) => list.steps.at(-1)?.to ?? startVersion(list);
 // The step that would follow a list's newest.
 function nextAfter(list) {
-  const from = list.steps.at(-1)?.to ?? startVersion(list);
+  const from = newestVersion(list);
   return { from, to: from + 1 };
 }
 
