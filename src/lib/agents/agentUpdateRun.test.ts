@@ -1120,6 +1120,29 @@ describe("Ask to finish", () => {
 	});
 
 	it("asks nobody by itself once the setting is turned off, though the person still can", async () => {
+		const backend = busy(WORKING, BACKGROUND);
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		// Its ask came due during a turn.
+		backend.hosts.a = { revision: "2", resting: WORKING };
+		backend.advance(AGENT_UPDATE_ASK_MS);
+		backend.tick();
+		await settled();
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, false);
+		backend.hosts.a = { revision: "3", resting: BACKGROUND };
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(rowState("a")).toEqual(BACKGROUND);
+		expect(backend.messages).toEqual([]);
+
+		askAgentsToFinish([candidate("a")], backend.deps);
+		await settled();
+		expect(backend.messages).toHaveLength(1);
+		expect(rowState("a")).toEqual(ASKED);
+	});
+
+	it("asks by itself again once the setting is back on", async () => {
 		const backend = busy();
 		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
 		await settled();
@@ -1127,10 +1150,10 @@ describe("Ask to finish", () => {
 		backend.advance(AGENT_UPDATE_ASK_MS);
 		backend.tick();
 		await settled();
-		expect(rowState("a")).toEqual(BACKGROUND);
 		expect(backend.messages).toEqual([]);
 
-		askAgentsToFinish([candidate("a")], backend.deps);
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		backend.tick();
 		await settled();
 		expect(backend.messages).toHaveLength(1);
 		expect(rowState("a")).toEqual(ASKED);
@@ -1206,6 +1229,26 @@ describe("Ask to finish", () => {
 		startAutomaticAgentUpdate([candidate("a")], backend.deps, false);
 		await settled();
 		expect(backend.calls).toEqual(["a", "a"]);
+	});
+
+	it("takes an asked agent as it was told, its restart waiting for no scheduled tasks, also with the setting on", async () => {
+		const backend = busy();
+		backend.asks.a = ask;
+		startAutomaticAgentUpdate(
+			[candidate("a"), candidate("c")],
+			backend.deps,
+			true,
+		);
+		await settled();
+		expect(
+			getAgentUpdateRun().rows.map((row) => [
+				row.agentId,
+				row.scheduledWorkHolds,
+			]),
+		).toEqual([
+			["a", false],
+			["c", true],
+		]);
 	});
 
 	it("may ask again for a newer release, and names that one after the restart", async () => {
