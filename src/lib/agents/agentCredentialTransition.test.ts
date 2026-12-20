@@ -401,6 +401,31 @@ describe("busy source without queue authority", () => {
 		expect(mocks.switchManaged).not.toHaveBeenCalled();
 	});
 
+	it("says which of the agent's own logins kept it, and waits for nothing (#2662)", async () => {
+		mocks.switchRuntime.mockRejectedValueOnce(
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_retained",
+					"kept",
+					{ kind: "operation", disposition: "terminal" },
+					{ reasonCode: "codex_app_server_credential_unavailable" },
+				),
+				7,
+			),
+		);
+		const failure = await requestAgentCredentialTransition({
+			agentId: agent.id,
+			targetCredentialId: "account-2",
+			sourcePanelId: `agent:${agent.id}`,
+		}).catch((error: unknown) => error);
+		expect(accountSwitchFailureSentence(failure)).toBe(
+			t("agents.accountSwitch.unchanged", {
+				reason: t("agents.runtime.keptLogin.signedOut"),
+			}),
+		);
+		expect(mocks.scheduleBusy).not.toHaveBeenCalled();
+	});
+
 	it("says what helps when the agent has reported nothing since it started", async () => {
 		mocks.switchRuntime.mockRejectedValueOnce(
 			new DureAgentRuntimeSourceActiveError(

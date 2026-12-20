@@ -679,3 +679,30 @@ async fn a_connection_attached_to_stop_a_busy_driver_lets_go_of_it() {
         assert!(!fixture.stopped(), "{detaches}: {}", fixture.hmux_calls());
     }
 }
+
+/// The backend keeps a session whose own login failed with these codes, and
+/// the CLI and the desktop app word exactly the ones their list names.
+#[test]
+fn login_failure_codes_are_the_clients_list() {
+    let module = include_str!("../../../../../cli/lib/contracts/agent-login-failures.mjs");
+    let list = module
+        .split_once("AGENT_LOGIN_FAILURES = Object.freeze([")
+        .and_then(|(_, rest)| rest.split_once("]);"))
+        .expect("the list the CLI and the app read")
+        .0;
+    let listed: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+    let failures = [
+        super::super::map_credential_error(ProviderCredentialProfileErrorV1::Unavailable),
+        super::super::map_credential_error(ProviderCredentialProfileErrorV1::StaleGeneration),
+        crate::codex_structured_connection::signed_out(),
+        crate::codex_structured_connection::runs_on_another_home(),
+    ];
+    for failure in &failures {
+        assert!(failure.kind.is_login_failure(), "{failure:?}");
+    }
+    let codes: Vec<&str> = failures
+        .iter()
+        .map(|failure| failure.code.as_str())
+        .collect();
+    assert_eq!(codes, listed);
+}
