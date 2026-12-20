@@ -1,0 +1,219 @@
+import { PanelRight } from "lucide-react";
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+	useSyncExternalStore,
+} from "react";
+import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
+import { PaneEmptyState } from "@/components/common/PaneEmptyState";
+import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { TeamChannelsProvider, useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { TeamComposer } from "@/components/team/TeamComposer";
+import { TeamTimeline } from "@/components/team/TeamTimeline";
+import { useReadingMark } from "@/components/team/useChannelsSelection";
+import { useTellChatView } from "@/components/team/useTellChatView";
+import { ToolbarControl } from "@/components/ui/toolbar-control";
+import { WorkDetailColumn } from "@/components/work/WorkDetail";
+import {
+	useAgentProjectName,
+	useBackendProviders,
+	useRowName,
+	type WorkRow,
+} from "@/components/work/useWorkConversations";
+import { t } from "@/lib/i18n";
+import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
+import type { TeamClient } from "@/lib/team/client/teamClient";
+import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { conversationKey, conversationOf, type TeamListedConversation } from "@/lib/team/teamModel";
+import { timelineRows } from "@/lib/team/timelineRows";
+import { cn } from "@/lib/utils";
+import { grantedBetweenTwo, newAfter, withProviders } from "@/lib/work/directConversationView";
+
+/** The new Work screen's main area (#2651): the person's conversation with
+ * the agent of the row the list shows, and its work beside it when asked. */
+export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
+	const [workShown, setWorkShown] = useState(false);
+	const dayStart = useLocalDayTick();
+	const name = useRowName(row);
+	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
+	const agent = row.agent?.app;
+	return (
+		<div className="flex min-h-0 min-w-0 flex-1">
+			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
+				<WorkConversationHead
+					row={row}
+					name={name}
+					workShown={workShown}
+					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
+				/>
+				{row.direct ? (
+					<WorkConversationSource key={row.direct.source.profile} profile={row.direct.source.profile}>
+						<DirectConversationBody key={row.direct.key} conversation={row.direct.conversation} name={name} />
+					</WorkConversationSource>
+				) : (
+					<PaneEmptyState title={t("work.conversation.nothingYet")} />
+				)}
+			</section>
+			{agent && workShown && (
+				<div className="flex min-h-0 w-[min(28rem,45%)] shrink-0 border-l border-glass-hairline">
+					<WorkDetailColumn
+						column={{ key: agent.id, kind: "agent", pinned: false, selected: false }}
+						alone
+						dayStart={dayStart}
+					/>
+				</div>
+			)}
+		</div>
+	);
+}
+
+/** One line: who, in which project, and the way to its work. */
+function WorkConversationHead({
+	row,
+	name,
+	workShown,
+	onToggleWork,
+}: {
+	row: WorkRow;
+	name: string;
+	workShown: boolean;
+	onToggleWork?: () => void;
+}) {
+	const agent = row.agent?.app;
+	const project = useAgentProjectName(agent);
+	return (
+		<header className="flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4">
+			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">{name}</h1>
+			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
+			{onToggleWork && (
+				<ToolbarControl
+					label={t("work.conversation.showWork")}
+					icon={<PanelRight aria-hidden="true" className="size-3.5" />}
+					status={t("work.conversation.showWork")}
+					aria-pressed={workShown}
+					className={cn("ml-auto text-meta", workShown && "bg-glass-tint-selected text-foreground")}
+					onClick={onToggleWork}
+				/>
+			)}
+		</header>
+	);
+}
+
+/** The team view's source over the workspace of one backend, as the list
+ * reached it: what the timeline and the box under it read and change. */
+function WorkConversationSource({ profile, children }: { profile: string; children: ReactNode }) {
+	const list = directConversations();
+	// The workspace is known once the list reached that backend.
+	useSyncExternalStore(list.subscribe, list.getState);
+	const there = list.workspaceOf(profile);
+	return there ? (
+		<ClientSource client={there.client} organization={there.organization} profile={profile}>
+			{children}
+		</ClientSource>
+	) : (
+		<PaneEmptyState title={t("work.conversation.reading")} />
+	);
+}
+
+function ClientSource({
+	client,
+	organization,
+	profile,
+	children,
+}: {
+	client: TeamClient;
+	organization: string;
+	profile: string;
+	children: ReactNode;
+}) {
+	const providers = useBackendProviders(profile);
+	const store = useMemo(() => createTeamClientStore(client), [client]);
+	useEffect(() => {
+		void store.start();
+		return () => store.stop();
+	}, [store]);
+	const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
+	const getState = useCallback(() => store.getState(), [store]);
+	const state = useSyncExternalStore(subscribe, getState);
+	const actions = useMemo(() => channelsActions(store, client), [store, client]);
+	const snapshot = useMemo(
+		() => withProviders(channelsSnapshot(state, organization), providers),
+		[state, organization, providers],
+	);
+	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
+	return <TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>;
+}
+
+/** The conversation once its workspace listed it. */
+function DirectConversationBody({ conversation, name }: { conversation: string; name: string }) {
+	const { snapshot } = useTeamChannels();
+	const organization = snapshot.organizations[0]?.id;
+	const listed =
+		organization === undefined
+			? undefined
+			: snapshot.conversations
+					.get(organization)
+					?.find((each) => each.key === conversationKey(organization, conversation));
+	return listed ? (
+		<DirectTimeline listed={listed} name={name} />
+	) : (
+		<PaneEmptyState title={t("work.conversation.reading")} />
+	);
+}
+
+function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name: string }) {
+	const { snapshot, actions } = useTeamChannels();
+	const { fontSize, lineHeight } = useChatContentTypography();
+	const { key } = listed;
+	const readMark = useReadingMark(listed);
+	const [latest, setLatest] = useState(true);
+	useTellChatView({ ...conversationOf(key), latest });
+	useEffect(() => actions.show(key), [actions, key]);
+	const messages = snapshot.messages.get(key);
+	const milestones = snapshot.milestones.get(key);
+	const missing = snapshot.missing?.get(key)?.find((each) => each.thread === undefined)?.seq;
+	const rows = useMemo(
+		() =>
+			timelineRows(
+				messages ?? [],
+				milestones ?? [],
+				{
+					kind: "conversation",
+					lastReadSeq: newAfter(readMark, messages ?? [], snapshot.viewer),
+					viewer: snapshot.viewer,
+				},
+				missing,
+			),
+		[messages, milestones, readMark, snapshot.viewer, missing],
+	);
+	const granted = useMemo(() => grantedBetweenTwo(listed.granted), [listed.granted]);
+	// Threads come with replies to one message (#2651), not before.
+	const noThread = useCallback(() => {}, []);
+	return (
+		<div className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize, lineHeight }}>
+			{rows.length === 0 ? (
+				<PaneEmptyState title={t("work.conversation.nothingYet")} />
+			) : (
+				<TeamTimeline
+					conversation={key}
+					rows={rows}
+					granted={granted}
+					inThread={false}
+					onOpenThread={noThread}
+					onLatestShown={setLatest}
+					rowsAtEnd
+				/>
+			)}
+			<TeamComposer
+				key={String(key)}
+				conversation={key}
+				granted={granted}
+				placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
+			/>
+		</div>
+	);
+}

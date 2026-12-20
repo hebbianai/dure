@@ -9,6 +9,7 @@ import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection"
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { workPreviewOn } from "@/lib/work/workPreview";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import {
@@ -129,6 +130,22 @@ describe("ActivityRail", () => {
 		// Revealing Spaces returns to the tab Spaces was last shown with.
 		act(() => useWindowSidebarStore.getState().showSpaces());
 		expect(useWindowSidebarStore.getState().tab).toBe("files");
+	});
+
+	it("turns the new Work screen on and off with Alt and Shift on Work, and goes nowhere", () => {
+		useWindowSidebarStore.setState({ open: true });
+		useWindowSidebarStore.getState().setTab("files");
+		render(<ActivityRail onOpenSettings={vi.fn()} />);
+		const work = screen.getByRole("button", { name: t("work.title") });
+		const altShiftClick = () =>
+			act(() => {
+				work.dispatchEvent(new MouseEvent("click", { bubbles: true, altKey: true, shiftKey: true }));
+			});
+		altShiftClick();
+		expect(workPreviewOn()).toBe(true);
+		expect(useWindowSidebarStore.getState().tab).toBe("files");
+		altShiftClick();
+		expect(workPreviewOn()).toBe(false);
 	});
 
 	it("leaves Work out of other windows' rails", () => {
