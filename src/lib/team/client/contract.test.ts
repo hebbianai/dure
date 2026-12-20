@@ -165,6 +165,54 @@ describe("readShown", () => {
 		expect(readShown(read({ answer: "channel_members" }))).toEqual({ refused: { reason: "unreadable" } });
 	});
 
+	describe("a time outside what a date can hold", () => {
+		const LATEST = 8.64e15;
+		const [message] = GOLDEN.messages.with.messages;
+		const shown = (...messages: unknown[]) => {
+			const answer = readShown(read({ answer: "messages", with: { more: false, messages } }));
+			if ("refused" in answer || answer.answer !== "messages") throw new Error(JSON.stringify(answer));
+			return answer.messages;
+		};
+
+		it("is read up to the bound on both sides, and is missing beyond it", () => {
+			const until = (untilMs: number) =>
+				shown({ ...message, notDelivered: [{ agent: "prn-a", limit: "agent.posts", untilMs }] })[0].notDelivered;
+			for (const ms of [0, LATEST])
+				expect(until(ms)).toEqual([{ agent: "prn-a", reason: "agent.posts", untilMs: ms }]);
+			for (const ms of [-1, LATEST + 1, Number.MAX_SAFE_INTEGER])
+				expect(until(ms)).toEqual([{ agent: "prn-a", reason: "agent.posts" }]);
+		});
+
+		it("leaves the message it was edited at in place, without that time", () => {
+			const { deletedAtMs: _deleted, ...live } = message;
+			const [edited] = shown({ ...live, body: "hello", editedAtMs: LATEST + 1 });
+			expect(edited).toMatchObject({ id: "msg-2", body: "hello", createdAtMs: 2000 });
+			expect(edited).not.toHaveProperty("editedAtMs");
+		});
+
+		it("holds the end of a mute at the latest one, and takes none from before 1970", () => {
+			const muted = (mutedUntilMs: number) => {
+				const [item] = GOLDEN.conversations.with.items;
+				const answer = readShown(read({ answer: "conversations", with: { items: [{ ...item, notifications: { level: "all", mutedUntilMs } }] } }));
+				if ("refused" in answer || answer.answer !== "conversations") throw new Error(JSON.stringify(answer));
+				return answer.items[0].notifications;
+			};
+			for (const ms of [LATEST, LATEST + 1, Number.MAX_SAFE_INTEGER, 2 ** 63])
+				expect(muted(ms)).toEqual({ level: "all", mutedUntilMs: LATEST });
+			expect(muted(-1)).toEqual({ level: "all" });
+		});
+
+		it("leaves a deleted message deleted", () => {
+			expect(shown({ ...message, deletedAtMs: LATEST + 1 })).toMatchObject([{ id: "msg-2", deletedAtMs: 2000 }]);
+		});
+
+		it("takes out the one message that was written then, and no other", () => {
+			const at = (id: string, seq: number, createdAtMs: number) => ({ ...message, id, seq, createdAtMs });
+			const messages = [at("msg-1", 1, 1000), at("msg-2", 2, LATEST + 1), at("msg-3", 3, -1), at("msg-4", 4, 4000)];
+			expect(shown(...messages).map((each) => each.id)).toEqual(["msg-1", "msg-4"]);
+		});
+	});
+
 	it("reads what it does not know as unreadable", () => {
 		expect(readShown(read({ answer: "something_new", with: { x: 1 } }))).toEqual({ refused: { reason: "unreadable" } });
 		expect(readShown("not a document")).toEqual({ refused: { reason: "unreadable" } });
@@ -210,6 +258,16 @@ describe("readTeamError", () => {
 
 describe("readNews", () => {
 	const watched = { news: "watched", gap: true, events: GOLDEN.watched.with.events.map((entry) => entry.event), more: false, dropped: 0 };
+
+	it("leaves out a post written at a time no date can hold, and no other news", () => {
+		const events = watched.events.map((event) =>
+			event.event === "posted" ? { ...event, createdAtMs: 8.64e15 + 1 } : event,
+		);
+		const news = readNews({ ...watched, events });
+		expect(news.news === "watched" && news.watched.events.map((event) => event.event)).toEqual([
+			"conversation", "unknown", "reacted", "purged", "entered", "left", "members",
+		]);
+	});
 
 	it("reads every event the client folds in, and keeps no log number", () => {
 		const news = readNews(watched);

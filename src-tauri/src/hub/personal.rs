@@ -28,7 +28,7 @@ pub enum PersonalOperation {
 }
 
 impl PersonalOperation {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Status => "team.status",
             Self::Switch => "team.personal_switch",
@@ -73,7 +73,7 @@ pub async fn hub_personal(
 /// anything else, such as a backend that is just starting to host, is tried
 /// again. Turned off and not saved, it is off all the same until the backend
 /// reads what was kept before.
-fn failed(code: &str, turning_off: bool) -> TeamError {
+pub(super) fn failed(code: &str, turning_off: bool) -> TeamError {
     match code {
         "team_personal_off" => TeamError::hosting("personal_off"),
         "team_storage_failed" | "team_personal_unavailable" => TeamError::hosting("storage"),

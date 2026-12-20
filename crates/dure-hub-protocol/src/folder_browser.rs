@@ -5,6 +5,7 @@
 //! folders.
 
 use crate::frame::{self, FrameError};
+use crate::versioned::{Document, DocumentError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -61,50 +62,16 @@ pub fn encode(result: &HubFolderBrowserResult) -> Result<Vec<u8>, FrameError> {
     frame::encode(result, MAX_FOLDER_BROWSER_BYTES)
 }
 
-pub fn read<R: Read>(reader: &mut R) -> Result<HubFolderBrowserResult, FolderBrowserError> {
-    let payload = frame::read_bytes(reader, MAX_FOLDER_BROWSER_BYTES)?;
-    let probe: VersionProbe = serde_json::from_slice(&payload)
-        .map_err(|_| FolderBrowserError::Frame(FrameError::Malformed("판 번호가 없습니다")))?;
-    if probe.hub_folder_browser_version != HUB_FOLDER_BROWSER_VERSION {
-        return Err(FolderBrowserError::UnsupportedVersion {
-            found: probe.hub_folder_browser_version,
-        });
-    }
-    serde_json::from_slice(&payload).map_err(|_| {
-        FolderBrowserError::Frame(FrameError::Malformed("폴더 목록을 읽지 못했습니다"))
-    })
+pub fn read<R: Read>(reader: &mut R) -> Result<HubFolderBrowserResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_FOLDER_BROWSER_BYTES)
 }
 
-#[derive(Deserialize)]
-struct VersionProbe {
-    hub_folder_browser_version: u16,
-}
-
-#[derive(Debug)]
-pub enum FolderBrowserError {
-    Frame(FrameError),
-    UnsupportedVersion { found: u16 },
-}
-
-impl From<FrameError> for FolderBrowserError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
-impl std::fmt::Display for FolderBrowserError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Frame(error) => write!(formatter, "{error}"),
-            Self::UnsupportedVersion { found } => write!(
-                formatter,
-                "이 컴퓨터는 폴더 목록 {found}판을 말합니다. 한쪽을 갱신하세요"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for FolderBrowserError {}
+const DOCUMENT: Document = Document {
+    name: "folder list",
+    field: "hub_folder_browser_version",
+    version: HUB_FOLDER_BROWSER_VERSION,
+    unreadable: "Could not read the folder list",
+};
 
 #[cfg(test)]
 mod tests {
@@ -134,7 +101,7 @@ mod tests {
         .expect("encode");
         assert!(matches!(
             read(&mut framed.as_slice()),
-            Err(FolderBrowserError::UnsupportedVersion { .. })
+            Err(DocumentError::UnsupportedVersion { .. })
         ));
     }
 }

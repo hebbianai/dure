@@ -608,6 +608,12 @@ impl Both {
         self.reopen_altered("").await;
     }
 
+    /// Opens the file again as a version before step 13 had left it: what
+    /// step 13 made is taken away, then `sql` takes it further back.
+    pub(super) async fn reopen_before_13(&mut self, sql: &str) {
+        self.reopen_altered(&format!("{UNDO_13}{sql}")).await;
+    }
+
     /// Opens the file again after `sql` changed it while it was closed, as
     /// another build of the store had left it.
     pub(super) async fn reopen_altered(&mut self, sql: &str) {
@@ -639,3 +645,16 @@ pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
     let mina = principal("prn-mina");
     facts.channels_like(name, &mina, &reading_roles(), 1).pop()
 }
+
+/// What step 13 (#2651) made, taken away again: first in what takes a file
+/// back to any version before it.
+pub(super) const UNDO_13: &str = "
+    DROP TABLE open_ask;
+    ALTER TABLE message DROP COLUMN answers;
+    ALTER TABLE message DROP COLUMN ask;
+    DROP TABLE home_agent_name;
+    ALTER TABLE delivery DROP COLUMN reason;
+    DROP TABLE upload;
+    DROP INDEX conversation_newest;
+    ALTER TABLE conversation DROP COLUMN last_at_ms;
+";

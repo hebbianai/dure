@@ -646,12 +646,12 @@ describe("team chat's switch", () => {
 });
 
 describe("the personal workspace's switch", () => {
-	const toggle = () => screen.getByRole("switch", { name: t("team.personal.title") });
+	const toggle = () => screen.getByRole("switch", { name: t("team.personal.channelsTab") });
 
 	it("is there only where this computer's backend has one, and apart from team chat's", () => {
 		space.personal = { offered: false, on: false };
 		show();
-		expect(screen.queryByRole("switch", { name: t("team.personal.title") })).toBeNull();
+		expect(screen.queryByRole("switch", { name: t("team.personal.channelsTab") })).toBeNull();
 		expect(screen.getByText(t("team.flows.settings.description"))).toBeTruthy();
 		cleanup();
 
@@ -675,7 +675,7 @@ describe("the personal workspace's switch", () => {
 			</TeamFlowsProvider>,
 		);
 		expect(toggle().getAttribute("aria-checked")).toBe("false");
-		expect(screen.getByText(t("team.personal.description"))).toBeTruthy();
+		expect(screen.getByText(t("team.personal.channelsTabDescription"))).toBeTruthy();
 		expect(screen.queryByRole("switch", { name: t("team.space.title") })).toBeNull();
 	});
 

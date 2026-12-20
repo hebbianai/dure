@@ -208,7 +208,7 @@ fn a_direct_message_served_as_a_channel_line_is_not_shown() {
     let zoe = harbor.zoes().joined().principal.clone();
     let open = Command::OpenDm {
         with: zoe,
-        via: harbor.plans.clone(),
+        via: Some(harbor.plans.clone()),
     };
     let (opened, _) = harbor
         .ada
@@ -747,7 +747,7 @@ fn a_direct_conversation_between_two_others_is_never_listed_counted_alerted_or_s
     );
     let open = Command::OpenDm {
         with: kais.joined().principal.clone(),
-        via: harbor.plans.clone(),
+        via: Some(harbor.plans.clone()),
     };
     let (opened, _) = harbor
         .ada
