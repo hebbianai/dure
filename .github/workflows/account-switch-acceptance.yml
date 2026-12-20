@@ -1,0 +1,177 @@
+name: Account switch acceptance
+
+# The account-switch acceptance run (#2675) of each release's Linux backend: an
+# agent with a task, a background job and an unread message is switched to
+# another account and must finish on its own (scripts/qa/account-switch-acceptance.mjs).
+# It only reports. It starts once Release has completed, and publishing never
+# waits for it. It runs the newest Claude Code and Codex from npm, so a line
+# can change with no change in Dure.
+#
+# - `cases` takes the release run's own Linux packages and runs the cases in
+#   containers that have network only while they install
+#   (scripts/qa/account-switch-acceptance-container.sh). Read permissions only.
+# - `report` runs no provider code. It reads the table as data and comments on
+#   #2675 when a line changed since the last run, when there is no table, and
+#   on the first run (scripts/qa/account-switch-acceptance-report.mjs).
+#
+# A maintainer can dispatch it with a Release run's ID to rehearse it.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      release_run:
+        description: ID of the Release run whose Linux backend to test
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One at a time, so that each run's last run has finished.
+concurrency:
+  group: account-switch-acceptance
+  cancel-in-progress: false
+
+env:
+  RELEASE_RUN: ${{ github.event.workflow_run.id || inputs.release_run }}
+  ISSUE: 2675
+
+jobs:
+  cases:
+    name: Switch accounts with nobody watching
+    if: >-
+      github.repository == 'hebbianai/dure' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read # the release run's artifacts
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Find the release's Linux x86_64 packages
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$RELEASE_RUN" in
+            '' | *[!0-9]*) echo "Not a run ID: $RELEASE_RUN" >&2; exit 1 ;;
+          esac
+          name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not) | .name | select(test("^linux-packages-v[0-9]+[.][0-9]+[.][0-9]+-x86_64$"))] | first // empty')
+          if [ -z "$name" ]; then
+            echo "Release run $RELEASE_RUN keeps no Linux x86_64 packages." >&2
+            exit 1
+          fi
+          tag=${name#linux-packages-}
+          echo "artifact=$name" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag%-x86_64}" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ steps.release.outputs.artifact }}
+          run-id: ${{ env.RELEASE_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/packages
+      - name: Run the cases
+        # bash -eo pipefail: the step ends with the run's own status, not tee's.
+        shell: bash
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          bundle=$(find "$RUNNER_TEMP/packages" -name 'Dure_backend_*_linux_x86_64.tar.gz' | head -n 1)
+          if [ -z "$bundle" ]; then
+            echo "The packages hold no Linux x86_64 backend bundle." >&2
+            exit 1
+          fi
+          status=0
+          bash scripts/qa/account-switch-acceptance-container.sh "$bundle" "$RUNNER_TEMP/acceptance" | tee "$RUNNER_TEMP/table.txt" || status=$?
+          {
+            echo "### Account switch acceptance, $TAG"
+            echo '```'
+            tr '`' "'" < "$RUNNER_TEMP/table.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: account-switch-report
+          path: |
+            ${{ runner.temp }}/acceptance/runs/results.json
+            ${{ runner.temp }}/acceptance/runs/installed.json
+          if-no-files-found: ignore
+          retention-days: 90
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: account-switch-records
+          path: ${{ runner.temp }}/acceptance/runs/*/case.jsonl
+          if-no-files-found: ignore
+          retention-days: 14
+
+  report:
+    name: Comment on the issue when a line changed
+    needs: cases
+    if: >-
+      always() && github.repository == 'hebbianai/dure' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # this run's report and the last run's
+      contents: read
+      issues: write # the comment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: account-switch-report
+          path: ${{ runner.temp }}/current
+      # The last run with a report; none on the first run.
+      - name: Find the last run's report
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          folder="$RUNNER_TEMP/no-previous-run"
+          for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow account-switch-acceptance.yml \
+            --status completed --limit 30 --json databaseId --jq '.[].databaseId'); do
+            [ "$id" = "$GITHUB_RUN_ID" ] && continue
+            if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name account-switch-report --dir "$RUNNER_TEMP/previous-$id"; then
+              folder="$RUNNER_TEMP/previous-$id"
+              break
+            fi
+          done
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+      - name: Comment on the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.cases.outputs.tag }}
+          ENDED: ${{ needs.cases.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PREVIOUS: ${{ steps.previous.outputs.folder }}
+        run: |
+          node scripts/qa/account-switch-acceptance-report.mjs "$RUNNER_TEMP/current" "$PREVIOUS" > "$RUNNER_TEMP/comment.md"
+          if [ -s "$RUNNER_TEMP/comment.md" ]; then
+            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
+          else
+            echo "No line changed since the last run." >> "$GITHUB_STEP_SUMMARY"
+          fi

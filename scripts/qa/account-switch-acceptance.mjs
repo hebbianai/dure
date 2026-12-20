@@ -11,9 +11,12 @@
 //   its usage limit as the job ends (default all).
 // Reads DURE_QA_CLAUDE_BIN and DURE_QA_CODEX_BIN (default: claude and codex on
 // PATH), DURE_QA_CLAUDE_CHAT_RUNTIME (a Dure home whose runtimes/claude-code
-// holds the runtime the bundle pins; without it the backend downloads it), and
-// DURE_QA_OUT (where each case keeps its home and report; default a new
-// temporary folder). Prints one line per case and exits 1 unless all passed.
+// holds the runtime the bundle pins, as `dure backend prepare` leaves it; the
+// cases reach no network) and DURE_QA_OUT (where each case keeps its home and
+// report; default a new temporary folder). Prints the provider versions and
+// one line per case, writes them to results.json in DURE_QA_OUT, and exits 1
+// unless all passed. account-switch-acceptance-container.sh runs it as the
+// release check does.
 //
 // Each case installs the bundle in a home of its own, starts a backend and
 // stand-in models there (no sign-in, nothing leaves the computer), and runs
@@ -31,6 +34,7 @@ import { promisify } from "node:util";
 import { BackendTransportError } from "../../cli/lib/backend-transport-error.mjs";
 import { stopDisposableRoot } from "./lib/disposable-root-processes.mjs";
 import { jobCommands, messageText, taskMarks, taskPrompt } from "./lib/switch-acceptance-agent.mjs";
+import { CASES } from "./lib/switch-acceptance-cases.mjs";
 import { ScriptedAgent, startClaudeModel, startCodexModel } from "./lib/switch-acceptance-models.mjs";
 import { verdict, verdictLine } from "./lib/switch-acceptance-verdict.mjs";
 import { until } from "./lib/until.mjs";
@@ -52,17 +56,6 @@ const SETTLE_SECONDS = 45;
 const RUN_ATTEMPTS = 4;
 const FROM = "ada";
 const TO = "bea";
-
-/** `limit`: the old account reaches its usage limit when the job ends, so the
- * turn that would read the job's result stops there. */
-const CASES = Object.freeze([
-  { name: "claude-terminal", provider: "claude", runtime: "terminal" },
-  { name: "claude-chat", provider: "claude", runtime: "chat" },
-  { name: "codex-terminal", provider: "codex", runtime: "terminal" },
-  { name: "codex-chat", provider: "codex", runtime: "chat" },
-  { name: "claude-terminal-limit", provider: "claude", runtime: "terminal", limit: true },
-  { name: "claude-chat-limit", provider: "claude", runtime: "chat", limit: true },
-]);
 
 class Stop extends Error {
   constructor(said) {
@@ -447,6 +440,12 @@ async function runCase(spec, setup) {
   return { name: spec.name, root, result };
 }
 
+/** What `binary --version` says, on one line. */
+async function providerVersion(binary) {
+  const { stdout } = await execute(binary, ["--version"], { timeout: 30_000 }).catch(() => ({ stdout: "" }));
+  return stdout.trim().split("\n")[0] || "unknown";
+}
+
 async function main() {
   const [bundle, ...names] = process.argv.slice(2);
   if (!bundle) throw new Error("usage: node scripts/qa/account-switch-acceptance.mjs <backend bundle> [case...]");
@@ -463,9 +462,15 @@ async function main() {
     out, binaries, bin: await unpackedBundle(bundle, out),
     claudeChatRuntime: process.env.DURE_QA_CLAUDE_CHAT_RUNTIME ? path.resolve(process.env.DURE_QA_CLAUDE_CHAT_RUNTIME) : null,
   };
-  console.log(`Account switch acceptance: ${path.basename(path.dirname(setup.bin))}, records in ${out}`);
+  const dure = path.basename(path.dirname(setup.bin));
+  const providers = Object.fromEntries(await Promise.all(Object.entries(binaries).map(async ([provider, binary]) =>
+    [provider, await providerVersion(binary)])));
+  const versions = Object.entries(providers).map(([provider, version]) => `${provider} ${version}`).join(", ");
+  console.log(`Account switch acceptance: ${dure} with ${versions}, records in ${out}`);
   const results = await Promise.all(cases.map((spec) => runCase(spec, setup)));
   for (const { name, result } of results) console.log(verdictLine(name, result));
+  fs.writeFileSync(path.join(out, "results.json"), `${JSON.stringify({ schemaVersion: 1, dure, providers,
+    cases: results.map(({ name, result }) => ({ name, ...result })) }, null, 2)}\n`);
   // A detached job may still run; it ends by itself and keeps nothing open here.
   process.exit(results.every(({ result }) => result.outcome === "passed") ? 0 : 1);
 }
