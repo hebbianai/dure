@@ -116,7 +116,7 @@ export function nativeRuntimeReceipt(
 
 /** The inspection a backend sends that parses into `observed`, as far as the
  * contract's reader of a change (`agentRuntimeChangeOutcome`) reads it. */
-export function runtimeInspectionWire(observed: Record<string, unknown>) {
+function runtimeInspectionWire(observed: Record<string, unknown>) {
 	const o = observed as Record<string, never>;
 	if (o.state === "stable")
 		return {

@@ -393,6 +393,14 @@ it.each([
 			},
 		},
 	},
+	// Another move into the same project: its workspace is named for it.
+	{
+		workspaceId: "workspace-3",
+		projectionContext: {
+			...committed().projectionContext,
+			workspace: { workspaceId: "workspace-3", projectId: "new", rootPath: "/new" },
+		},
+	},
 ])(
 	"does not project an unrelated stable destination: %j",
 	async (replacement) => {
@@ -468,6 +476,13 @@ describe("an apply the backend refused, read once after (#2662)", () => {
 		const move = await prepareAgentProjectMove("agent-1");
 		await expect(move.apply(await move.preview("new"))).rejects.toBe(answer);
 		expect(f.project).not.toHaveBeenCalled();
+	});
+	it("keeps the backend's answer when the read after it fails", async () => {
+		const answer = refused("provider_credential_profile_unavailable");
+		f.apply.mockRejectedValue(answer);
+		f.inspect.mockRejectedValue(new Error("backend unavailable"));
+		const move = await prepareAgentProjectMove("agent-1");
+		await expect(move.apply(await move.preview("new"))).rejects.toBe(answer);
 	});
 	it("trusts no read as it was after a request lost on its way", async () => {
 		const lost = new DureBackendRequestError(

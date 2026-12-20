@@ -181,7 +181,7 @@ export async function prepareAgentProjectMove(
 			try {
 				await client.apply(plan, mutationAuthority);
 			} catch (error) {
-				const { outcome } = await check(plan).catch(() => ({ outcome: "unknown" }));
+				const { outcome } = await check(plan).catch(() => ({ outcome: "unknown" as const }));
 				if (outcome === "completed") return;
 				// Only the backend's own answer says no request is still on its way.
 				if (

@@ -61,7 +61,9 @@ function isMoveTarget(workspace, plan) {
  * Agent's runtime, for the CLI and the move dialog alike (#2662). It is done
  * when the read's receipt passes the same check as the apply's answer and the
  * Agent is in the destination workspace, which the apply also checks last
- * (`agent_project_move_target_workspace_mismatch`). */
+ * (`agent_project_move_target_workspace_mismatch`). The backend names that
+ * workspace for the plan's operation (`move-<operationId>`), so another move
+ * to the same project is not this one. */
 export const agentProjectMoveChange = (plan) => ({
   sourceRevision: plan.source.revision,
   ours: (transition) => transition.operationId === plan.operationId,

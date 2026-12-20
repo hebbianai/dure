@@ -98,9 +98,10 @@ export function createRuntimeObservationClient({
 			inspect(agentId, { kind: "exact", authority }),
 		inspectChange: async (agentId, authority, change) => {
 			const response = await read(agentId, { kind: "exact", authority });
+			const observed = parse(response, agentId);
 			return {
 				outcome: agentRuntimeChangeOutcome(response.result, change),
-				observed: parse(response, agentId),
+				observed,
 			};
 		},
 		hibernate: async ({
