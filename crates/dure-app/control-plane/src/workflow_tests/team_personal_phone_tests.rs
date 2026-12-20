@@ -1,17 +1,20 @@
 //! What this backend's agents say to the person, as the person's phones read
 //! and answer it (#2824).
 
+use super::team_personal_files_tests::{PLAN, upload};
 use super::team_personal_tests::{add, command, latest, notes, post, query, switch};
 use super::*;
 use crate::phone_hub::test_support::{held, offers_personal, personal_phones};
-use dure_hub_protocol::personal::PersonalOutcome;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use dure_hub_protocol::personal::{PersonalOutcome, PersonalQuery};
 use dure_hub_protocol::watch::{Change, Changes as _};
 use dure_phone_hub::agent_chat::BackendFailure;
 use dure_phone_hub::conversation::BoxRoute;
 use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::personal::{PersonalBackend, answer_command, answer_query};
 use dure_team::host::{Command, Query};
-use dure_team::id::ResourceId;
+use dure_team::id::{AttachmentId, ResourceId};
 
 const AGENT: &str = "agent-login";
 const SOON: Duration = Duration::from_secs(10);
@@ -43,6 +46,19 @@ async fn backend() -> Backend {
 }
 
 impl Backend {
+    /// The person's file in their conversation: its id, and the message that
+    /// carries it.
+    async fn sent_file(&self, name: &str, bytes: &[u8]) -> (AttachmentId, u64) {
+        let conversation = &self.conversation;
+        let file = upload(&self.state, None, Some(conversation), name, bytes).await;
+        let mut said = post(conversation, "the file", &format!("c-{name}"));
+        if let Command::Post { attachments, .. } = &mut said {
+            attachments.push(file.clone());
+        }
+        let posted = command(&self.state, None, &said).await.unwrap();
+        (file, posted["reply"]["seq"].as_u64().unwrap())
+    }
+
     /// What a phone is answered: one that writes while `permission` holds, or
     /// one that only reads.
     async fn ask(
@@ -180,12 +196,14 @@ fn lost(document: &Value, read: &impl serde::Serialize) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn everything_a_phone_may_ask_is_answered_here() {
     let backend = backend().await;
-    for seq in 1..=9 {
+    for seq in 1..=8 {
         let said = post(&backend.conversation, "noted", &format!("c-{seq}"));
         command(&backend.state, None, &said).await.unwrap();
     }
+    let (plan, _) = backend.sent_file("plan.png", PLAN).await;
     let vector = include_str!("../../../../dure-hub-protocol/testdata/personal-v1.json")
-        .replace("cnv-0b", backend.conversation.as_str());
+        .replace("cnv-0b", backend.conversation.as_str())
+        .replace("att-0c", plan.as_str());
     let vector: Value = serde_json::from_str(&vector).unwrap();
     // The list and writing to an agent first come with #2651: the hub offers a
     // phone none of it before both are here. Reading through an answer follows
@@ -209,7 +227,7 @@ async fn everything_a_phone_may_ask_is_answered_here() {
         if writes && document["do"] != "open" {
             let read: Command = serde_json::from_value(document.clone()).unwrap();
             assert_eq!(lost(&document, &read), [""; 0], "{document}");
-        } else if !writes {
+        } else if !writes && document["read"] != "file" {
             let read: Query = serde_json::from_value(document.clone()).unwrap();
             assert_eq!(lost(&document, &read), [""; 0], "{document}");
         }
@@ -230,4 +248,43 @@ async fn everything_a_phone_may_ask_is_answered_here() {
         let refused = ["refused", "refusedAtHome"].map(|name| result.get(name));
         assert_eq!(refused, [None, None], "{document}");
     }
+}
+
+/// This backend gives a file in pieces. A phone gets them joined, and where it
+/// names another message or file, the backend's refusal.
+#[tokio::test]
+async fn a_phone_reads_a_file_whole_in_one_answer() {
+    let backend = backend().await;
+    let bytes: Vec<u8> = (0..200 * 1024).map(|at: u32| (at % 251) as u8).collect();
+    let (file, seq) = backend.sent_file("plan.bin", &bytes).await;
+    let ask = async |seq: u64, offset: usize| {
+        let phones = Arc::clone(&backend.phones);
+        let query = PersonalQuery::File {
+            conversation: backend.conversation.as_str().to_string(),
+            seq,
+            attachment: file.as_str().to_string(),
+            offset: offset as u64,
+            limit: u32::MAX,
+        };
+        let asking = move || answer_query(&*phones, BoxRoute::Local, Ok(query));
+        let answered = tokio::task::spawn_blocking(asking).await.unwrap();
+        let PersonalOutcome::Result(answer) = answered.outcome else {
+            panic!("{answered:?}");
+        };
+        answer
+    };
+    for offset in [0, 150 * 1024] {
+        let answer = ask(seq, offset).await;
+        let data = STANDARD.decode(answer["data"].as_str().unwrap()).unwrap();
+        assert!(
+            data == bytes[offset..],
+            "from {offset}: {} bytes",
+            data.len()
+        );
+        assert_eq!(answer["more"], false);
+        assert_eq!(answer["file"]["name"], "plan.bin");
+    }
+    let elsewhere = ask(seq + 1, 0).await;
+    assert!(elsewhere.get("refused").is_some(), "{elsewhere}");
+    assert!(elsewhere.get("data").is_none(), "{elsewhere}");
 }
