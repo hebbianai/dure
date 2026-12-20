@@ -1,11 +1,5 @@
 import { Copy } from "lucide-react";
-import {
-	memo,
-	type ReactNode,
-	useLayoutEffect,
-	useMemo,
-	useState,
-} from "react";
+import { memo, type ReactNode, useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -14,6 +8,7 @@ import { AnsweredRequestRow } from "@/components/agents/chat/AnsweredRequestRow"
 import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
+import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
 import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
@@ -33,8 +28,6 @@ import {
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
-import { TextShimmer } from "@/components/ui/text-shimmer";
-import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import {
 	type DureSendHeader,
 	splitDureSendHeader,
@@ -214,24 +207,6 @@ function UserBubble({
 				</span>
 			)}
 		</article>
-	);
-}
-
-/** Elapsed time since the live turn's user message — the one moving element
- * while the agent works, so waiting has a visible measure. */
-function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
-	const [now, setNow] = useState(() => Date.now());
-	const visible = useWorkspaceVisible();
-	useLayoutEffect(() => {
-		if (!visible) return;
-		setNow(Date.now());
-		const timer = setInterval(() => setNow(Date.now()), 1_000);
-		return () => clearInterval(timer);
-	}, [visible]);
-	return (
-		<span className="font-mono text-muted-foreground tabular-nums">
-			{formatWorkedDuration(Math.max(0, now - startedAtMs))}
-		</span>
 	);
 }
 
@@ -814,16 +789,16 @@ export const TranscriptContents = memo(function TranscriptContents({
 		items.push({
 			key: "active",
 			content: (
-				<div className="flex items-baseline gap-2 text-[0.85em]">
-					{/* Until its agent takes the turn's prompt up, the turn's queued
-					    message says so and nothing here claims a response. */}
-					{shimmerTurn &&
+				// Until its agent takes the turn's prompt up, the turn's queued
+				// message says so and nothing here claims a response.
+				<ChatRespondingLine
+					responding={
+						shimmerTurn !== undefined &&
 						activeTurnRunningTool === null &&
-						!heldPrompts.has(shimmerTurn.clientMessageId) && (
-							<TextShimmer>{t("agents.chat.streaming")}</TextShimmer>
-						)}
-					{liveSinceMs !== null && <LiveElapsed startedAtMs={liveSinceMs} />}
-				</div>
+						!heldPrompts.has(shimmerTurn.clientMessageId)
+					}
+					sinceMs={liveSinceMs}
+				/>
 			),
 		});
 	}
