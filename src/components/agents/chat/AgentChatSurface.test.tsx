@@ -1214,7 +1214,7 @@ describe("AgentChatSurface", () => {
 			permissionMode: "default",
 			switching,
 			error: null,
-			switchSelection: vi.fn(),
+			switchSelection: vi.fn(async () => ({ outcome: "applied" as const })),
 			dismissError: vi.fn(),
 			retryHydration: vi.fn(),
 		});

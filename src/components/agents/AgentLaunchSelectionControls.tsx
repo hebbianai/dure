@@ -13,6 +13,7 @@ import {
 import type { AgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import { useModelQuotaNote } from "@/components/agents/useModelQuotaNote";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
+import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
@@ -161,8 +162,9 @@ interface AgentLaunchSelectionOwnerOptions {
  * action-time source snapshot, never from an unloaded pane projection. While
  * `busy` it refuses picks, and says so: its presentation tells the surfaces
  * that follow it to lock their pills, and a pick that reached it anyway, as
- * one made in a menu already open, shows as refused until the next command
- * or a dismiss. */
+ * one sent just as it got busy, shows as refused. That stays with the
+ * selection it refused a change to: the next command, a dismiss, a switch
+ * that lands from anywhere or a launch error ends it. */
 export function useAgentLaunchSelectionOwner({
 	provider,
 	runtime,
@@ -180,10 +182,11 @@ export function useAgentLaunchSelectionOwner({
 		// A pending selection counts whole: one back to Auto reads no group.
 		launch?.pending ? launch.pending.selection.model : (launch?.model ?? null),
 	);
-	const [refusal, setRefusal] = useState<{
-		ownerKey: string | undefined;
-		failure: AgentRuntimeLaunchFailure;
-	}>();
+	const [refusal, setRefusal] = useRuntimeOwnedValue<AgentRuntimeLaunchFailure>(
+		[launch?.ownerKey, launch?.selectionRevision, launch?.error]
+			.map((part) => part ?? "")
+			.join("\u0000"),
+	);
 	const models =
 		discovered.catalog?.models ?? (discovered.error ? [] : (catalog ?? []));
 	const settings = launch
@@ -204,16 +207,12 @@ export function useAgentLaunchSelectionOwner({
 			: undefined,
 	);
 	if (!launch || !settings) return undefined;
-	const refused =
-		refusal && refusal.ownerKey === launch.ownerKey && launch.error === null
-			? refusal.failure
-			: undefined;
 	const run = agentLaunchSelectionCommandRunner(settings, launch);
-	const { ownerKey } = launch;
 	return {
 		presentation: agentLaunchSelectionPresentation({
-			launch: refused
-				? { ...launch, error: refused.detail, errorMessage: refused.message }
+			// Newer than any launch error it shares the place with.
+			launch: refusal
+				? { ...launch, error: refusal.detail, errorMessage: refusal.message }
 				: launch,
 			settings,
 			observedModel,
@@ -230,8 +229,10 @@ export function useAgentLaunchSelectionOwner({
 		}),
 		run: async (command) => {
 			setRefusal(undefined);
+			// Dismissed, it gives the place back to what it covered.
+			if (command.kind === "dismiss_error" && refusal) return;
 			const failure = await run(command);
-			if (failure) setRefusal({ ownerKey, failure });
+			if (failure) setRefusal(failure);
 		},
 	};
 }
@@ -283,6 +284,8 @@ export function AgentLaunchSelectionSurfaceControls({
 	modelPickerRequest?: number;
 }): ReactElement {
 	const [modelMenuOpen, setModelMenuOpen] = useState(false);
+	const [effortMenuOpen, setEffortMenuOpen] = useState(false);
+	const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
 	const handledModelPickerRequest = useRef(modelPickerRequest);
 	const runRef = useRef(run);
 	runRef.current = run;
@@ -292,8 +295,12 @@ export function AgentLaunchSelectionSurfaceControls({
 		setModelMenuOpen(true);
 		void runRef.current({ kind: "load_catalog" });
 	}, [modelPickerRequest]);
+	// A menu left open would offer picks the owner now refuses.
 	useEffect(() => {
-		if (busy) setModelMenuOpen(false);
+		if (!busy) return;
+		setModelMenuOpen(false);
+		setEffortMenuOpen(false);
+		setPermissionMenuOpen(false);
 	}, [busy]);
 	const loadCatalogOnOpen = (open: boolean) => {
 		if (open) void run({ kind: "load_catalog" });
@@ -485,7 +492,11 @@ export function AgentLaunchSelectionSurfaceControls({
 						}
 						checkedValue={selection.loaded ? selection.effort : null}
 						options={selectableEffortOptions}
-						onOpenChange={loadCatalogOnOpen}
+						open={effortMenuOpen}
+						onOpenChange={(open) => {
+							setEffortMenuOpen(open);
+							loadCatalogOnOpen(open);
+						}}
 						status={
 							launch.pending
 								? t("agents.runtime.settingsPending")
@@ -515,6 +526,8 @@ export function AgentLaunchSelectionSurfaceControls({
 					}
 					checkedValue={selection.loaded ? selection.permissionMode : null}
 					options={permissionOptions}
+					open={permissionMenuOpen}
+					onOpenChange={setPermissionMenuOpen}
 					status={
 						launch.pending ? t("agents.runtime.settingsPending") : undefined
 					}

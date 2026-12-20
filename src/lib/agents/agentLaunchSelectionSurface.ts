@@ -36,10 +36,11 @@ export interface AgentLaunchSelectionPresentationV1 {
 	readonly effort: string | null;
 	readonly permissionMode: DureProviderPermissionModeV1;
 	readonly switching: boolean;
-	/** The owner takes no pick now: its pane is resuming the Agent, switching
-	 * how it runs, or holding an account switch for the turn's end. Its own
-	 * pills are locked then, and so are those that follow them elsewhere. A
-	 * window that predates it ignores it. */
+	/** The owner takes no pick now: a terminal pane while it resumes the
+	 * Agent, switches how it runs or holds an account switch for the turn's
+	 * end; a Chat composer while it sends or runs a turn. Its own pills are
+	 * locked then, and so are those that follow them elsewhere. A window that
+	 * predates it ignores it. */
 	readonly busy?: true;
 	/** Failure detail, shown as the error's title. */
 	readonly error: string | null;

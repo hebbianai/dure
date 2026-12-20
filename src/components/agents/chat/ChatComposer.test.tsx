@@ -48,7 +48,7 @@ const mocks = vi.hoisted(() => ({
 		permissionMode: "default" as "default" | "skip_permissions",
 		switching: false,
 		error: null as string | null,
-		switchSelection: vi.fn(),
+		switchSelection: vi.fn(async () => ({ outcome: "applied" as const })),
 		retryHydration: vi.fn(),
 		dismissError: vi.fn(),
 	},

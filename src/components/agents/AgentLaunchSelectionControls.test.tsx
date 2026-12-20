@@ -447,7 +447,7 @@ describe("AgentLaunchSelectionControls", () => {
 		}
 		const latest = () => published[published.length - 1];
 		const switchSelection = vi.fn(async () => ({ outcome: "applied" as const }));
-		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high", switchSelection });
+		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high", selectionRevision: 1, switchSelection });
 		const { rerender } = render(<Unlocked launch={launch} busy />);
 		expect(latest()?.busy).toBe(true);
 		const effort = () => screen.getByRole("combobox", { name: t("agents.chat.effortLabel") });
@@ -467,7 +467,8 @@ describe("AgentLaunchSelectionControls", () => {
 		});
 		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
 		await waitFor(() => expect(refusal()).toBeNull());
-		expect(launch.dismissError).toHaveBeenCalledOnce();
+		// It covered no launch error of the pane's, so it dismisses none.
+		expect(launch.dismissError).not.toHaveBeenCalled();
 
 		// It stays until the next command, which runs once the pane is free.
 		await pickMax();
@@ -479,12 +480,48 @@ describe("AgentLaunchSelectionControls", () => {
 		expect(switchSelection).toHaveBeenCalledOnce();
 		expect(refusal()).toBeNull();
 
-		// One refused for another runtime of the Agent isn't this one's.
+		// A switch that lands from anywhere, such as `dure client pane act`,
+		// ends it: it was about the selection before.
 		rerender(<Unlocked launch={launch} busy />);
 		await pickMax();
 		expect(refusal()).not.toBeNull();
-		rerender(<Unlocked launch={{ ...launch, ownerKey: "fixture-runtime-2" }} busy />);
+		rerender(<Unlocked launch={{ ...launch, selectionRevision: 2 }} busy />);
 		expect(refusal()).toBeNull();
+
+		// So does a launch error, which doesn't give the place back to it.
+		const moved = { ...launch, selectionRevision: 2 };
+		await pickMax();
+		expect(refusal()).not.toBeNull();
+		rerender(<Unlocked launch={{ ...moved, error: "backend refused" }} busy />);
+		expect(refusal()).toBeNull();
+		expect(screen.getByTitle("backend refused")).toBeTruthy();
+		rerender(<Unlocked launch={moved} busy />);
+		expect(refusal()).toBeNull();
+
+		// And one refused for another runtime of the Agent isn't this one's.
+		await pickMax();
+		expect(refusal()).not.toBeNull();
+		rerender(<Unlocked launch={{ ...moved, ownerKey: "fixture-runtime-2" }} busy />);
+		expect(refusal()).toBeNull();
+	});
+
+	it("closes every open menu when the owner gets busy, so no pick it would refuse is offered (#2718)", () => {
+		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" });
+		const { rerender } = render(
+			<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy={false} />,
+		);
+		for (const label of ["agents.chat.modelLabel", "agents.chat.effortLabel", "agents.chat.permissionLabel"]) {
+			openSelect(screen.getByRole("combobox", { name: t(label) }));
+			expect(screen.queryAllByRole("option").length).toBeGreaterThan(0);
+			rerender(
+				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy />,
+			);
+			expect(screen.queryAllByRole("option")).toHaveLength(0);
+			rerender(
+				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy={false} />,
+			);
+		}
+		expect(launch.switchSelection).not.toHaveBeenCalled();
 	});
 
 	it("keeps launch controls available beside a failed hydration retry", () => {

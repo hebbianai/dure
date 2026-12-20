@@ -349,7 +349,7 @@ function launchSelection(): AgentRuntimeLaunchSelectionView {
 		permissionMode: "default",
 		switching: false,
 		error: null,
-		switchSelection: vi.fn(),
+		switchSelection: vi.fn(async () => ({ outcome: "applied" as const })),
 		retryHydration: vi.fn(),
 		dismissError: vi.fn(),
 	};

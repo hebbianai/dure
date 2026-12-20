@@ -16,9 +16,9 @@ import {
 } from "./providerModels";
 import { providerPermissionOptions } from "./providerPermissions";
 
-/** The code of a setting action refused because the pane is changing its
- * runtime: resuming the Agent, switching how it runs, or holding an account
- * switch for the turn's end. */
+/** The code of a setting action refused because its owner is `busy`: a
+ * terminal pane changing its runtime, or a Chat composer sending or running a
+ * turn. */
 export const PANE_ACTION_BUSY = "pane_action_busy";
 
 /** Menu options and external actions are composed from the same provider catalog.
