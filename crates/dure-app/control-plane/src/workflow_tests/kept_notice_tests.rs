@@ -375,3 +375,95 @@ async fn the_person_opens_an_agents_conversation_which_stays_once_it_is_gone() {
     let refused = personal(&state, "team.personal_open", open(&agent)).await;
     assert_eq!(code(refused), "team_agent_unknown");
 }
+
+/// An agent sends its person files as `dure notify --file` does: it
+/// uploads each for its person, naming no conversation, and its notice
+/// names them. The backend finds the uploader as it finds a notice's
+/// sender. A file another agent uploaded is never carried: the notice is
+/// then not kept, and its words alone are shown nowhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_notice_carries_the_files_it_uploaded() {
+    use super::team_personal_files_tests::{PLAN, upload};
+
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let plan = upload(&state, Some(LEAD), None, "plan.png", PLAN).await;
+    let notes = upload(&state, Some(LEAD), None, "notes.md", b"# Notes\n").await;
+
+    let mut body = from(LEAD, "The plan and my notes");
+    body["attachments"] = json!([plan, notes]);
+    let answer = notify(&state, body).await;
+    let result = &answer["result"];
+    assert_eq!(result["status"], "kept", "{answer}");
+    let conversation = result["kept"]["conversation"].clone();
+    let messages = timeline(&state, &conversation).await;
+    let files = messages[0]["attachments"].as_array().unwrap();
+    let named: Vec<_> = files.iter().map(|file| &file["name"]).collect();
+    assert_eq!(named, [&json!("plan.png"), &json!("notes.md")], "{answer}");
+    assert_eq!(files[0]["mediaType"], "image/png");
+    assert_eq!(files[1]["mediaType"], "text/plain");
+    assert_eq!(files[1]["bytes"], 8);
+
+    seed_native_owner(&state, "other-agent", "other-session", "other-workspace").await;
+    let theirs = upload(&state, Some("other-agent"), None, "theirs.png", PLAN).await;
+    let mut body = from(LEAD, "their plan");
+    body["attachments"] = json!([theirs]);
+    let unkept = notify(&state, body).await;
+    let unkept = &unkept["result"];
+    assert_eq!(unkept["notKept"], "refused", "{unkept}");
+    assert_eq!(unkept["status"], "not_delivered", "{unkept}");
+    assert_eq!(unkept["desktop"]["reason"], "not_kept", "{unkept}");
+    // Nor one the person uploaded in their conversation: a message carries
+    // only its author's own.
+    let direct = serde_json::from_value(conversation.clone()).unwrap();
+    let persons = upload(&state, None, Some(&direct), "mine.png", PLAN).await;
+    let mut body = from(LEAD, "my plan");
+    body["attachments"] = json!([persons]);
+    let unkept = notify(&state, body).await;
+    assert_eq!(unkept["result"]["notKept"], "refused", "{unkept}");
+
+    // While its words would wait, its files are not taken either.
+    for said in ["two", "three"] {
+        let answer = notify(&state, from(LEAD, said)).await;
+        assert!(answer["result"]["kept"].is_object(), "{answer}");
+    }
+    let waits = json!({
+        "schemaVersion": 1,
+        "do": "begin",
+        "name": "plan.png",
+        "clientId": "u-waits",
+        "bytes": PLAN.len(),
+        "sha256": "0".repeat(64),
+        "agent": { "agentId": LEAD },
+    });
+    let refused = personal(&state, "team.personal_upload", waits).await;
+    assert_eq!(code(refused), "team_upload_rate_limited");
+
+    // Only an agent uploads for its person, and only an agent's notice
+    // carries files, at most ten.
+    let nobody = json!({
+        "schemaVersion": 1,
+        "do": "begin",
+        "name": "plan.png",
+        "clientId": "u-nobody",
+        "bytes": PLAN.len(),
+        "sha256": "0".repeat(64),
+    });
+    let refused = personal(&state, "team.personal_upload", nobody).await;
+    assert_eq!(code(refused), "team_agent_unknown");
+    let unsigned = json!({ "schemaVersion": 1, "text": "from a script", "attachments": [plan] });
+    let refused = notify(&state, unsigned).await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "attachments",
+        "{refused}"
+    );
+    let mut eleven = from(LEAD, "too many");
+    eleven["attachments"] = json!(vec![plan; 11]);
+    let refused = notify(&state, eleven).await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "attachments",
+        "{refused}"
+    );
+    let messages = timeline(&state, &conversation).await;
+    assert_eq!(messages.len(), 3, "nothing more is kept");
+}

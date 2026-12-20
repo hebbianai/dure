@@ -8,8 +8,9 @@ import {
 
 /** Tells every window what this window's Channels view shows the person:
  * `view` while the window has their focus and its page shows, and nothing
- * otherwise or once the view is gone. */
-export function useTellChatView(view: ChatView | null): void {
+ * otherwise or once the view is gone. Returns what it told: what the person
+ * sees now, which the app's alerts leave out and which is read (#2970). */
+export function useTellChatView(view: ChatView | null): ChatView | null {
 	const [focused, setFocused] = useState(currentWindowIsFocused);
 	const visible = useDocumentVisible();
 	useEffect(() => subscribeCurrentWindowFocus(setFocused), []);
@@ -27,4 +28,5 @@ export function useTellChatView(view: ChatView | null): void {
 			gone();
 		};
 	}, []);
+	return focused && visible ? view : null;
 }

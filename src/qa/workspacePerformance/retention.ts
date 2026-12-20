@@ -1,3 +1,4 @@
+import { sha256Hex } from "@/lib/platform/sha256";
 import { hmux } from "@/lib/ipc";
 import {
 	getDockview,
@@ -140,16 +141,7 @@ async function contentHashes(fixture: RetentionFixture) {
 				"[data-testid=structured-terminal-viewport]",
 			)?.textContent;
 			if (!text?.trim()) throw new Error(`retention: empty terminal ${id}`);
-			const bytes = await crypto.subtle.digest(
-				"SHA-256",
-				new TextEncoder().encode(text),
-			);
-			return [
-				id,
-				Array.from(new Uint8Array(bytes), (byte) =>
-					byte.toString(16).padStart(2, "0"),
-				).join(""),
-			] as const;
+			return [id, await sha256Hex(new TextEncoder().encode(text))] as const;
 		}),
 	);
 	return Object.fromEntries(entries);
