@@ -32,6 +32,11 @@ export function useAgentNow(
 				),
 	);
 	if (principal?.kind !== "agent") return undefined;
-	if (sessionId === undefined) return agentNow(agentDisplayState(principal.state), { askedAtMs });
+	if (sessionId === undefined) {
+		// A workspace that says nothing of it has not said it can't be reached.
+		return principal.state === undefined
+			? undefined
+			: agentNow(agentDisplayState(principal.state), { askedAtMs });
+	}
 	return agentNow(presentedAgentDisplayState(resolved, activity), { runtime, observed, askedAtMs });
 }

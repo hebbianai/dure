@@ -1,8 +1,8 @@
 // The one line under a direct conversation's last message that says what its
 // agent is doing now (#2967): the Chat's own `Responding…` line, with what
 // its program reports and the time since the person's message waits for its
-// answer where they are known; the wait as its mark names it; or that its
-// session ended.
+// answer where they are known; otherwise what its mark says: the wait, that
+// its session ended, or that this window can't reach it.
 import { createContext, useContext } from "react";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
@@ -41,13 +41,11 @@ export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 	);
 	if (now === undefined) return null;
 	const said =
-		now.kind === "waits" ? (
+		now.kind === "responding" ? null : (
 			<>
 				<span className="shrink-0">{t(AGENT_STATUS_MARK[now.display].labelKey)}</span>
-				<Quote message={now.reported} />
+				{now.kind === "waits" && <Quote message={now.reported} />}
 			</>
-		) : (
-			<span className="shrink-0">{t("agents.chat.lifecycle.session_exited")}</span>
 		);
 	return (
 		// No live region: its time changes every second, as the Chat's does.
