@@ -101,6 +101,9 @@ export function hubChatOffers(
 }
 
 /**
+ * A computer says which of its sessions it serves. A server is asked
+ * directly when its Host can serve the agent (#384).
+ *
  * Whether a session on a server this phone reaches over SSH opens on Chat: a
  * managed Claude Code or Codex agent whose Host can serve it. Whether the
  * server's own Dure CLI can read the transcript is learned by asking; one that

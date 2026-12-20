@@ -58,6 +58,7 @@ function RemovalItem({ removal, retry, stop }: RemovalRow) {
 		stop: canStop,
 	} = removalCopy(removal);
 	const of = removal.label === null ? "code" : "phone";
+	const acknowledge = canStop && servers.length === 0 && !more;
 	const name = removal.label ?? t("settings.mobile.removals.code.name");
 	const Icon = removal.label === null ? QrCode : Smartphone;
 	const run = async (what: "retry" | "stop") => {
@@ -112,11 +113,11 @@ function RemovalItem({ removal, retry, stop }: RemovalRow) {
 							<Button
 								variant={canRetry ? "ghost" : "outline"}
 								size="sm"
-								aria-label={`${t("settings.mobile.removals.stopAsk")}: ${name}`}
+								aria-label={`${t(acknowledge ? "common.done" : "settings.mobile.removals.stopAsk")}: ${name}`}
 								disabled={busy !== undefined}
-								onClick={() => setConfirming(true)}
+								onClick={() => (acknowledge ? void run("stop") : setConfirming(true))}
 							>
-								{t("settings.mobile.removals.stopAsk")}
+								{t(acknowledge ? "common.done" : "settings.mobile.removals.stopAsk")}
 							</Button>
 						)}
 					</div>
