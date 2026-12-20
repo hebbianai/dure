@@ -141,6 +141,7 @@ async fn dormant_replacement(move_workspace: bool) {
             workspace_move: None,
             requested_at_ms: 50,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
