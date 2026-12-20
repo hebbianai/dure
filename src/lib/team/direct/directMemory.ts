@@ -19,6 +19,7 @@ import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStora
 import { readAnswers } from "@/lib/team/client/askContract";
 import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
 import { count, moment } from "@/lib/team/client/wireReaders";
+import type { TeamNotice } from "@/lib/team/teamModel";
 
 const STORAGE_KEY = "agent-ide-direct-conversations";
 
@@ -36,6 +37,19 @@ type DirectMemory = {
 
 const keyOf = (profile: string, clientId: string) => `${profile} ${clientId}`;
 
+/** Why a post did not go out. Without a reason, as from before one was kept,
+ * it may have arrived: it is looked for again. */
+function readNotSent(value: unknown): TeamNotice | undefined {
+	const doc = asRecord(value);
+	if (!doc || typeof doc.reason !== "string") return undefined;
+	return {
+		reason: doc.reason,
+		...(moment(doc.untilMs) ? { untilMs: doc.untilMs } : {}),
+		...(count(doc.retryAfterMs) ? { retryAfterMs: doc.retryAfterMs } : {}),
+		...(count(doc.count) ? { count: doc.count } : {}),
+	};
+}
+
 function readPost(value: unknown): KeptPost | undefined {
 	const doc = asRecord(value);
 	if (!doc || typeof doc.conversation !== "string" || typeof doc.body !== "string") return undefined;
@@ -43,6 +57,7 @@ function readPost(value: unknown): KeptPost | undefined {
 	if (!count(doc.after) || !moment(doc.atMs)) return undefined;
 	const mentions = Array.isArray(doc.mentions) ? doc.mentions.filter((id) => typeof id === "string") : [];
 	const answers = readAnswers(doc.answers);
+	const notSent = readNotSent(doc.notSent);
 	return {
 		conversation: doc.conversation,
 		clientId: doc.clientId,
@@ -51,7 +66,8 @@ function readPost(value: unknown): KeptPost | undefined {
 		...(answers ? { answers } : {}),
 		after: doc.after,
 		atMs: doc.atMs,
-		...(doc.notSent === true ? { notSent: true as const } : {}),
+		...(moment(doc.againMs) ? { againMs: doc.againMs } : {}),
+		...(notSent ? { notSent } : {}),
 	};
 }
 
@@ -137,6 +153,7 @@ export function keptPostsOf(profile: string): KeptPosts {
 			const { kept } = useDirectMemory.getState();
 			if (key in kept) useDirectMemory.setState({ kept: without(kept, key) });
 		},
+		onChange: onKeptPosts,
 	};
 }
 

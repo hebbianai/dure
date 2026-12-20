@@ -576,9 +576,11 @@ export function createTeamClientStore(
 				for (const listener of watchedListeners) listener({ organization, before, watched, after });
 			}
 		});
+		const unhear = client.onUnsent?.(organization, () => void unsent.heard(organization));
 		watch.stop = () => {
 			watch.stopped = true;
 			unwatch();
+			unhear?.();
 		};
 	};
 
