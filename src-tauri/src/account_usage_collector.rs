@@ -181,6 +181,15 @@ pub(crate) struct UsageAccount {
     pub(crate) directory: Option<PathBuf>,
 }
 
+impl UsageAccount {
+    /// The name of a registered account's validated profile folder.
+    fn profile_directory_name(&self) -> Option<String> {
+        self.credential_id.as_ref()?;
+        let name = self.directory.as_deref()?.file_name()?;
+        Some(name.to_str()?.to_owned())
+    }
+}
+
 struct AccountsInner<T> {
     loaded: bool,
     accounts: BTreeMap<String, UsageAccount>,
@@ -626,6 +635,10 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                 credential_id: account.credential_id.clone(),
                 ..AccountUsageSnapshot::default()
             });
+        // A folder that does not validate now still names the last reading's.
+        if let Some(name) = account.profile_directory_name() {
+            snapshot.profile_directory_name = Some(name);
+        }
         apply_check(snapshot, attempted_at, result);
         let _ = self.persist(&inner.snapshots);
     }
@@ -1097,6 +1110,7 @@ mod tests {
         let stored: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
         assert_eq!(stored["schemaVersion"], 1);
+        assert_eq!(stored["snapshots"][0]["profileDirectoryName"], "claude-a");
         assert_eq!(stored["snapshots"][0]["windows"][0]["kind"], "modelWeekly");
         assert_eq!(stored["snapshots"][0]["windows"][0]["usedPercent"], 100.0);
         assert_eq!(stored["snapshots"][0]["extraUsage"]["isEnabled"], true);
@@ -1194,6 +1208,7 @@ mod tests {
             wire["claudeAccountSnapshots"],
             serde_json::json!([{
                 "credentialId": "acc-a",
+                "profileDirectoryName": "claude-a",
                 "capturedAt": 100,
                 "attemptedAt": 100,
                 "error": null,
@@ -1325,6 +1340,7 @@ mod tests {
     fn failure_keeps_the_last_success_reading() {
         let mut snapshot = AccountUsageSnapshot {
             credential_id: Some("acc-a".into()),
+            profile_directory_name: None,
             captured_at: Some(100),
             attempted_at: Some(100),
             error: None,
