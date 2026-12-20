@@ -105,6 +105,18 @@ pub struct ScheduledPrompt {
     pub created_unix_ms: u64,
 }
 
+/// The wakeup a session set for itself with `ScheduleWakeup` and that has
+/// not fired: what it prompts, why, and when it is due. Claude Code (2.1.353)
+/// keeps at most one, and drops it when it resumes the conversation, as it
+/// doesn't a cron job. So a restart has the new session set it again. Unlike
+/// a [`ScheduledPrompt`], it keeps the prompt, and is never serialized.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingWakeup {
+    pub prompt: String,
+    pub reason: Option<String>,
+    pub due_unix_ms: u64,
+}
+
 /// Claude Code deletes a recurring session cron job this long after it was
 /// created, once it has fired one final time, unless the job's record gives
 /// an age limit of its own.
@@ -191,6 +203,27 @@ pub fn read_claude_scheduled_prompts(
     )
 }
 
+/// The wakeup still pending in `conversation_file`, if its records name one
+/// due no earlier than [`EARLY_FIRE_ROOM_MS`] before `as_of_unix_ms`: a live
+/// session would have fired one due before, and one an earlier resume dropped
+/// leaves no record. `None` too when the file can't be read.
+pub fn read_claude_pending_wakeup(
+    conversation_file: &Path,
+    as_of_unix_ms: u64,
+) -> Option<PendingWakeup> {
+    read_claude_pending_wakeup_at(conversation_file, as_of_unix_ms, &Limits::default())
+}
+
+pub(crate) fn read_claude_pending_wakeup_at(
+    conversation_file: &Path,
+    as_of_unix_ms: u64,
+    limits: &Limits,
+) -> Option<PendingWakeup> {
+    with_scan(conversation_file, limits, |scan| scan.wakeup.clone())
+        .flatten()
+        .filter(|wakeup| wakeup.due_unix_ms.saturating_add(EARLY_FIRE_ROOM_MS) >= as_of_unix_ms)
+}
+
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -204,6 +237,8 @@ struct Call {
     started: u64,
     /// A cron job's prompt, as `prompt_key` knows it.
     prompt: Option<u64>,
+    /// The prompt and reason a `ScheduleWakeup` call sets.
+    wakeup: Option<(String, Option<String>)>,
 }
 
 /// A scheduled prompt and when it stops being pending by itself: a recurring
@@ -299,6 +334,8 @@ struct Scan {
     finished: Vec<BackgroundWorkItem>,
     /// Each running monitor's latest event.
     events: HashMap<String, u64>,
+    /// The one wakeup pending, as the last record that says so names it.
+    wakeup: Option<PendingWakeup>,
 }
 
 const MAX_SCANS: usize = 256;
@@ -416,6 +453,16 @@ impl Scan {
         }
     }
 
+    /// The pending wakeup is over once its prompt came as a fire at `at`,
+    /// if its time had come.
+    fn wakeup_fired(&mut self, prompt: &str, at: u64) {
+        if self.wakeup.as_ref().is_some_and(|wakeup| {
+            wakeup.prompt == prompt && wakeup.due_unix_ms <= at.saturating_add(EARLY_FIRE_ROOM_MS)
+        }) {
+            self.wakeup = None;
+        }
+    }
+
     fn line(&mut self, line: &str) {
         // Most lines are messages and tool output; parse only those that can
         // start or end background work or a scheduled prompt.
@@ -445,6 +492,7 @@ impl Scan {
                     && let Some(at) = at
                 {
                     self.fired(prompt_key(text), at);
+                    self.wakeup_fired(text, at);
                 }
                 self.resolve_results(&record, at);
                 if let Some(text) = record.pointer("/message/content").and_then(Value::as_str) {
@@ -464,6 +512,10 @@ impl Scan {
                     self.scheduled
                         .retain(|known| known.prompt.recurring || known.prompt.id != job);
                 }
+                if let (Some(prompt), Some(at)) = (record.get("prompt").and_then(Value::as_str), at)
+                {
+                    self.wakeup_fired(prompt, at);
+                }
             }
             // The jobs still pending when the conversation was compacted,
             // which may have been created before the part this scan read.
@@ -477,6 +529,11 @@ impl Scan {
                 for task in tasks.into_iter().flatten() {
                     schedule(&mut self.scheduled, carried_prompt(task));
                 }
+                // The wakeup is carried beside the jobs. Claude Code (2.1.353)
+                // writes a carry without one when Esc cancels it, too.
+                self.wakeup = record
+                    .pointer("/attachment/wakeup")
+                    .and_then(carried_wakeup);
             }
             _ => {}
         }
@@ -493,6 +550,17 @@ fn carried_prompt(task: &Value) -> Option<Scheduled> {
     let max_age = task.get("maxAgeMs").and_then(unix_ms);
     let fires_as = task.get("prompt").and_then(Value::as_str).map(prompt_key);
     Some(Scheduled::new(prompt, max_age, None, fires_as))
+}
+
+fn carried_wakeup(wakeup: &Value) -> Option<PendingWakeup> {
+    Some(PendingWakeup {
+        prompt: wakeup.get("prompt").and_then(Value::as_str)?.to_string(),
+        reason: wakeup
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        due_unix_ms: wakeup.get("scheduledFor").and_then(unix_ms)?,
+    })
 }
 
 /// Adds a job the scan has not seen yet.
@@ -700,6 +768,27 @@ fn collect_calls(
                     ended.entry(job.to_string()).or_insert(stopped);
                 }
             }
+            // Its result says whether it set a wakeup or stopped the one set.
+            "ScheduleWakeup" => {
+                calls.insert(
+                    id.to_string(),
+                    Call {
+                        name: name.to_string(),
+                        label: None,
+                        started: started.unwrap_or_default(),
+                        prompt: None,
+                        wakeup: input.get("prompt").and_then(Value::as_str).map(|prompt| {
+                            (
+                                prompt.to_string(),
+                                input
+                                    .get("reason")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                            )
+                        }),
+                    },
+                );
+            }
             "Bash" if !is_true(input.get("run_in_background")) => {}
             "Bash" | "Monitor" | "Agent" | "Workflow" | "CronCreate" => {
                 let Some(started) = started else { continue };
@@ -716,6 +805,7 @@ fn collect_calls(
                             .then(|| input.get("prompt").and_then(Value::as_str))
                             .flatten()
                             .map(prompt_key),
+                        wakeup: None,
                     },
                 );
             }
@@ -741,6 +831,26 @@ impl Scan {
             let Some(call) = self.calls.remove(tool_use_id) else {
                 continue;
             };
+            if call.name == "ScheduleWakeup" {
+                // A new wakeup replaces the one pending; a refused call
+                // leaves it.
+                if is_true(result.get("stopped")) {
+                    self.wakeup = None;
+                } else if let (Some((prompt, reason)), Some(due_unix_ms)) = (
+                    call.wakeup,
+                    result
+                        .get("scheduledFor")
+                        .and_then(unix_ms)
+                        .filter(|due| *due > 0),
+                ) {
+                    self.wakeup = Some(PendingWakeup {
+                        prompt,
+                        reason,
+                        due_unix_ms,
+                    });
+                }
+                continue;
+            }
             if call.name == "CronCreate" {
                 let prompt = text("id").zip(result.get("recurring").and_then(Value::as_bool));
                 schedule(

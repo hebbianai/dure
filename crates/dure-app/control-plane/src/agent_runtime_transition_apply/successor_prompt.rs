@@ -2,7 +2,8 @@
 //! change recorded something the new session must know: that its account
 //! had stopped its turn, which it continues on the new one
 //! (`continues_turn_stopped_by`, #2790), or which of its provider's scheduled
-//! prompts carried over (`scheduled_prompts_notice`). It also says how that
+//! prompts carried over, and the wakeup to set again
+//! (`scheduled_prompts_notice`). It also says how that
 //! prompt reaches the new session. A move automatic recovery made is not told
 //! to continue here: recovery's own prompt does that once the target is ready
 //! ([`crate::agent_recovery`]).
@@ -27,10 +28,11 @@ use sha2::{Digest, Sha256};
 
 use super::ServiceState;
 use super::native::target_attempt_operation_id;
-use super::source_background_work::scheduled_prompts_notice;
+use super::source_background_work::{dropped_wakeup, scheduled_prompts_notice};
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_recovery::{NATIVE_MOVE_ENDED, turn_stopped_by};
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
+use dure_provider_profile::background_work::PendingWakeup;
 
 /// What the new session is told, as one prompt or one Message.
 struct SuccessorNotice {
@@ -41,10 +43,13 @@ struct SuccessorNotice {
 
 /// The notice of everything `intent` recorded for its target, in this
 /// order, under the title of the first; none when it recorded nothing. The
-/// stopped turn is left out when `recovery_continues` it.
+/// stopped turn is left out when `recovery_continues` it. `wakeup` is what
+/// the source's records say of the wakeup it had set, as of `now_unix_ms`.
 fn successor_notice(
     intent: &AgentRuntimeTransitionIntentV1,
     recovery_continues: bool,
+    wakeup: Option<Option<&PendingWakeup>>,
+    now_unix_ms: u64,
 ) -> Option<SuccessorNotice> {
     let stopped_turn = intent
         .continues_turn_stopped_by
@@ -59,7 +64,7 @@ fn successor_notice(
         intent.pending_scheduled_prompts.as_deref().map(|prompts| {
             (
                 "Your cron jobs carried over to this session",
-                scheduled_prompts_notice(prompts),
+                scheduled_prompts_notice(prompts, wakeup, now_unix_ms),
             )
         }),
     ];
@@ -87,11 +92,35 @@ pub(super) async fn tell_committed_target(
     state: &ServiceState,
     committed: &AgentRuntimeTransitionRecordV1,
 ) {
-    let recovery_continues = committed.intent.continues_turn_stopped_by.is_some()
-        && recovery_continues(state, &committed.intent).await;
-    let (Some(notice), Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority })) = (
-        successor_notice(&committed.intent, recovery_continues),
-        committed.target_authority.as_ref(),
+    let Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority }) =
+        committed.target_authority.as_ref()
+    else {
+        return;
+    };
+    let intent = &committed.intent;
+    let recovery_continues =
+        intent.continues_turn_stopped_by.is_some() && recovery_continues(state, intent).await;
+    // Read now that the source has stopped, so the prompt it sets never
+    // goes into the journal.
+    let wakeup = match (
+        &intent.pending_scheduled_prompts,
+        intent.provider_conversation_ref.as_option(),
+    ) {
+        (Some(_), Some(conversation)) => {
+            let as_of = u64::try_from(intent.requested_at_ms).unwrap_or_default();
+            dropped_wakeup(state, &intent.source, conversation, as_of).await
+        }
+        _ => None,
+    };
+    let now_unix_ms = crate::now_ms()
+        .ok()
+        .and_then(|now| u64::try_from(now).ok())
+        .unwrap_or_default();
+    let Some(notice) = successor_notice(
+        intent,
+        recovery_continues,
+        wakeup.as_ref().map(Option::as_ref),
+        now_unix_ms,
     ) else {
         return;
     };

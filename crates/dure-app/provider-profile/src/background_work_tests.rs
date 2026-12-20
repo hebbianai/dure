@@ -1146,3 +1146,140 @@ fn beside_running_keeps_what_ended_since_the_earliest_running_item_started() {
     assert!(list.items.is_empty());
     assert!(list.ended.is_empty());
 }
+
+/// A `ScheduleWakeup` call and its result, as Claude Code (2.1.353) writes
+/// them: the result gives the time the wakeup is due, and no id.
+fn wakeup(session: &mut Session, at: u64, id: &str, prompt: &str, delay_secs: u64) -> u64 {
+    let due = at + delay_secs * 1000;
+    session
+        .tool_use(
+            at,
+            id,
+            "ScheduleWakeup",
+            json!({"delaySeconds":delay_secs,"reason":"Watch the deploy","prompt":prompt}),
+        )
+        .tool_result(
+            at + 10,
+            id,
+            json!({"scheduledFor":due,"clampedDelaySeconds":delay_secs,"wasClamped":false,"endsTurnWhenAlone":false}),
+        );
+    due
+}
+
+fn pending_wakeup(session: &Session, as_of: u64) -> Option<PendingWakeup> {
+    session.write();
+    read_claude_pending_wakeup_at(&session.file, as_of, &Limits::default())
+}
+
+fn due(prompt: &str, due_unix_ms: u64) -> Option<PendingWakeup> {
+    Some(PendingWakeup {
+        prompt: prompt.into(),
+        reason: Some("Watch the deploy".into()),
+        due_unix_ms,
+    })
+}
+
+/// Claude Code keeps one wakeup: a new one replaces it, and its fire, as a
+/// terminal session records it, ends it.
+#[test]
+fn the_wakeup_last_set_is_pending_until_it_fires() {
+    let mut s = Session::new();
+    let first = wakeup(&mut s, T0, "tu-wake-1", "Check the deploy", 900);
+    assert_eq!(
+        pending_wakeup(&s, T0 + 1_000),
+        due("Check the deploy", first)
+    );
+    let second = wakeup(&mut s, T0 + 5_000, "tu-wake-2", "Check it again", 60);
+    assert_eq!(
+        pending_wakeup(&s, T0 + 6_000),
+        due("Check it again", second)
+    );
+    // A fire of another prompt, or before its time, is not its own.
+    s.push(json!({"type":"system","subtype":"scheduled_task_fire","timestamp":iso(T0 + 20_000),"content":"Claude resumed as scheduled","taskId":"35ae81e6","prompt":"Check the deploy"}));
+    assert_eq!(
+        pending_wakeup(&s, T0 + 21_000),
+        due("Check it again", second)
+    );
+    s.push(json!({"type":"system","subtype":"scheduled_task_fire","timestamp":iso(second),"content":"Claude resumed as scheduled","taskId":"2537c9d4","prompt":"Check it again"}));
+    record(
+        &mut s,
+        second,
+        json!("Check it again"),
+        json!({"isMeta":true}),
+    );
+    assert_eq!(pending_wakeup(&s, second + 1_000), None);
+    // A wakeup is not a cron job: it never counts among them.
+    wakeup(&mut s, second + 2_000, "tu-wake-3", "Check the deploy", 900);
+    assert!(scheduled(&s, None, second + 3_000).is_empty());
+}
+
+/// An SDK session records the fire only as the wakeup's own prompt.
+#[test]
+fn a_wakeup_is_over_once_its_prompt_came_back() {
+    let mut s = Session::new();
+    let at = wakeup(&mut s, T0, "tu-wake", "Check the deploy", 60);
+    record(
+        &mut s,
+        at - 1_000,
+        json!("Check the deploy"),
+        json!({"isMeta":true}),
+    );
+    assert_eq!(pending_wakeup(&s, at), None);
+}
+
+/// `stop: true` cancels the wakeup; a refused call leaves it.
+#[test]
+fn a_stopped_loop_has_no_wakeup_and_a_refused_call_changes_nothing() {
+    let mut s = Session::new();
+    let at = wakeup(&mut s, T0, "tu-wake", "Check the deploy", 900);
+    s.tool_use(T0 + 1_000, "tu-refused", "ScheduleWakeup", json!({"delaySeconds":60,"prompt":"Other"}))
+        .push(json!({"type":"user","timestamp":iso(T0 + 1_010),"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-refused","content":"`reason` is required","is_error":true}]},"toolUseResult":"Error: `reason` is required"}));
+    assert_eq!(pending_wakeup(&s, T0 + 2_000), due("Check the deploy", at));
+    s.tool_use(T0 + 3_000, "tu-stop", "ScheduleWakeup", json!({"stop":true}))
+        .tool_result(
+            T0 + 3_010,
+            "tu-stop",
+            json!({"scheduledFor":0,"clampedDelaySeconds":0,"wasClamped":false,"stopped":true,"cancelledWakeups":1}),
+        );
+    assert_eq!(pending_wakeup(&s, T0 + 4_000), None);
+}
+
+/// A compaction carries the wakeup beside the cron jobs, so one set before
+/// the part read is still known; Esc, which cancels it, writes a carry
+/// without it.
+#[test]
+fn a_carry_says_whether_a_wakeup_is_pending() {
+    let mut s = Session::new();
+    let at = wakeup(&mut s, T0, "tu-wake", "Check the deploy", 900);
+    for i in 0..200 {
+        s.push(json!({"type":"assistant","timestamp":iso(T0 + 100 + i),"message":{"id":format!("f{i}"),"content":[{"type":"text","text":"padding ".repeat(20)}]}}));
+    }
+    s.push(json!({"type":"attachment","timestamp":iso(T0 + 1_000),"attachment":{"type":"session_cron_carry","tasks":[],
+        "wakeup":{"prompt":"Check the deploy","scheduledFor":at,"reason":"Watch the deploy"}}}));
+    s.write();
+    let limits = Limits {
+        main_bytes: 8 * 1024,
+        ..Limits::default()
+    };
+    assert_eq!(
+        read_claude_pending_wakeup_at(&s.file, T0 + 2_000, &limits),
+        due("Check the deploy", at)
+    );
+    assert!(scheduled(&s, None, T0 + 2_000).is_empty());
+    s.push(json!({"type":"attachment","timestamp":iso(T0 + 3_000),"attachment":{"type":"session_cron_carry","tasks":[]}}));
+    assert_eq!(pending_wakeup(&s, T0 + 4_000), None);
+}
+
+/// A live session fires a wakeup once its time comes, so one whose time had
+/// passed well before is not pending: a resume dropped it, which leaves no
+/// record. One due within the early-fire room still is.
+#[test]
+fn a_wakeup_long_past_its_time_is_not_pending() {
+    let mut s = Session::new();
+    let at = wakeup(&mut s, T0, "tu-wake", "Check the deploy", 600);
+    assert_eq!(
+        pending_wakeup(&s, at + EARLY_FIRE_ROOM_MS),
+        due("Check the deploy", at)
+    );
+    assert_eq!(pending_wakeup(&s, at + EARLY_FIRE_ROOM_MS + 1), None);
+}
