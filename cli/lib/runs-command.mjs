@@ -18,7 +18,7 @@ import { formatRunCandidates, listRunRecords, resolveRunAgent, runtimeStateLabel
   from "./run-agent-selection.mjs";
 import { collectConversationAgentResume, conversationAgentArgs, formatConversationAgentResume }
   from "./conversation-agent-resume.mjs";
-import { conversationHolders, runningSessions } from "./conversation-holders.mjs";
+import { agentRunningConversation, conversationHolders, runningSessions } from "./conversation-holders.mjs";
 import { collectRunConversationResume, formatRunConversationResume, newAgentNotice } from "./run-conversation-resume.mjs";
 import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
@@ -543,11 +543,8 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
       // A writer that appears after the lookup above refuses the start late.
       // Asked once more, the one Agent bound to the only session here that runs
       // the conversation now is named (#2883).
-      runsItNow: !opts.newAgent && holders ? async () => {
-        const again = await conversationHolders({ ...asked, backend, requestBackend, native });
-        const [only, ...more] = again?.running ?? [];
-        return only && more.length === 0 && only.agentIds.length === 1 ? only.agentIds : [];
-      } : undefined,
+      runsItNow: !opts.newAgent && holders ? (except) =>
+        agentRunningConversation({ ...asked, backend, requestBackend, native, except }) : undefined,
       projectId: opts.project, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,
