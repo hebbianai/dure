@@ -3,7 +3,7 @@ import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts
 import { subscribeHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import { t } from "@/lib/i18n";
 import { type HmuxControlPlaneCensus, homeDir, readFile } from "@/lib/ipc";
-import { readAgentRunParents } from "@/lib/ipc/dureAgentRunParents";
+import { readAgentManagerLinks } from "@/lib/ipc/dureAgentManager";
 import { DURABLE_STORE_REHYDRATED_EVENT } from "@/lib/persistence/durableStoreRehydration";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -282,10 +282,15 @@ async function backendRunParents(started: Started) {
 	);
 	if (!profile) return { profiles };
 	try {
-		const read = await readAgentRunParents(profile, started.agentIds);
+		const read = await readAgentManagerLinks(
+			{ profileId: profile },
+			started.agentIds,
+		);
 		return {
 			profiles,
-			parents: Object.fromEntries(read.parents),
+			parents: Object.fromEntries(
+				[...read.links].map(([id, { runParent }]) => [id, runParent]),
+			),
 			unread: [...read.unread],
 		};
 	} catch (error) {

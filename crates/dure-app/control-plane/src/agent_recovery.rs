@@ -54,24 +54,11 @@ use crate::{ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_t
 fn native_continuation(cause: Option<AccountRecoveryCauseV1>, moved: &AccountMoveV1) -> String {
     format!(
         "{} Dure moved this conversation from {} to {}; continue where you left off. \
-        {NATIVE_MOVE_ENDED}",
-        turn_stopped_by(cause),
+        {ACCOUNT_MOVE_ENDED}",
+        dure_app::turn_stopped_by(cause),
         moved.from,
         moved.to
     )
-}
-
-/// What stopped the previous turn, as the prompt that continues it after a
-/// move to another account says it.
-pub(crate) const fn turn_stopped_by(cause: Option<AccountRecoveryCauseV1>) -> &'static str {
-    match cause {
-        Some(AccountRecoveryCauseV1::SignedOut) => {
-            "Your previous turn stopped because this account's sign-in expired."
-        }
-        Some(AccountRecoveryCauseV1::Limit) | None => {
-            "Your previous turn stopped at a usage limit."
-        }
-    }
 }
 
 /// The two sides of an account move, as a person reads them.
@@ -229,7 +216,7 @@ async fn moved_account(
 /// account profiles share the provider's session records, so the paths the
 /// conversation was given stay valid. Claude Code brings scheduled prompts
 /// back on resume but not a pending wakeup (#1387).
-pub(crate) const NATIVE_MOVE_ENDED: &str = "The move started a new session: what the previous \
+pub(crate) const ACCOUNT_MOVE_ENDED: &str = "The move started a new session: what the previous \
     one still ran in the background (background commands, subagents, workflows) ended with it, \
     and so did a wakeup it had set for itself; settings switched on for that session alone are \
     off. Its files, including transcripts, stay readable at the paths you were given; check what \
@@ -544,7 +531,18 @@ pub(crate) async fn advance(
         .latest_agent_recovery(agent_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let result = advance_locked(state, agent_id).await;
+    let resumes_attempt = owns_unfinished_attempt(state, agent_id).await?;
+    let mut result = advance_locked(state, agent_id).await;
+    // A pass that ends the attempt it resumed, because something newer
+    // superseded it, leaves the Agent to that. A newer failure, such as one of
+    // a turn Claude ran on its own (#2790), needs an attempt of its own, and
+    // nothing wakes the Agent again for it.
+    if resumes_attempt
+        && matches!(result, Ok(AgentRecoveryHoldV1::Released))
+        && !owns_unfinished_attempt(state, agent_id).await?
+    {
+        result = advance_locked(state, agent_id).await;
+    }
     if !result.is_ok_and(AgentRecoveryHoldV1::owns) {
         state.native_recovery_watches.settle(agent_id);
     }
@@ -607,6 +605,23 @@ async fn advance_locked(
         let after_failed_target = matches!(current, AgentRuntimeObservedV1::Transitioning { .. });
         let owns_runtime = match current {
             AgentRuntimeObservedV1::Stable { selection, .. } => {
+                // A pick the Chat took from its next turn kept the runtime a
+                // wait for the reset holds (#2718). A terminal's selection
+                // never changes in place.
+                let selection = if record.target().is_none()
+                    && matches!(record, AgentRecoveryAttemptV1::Conversation(_))
+                {
+                    state
+                        .store
+                        .agent_runtime_selection_before_in_place(
+                            &selection,
+                            record.source_selection_revision(),
+                        )
+                        .await
+                        .map_err(|_| "agent_recovery_store_failed")?
+                } else {
+                    *selection
+                };
                 (selection.revision == record.source_selection_revision()
                     && selection.interaction_profile == record.source_interaction_profile()
                     && &selection.execution_profile == record.source_execution_profile())

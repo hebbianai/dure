@@ -23,6 +23,7 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { useStore } from "@/store";
@@ -293,6 +294,8 @@ function columnKeys(): string[] {
 
 beforeEach(() => {
 	// jsdom has no layout; expose a visible viewport to the virtualizer.
+	// The old Work screen, until 0.3.1 removes it with these tests.
+	if (workPreviewOn()) turnWorkPreview();
 	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
 		function (this: HTMLElement) {
 			return this.hasAttribute("data-index") ? 32 : 600;
@@ -1851,6 +1854,73 @@ describe("Work detail", () => {
 		fireEvent.keyDown(composerOf(conversation), { key: "Enter" });
 		expect(running.send).toHaveBeenCalledWith("Also check the docs", expect.any(Function));
 		expect(mocks.terminal).not.toHaveBeenCalled();
+	});
+
+	it("offers a Chat agent's pane's model, effort and permissions in its composer, run on the pane (#2718)", () => {
+		mocks.chatSession.mockReturnValue(chattySession());
+		const pane = launchPaneFixture();
+		const { presentation, run } = pane;
+		// Its pane in Space space-a, in place of agent d's.
+		useStore.setState({
+			layouts: {
+				"space-a": {
+					panels: {
+						"pane-chatty": {
+							contentComponent: "agent",
+							params: { agentRef: { agentId: "chatty" } },
+						},
+					},
+				},
+			},
+		});
+		const publication = publishAgentSessionLaunchSelection("pane-chatty", pane);
+		let disposed = false;
+		try {
+			useWorkViewStore.getState().select("chatty");
+			render(<WorkMain />);
+			const conversation = screen.getByRole("region", {
+				name: t("work.conversation.label"),
+			});
+			const model = () =>
+				within(conversation).queryByRole("combobox", {
+					name: t("agents.chat.modelLabel"),
+				}) as HTMLButtonElement | null;
+			expect(model()?.closest("form")).toBe(
+				composerOf(conversation).closest("form"),
+			);
+			expect(model()?.textContent).toContain("GPT-5.5");
+
+			chooseSelectValue(model() as HTMLElement, "gpt-5.5-mini");
+			expect(run).toHaveBeenCalledWith({
+				kind: "select",
+				field: "model",
+				value: "gpt-5.5-mini",
+			});
+
+			// What makes the pane refuse picks locks them here too.
+			act(() =>
+				publication.update({
+					...pane,
+					presentation: { ...presentation, busy: true },
+				}),
+			);
+			expect(model()?.disabled).toBe(true);
+
+			// Without its pane in this window, their place offers that pane.
+			act(() => {
+				disposed = true;
+				publication.dispose();
+			});
+			expect(model()).toBeNull();
+			fireEvent.click(
+				within(conversation).getByRole("button", {
+					name: t("agents.chat.launchInPane"),
+				}),
+			);
+			expect(mocks.revealAgent).toHaveBeenCalledWith("chatty");
+		} finally {
+			if (!disposed) publication.dispose();
+		}
 	});
 
 	it("answers a Chat agent's pending request in the column, without a team line", async () => {

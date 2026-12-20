@@ -59,6 +59,8 @@ jobs:
     needs: macos-turn
     permissions:
       contents: read
+      # The build reads a release's compiled dependencies only for a release.
+      actions: read
     uses: ./.github/workflows/linux-desktop-build.yml
     with:
       ref: ${{ inputs.ref || github.sha }}

@@ -82,6 +82,7 @@ export const usageEnglishTranslations: Record<string, string> = {
 	"usage.source.appServerCaptured": "Measured via App Server · captured {ago} ago",
 	"usage.source.appServerFailedKeepLast": "App Server refresh failed — keeping the last value from {ago} ago",
 	"usage.source.checkedAgo": "Checked {ago} ago",
+	"usage.source.defaultLoginNotRead": "Dure doesn't read the limits of your own {provider} login. Switch to an account you added to see its limits.",
 	"usage.source.lastValueAgo": "Last value · {ago} ago",
 	"usage.source.refreshFailedKeepLast": "Refresh failed · keeping last value",
 	"usage.source.refreshFailedSessionRecord": "Refresh failed · recent session record",

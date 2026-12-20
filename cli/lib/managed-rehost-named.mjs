@@ -121,13 +121,13 @@ async function restartBetweenTurns({ prepared, backend, requestBackend }) {
 }
 
 /** Compose the existing owners once; publication failure never repeats native execution.
- * `onlyIfEnded` and `conversationId` are the preview's. */
+ * `onlyIfEnded`, `conversationId` and `runtime` are the preview's. */
 export async function collectManagedRehostNamed({
-  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle, onlyIfEnded, conversationId,
+  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle, onlyIfEnded, conversationId, runtime,
 }) {
   let backend;
   const prepared = await collectManagedRehostPreview({
-    opts, registry, agentId, requestBackend, command, run, onlyIfEnded, conversationId,
+    opts, registry, agentId, requestBackend, command, run, onlyIfEnded, conversationId, runtime,
     resolveBackend: async () => {
       backend = await resolveBackend();
       return backend;

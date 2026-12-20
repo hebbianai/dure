@@ -28,7 +28,6 @@ export const workspace: Record<string, string> = {
 	"workspace.quickCommands.enterFailed": "텍스트는 입력됐지만 Enter는 전송되지 않았습니다. Pane을 확인한 뒤 전송하세요.",
 	"workspace.paneClose.pinnedConfirm": "'{name}' pane은 고정되어 있습니다. 닫을까요?",
 	"workspace.desktopClose.confirm": "'{name}' 데스크탑을 닫을까요?",
-	"workspace.pane.gitStatusRefreshFailed": "Git 상태 갱신 실패: {error}",
 	"workspace.runtime.hmuxSession": "Hmux 연결",
 	"workspace.paneMenu.copyTranscript": "대화 기록 복사",
 	"workspace.paneMenu.copyTranscriptLastEntries": "최근 {count}개 항목",

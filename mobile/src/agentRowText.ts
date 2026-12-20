@@ -14,6 +14,7 @@ import type {
 } from "@/lib/agents/agentRowModel";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { currentLanguage, t } from "./i18n";
+import { partsAround, type TextPart } from "./textParts";
 
 /** Why only a person can move the agent forward. "result" is not a wait. */
 export type NeedsPersonStatus = Exclude<
@@ -49,35 +50,15 @@ function needsPersonText(status: NeedsPersonStatus): string {
 	return t(NEEDS_PERSON_TEXT[status.kind]);
 }
 
-/** One run of a line's words; `whole` is a run the line must not break. */
-export interface TextPart {
-	readonly text: string;
-	readonly whole?: true;
-}
-
-/** Where a name goes in a template, so the words around it stay the
- * language's own. Never in the text a person sees or copies. */
-const SLOT = "\u0000";
-
 /**
  * Why only a person can move the agent forward, as runs to draw. `server` is
  * the server the agent runs on, as home labels it; absent for an agent on the
- * computer. Where the words name it, the name and the letters joined to it
- * (a particle, a full stop) are one whole run, so a host name is not cut at
- * its hyphen; the text itself stays plain.
+ * computer. Where the words name it, it stays whole (`partsAround`).
  */
 export function needsPersonParts(status: NeedsPersonStatus, server?: string): TextPart[] {
 	const template = server ? NEEDS_PERSON_ON_SERVER_TEXT[status.kind] : undefined;
 	if (!server || !template) return [{ text: needsPersonText(status) }];
-	const [before, after = ""] = t(template, { server: SLOT }).split(SLOT);
-	const lead = /\S*$/.exec(before)?.[0] ?? "";
-	const tail = /^\S*/.exec(after)?.[0] ?? "";
-	const parts: TextPart[] = [
-		{ text: before.slice(0, before.length - lead.length) },
-		{ text: lead + server + tail, whole: true },
-		{ text: after.slice(tail.length) },
-	];
-	return parts.filter((part) => part.text !== "");
+	return partsAround(template, "server", server);
 }
 
 /** The agents above this one, outermost first, on one line. */

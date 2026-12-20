@@ -250,6 +250,52 @@ describe("launch selection presentation", () => {
 		expect(presentationOf(launch)).not.toHaveProperty("restartsAfterTurn");
 	});
 
+	it("sends which model's pick restarts a runtime that takes the others from its next turn, and refuses a malformed mark (#2718)", () => {
+		const launch = launchView({ effort: "ultra" });
+		const presentation = agentLaunchSelectionPresentation({
+			launch,
+			settings: agentRuntimeSettingActions({
+				provider: "codex",
+				launch,
+				models: codexModelCatalog,
+				observedModel: null,
+				busy: false,
+				takesTurnSettings: true,
+			}),
+			observedModel: null,
+			catalog: { offered: true, status: "idle" },
+			nextTurn: { modelWaiting: false, effortWaiting: false, state: "next_turn" },
+		});
+		// Luna offers no Ultra: its pick takes the effort back to Auto.
+		expect(presentation.modelOptions).toEqual([
+			{ value: "gpt-5.6-sol", label: "GPT-5.6 Sol" },
+			{ value: "gpt-5.6-luna", label: "GPT-5.6 Luna", restarts: true },
+		]);
+		const sent = JSON.parse(JSON.stringify(presentation));
+		expect(parseAgentLaunchSelectionPresentation(sent)).toEqual(presentation);
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...sent,
+				modelOptions: [{ value: "gpt-5.6-luna", label: "GPT-5.6 Luna", restarts: "yes" }],
+			}),
+		).toBeUndefined();
+		// A runtime that restarts for every pick marks none.
+		expect(
+			presentationOf(launch).modelOptions.some((option) => "restarts" in option),
+		).toBe(false);
+	});
+
+	it("says a restart keeps the conversation only where the pane records it, and refuses a malformed flag (#2718)", () => {
+		const recorded = presentationOf(launchView({ conversationId: "thread-1" }));
+		expect(recorded.keepsConversation).toBe(true);
+		const sent = JSON.parse(JSON.stringify(recorded));
+		expect(parseAgentLaunchSelectionPresentation(sent)).toEqual(recorded);
+		expect(
+			parseAgentLaunchSelectionPresentation({ ...sent, keepsConversation: false }),
+		).toBeUndefined();
+		expect(presentationOf(launchView())).not.toHaveProperty("keepsConversation");
+	});
+
 	it("says the owner refuses picks only while it is busy, and refuses a malformed busy state (#2718)", () => {
 		const launch = launchView();
 		const settings = agentRuntimeSettingActions({

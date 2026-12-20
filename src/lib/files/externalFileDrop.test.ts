@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   draftFilesToAdd,
+  isWindowsFilePath,
   MAX_EXTERNAL_DROP_BYTES,
   pastedFiles,
+  preparedFilePaths,
   prepareDroppedFilePayloads,
   type ExternalFileDropError,
 } from "./externalFileDrop";
@@ -140,5 +142,53 @@ describe("files added to a draft", () => {
       draftFilesToAdd([payload("logs.tar.gz")], [payload("logs.tar.gz")])[0]
         ?.fileName,
     ).toBe("logs.tar-2.gz");
+  });
+});
+
+describe("the paths a save answers", () => {
+  const windowsPaths = [
+    "C:\\Users\\a b\\AppData\\Local\\Temp\\agent-ide-drop-1\\0-shot.png",
+    "\\\\?\\C:\\Users\\a\\.dure\\chat-attachments\\native-1\\shot.png",
+    "\\\\fileserver\\home\\a\\0-shot.png",
+    "\\\\?\\UNC\\fileserver\\home\\a\\0-shot.png",
+  ];
+  const refused = (value: unknown, from: "this_computer" | "server") => () =>
+    preparedFilePaths(value, 1, from);
+  const invalid = expect.objectContaining({
+    code: "invalid_backend_result",
+  }) as unknown as Error;
+
+  it("are this computer's own, a Windows one included (#2521)", () => {
+    for (const path of windowsPaths) {
+      expect(isWindowsFilePath(path)).toBe(true);
+      expect(preparedFilePaths([path], 1, "this_computer")).toEqual([path]);
+    }
+    expect(preparedFilePaths(["/tmp/a b.png"], 1, "this_computer")).toEqual([
+      "/tmp/a b.png",
+    ]);
+  });
+
+  it("start with / when a server answers", () => {
+    expect(preparedFilePaths(["/tmp/a.png"], 1, "server")).toEqual(["/tmp/a.png"]);
+    for (const path of windowsPaths) expect(refused([path], "server")).toThrow(invalid);
+  });
+
+  it("are refused unless each is one literal absolute path, one per file", () => {
+    for (const from of ["this_computer", "server"] as const) {
+      for (const value of [
+        ["relative/a.png"],
+        ["C:relative.png"],
+        ["\\\\.\\pipe\\name"],
+        ["/tmp/a.png\nexit"],
+        ["C:\\a\u007f.png"],
+        ["C:\\a\"b.png"],
+        [`/${"a".repeat(4096)}`],
+        [42],
+        [],
+        ["/tmp/a.png", "/tmp/b.png"],
+        "/tmp/a.png",
+      ])
+        expect(refused(value, from)).toThrow(invalid);
+    }
   });
 });

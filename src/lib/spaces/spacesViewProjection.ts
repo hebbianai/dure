@@ -434,7 +434,6 @@ export function spacesFieldsPresent(
 		if (facets.branch) present.add("branch");
 		if (facets.machine.label) present.add("machine");
 		if (row.detail) present.add("details");
-		if (row.kind === "agent") present.add("gitStatus");
 	}
 	return present;
 }
@@ -447,14 +446,17 @@ export function visibleSpacesRowMetadata(
 	fields: readonly SpacesVisibleField[],
 	{ groupBy, spaceHeading, showSpaces }: SpacesRowHeadings,
 ): readonly SpacesRowMetadataValue[] {
-	const stated = new Set(groupBy ? spacesFieldsStatedBy(groupBy) : []);
-	const selected = new Set(fields.filter((field) => !stated.has(field)));
 	const facets = spacesRowFacets(row);
+	// The heading over rows of no known location states nothing.
+	const headed = groupBy !== "location" || facets.location.label;
+	const stated = new Set(groupBy && headed ? spacesFieldsStatedBy(groupBy) : []);
+	const selected = new Set(fields.filter((field) => !stated.has(field)));
 	const machine =
 		row.computer && !stated.has("machine")
 			? row.computer
 			: selected.has("machine") && facets.machine.label;
 	return [
+		...(machine ? [{ field: "machine" as const, value: machine }] : []),
 		...(selected.has("environment")
 			? [{ field: "environment" as const, value: facets.environment }]
 			: []),
@@ -464,6 +466,5 @@ export function visibleSpacesRowMetadata(
 		...(selected.has("branch") && facets.branch
 			? [{ field: "branch" as const, value: facets.branch }]
 			: []),
-		...(machine ? [{ field: "machine" as const, value: machine }] : []),
 	];
 }

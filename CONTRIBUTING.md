@@ -763,6 +763,16 @@ principles apply to both human contributors and coding agents.
 - When changing shared code, inspect its real consumers and verify their behavior
   at the affected contracts, including failure cases and supported platforms.
   Keep improvements focused and preserve existing behavior outside the change.
+- Uncertainty alone is no reason to block a request.
+  Block only a request that would lose or mix up data, allow unauthorized
+  access or execution, cause unwanted charges or repeated irreversible
+  actions, or exhaust resources other work needs. Recheck the facts before
+  refusing and recover automatically when the risk clears. If a reply is
+  missing, check the receipt first and repeat the action only if it had no
+  effect or the same request cannot take effect twice. Record the reason and
+  retry outcome locally and give the person one clear next step if needed.
+  For each new check, name the harm and test a harmless case such as an
+  unchanged file with a new timestamp.
 - Use English for new code comments, test names and everything scripts, gates
   and the CLI print, error and assertion messages included. Existing Korean
   comments can stay until you edit them. Korean text that a test or QA client

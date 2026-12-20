@@ -203,16 +203,24 @@ work gets them first: the Release workflow on `main`, and the public checks on
 `main`, on an entry of its merge queue or on a release tag. Every other run with
 a job on a hosted macOS runner (the macOS supply of the Windows installer and
 of the Linux packages, a dispatch on another branch such as the checks the
-Dependabot jobs start, the release build rehearsal, a control-plane build for
-macOS QA, and a pull request that runs
-its macOS checks itself, such as one with the label `ci: macos`) first waits for its [hosted macOS
-turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
+Dependabot jobs start, a control-plane build for macOS QA, and a pull request
+that runs its macOS checks itself, such as one with the label `ci: macos`)
+first waits for its [hosted macOS turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
 oldest first. Only the run at the front uses a runner to wait, because the
 number of jobs the account may run at once is limited. It starts its macOS jobs
 when no release still has to get the runners for its builds, when neither `main`
 nor its merge queue has a hosted macOS job waiting for a runner, and when the
 run that had its turn before has its runners. So at most one run's jobs stand in
 front of the merge queue's.
+
+A new version goes out as soon as it is built, so the release comes first. An
+entry of the merge queue starts its hosted macOS jobs at once, unless a hosted
+macOS job of the release waits for a runner, or the release is about to queue its
+builds and none of its jobs holds such a runner. The entry then waits, for at
+most 30 minutes, so that the build finds a free runner. It doesn't wait while
+the release's verification runs on a Mac or its build waits for an approval.
+Entries of the queue don't wait for each other or for anything else. If GitHub
+can't be read, the entry doesn't wait.
 
 The wait can delay checks but never skips or fails them. It ends when neither
 `main` nor the merge queue has moved for 90 minutes and the run before has
