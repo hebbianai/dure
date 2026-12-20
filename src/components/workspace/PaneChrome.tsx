@@ -357,6 +357,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
       workspaceId: hmuxBinding?.workspaceId,
       provider: terminalProvider,
       displayState: sessionRuntimeDisplayState(sessionAgentRuntimeState),
+      busy: sessionAgentRuntimeState?.activity === "working",
       cwd: liveCwd || params?.cwd,
     },
     projects,

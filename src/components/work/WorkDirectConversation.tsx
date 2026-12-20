@@ -29,9 +29,11 @@ import {
 	type WorkRow,
 } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
+import { showReceivedFile } from "@/lib/files/receivedFile";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
+import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { conversationKey, conversationOf, type TeamListedConversation } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
@@ -123,7 +125,12 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 	useSyncExternalStore(list.subscribe, list.getState);
 	const there = profile === undefined ? undefined : list.workspaceOf(profile);
 	return there && profile !== undefined ? (
-		<ClientSource client={there.client} organization={there.organization} profile={profile}>
+		<ClientSource
+			client={there.client}
+			organization={there.organization}
+			profile={profile}
+			files={there.files}
+		>
 			{children}
 		</ClientSource>
 	) : (
@@ -135,11 +142,14 @@ function ClientSource({
 	client,
 	organization,
 	profile,
+	files,
 	children,
 }: {
 	client: TeamClient;
 	organization: string;
 	profile: string;
+	/** Absent while that backend keeps no files. */
+	files?: WorkspaceFiles;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -160,10 +170,13 @@ function ClientSource({
 	const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
 	const getState = useCallback(() => store.getState(), [store]);
 	const state = useSyncExternalStore(subscribe, getState);
-	const actions = useMemo(() => channelsActions(store, client), [store, client]);
+	const actions = useMemo(
+		() => channelsActions(store, client, files && { files, show: (file, bytes) => showReceivedFile(file.name, bytes) }),
+		[store, client, files],
+	);
 	const snapshot = useMemo(
-		() => withAppAgents(channelsSnapshot(state, organization), agents),
-		[state, organization, agents],
+		() => withAppAgents(channelsSnapshot(state, organization, files !== undefined), agents),
+		[state, organization, agents, files],
 	);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	return <TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>;
