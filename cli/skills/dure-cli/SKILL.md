@@ -46,10 +46,16 @@ server without the app (`client_unavailable`), link the file in your answer:
 `[/path/report.csv](/path/report.csv)` opens from Chat.
 
 ```sh
-dure ls   # SESSION WORKSPACE PROVIDER PID LIVE CWD AGENTS ACCOUNT FAILURE
+dure ls   # SESSION PROVIDER PID LIVE CWD AGENTS ACCOUNT FAILURE
 dure spaces show desk-Jd7tlL   # PANE TYPE TITLE STATE LIVE IDLE SESSION
 dure projects list             # project ids; dure spaces list gives desk ids
 ```
+
+Text shows an ID by its first 8 characters, more only where 8 fit two. Any 6
+or more characters from its start, with or without `agent-`, select an Agent
+of the app's list, its Session or a Run; one that fits several is refused with
+their names. Other Sessions, such as shells, stay whole. `--json` keeps whole
+IDs and each Session's workspace.
 
 `FAILURE`, not `LIVE`, is the column that explains a broken session.
 `HOST` is the Dure release a session's Host runs, marked `(older)` when the
