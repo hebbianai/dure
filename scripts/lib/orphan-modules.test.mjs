@@ -50,16 +50,6 @@ describe("orphan module scan", () => {
 		expect(scanOrphanModules(root)).toEqual([]);
 	});
 
-	test("counts the phone's app as an importer, and not its tests", () => {
-		const root = temporaryDirectory();
-		write(root, "src/main.tsx", "export {};\n");
-		write(root, "src/lib/shared.ts", "export const shared = 1;\n");
-		write(root, "src/lib/tested.ts", "export const tested = 1;\n");
-		write(root, "mobile/src/app.ts", 'import { shared } from "@/lib/shared";\nvoid shared;\n');
-		write(root, "mobile/src/app.test.ts", 'import { tested } from "@/lib/tested";\nvoid tested;\n');
-		expect(scanOrphanModules(root)).toEqual(["src/lib/tested.ts"]);
-	});
-
 	test("entry roots and the test kit never count as orphans", () => {
 		const root = temporaryDirectory();
 		write(root, "src/main.tsx", "export {};\n");

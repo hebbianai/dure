@@ -239,9 +239,7 @@ describe("readShown", () => {
 
 		const { asking: _asking, ...before } = dm;
 		const gone = { ...before, with: [{ ...agent, here: false }] };
-		const { items } = recent({ organizationId: "org-1", items: [gone] }) as { items: object[] };
-		expect(items).toMatchObject([{ with: [{ agentId: "agent-1", here: false }] }]);
-		expect(items[0]).not.toHaveProperty("asking");
+		expect(recent({ organizationId: "org-1", items: [gone] })).toStrictEqual({ answer: "recent", items: [gone] });
 	});
 
 	it("leaves out a conversation of a kind it has no words for, or without a newest message", () => {
