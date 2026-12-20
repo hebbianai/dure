@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
 import {
 	act,
 	cleanup,
@@ -907,6 +908,65 @@ describe("TranscriptContents", () => {
 		expect(view.queryByText(/\[dure send/)).toBeNull();
 		const typed = view.getByText("approve the spend");
 		expect(typed.closest("article")?.querySelector("[data-dure-send]")).toBeNull();
+	});
+
+	it("leaves the boxes a message sits in out of a selection, and what they hold in", () => {
+		// WebKit paints a selection that runs past a message's words across
+		// its row, and lets it end in the empty row after the last message: a
+		// bar under the person's message, just above the box (#2858).
+		const source = page();
+		source.hasMore = true;
+		source.rows = [
+			{
+				cursor: { epoch: "timeline-1", sequence: 1 },
+				item: {
+					itemId: "sent",
+					turnId: "turn-1",
+					clientMessageId: null,
+					providerMessageId: null,
+					body: { type: "message", role: "user", markdown: "run the smoke again" },
+					createdAtMs: 1,
+				},
+			},
+		];
+		const view = render(
+			<TranscriptContents
+				page={source}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		const boxes = [...view.container.querySelectorAll("[data-layout-only]")];
+		// The header, the message's row and the empty row that ends the
+		// conversation.
+		expect(boxes).toHaveLength(3);
+		expect(
+			boxes[0].contains(
+				view.getByRole("button", { name: t("agents.chat.loadEarlierHistory") }),
+			),
+		).toBe(true);
+		expect(boxes[1].contains(view.getByText("run the smoke again"))).toBe(true);
+		expect(boxes[2].childElementCount).toBe(0);
+		// The global rule that makes nothing selectable is !important in the
+		// base layer: only a rule there lifts a box out of a selection.
+		const css = readFileSync("src/index.css", "utf8");
+		const base = css.slice(css.indexOf("@layer base {"));
+		const declarations = (selector: string) => {
+			const at = base.indexOf(`${selector} {`);
+			return at < 0 ? null : base.slice(at, base.indexOf("}", at));
+		};
+		const box = declarations("body [data-selectable] [data-layout-only]");
+		const inside = declarations("body [data-selectable] [data-layout-only] *");
+		expect(box).toContain("-webkit-user-select: none !important;");
+		expect(box).toContain(" user-select: none !important;");
+		expect(inside).toContain("-webkit-user-select: text !important;");
+		expect(inside).toContain(" user-select: text !important;");
+		// Both stay inside the layer, and the box rule comes last.
+		const layerEnd = base.indexOf("\n}");
+		expect(base.indexOf("body [data-selectable] [data-layout-only] {")).toBeLessThan(layerEnd);
+		expect(base.indexOf("body [data-selectable] [data-layout-only] * {")).toBeLessThan(
+			base.indexOf("body [data-selectable] [data-layout-only] {"),
+		);
 	});
 
 	it("releases attachment data with the mounted transcript", async () => {
