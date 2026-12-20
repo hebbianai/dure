@@ -133,7 +133,7 @@ pub(super) async fn load_or_admit_with_activation(
                     .map_err(store_error)?;
                 return Ok(match authorization {
                     AgentRuntimeTransitionEffectAuthorizationV1::Authorized(record) => {
-                        AdmissionOutcome::Transition(Box::new(record))
+                        AdmissionOutcome::Transition(Box::new(record), None)
                     }
                     AgentRuntimeTransitionEffectAuthorizationV1::Replayed(record) => {
                         AdmissionOutcome::Replayed(Box::new(record))
@@ -496,6 +496,21 @@ pub(super) async fn load_or_admit_with_activation(
         body.share_conversations,
     )
     .await?;
+    // As a move's apply does (#2902): the launch also prepares the account
+    // folder, and a refusal there after admission left the change admitted,
+    // for recovery to finish by itself once the login worked (#2662). A change
+    // in place starts nothing.
+    let prepared = if in_place {
+        None
+    } else {
+        Some(Box::new(
+            state
+                .credential_profiles
+                .prepare_for_launch(&source.provider_id, &target_execution_profile)
+                .await
+                .map_err(|error| crate::BackendDispatchError::from(error.code().to_string()))?,
+        ))
+    };
 
     crate::agent_runtime_checkout::ensure(state, &source, &source_authority).await?;
     let requested_at_ms = clock_at_least(source_boundary_ms)?;
@@ -535,7 +550,7 @@ pub(super) async fn load_or_admit_with_activation(
         }
     }
     .map_err(store_error)?;
-    Ok(AdmissionOutcome::Transition(Box::new(admitted)))
+    Ok(AdmissionOutcome::Transition(Box::new(admitted), prepared))
 }
 
 /// Whether `binding`'s live runtime takes a pick of its model and effort
@@ -592,7 +607,7 @@ async fn commit_in_place(
         }
     }
     crate::agent_runtime_changes::announce(state, &target.agent_id).await;
-    Ok(AdmissionOutcome::Transition(Box::new(committed)))
+    Ok(AdmissionOutcome::Transition(Box::new(committed), None))
 }
 
 /// The source may still run. Nothing was stopped, and the same request can

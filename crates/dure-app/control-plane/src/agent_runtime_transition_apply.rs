@@ -213,7 +213,12 @@ enum InspectedIntentStatus {
 
 enum AdmissionOutcome {
     AlreadySelected(Box<(AgentRuntimeSelectionV1, AgentRuntimeBindingAuthorityV1)>),
-    Transition(Box<AgentRuntimeTransitionRecordV1>),
+    /// A transition to drive, with its target login when the admission
+    /// prepared it before admitting the change (#2662).
+    Transition(
+        Box<AgentRuntimeTransitionRecordV1>,
+        Option<Box<PreparedProviderCredentialLaunchV1>>,
+    ),
     Replayed(Box<AgentRuntimeTransitionRecordV1>),
 }
 
