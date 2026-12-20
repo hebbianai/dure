@@ -167,7 +167,7 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
-  "a machine that runs one build lets as many native builds run side by side as its slot count, and the next one waits",
+  "a hosted runner, which runs nothing but its build, lets two native builds run side by side, and the next one waits",
   async () => {
     const setup = fixture();
     try {
@@ -176,7 +176,7 @@ process.stdout.write("BUILD_ENTERED\\n");
 process.stdin.resume();
 process.stdin.once("end", () => process.exit(0));
 `];
-      const options = { command, extraEnvironment: { DURE_NATIVE_BUILD_SLOTS: "2" } };
+      const options = { command, extraEnvironment: { RUNNER_ENVIRONMENT: "github-hosted" } };
       const first = setup.start("one", 0, options);
       expect(await first.entered).toBe("BUILD_ENTERED\n");
       const second = setup.start("two", 0, options);
@@ -188,7 +188,7 @@ process.stdin.once("end", () => process.exit(0));
       expect(await second.completion).toEqual([0, null]);
       expect(await third.entered).toBe("BUILD_ENTERED\n");
       expect(third.stderr()).toContain("Native build slot acquired.");
-      // A build with the default count of one waits for the first slot only.
+      // A build anywhere else waits for the first slot only.
       third.child.stdin.end();
       await third.completion;
       const single = setup.start("single", 0, { command });
@@ -206,17 +206,32 @@ test.skipIf(process.platform === "win32").each(["0", "9", "two", "1.5", " 2", ""
   async (count) => {
     const setup = fixture();
     try {
-      const environment = { ...setup.environment(setup.root), DURE_NATIVE_BUILD_SLOTS: count };
-      const command = nativeBuildCommand(process.execPath, ["-e", 'process.stdout.write("STARTED")'], { environment });
-      const result = spawnSync(command.command, command.args, { env: environment, encoding: "utf8" });
+      const result = spawnSync("python3", [
+        slotHelper, join(setup.root, "slot"), "--slots", count, "--",
+        process.execPath, "-e", 'process.stdout.write("STARTED")',
+      ], { env: setup.environment(setup.root), encoding: "utf8" });
       expect(result.status).toBe(1);
       expect(result.stdout).toBe("");
-      expect(result.stderr).toContain("DURE_NATIVE_BUILD_SLOTS must be a whole number from 1 to 8");
+      expect(result.stderr).toContain("--slots must be a whole number from 1 to 8");
     } finally {
       await setup.cleanup();
     }
   },
 );
+
+test("the slot count follows the host's kind: two on a hosted runner, one elsewhere and for a setting it cannot read", () => {
+  const slots = (environment) => {
+    const { args } = nativeBuildCommand("cargo", ["build"], {
+      platform: "darwin", accountHome: "/account", environment: { DURE_NATIVE_BUILD_SLOT_ROOT: "/fixture/slot", ...environment },
+    });
+    return args.slice(2, args.indexOf("--"));
+  };
+  expect(slots({ RUNNER_ENVIRONMENT: "github-hosted" })).toEqual(["--slots", "2"]);
+  expect(slots({ RUNNER_ENVIRONMENT: "github-hosted", DURE_SHARED_BUILD_HOST: "1" })).toEqual(["--slots", "2"]);
+  for (const environment of [{}, { RUNNER_ENVIRONMENT: "self-hosted" }, { DURE_SHARED_BUILD_HOST: "1" }, { DURE_SHARED_BUILD_HOST: "yes" }]) {
+    expect(slots(environment), JSON.stringify(environment)).toEqual([]);
+  }
+});
 
 test.skipIf(process.platform === "win32")("simultaneous first-use callers create one slot and all acquire it", async () => {
   const setup = fixture();

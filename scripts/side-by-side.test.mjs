@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
-import { formatDuration, parseLanes, runSideBySide, timingReport } from "./side-by-side.mjs";
+import { formatDuration, labeledLine, parseLanes, runSideBySide, timingReport } from "./side-by-side.mjs";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 
 const script = fileURLToPath(new URL("./side-by-side.mjs", import.meta.url));
@@ -91,7 +91,8 @@ test.skipIf(process.platform === "win32")("the first failure stops the other lan
   const { out, err, options } = collect();
   const began = Date.now();
   const status = await runSideBySide([
-    { name: "Slow", command: `${node("setTimeout(() => require('node:fs').writeFileSync(process.argv[1], ''), 15000)", marker)} & wait` },
+    // Its background child would leave the marker 2 s in, unless stopped.
+    { name: "Slow", command: `${node("setTimeout(() => require('node:fs').writeFileSync(process.argv[1], ''), 2000)", marker)} & wait` },
     { name: "Broken", command: node("setTimeout(() => process.exit(7), 300)") },
   ], options);
   expect(status).toBe(7);
@@ -101,7 +102,7 @@ test.skipIf(process.platform === "win32")("the first failure stops the other lan
   expect(report).toMatch(/Slow +\d+m \d\ds {2}stopped/);
   expect(report).toMatch(/Broken +\d+m \d\ds {2}failed with exit code 7/);
   // The stopped lane's background child went with its shell's process group.
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, began + 3000 - Date.now())));
   expect(() => readFileSync(marker)).toThrow();
 });
 
@@ -114,6 +115,14 @@ test.skipIf(process.platform === "win32")("a stop request ends every lane and re
   options.signals.emit("SIGINT", "SIGINT");
   expect(await running).toBe(130);
   expect(out.join("")).toMatch(/Waits +\d+m \d\ds {2}stopped/);
+});
+
+test("a workflow command keeps the start of its line, so the CI runner still acts on it", () => {
+  expect(labeledLine("[Frontend] ", "::warning title=Build heap::The typecheck needs 3500 MB")).toBe(
+    "::warning title=Build heap::The typecheck needs 3500 MB\n",
+  );
+  expect(labeledLine("[Frontend] ", "  ::error::broken")).toBe("  ::error::broken\n");
+  expect(labeledLine("[Frontend] ", "built in 11.88s :: done")).toBe("[Frontend] built in 11.88s :: done\n");
 });
 
 test("the timing report names each lane's time and state, and a summary table", () => {

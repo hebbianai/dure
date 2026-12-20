@@ -1,8 +1,9 @@
 """Transfer one account-wide build lock to a finite command, without a daemon.
 
-One native build runs at a time per account. A machine that does nothing but
-one build, such as a release runner, sets DURE_NATIVE_BUILD_SLOTS so that that
-many of its independent builds run side by side; each takes one lock file.
+One native build runs at a time per account. `--slots N`, which
+scripts/lib/native-build-slot.mjs passes on a host that runs nothing but one
+build, lets that many of its independent builds run side by side; each takes
+one lock file.
 """
 
 import errno
@@ -13,8 +14,8 @@ import stat
 import sys
 import time
 
-SLOTS_ENV = "DURE_NATIVE_BUILD_SLOTS"
 MAX_SLOTS = 8
+USAGE = "usage: native-build-slot.py <root> [--slots N] -- <command> [args...]"
 WAITING = "Waiting for the native build slot; running builds are not interrupted."
 ACQUIRED = "Native build slot acquired."
 
@@ -24,10 +25,9 @@ def require_private(metadata, kind):
         raise ValueError(f"native build slot {kind} must be owner-only")
 
 
-def slot_count(environment):
-    value = environment.get(SLOTS_ENV, "1")
+def slot_count(value):
     if not re.fullmatch(r"[1-9][0-9]*", value) or int(value) > MAX_SLOTS:
-        raise ValueError(f"{SLOTS_ENV} must be a whole number from 1 to {MAX_SLOTS}")
+        raise ValueError(f"--slots must be a whole number from 1 to {MAX_SLOTS}")
     return int(value)
 
 
@@ -114,13 +114,18 @@ def acquire(root, count=1):
 
 
 def main(arguments):
-    if len(arguments) < 3 or arguments[1] != "--":
-        raise ValueError("usage: native-build-slot.py <root> -- <command> [args...]")
-    descriptor = acquire(arguments[0], slot_count(os.environ))
+    root, rest = (arguments[0], arguments[1:]) if arguments else (None, [])
+    count = 1
+    if rest[:1] == ["--slots"] and len(rest) >= 2:
+        count = slot_count(rest[1])
+        rest = rest[2:]
+    if root is None or len(rest) < 2 or rest[0] != "--":
+        raise ValueError(USAGE)
+    descriptor = acquire(root, count)
     try:
         # exec retains the lock in the actual command. A dead Node launcher
         # cannot release admission while its compiler is still running.
-        os.execvpe(arguments[2], arguments[2:], os.environ)
+        os.execvpe(rest[1], rest[1:], os.environ)
     finally:
         os.close(descriptor)
 

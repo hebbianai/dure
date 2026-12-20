@@ -5,8 +5,8 @@
 // carries its lane's name. The first lane that fails stops the others.
 //
 // Native builds inside the lanes still take the account's native build slot
-// (scripts/native/native-build-slot.py): they overlap only as far as
-// DURE_NATIVE_BUILD_SLOTS allows, and one at a time by default.
+// (scripts/lib/native-build-slot.mjs): on a shared or personal Mac they go one
+// at a time, and two at once on a hosted runner that runs nothing else.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -79,18 +79,24 @@ function stopShell(child, signal = "SIGTERM") {
   }
 }
 
+/** A CI runner acts only on a workflow command (`::warning …`) at the start
+ *  of a line, so those lines go out as they are. */
+export function labeledLine(prefix, line) {
+  return /^\s*::/.test(line) ? `${line}\n` : `${prefix}${line}\n`;
+}
+
 function prefixLines(stream, prefix, write) {
   let pending = "";
   stream.setEncoding("utf8");
   stream.on("data", (chunk) => {
     const lines = (pending + chunk).split("\n");
     pending = lines.pop();
-    for (const line of lines) write(`${prefix}${line}\n`);
+    for (const line of lines) write(labeledLine(prefix, line));
   });
   // "close" also comes when the stream is destroyed without an end, such as
   // after a failed start.
   return new Promise((resolve) => stream.once("close", () => {
-    if (pending) write(`${prefix}${pending}\n`);
+    if (pending) write(labeledLine(prefix, pending));
     resolve();
   }));
 }
