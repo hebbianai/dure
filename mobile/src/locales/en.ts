@@ -693,6 +693,7 @@ export const en: Record<string, string> = {
   "home.phoneUpdate.unreadable.many": "This version of Dure can't show the sessions on {computer} and {others} other computers.",
   "home.phoneUpdate.empty": "Sessions appear here once Dure on this phone is updated.",
   "settings.update.available": "Update available",
+  "settings.privacyPolicy": "Privacy policy",
   "home.needsYou.title": "Needs you",
   "home.needsYou.approval": "Waiting for your approval",
   "home.needsYou.input": "Waiting for your answer",

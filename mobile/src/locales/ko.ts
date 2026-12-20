@@ -299,6 +299,7 @@ export const ko: Record<string, string> = {
   "home.phoneUpdate.unreadable.many": "이 버전의 Dure에서는 {computer} 외 {others}대의 세션을 볼 수 없습니다.",
   "home.phoneUpdate.empty": "이 폰의 Dure를 업데이트하면 세션이 여기에 나타납니다.",
   "settings.update.available": "업데이트 가능",
+  "settings.privacyPolicy": "개인정보 처리방침",
   "home.needsYou.title": "확인 필요",
   "home.needsYou.approval": "승인을 기다리는 중",
   "home.needsYou.input": "답을 기다리는 중",

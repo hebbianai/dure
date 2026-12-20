@@ -720,6 +720,70 @@ describe("a person's manager choice", () => {
 		expect(levelOf("imported")).toBe(1);
 	});
 
+	it("offers a server's agent this computer's in its repository too, and says what that changes", async () => {
+		const repositoryKey = "git.example.com/owner/app";
+		const [app, api] = useStore.getState().projects;
+		const onServer = (id: string): Agent => ({
+			...agent(id, "p-server"),
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "build-box",
+				interactionSessionId: `i-${id}`,
+			},
+		});
+		useStore.setState({
+			projects: [
+				{ ...app, repositoryKey },
+				api,
+				{
+					...app,
+					id: "p-server",
+					path: "/srv/app",
+					kind: "ssh",
+					sshHostId: "h1",
+					repositoryKey,
+				},
+			],
+			agents: [...agents, onServer("there"), onServer("there-too")],
+			sshHosts: [
+				{
+					id: "h1",
+					name: "Build server",
+					host: "10.0.0.1",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
+		});
+		render(<WorkPane />);
+		expect(await moveUnder("there")).toEqual([
+			"Agent there-too",
+			"Agent coordinator",
+			"Agent worker",
+			"Agent helper",
+		]);
+		// Each group is headed by its computer, while there are two.
+		expect(screen.getByText("Build server")).toBeTruthy();
+		expect(screen.getByText(t("agents.manager.listedOnly"))).toBeTruthy();
+		act(() => useStore.setState({ agents: [...agents, onServer("there")] }));
+		expect(screen.queryByText("Build server")).toBeNull();
+		expect(screen.getByText(t("agents.manager.listedOnly"))).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("menuitemradio", { name: "Agent coordinator" }),
+		);
+		expect(managerBackend.choose).toHaveBeenLastCalledWith(
+			"build-box",
+			["there"],
+			{ agentId: "coordinator" },
+			true,
+		);
+		expect(levelOf("there")).toBe(1);
+		act(() => useStore.setState({ sshHosts: [] }));
+	});
+
 	it("keeps the list's selection while keys move through a row's menu", async () => {
 		render(<WorkPane />);
 		act(() => useWorkViewStore.getState().select("solo"));
@@ -890,6 +954,7 @@ describe("picking agents to move together", () => {
 			"local",
 			["a1", "a3"],
 			{ agentId: "coordinator" },
+			false,
 		);
 		expect(managerChoiceOf("a1")).toEqual({ agentId: "coordinator" });
 		expect(managerChoiceOf("a3")).toEqual({ agentId: "coordinator" });
