@@ -249,11 +249,13 @@ fn a_prompt_typed_after_the_answer_waits_for_its_report() {
     replay
         .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
-    replay
-        .expire_agent_runtime_state(left + 3 * REPORT_DELAY)
-        .unwrap();
+    let later = left + 3 * REPORT_DELAY;
+    replay.expire_agent_runtime_state(later).unwrap();
     assert!(replay.has_pending_controller_input());
-    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    assert_eq!(
+        replay.agent_prompt_admission_at(&existing_conversation_prompt_target(), later),
+        AgentPromptAdmission::Refused
+    );
     replay
         .apply_agent_state_report(event(7, working()))
         .unwrap();
@@ -293,11 +295,13 @@ fn text_typed_between_two_dialogs_waits_for_its_own_report() {
         AgentPromptAdmission::Refused,
         "leaving the dialog settles no text the Host counted"
     );
-    replay
-        .expire_agent_runtime_state(left + 3 * REPORT_DELAY)
-        .unwrap();
+    let later = left + 3 * REPORT_DELAY;
+    replay.expire_agent_runtime_state(later).unwrap();
     assert!(replay.has_pending_controller_input());
-    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    assert_eq!(
+        replay.agent_prompt_admission_at(&existing_conversation_prompt_target(), later),
+        AgentPromptAdmission::Refused
+    );
     replay
         .apply_agent_state_report(event(7, working()))
         .unwrap();
