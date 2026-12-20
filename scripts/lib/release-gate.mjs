@@ -10,8 +10,9 @@ export function normalizeFullCommitSha(value, label = "commit SHA") {
 }
 
 // Only a run that checked the commit itself is evidence: a push (main only) or
-// a manual dispatch, which runs every check on its exact commit, on main or on
-// another same-repository ref such as the release tag. A pull request run at
+// a manual dispatch, which runs every check on its exact commit. On main and on a
+// release's tag both leave out the long tests, which after-merge.yml runs on main
+// and no release waits for (#2866). A pull request run at
 // the same SHA checked a merge commit, planned from the pull request's base
 // instead of the last checked main commit.
 const EVIDENCE_EVENTS = new Set(["push", "workflow_dispatch"]);
