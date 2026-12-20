@@ -1,0 +1,681 @@
+//! A switch away from a Chat whose own login failed stops its driver
+//! without that login, and the driver never serves the Chat on the way
+//! (#2662). The driver is a published Hmux session that a fake Hmux runtime
+//! reconciles and stops, with a fake Codex app-server on its socket that
+//! notes what it is asked.
+
+use super::*;
+use crate::agent_conversation::{
+    AgentProviderCommandErrorV1, AgentProviderCommandFuture, AgentProviderCommands,
+};
+use crate::managed_create_recovery_test_support::publish_completed_successor;
+use dure_app::{
+    AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1, AgentPendingRequestV1,
+    AgentQueueReadRequestV1,
+};
+use futures_util::{SinkExt, StreamExt};
+use hmux_client::{ManagedStopOutcome, ManagedStopReceipt, ManagedStopRequest};
+use hmux_host::local_discovery::{DiscoveryRoot, LifetimeLock};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use tokio_tungstenite::tungstenite::Message;
+
+/// How the Chat's own login fails.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FailedLogin {
+    /// Another sign-in took the account's folder since the Chat started.
+    Replaced,
+    /// The account's folder is gone, and with it the thread's history,
+    /// which Codex then refuses to resume.
+    FolderGone,
+    /// Codex says nobody is signed in there, as for a revoked or expired
+    /// token.
+    SignedOut,
+}
+
+struct Fixture {
+    _root: TempDir,
+    _host: LifetimeLock,
+    hmux_runtime: PathBuf,
+    manager: ManagedStructuredRuntimeManager<SqliteDomainStore>,
+    binding: AgentInteractionBindingV1,
+    selection: AgentRuntimeSelectionV1,
+    /// The driver's Hmux session.
+    descriptor: SessionDescriptor,
+    /// The methods the fake app-server was asked, in order.
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Fixture {
+    fn asked(&self, method: &str) -> usize {
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|asked| *asked == method)
+            .count()
+    }
+
+    fn hmux_calls(&self) -> String {
+        fs::read_to_string(self.hmux_runtime.with_extension("calls")).unwrap_or_default()
+    }
+
+    /// Whether the driver's Hmux session was asked to stop.
+    fn stopped(&self) -> bool {
+        self.hmux_calls()
+            .lines()
+            .any(|call| call == MANAGED_STOP_BROKER_SUBCOMMAND)
+    }
+
+    /// A stop the switch would make, to `next_login`.
+    async fn stop(
+        &self,
+        next_login: Option<&AgentExecutionProfileV1>,
+    ) -> Result<StoppedManagedRuntime, Error> {
+        self.manager
+            .stop_binding_preserving_files(&self.binding, true, next_login)
+            .await
+    }
+
+    /// Nothing serves the Chat: no runtime was registered at any point,
+    /// which would have woken the input that waits for one, and none is in
+    /// its slot.
+    async fn assert_unattached(&self, case: FailedLogin) {
+        assert!(
+            timeout(
+                Duration::from_millis(50),
+                self.manager.runtime_registry.registered()
+            )
+            .await
+            .is_err(),
+            "{case:?}: a runtime was registered"
+        );
+        assert!(
+            self.manager
+                .runtime_registry
+                .resolve(&self.binding)
+                .is_err(),
+            "{case:?}: a connection was registered"
+        );
+        let slot = self
+            .manager
+            .slots
+            .lock()
+            .await
+            .get(&self.binding.interaction_session_id)
+            .cloned();
+        if let Some(slot) = slot {
+            assert!(
+                slot.lock().await.is_none(),
+                "{case:?}: a runtime is in the slot"
+            );
+        }
+    }
+
+    /// Queues a prompt for the Chat's next turn.
+    async fn queue_prompt(&self) {
+        self.manager
+            .conversation_service
+            .enqueue_turn(
+                &AgentStartTurnIntentV1 {
+                    schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                    interaction_session_id: self.binding.interaction_session_id.clone(),
+                    runtime: self.binding.runtime.clone(),
+                    turn_id: AgentTurnIdV1::new("turn-queued").unwrap(),
+                    client_message_id: AgentClientMessageIdV1::new("message-queued").unwrap(),
+                    input: "queued for the old login".into(),
+                    requested_at_ms: 10,
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// How many prompts wait in the Chat's queue.
+    async fn queued(&self) -> usize {
+        self.manager
+            .conversation_service
+            .read_queue(&AgentQueueReadRequestV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: self.binding.interaction_session_id.clone(),
+                after_sequence: 0,
+            })
+            .await
+            .unwrap()
+            .inputs
+            .len()
+    }
+}
+
+fn frame<T: serde::Serialize>(path: &Path, response: &T) {
+    let payload = serde_json::to_vec(response).unwrap();
+    let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+    frame.extend(payload);
+    fs::write(path, frame).unwrap();
+}
+
+fn generation(digit: char) -> String {
+    format!("credential-v2-{}", digit.to_string().repeat(64))
+}
+
+/// A Codex Chat on account `codex-a`, whose login fails as `failed` says,
+/// with its driver running since an earlier backend and no runtime attached:
+/// its newest turn has `status`.
+async fn fixture(failed: FailedLogin, status: &'static str) -> Fixture {
+    let root = tempfile::Builder::new()
+        .prefix("dll")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let discovery_root = base.join("discovery");
+    let state_root = base.join("state");
+    let credential_home = base.join("home");
+    let account = credential_home.join("accounts").join("codex-a");
+    for directory in [
+        &discovery_root,
+        &state_root,
+        &credential_home,
+        &credential_home.join("accounts"),
+        &account,
+    ] {
+        owner_directory(directory);
+    }
+    let provider = base.join("codex");
+    write_fixture_executable(&provider, "#!/bin/sh\nexit 97\n");
+    let hmux_runtime = base.join("hmux-runtime");
+    write_fixture_executable(
+        &hmux_runtime,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$2\" >> \"$0.calls\"\ncase \"$2\" in\n  \
+             {MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.create-reconcile\" ;;\n  \
+             {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.stop-reconcile\" ;;\n  \
+             {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n"
+        ),
+    );
+
+    let store = Arc::new(
+        SqliteDomainStore::open(base.join("domain.sqlite"))
+            .await
+            .unwrap(),
+    );
+    seed(&store, &base, 1).await;
+    let agent = store
+        .agent(&AgentIdV1::new("agent-codex-scale-0").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let registered = |generation: String| CredentialFixture {
+        directory_name: ProviderCredentialProfileDirectoryNameV1::new(
+            &ProviderIdV1::new(CODEX_PROVIDER_ID).unwrap(),
+            "codex-a",
+        )
+        .unwrap(),
+        generation,
+        reference_id: "codex-a".into(),
+    };
+    let login =
+        execution_profile(&store, &credential_home, Some(&registered(generation('1')))).await;
+    match failed {
+        FailedLogin::Replaced => {
+            let marker = account.join(".dure-profile-generation-v1");
+            fs::write(&marker, format!("{}\n", generation('2'))).unwrap();
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        FailedLogin::FolderGone => fs::rename(&account, base.join("codex-a-moved")).unwrap(),
+        FailedLogin::SignedOut => {}
+    }
+
+    let request = StructuredProviderOpenRequestV1 {
+        agent_id: agent.agent_id.clone(),
+        execution_profile: login.clone(),
+        provider_conversation_ref: Some("thread-left".into()),
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+    };
+    let binding = initial_binding(&agent, &request, "generation-1").unwrap();
+    let conversation_service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+    conversation_service.create(&binding).await.unwrap();
+    // The Chat ran under an earlier backend, which settled its history.
+    let binding = settle_history(&conversation_service, &binding).await;
+    let selection = AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: agent.agent_id.clone(),
+        provider_id: ProviderIdV1::new(CODEX_PROVIDER_ID).unwrap(),
+        interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+        execution_profile: login,
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 3,
+    };
+    store
+        .initialize_agent_runtime_selection(&selection)
+        .await
+        .unwrap();
+    let manager = ManagedStructuredRuntimeManager::new(
+        ManagedStructuredRuntimeConfiguration::new(
+            "generation-1",
+            ManagedProviderExecutable::new(ManagedProviderKind::Codex, provider.clone()),
+            provider,
+            hmux_runtime.clone(),
+            discovery_root.clone(),
+            state_root.clone(),
+            state_root,
+        )
+        .unwrap(),
+        Arc::new(ProviderCredentialProfileRegistry::new(
+            credential_home,
+            Arc::clone(&store),
+        )),
+        Arc::clone(&conversation_service),
+        Arc::new(AgentConversationRuntimeRegistry::default()),
+        Arc::clone(&store),
+    );
+
+    // The driver an earlier backend started, which only its exact stop ends.
+    let files = runtime_files(&manager.configuration, &binding).unwrap();
+    ensure_runtime_directory(&files.directory).unwrap();
+    let workspace_id = agent.workspace_id.as_str();
+    let (host, receipt) = publish_completed_successor(
+        &discovery_root,
+        workspace_id,
+        &files.session_id,
+        &files.idempotency_key,
+        CODEX_PROVIDER_ID,
+    );
+    frame(
+        &hmux_runtime.with_extension("create-reconcile"),
+        &ManagedCreateReconcileBrokerResponse::Completed(Box::new(receipt)),
+    );
+    let descriptor = SessionDescriptor::from(
+        DiscoveryRoot::open(&discovery_root)
+            .unwrap()
+            .find_manifest_by_session(workspace_id, &files.session_id)
+            .unwrap(),
+    );
+    let stop = ManagedStopRequest::new(
+        format!(
+            "{}-stop-{}",
+            ManagedProviderKind::Codex.process_namespace(),
+            &digest(&descriptor.session_id)[..24]
+        ),
+        &descriptor.session_id,
+        &descriptor.workspace_id,
+    )
+    .and_then(|request| {
+        request.with_expected_fence(
+            &descriptor.runner_principal,
+            &descriptor.runner_instance,
+            descriptor.channel_epoch.parse().unwrap(),
+            &descriptor.host_instance_id,
+            &descriptor.terminal_epoch,
+        )
+    })
+    .unwrap();
+    frame(
+        &hmux_runtime.with_extension("stop-reconcile"),
+        &ManagedStopBrokerResponse::refused(
+            "hmux_managed_stop_intent_not_found",
+            "no prior stop intent",
+        ),
+    );
+    frame(
+        &hmux_runtime.with_extension("stop"),
+        &ManagedStopBrokerResponse::Completed(Box::new(
+            ManagedStopReceipt::from_request(&stop, ManagedStopOutcome::Stopped, "test-stopped")
+                .unwrap(),
+        )),
+    );
+
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    app_server(
+        &files.endpoint,
+        &exact_directory(&base.join("workspace-0")).unwrap(),
+        &account,
+        failed,
+        status,
+        Arc::clone(&asked),
+    );
+    Fixture {
+        _root: root,
+        _host: host,
+        hmux_runtime,
+        manager,
+        binding,
+        selection,
+        descriptor,
+        asked,
+    }
+}
+
+/// A Codex app-server on `socket` running thread `thread-left` in `cwd` on
+/// the login in `home`, which fails there as `failed` says. Its newest turn
+/// has `status`. It notes each method it is asked in `asked`.
+fn app_server(
+    socket: &Path,
+    cwd: &Path,
+    home: &Path,
+    failed: FailedLogin,
+    status: &'static str,
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let listener = UnixListener::bind(socket).unwrap();
+    let cwd = cwd.to_string_lossy().into_owned();
+    let home = home.to_string_lossy().into_owned();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (cwd, home, asked) = (cwd.clone(), home.clone(), Arc::clone(&asked));
+            tokio::spawn(async move {
+                let mut socket = accept_async(stream).await.unwrap();
+                while let Some(Ok(Message::Text(source))) = socket.next().await {
+                    let request: Value = serde_json::from_str(&source).unwrap();
+                    let Some(id) = request.get("id").cloned() else {
+                        continue;
+                    };
+                    let method = request["method"].as_str().unwrap_or_default().to_owned();
+                    asked.lock().unwrap().push(method.clone());
+                    let reply = match method.as_str() {
+                        "initialize" => json!({ "id": id, "result": { "codexHome": home } }),
+                        "account/read" if failed == FailedLogin::SignedOut => {
+                            json!({ "id": id, "result": {
+                                "account": null, "requiresOpenaiAuth": true,
+                            }})
+                        }
+                        "account/read" => {
+                            json!({ "id": id, "result": { "account": { "type": "apiKey" } } })
+                        }
+                        "config/read" => json!({ "id": id, "result": { "config": {} } }),
+                        // Codex 0.179.0's answer when the thread's rollout
+                        // was in the folder that is gone.
+                        "thread/resume" if failed == FailedLogin::FolderGone => {
+                            json!({ "id": id, "error": {
+                                "code": -32600,
+                                "message": "invalid paginated history lineage for thread-left: missing source rollout",
+                            }})
+                        }
+                        "thread/resume" => json!({ "id": id, "result": {
+                            "thread": { "id": "thread-left", "turns": [turn(status)] },
+                            "cwd": cwd,
+                        }}),
+                        "thread/turns/list" => {
+                            json!({ "id": id, "result": { "data": [], "nextCursor": null } })
+                        }
+                        "model/list" => json!({ "id": id, "result": { "data": [] } }),
+                        _ => {
+                            json!({ "id": id, "error": { "code": -32601, "message": "unavailable" } })
+                        }
+                    };
+                    if socket
+                        .send(Message::Text(reply.to_string().into()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn turn(status: &str) -> Value {
+    json!({
+        "id": "provider-turn-1",
+        "status": status,
+        "startedAt": 1,
+        "completedAt": (status == "completed").then_some(2),
+        "items": [{ "type": "userMessage", "id": "user-1", "content": [{ "text": "Prompt 1" }] }],
+    })
+}
+
+/// A switch to another login stops the driver of a Chat whose own login
+/// failed as `case` says, and asks that login nothing: no `account/read`
+/// beyond the one that found a signed-out Codex, no `model/list`, which a
+/// ready session asks for. A prompt queued for the Chat never reaches the
+/// old driver: no turn starts there, nothing is registered that would take
+/// it, and it waits for the Chat's next login.
+async fn assert_a_switch_stops_the_driver_without_the_login(case: FailedLogin) {
+    let fixture = fixture(case, "completed").await;
+    fixture.queue_prompt().await;
+    assert_eq!(fixture.queued().await, 1, "{case:?}");
+
+    let stopped = fixture
+        .stop(Some(&AgentExecutionProfileV1::ProviderDefault))
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "{case:?}: {error:?}; hmux: {}; asked: {:?}",
+                fixture.hmux_calls(),
+                fixture.asked.lock().unwrap(),
+            )
+        });
+
+    assert!(stopped.descriptor.is_some(), "{case:?}");
+    assert!(fixture.stopped(), "{case:?}: {}", fixture.hmux_calls());
+    assert_eq!(fixture.asked("thread/resume"), 1, "{case:?}");
+    assert_eq!(
+        fixture.asked("account/read"),
+        usize::from(case == FailedLogin::SignedOut),
+        "{case:?}"
+    );
+    assert_eq!(fixture.asked("model/list"), 0, "{case:?}");
+    assert_eq!(fixture.asked("turn/start"), 0, "{case:?}");
+    assert_eq!(
+        fixture.queued().await,
+        1,
+        "{case:?}: the prompt left the queue"
+    );
+    fixture.assert_unattached(case).await;
+}
+
+#[tokio::test]
+async fn a_switch_stops_the_driver_of_a_replaced_login() {
+    assert_a_switch_stops_the_driver_without_the_login(FailedLogin::Replaced).await;
+}
+
+#[tokio::test]
+async fn a_switch_stops_the_driver_of_a_signed_out_login() {
+    assert_a_switch_stops_the_driver_without_the_login(FailedLogin::SignedOut).await;
+}
+
+/// A switch away from a login whose folder is gone keeps the source, and
+/// says why: the thread's history went with the folder, so no login can
+/// continue the conversation, and its driver is the only live copy. The
+/// stop doesn't reach the driver at all, so nothing it could answer from
+/// memory decides.
+#[tokio::test]
+async fn a_switch_keeps_a_source_whose_login_folder_is_gone() {
+    let case = FailedLogin::FolderGone;
+    let fixture = fixture(case, "completed").await;
+    fixture.queue_prompt().await;
+
+    let error = fixture
+        .stop(Some(&AgentExecutionProfileV1::ProviderDefault))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        (error.kind, error.code.as_str()),
+        (
+            ErrorKind::CredentialUnavailable,
+            "managed_provider_credential_unavailable"
+        ),
+        "{error:?}"
+    );
+    assert!(error.retains_source(), "{error:?}");
+    assert!(fixture.asked.lock().unwrap().is_empty());
+    assert!(!fixture.stopped(), "{}", fixture.hmux_calls());
+    assert_eq!(fixture.queued().await, 1);
+    fixture.assert_unattached(case).await;
+}
+
+/// A driver of a login left behind that is busy stays as it was: nothing
+/// stops it, it runs on unattached, and the Chat's next turn meets the
+/// login check again.
+#[tokio::test]
+async fn a_busy_driver_of_a_login_left_behind_runs_on_unattached() {
+    let case = FailedLogin::Replaced;
+    let fixture = fixture(case, "inProgress").await;
+
+    let error = fixture
+        .stop(Some(&AgentExecutionProfileV1::ProviderDefault))
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.kind, ErrorKind::SourceBusy, "{error:?}");
+    assert!(error.retains_source(), "{error:?}");
+    assert_eq!(fixture.asked("thread/resume"), 1);
+    assert!(!fixture.stopped(), "{}", fixture.hmux_calls());
+    fixture.assert_unattached(case).await;
+    let next = fixture
+        .manager
+        .attach_existing_runtime(&fixture.selection, &fixture.binding)
+        .await
+        .unwrap_err();
+    assert!(next.kind.is_login_failure(), "{next:?}");
+    assert!(!fixture.stopped(), "{}", fixture.hmux_calls());
+}
+
+/// A stop that keeps the login, as a sleep, a restart or a move does,
+/// keeps a source whose login failed, as before: the Chat would start on
+/// that login again. It reaches neither the driver nor Codex.
+#[tokio::test]
+async fn a_stop_that_keeps_the_login_keeps_a_source_whose_login_failed() {
+    let case = FailedLogin::Replaced;
+    let fixture = fixture(case, "completed").await;
+    let same = fixture.binding.execution_profile.clone();
+
+    for next_login in [None, Some(&same)] {
+        let error = fixture.stop(next_login).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::CredentialStale, "{error:?}");
+        assert!(error.retains_source(), "{error:?}");
+    }
+
+    assert!(!fixture.stopped(), "{}", fixture.hmux_calls());
+    assert!(fixture.asked.lock().unwrap().is_empty());
+    fixture.assert_unattached(case).await;
+}
+
+/// A connection to a driver busy with a turn, which can let go of it as a
+/// Codex connection does (`detaches`) or can't, as OpenCode's and Pi's.
+#[derive(Default)]
+struct BusyConnection {
+    detaches: bool,
+    detached: AtomicBool,
+    commands: AtomicUsize,
+}
+
+impl BusyConnection {
+    fn command(&self) -> AgentProviderCommandFuture<'_> {
+        self.commands.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Err(AgentProviderCommandErrorV1::new(
+                "test_command",
+                "a connection attached to stop takes no commands",
+            ))
+        })
+    }
+}
+
+impl AgentProviderCommands for BusyConnection {
+    fn start_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.command()
+    }
+
+    fn answer_pending<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentPendingAnswerIntentV1,
+        _request: &'a AgentPendingRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.command()
+    }
+
+    fn interrupt_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _request: &'a AgentInterruptTurnRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.command()
+    }
+}
+
+impl ManagedProviderConnection for BusyConnection {
+    fn is_connected(&self) -> bool {
+        true
+    }
+
+    fn begin_idle_drain(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+        Box::pin(async { false })
+    }
+
+    fn cancel_drain(&self) {}
+
+    fn activity(&self) -> crate::managed_provider_connection::ActivityFuture<'_> {
+        Box::pin(async { None })
+    }
+
+    fn detach(
+        &self,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>> {
+        self.detaches.then(|| {
+            Box::pin(async {
+                self.detached.store(true, Ordering::SeqCst);
+            }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>
+        })
+    }
+}
+
+/// A connection attached only to stop a busy driver lets go of it, whether
+/// it can detach (Codex) or not (OpenCode, Pi): its handler ends, it takes
+/// no command, and nothing stops the driver, which runs on unattached.
+#[tokio::test]
+async fn a_connection_attached_to_stop_a_busy_driver_lets_go_of_it() {
+    let fixture = fixture(FailedLogin::Replaced, "completed").await;
+    for detaches in [true, false] {
+        let connection = Arc::new(BusyConnection {
+            detaches,
+            ..BusyConnection::default()
+        });
+        let (held, ended) = tokio::sync::oneshot::channel::<()>();
+        let handler = tokio::spawn(async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+        });
+        let attached = AttachedProviderConnection {
+            binding: fixture.binding.clone(),
+            connection: Arc::clone(&connection) as Arc<dyn ManagedProviderConnection>,
+            commands: Arc::clone(&connection) as Arc<dyn AgentProviderCommands>,
+            handler,
+        };
+
+        let error = fixture
+            .manager
+            .stop_or_let_go(&fixture.binding, &fixture.descriptor, attached)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::SourceBusy, "{detaches}: {error:?}");
+        assert_eq!(connection.detached.load(Ordering::SeqCst), detaches);
+        assert!(
+            timeout(Duration::from_secs(5), ended)
+                .await
+                .unwrap()
+                .is_err(),
+            "{detaches}: the handler still runs"
+        );
+        assert_eq!(connection.commands.load(Ordering::SeqCst), 0);
+        assert!(!fixture.stopped(), "{detaches}: {}", fixture.hmux_calls());
+    }
+}
