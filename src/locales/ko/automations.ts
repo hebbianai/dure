@@ -4,7 +4,8 @@ export const automations: Record<string, string> = {
 	"automations.providerDefault": "프로바이더 기본값",
 	"automations.title": "자동화",
 	"automations.new": "새 자동화",
-	"automations.intro": "반복되는 작업을 자동화하세요.",
+	"automations.intro":
+		"예약은 정한 시각에 에이전트를 시작합니다. 에이전트에게 만들어 달라고 하거나 {command}를 실행하세요.",
 	"automations.runtime": "실행 환경: {name}",
 	"automations.empty": "아직 자동화가 없습니다",
 	"automations.active": "예약 켜짐",
@@ -80,6 +81,8 @@ export const automations: Record<string, string> = {
 	"automations.graph.draftVersion": "초안 · 활성 버전 {version}",
 	"automations.graph.version": "버전 {version}",
 	"automations.graph.stepCount": "단계: {count}개",
+	"automations.graph.retiring":
+		"다음 버전부터 단계가 있는 자동화는 열거나 실행할 수 없습니다. 예약은 그대로 남습니다.",
 	"automations.graph.manual": "수동",
 	"automations.graph.schedule": "예약",
 	"automations.graph.canvas": "워크플로 캔버스",

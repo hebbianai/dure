@@ -4,7 +4,8 @@ export const automations: Record<string, string> = {
 	"automations.providerDefault": "提供商默认值",
 	"automations.title": "自动化",
 	"automations.new": "新建自动化",
-	"automations.intro": "将重复工作变为可复用的流程。",
+	"automations.intro":
+		"定时任务会在设定的时间启动智能体。可以让智能体创建一个，或运行 {command}。",
 	"automations.runtime": "运行环境：{name}",
 	"automations.empty": "暂无自动化",
 	"automations.active": "已启用定时",
@@ -77,6 +78,8 @@ export const automations: Record<string, string> = {
 	"automations.graph.draftVersion": "草稿 · 已启用版本 {version}",
 	"automations.graph.version": "版本 {version}",
 	"automations.graph.stepCount": "步骤数：{count}",
+	"automations.graph.retiring":
+		"从下一个版本起，包含步骤的自动化将无法打开或运行。定时任务保持不变。",
 	"automations.graph.manual": "手动",
 	"automations.graph.schedule": "定时",
 	"automations.graph.canvas": "工作流画布",

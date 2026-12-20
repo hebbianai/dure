@@ -5,7 +5,7 @@ export const automations: Record<string, string> = {
 	"automations.title": "Automatisations",
 	"automations.new": "Nouvelle automatisation",
 	"automations.intro":
-		"Transformez les tâches récurrentes en flux réutilisables.",
+		"Les planifications lancent un agent à heures fixes. Demandez à un agent d’en créer une ou exécutez {command}.",
 	"automations.runtime": "Environnement : {name}",
 	"automations.empty": "Aucune automatisation",
 	"automations.active": "Planifiée",
@@ -84,6 +84,8 @@ export const automations: Record<string, string> = {
 	"automations.graph.draftVersion": "Brouillon · version active {version}",
 	"automations.graph.version": "Version {version}",
 	"automations.graph.stepCount": "Étapes : {count}",
+	"automations.graph.retiring":
+		"Dans la prochaine version, les automatisations à étapes ne pourront plus être ouvertes ni exécutées. Les planifications restent.",
 	"automations.graph.manual": "Manuel",
 	"automations.graph.schedule": "Planification",
 	"automations.graph.canvas": "Canevas du workflow",

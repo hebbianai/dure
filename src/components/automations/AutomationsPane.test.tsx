@@ -13,6 +13,13 @@ import { useStore } from "@/store";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+// The graph editor's own tests cover it; here it stands in, so opening a
+// graph does not wait on loading the canvas.
+vi.mock("@/components/automations/GraphEditor", () => ({
+	GraphEditor: ({ workflowId }: { workflowId?: string }) => (
+		<div role="dialog" aria-label={`Graph ${workflowId}`} />
+	),
+}));
 
 beforeEach(() => {
 	setLang("en");
@@ -108,4 +115,74 @@ it("keeps the opened editor on its original runtime when a refresh selects anoth
 		{ kind: "exact", authority: route },
 		{ kind: "exact", authority: route },
 	]);
+});
+
+const local = {
+	schemaVersion: 1,
+	profileId: "local",
+	revision: `sha256:${"a".repeat(64)}`,
+	backend: { id: "backend-local", generation: "g1" },
+	target: { source: "local", hostId: "local" },
+};
+
+/** One backend whose schedule list is empty and whose graph list holds
+ * `workflows`. */
+function backendWith(workflows: object[]) {
+	invoke.mockImplementation(async (_command, args) => {
+		const result =
+			args.operation === "schedule.list"
+				? { schedules: [], complete: true }
+				: {
+						apiVersion: "dure.orchestration/v1",
+						method: args.body.method,
+						receipt: { schemaVersion: 1, workflows },
+					};
+		return {
+			schemaVersion: 1,
+			backendId: local.backend.id,
+			backendGeneration: local.backend.generation,
+			routeAuthority: local,
+			result: { schemaVersion: 1, ...result },
+		};
+	});
+}
+
+it("offers no way to make an automation on a backend without a graph", async () => {
+	backendWith([]);
+	render(<AutomationsPane />);
+	await screen.findByText("No automations yet");
+	expect(screen.getByRole("status").textContent).toContain(
+		"Schedules start an agent at set times. Ask an agent to make one, or run dure schedule create.",
+	);
+	expect(screen.queryByRole("button", { name: "New automation" })).toBeNull();
+	expect(screen.queryByTitle("New automation")).toBeNull();
+	expect(
+		screen.queryByText(
+			"In the next version, automations with steps no longer open or run. Schedules stay.",
+		),
+	).toBeNull();
+});
+
+it("says a stored graph goes in the next version and still opens it", async () => {
+	backendWith([
+		{
+			schemaVersion: 1,
+			workflowId: "nightly",
+			revision: 1,
+			name: "Nightly checks",
+			enabled: true,
+			nodeCount: 2,
+		},
+	]);
+	render(<AutomationsPane />);
+	const row = await screen.findByRole("button", { name: /Nightly checks/ });
+	expect(
+		screen.getByText(
+			"In the next version, automations with steps no longer open or run. Schedules stay.",
+		),
+	).toBeTruthy();
+	expect(screen.queryByTitle("New automation")).toBeNull();
+	expect(row.hasAttribute("disabled")).toBe(false);
+	fireEvent.click(row);
+	await screen.findByRole("dialog", { name: "Graph nightly" });
 });

@@ -4,7 +4,8 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.providerDefault": "Provider default",
 	"automations.title": "Automations",
 	"automations.new": "New automation",
-	"automations.intro": "Turn recurring work into a repeatable flow.",
+	"automations.intro":
+		"Schedules start an agent at set times. Ask an agent to make one, or run {command}.",
 	"automations.runtime": "Runtime: {name}",
 	"automations.empty": "No automations yet",
 	"automations.active": "Scheduled",
@@ -81,6 +82,8 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.graph.draftVersion": "Draft · active version {version}",
 	"automations.graph.version": "Version {version}",
 	"automations.graph.stepCount": "Steps: {count}",
+	"automations.graph.retiring":
+		"In the next version, automations with steps no longer open or run. Schedules stay.",
 	"automations.graph.manual": "Manual",
 	"automations.graph.schedule": "Schedule",
 	"automations.graph.canvas": "Workflow canvas",
