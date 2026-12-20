@@ -11,6 +11,7 @@ import {
 	type AgentUpdateAsks,
 	askedFor,
 	finishUpText,
+	notRestartedText,
 	startAgainText,
 } from "@/lib/agents/agentUpdateAsk";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
@@ -50,7 +51,7 @@ export interface AgentUpdateRunState {
 }
 
 /** Whether a message went to the agent. `held`: its Host has it, and types it
- * at the agent's next report. Otherwise not over unsent text, or not for
+ * once the agent reports its own start. Otherwise not over unsent text, or not for
  * another reason. */
 export type AgentUpdateMessageOutcome =
 	| "sent"
@@ -71,10 +72,12 @@ export interface AgentUpdateDependencies {
 	/** Start an agent the run found not running. */
 	startAgain(agentId: string): Promise<AgentUpdateRowState>;
 	/** The terminal session the agent runs, none once it is removed or a Chat,
-	 * and its Host's report: the revision and what it reads as. */
+	 * and its Host's report: the revision, what it reads as, and whether the
+	 * agent itself has `reported` in that session. */
 	host(agentId: string): {
 		session?: string;
 		revision?: string;
+		reported?: boolean;
 		resting: AgentUpdateRowState;
 	};
 	/** What agents were asked and not yet told, kept over an app restart. */
@@ -135,12 +138,11 @@ const takenKey = ({ agentId, toVersion }: AgentUpdateCandidate) =>
 /** Agents the person wants asked to end their background work, until the run
  * has asked them. */
 const askRequests = new Set<string>();
-/** Restarted agents that didn't get the message to start again, with their
- * session and its Host's revision then. Once the Host reports a change, the
- * message is sent again, or typed by a Host that `held` it. */
+/** Agents that didn't get the message to start again, with their session and
+ * its Host's revision then, and whether that Host `held` it. */
 const untold = new Map<
 	string,
-	{ session: string; revision?: string; held: boolean }
+	{ session: string; revision: string; held: boolean }
 >();
 let driving = false;
 let stopWatching: (() => void) | undefined;
@@ -167,9 +169,9 @@ function setRow(agentId: string, rowState: AgentUpdateRowState): void {
 }
 
 /** What a row says of `outcome`, beside what the agent was asked: background
- * work it was asked to end, or a restart it wasn't told of. A refused restart
- * ends a row, but not this one's: the agent ends its work for the restart, so
- * the run tries it again. */
+ * work it was asked to end, or a restart it wasn't told of. The agent ends
+ * its work for the restart, so one refused for no known reason, which may
+ * pass, is tried again. */
 function withAsk(
 	deps: AgentUpdateDependencies,
 	agent: AgentUpdateCandidate,
@@ -180,10 +182,11 @@ function withAsk(
 		return { kind: "waiting", reason: "asked_to_finish", message: "" };
 	if (
 		outcome.kind === "refused" &&
+		outcome.message === "" &&
 		(asked || askRequests.has(agent.agentId)) &&
 		deps.host(agent.agentId).session === agent.sessionId
 	)
-		return { kind: "waiting", reason: null, message: outcome.message };
+		return { kind: "waiting", reason: null, message: "" };
 	return outcome.kind === "updated" && untold.has(agent.agentId)
 		? { kind: "updated", untold: true }
 		: outcome;
@@ -237,49 +240,45 @@ function nextAsk(): AgentUpdateRow | undefined {
 	return undefined;
 }
 
-/** Tells each agent that was asked and has restarted since to start its work
- * again, once its new Host reads as being at rest. A message that wasn't
- * sent is sent again when the Host reports a change. */
+/** Tells each agent that was asked and has restarted since, or can't be, to
+ * start its work again, once its Host reads as being at rest. A message that
+ * wasn't sent is sent again when the Host reports a change; one the Host
+ * holds is typed once the agent reports its own start. */
 async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
+	const rowOf = (agentId: string) =>
+		state.rows.find((row) => row.agentId === agentId);
 	for (const [agentId, ask] of Object.entries(deps.asks())) {
-		const { session, revision, resting } = deps.host(agentId);
-		if (session === ask.sessionId) continue;
-		if (session === undefined) {
-			// Removed, or a Chat by now: no terminal to tell.
-			deps.setAsk(agentId, null);
-			continue;
-		}
+		const { session, revision, reported, resting } = deps.host(agentId);
+		const restarted = session !== ask.sessionId;
+		if (!restarted && rowOf(agentId)?.state.kind !== "refused") continue;
 		const last = untold.get(agentId);
 		const before = last?.session === session ? last : undefined;
-		if (
-			revision === undefined ||
-			before?.revision === revision ||
-			(resting.kind !== "ready" && !waitsForBackgroundWork(resting))
-		)
-			continue;
-		const version = state.rows.find(
-			(row) => row.agentId === agentId,
-		)?.toVersion;
-		const outcome = before?.held
-			? "sent"
-			: await deps.message(
-					agentId,
-					session,
-					startAgainText(version),
-					"started",
-				);
-		if (outcome === "sent") {
+		// Removed, or a Chat by now: no terminal to tell.
+		let told = session === undefined || (before?.held && reported);
+		if (session !== undefined && !told) {
+			if (
+				before?.held ||
+				revision === undefined ||
+				before?.revision === revision ||
+				(resting.kind !== "ready" && !waitsForBackgroundWork(resting))
+			)
+				continue;
+			const outcome = restarted
+				? await deps.message(
+						agentId,
+						session,
+						startAgainText(rowOf(agentId)?.toVersion),
+						"started",
+					)
+				: await deps.message(agentId, session, notRestartedText());
+			told = outcome === "sent";
+			untold.set(agentId, { session, revision, held: outcome === "held" });
+		}
+		if (told) {
 			untold.delete(agentId);
 			deps.setAsk(agentId, null);
-		} else {
-			const held = outcome === "held";
-			untold.set(agentId, {
-				session,
-				revision: held ? deps.host(agentId).revision : revision,
-				held,
-			});
 		}
-		const row = state.rows.find((one) => one.agentId === agentId);
+		const row = rowOf(agentId);
 		if (row?.state.kind === "updated")
 			setRow(agentId, withAsk(deps, row, { kind: "updated" }));
 	}

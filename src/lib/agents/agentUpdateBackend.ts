@@ -187,6 +187,7 @@ function host(agentId: string) {
 	return {
 		session: agent?.interactionProfile ? undefined : agent?.sessionId,
 		revision: runtime?.revision,
+		reported: runtime?.source === "provider_event",
 		resting: restingState(runtime, agent),
 	};
 }
@@ -232,8 +233,7 @@ async function message(
 					? "unsent_text"
 					: "not_sent";
 		}
-		const runtime = useStore.getState().sessionAgentRuntimeState[session];
-		if (runtime?.source !== "provider_event") break;
+		if (!host(agentId).reported) break;
 	}
 	return outcome;
 }

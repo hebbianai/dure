@@ -428,6 +428,7 @@ describe("a message to an agent", () => {
 
 	it("types nothing into a session whose agent hasn't reported its start, when the first prompt is refused", async () => {
 		reportedBy("process_lifecycle");
+		expect(host(AGENT).reported).toBe(false);
 		mocks.sendFirst.mockRejectedValue(failed("not_written"));
 		await expect(message(AGENT, "session-1", "hello", "started")).resolves.toBe(
 			"not_sent",
@@ -438,6 +439,7 @@ describe("a message to an agent", () => {
 	it("is a started session's first prompt, and goes in as any other once that is spent", async () => {
 		const agent = useStore.getState().agents[0];
 		reportedBy("provider_event");
+		expect(host(AGENT).reported).toBe(true);
 		// Written, kept by the Host until the provider takes it, or lost.
 		mocks.sendFirst.mockResolvedValueOnce({});
 		await expect(message(AGENT, "session-1", "hello", "started")).resolves.toBe(

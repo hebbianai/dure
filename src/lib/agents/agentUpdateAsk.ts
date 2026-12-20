@@ -29,13 +29,18 @@ export function finishUpText(versions: {
 	);
 }
 
+const START_AGAIN =
+	"Start again the background work you ended for the restart, if you still need it.";
+
 /** The message to an agent that was asked, once it restarted: on `version`,
  * when the run restarted it and so knows. */
 export function startAgainText(version?: string): string {
-	return (
-		`This message comes from Dure, not from a person. Dure restarted you${version ? ` on ${version}` : ""}, in this conversation. ` +
-		"Start again the background work you ended for the restart, if you still need it."
-	);
+	return `This message comes from Dure, not from a person. Dure restarted you${version ? ` on ${version}` : ""}, in this conversation. ${START_AGAIN}`;
+}
+
+/** The message to an agent that was asked and can't be restarted. */
+export function notRestartedText(): string {
+	return `This message comes from Dure, not from a person. Dure couldn't restart you, so you go on as you are. ${START_AGAIN}`;
 }
 
 /** Whether `ask` is the one an agent gets for `toVersion` in the session it
