@@ -531,7 +531,11 @@ fn save_for_viewing(root: &Path, file: &DecodedDroppedFile) -> Result<String, St
     match written {
         Ok(mut paths) => paths
             .pop()
-            .map(|path| path.to_string_lossy().into_owned())
+            .map(|path| {
+                // The file window can hand it to another app ("Open in default app").
+                mark_as_downloaded(&path);
+                path.to_string_lossy().into_owned()
+            })
             .ok_or_else(|| "dropped_files_empty_result: no path was created".to_string()),
         Err(error) => {
             // Made for this file alone, and empty.
