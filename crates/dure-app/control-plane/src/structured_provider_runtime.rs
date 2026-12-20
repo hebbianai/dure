@@ -58,6 +58,14 @@ pub(crate) enum StructuredProviderRuntimeErrorKindV1 {
     StopFailed,
 }
 
+impl StructuredProviderRuntimeErrorKindV1 {
+    /// The login the provider would run on can't be used: it is signed out,
+    /// gone, or not the one the binding names any more.
+    pub(crate) fn is_login_failure(self) -> bool {
+        matches!(self, Self::CredentialUnavailable | Self::CredentialStale)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum StructuredProviderTargetQuiescenceV1 {
     /// The adapter cannot prove whether a target effect escaped. The
