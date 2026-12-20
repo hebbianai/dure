@@ -6,7 +6,11 @@ pub(super) enum TargetActivation {
     /// Hibernation: the target waits for a wake.
     Deferred,
     /// A hibernation whose recorded stop also wakes it, as one request asked.
-    WakeAfterStop,
+    /// With `scheduled_work_holds`, the prompts the provider scheduled to run
+    /// later hold it as running work does: the Agent waits for its person.
+    WakeAfterStop {
+        scheduled_work_holds: bool,
+    },
 }
 
 impl TargetActivation {
@@ -14,6 +18,29 @@ impl TargetActivation {
     /// source must leave a conversation to wake.
     fn defers_target(self) -> bool {
         self != Self::Immediate
+    }
+
+    fn wakes_after_stop(self) -> bool {
+        matches!(self, Self::WakeAfterStop { .. })
+    }
+
+    /// Only a restart someone asked for may end a provider that holds
+    /// scheduled prompts: a switch, or a hibernation that wakes after its
+    /// stop and was not asked to wait for them. Never an idle hibernation.
+    fn may_end_scheduled_prompts(self) -> bool {
+        match self {
+            Self::Immediate => true,
+            Self::Deferred => false,
+            Self::WakeAfterStop {
+                scheduled_work_holds,
+            } => !scheduled_work_holds,
+        }
+    }
+
+    fn scheduled_work_holds(self) -> bool {
+        self == Self::WakeAfterStop {
+            scheduled_work_holds: true,
+        }
     }
 }
 
@@ -259,12 +286,10 @@ pub(super) async fn load_or_admit_with_activation(
             source_already_stopped || activation.defers_target(),
         )?;
 
-        // Only a restart someone asked for, into a terminal session its launch can
-        // tell, may end a provider that holds scheduled prompts: a switch, or a
-        // hibernation that wakes after its stop. Never an idle hibernation.
+        // Only into a terminal session its launch can tell.
         let may_end_scheduled_prompts = body.source_stop_policy
             == AgentRuntimeSourceStopPolicyV1::Preserve
-            && activation != TargetActivation::Deferred
+            && activation.may_end_scheduled_prompts()
             && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli;
         let mut pending_scheduled_prompts = None;
         let (source_authority, provider_conversation_ref) = match source_authority {
@@ -306,9 +331,7 @@ pub(super) async fn load_or_admit_with_activation(
                 // once a turn settles there, the Host stops reporting what the
                 // provider scheduled to run later, so a wakeup can't be seen, the
                 // new session's notice can't be answered, and it would be lost.
-                if activation == TargetActivation::WakeAfterStop
-                    && inspection.is_at_provider_limit()
-                {
+                if activation.wakes_after_stop() && inspection.is_at_provider_limit() {
                     return Err(source_busy(AgentBusyReason::ProviderLimit, None));
                 }
                 // A turn that settled on a provider error (a usage limit, or one
@@ -339,6 +362,22 @@ pub(super) async fn load_or_admit_with_activation(
                         .await);
                     };
                     pending_scheduled_prompts = Some(prompts);
+                }
+                // The Host reports scheduled prompts only after a turn that
+                // ended normally. Where it can't say, a restart that waits for
+                // them doesn't take the source: at a turn that settled on an
+                // error, which it would also clear before anyone saw it, and
+                // where the records still name some.
+                if activation.scheduled_work_holds() && !inspection.is_exited_exact() {
+                    if !inspection.is_agent_quiescent() {
+                        return Err(source_busy(AgentBusyReason::AttentionRequired, None));
+                    }
+                    refuse_pending_scheduled_prompts(
+                        state,
+                        &source,
+                        provider_conversation_ref.as_option(),
+                    )
+                    .await?;
                 }
                 if matches!(
                     body.source_stop_policy,
@@ -374,6 +413,15 @@ pub(super) async fn load_or_admit_with_activation(
                     && body.source_stop_policy.requires_idle()
                 {
                     refuse_busy_structured_source(state, &source, binding).await?;
+                }
+                // A Chat's host doesn't report scheduled prompts at all.
+                if activation.scheduled_work_holds() && !source_already_stopped {
+                    refuse_pending_scheduled_prompts(
+                        state,
+                        &source,
+                        authority.provider_conversation_ref(),
+                    )
+                    .await?;
                 }
                 let provider_conversation_ref = AgentProviderConversationPlanV1::from_option(
                     authority.provider_conversation_ref().map(str::to_owned),
@@ -453,7 +501,7 @@ pub(super) async fn load_or_admit_with_activation(
                 .admit_deferred_agent_runtime_transition(&intent)
                 .await
         }
-        TargetActivation::WakeAfterStop => {
+        TargetActivation::WakeAfterStop { .. } => {
             state
                 .store
                 .admit_agent_runtime_transition_waking_after_stop(&intent)

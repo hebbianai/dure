@@ -353,6 +353,63 @@ async fn a_refused_scheduled_chat_says_why_and_is_asked_again_later() {
 /// stopped firing until a message woke it.
 #[tokio::test]
 async fn a_chat_with_its_own_cron_job_is_left_running_and_says_why() {
+    let (_root, state, agent, stops) = claude_chat_with_its_own_cron_job().await;
+
+    conversation::hibernate_if_idle(&state, &agent, IDLE_AFTER)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        0,
+        "a Chat with its own job keeps running"
+    );
+    let row = idle_row(&state, &agent).await.expect("it is listed");
+    assert_eq!(row["state"], "protected");
+    assert_eq!(row["reasonCode"], conversation::SCHEDULED_PROMPTS_REASON);
+}
+
+/// An update's restart that waits for scheduled tasks reads a Chat's records
+/// too, as its host reports none (#2694): it leaves this Chat running and
+/// names the job, from earlier processes too.
+#[tokio::test]
+async fn a_restart_that_waits_for_scheduled_tasks_leaves_a_chat_with_its_own_cron_job() {
+    let (_root, state, agent, stops) = claude_chat_with_its_own_cron_job().await;
+    let refused = agent_runtime_transition_apply::deferred::hibernate(
+        &state,
+        "update-scheduled-chat",
+        agent_runtime_transition_apply::deferred::HibernateBodyV1 {
+            schema_version: 1,
+            agent_id: agent.clone(),
+            expected_source_revision: 1,
+            expected_idle: None,
+            wake_after_stop: true,
+            scheduled_work_holds: true,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "agent_runtime_source_busy");
+    let details = refused.details.unwrap();
+    assert_eq!(details["reasonCode"], "agent_background_work", "{details}");
+    let work = &details["backgroundWork"];
+    assert_eq!(work["scheduledOnly"], true, "{work}");
+    assert_eq!(work["scheduled"][0]["id"], "job-1", "{work}");
+    assert_eq!(stops.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        state
+            .store
+            .active_agent_runtime_transition(&agent)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+/// A Claude Chat on its own account whose records name a recurring job it
+/// scheduled for itself, with a runtime that counts its stops.
+async fn claude_chat_with_its_own_cron_job() -> (TempDir, ServiceState, AgentIdV1, Arc<AtomicUsize>)
+{
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let accounts = root.path().join("accounts");
     fs::create_dir_all(accounts.join("claude-test")).unwrap();
@@ -441,19 +498,7 @@ async fn a_chat_with_its_own_cron_job_is_left_running_and_says_why() {
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
     make_fixture_mutation_authority(&mut state);
-
-    conversation::hibernate_if_idle(&state, &agent, IDLE_AFTER)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        stops.load(Ordering::SeqCst),
-        0,
-        "a Chat with its own job keeps running"
-    );
-    let row = idle_row(&state, &agent).await.expect("it is listed");
-    assert_eq!(row["state"], "protected");
-    assert_eq!(row["reasonCode"], conversation::SCHEDULED_PROMPTS_REASON);
+    (root, state, agent, stops)
 }
 
 /// A refused scheduled Chat, listed in `dure runtime idle` with its reason.
@@ -518,6 +563,7 @@ async fn a_refusal_row_ends_when_the_chat_is_hibernated_by_hand() {
             agent_id: chat.agent.clone(),
             expected_source_revision: 1,
             wake_after_stop: false,
+            scheduled_work_holds: false,
             expected_idle: None,
         },
     )

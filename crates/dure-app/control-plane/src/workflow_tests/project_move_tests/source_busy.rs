@@ -326,6 +326,176 @@ async fn a_hibernation_that_wakes_after_its_stop_waits_out_a_provider_limit() {
     );
 }
 
+/// An update's restart, asked to wait for scheduled tasks or not.
+fn update_request(
+    state: &ServiceState,
+    attempt: &str,
+    scheduled_work_holds: bool,
+) -> BackendRequest {
+    let mut request = orchestration_backend_request(state, attempt, "", Value::Null);
+    request.operation = "agent_runtime.hibernate".into();
+    request.expected.required_capabilities.clear();
+    request.body = json!({ "schemaVersion": 1, "agentId": "coordinator-1",
+        "expectedSourceRevision": 1, "wakeAfterStop": true });
+    if scheduled_work_holds {
+        request.body["scheduledWorkHolds"] = json!(true);
+    }
+    request
+}
+
+/// Claude's own record of a recurring cron job the conversation scheduled,
+/// as Claude Code writes it, in the account's copy of the conversation.
+fn record_cron_job(root: &std::path::Path, job: &str) {
+    use std::io::Write as _;
+    let now = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let iso = |ms: u64| {
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(i64::try_from(ms).unwrap())
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let call = format!("tool-{job}");
+    let lines = [
+        json!({"type": "assistant", "timestamp": iso(now - 60_000), "message": {
+            "id": format!("message-{job}"), "role": "assistant", "content": [{
+                "type": "tool_use", "id": call, "name": "CronCreate",
+                "input": {"cron": "*/5 * * * *", "prompt": "Check the inbox", "recurring": true}}]}}),
+        json!({"type": "user", "timestamp": iso(now - 59_000), "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": call, "content": "ok"}]},
+            "toolUseResult": {"id": job, "humanSchedule": "*/5 * * * *", "recurring": true,
+                "durable": false, "nextFireAt": now + 60_000}}),
+    ];
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(root.join(format!(
+            ".claude/projects/original-project/{CONVERSATION}.jsonl"
+        )))
+        .unwrap();
+    for line in lines {
+        writeln!(file, "{line}").unwrap();
+    }
+}
+
+/// The automatic update's restart waits for an agent's scheduled tasks
+/// (#2694). The Host reports them only after a turn that ended normally, so
+/// the restart also waits at a turn that settled on an error, and where only
+/// the records name a task, as after a resume with no turn since. Each is
+/// refused and nothing stops; a limit keeps its own reason. Without the
+/// field, each answers as before.
+#[tokio::test]
+async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_them() {
+    let provider_error = json!({"attention": "error", "attention_id": "attention-3", "turn_failure": "provider_error"});
+    let usage_limit =
+        json!({"attention": "error", "attention_id": "attention-4", "turn_failure": "usage_limit"});
+    let cases = [
+        (
+            "scheduled-only",
+            only_scheduled(),
+            "agent_background_work",
+            None,
+        ),
+        (
+            "provider-error",
+            provider_error,
+            "agent_attention_required",
+            None,
+        ),
+        // The Host reports plain waiting, as after a resume.
+        ("resumed", json!({}), "agent_background_work", None),
+        (
+            "usage-limit",
+            usage_limit,
+            "agent_provider_limit",
+            Some("agent_provider_limit"),
+        ),
+    ];
+    for (case, runtime, held, without) in cases {
+        for scheduled_work_holds in [true, false] {
+            let (root, _destination, mut state, launcher) =
+                setup_provider(Vec::new(), "claude").await;
+            make_fixture_mutation_authority(&mut state);
+            write_restart_inspection(&mut state, "claude", runtime.clone(), false, None);
+            record_cron_job(root.path(), "job-1");
+            let answer =
+                dispatch(&state, &update_request(&state, case, scheduled_work_holds)).await;
+            let expected = if scheduled_work_holds {
+                Some(held)
+            } else {
+                without
+            };
+            let label = format!("{case}, holds {scheduled_work_holds}");
+            match expected {
+                Some(expected) => {
+                    let refused = answer.unwrap_err();
+                    assert_eq!(refused.code, "agent_runtime_source_busy", "{label}");
+                    assert_eq!(reason(&refused), Some(expected), "{label}: {refused:?}");
+                    assert_eq!(refused.disposition, BackendFailureDispositionV1::RetrySame);
+                    if expected == "agent_background_work" {
+                        let work = &refused.details.as_ref().unwrap()["backgroundWork"];
+                        assert_eq!(work["scheduledOnly"], true, "{label}: {work}");
+                        assert_eq!(work["scheduled"][0]["id"], "job-1", "{label}: {work}");
+                        assert_eq!(work["items"], json!([]), "{label}: {work}");
+                    }
+                    assert_eq!(active_switch(&state).await, None, "{label}");
+                }
+                // Admitted; the fake Host stops nothing, so it goes no further.
+                None => {
+                    let admitted = active_switch(&state)
+                        .await
+                        .unwrap_or_else(|| panic!("{label}: {answer:?}"));
+                    assert_eq!(
+                        admitted.deferred_target,
+                        Some(dure_app::AgentRuntimeDeferredTargetV1::WakeAfterStop),
+                        "{label}"
+                    );
+                }
+            }
+            assert!(launcher.requests().is_empty(), "{label}");
+        }
+    }
+}
+
+/// Waiting for scheduled tasks is part of a restart's identity: the same
+/// attempt asked the other way is a conflict, never a replay of what it did
+/// not ask for. Only a restart may wait for them.
+#[tokio::test]
+async fn a_restart_asked_both_ways_under_one_attempt_is_a_conflict() {
+    for first in [false, true] {
+        let (_root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", json!({}), false, None);
+        let _ = dispatch(&state, &update_request(&state, "update-both-ways", first)).await;
+        let admitted = active_switch(&state)
+            .await
+            .expect("the first way is admitted");
+        let conflict = dispatch(&state, &update_request(&state, "update-both-ways", !first))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            conflict.code, "agent_runtime_transition_idempotency_conflict",
+            "first {first}: {conflict:?}"
+        );
+        assert_eq!(active_switch(&state).await, Some(admitted), "first {first}");
+        assert!(launcher.requests().is_empty());
+    }
+
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    let mut plain = update_request(&state, "holds-without-restart", true);
+    plain.body.as_object_mut().unwrap().remove("wakeAfterStop");
+    assert_eq!(
+        dispatch(&state, &plain).await.unwrap_err().code,
+        "agent_runtime_hibernate_request_invalid"
+    );
+    assert_eq!(active_switch(&state).await, None);
+}
+
 /// The stop ends a provider that still holds exactly what the switch was
 /// admitted over: a job that fired or was deleted since is not named to the
 /// next session as scheduled.
