@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TeamAgentNow } from "@/components/team/TeamAgentNow";
+import { OpenAgentWorkProvider, TeamAgentNow } from "@/components/team/TeamAgentNow";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -25,7 +25,7 @@ const listed = {
 /** The conversation's messages: by whom, how many seconds ago. */
 let said: [string, number][] = [];
 
-function inChannels(other: TeamPrincipal) {
+function inChannels(other: TeamPrincipal, openWork?: () => void) {
 	const messages = said.map(([author, agoS], index) => ({ seq: index + 1, author, createdAtMs: Date.now() - agoS * 1000 }));
 	const source = {
 		snapshot: {
@@ -36,12 +36,15 @@ function inChannels(other: TeamPrincipal) {
 		actions: {},
 	} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
 	return ({ children }: { children: ReactNode }) => (
-		<TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>
+		<OpenAgentWorkProvider value={openWork}>
+			<TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>
+		</OpenAgentWorkProvider>
 	);
 }
 
-const shows = (other: TeamPrincipal = { ...helper, agentId: "agent-helper" }) =>
-	render(<TeamAgentNow listed={listed} />, { wrapper: inChannels(other) });
+const shows = (other: TeamPrincipal = { ...helper, agentId: "agent-helper" }, openWork?: () => void) =>
+	render(<TeamAgentNow listed={listed} />, { wrapper: inChannels(other, openWork) });
+const showWork = () => screen.queryByRole("button", { name: t("work.conversation.showWork") });
 const line = () => document.querySelector("[data-slot=team-agent-now]")?.textContent ?? null;
 
 function runtime(programStatus: HmuxAgentRuntimeState["programStatus"]): HmuxAgentRuntimeState {
@@ -103,6 +106,33 @@ describe("TeamAgentNow", () => {
 		expect(line()).toBe(
 			`${t("agents.status.awaitingInput")}${t("agents.row.programQuote", { message: "Which branch?" })}`,
 		);
+	});
+
+	it("opens the agent's work from an approval or a question, which the box under it can't answer", () => {
+		const openWork = vi.fn();
+		runsHere("blocked", { state: "blocked", blocked_kind: "permission", message: "Bash: pnpm db:migrate" });
+		shows(undefined, openWork);
+		expect(line()).toBe(
+			`${t("agents.status.approvalRequired")}${t("agents.row.programQuote", { message: "Bash: pnpm db:migrate" })}`,
+		);
+		fireEvent.click(showWork() as HTMLElement);
+		expect(openWork).toHaveBeenCalledTimes(1);
+		cleanup();
+		runsHere("input", { state: "blocked", blocked_kind: "question", message: "Which branch?" });
+		shows(undefined, openWork);
+		fireEvent.click(showWork() as HTMLElement);
+		expect(openWork).toHaveBeenCalledTimes(2);
+	});
+
+	it("stays words where there is no work to open, or the wait isn't answered there", () => {
+		runsHere("input", { state: "blocked", blocked_kind: "question", message: "Which branch?" });
+		shows();
+		expect(showWork()).toBeNull();
+		cleanup();
+		runsHere("error");
+		shows(undefined, vi.fn());
+		expect(line()).toBe(t("agents.status.error"));
+		expect(showWork()).toBeNull();
 	});
 
 	it("says the session ended", () => {
