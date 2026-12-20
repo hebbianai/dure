@@ -24,7 +24,7 @@ use crate::schema::{begin_immediate, finish_transaction};
 mod admission;
 pub(crate) mod request_replay;
 mod workspace_move;
-pub(crate) use admission::admit;
+pub(crate) use admission::{admit, commit_in_place};
 mod deferred;
 mod idle_candidates;
 pub(crate) use deferred::ensure_target_activation_on;

@@ -626,6 +626,31 @@ impl AgentRuntimeTransitionIntentV1 {
             || self.effective_permission_mode() != self.source.permission_mode
     }
 
+    /// Whether this intent changes only the model and effort of a structured
+    /// conversation, on the same account and with the same permissions: what
+    /// a runtime that takes them with each turn applies without a restart
+    /// ([`AgentRuntimeTransitionRecordV1::committed_in_place`]). Each changed
+    /// value must be named. A move back to Auto is not such a change, since a
+    /// turn that names no value keeps the one the conversation runs at.
+    pub fn changes_only_turn_settings(&self) -> bool {
+        let launch = self.effective_launch_selection();
+        let structured = AgentInteractionProfileV1::StructuredProtocol;
+        self.source.interaction_profile == structured
+            && self.target_interaction_profile == structured
+            && matches!(
+                self.source_authority,
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+            )
+            && self.source.execution_profile == self.target_execution_profile
+            && self.effective_permission_mode() == self.source.permission_mode
+            && self.source_stop_policy.is_preserve()
+            && self.workspace_move.is_none()
+            && self.pending_scheduled_prompts.is_none()
+            && (launch.model.is_some() || launch.model == self.source.model)
+            && (launch.effort.is_some() || launch.effort == self.source.effort)
+            && self.launch_selection_changed()
+    }
+
     pub fn target_selection_at(
         &self,
         selected_at_ms: i64,
@@ -852,6 +877,59 @@ impl AgentRuntimeTransitionRecordV1 {
         };
         record.validate()?;
         Ok(record)
+    }
+
+    /// Records a change of the turn settings that the source's own runtime
+    /// took without a restart ([`AgentRuntimeTransitionIntentV1::changes_only_turn_settings`]):
+    /// one journal step, written committed, whose target is the source
+    /// runtime itself. The store moves the selection in the same transaction.
+    pub fn committed_in_place(
+        intent: AgentRuntimeTransitionIntentV1,
+    ) -> Result<Self, DomainStoreErrorV1> {
+        let requested_at_ms = intent.requested_at_ms;
+        let target_authority = Some(intent.source_authority.clone());
+        let record = Self {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            intent,
+            state: AgentRuntimeTransitionStateV1::Committed,
+            deferred_target: None,
+            target_authority,
+            target_workspace: None,
+            target_launch_idempotency_key: None,
+            replacement_authority: None,
+            replacement_workspace: None,
+            target_failure: None,
+            last_repair_operation_id: None,
+            predecessor_operation_id: None,
+            superseded_by_operation_id: None,
+            journal_revision: 1,
+            post_start_rejections: 0,
+            created_at_ms: requested_at_ms,
+            updated_at_ms: requested_at_ms,
+        };
+        record.validate()?;
+        Ok(record)
+    }
+
+    /// Whether this record is a change of turn settings committed in place
+    /// ([`Self::committed_in_place`]), the one journal that never stopped its
+    /// source.
+    pub fn is_committed_in_place(&self) -> bool {
+        self.state == AgentRuntimeTransitionStateV1::Committed
+            && self.journal_revision == 1
+            && self.target_authority.as_ref() == Some(&self.intent.source_authority)
+            && self.intent.changes_only_turn_settings()
+            && self.deferred_target.is_none()
+            && self.target_workspace.is_none()
+            && self.target_launch_idempotency_key.is_none()
+            && self.replacement_authority.is_none()
+            && self.replacement_workspace.is_none()
+            && self.target_failure.is_none()
+            && self.last_repair_operation_id.is_none()
+            && self.predecessor_operation_id.is_none()
+            && self.superseded_by_operation_id.is_none()
+            && self.post_start_rejections == 0
+            && self.updated_at_ms == self.created_at_ms
     }
 
     /// Admits an explicit successor after another durable lifecycle operation
@@ -2099,6 +2177,114 @@ mod tests {
             serde_json::to_value(target).unwrap()["effort"],
             serde_json::json!("xhigh")
         );
+    }
+
+    /// A Chat's pick of another model and effort, on its own account and
+    /// runtime.
+    fn turn_settings_intent() -> AgentRuntimeTransitionIntentV1 {
+        let mut change = intent();
+        change.source.interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+        change.source_authority = structured_authority();
+        change.target_interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+        change.target_execution_profile = change.source.execution_profile.clone();
+        change.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+            model: Some(AgentSpawnModelSelectionV1::parse("gpt-5.4").unwrap()),
+            effort: Some(AgentSpawnEffortSelectionV1::parse("high").unwrap()),
+            permission_mode: None,
+        });
+        change
+    }
+
+    #[test]
+    fn a_change_of_turn_settings_commits_in_place_in_one_step() {
+        let change = turn_settings_intent();
+        assert!(change.changes_only_turn_settings());
+
+        let record = AgentRuntimeTransitionRecordV1::committed_in_place(change.clone()).unwrap();
+
+        assert_eq!(record.state, AgentRuntimeTransitionStateV1::Committed);
+        assert_eq!(record.journal_revision, 1);
+        assert_eq!(record.target_authority.as_ref(), Some(&change.source_authority));
+        assert!(record.is_committed_in_place());
+        let target = record.intent.target_selection_at(record.updated_at_ms).unwrap();
+        assert_eq!(target.revision, 2);
+        assert_eq!(
+            serde_json::to_value(&target).unwrap()["model"],
+            serde_json::json!("gpt-5.4")
+        );
+        let stored: AgentRuntimeTransitionRecordV1 =
+            serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+        stored.validate().unwrap();
+    }
+
+    #[test]
+    fn only_named_turn_settings_on_the_same_runtime_commit_in_place() {
+        let in_place = |change: AgentRuntimeTransitionIntentV1| {
+            change.changes_only_turn_settings()
+                && AgentRuntimeTransitionRecordV1::committed_in_place(change).is_ok()
+        };
+        let high = || Some(AgentSpawnEffortSelectionV1::parse("high").unwrap());
+
+        let mut effort_alone = turn_settings_intent();
+        effort_alone.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+            model: None,
+            effort: high(),
+            permission_mode: None,
+        });
+        assert!(in_place(effort_alone), "the model stays as it runs");
+
+        let mut back_to_auto = turn_settings_intent();
+        back_to_auto.source.model = Some(AgentSpawnModelSelectionV1::parse("gpt-5.5").unwrap());
+        back_to_auto.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+            model: None,
+            effort: high(),
+            permission_mode: None,
+        });
+        assert!(!in_place(back_to_auto), "a turn can't name Auto");
+
+        let mut permissions = turn_settings_intent();
+        permissions
+            .target_launch_selection
+            .as_mut()
+            .unwrap()
+            .permission_mode = Some(ProviderPermissionModeV1::AutoEdit);
+        assert!(!in_place(permissions));
+
+        let mut account = turn_settings_intent();
+        account.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account-home".into(),
+            credential_generation: Some("credential-v1".into()),
+        };
+        assert!(!in_place(account));
+
+        let mut terminal = turn_settings_intent();
+        terminal.source = native_selection();
+        terminal.source_authority = native_authority();
+        assert!(!in_place(terminal));
+
+        let mut unchanged = turn_settings_intent();
+        unchanged.target_launch_selection = None;
+        assert!(!in_place(unchanged));
+    }
+
+    #[test]
+    fn a_one_step_commit_on_another_runtime_is_no_transition_history() {
+        let mut elsewhere =
+            AgentRuntimeTransitionRecordV1::committed_in_place(turn_settings_intent()).unwrap();
+        let Some(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) =
+            elsewhere.target_authority.as_mut()
+        else {
+            unreachable!();
+        };
+        binding.binding_revision = 2;
+
+        assert!(matches!(
+            elsewhere.validate(),
+            Err(DomainStoreErrorV1::InvalidRecord {
+                field: "journalRevision",
+                ..
+            })
+        ));
     }
 
     #[test]
