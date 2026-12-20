@@ -240,14 +240,18 @@ where
         if method == "turn/started" {
             self.establish_thread(observed_at_ms).await?;
         }
+        // What an ending turn ran at, where Codex's rollout must say it: read
+        // before the projection is locked, as it walks the sessions folder.
+        let recorded_turn_settings = if method == "turn/completed" {
+            self.recorded_turn_settings().await
+        } else {
+            None
+        };
         let mut projection = self.timeline_projection.lock().await;
         let mut mutations = Vec::new();
         match method {
             "thread/started" | "thread/status/changed" | "thread/tokenUsage/updated" => {
                 return Ok(());
-            }
-            "thread/settings/updated" => {
-                mutations.extend(self.settings_update_mutation(params, observed_at_ms)?);
             }
             "thread/name/updated" => {
                 if let Some(title) = params
@@ -403,8 +407,9 @@ where
                 if let Some(turn_id) = turn_id.as_ref() {
                     projection.observe_turn_lifecycle(turn_id, state, provider_turn.as_ref());
                 }
-                // What the turn ran at, where Codex didn't say it as it began.
-                mutations.extend(self.turn_end_settings_mutation(observed_at_ms).await?);
+                mutations.extend(
+                    self.turn_end_settings_mutation(recorded_turn_settings, observed_at_ms)?,
+                );
             }
             method if TEXT_DELTA_METHODS.contains(&method) => {
                 let item_id = field_string(params, "itemId")?;

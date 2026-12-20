@@ -522,7 +522,15 @@ async fn commit_in_place(
             target.model.clone(),
             target.effort.clone(),
         );
-        let _ = runtime.take_turn_settings(binding, &settings).await;
+        // A runtime that ended meanwhile starts with the committed selection.
+        // One that runs on without the pick answers its next attach with a
+        // conflict, so say so; Codex takes every pick.
+        if !runtime.take_turn_settings(binding, &settings).await {
+            tracing::warn!(
+                agent_id = %target.agent_id,
+                "a committed pick of a Chat's model and effort did not reach its live runtime"
+            );
+        }
     }
     crate::agent_runtime_changes::announce(state, &target.agent_id).await;
     Ok(AdmissionOutcome::Transition(Box::new(committed)))

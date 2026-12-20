@@ -2412,12 +2412,14 @@ mod tests {
     }
 
     /// A pick of a Codex Chat's model and effort starts its next turn, and
-    /// what Codex says that turn runs at is recorded (#2718): by its
-    /// rollout's `turn_context` at the turn's end where nothing said it
-    /// before, by `thread/settings/updated` where Codex sends that, and
-    /// again at each turn's end, so the newest stays near the timeline's end.
+    /// what Codex ran that turn at is recorded at its end (#2718): from its
+    /// rollout's `turn_context` when it should have run a pick Codex hadn't
+    /// confirmed, else again as last confirmed, so the newest stays near the
+    /// timeline's end.
     #[tokio::test]
     async fn a_pick_starts_the_next_turn_and_what_codex_runs_is_recorded() {
+        use std::io::Write as _;
+
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
@@ -2439,7 +2441,7 @@ mod tests {
                     .unwrap();
             }
         });
-        // Codex records what each turn runs at as the turn starts.
+        // Codex records what each turn runs at in its rollout, by the turn's end.
         let home = temporary.path().join("codex-home");
         let day = home.join("sessions/2026/12/20");
         std::fs::create_dir_all(&day).unwrap();
@@ -2512,18 +2514,27 @@ mod tests {
             (&second["params"]["model"], &second["params"]["effort"]),
             (&json!("gpt-5.4"), &json!("high"))
         );
+        let mut rollout = std::fs::OpenOptions::new()
+            .append(true)
+            .open(day.join("rollout-2026-12-20T00-00-00-thread-history.jsonl"))
+            .unwrap();
+        writeln!(
+            rollout,
+            "{}",
+            json!({ "type": "turn_context",
+                "payload": { "model": "gpt-5.4", "effort": "high" } })
+        )
+        .unwrap();
         bridge
-            .handle_incoming(notify(
-                "thread/settings/updated",
-                json!({ "threadId": "thread-history", "threadSettings": {
-                    "model": "gpt-5.4", "effort": "high",
-                    "collaborationMode": { "mode": "default" } } }),
-            ))
+            .handle_incoming(notify("turn/completed", completed("provider-turn-2")))
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(2)).await;
+        // A turn with no pick between: what Codex last ran, again.
+        bridge.start_turn(&binding, &turn(3)).await.unwrap();
+        received.recv().await.unwrap();
         bridge
-            .handle_incoming(notify("turn/completed", completed("provider-turn-2")))
+            .handle_incoming(notify("turn/completed", completed("provider-turn-3")))
             .await
             .unwrap();
 
