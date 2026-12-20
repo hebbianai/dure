@@ -74,6 +74,8 @@ const NEXT_STEPS = {
   renew: `Wait for that work to finish, or finish, answer or stop it inside the session, then make the change again ${AS_NEW_REQUEST}`,
   wait: "This command tries again until the session is idle. To go on sooner, finish, answer or stop that work " +
     "inside the session; Ctrl-C stops waiting.",
+  // A project move whose plan that work ended.
+  preview: "Wait for that work to finish, or finish, answer or stop it inside the session, then preview the move again.",
 };
 
 /** What a kept source that wasn't busy says; its label names the cause. */
@@ -123,13 +125,14 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
 }
 
 /** Replace the transport's generic text when a change that restarts the
- * session on its own login, such as a project move, was refused because that
- * login can't be used; other errors pass (#2662). */
-export function withOwnLoginGuidance(error) {
+ * session on its own login was refused because that login can't be used; the
+ * check comes before the stop, so `done` names what didn't happen, such as
+ * "moved". Other errors pass (#2662). */
+export function withOwnLoginGuidance(error, done) {
   const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
   if (!failure) return error;
   const next = Object.hasOwn(OWN_LOGIN_NEXT, failure) ? [OWN_LOGIN_NEXT[failure]] : [];
-  return { ...error, message: [LOGIN_FAILURES[failure], "Nothing was stopped or changed.", ...next].join(" ") };
+  return { ...error, message: [LOGIN_FAILURES[failure], `Nothing was stopped or ${done}.`, ...next].join(" ") };
 }
 
 /** The Host holds a turn's limit until the session's next turn, not until
