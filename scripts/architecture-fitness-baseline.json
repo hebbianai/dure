@@ -224,7 +224,7 @@
     "src/lib/ssh/recentSshHost.test.ts": 4,
     "src/lib/ssh/sshConfigRegistration.test.ts": 11,
     "src/lib/terminal/geometry/terminalBoxCache.test.ts": 4,
-    "src/lib/terminal/interaction/terminalFileDrop.test.ts": 8,
+    "src/lib/terminal/interaction/terminalFileDrop.test.ts": 7,
     "src/lib/terminal/interaction/terminalKeyBindings.test.ts": 17,
     "src/lib/terminal/renderer/terminalFontPreload.test.ts": 3,
     "src/lib/terminal/terminalProviderAccountSwitch.test.ts": 3,

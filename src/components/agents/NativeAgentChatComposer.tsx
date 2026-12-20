@@ -59,10 +59,7 @@ import {
 	nativeAgentInputMayHaveBeenWritten,
 	presentNativeAgentInputFailure,
 } from "@/lib/agents/chat/nativeAgentInputFailure";
-import {
-	describeExternalFileDropError,
-	preparedFilePaths,
-} from "@/lib/files/externalFileDrop";
+import { describeExternalFileDropError } from "@/lib/files/externalFileDrop";
 import { saveTerminalSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
 import {
@@ -248,11 +245,10 @@ export function NativeAgentChatComposer({
 	const promptFor = async (sent: AgentChatDraft) => {
 		if (sent.attachments.length === 0) return sent.text;
 		if (!sessionBinding) throw new Error("session_file_session_unavailable");
-		const paths = preparedFilePaths(
-			await saveTerminalSessionAttachments(sessionBinding, terminalEpoch, [
-				...sent.attachments,
-			]),
-			sent.attachments.length,
+		const paths = await saveTerminalSessionAttachments(
+			sessionBinding,
+			terminalEpoch,
+			[...sent.attachments],
 		);
 		return nativeAgentPromptText(sent.text, paths);
 	};
