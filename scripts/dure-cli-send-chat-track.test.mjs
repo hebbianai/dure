@@ -11,7 +11,7 @@ import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import {
-  appendTimelineRow, binding, promptState, runOf, sendBackend, turnEnded,
+  SLEEP, appendTimelineRow, binding, promptState, runOf, runtimeOf, sendBackend, turnEnded,
 } from "./fixtures/send-backend.mjs";
 
 // `dure send --track` to a Chat agent, whether the app's Agent list carries
@@ -182,17 +182,113 @@ describe("dure send to a Chat agent the app lists", () => {
     nothingSent(c);
   });
 
+  it("reads no runtime for a whole list entry before it sends", async () => {
+    const c = await command(["chatty", "hello"]);
+    expect(c.failures).toEqual([]);
+    expect(c.f.operations()).not.toContain(INSPECT);
+    expect(c.f.writes()).toHaveLength(1);
+  });
+
   it.each([["with --track", ["--track"]], ["without --track", []]])(
-    "sends nothing, %s, to a list entry whose Chat profile lacks its conversation", async (_case, track) => {
-      const { interactionSessionId: _missing, ...partial } = listedChat().interactionProfile;
-      const c = await command(["chatty", ...track, "hello"],
-        { registry: { agents: [{ ...listedChat(), interactionProfile: partial }] } });
-      expect(c.failures).toEqual(["The structured interaction projection is invalid; refresh the selected agent. " +
-        "Nothing was sent."]);
+    "keeps a draft to a list entry whose Chat profile is not whole in the app, which refuses it, %s",
+    async (_case, track) => {
+      const c = await command(["chatty", ...track, "--no-enter", "hello"], { registry: incomplete("backendProfileId") });
+      expect(c.failures).toHaveLength(1);
       nothingSent(c);
       expect(c.f.requests).toEqual([]);
     });
+});
 
+const INSPECT = "agent_runtime.projection.inspect";
+const WAKE = "agent_runtime.wake";
+
+/** The app's list with `chatty` (agent-chat) whose Chat profile lacks `field`. */
+function incomplete(field) {
+  const { [field]: _missing, ...partial } = listedChat().interactionProfile;
+  return { agents: [{ ...listedChat(), interactionProfile: partial }] };
+}
+
+/** The operations of `c` against its backend, by kind: runtime reads, wakes
+ * and conversation writes. */
+const counts = (c) => ({ inspect: c.f.operations().filter((op) => op === INSPECT).length,
+  wake: c.f.operations().filter((op) => op === WAKE).length, write: c.f.writes().length });
+
+describe("dure send to a Chat agent whose list entry is not whole", () => {
+  describe.each([["untracked", []], ["tracked", ["--track"]]])("%s", (_case, track) => {
+    it.each([["its conversation", "interactionSessionId"], ["its backend", "backendProfileId"]])(
+      "reads the runtime once by its Agent ID when the entry lacks %s, and sends once through its conversation",
+      async (_missing, field) => {
+        const c = await command(["chatty", ...track, "--json", "hello"], { registry: incomplete(field) });
+        expect(c.failures).toEqual([]);
+        expect(counts(c)).toEqual({ inspect: 1, wake: 0, write: 1 });
+        expect(c.f.requests.find((request) => request.operation === INSPECT).body).toEqual({ schemaVersion: 1,
+          agentId: "agent-chat" });
+        // Only the backend the list places the entry on is asked, once; no name is resolved again.
+        expect(c.targetBackend.mock.calls.every(([entry]) => entry.id === "agent-chat")).toBe(true);
+        expect(c.f.operations()).not.toContain("agent_spawn.list");
+        const report = JSON.parse(c.printed);
+        expect(report).toMatchObject({ ok: true, target: { agentId: "agent-chat", sessionId: binding.interactionSessionId },
+          receipt: { kind: "structured_chat", delivery: "sent" } });
+        expect(Boolean(report.receipt.receiptPath)).toBe(track.length > 0);
+        expect(c.send).not.toHaveBeenCalled();
+      });
+
+    it("wakes it once when its backend has it dormant, then sends once", async () => {
+      const f = sendBackend({ agents: { "agent-chat": { interactionProfile: "structured_protocol", state: "dormant" } } });
+      const c = await command(["chatty", ...track, "--json", "hello"], { registry: incomplete("backendProfileId"), f });
+      expect(c.failures).toEqual([]);
+      expect(counts(c)).toEqual({ inspect: 1, wake: 1, write: 1 });
+      expect(c.f.requests.find((request) => request.operation === WAKE).body).toMatchObject({ agentId: "agent-chat",
+        operationId: SLEEP.operationId, expectedJournalRevision: SLEEP.journalRevision });
+      expect(JSON.parse(c.printed).receipt).toMatchObject({ delivery: "sent", woke: true });
+    });
+
+    it("keeps the conversation the entry names as a fence", async () => {
+      const { backendProfileId: _missing, ...partial } = listedChat("older-conversation").interactionProfile;
+      const c = await command(["chatty", ...track, "hello"],
+        { registry: { agents: [{ ...listedChat(), interactionProfile: partial }] } });
+      expect(c.failures).toEqual(["The conversation of agent-chat on its backend is not the one the app's Agent list " +
+        "shows. Nothing was sent; send again once the app lists its current one."]);
+      expect(counts(c)).toEqual({ inspect: 1, wake: 0, write: 0 });
+      nothingSent(c);
+    });
+
+    it.each([
+      ["runs no such Agent", undefined, "dure_send_target_unavailable",
+        "fixture/chatty has no running chat or terminal on this backend (unmanaged). Nothing was sent. " +
+        "See it with dure runs show agent-chat."],
+      ["has closed it", { state: "closed" }, "dure_send_target_unavailable",
+        "fixture/chatty has no running chat or terminal on this backend (closed:stopped). Nothing was sent. " +
+        "See it with dure runs show agent-chat."],
+      ["runs it in a terminal, not the chat the list names",
+        { interactionProfile: "native_cli", sessionId: "session-chat", workspaceId: "workspace-chat" },
+        "dure_send_target_unavailable", "The structured interaction projection is invalid; refresh the selected " +
+        "agent. Its backend runs fixture/chatty in a terminal, not a chat. Nothing was sent."],
+    ])("sends nothing when its backend %s, and says what to do next", async (_case, agent, code, message) => {
+      const f = sendBackend({ agents: { "agent-chat": agent } });
+      const c = await command(["chatty", ...track, "--json", "hello"], { registry: incomplete("interactionSessionId"), f });
+      expect(c.failures).toEqual([message]);
+      expect(JSON.parse(c.printed).error).toEqual({ code, message, deliveryState: "not_sent" });
+      expect(counts(c)).toEqual({ inspect: 1, wake: 0, write: 0 });
+      nothingSent(c);
+    });
+
+    it.each([
+      ["is offline", new BackendTransportError("backend_transport_unavailable")],
+      ["answers for another Agent", runtimeOf("agent-other", { interactionProfile: "structured_protocol" })],
+    ])("sends nothing, and says its backend could not be read, when the backend %s", async (_case, answer) => {
+      const f = sendBackend({ answers: { [INSPECT]: answer } });
+      const c = await command(["chatty", ...track, "--json", "hello"], { registry: incomplete("interactionSessionId"), f });
+      const { error } = JSON.parse(c.printed);
+      expect(error).toMatchObject({ code: "dure_send_target_unreadable", deliveryState: "not_sent" });
+      expect(error.message).toMatch(/^Could not ask the backend what fixture\/chatty is \([a-z_]+\)\. Nothing was sent\.$/);
+      expect(counts(c)).toEqual({ inspect: 1, wake: 0, write: 0 });
+      nothingSent(c);
+    });
+  });
+});
+
+describe("dure send to a Chat agent the app lists, against a backend", () => {
   it.each([
     ["whose profile this computer does not have", { backend: { error: new BackendProfileError(
       "backend_profiles_selection_not_found", "selected backend profile does not exist") } },

@@ -5,7 +5,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { sendChatInput } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
 import { toClientRoutes } from "./client-outbox-send.mjs";
-import { listedChatConversation, qualifiedAgentName } from "./client-registry.mjs";
+import { INVALID_STRUCTURED_PROJECTION, agentDisplayName, qualifiedAgentName } from "./client-registry.mjs";
 import {
   agentRuntimeChatBinding, agentRuntimeSourceUnavailableReason, agentRuntimeTerminalSession, agentRuntimeWakeTarget,
 } from "./contracts/agent-runtime.mjs";
@@ -39,7 +39,9 @@ import { sessionChatAgent } from "./session-chat-runtime.mjs";
 // - anything else is an exact managed Session, written to as before. When the
 //   backend knows no Agent by it, a failed Session lookup says so too.
 // A submitted message to a Chat agent the app lists goes the same way, through
-// the backend the list places it on (sendThroughBackend).
+// the backend the list places it on (sendThroughBackend). One whose list entry
+// is not a whole Chat profile is read there once by its exact Agent ID first
+// (findListedChatAgent).
 
 const unreadable = (target, error) => new SendFailure("dure_send_target_unreadable",
   `Could not ask the backend what ${target} is (${error?.code ?? "request_failed"}). Nothing was sent.`, { cause: error });
@@ -169,11 +171,64 @@ export async function findUnlistedTarget(target, { workspace, backendSpecified }
   }
 }
 
+/**
+ * An Agent the app lists with a Chat profile that is not whole, as the backend
+ * the list places it on runs it now, read once by its exact Agent ID; no name
+ * is resolved again and no other backend is asked. `{ agent }`, the listed
+ * Agent as a Chat agent (`dormant` when its backend wakes it first), when that
+ * read shows a chat; otherwise `{ refusal }`, with nothing sent: the backend
+ * could not be read, runs no chat or terminal for it (and says what to do), or
+ * runs it in a terminal, which is not the route the list names. A conversation
+ * the entry does name still fences the send (sendToChatAgent).
+ */
+export async function findListedChatAgent(listed, { backend, requestBackend = performBackendProfileRequest }) {
+  const name = qualifiedAgentName(listed);
+  try {
+    requireSendBackend(backend);
+    const { observation, error } = await inspectAgentRuntime({ backend, requestBackend }, listed.id);
+    if (error) throw unreadable(name, error);
+    const found = inputTarget({ agentId: listed.id, name: agentDisplayName(listed), project: listed.project,
+      observation }, backend);
+    if (!found.chat) {
+      throw sendTargetUnavailable(`${INVALID_STRUCTURED_PROJECTION} Its backend runs ${name} in a terminal, ` +
+        "not a chat. Nothing was sent.");
+    }
+    return { agent: { ...listed, chat: true, ...(found.dormant ? { dormant: found.dormant } : {}) } };
+  } catch (error) {
+    if (error instanceof SendFailure) return { refusal: error };
+    throw error;
+  }
+}
+
+/** What the backend said of a listed Agent whose registered Session took no
+ * input, when it named no other Session to send to (`lookup`, from
+ * currentAgentSessionSuccessor): `{ code, message, cause? }` when it could
+ * not be read (`cause`, its failure), or runs the Agent otherwise now
+ * (dormant, changing, in a chat), with what to do next; null when it confirms
+ * that no Session of the Agent takes input, so the registration's own refusal
+ * stands. */
+export function registrationStateNow(agentId, lookup) {
+  if (lookup?.error) {
+    return { code: "dure_send_target_unreadable", cause: lookup.error, message: "Dure could not ask its backend " +
+      `where it runs now (${lookup.error.code ?? "request_failed"}). Send again once the backend answers.` };
+  }
+  const observation = lookup?.observation;
+  if (agentRuntimeChatBinding(observation)) {
+    return { code: "dure_send_target_unavailable", message: "Its backend runs it in a chat now, which the " +
+      "app's list does not show yet. Send again once it does." };
+  }
+  if (observation?.state !== "transitioning") return null;
+  const backend = { profile: { id: lookup.backendProfileId } };
+  return { code: "dure_send_target_unavailable",
+    message: `Its backend has it ${runtimeStateLabel(observation)}. ${nextStep(agentId, observation, backend)}` };
+}
+
 /** Wakes a dormant Chat agent through its backend's runtime wake, so that
  * its conversation takes input again: `{ woke: true }` when this wake resumed
- * it; `{ woke: false }` when it runs Chat again without this wake confirming
- * it (another sender woke it first, which refuses this wake, or this wake's
- * answer was lost); or `{ refusal }` when nothing may be sent. */
+ * it; `{ woke: false }` when the same Agent runs Chat again without this wake
+ * confirming it (another sender woke it first, which refuses this wake, or
+ * this wake's answer was lost); or `{ refusal }` when nothing may be sent,
+ * with the wake's own failure as its cause. It never wakes twice. */
 async function wakeForInput({ id, name, dormant }, { backend, requestBackend }) {
   let failure;
   try {
@@ -191,11 +246,11 @@ async function wakeForInput({ id, name, dormant }, { backend, requestBackend }) 
   if (!incomplete && failure?.code !== "backend_transport_remote_error") {
     return { refusal: sendTargetUnavailable(`Dure could not confirm whether the backend woke ${name} ` +
       `(${failure?.code ?? "request_failed"}). Nothing was sent. Check it with ` +
-      `${commandOn(["runtime", "get", id], backend)}, then send again.`) };
+      `${commandOn(["runtime", "get", id], backend)}, then send again.`, { cause: failure }) };
   }
   const why = incomplete ? runtimeStateLabel(failure.observation) : refusalLabel(failure);
   return { refusal: sendTargetUnavailable(`${name} was dormant, and its backend did not wake it (${why}). ` +
-    `Nothing was sent. ${nextStep(id, observation, backend)}`) };
+    `Nothing was sent. ${nextStep(id, observation, backend)}`, { cause: failure }) };
 }
 
 /** A Chat agent's receipt, or the refusal that sent nothing or left the
@@ -213,8 +268,9 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
         "conversation on the backend. Nothing was sent.") };
     }
   }
+  // The conversation the app's list names, whole or not, fences the send.
   const conversation = { agentId: agent.id, text,
-    expectedInteractionSessionId: listedChatConversation(agent)?.interactionSessionId, ...scope };
+    expectedInteractionSessionId: agent.interactionProfile?.interactionSessionId ?? undefined, ...scope };
   try {
     if (opts.idempotencyKey !== undefined) requireChatInputKey(opts.idempotencyKey);
     requireSendBackend(scope.backend);

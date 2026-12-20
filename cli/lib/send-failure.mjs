@@ -41,9 +41,11 @@ export function requireChatInputKey(idempotencyKey) {
   }
 }
 
-/** A send to a target that cannot take input the way it was sent now. */
-export function sendTargetUnavailable(message) {
-  return new SendFailure("dure_send_target_unavailable", message);
+/** A send to a target that cannot take input the way it was sent now; a
+ * backend failure behind that (`cause`), such as a wake whose answer was lost,
+ * tells it from a target its backend reads as not running. */
+export function sendTargetUnavailable(message, { cause } = {}) {
+  return new SendFailure("dure_send_target_unavailable", message, { cause });
 }
 
 /** What a peer that writes input (Hmux, the app's input broker) says it
@@ -61,13 +63,27 @@ export function sendFailureOf(error) {
   return new SendFailure(code, message, { deliveryState: OUTCOME_UNKNOWN, cause: error });
 }
 
+/** The backend failure behind a send failure, as other backend commands
+ * report one: a backend request's own error, or one a backend command already
+ * reported that way (backendRequestFailure), such as a runtime wake's, of
+ * which only its code, sentence and refusal are kept. Anything else is no
+ * backend's failure, and is not reported. */
+function backendCause(cause) {
+  if (isBackendRequestError(cause)) return backendRequestFailure(cause);
+  if (cause === null || typeof cause !== "object" || cause instanceof Error ||
+      !validTransportToken(cause.code) || typeof cause.message !== "string") return undefined;
+  const { code, message, remoteCode, disposition } = cause;
+  return { code, message, ...(validTransportToken(remoteCode) ? { remoteCode } : {}),
+    ...(validTransportToken(disposition) ? { disposition } : {}) };
+}
+
 /** The dure.send/v1 report of a failed send. A backend failure behind it is
- * `cause`, as other backend commands report one: its `disposition`
- * retry_same says the backend expects the same request to succeed later. A
- * kept tracking file is `receiptPath`, for dure wait --message. */
+ * `cause` (backendCause): its `disposition` retry_same says the backend
+ * expects the same request to succeed later. A kept tracking file is
+ * `receiptPath`, for dure wait --message. */
 export function sendFailureReport(error) {
   const failure = sendFailureOf(error);
-  const cause = isBackendRequestError(failure.cause) ? backendRequestFailure(failure.cause) : undefined;
+  const cause = backendCause(failure.cause);
   return {
     apiVersion: "dure.send/v1", ok: false,
     error: { code: failure.code, message: failure.message, deliveryState: failure.deliveryState,

@@ -4,11 +4,15 @@ import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 const AGENT_ID = /^agent-[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 const SUCCESSOR_LOOKUP_DEADLINE_MS = 10_000;
 
-/** The Session that the backend currently binds to a local registry Agent,
- * when it differs from the registry's. A restart or account switch replaces
- * the Agent's Session in the backend; the app-written registry follows only
- * when a running app re-projects that transition. Names select the registry
- * record; the backend's binding, not the registry, says where it runs now. */
+/** What the backend says of a local registry Agent whose registered Session
+ * took no input. A restart or account switch replaces the Agent's Session in
+ * the backend; the app-written registry follows only when a running app
+ * re-projects that transition. Names select the registry record; the
+ * backend's binding, not the registry, says where it runs now: `{ current }`,
+ * the Session it binds the Agent to when that differs from the registry's;
+ * `{ observation, backendProfileId }`, its runtime view of the same Agent when
+ * that names no other Session; or `{ error }` when it could not be read. Null
+ * for an Agent that never follows (not one of this computer's Hmux Sessions). */
 export async function currentAgentSessionSuccessor({
   agent,
   resolveBackend,
@@ -31,15 +35,12 @@ export async function currentAgentSessionSuccessor({
     deadlineMs,
     ...(requestBackend ? { requestBackend } : {}),
   });
-  const current = report.ok ? agentRuntimeTerminalSession(report.result) : undefined;
-  if (
-    !current ||
-    report.result.receipt.agentId !== agent.id ||
-    (current.sessionId === binding.sessionId && current.workspaceId === binding.workspaceId)
-  ) {
-    return null;
-  }
-  return current;
+  if (!report.ok) return { error: report.error };
+  const current = agentRuntimeTerminalSession(report.result);
+  if (current && report.result.receipt.agentId !== agent.id) return null;
+  return current && (current.sessionId !== binding.sessionId || current.workspaceId !== binding.workspaceId)
+    ? { current }
+    : { observation: report.result, backendProfileId: report.backendProfileId };
 }
 
 /** Read a registry Agent's screen. Only when its registered Session can no
@@ -55,7 +56,7 @@ export function agentScreenReader({ agent, capture, findSuccessor, onSuccessor }
       if (typeof agent === "string" || error?.kind !== "nonzero") throw error;
       let found = null;
       try {
-        found = await findSuccessor(agent);
+        found = (await findSuccessor(agent))?.current ?? null;
       } catch {
         // The registry Session's own failure stays the answer.
       }
