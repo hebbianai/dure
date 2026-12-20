@@ -2013,7 +2013,9 @@ describe("dure ls and dure inspect say which Dure each session's Host runs (#269
     expect(rest).toContain(
       "1 live session runs a Host other than the installed Dure 0.2.149 (HOST). " +
         "A Host keeps the build it started with, and its bugs, until its session moves to a new Host. " +
-        "Preview moving an agent: dure hmux rehost --name <project/agent>",
+        "Preview moving an agent, between its turns where its backend can, " +
+          "and add --confirm-restart to do what the preview says: " +
+          "dure hmux rehost --name <project/agent>",
     );
   });
 
@@ -2051,7 +2053,7 @@ describe("dure ls and dure inspect say which Dure each session's Host runs (#269
     expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(0);
     expect(text.stdout).toContain("\t0.2.136 (older)\t");
     expect(text.stdout).toMatch(
-      /\n1 live session runs a Host other than the installed Dure 0\.2\.149 \(HOST\)\. .* Preview moving an agent: dure hmux rehost --name dure\/worker\n/,
+      /\n1 live session runs a Host other than the installed Dure 0\.2\.149 \(HOST\)\. .* Preview moving an agent, between its turns where its backend can, and add --confirm-restart to do what the preview says: dure hmux rehost --name dure\/worker\n/,
     );
   });
 

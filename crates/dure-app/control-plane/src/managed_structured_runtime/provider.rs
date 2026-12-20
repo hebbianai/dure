@@ -38,22 +38,20 @@ impl ManagedProviderKind {
         binding: &AgentInteractionBindingV1,
         endpoint: &Path,
         cwd: &Path,
-        expected_home: Option<&Path>,
+        login: AttachLogin<'_>,
         settings: &ProviderTurnSettings,
         service: Arc<AgentConversationService<S>>,
     ) -> Result<AttachedProviderConnection, Error> {
         match self {
             Self::Codex => {
                 crate::codex_structured_connection::attach(
-                    binding,
-                    endpoint,
-                    cwd,
-                    expected_home,
-                    settings,
-                    service,
+                    binding, endpoint, cwd, login, settings, service,
                 )
                 .await
             }
+            // OpenCode and Pi run only on their own default login
+            // (`credential_home`), which no attach checks and no launch can
+            // find failed, so nothing here differs for a stop.
             Self::Pi => {
                 crate::pi_timeline_bridge::attach(binding, endpoint, cwd, settings, service).await
             }

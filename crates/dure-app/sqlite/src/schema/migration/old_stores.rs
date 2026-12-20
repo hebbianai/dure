@@ -151,8 +151,9 @@ async fn run(
     Ok(())
 }
 
-/// Each table of the store with its columns, their defaults and its rows.
-async fn tables(connection: &mut SqliteConnection) -> Tables {
+/// Each table of the store with its columns, their defaults and its rows:
+/// the one reader of a store's tables for its tests.
+pub(super) async fn tables(connection: &mut SqliteConnection) -> Tables {
     let names: Vec<String> = sqlx::query_scalar(store_rows::TABLE_NAMES)
         .fetch_all(&mut *connection)
         .await

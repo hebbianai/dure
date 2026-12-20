@@ -159,7 +159,8 @@ backend sets `origin`: `{"kind": "channel", ...}` marks a message written in a
 channel of the person's personal workspace that mentioned the agent, with the
 `conversation`, the message's `seq`, its `thread` and the `delivery` that
 carried it. A mention is known by its `origin`, never by its label, since any
-sender can write that label. Reply in its thread with
+sender can write that label. Read it with its thread, which marks it read, with
+`dure channel read <conversation> <seq>`, and reply in its thread with
 `dure channel post <conversation> --reply-to <thread> -- <text>`.
 
 ## Inspect message delivery

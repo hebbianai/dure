@@ -16,6 +16,11 @@ import {
 } from "./providerModels";
 import { providerPermissionOptions } from "./providerPermissions";
 
+/** The code of a setting action refused because its owner is `busy`: a
+ * terminal pane changing its runtime, or a Chat composer sending or running a
+ * turn. */
+export const PANE_ACTION_BUSY = "pane_action_busy";
+
 /** Menu options and external actions are composed from the same provider catalog.
  * A model edit derives its effort from the action-time source, not this view.
  * A model the launch's runtime can't run is shown with why, never offered. */
@@ -52,7 +57,7 @@ export function agentRuntimeSettingActions({
 	);
 	const unavailable = busy
 		? {
-				code: "pane_action_busy",
+				code: PANE_ACTION_BUSY,
 				message: "The pane is already changing its runtime.",
 				retryable: true,
 			}
