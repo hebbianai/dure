@@ -47,6 +47,18 @@ const { server, origin } = await startFixtureViteServer({
   root: repoRoot,
   cacheDir: resolve(outputRoot, "node_modules/.vite"),
   entries: [fixturePage],
+  plugins: [
+    {
+      name: "pane-toolbar-git-available",
+      enforce: "pre",
+      // The config's alias has already made `@/…` a path by now.
+      resolveId(id) {
+        const hook = resolve(repoRoot, "src/components/scm/useGitAvailability");
+        if (id === "@/components/scm/useGitAvailability" || id === hook || id === `${hook}.ts`)
+          return resolve(scriptRoot, "pane-toolbar-responsive.fixture-git.ts");
+      },
+    },
+  ],
 });
 let browser;
 

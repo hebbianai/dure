@@ -28,7 +28,6 @@ export const workspace: Record<string, string> = {
 	"workspace.quickCommands.enterFailed": "テキストは入力されましたが、Enterは送信されませんでした。ペインを確認してから送信してください。",
 	"workspace.paneClose.pinnedConfirm": "ペイン '{name}' はピン留めされています。閉じますか？",
 	"workspace.desktopClose.confirm": "デスクトップ '{name}' を閉じますか？",
-	"workspace.pane.gitStatusRefreshFailed": "Git 状態の更新に失敗しました: {error}",
 	"workspace.runtime.hmuxSession": "Hmuxセッション",
 	"workspace.paneMenu.copyTranscript": "会話記録をコピー",
 	"workspace.paneMenu.copyTranscriptLastEntries": "最近の{count}件",

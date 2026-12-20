@@ -11,8 +11,10 @@ import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 import { isDureDomainIdV1 } from "./dureProtocolIdentity";
 
 /** Read only the launch facts the current runtime cannot supply, on the
- * same backend generation that reported the Agent. */
-export async function readNativeRunLaunch(
+ * same backend generation that reported the Agent: what `dure run` presents
+ * a Run with (its name, project, workspace, parent and start), and for a
+ * terminal Run the Session and generation it launched. */
+export async function readRunLaunch(
 	authority: DureBackendRouteAuthorityV1,
 	agentId: string,
 	operationId: string,
@@ -36,10 +38,13 @@ export async function readNativeRunLaunch(
 		plan.agentId !== agentId ||
 		!isDureDomainIdV1(plan.workspaceId) ||
 		target?.backendId !== authority.backend.id ||
-		launch?.interactionProfile !== "native_cli" ||
-		!isDureDomainIdV1(launch.sessionId) ||
+		!launch ||
+		(launch.interactionProfile === "native_cli"
+			? !isDureDomainIdV1(launch.sessionId)
+			: launch.interactionProfile !== "structured_protocol") ||
 		!Array.isArray(completed) ||
 		!request ||
+		typeof request.agentName !== "string" ||
 		!isDureDomainIdV1(request.providerId) ||
 		!validWorktree(request.worktree)
 	)
@@ -49,12 +54,11 @@ export async function readNativeRunLaunch(
 		workspaceId: plan.workspaceId,
 		providerId: request.providerId,
 	};
-	return {
+	const facts = {
 		...identity,
 		agentId,
-		agentName: request.agentName,
+		agentName: request.agentName as string,
 		projectId: target.projectId,
-		...nativeRunEvidence(completed, identity, launch.sessionId),
 		parent: request.parentAgent ?? request.parent ?? undefined,
 		startedAtMs: receipt.createdAtMs,
 		worktree: runWorktreeEvidence(
@@ -66,4 +70,11 @@ export async function readNativeRunLaunch(
 			receipt.checkoutRegistration,
 		),
 	};
+	return launch.interactionProfile === "native_cli"
+		? {
+				interactionProfile: "native_cli" as const,
+				...facts,
+				...nativeRunEvidence(completed, identity, launch.sessionId as string),
+			}
+		: { interactionProfile: "structured_protocol" as const, ...facts };
 }

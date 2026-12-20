@@ -916,7 +916,7 @@ mod tests {
         }
         for (code, because) in [
             ("team_upload_busy", "upload_busy"),
-            ("team_upload_mismatch", "upload_lost"),
+            ("team_upload_lost", "upload_lost"),
             ("team_storage_failed", "server_storage"),
         ] {
             let told = Scripted::new(Err(code)).ask(PersonalOperation::Upload, &begin());

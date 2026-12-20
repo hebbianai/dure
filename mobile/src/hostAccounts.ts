@@ -161,6 +161,23 @@ export function heldAccounts<H extends Hub>(
   };
 }
 
+/** What each account said, once. A Host set up again has two pairings
+ *  (above): the one that can be reached speaks for both, or the one read last. */
+export function oneOfEachAccount<
+  S extends { readonly id: string; readonly reachable: boolean; readonly readAtMs: number },
+>(sources: readonly S[], held: HeldAccounts["hubs"]): readonly S[] {
+  const spoken = new Map<string, S>();
+  for (const source of sources) {
+    const account = held.get(source.id)?.hubId ?? source.id;
+    const other = spoken.get(account);
+    const better =
+      !other ||
+      (source.reachable === other.reachable ? source.readAtMs > other.readAtMs : source.reachable);
+    if (better) spoken.set(account, source);
+  }
+  return [...spoken.values()];
+}
+
 /** The key of a session on a Host's account. It can't be a session id, and
  *  names the hub, so no two machines' sessions ever share one. */
 export function heldRowKey(holder: Holder, sessionId: string): string {

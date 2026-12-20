@@ -147,6 +147,17 @@ export function withPage(
 	);
 }
 
+/** The newest page read again, into a window that keeps the older pages read
+ * before it. They go when so much was said since that the two don't meet. */
+export function withNewest(window: MessageWindow | undefined, page: TeamMessagePage): MessageWindow {
+	const first = page.messages[0]?.seq;
+	const last = window?.messages[window.messages.length - 1]?.seq;
+	const meets = page.more && first !== undefined && last !== undefined && last >= first;
+	return meets
+		? withPage(window, { after: first - 1 }, { ...page, more: false })
+		: withPage(window, "latest", page);
+}
+
 /** `window` with a message missing at `seq`: only the newest is told. */
 function withMissing(window: MessageWindow, seq: number | undefined): MessageWindow {
 	return seq === undefined ? window : { ...window, missing: Math.max(seq, window.missing ?? 0) };

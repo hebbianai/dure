@@ -192,7 +192,7 @@ async function uploadForPerson({ backend, requestBackend, sender, paths }) {
   const attachments = [];
   for (const [number, path] of paths.entries()) {
     const read = readGivenFile(path);
-    if (read.problem) throw failed("notify_file_invalid", read.problem);
+    if (read.problem) throw failed("notify_message_invalid", read.problem);
     const bytes = read.value;
     const name = basename(path);
     let upload;
@@ -203,7 +203,7 @@ async function uploadForPerson({ backend, requestBackend, sender, paths }) {
       });
       const refusedAtStart = begun?.refused ?? begun?.refusedAtHome;
       if (refusedAtStart !== undefined || typeof begun?.upload !== "string") {
-        throw failed("notify_file_refused", `Dure refused ${name} (${refusalWords(refusedAtStart)}).`);
+        throw failed("notify_files_unsent", `Dure refused ${name} (${refusalWords(refusedAtStart)}).`);
       }
       upload = begun.upload;
       for (let offset = 0; offset < bytes.length; offset += UPLOAD_PART_BYTES) {
@@ -218,7 +218,7 @@ async function uploadForPerson({ backend, requestBackend, sender, paths }) {
         attachments.push(ended.reply.attachment);
         continue;
       }
-      throw failed("notify_file_refused", `Dure refused ${name} (${refusalWords(ended?.refused ?? ended?.refusedAtHome)}).`);
+      throw failed("notify_files_unsent", `Dure refused ${name} (${refusalWords(ended?.refused ?? ended?.refusedAtHome)}).`);
     } catch (error) {
       // One that will not end leaves no room taken.
       if (upload !== undefined) await send({ do: "cancel", upload }).catch(() => undefined);
@@ -457,7 +457,7 @@ export async function runNotifyCommand(args, {
   }
   const fileProblem = filesProblem(paths);
   if (fileProblem) {
-    refuse("notify_file_invalid", fileProblem);
+    refuse("notify_message_invalid", fileProblem);
     return 2;
   }
   // Only this host's backend keeps files: they go to it first, and the
@@ -482,7 +482,7 @@ export async function runNotifyCommand(args, {
       attachments = await uploadForPerson({ backend, requestBackend, sender: callerClaim(environment), paths });
     } catch (error) {
       refuse(error.code, error.message);
-      return error.code === "notify_file_invalid" ? 2 : 1;
+      return error.code === "notify_message_invalid" ? 2 : 1;
     }
   }
   let fromBackend;

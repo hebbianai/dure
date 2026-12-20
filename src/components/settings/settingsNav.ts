@@ -61,12 +61,12 @@ export function absentSettingsPages({
 
 /** Basic mode folds advanced navigation, not page routing or deep links.
  * Accounts, Agent CLI and Agent tooling stay reachable for setup and
- * troubleshooting, regardless of account count.
+ * troubleshooting, regardless of account count. Mobile stays too: pairing a
+ * phone is first-run setup, and every route to it says Settings → Mobile.
  * General always stays visible because it hosts the mode toggle. */
 export function basicFoldedSettingsPages(): ReadonlySet<PageId> {
 	return new Set<PageId>([
 		"terminal",
-		"mobile",
 		"shortcuts",
 		"storage",
 		"macos",
