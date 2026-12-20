@@ -47,7 +47,6 @@
 		"agent_spawn.status": "agent_spawn.status",
 		"backend.ping": "backend.connection.persistent",
 		"backend.release": "backend.release.v1",
-		"backend.scope": "backend.scope.v1",
 		"browser.resource": "browser.resource.v1",
 		"client_view.authority.read": "client_view.authority.read",
 		"client_view.generation.advance": "client_view.generation.advance",
