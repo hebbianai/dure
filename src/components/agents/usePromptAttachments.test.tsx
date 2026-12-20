@@ -5,43 +5,61 @@ import { usePromptAttachments } from "./usePromptAttachments";
 import { useState } from "react";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { t } from "@/lib/i18n";
+import { pastedFile, webkitClipboard } from "@/test/webkitPaste";
 
-const ports = vi.hoisted(() => ({ image: vi.fn(), text: vi.fn(), onText: vi.fn(), onError: vi.fn() }));
-vi.mock("@/lib/ipc", () => ({ readClipboardImage: ports.image }));
-vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ readText: ports.text }));
+const ports = vi.hoisted(() => ({ onError: vi.fn(), onAttach: vi.fn() }));
 function Input() {
 	const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
 	const { inputProps } = usePromptAttachments({
 		attachments, setAttachments,
-		scope: "input", imageName: (ext) => `capture.${ext}`, onText: ports.onText, onError: ports.onError,
+		scope: "input", onError: ports.onError, onAttach: ports.onAttach,
 	});
 	return <><textarea {...inputProps} /><output>{attachments.map((file) => `${file.fileName}:${file.dataB64}`).join(",")}</output></>;
 }
-beforeEach(() => { vi.resetAllMocks(); ports.image.mockResolvedValue(null); ports.text.mockResolvedValue(""); });
+beforeEach(() => { vi.resetAllMocks(); });
 afterEach(cleanup);
+
+function paste(clipboard: Parameters<typeof webkitClipboard>[0]) {
+	const box = screen.getByRole("textbox");
+	const event = createEvent.paste(box, { clipboardData: webkitClipboard(clipboard) });
+	fireEvent(box, event);
+	return event;
+}
 
 it("leaves ordinary text insertion and selection to the browser", () => {
 	render(<Input />);
-	const event = createEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "text/plain" }] } });
-	fireEvent(screen.getByRole("textbox"), event);
-	expect(event.defaultPrevented).toBe(false);
-	expect(ports.image).not.toHaveBeenCalled();
-	expect(ports.onText).not.toHaveBeenCalled();
+	expect(paste({ data: { "text/plain": "words" } }).defaultPrevented).toBe(false);
+	expect(screen.getByRole("status").textContent).toBe("");
 });
 
-it.each(["image", "text", "event"])("uses the existing %s paste source priority and event extension", async (source) => {
-	if (source === "image") ports.image.mockResolvedValue({ dataB64: "native", ext: "png" });
-	if (source === "text") ports.text.mockResolvedValue("native text");
-	const arrayBuffer = vi.fn(async () => new Uint8Array([1, 2]).buffer);
+it("leaves words copied with a picture of them to the browser, as words", async () => {
 	render(<Input />);
-	const event = createEvent.paste(screen.getByRole("textbox"), { clipboardData: {
-		items: [{ type: "image/svg+xml", getAsFile: () => ({ arrayBuffer }) }],
-	} });
-	await act(async () => { fireEvent(screen.getByRole("textbox"), event); });
+	let event!: Event;
+	await act(async () => {
+		event = paste({
+			files: [pastedFile("image.png", "image/png", [1])],
+			data: { "text/plain": "42", "text/html": "<table><tr><td>42</td></tr></table>" },
+		});
+	});
+	expect(event.defaultPrevented).toBe(false);
+	expect(screen.getByRole("status").textContent).toBe("");
+});
+
+it("attaches pasted files by their own names, as a drop of them does, instead of typing their paths", async () => {
+	render(<Input />);
+	let event!: Event;
+	await act(async () => {
+		event = paste({ files: [pastedFile("report.pdf", "application/pdf", [1, 2]), pastedFile("notes.txt", "text/plain", [3])] });
+	});
 	expect(event.defaultPrevented).toBe(true);
-	if (source === "text") expect(ports.onText).toHaveBeenCalledWith("native text");
-	else expect(screen.getByRole("status").textContent).toBe(source === "image" ? "capture.png:native" : "capture.svg:AQI=");
-	expect(arrayBuffer).toHaveBeenCalledTimes(source === "event" ? 1 : 0);
+	expect(screen.getByRole("status").textContent).toBe("report.pdf:AQI=,notes.txt:Aw==");
+	// A picture copied alone, such as a screenshot, is a file too.
+	await act(async () => { paste({ files: [pastedFile("image.png", "image/png", [4])] }); });
+	expect(screen.getByRole("status").textContent).toBe("report.pdf:AQI=,notes.txt:Aw==,image.png:BA==");
+	// Pastes and drops fill one draft, within one save's limits.
+	await act(async () => { paste({ files: Array(3).fill(pastedFile("image.png", "image/png", [4])) }); });
+	expect(ports.onError).toHaveBeenCalledWith(t("files.transfer.tooManyFiles"));
+	expect(screen.getByRole("status").textContent).toBe("report.pdf:AQI=,notes.txt:Aw==,image.png:BA==");
 });
 
 it("decodes an accepted drop and reports batch rejection without replacing attachments", async () => {
@@ -54,14 +72,15 @@ it("decodes an accepted drop and reports batch rejection without replacing attac
 	expect(screen.getByRole("status").textContent).toBe("note.txt:AQI=");
 });
 
-it("does not publish captured text after unmount", async () => {
-	let finish!: (text: string) => void;
-	ports.text.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+it("does not publish a pasted file read after unmount", async () => {
+	let finish!: (bytes: ArrayBuffer) => void;
+	const file = { name: "late.pdf", type: "application/pdf", size: 1, arrayBuffer: () => new Promise<ArrayBuffer>((resolve) => { finish = resolve; }) };
 	const view = render(<Input />);
-	fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
+	paste({ files: [file] });
 	view.unmount();
-	await act(async () => { finish("retired"); });
-	expect(ports.onText).not.toHaveBeenCalled();
+	await act(async () => { finish(new Uint8Array([1]).buffer); });
+	expect(ports.onAttach).not.toHaveBeenCalled();
+	expect(ports.onError).not.toHaveBeenCalled();
 });
 
 it("moves keyboard focus to the composer on drop so Enter submits immediately", async () => {

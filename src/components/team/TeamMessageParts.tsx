@@ -7,7 +7,7 @@ import {
 	Trash2,
 } from "lucide-react";
 import { type Ref, useState } from "react";
-import { broughtFiles } from "@/components/team/broughtFiles";
+import { broughtFiles } from "@/components/files/broughtFiles";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import {

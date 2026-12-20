@@ -3,6 +3,7 @@ use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention};
 
 mod admission_regressions;
 mod ended_source;
+mod fresh_restart;
 mod removal;
 mod resume_interop;
 mod scheduled_lifecycle;
@@ -293,20 +294,27 @@ async fn deferred_uses_real_hmux(observed_idle: bool) {
         ))
         .unwrap();
     controller.send_input(b"pending draft".to_vec()).unwrap();
-    let retained = call(&state, "hibernate", "draft", body.clone())
+    // Unsent text is refused up front, with its reason, and admits nothing
+    // (#2694).
+    let drafted = call(&state, "hibernate", "draft", body.clone())
         .await
         .unwrap_err();
-    assert_eq!(retained.code, "agent_runtime_source_retained");
+    assert_eq!(
+        (
+            drafted.code.as_str(),
+            drafted
+                .details
+                .as_ref()
+                .and_then(|details| details["reasonCode"].as_str())
+        ),
+        (
+            "agent_runtime_source_busy",
+            Some("controller_input_pending")
+        )
+    );
     let outcomes =
         serde_json::to_value(state.runtime_idle.inspect_with_outcomes(&state).await).unwrap();
-    assert_eq!(
-        outcomes["reclamation"]["entries"][0]["stopState"],
-        "refused"
-    );
-    assert_eq!(
-        outcomes["reclamation"]["entries"][0]["wakeState"],
-        "not_requested"
-    );
+    assert_eq!(outcomes["reclamation"]["entries"], json!([]), "{outcomes}");
     assert_eq!(
         inspect(&state, &agent_id).await["receipt"]["selectionRevision"],
         1
