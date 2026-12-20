@@ -1,8 +1,11 @@
 // The verdict of one account-switch acceptance case (#2675), from what the
 // driver observed. A case passes only on what the agent did: it finished its
-// task on the new account with the job's result, read the message once, was
-// given its task once and kept its manager and child. A switch that reports
-// success is not enough. Pure, so the rules have tests of their own.
+// task with the job's result, read the message once, was given its task once
+// and kept its manager and child. A switch that reports success is not
+// enough. The agent finishes on the new account, or on the old one while
+// `--when-idle` waits for its work and says why: that switch doesn't cut into
+// work the agent started, and the turn that reads the job's result is part of
+// it (the agents area's ruling on #2675). Pure, so the rules have tests.
 
 /** How long Dure may take to say why it does not switch. */
 export const SAY_WHY_WITHIN_SECONDS = 300;
@@ -45,10 +48,13 @@ const lastStep = (steps) => {
  * - `accounts`: `{ from, to }`, the logins the agent starts on and moves to.
  * - `stopped`: `{ stage, said }` when the case stopped before the switch could
  *   be judged (setup, start, task or message), else null.
- * - `switch`: `{ state, seconds, said, bare }`; state is switched, refused,
- *   timed_out (the command's own --timeout) or waiting (still waiting when
- *   the case's time ran out). `said` is the last thing the command printed;
- *   `bare` when that is only the CLI's generic words for an error code.
+ * - `switch`: `{ state, seconds, said, bare, waitedSaying }`; state is
+ *   switched, refused, timed_out (the command's own --timeout) or waiting
+ *   (still waiting when the case's time ran out). `said` is the last thing
+ *   the command printed; `bare` when that is only the CLI's generic words for
+ *   an error code; `waitedSaying`, what it last said while it waited.
+ * - `limit`: null, or `{ hits }` when the old account reaches its usage limit
+ *   as the job ends: how many of the agent's requests it refused.
  * - `finalAccount`: the login the agent's runtime has at the end.
  * - `done`: `{ account }` of the model request that finished the task, or null.
  * - `steps`: the agent's model requests, `{ kind, account }`, oldest first.
@@ -56,14 +62,17 @@ const lastStep = (steps) => {
  * - `links`: `{ managerKept, childKept, manager, childManager }`.
  *
  * Returns `{ outcome, detail }`; outcome is passed, not_switched (Dure
- * refused, said why in time, and the agent finished where it was), question
- * (it finished, but on the old account, because the switch waited for its
- * work) or failed. The agent's job ends long before the switch's own
- * timeout, so a switch that timed out waited for nothing: failed.
+ * refused, said why in time, and the agent finished where it was) or failed.
+ * The agent's job ends long before the switch's own timeout, so a switch
+ * that timed out waited for nothing: failed. At the old account's limit the
+ * agent can only finish on the new one.
  */
 export function verdict(observation) {
   const { accounts, stopped, done, steps } = observation;
   if (stopped) return { outcome: "failed", detail: `stopped at ${stopped.stage}.${quote(stopped.said)}` };
+  if (observation.limit?.hits === 0) {
+    return { outcome: "failed", detail: `${accounts.from} never reached its limit, so the case tested nothing (last step: ${lastStep(steps)}).` };
+  }
   const move = observation.switch;
   const found = defects(observation);
   const finished = done ? `finished on ${done.account}` : `never finished (last step: ${lastStep(steps)})`;
@@ -85,15 +94,23 @@ export function verdict(observation) {
   if (observation.finalAccount !== accounts.to) {
     return { outcome: "failed", detail: `the switch reported done after ${move.seconds} s, but the agent runs on ${observation.finalAccount ?? "no account"}.${quote(move.said)}` };
   }
-  if (!done) return { outcome: "failed", detail: `switched in ${move.seconds} s, then the agent ${finished}.` };
-  if (found.length > 0) return { outcome: "failed", detail: `switched in ${move.seconds} s and ${finished}, but ${found.join("; ")}.` };
-  if (done.account !== accounts.to) {
-    return { outcome: "question", detail: `finished on ${done.account} before the switch, which waited ${move.seconds} s for its work; then switched to ${accounts.to}.` };
+  if (!done) {
+    const left = observation.limit ? `; the job's result stayed behind at ${accounts.from}'s limit` : "";
+    return { outcome: "failed", detail: `switched in ${move.seconds} s, then the agent ${finished}${left}.` };
   }
-  return { outcome: "passed", detail: `switched in ${move.seconds} s and finished on ${accounts.to}: the job's result used, the message read once, manager and child kept.` };
+  if (found.length > 0) return { outcome: "failed", detail: `switched in ${move.seconds} s and ${finished}, but ${found.join("; ")}.` };
+  const kept = "the job's result used, the message read once, manager and child kept";
+  if (done.account !== accounts.to) {
+    if (!saysWhy(move.waitedSaying)) {
+      return { outcome: "failed", detail: `finished on ${done.account} while the switch waited ${move.seconds} s without saying why.${quote(move.waitedSaying)}` };
+    }
+    return { outcome: "passed", detail: `finished on ${done.account} while the switch waited ${move.seconds} s for its work, saying why; then switched to ${accounts.to}: ${kept}.` };
+  }
+  const rested = observation.limit ? ` after ${accounts.from}'s limit` : "";
+  return { outcome: "passed", detail: `switched in ${move.seconds} s${rested} and finished on ${accounts.to}: ${kept}.` };
 }
 
 /** One line of the table: the case, its outcome and why. */
 export function verdictLine(name, { outcome, detail }) {
-  return `${name.padEnd(16)} ${outcome.toUpperCase().replace("_", " ").padEnd(13)} ${detail}`;
+  return `${name.padEnd(22)} ${outcome.toUpperCase().replace("_", " ").padEnd(13)} ${detail}`;
 }
