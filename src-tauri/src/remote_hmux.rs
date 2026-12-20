@@ -2418,6 +2418,7 @@ mod tests {
             serde_json::from_value::<RemoteHmuxManagedRehostCommand>(vector.clone()).unwrap();
         assert_eq!(request.expected_target_build_id.as_deref(), Some("build-1"));
         assert_eq!(request.launch_features.len(), 1);
+        assert!(request.source_guard().unwrap().is_some());
         for nested in [false, true] {
             let mut extra = vector.clone();
             let object = if nested { &mut extra["target"] } else { &mut extra };

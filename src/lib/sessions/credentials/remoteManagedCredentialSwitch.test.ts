@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DockviewApi } from "dockview-react";
+import type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 import type { Agent } from "@/types";
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -80,12 +81,19 @@ function expectFieldsTheRehostCommandAccepts(request: object | undefined) {
 	expect(request).toBeDefined();
 	const fields = request as Record<string, unknown> & {
 		target: Record<string, unknown>;
+		sourceFence?: object;
+		freshSourceGuard?: object;
 	};
 	const { schemaVersion: _schemaVersion, ...target } = fields.target;
 	const unknown = (sent: object, accepted: object) =>
 		Object.keys(sent).filter((key) => !(key in accepted));
 	expect(unknown(fields, rehostCommandVector)).toEqual([]);
 	expect(unknown(target, rehostCommandVector.target)).toEqual([]);
+	// The structs inside it refuse unknown fields too.
+	for (const key of ["sourceFence", "freshSourceGuard"] as const) {
+		const sent = fields[key];
+		if (sent) expect(unknown(sent, rehostCommandVector[key])).toEqual([]);
+	}
 }
 
 function mountAgentPane(id = "agent:agent-1", component = "agent") {
@@ -420,6 +428,26 @@ describe("remote managed credential switch", () => {
 			expect(mocks.updateParameters).not.toHaveBeenCalled();
 		},
 	);
+
+	it("sends every field a trusted SSH target can have in a form the remote command takes", () => {
+		// Required: a field added to the target type fails to compile here
+		// until it is listed, and then fails until Rust takes it.
+		const target: Required<TrustedSshTargetV1> = {
+			schemaVersion: 1,
+			hostId: "host-1",
+			host: "server.example",
+			port: 22,
+			user: "developer",
+			auth: "key",
+			secretId: "secret-1",
+			keyPath: "/keys/id",
+			hostKeyFingerprints: ["SHA256:abcdefghijklmnop"],
+			sshConfigAlias: "server",
+			knownHostsName: "server.example",
+			routeDigest: "route-1",
+		};
+		expectFieldsTheRehostCommandAccepts({ ...rehostCommandVector, target });
+	});
 
 	it("sends a headless build rehost in fields the remote command accepts", async () => {
 		dockviewRegistry.clear();
