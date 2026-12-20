@@ -6,6 +6,7 @@ import {
 	useOlderAgents,
 	useServerName,
 } from "@/components/agents/useAgentUpdate";
+import { ServerSentence } from "@/components/agents/AgentUpdateServers";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -73,10 +74,17 @@ export function useAgentUpdateCard(): AgentUpdateCard | null {
 		const stage = automaticAgentUpdateStage(states);
 		if (run.cardAnswered || stage === "done") return null;
 		const counts = agentUpdateCounts(states);
+		// Nothing is left unchecked while the run goes on: the line is text.
+		const status = agentUpdateStatusText(
+			run,
+			isAgentUpdateRunning(run),
+			[],
+			[],
+		);
 		return {
 			kind: "automatic",
 			version: oneRelease(run.rows),
-			line: agentUpdateStatusText(run, isAgentUpdateRunning(run), [], []).text,
+			line: "text" in status ? status.text : "",
 			left: stage === "left" ? counts.total - counts.updated : null,
 		};
 	}
@@ -105,16 +113,19 @@ export function useAgentUpdateCard(): AgentUpdateCard | null {
 
 /** What the offer says of its agents: the release they go to, and the
  * server of the one agent that runs on one. */
-function offerBody(card: Extract<AgentUpdateCard, { kind: "offer" }>): string {
+function offerBody(card: Extract<AgentUpdateCard, { kind: "offer" }>) {
 	if (card.version === null) return t("agents.update.cardBodyReleases");
 	if (card.count > 1)
 		return t("agents.update.cardBodyMany", { version: card.version });
-	return card.server === undefined
-		? t("agents.update.cardBodyOne", { version: card.version })
-		: t("agents.update.cardBodyOneServer", {
-				version: card.version,
-				server: card.server,
-			});
+	return card.server === undefined ? (
+		t("agents.update.cardBodyOne", { version: card.version })
+	) : (
+		<ServerSentence
+			messageKey="agents.update.cardBodyOneServer"
+			server={card.server}
+			vars={{ version: card.version }}
+		/>
+	);
 }
 
 /** After an update, the agents that were running keep the build they started

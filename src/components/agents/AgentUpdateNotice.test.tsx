@@ -685,6 +685,13 @@ describe("Update agents for agents on servers", () => {
 			</>,
 		);
 	}
+	/** The innermost element that reads `text`, as a sentence the server's
+	 * name is drawn in. */
+	const sentence =
+		(text: string) =>
+		(_: string, element: Element | null): boolean =>
+			element?.textContent === text &&
+			![...element.children].some((child) => child.textContent === text);
 	/** The corner card, which Settings' row of the same name isn't. */
 	const card = (count: number) =>
 		screen.findByRole("region", {
@@ -707,10 +714,12 @@ describe("Update agents for agents on servers", () => {
 		expect(within(list).getByText("0.2.142 → 0.2.153")).toBeTruthy();
 		expect(within(list).getByText("0.2.148 → 0.2.150")).toBeTruthy();
 		expect(
-			within(list).getByText(
-				`${t("agents.update.rowServer", { server: SERVER })} ·`,
+			within(list).getAllByText(
+				sentence(`${t("agents.update.rowServer", { server: SERVER })} ·`),
 			),
-		).toBeTruthy();
+		).toHaveLength(1);
+		// The name is drawn whole, apart from the words around it.
+		expect(within(list).getByText(SERVER).tagName).toBe("SPAN");
 	});
 
 	it("names the server when the one agent offered runs there, and Not now holds until a newer release", async () => {
@@ -721,7 +730,9 @@ describe("Update agents for agents on servers", () => {
 		const offer = await card(1);
 		expect(
 			within(offer).getByText(
-				t("agents.update.cardBodyOneServer", { version: "0.2.150", server: SERVER }),
+				sentence(
+					t("agents.update.cardBodyOneServer", { version: "0.2.150", server: SERVER }),
+				),
 			),
 		).toBeTruthy();
 		fireEvent.click(within(offer).getByRole("button", { name: t("agents.update.notNow") }));
@@ -743,7 +754,9 @@ describe("Update agents for agents on servers", () => {
 		renderAll();
 		expect(
 			await screen.findByText(
-				t("agents.update.cardBodyOneServer", { version: "0.2.151", server: SERVER }),
+				sentence(
+					t("agents.update.cardBodyOneServer", { version: "0.2.151", server: SERVER }),
+				),
 			),
 		).toBeTruthy();
 	});
@@ -784,7 +797,9 @@ describe("Update agents for agents on servers", () => {
 		const stop = onOpenSettings((page) => opened.push(page));
 		await run();
 		const unchecked = t("agents.update.uncheckedOne", { server: "gpu-01" });
-		await waitFor(() => expect(screen.getAllByText(unchecked)).toHaveLength(2));
+		await waitFor(() =>
+			expect(screen.getAllByText(sentence(unchecked))).toHaveLength(2),
+		);
 		expect(screen.queryByText("Trainer")).toBeNull();
 		expect(screen.queryByText(t("agents.update.doneLineReleases"))).toBeNull();
 		fireEvent.click(

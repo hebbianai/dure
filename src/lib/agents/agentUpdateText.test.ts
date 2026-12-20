@@ -212,13 +212,15 @@ describe("Update agents texts", () => {
 			running: boolean,
 			olderCount: number,
 			stoppedAt: string | null = null,
-		) =>
-			agentUpdateStatusText(
+		) => {
+			const line = agentUpdateStatusText(
 				{ rows, stoppedAt },
 				running,
 				Array.from({ length: olderCount }, () => ({ toVersion: "0.2.150" })),
 				[],
-			).text;
+			);
+			return "text" in line ? line.text : line;
+		};
 		const waiting = row("b", {
 			kind: "waiting",
 			reason: "agent_working",
@@ -257,7 +259,7 @@ describe("Update agents texts", () => {
 		);
 	});
 
-	it("says the agents are up to date when they went to more than one release, and names a server that wasn't checked in place of that", () => {
+	it("says the agents are up to date when they went to more than one release, and names the servers that weren't checked in place of that", () => {
 		const updated = (agentId: string, toVersion: string): AgentUpdateRow => ({
 			agentId,
 			sessionId: `session-${agentId}`,
@@ -280,26 +282,21 @@ describe("Update agents texts", () => {
 				[{ toVersion: "0.2.153" }, { toVersion: "0.2.150" }],
 				[],
 			),
-		).toEqual({ text: t("agents.update.lineReleases"), uncheckedShown: false });
+		).toEqual({ text: t("agents.update.lineReleases") });
 		expect(agentUpdateStatusText(run, false, [], [])).toEqual({
 			text: t("agents.update.doneLineReleases"),
-			uncheckedShown: false,
 		});
-		expect(agentUpdateDoneText(run.rows, [], "settings")).toBe(
+		expect(agentUpdateDoneText(run.rows, "settings")).toBe(
 			t("agents.update.settings.doneReleases"),
 		);
-		expect(agentUpdateDoneText([updated("a", "0.2.153")], [], "settings")).toBe(
+		expect(agentUpdateDoneText([updated("a", "0.2.153")], "settings")).toBe(
 			t("agents.update.settings.done", { version: "0.2.153" }),
 		);
 
 		// No line claims them all while a server with agents wasn't checked.
 		expect(agentUpdateStatusText(run, false, [], ["build-01"])).toEqual({
-			text: t("agents.update.uncheckedOne", { server: "build-01" }),
-			uncheckedShown: true,
+			unchecked: ["build-01"],
 		});
-		expect(
-			agentUpdateDoneText(run.rows, ["build-01", "gpu-02"], "settings"),
-		).toBe(t("agents.update.uncheckedMany", { count: 2 }));
 		// Until it is done, the line says how far it is.
 		expect(
 			agentUpdateStatusText(
@@ -307,7 +304,9 @@ describe("Update agents texts", () => {
 				true,
 				[],
 				["build-01"],
-			).uncheckedShown,
-		).toBe(false);
+			),
+		).toEqual({
+			text: t("agents.update.settings.progress", { updated: 1, total: 1 }),
+		});
 	});
 });

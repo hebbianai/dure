@@ -7,6 +7,10 @@ import {
 	useServerName,
 	useUncheckedServers,
 } from "@/components/agents/useAgentUpdate";
+import {
+	ServerSentence,
+	UncheckedServers,
+} from "@/components/agents/AgentUpdateServers";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -89,8 +93,12 @@ function AgentUpdateListRow({
 					    wider than the row. */}
 					<span className="flex min-w-0 flex-wrap gap-x-1 text-xs text-muted-foreground">
 						{server === undefined ? null : (
-							<span className="min-w-0 [overflow-wrap:anywhere]">
-								{t("agents.update.rowServer", { server })} ·
+							<span className="min-w-0">
+								<ServerSentence
+									messageKey="agents.update.rowServer"
+									server={server}
+								/>{" "}
+								·
 							</span>
 						)}
 						<span className="whitespace-nowrap tabular-nums">
@@ -187,22 +195,27 @@ export function AgentUpdateDialog() {
 			<DialogContent className="sm:max-w-lg">
 				<DialogHeader>
 					<DialogTitle>{t("agents.update.title")}</DialogTitle>
-					<DialogDescription role="status">{status.text}</DialogDescription>
-					{/* Settings › Backends says why a server wasn't checked. */}
-					{status.uncheckedShown ? (
-						<Button
-							type="button"
-							size="sm"
-							variant="outline"
-							className="mt-2 self-start"
-							onClick={() => {
-								closeAgentUpdate();
-								openSettingsPage("backends");
-							}}
-						>
-							{t("agents.update.show")}
-						</Button>
-					) : null}
+					{"unchecked" in status ? (
+						// Settings › Backends says why a server wasn't checked.
+						<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+							<DialogDescription role="status">
+								<UncheckedServers names={status.unchecked} />
+							</DialogDescription>
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								onClick={() => {
+									closeAgentUpdate();
+									openSettingsPage("backends");
+								}}
+							>
+								{t("agents.update.show")}
+							</Button>
+						</div>
+					) : (
+						<DialogDescription role="status">{status.text}</DialogDescription>
+					)}
 				</DialogHeader>
 				{rows.length > 0 ? (
 					<ul
@@ -236,7 +249,11 @@ export function AgentUpdateDialog() {
 						</Button>
 					) : (
 						<>
-							<Button type="button" variant="outline" onClick={closeAgentUpdate}>
+							<Button
+								type="button"
+								variant="outline"
+								onClick={closeAgentUpdate}
+							>
 								{t("common.cancel")}
 							</Button>
 							<Button

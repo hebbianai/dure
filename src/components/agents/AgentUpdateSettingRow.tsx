@@ -4,6 +4,7 @@ import {
 	useOlderAgents,
 	useUncheckedServers,
 } from "@/components/agents/useAgentUpdate";
+import { UncheckedServers } from "@/components/agents/AgentUpdateServers";
 import { SettingRow } from "@/components/settings/SettingsSection";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -38,20 +39,24 @@ export function AgentUpdateSettingRow() {
 	const stopped = run.rows.find((row) => row.agentId === run.stoppedAt);
 	const backends = done && unchecked.length > 0;
 	const desc =
-		stopped?.state.kind === "start_failed"
-			? t("agents.update.settings.stopped", {
-					name: stopped.name,
-					version: stopped.toVersion,
-				})
-			: done
-				? agentUpdateDoneText(run.rows, unchecked, "settings")
-				: running
-					? agentUpdateProgressText(
-							agentUpdateCounts(run.rows.map((row) => row.state)),
-						)
-					: older.length === 1
-						? t("agents.update.cardTitleOne")
-						: t("agents.update.cardTitleMany", { count: older.length });
+		stopped?.state.kind === "start_failed" ? (
+			t("agents.update.settings.stopped", {
+				name: stopped.name,
+				version: stopped.toVersion,
+			})
+		) : backends ? (
+			<UncheckedServers names={unchecked} />
+		) : done ? (
+			agentUpdateDoneText(run.rows, "settings")
+		) : running ? (
+			agentUpdateProgressText(
+				agentUpdateCounts(run.rows.map((row) => row.state)),
+			)
+		) : older.length === 1 ? (
+			t("agents.update.cardTitleOne")
+		) : (
+			t("agents.update.cardTitleMany", { count: older.length })
+		);
 	return (
 		<SettingRow
 			title={t("agents.update.settings.title")}
