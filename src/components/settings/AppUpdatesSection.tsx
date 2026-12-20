@@ -36,7 +36,6 @@ export function AppUpdatesSection() {
 	);
 	const beta = useStore((state) => getsBetaVersions(state.uiPrefs));
 	const setUiPrefs = useStore((state) => state.setUiPrefs);
-	const mainWindow = isMainWindow();
 	useEffect(() => {
 		let disposed = false;
 		void backendCapabilities().then((capabilities) => {
@@ -105,9 +104,10 @@ export function AppUpdatesSection() {
 				</p>
 			) : null}
 			{notice && <UpdateNoticeCard notice={notice} />}
-			{!worktreeRelease || mainWindow ? (
+			{isMainWindow() ? (
 				// Rows of their own, at the page's row gap: the section keeps its
-				// update lines close to the version.
+				// update lines close to the version. The main window owns the
+				// update offer, so the feed is chosen there.
 				<div className="mt-3 flex flex-col gap-6">
 					{!worktreeRelease && (
 						<SettingRow
@@ -118,19 +118,15 @@ export function AppUpdatesSection() {
 								checked={beta}
 								onCheckedChange={(on) => {
 									setUiPrefs({ appUpdateBeta: on });
-									// The other feed's offer replaces this one at once.
+									// The other feed's offer, if any, replaces this one at once.
 									void checkForAppUpdates();
 								}}
 								aria-label={t("settings.general.appUpdates.betaTitle")}
 							/>
 						</SettingRow>
 					)}
-					{mainWindow && (
-						<>
-							<AgentUpdateSettingRow />
-							<AgentUpdateAutomaticRow />
-						</>
-					)}
+					<AgentUpdateSettingRow />
+					<AgentUpdateAutomaticRow />
 				</div>
 			) : null}
 		</SettingsSection>

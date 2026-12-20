@@ -69,6 +69,11 @@ async fn newer_release(
         .and_then(UpdaterBuilder::build)
         .map_err(|error| error.to_string())?;
     match updater.check().await {
+        // Until the first Stable version is written there is no Stable feed,
+        // which is nothing newer. The plugin reports every unsuccessful status
+        // as ReleaseNotFound, so this goes with the first Stable version
+        // (#2865); after that a Stable feed it can't read is an error, as
+        // Beta's is.
         Err(tauri_plugin_updater::Error::ReleaseNotFound) if !beta => Ok(None),
         result => result.map_err(|error| error.to_string()),
     }

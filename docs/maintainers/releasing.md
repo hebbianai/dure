@@ -464,6 +464,7 @@ one of these shows the version hasn't proved itself:
 | --- | --- |
 | `stable_requires_full_regression` | The release was built without the full regression: `verification=beta`, or `emergency-0.2` before that name changed. |
 | `stable_needs_a_day_on_beta` | It was published, and so reached Beta, less than 24 hours ago. |
+| `stable_not_on_beta` | The Beta feed offers an older version, as when publishing stopped before the feed moved: run `metadata-only` first. |
 | `stable_blocked_by_open_reports` | An open issue is labelled `blocks:stable`. Label a serious report so to hold every version back, and remove the label once it is fixed. |
 | `stable_metadata_downgrade_refused` | The Stable feed already offers a newer version. |
 

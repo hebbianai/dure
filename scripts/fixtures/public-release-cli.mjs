@@ -187,7 +187,14 @@ if(state.flakyDownloads?.[key]>0){
   console.error('curl: (28) Operation timed out after 30000 milliseconds with 0 bytes received');process.exit(28);
 }
 if(output)fs.copyFileSync(path.join(state.published??state.original,key),output);
-else if(argv.at(-1).includes('/stable/'))process.stdout.write(Buffer.from(state.stablePrevious?.content??'','base64'));
+else if(argv.at(-1).includes('/stable/')){
+  // A missing feed, or one the raw cache still reads as missing for stableCached404 more reads.
+  if(!state.stablePrevious||state.stableCached404>0){
+    if(state.stableCached404>0){state.stableCached404--;fs.writeFileSync(process.env.RELEASE_TEST_STATE,JSON.stringify(state));}
+    console.error('curl: (22) The requested URL returned error: 404');process.exit(22);
+  }
+  process.stdout.write(Buffer.from(state.stablePrevious.content,'base64'));
+}
 else{
   // true keeps the raw cache stale; a number goes stale for that many reads.
   const stale=state.staleReadback===true||state.staleReadback>0;

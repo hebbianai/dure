@@ -244,6 +244,38 @@ describe("the Beta and Stable feeds (#2865)", () => {
 		expect(updateNoticeSnapshot().notices).toEqual([]);
 	});
 
+	it("never installs the feed the person left, even when the new feed can't be read", async () => {
+		const beta = publish("1.0.3");
+		await checkForAppUpdates();
+		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		expect(beta.download).toHaveBeenCalledOnce();
+		expect(updateNoticeSnapshot().notices).toHaveLength(1);
+
+		// Beta off while the Stable feed can't be read: the downloaded Beta
+		// version goes at once, so there is nothing left to install.
+		chooseBeta(false);
+		mocks.check.mockReset().mockRejectedValue(new Error("HTTP 503"));
+		expect(await checkForAppUpdates()).toBe("error");
+		expect(updateNoticeSnapshot().notices).toEqual([]);
+		expect(beta.close).toHaveBeenCalledOnce();
+		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		expect(beta.download).toHaveBeenCalledOnce();
+	});
+
+	it("does not offer a Beta version a check found after Beta was turned off", async () => {
+		const pending = deferred<ReturnType<typeof release>>();
+		const late = release("1.0.3");
+		mocks.check.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error("HTTP 503"));
+		const first = checkForAppUpdates();
+		chooseBeta(false);
+		const second = checkForAppUpdates();
+		pending.resolve(late);
+		await first;
+		expect(await second).toBe("error");
+		expect(late.close).toHaveBeenCalledOnce();
+		expect(updateNoticeSnapshot().notices).toEqual([]);
+	});
+
 	it("checks the newly chosen feed once the check of the other one settled", async () => {
 		const pending = deferred<null>();
 		mocks.check.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(release("1.0.1"));
@@ -252,7 +284,8 @@ describe("the Beta and Stable feeds (#2865)", () => {
 		const second = checkForAppUpdates();
 		await vi.waitFor(() => expect(mocks.check.mock.calls).toEqual([[true]]));
 		pending.resolve(null);
-		expect(await first).toBe("current");
+		// The Beta answer no longer says anything about the chosen feed.
+		expect(await first).toBe("idle");
 		expect(await second).toBe("available");
 		expect(mocks.check.mock.calls).toEqual([[true], [false]]);
 		expect(offeredVersion()).toBe(JSON.stringify(["1.0.0", "1.0.1"]));

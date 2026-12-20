@@ -1033,7 +1033,10 @@ describe("promoting to Stable (#2865)", () => {
     const value = published();
     const beta = value.state().previous;
     const assets = value.state().release.assets;
+    // The raw cache reads the feed this first promotion creates as missing at first.
+    value.change({ stableCached404: 2 });
     success(value.run(script, "stable", "v0.2.29"));
+    expect(value.state().stableCached404).toBe(0);
     const stable = feedOf(value.state().stablePrevious);
     expect(stable).toEqual({ ...feedOf(beta), channel: "stable" });
     expect(value.state().previous).toEqual(beta);
@@ -1067,6 +1070,17 @@ describe("promoting to Stable (#2865)", () => {
     value.change(change);
     const before = writes(value).length;
     expect(value.run(script, "stable", "v0.2.29").stderr).toContain(refusal);
+    expect(value.state().stablePrevious).toBeUndefined();
+    expect(writes(value)).toHaveLength(before);
+  });
+
+  test("refuses a version the Beta feed never offered, as when publishing stopped before it", () => {
+    const value = published();
+    value.change({ previous: value.state().originalPrevious });
+    const before = writes(value).length;
+    expect(value.run(script, "stable", "v0.2.29").stderr).toMatch(
+      /stable_not_on_beta: the Beta feed offers [\d.]+, so v0\.2\.29 has not been on Beta/,
+    );
     expect(value.state().stablePrevious).toBeUndefined();
     expect(writes(value)).toHaveLength(before);
   });

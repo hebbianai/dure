@@ -42,6 +42,7 @@ import {
 } from "./lib/public-release-contract.mjs";
 import {
   VERSION_FILES,
+  compareVersions,
   readUnifiedVersion,
   readVersionText,
 } from "./lib/release-version.mjs";
@@ -635,12 +636,17 @@ function anonymous(url, file) {
   );
 }
 
+/** The `channel` feed as the contents API holds it, or null before it exists. */
+function readFeed(channel) {
+  const route = `repos/${COMPATIBILITY_REPOSITORY}/contents/${RELEASE_FEEDS[channel].path}`;
+  return api(`${route}?ref=main`, { absent: true, compatibility: true });
+}
+
 /** Move the `channel` feed to `bytes`, the manifest of `tag`. */
 function updateFeed(channel, tag, { bytes, signature }) {
   const feed = RELEASE_FEEDS[channel];
   const route = `repos/${COMPATIBILITY_REPOSITORY}/contents/${feed.path}`;
-  const read = () =>
-    api(`${route}?ref=main`, { absent: true, compatibility: true });
+  const read = () => readFeed(channel);
   const plan = (previous) =>
     planFeedUpdate({ channel, tag, bytes, signature, previous });
   const update = plan(read());
@@ -659,12 +665,19 @@ function updateFeed(channel, tag, { bytes, signature }) {
     duration("DURE_RELEASE_FEED_WAIT_MS", 360_000) / Math.max(interval, 1),
   );
   for (let poll = 0; ; poll++) {
-    const served = download(
-      `anonymous ${channel} feed`,
-      () => anonymous(feed.url),
-      { curl: true },
-    );
-    if (served.equals(bytes)) return;
+    let served = null;
+    try {
+      served = download(
+        `anonymous ${channel} feed`,
+        () => anonymous(feed.url),
+        { curl: true },
+      );
+    } catch (error) {
+      // The cache can keep answering 404 for a feed this write created, as
+      // for the first Stable version: that is other bytes, polled again.
+      if (error.status !== 22 || !/\b404\b/.test(String(error.stderr ?? ""))) throw error;
+    }
+    if (served?.equals(bytes)) return;
     if (poll >= polls)
       throw new Error(
         `${channel}_metadata_anonymous_readback_mismatch: resume ${channel === "beta" ? "metadata-only" : "stable"}; do not recreate assets`,
@@ -697,6 +710,11 @@ function stableAdmission(current, proof) {
   const open = reports.filter((issue) => !issue.pull_request);
   if (open.length > 0)
     throw new Error(`stable_blocked_by_open_reports: ${open.map((issue) => `#${issue.number}`).join(", ")} labelled ${STABLE_BLOCKER_LABEL}`);
+  // Publishing can stop before the Beta feed moves: then nobody had it.
+  const beta = readFeed("beta");
+  const offered = beta && JSON.parse(Buffer.from(beta.content, "base64")).version;
+  if (!offered || compareVersions(offered, current.tag_name.slice(1)) < 0)
+    throw new Error(`stable_not_on_beta: the Beta feed offers ${offered ?? "nothing"}, so ${current.tag_name} has not been on Beta; resume metadata-only first`);
 }
 
 // A promotion's copies of the release files, by folder in its evidence
