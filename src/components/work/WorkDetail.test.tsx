@@ -21,6 +21,7 @@ import type { BackgroundWorkList } from "@/lib/ipc/conversations";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
+import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
@@ -811,8 +812,21 @@ describe("Work detail", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
-	it("offers its pane's model, effort and permissions in a terminal agent's composer, run on the pane (#2718)", async () => {
-		const pane = {
+	/** Agent d's pane in Space space-a, and the launch pills it publishes. */
+	const launchPaneFixture = () => {
+		useStore.setState({
+			layouts: {
+				"space-a": {
+					panels: {
+						"pane-d": {
+							contentComponent: "agent",
+							params: { agentRef: { agentId: "d" } },
+						},
+					},
+				},
+			},
+		});
+		return {
 			presentation: {
 				loaded: true,
 				hydrationError: false,
@@ -832,19 +846,11 @@ describe("Work detail", () => {
 			} satisfies AgentLaunchSelectionPresentationV1,
 			run: vi.fn(async () => {}),
 		};
+	};
+
+	it("offers its pane's model, effort and permissions in a terminal agent's composer, run on the pane (#2718)", async () => {
 		// Its pane sits in a Space of this window and publishes its pills.
-		useStore.setState({
-			layouts: {
-				"space-a": {
-					panels: {
-						"pane-d": {
-							contentComponent: "agent",
-							params: { agentRef: { agentId: "d" } },
-						},
-					},
-				},
-			},
-		});
+		const pane = launchPaneFixture();
 		const publication = publishAgentSessionLaunchSelection("pane-d", pane);
 		let disposed = false;
 		try {
@@ -878,15 +884,122 @@ describe("Work detail", () => {
 				}),
 			);
 			expect(model()?.disabled).toBe(true);
+			// So does anything else that makes the pane refuse picks, such as a
+			// resume or a move to Chat.
+			act(() =>
+				publication.update({
+					...pane,
+					presentation: { ...pane.presentation, busy: true },
+				}),
+			);
+			expect(model()?.disabled).toBe(true);
+			act(() => publication.update(pane));
+			expect(model()?.disabled).toBe(false);
 
-			// Without its pane in this window, the agent has none here.
+			// Without its pane in this window, their place offers that pane.
 			act(() => {
 				disposed = true;
 				publication.dispose();
 			});
 			expect(model()).toBeNull();
+			expect(
+				within(conversation).queryByRole("button", {
+					name: t("agents.chat.launchInPane"),
+				}),
+			).toBeTruthy();
 		} finally {
 			if (!disposed) publication.dispose();
+		}
+	});
+
+	it("says a terminal agent's model and effort are in its pane while that pane publishes none here, and opens it (#2718)", async () => {
+		// Its pane's Space is not mounted, so nothing publishes the pills yet.
+		const pane = launchPaneFixture();
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		await within(conversation).findByText("Fix the flaky test");
+		const model = () =>
+			within(conversation).queryByRole("combobox", {
+				name: t("agents.chat.modelLabel"),
+			});
+		// Its name is the words it shows.
+		const way = () =>
+			within(conversation).queryByRole("button", {
+				name: t("agents.chat.launchInPane"),
+			});
+		expect(model()).toBeNull();
+		expect(way()?.closest("form")).toBe(
+			composerOf(conversation).closest("form"),
+		);
+		expect(way()?.textContent).toContain(t("agents.chat.launchInPane"));
+		fireEvent.click(way() as HTMLElement);
+		expect(mocks.revealAgent).toHaveBeenCalledWith("d");
+
+		// Once its pane is mounted and publishes, the pills take that place.
+		const publication = publishAgentSessionLaunchSelection("pane-d", pane);
+		try {
+			await waitFor(() => expect(model()?.textContent).toContain("GPT-5.5"));
+			expect(way()).toBeNull();
+		} finally {
+			act(() => publication.dispose());
+		}
+	});
+
+	it("offers a hidden pane's model, effort and permissions, since a hidden pane stays mounted (#2718)", async () => {
+		const pane = launchPaneFixture();
+		// Hidden, the pane is no pane to reveal, yet it still publishes.
+		useHiddenPanes.setState({
+			hidden: { d: { paneId: "pane-d", desktopId: "space-a", at: 1 } },
+		});
+		const publication = publishAgentSessionLaunchSelection("pane-d", pane);
+		try {
+			useWorkViewStore.getState().select("d");
+			render(<WorkMain />);
+			const conversation = screen.getByRole("region", {
+				name: t("work.conversation.label"),
+			});
+			await within(conversation).findByText("Fix the flaky test");
+			const model = () =>
+				within(conversation).queryByRole("combobox", {
+					name: t("agents.chat.modelLabel"),
+				});
+			const way = () =>
+				within(conversation).queryByRole("button", {
+					name: t("agents.chat.launchInPane"),
+				});
+			expect(model()?.textContent).toContain("GPT-5.5");
+			expect(way()).toBeNull();
+			chooseSelectValue(model() as HTMLElement, "gpt-5.5-mini");
+			expect(pane.run).toHaveBeenCalledWith({
+				kind: "select",
+				field: "model",
+				value: "gpt-5.5-mini",
+			});
+
+			// Given to another agent, the pane its record names is not this
+			// agent's: its pills are not offered here, the way to its pane is.
+			act(() =>
+				useStore.setState({
+					layouts: {
+						"space-a": {
+							panels: {
+								"pane-d": {
+									contentComponent: "agent",
+									params: { agentRef: { agentId: "a" } },
+								},
+							},
+						},
+					},
+				}),
+			);
+			expect(model()).toBeNull();
+			expect(way()).toBeTruthy();
+		} finally {
+			act(() => publication.dispose());
+			useHiddenPanes.setState({ hidden: {} });
 		}
 	});
 

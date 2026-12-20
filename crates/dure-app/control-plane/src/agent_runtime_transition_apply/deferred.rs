@@ -22,7 +22,48 @@ pub(crate) struct HibernateBodyV1 {
     /// `expected_idle`: an idle runtime nobody asked about stays asleep.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) wake_after_stop: bool,
+    /// That restart waits for the prompts the provider scheduled to run
+    /// later, as for running work: an Agent that holds them waits for its
+    /// person (`agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1`).
+    /// Only with `wake_after_stop`. Left out when false, so that the bodies
+    /// an idle attempt's identity hashes stay as they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) scheduled_work_holds: bool,
 }
+
+impl HibernateBodyV1 {
+    fn activation(&self) -> admission::TargetActivation {
+        if self.wake_after_stop {
+            admission::TargetActivation::WakeAfterStop {
+                scheduled_work_holds: self.scheduled_work_holds,
+            }
+        } else {
+            admission::TargetActivation::Deferred
+        }
+    }
+}
+
+/// Each way a hibernation can be asked for, with the domain of its attempt's
+/// identity. The way is part of the request's identity: the same attempt sent
+/// another way is a conflict, never a replay of what it did not ask for.
+const HIBERNATION_WAYS: [(admission::TargetActivation, &[u8]); 3] = [
+    (
+        admission::TargetActivation::Deferred,
+        b"dure-agent-runtime-hibernate-attempt/v1\0",
+    ),
+    (
+        admission::TargetActivation::WakeAfterStop {
+            scheduled_work_holds: false,
+        },
+        b"dure-agent-runtime-hibernate-wake-after-stop-attempt/v1\0",
+    ),
+    (
+        admission::TargetActivation::WakeAfterStop {
+            scheduled_work_holds: true,
+        },
+        b"dure-agent-runtime-hibernate-wake-after-stop-scheduled-holds-attempt/v1\0",
+    ),
+];
 
 /// The idle observer supplies its original source, not a request to find a new
 /// idle generation. The existing transition journal retains the admitted fence.
@@ -62,6 +103,7 @@ pub(crate) async fn hibernate(
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body.expected_source_revision < 1
         || (body.wake_after_stop && body.expected_idle.is_some())
+        || (body.scheduled_work_holds && !body.wake_after_stop)
         || body.expected_idle.as_ref().is_some_and(|idle| {
             idle.runtime_revision == 0
                 || idle.source_authority.provider_conversation_ref().is_none()
@@ -81,28 +123,25 @@ pub(crate) async fn hibernate(
         AgentRuntimeSourceStopPolicyV1::Preserve,
         ObservedIdleV1::policy,
     );
-    // Whether the stop wakes the runtime is part of the request's identity:
-    // the same attempt sent the other way is a conflict, never a replay of
-    // what it did not ask for.
-    let identity = |wake_after_stop: bool| {
-        let domain: &[u8] = if wake_after_stop {
-            b"dure-agent-runtime-hibernate-wake-after-stop-attempt/v1\0"
-        } else {
-            b"dure-agent-runtime-hibernate-attempt/v1\0"
-        };
-        runtime_operation_identity(domain, &[attempt_id.as_bytes()])
-    };
-    let (operation_id, idempotency_key) = identity(body.wake_after_stop)?;
-    let (_, other_way) = identity(!body.wake_after_stop)?;
-    if state
-        .store
-        .agent_runtime_transition_by_idempotency_key(&other_way)
-        .await
-        .map_err(store_error)?
-        .is_some()
-    {
-        return Err("agent_runtime_transition_idempotency_conflict".into());
+    let activation = body.activation();
+    let mut asked = None;
+    for (way, domain) in HIBERNATION_WAYS {
+        let identity = runtime_operation_identity(domain, &[attempt_id.as_bytes()])?;
+        if way == activation {
+            asked = Some(identity);
+        } else if state
+            .store
+            .agent_runtime_transition_by_idempotency_key(&identity.1)
+            .await
+            .map_err(store_error)?
+            .is_some()
+        {
+            return Err("agent_runtime_transition_idempotency_conflict".into());
+        }
     }
+    let Some((operation_id, idempotency_key)) = asked else {
+        return Err("agent_runtime_hibernate_request_invalid".into());
+    };
     if let Some(existing) = state
         .store
         .agent_runtime_transition_by_idempotency_key(&idempotency_key)
@@ -186,11 +225,7 @@ pub(crate) async fn hibernate(
         operation_id,
         idempotency_key,
         &request_replay::fingerprint(&transition_body)?,
-        if body.wake_after_stop {
-            admission::TargetActivation::WakeAfterStop
-        } else {
-            admission::TargetActivation::Deferred
-        },
+        activation,
     )
     .await?;
     let AdmissionOutcome::Transition(transition) = admission else {

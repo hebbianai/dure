@@ -180,6 +180,9 @@ export const agents: Record<string, string> = {
 		"{host}에 파일을 업로드하지 못했습니다. 다시 보내 재시도하세요.",
 	"agents.chat.effortLabel": "추론 강도",
 	"agents.chat.modelLabel": "모델",
+	"agents.chat.launchInPane": "pane에서 모델과 추론 강도 바꾸기",
+	"agents.chat.launchInPaneOpen":
+		"pane을 열어 모델, 추론 강도, 권한 바꾸기",
 	"agents.launch.quotaLimit": "{account} 계정이 {group} 한도에 도달했습니다",
 	"agents.chat.permissionDefault": "기본 권한",
 	"agents.chat.permissionLabel": "권한",
@@ -313,6 +316,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.cancelPendingSettings": "대기 중인 변경 취소",
 	"agents.runtime.pendingSettingsFailed": "설정을 적용하지 못했습니다. 다시 선택하거나 취소하세요.",
 	"agents.runtime.switchFailed": "런타임 전환 상태를 확인하지 못했습니다. 재시도하면 현재 세션 상태로 복구됩니다.",
+	"agents.runtime.busyRefused": "변경 안 됨: 처리 중이었음",
+	"agents.runtime.busyRefusedDetail": "에이전트가 처리 중이었기 때문에 이 선택은 적용되지 않았습니다. 끝나면 다시 선택하세요.",
 	"agents.runtime.viewLabel": "보기",
 	"agents.runtime.switchesWhenIdle": "대기 상태가 되면 전환",
 	"agents.runtime.chatWhenIdleTitle": "현재 턴이 끝나면 Chat으로 전환합니다. 아무것도 버리지 않습니다.",

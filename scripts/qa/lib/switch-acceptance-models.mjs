@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import http from "node:http";
 import { startClaudeLoginStandin } from "./claude-login-standin.mjs";
-import { replyClaudeMessage } from "./claude-messages-reply.mjs";
+import { replyClaudeLimit, replyClaudeMessage } from "./claude-messages-reply.mjs";
 import { replyCodexResponse } from "./codex-responses-reply.mjs";
 import { INBOX_READ_TOOL, nextStep } from "./switch-acceptance-agent.mjs";
 
@@ -32,9 +32,10 @@ function stepKind(step, marks) {
 /** The scripted agent's record: its steps, which account served each, how
  * often its task and message had reached it, and its held first turn. */
 export class ScriptedAgent {
-  /** `onStep` hears each step as it is taken. */
-  constructor({ marks, commands, polls, onStep = () => {} }) {
-    Object.assign(this, { marks, commands, polls, onStep });
+  /** `onStep` hears each step as it is taken. With `limit` (`{ account,
+   * after }`), that account is at its usage limit once `after()` is true. */
+  constructor({ marks, commands, polls, limit = null, onStep = () => {} }) {
+    Object.assign(this, { marks, commands, polls, limit, onStep });
     this.steps = [];
     this.watchers = new Set();
     this.released = false;
@@ -45,16 +46,29 @@ export class ScriptedAgent {
    * its record for `settle`: null for an agent without the task. */
   decide(conversation, account) {
     const step = nextStep(conversation, this);
-    if (!conversation.some((entry) => entry.from === "person" && entry.text.includes(this.marks.task))) {
-      return { step, record: null };
-    }
+    return { step, record: this.#record(conversation, account, stepKind(step, this.marks)) };
+  }
+
+  /** Whether `account` is at its usage limit now. */
+  limited(account) {
+    return this.limit?.account === account && this.limit.after();
+  }
+
+  /** Keeps a request that `account`'s usage limit refused. */
+  refused(conversation, account) {
+    const record = this.#record(conversation, account, "limit");
+    if (record) this.settle(record);
+  }
+
+  #record(conversation, account, kind) {
+    if (!conversation.some((entry) => entry.from === "person" && entry.text.includes(this.marks.task))) return null;
     const acknowledging = (entry) => entry.call?.input?.acknowledgement !== undefined;
     const reads = {
       task: conversation.filter((entry) => entry.from === "person" && entry.text.includes(this.marks.task)).length,
       message: conversation.filter((entry) => entry.from !== "agent" && !acknowledging(entry) &&
         entry.text.includes(this.marks.message)).length,
     };
-    return { step, record: { at: Date.now(), account, kind: stepKind(step, this.marks), reads } };
+    return { at: Date.now(), account, kind, reads };
   }
 
   /** Keeps `record` with what the provider made of its step. */
@@ -234,6 +248,12 @@ export async function startClaudeModel({ root, agent }) {
     features: { tengu_serene_hammock: true },
     async answer(body, login, response) {
       const tools = body.tools ?? [];
+      // A login at its limit refuses every request, the agent's and the
+      // others'; only a turn's own request, the one with tools, is a step.
+      if (agent.limited(login)) {
+        if (tools.length > 0) agent.refused(claudeConversation(body), login);
+        return replyClaudeLimit(response);
+      }
       const reply = tools.length > 0
         ? await scriptedReply(agent, claudeConversation(body), login, tools, claudeCall)
         : { text: "Noted." };

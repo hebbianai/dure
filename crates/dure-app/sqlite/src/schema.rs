@@ -449,13 +449,15 @@ CREATE TABLE IF NOT EXISTS agent_runtime_closes (
     removal_json TEXT,
     created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
     updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= created_at_ms),
-    resting_turn_json TEXT,
     CHECK (
         (state = 'admitted' AND journal_revision = 1)
         OR (state IN ('source_retained', 'stopped') AND journal_revision = 2)
     )
 )
 "#;
+
+const ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN: &str =
+    "ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn_json TEXT";
 
 pub(crate) const CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX: &str = r#"
 CREATE UNIQUE INDEX IF NOT EXISTS agent_runtime_closes_active_idx
@@ -2139,6 +2141,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_runtime_transition::request_replay::CREATE_REQUEST_RECEIPTS,
     CREATE_AGENT_RUNTIME_CLOSES,
     CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX,
+    ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN,
     CREATE_OPERATION_EVENTS,
     CREATE_OPERATION_RECEIPTS,
     CREATE_REVIEW_TARGETS,
@@ -3765,7 +3768,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     {
                         Vec::new()
                     } else {
-                        vec!["ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn_json TEXT"]
+                        vec![ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN]
                     };
                 migrate_schema(
                     pool,

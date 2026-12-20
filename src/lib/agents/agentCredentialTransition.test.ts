@@ -372,6 +372,35 @@ describe("busy source without queue authority", () => {
 		},
 	);
 
+	it("waits out a session the stop kept busy, and says why one kept for another cause is unchanged", async () => {
+		const kept = (reasonCode: string) =>
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_retained",
+					"kept",
+					{ kind: "operation", disposition: "terminal" },
+					{ reasonCode },
+				),
+				7,
+			);
+		const request = () =>
+			requestAgentCredentialTransition({
+				agentId: agent.id,
+				targetCredentialId: "account-2",
+				sourcePanelId: `agent:${agent.id}`,
+			});
+
+		mocks.switchRuntime.mockRejectedValueOnce(kept("agent_working"));
+		await expect(request()).resolves.toMatchObject({ kind: "scheduled" });
+		expect(mocks.scheduleBusy).toHaveBeenCalledTimes(1);
+
+		const other = kept("managed_provider_recovery_pending");
+		mocks.switchRuntime.mockRejectedValueOnce(other);
+		await expect(request()).rejects.toBe(other);
+		expect(mocks.scheduleBusy).toHaveBeenCalledTimes(1);
+		expect(mocks.switchManaged).not.toHaveBeenCalled();
+	});
+
 	it("says what helps when the agent has reported nothing since it started", async () => {
 		mocks.switchRuntime.mockRejectedValueOnce(
 			new DureAgentRuntimeSourceActiveError(

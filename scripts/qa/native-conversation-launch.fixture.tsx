@@ -8,6 +8,7 @@ import {
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
 	type AgentLaunchSelectionSurface,
+	agentLaunchSelectionCommandRunner,
 	agentLaunchSelectionPresentation,
 } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
@@ -32,13 +33,22 @@ import "@/index.css";
 // shown (`terminal`), the Conversation with no, a few or many turns, a
 // narrow pane, and a change that waits for the turn to end (`pending`),
 // also in a narrow pane. `work` and `work-pending` show the same agent in the
-// Work view, whose composer has the pills its pane publishes.
+// Work view, whose composer has the pills its pane publishes; in
+// `work-elsewhere` its pane publishes none in this window, and the pills'
+// place offers that pane. A scene named `busy` catches the pane busy, as
+// while it resumes the agent: it shows its terminal then, and the Work view
+// follows it. In a `refused` scene a pick was made while the pane was busy:
+// the pane ran it, refused it and publishes what it says, in its
+// Conversation once the pane is free again (`refused`, `refused-narrow`),
+// and while it is still busy (`terminal-refused-busy`, `work-refused-busy`).
 const scene = new URLSearchParams(location.search).get("scene") ?? "few";
 const sessionId = "fixture-session";
 const workspaceId = "fixture-workspace";
 const terminalEpoch = "fixture-epoch";
 const conversationId = "fixture-conversation";
 const working = scene.includes("pending");
+const refused = scene.includes("refused");
+const busy = scene.includes("busy");
 const workView = scene.startsWith("work");
 const paneId = "agent:fixture-agent";
 
@@ -81,7 +91,7 @@ const agent: Agent = managedAgentFixture({
 	provider: "claude",
 	sessionId,
 	runtimeBinding: binding,
-	nativeView: scene === "terminal" ? "terminal" : "conversation",
+	nativeView: scene.startsWith("terminal") ? "terminal" : "conversation",
 	...(working
 		? {
 				pendingCredentialSwitch: {
@@ -233,20 +243,36 @@ const settings = agentRuntimeSettingActions({
 	launch,
 	models,
 	observedModel: null,
-	busy: false,
+	busy,
 });
+const refusal = refused
+	? await agentLaunchSelectionCommandRunner(
+			agentRuntimeSettingActions({
+				provider: "claude",
+				launch,
+				models,
+				observedModel: null,
+				busy: true,
+			}),
+			launch,
+		)({ kind: "select", field: "effort", value: "max" })
+	: undefined;
 const launchSelection: AgentLaunchSelectionSurface = {
 	presentation: agentLaunchSelectionPresentation({
-		launch,
+		launch: refusal
+			? { ...launch, error: refusal.detail, errorMessage: refusal.message }
+			: launch,
 		settings,
 		observedModel: null,
 		catalog: { offered: true, status: "idle" },
+		busy,
 	}),
 	run: async () => {},
 };
 const runtime: NativeAgentToolbarRuntime = {
 	surface: "pane",
-	transitioning: false,
+	// The pane's own pills lock while it is busy, before this change too.
+	transitioning: busy,
 	setTransitioning: () => {},
 	conversationViewDisabled: false,
 	presentFork: async () => {},
@@ -308,7 +334,9 @@ function Work() {
 }
 
 if (workView) {
-	publishAgentSessionLaunchSelection(paneId, launchSelection);
+	if (scene !== "work-elsewhere") {
+		publishAgentSessionLaunchSelection(paneId, launchSelection);
+	}
 	useWorkViewStore.getState().select(agent.id);
 }
 createRoot(document.getElementById("root") as HTMLElement).render(

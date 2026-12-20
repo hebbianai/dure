@@ -180,6 +180,9 @@ export const agentsEnglishTranslations: Record<string, string> = {
 		"Couldn't upload the files to {host}. Send again to retry.",
 	"agents.chat.effortLabel": "Reasoning effort",
 	"agents.chat.modelLabel": "Model",
+	"agents.chat.launchInPane": "Change model and effort in its pane",
+	"agents.chat.launchInPaneOpen":
+		"Open its pane to change the model, effort and permissions",
 	"agents.launch.quotaLimit": "{account} is at its {group} limit",
 	"agents.chat.permissionDefault": "Default permissions",
 	"agents.chat.permissionLabel": "Permissions",
@@ -313,6 +316,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.runtime.cancelPendingSettings": "Cancel pending changes",
 	"agents.runtime.pendingSettingsFailed": "Could not apply settings. Select again or cancel.",
 	"agents.runtime.switchFailed": "Couldn't confirm the runtime switch. Retry to recover the current session state.",
+	"agents.runtime.busyRefused": "Unchanged: agent was busy",
+	"agents.runtime.busyRefusedDetail": "The agent was busy, so this choice wasn't made. Choose again once it's free.",
 	"agents.runtime.viewLabel": "View",
 	"agents.runtime.switchesWhenIdle": "Switches when idle",
 	"agents.runtime.chatWhenIdleTitle": "Switches to Chat when the current turn ends. Nothing is discarded.",

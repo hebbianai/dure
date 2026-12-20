@@ -233,6 +233,12 @@ impl HmuxSessionInspection {
         })
     }
 
+    /// The provider's turn settled on an error, whether or not its reporter
+    /// named why, and no typed input is pending: not a sign-in.
+    pub(crate) fn is_settled_on_error(&self) -> bool {
+        self.settled_error_state().is_some()
+    }
+
     /// The provider's turn settled on an error whose reporter named no
     /// reason the Host knows, such as agy's (#1925), and no typed input is
     /// pending. Only another fact, such as the login's usage reading, can say
@@ -382,7 +388,10 @@ impl HmuxSessionInspection {
 }
 
 /// Why an exact observation is not idle. Codes are the `reasonCode` of an
-/// `agent_runtime_source_busy` refusal; clients own the guidance they show.
+/// `agent_runtime_source_busy` refusal, and of an
+/// `agent_runtime_source_retained` one whose stop found the session busy;
+/// clients own the guidance they show. They read the list in
+/// `cli/lib/contracts/agent-busy-reasons.mjs`, which a test keeps equal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AgentBusyReason {
     /// No usable provider report: none yet, or one that cannot fence a stop.
@@ -754,6 +763,41 @@ fn zero_u64_string() -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Every busy reason, in order. Adding a variant fails this match: chain
+    /// it in before `None`, and the test below asks for its code in the list
+    /// the CLI and the app read.
+    fn next_busy_reason(reason: Option<AgentBusyReason>) -> Option<AgentBusyReason> {
+        use AgentBusyReason::*;
+        match reason {
+            None => Some(StateUnavailable),
+            Some(StateUnavailable) => Some(Starting),
+            Some(Starting) => Some(Working),
+            Some(Working) => Some(BackgroundWork),
+            Some(BackgroundWork) => Some(AttentionRequired),
+            Some(AttentionRequired) => Some(InputPending),
+            Some(InputPending) => Some(ObservationChanged),
+            Some(ObservationChanged) => Some(ProviderLimit),
+            Some(ProviderLimit) => None,
+        }
+    }
+
+    #[test]
+    fn busy_reason_codes_are_the_clients_list() {
+        let module = include_str!("../../../../cli/lib/contracts/agent-busy-reasons.mjs");
+        let list = module
+            .split_once("AGENT_BUSY_REASONS = Object.freeze([")
+            .and_then(|(_, rest)| rest.split_once("]);"))
+            .expect("the list the CLI and the app read")
+            .0;
+        let listed: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        let codes: Vec<&str> = std::iter::successors(next_busy_reason(None), |reason| {
+            next_busy_reason(Some(*reason))
+        })
+        .map(AgentBusyReason::code)
+        .collect();
+        assert_eq!(codes, listed);
+    }
 
     fn inspection() -> serde_json::Value {
         json!({

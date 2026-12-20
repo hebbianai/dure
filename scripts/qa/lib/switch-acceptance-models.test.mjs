@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { claudeCall, claudeConversation, codexCall } from "./switch-acceptance-models.mjs";
-import { taskMarks } from "./switch-acceptance-agent.mjs";
+import { ScriptedAgent, claudeCall, claudeConversation, codexCall } from "./switch-acceptance-models.mjs";
+import { jobCommands, taskMarks, taskPrompt } from "./switch-acceptance-agent.mjs";
 
 const marks = taskMarks("n1");
 const inboxTool = "mcp__dure-orchestration__orchestration_events_read";
@@ -39,5 +39,17 @@ describe("the stand-in models of the switch acceptance run", () => {
     expect(codexCall(read, [{ type: "function", name: "mcp__dure-orchestration__orchestration_events_read" }], marks))
       .toEqual({ name: "mcp__dure-orchestration__orchestration_events_read", input: { includeInteractions: true } });
     expect(codexCall(read, [{ type: "function", name: "exec_command" }], marks)).toBeNull();
+  });
+
+  test("keeps each request the old account's limit refused, once its time has come", () => {
+    let ended = false;
+    const agent = new ScriptedAgent({ marks, polls: 0, commands: jobCommands(marks, "/p/f", { seconds: 60, detached: false }),
+      limit: { account: "ada", after: () => ended } });
+    expect(agent.limited("ada")).toBe(false);
+    ended = true;
+    expect([agent.limited("ada"), agent.limited("bea")]).toEqual([true, false]);
+    agent.refused([{ from: "person", text: "QA-QUIET: you are the manager." }], "ada");
+    agent.refused([{ from: "person", text: taskPrompt(marks) }], "ada");
+    expect(agent.steps.map((step) => [step.kind, step.account])).toEqual([["limit", "ada"]]);
   });
 });

@@ -11,8 +11,11 @@ use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandErrorV1 as Error, AgentProviderCommandFuture,
     AgentProviderCommands,
 };
+use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::json_rpc_socket_client::JsonRpcSocketIncoming;
-use crate::managed_provider_connection::{AttachedProviderConnection, ManagedProviderConnection};
+use crate::managed_provider_connection::{
+    ActivityFuture, AttachedProviderConnection, ManagedProviderConnection,
+};
 use crate::pi_session_client::{Entries, HistoryWindowBounds, PiSessionClient};
 use crate::provider_timeline_journal::{
     ProviderTimelineJournal, evidence_value, now_ms, protocol_error, store_error,
@@ -325,6 +328,24 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         Ok(())
     }
 
+    /// What Pi is doing once `projection` has caught up with it: busy while
+    /// a turn Dure started is unsettled or Pi's own state is busy, and a
+    /// request for the person the run waits on names why. Its idle drain
+    /// refuses on this and admission reads it, so the two agree (#2662).
+    /// `None` when Pi doesn't answer.
+    async fn activity_evidence(
+        &self,
+        projection: &mut Projection,
+    ) -> Option<AgentActivityEvidence> {
+        self.sync(projection).await.ok()?;
+        let state = self.client.state().await.ok()?;
+        Some(AgentActivityEvidence {
+            working: projection.active.is_some() || state.busy(),
+            attention_required: !state.pending_ui.is_empty(),
+            ..AgentActivityEvidence::default()
+        })
+    }
+
     fn spawn(self: &Arc<Self>, mut incoming: JsonRpcSocketIncoming) -> tokio::task::JoinHandle<()> {
         let bridge = self.clone();
         tokio::spawn(async move {
@@ -367,9 +388,15 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for PiTimelineBr
         Box::pin(async move {
             let mut projection = self.projection.lock().await;
             self.accepting.store(false, Ordering::SeqCst);
-            self.sync(&mut projection).await.is_ok()
-                && projection.active.is_none()
-                && self.client.state().await.is_ok_and(|state| !state.busy())
+            self.activity_evidence(&mut projection)
+                .await
+                .is_some_and(|activity| !activity.working)
+        })
+    }
+    fn activity(&self) -> ActivityFuture<'_> {
+        Box::pin(async move {
+            let mut projection = self.projection.lock().await;
+            self.activity_evidence(&mut projection).await
         })
     }
     fn cancel_drain(&self) {
