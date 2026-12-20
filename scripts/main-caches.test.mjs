@@ -15,6 +15,7 @@ import {
   readMainCaches,
   rustCacheKey,
   rustCacheStale,
+  rustInputsChanged,
 } from "./lib/main-caches.mjs";
 
 const roots = [];
@@ -67,10 +68,12 @@ test("names the job that keeps each cache on main, and only main's runs keep the
     ["desktop", "runDesktopChecks"],
   ]);
   const main = "${{ github.ref == 'refs/heads/main' }}";
+  // Two parts of the app core job share one copy, and one of them saves it.
+  const oneOfMain = "${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}";
   for (const job of ["shared-protocol", "mobile-rust", "windows", "app", "desktop"]) {
     const rust = workflow.jobs[job].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(MAIN_CACHES.some((cache) => cache.job === planKey(job) && cache.rustCache)).toBe(true);
-    expect(rust.with["save-if"], job).toBe(main);
+    expect(rust.with["save-if"], job).toBe(job === "app" ? oneOfMain : main);
   }
   for (const [job, prefix] of [["hmux", "hmux-ghostty-vt-proof-"], ["desktop", "hmux-runtime-build-"]]) {
     expect(MAIN_CACHES.some((cache) => cache.job === planKey(job))).toBe(true);
@@ -111,15 +114,16 @@ test("computes both hashes in this checkout, as the jobs' step does", () => {
 });
 
 test.each([
-  ["hub-protocol", "shared-protocol", "os"],
-  ["mobile-rust", "mobile-rust", "os"],
-  ["windows-check", "windows", "os"],
-  ["app-core", "app", "part"],
-  ["desktop", "desktop", null],
-])("reads the %s Rust cache's prefixes, the files its key reads and its step from the workflow", (family, name, axis) => {
+  ["hub-protocol", "shared-protocol"],
+  ["mobile-rust", "mobile-rust"],
+  ["windows-check", "windows"],
+  ["app-core", "app"],
+  ["desktop", "desktop"],
+])("reads the %s Rust cache's prefixes, the paths its key reads and its step from the workflow", (family, name) => {
   const job = workflow.jobs[name];
   const rust = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-  expect(rust.with["shared-key"]).toBe(axis ? `${family}-\${{ matrix.${axis} }}` : family);
+  const systems = job.strategy?.matrix.os;
+  expect(rust.with["shared-key"]).toBe(systems ? `${family}-\${{ matrix.os }}` : family);
   // Its keys start with v0-rust- only while the step sets no prefix of its own.
   expect(rust.with["prefix-key"]).toBeUndefined();
   // Its key also hashes these variables, which the plan does not compare.
@@ -129,18 +133,15 @@ test.each([
   const folders = rust.with.workspaces.trim().split("\n");
   const key = rustCacheKey(workflowText, family);
   expect(key).toEqual({
-    prefixes: axis ? job.strategy.matrix[axis].map((value) => `v0-rust-${family}-${value}-`) : [`v0-rust-${family}-`],
-    inputs: [
-      ...folders.flatMap((folder) => [`${folder}/Cargo.toml`, `${folder}/Cargo.lock`]),
-      "rust-toolchain.toml",
-      ".cargo/config.toml",
-    ],
+    prefixes: systems ? systems.map((os) => `v0-rust-${family}-${os}-`) : [`v0-rust-${family}-`],
+    inputs: [...folders, "rust-toolchain.toml", ".cargo/config.toml"],
     step: expect.any(String),
   });
   // The step's lines without its comments: its action and every setting.
-  expect(YAML.parse(key.step)).toEqual([{ uses: rust.uses, with: rust.with }]);
+  expect(YAML.parse(key.step)).toEqual([rust]);
   expect(key.step).not.toMatch(/^\s*#/m);
-  for (const input of key.inputs.filter((input) => input !== ".cargo/config.toml")) expect(fs.existsSync(input), input).toBe(true);
+  for (const input of key.inputs) expect(fs.existsSync(input), input).toBe(true);
+  for (const folder of folders) expect(fs.existsSync(`${folder}/Cargo.lock`), folder).toBe(true);
   expect(() => rustCacheKey("jobs: {}\n", family)).toThrow("main_cache_key_missing");
 });
 
@@ -148,7 +149,7 @@ test("names every Rust cache that only main keeps, with one cache family for eac
   const families = Object.entries(workflow.jobs).flatMap(([name, { steps = [] }]) =>
     steps
       .filter((step) => step.uses?.startsWith("Swatinem/rust-cache@") && step.with?.["shared-key"])
-      .map((step) => [step.with["shared-key"].replace(/-\$\{\{ matrix\.\w+ \}\}$/, ""), planKey(name)]),
+      .map((step) => [step.with["shared-key"].replace("-${{ matrix.os }}", ""), planKey(name)]),
   );
   expect(families.sort()).toEqual(
     MAIN_CACHES.filter((cache) => cache.rustCache).map(({ rustCache, job }) => [rustCache, job]).sort(),
@@ -263,6 +264,35 @@ test("hashes git's copy of each cache's inputs, so the job and the plan agree", 
   expect(() => at("HEAD")).toThrow("main_cache_input_missing: rust-toolchain.toml");
 });
 
+test("a Rust cache's inputs change with a dependency of any of its crates, not with a version of our own", () => {
+  const repo = repository();
+  const inputs = ["crates/dure-app", "rust-toolchain.toml", ".cargo/config.toml"];
+  const manifest = (version, rest = "") => `[package]\nname = "dure-team"\n# Its own version.\nversion = "${version}"\n\n[dependencies.libc]\nversion = "0.2"\n${rest}`;
+  let last = repo.commit({
+    "crates/dure-app/Cargo.lock": repo.lock("0.2.1", "0.2.180"),
+    "crates/dure-app/team/Cargo.toml": manifest("0.2.1"),
+    ".cargo/config.toml": "[alias]\n",
+  });
+  const changes = (files) => {
+    const from = last;
+    last = repo.commit(files);
+    return rustInputsChanged({ cwd: repo.root, from, to: last, inputs });
+  };
+  // A release changes the versions of the repository's own crates.
+  expect(changes({ "crates/dure-app/Cargo.lock": repo.lock("0.2.2", "0.2.180"), "crates/dure-app/team/Cargo.toml": manifest("0.2.2") })).toBe(false);
+  expect(changes({ "crates/dure-app/team/src/lib.rs": "// code\n", "crates/dure-app/team/Cargo.toml": `# A note.\n${manifest("0.2.2")}` })).toBe(false);
+  // A dependency's version, in the lockfile or in a crate's own manifest.
+  expect(changes({ "crates/dure-app/Cargo.lock": repo.lock("0.2.2", "0.2.181") })).toBe(true);
+  expect(changes({ "crates/dure-app/team/Cargo.toml": manifest("0.2.2").replace('"0.2"', '"0.3"') })).toBe(true);
+  expect(changes({ "crates/dure-app/team/Cargo.toml": manifest("0.2.2", '\n[features]\nhub = []\n') })).toBe(true);
+  // A new crate, the toolchain and the Cargo configuration.
+  expect(changes({ "crates/dure-app/sqlite/Cargo.toml": manifest("0.2.2") })).toBe(true);
+  expect(changes({ "rust-toolchain.toml": 'channel = "1.98.0"\n' })).toBe(true);
+  expect(changes({ ".cargo/config.toml": "[net]\nretry = 3\n" })).toBe(true);
+  // Another workspace's lockfile is not one of its inputs.
+  expect(changes({ "hmux/Cargo.lock": repo.lock("0.2.2", "0.2.182") })).toBe(false);
+});
+
 test("reads main's caches by the hash their keys end in, and the Rust cache's inputs since main's last checked run", () => {
   const repo = repository();
   const hashes = cacheHashes({ cwd: repo.root, rev: repo.first });
@@ -273,7 +303,7 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
     ...["ubuntu-24.04", "windows-2025", "macos-15"].map((name) => ({ key: `v0-rust-hub-protocol-${name}-x-e-l`, created_at })),
     ...["ubuntu-24.04", "macos-15"].map((name) => ({ key: `v0-rust-mobile-rust-${name}-x-e-l`, created_at })),
     { key: "v0-rust-windows-check-windows-2025-x-e-l", created_at },
-    ...["tests", "backend-tests", "lints"].map((name) => ({ key: `v0-rust-app-core-${name}-x-e-l`, created_at })),
+    { key: "v0-rust-app-core-Linux-x64-e-l", created_at },
     { key: "v0-rust-desktop-Darwin-arm64-e-l", created_at },
   ];
   const routes = [];
@@ -328,14 +358,14 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
   });
   // The Rust cache refills when the range since main's last checked run touches
   // what its key reads, and not again once a run there finished.
-  const protocol = repo.commit({ "crates/dure-hub-protocol/Cargo.lock": "version = 4\n# changed\n" });
+  const protocol = repo.commit({ "crates/dure-hub-protocol/Cargo.lock": repo.lock("0.2.1", "0.2.180") });
   expect(read({ head: protocol, lastRun: head })["hub-protocol"]).toBe(true);
   expect(read({ head: repo.commit({ "README.md": "2\n" }), lastRun: protocol })["hub-protocol"]).toBe(false);
   // Each Rust cache reads the files of its own workspaces.
   expect(read({ head: protocol, lastRun: head })["mobile-rust"]).toBe(false);
-  const phone = repo.commit({ "mobile/src-tauri/Cargo.lock": "version = 4\n# changed\n" });
+  const phone = repo.commit({ "mobile/src-tauri/Cargo.lock": repo.lock("0.2.1", "0.2.180") });
   expect(read({ head: phone, lastRun: protocol })).toMatchObject({ "hub-protocol": false, "mobile-rust": true });
-  const desktop = repo.commit({ "src-tauri/Cargo.lock": "version = 4\n# changed\n" });
+  const desktop = repo.commit({ "src-tauri/Cargo.lock": repo.lock("0.2.1", "0.2.180") });
   expect(read({ head: desktop, lastRun: phone })).toMatchObject({ "mobile-rust": false, "windows-check": true, "app-core": false, "desktop": true });
   // So does a change to the step's settings, but not to its comments.
   const workflowAt = (edit) => repo.commit({ [CACHE_WORKFLOW]: edit(fs.readFileSync(path.join(repo.root, CACHE_WORKFLOW), "utf8")) });
@@ -346,8 +376,8 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
   // So does a missing copy for one system, or an unknown last run.
   const noWindows = current.filter((cache) => !cache.key.includes("windows"));
   expect(read({ head: setting, lastRun: setting, caches: noWindows })["hub-protocol"]).toBe(true);
-  const noLints = current.filter((cache) => !cache.key.includes("app-core-lints"));
-  expect(read({ head: setting, lastRun: setting, caches: noLints })).toMatchObject({ "hub-protocol": false, "app-core": true });
+  const noAppCore = current.filter((cache) => !cache.key.includes("app-core"));
+  expect(read({ head: setting, lastRun: setting, caches: noAppCore })).toMatchObject({ "hub-protocol": false, "app-core": true });
   expect(read({ head: setting, lastRun: null })["hub-protocol"]).toBe(true);
   // One cache that can't be read leaves the others as they are. A hashed one
   // waits for the next push; the Rust cache refills, since that push's range

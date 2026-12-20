@@ -835,7 +835,13 @@ describe("public CI workflow wiring", () => {
     const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
     for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    expect(cache.with).toMatchObject({ workspaces: "crates/dure-app\n", "shared-key": "app-core-${{ matrix.part }}" });
+    // Both parts of the tests build the same and share one copy, which one of them saves.
+    expect(cache.if).toBe("matrix.part != 'lints'");
+    expect(cache.with).toEqual({
+      workspaces: "crates/dure-app\n",
+      "shared-key": "app-core",
+      "save-if": "${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}",
+    });
     const toolchain = job.steps.findIndex((step) => step.run === "rustup show active-toolchain");
     expect(toolchain).toBeGreaterThan(-1);
     expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
