@@ -44,6 +44,7 @@ const producers = [
   /\breturn\s+$/,
 ];
 const note = /^\s*\/\/ Refusal harm \((data|access|repeat|capacity)\): (\S[^\n]*)$/m;
+const falseMatch = (code) => "// Not a refusal: " + code;
 
 function* origins(path, text) {
   // Preserve source locations when ignoring fixtures and documentation.
@@ -57,13 +58,16 @@ function* origins(path, text) {
     if (/^\s*(?:\/\/|\/\*|\*)/.test(line)) continue;
     for (const match of line.matchAll(pattern)) {
       const code = match[0].slice(1, -1);
+      // A single occurrence can be an event while another is a real stop.
+      if (lines[i - 1]?.trim() === falseMatch(code)) continue;
       const prefix = line.slice(0, match.index);
       const before = [...lines.slice(Math.max(0, i - 3), i), prefix].join("\n");
-      const expression = before.split(/[;}]\s*\n/).at(-1);
+      const context = before.split(/[;}]\s*\n/).at(-1);
+      const expression = context.replace(/^[ \t]*\/\/.*$/gm, "");
       // A match on an existing wire code can just give it a local name.
       if (prefix.includes("//") || /"\w+"\)?\s*=>[^,;]*$/.test(expression)) continue;
       if (!producers.some((test) => test.test(expression))) continue;
-      const harm = note.exec(expression)?.[0].trim();
+      const harm = note.exec(context)?.[0].trim();
       const kind = /::after\(\s*$/.test(expression)
         ? "outcome"
         : groups.find(([, ending]) => ending.test(code))[0];
@@ -125,15 +129,22 @@ export function refusalGrowthViolations(root, sha) {
   const previous = new Map(refusalInventory(root, sha).map((row) => [row.code, row]));
   const current = refusalInventory(root);
   const errors = [];
-  if (current.length > previous.size) {
-    errors.push("Refusal codes grew from " + previous.size + " to " + current.length +
-      ". Remove a stop or reuse an existing reason (#2877).");
-  }
   for (const { code, harm, sites } of current) {
-    if (!harm && (!previous.has(code) || previous.get(code).harm)) {
-      errors.push(sites[0] + " " + code + " needs the observed harm beside its source. " +
-        "Use // Refusal harm (data|access|repeat|capacity): <what was observed>, or remove the stop.");
+    const added = !previous.has(code);
+    const growth = added && current.length > previous.size;
+    const missingHarm = !harm && (added || previous.get(code).harm);
+    if (!growth && !missingHarm) continue;
+    const lines = [code + " at " + sites.join(", ")];
+    if (growth) {
+      lines.push("Refusal codes grew from " + previous.size + " to " + current.length +
+        ". Remove a stop or reuse an existing reason (#2877).");
     }
+    if (missingHarm) {
+      lines.push("For a real stop, name the observed harm above its source with " +
+        "// Refusal harm (data|access|repeat|capacity): <what was observed>.");
+    }
+    lines.push("For each false match, paste this line directly above it.", falseMatch(code));
+    errors.push(lines.join("\n"));
   }
   return errors;
 }
