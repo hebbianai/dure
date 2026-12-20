@@ -54,6 +54,8 @@ const PENDING_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(4);
 /// Codex lists its hooks from its own files. 0.142.5 first asks the account's
 /// server for the settings of a workspace, for up to 10 s.
 const HOOKS_LIST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a launch waits for the models Codex offers.
+const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 struct ActiveTurn {
@@ -339,12 +341,12 @@ where
 
         let provider_catalog = self
             .client
-            .request(
+            .request_if_answered(
                 "model/list",
                 json!({ "includeHidden": false, "limit": 100 }),
+                MODEL_LIST_TIMEOUT,
             )
             .await
-            .ok()
             .and_then(|response| provider_catalog_from_model_list(&response));
         let Some(catalog) = provider_catalog else {
             return Ok(());

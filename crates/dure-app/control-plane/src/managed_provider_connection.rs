@@ -57,8 +57,12 @@ pub(crate) trait ManagedProviderConnection: AgentProviderCommands {
 pub(crate) enum AttachLogin<'a> {
     /// The connection serves the Chat: its provider must run on the login
     /// the binding names, whose folder is `home` (`None`: the provider's
-    /// own default home).
-    Serves { home: Option<&'a Path> },
+    /// own default home). One that was `running` before this attach may be
+    /// in the middle of a turn.
+    Serves {
+        home: Option<&'a Path>,
+        running: bool,
+    },
     /// The connection only stops a provider whose login a switch leaves
     /// behind because it failed (#2662). It asks nothing of that login and
     /// records no ready session for it: it reads only whether a turn runs

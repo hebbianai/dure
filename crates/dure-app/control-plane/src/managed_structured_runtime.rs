@@ -710,6 +710,7 @@ where
                     &cwd,
                     AttachLogin::Serves {
                         home: expected_home.as_deref(),
+                        running: !started,
                     },
                     settings,
                     Arc::clone(&self.conversation_service),
