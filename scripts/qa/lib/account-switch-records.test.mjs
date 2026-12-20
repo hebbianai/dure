@@ -1,10 +1,14 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
-import { duration, readTransition, switchReport, turnWindows } from "./account-switch-records.mjs";
-import { openStoreReadOnly, readSwitchRecords } from "./account-switch-store.mjs";
+import { readTransition, switchReport, turnWindows } from "./account-switch-records.mjs";
+import { openStoreReadOnly, readSwitchRecords, storeUrl } from "./account-switch-store.mjs";
+
+const COMMAND = fileURLToPath(new URL("../account-switch-records.mjs", import.meta.url));
 
 const HOUR = 3_600_000;
 const UNTIL = Date.UTC(2026, 11, 20, 8, 0);
@@ -16,7 +20,7 @@ const DEFAULT = { kind: "provider_default" };
 function transitionRow({
   operation, agent = "agent-secret-1", state = "committed", provider = "claude", from = "native_cli", to = from,
   fromLogin = account("acct-secret-a"), toLogin = account("acct-secret-b"), requestedAt = START + HOUR,
-  endedAt = requestedAt + 2_000, failure, supersededBy,
+  endedAt = requestedAt + 2_000, failure, supersededBy, predecessor,
 }) {
   const record = {
     schemaVersion: 1, state, journalRevision: 3, createdAtMs: requestedAt, updatedAtMs: endedAt,
@@ -26,6 +30,7 @@ function transitionRow({
     },
     ...(failure ? { targetFailure: failure } : {}),
     ...(supersededBy ? { supersededByOperationId: supersededBy } : {}),
+    ...(predecessor ? { predecessorOperationId: predecessor } : {}),
   };
   return {
     operation_id: operation, agent_id: agent, state, record_json: JSON.stringify(record),
@@ -64,18 +69,21 @@ describe("the account-switch records report", () => {
     expect(readTransition(transitionRow({ operation: "f", state: "source_stopped" })).endedAtMs).toBeUndefined();
   });
 
-  test("a Chat's turn counts until the agent's next switch to another login, not its next change", () => {
+  test("a Chat's turn counts until a later switch to another login stops its runtime", () => {
+    const fromB = (operation, hours, row) => transitionRow({
+      operation, from: "structured_protocol", fromLogin: account("acct-secret-b"), requestedAt: START + hours * HOUR, ...row,
+    });
     const transitions = [
       transitionRow({ operation: "chat-1", from: "structured_protocol", requestedAt: START + HOUR }),
-      transitionRow({ operation: "same-login", from: "structured_protocol", fromLogin: account("acct-secret-b"),
-        toLogin: account("acct-secret-b"), requestedAt: START + 2 * HOUR }),
-      transitionRow({ operation: "back", from: "structured_protocol", fromLogin: account("acct-secret-b"),
-        toLogin: account("acct-secret-a"), requestedAt: START + 3 * HOUR }),
-      transitionRow({ operation: "terminal", agent: "agent-secret-2", requestedAt: START + 4 * HOUR }),
+      fromB("refused", 2, { toLogin: account("acct-secret-c"), state: "source_retained" }),
+      fromB("waiting", 2.5, { toLogin: account("acct-secret-c"), state: "admitted" }),
+      fromB("same-login", 3, { toLogin: account("acct-secret-b") }),
+      fromB("back", 4, { toLogin: account("acct-secret-a"), endedAt: START + 5 * HOUR }),
+      transitionRow({ operation: "terminal", agent: "agent-secret-2", requestedAt: START + 6 * HOUR }),
     ].map(readTransition);
     const windows = turnWindows(transitions);
     expect([...windows.keys()]).toEqual(["chat-1", "back"]);
-    expect(windows.get("chat-1")).toEqual({ agent: "agent-secret-1", afterMs: START + HOUR + 2_000, beforeMs: START + 3 * HOUR });
+    expect(windows.get("chat-1")).toEqual({ agent: "agent-secret-1", afterMs: START + HOUR + 2_000, beforeMs: START + 5 * HOUR });
     expect(windows.get("back").beforeMs).toBe(Number.MAX_SAFE_INTEGER);
   });
 
@@ -85,21 +93,25 @@ describe("the account-switch records report", () => {
       transitionRow({ operation: "t-2", endedAt: START + HOUR + 3_000 }),
       transitionRow({ operation: "t-3", state: "repair_required", failure: WRITER, endedAt: START + 6 * HOUR }),
       transitionRow({ operation: "t-4", state: "admitted", endedAt: START + HOUR }),
+      transitionRow({ operation: "t-5", state: "superseded", failure: WRITER, supersededBy: "t-6", endedAt: START + 30 * HOUR }),
+      transitionRow({ operation: "t-6", predecessor: "t-5", requestedAt: START + 30 * HOUR, endedAt: START + 30 * HOUR + 4_000 }),
       transitionRow({ operation: "c-1", provider: "codex", from: "structured_protocol", fromLogin: DEFAULT }),
       transitionRow({ operation: "c-2", provider: "codex", from: "structured_protocol", state: "source_retained", endedAt: START + HOUR }),
       transitionRow({ operation: "ag-1", provider: "antigravity" }),
       transitionRow({ operation: "same", toLogin: account("acct-secret-a") }),
     ].map(readTransition);
     const text = switchReport({ transitions, finished: new Map([["c-1", true]]), days: 7, untilMs: UNTIL, unreadable: 2 });
-    expect(text).toContain("**Account switches, 2026-12-13 08:00 to 2026-12-20 08:00 UTC** (7 days, one backend's records)");
-    expect(text).toContain("| Claude, terminal | 4 | 2 | 1 | 0 | 0 | 1 | 3 s / 5 h 0 min |");
+    expect(text).toContain("**Account switches requested or settled, 2026-12-13 08:00 to 2026-12-20 08:00 UTC** (7 days, one backend's records)");
+    expect(text).toContain("| Claude, terminal | 6 | 3 | 1 | 0 | 1 | 1 | 3s / 5h 00m |");
     expect(text).toContain("| Claude, Chat | 0 | 0 | 0 | 0 | 0 | 0 | – |");
     expect(text).toContain("| Codex, terminal | 0 | 0 | 0 | 0 | 0 | 0 | – |");
-    expect(text).toContain("| Codex, Chat | 2 | 1 | 0 | 1 | 0 | 0 | 0 s / 2 s |");
-    expect(text).toContain("| antigravity, terminal | 1 | 1 | 0 | 0 | 0 | 0 | 2 s / 2 s |");
-    expect(text).toContain("- `t-3` Claude, terminal, requested 2026-12-13 09:00, result after 5 h 0 min: **repair_required**, launch_failed (hmux_managed_conversation_writer_conflict)");
+    expect(text).toContain("| Codex, Chat | 2 | 1 | 0 | 1 | 0 | 0 | 0s / 2s |");
+    expect(text).toContain("| antigravity, terminal | 1 | 1 | 0 | 0 | 0 | 0 | 2s / 2s |");
+    expect(text).toContain("- `t-3` Claude, terminal, requested 2026-12-13 09:00, result after 5h 00m: **repair_required**, launch_failed (hmux_managed_conversation_writer_conflict)");
+    expect(text).toContain("- `t-5` Claude, terminal, requested 2026-12-13 09:00, result after 29h 00m: **superseded**, launch_failed (hmux_managed_conversation_writer_conflict); superseded by t-6");
+    expect(text).toContain("- A switch retried after it failed has two records.");
     expect(text).toContain("- `t-4` Claude, terminal, requested 2026-12-13 09:00: **admitted**, still admitted");
-    expect(text).toContain("- `c-2` Codex, Chat, requested 2026-12-13 09:00, result after 0 s: **source_retained**, the record holds no reason");
+    expect(text).toContain("- `c-2` Codex, Chat, requested 2026-12-13 09:00, result after 0s: **source_retained**, the record holds no reason");
     expect(text).not.toContain("`t-1`");
     expect(text).toContain("- Codex, Chat: 1 of 1 finished a turn on the new account before the agent's next switch.");
     expect(text).toContain("- Terminal agents: this store holds no turns of a terminal agent");
@@ -117,9 +129,10 @@ describe("the account-switch records report", () => {
     expect(empty).toContain("- No switch of Claude, terminal; Claude, Chat; Codex, terminal; Codex, Chat in these days");
   });
 
-  test("durations read as a person reads them", () => {
-    expect([0, 89_000, 91_000, 89 * 60_000, 2 * HOUR + 5 * 60_000, 50 * HOUR].map(duration))
-      .toEqual(["0 s", "89 s", "2 min", "89 min", "2 h 5 min", "2 d 2 h"]);
+  test("an operation ID as long as the backend allows prints whole", () => {
+    const operation = `runtime-transition-${"a".repeat(141)}`;
+    expect(operation).toHaveLength(160);
+    expect(readTransition(transitionRow({ operation })).operation).toBe(operation);
   });
 });
 
@@ -129,12 +142,14 @@ describe("reading a backend's store", () => {
     for (const folder of folders.splice(0)) fs.rmSync(folder, { recursive: true, force: true });
   });
 
-  /** A store with the tables the command reads, as a backend leaves them. */
-  function store({ timeline = true } = {}) {
+  /** A store with the tables the command reads, in WAL mode as a backend keeps
+   * it. With `keepOpen`, the writer stays open, as a running backend's does. */
+  function store({ timeline = true, start = START, keepOpen = false } = {}) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "account-switch-records-"));
     folders.push(folder);
     const file = path.join(folder, "application-state.sqlite3");
     const db = new DatabaseSync(file);
+    db.exec("PRAGMA journal_mode = WAL");
     db.exec(`CREATE TABLE agent_runtime_transitions (operation_id TEXT PRIMARY KEY, idempotency_key TEXT, agent_id TEXT,
       state TEXT, journal_revision INTEGER, record_json TEXT, created_at_ms INTEGER, updated_at_ms INTEGER)`);
     if (timeline) {
@@ -143,34 +158,65 @@ describe("reading a backend's store", () => {
     }
     const insert = db.prepare(`INSERT INTO agent_runtime_transitions VALUES (?, ?, ?, ?, 3, ?, ?, ?)`);
     for (const row of [
-      transitionRow({ operation: "old", requestedAt: START - HOUR }),
-      transitionRow({ operation: "chat-done", from: "structured_protocol", requestedAt: START + HOUR }),
-      transitionRow({ operation: "chat-idle", agent: "agent-secret-2", from: "structured_protocol", requestedAt: START + 2 * HOUR }),
+      transitionRow({ operation: "old", requestedAt: start - 2 * HOUR }),
+      transitionRow({ operation: "settled-late", state: "repair_required", failure: WRITER,
+        requestedAt: start - HOUR, endedAt: start + HOUR }),
+      transitionRow({ operation: "chat-done", from: "structured_protocol", requestedAt: start + HOUR }),
+      transitionRow({ operation: "chat-idle", agent: "agent-secret-2", from: "structured_protocol", requestedAt: start + 2 * HOUR }),
     ]) {
       insert.run(row.operation_id, `key-${row.operation_id}`, row.agent_id, row.state, row.record_json, row.created_at_ms, row.updated_at_ms);
     }
     if (timeline) {
       db.exec(`INSERT INTO agent_interaction_sessions VALUES ('session-1', 'agent-secret-1'), ('session-2', 'agent-secret-2')`);
       const row = db.prepare("INSERT INTO agent_timeline_rows VALUES (?, ?, ?, ?)");
-      row.run("session-1", 1, JSON.stringify({ type: "lifecycle", state: "turn_completed" }), START + 2 * HOUR);
-      row.run("session-2", 1, JSON.stringify({ type: "lifecycle", state: "turn_started" }), START + 3 * HOUR);
-      row.run("session-2", 2, JSON.stringify({ type: "lifecycle", state: "turn_completed" }), START);
+      row.run("session-1", 1, JSON.stringify({ type: "lifecycle", state: "turn_completed" }), start + 2 * HOUR);
+      row.run("session-2", 1, JSON.stringify({ type: "lifecycle", state: "turn_started" }), start + 3 * HOUR);
+      row.run("session-2", 2, JSON.stringify({ type: "lifecycle", state: "turn_completed" }), start);
     }
-    db.close();
+    if (keepOpen) writers.push(db);
+    else db.close();
     return file;
   }
+  const writers = [];
+  afterEach(() => {
+    for (const db of writers.splice(0)) db.close();
+  });
 
-  test("opens the store read-only and finds whether each Chat finished a turn on its new login", () => {
-    const db = openStoreReadOnly(store());
+  test("opens the store by a mode=ro URI, not as immutable", () => {
+    const file = path.join("relative", "application-state.sqlite3");
+    expect(storeUrl(file).href).toBe(`${pathToFileURL(path.resolve(file)).href}?mode=ro`);
+  });
+
+  test("reads a live store read-only, with each Chat's turn on its new login", () => {
+    const file = store({ keepOpen: true });
+    const db = openStoreReadOnly(file);
     try {
       expect(() => db.exec("DELETE FROM agent_runtime_transitions")).toThrow(/readonly/u);
       const records = readSwitchRecords(db, START);
-      expect(records.transitions.map((t) => t.operation)).toEqual(["chat-done", "chat-idle"]);
+      expect(records.transitions.map((t) => t.operation)).toEqual(["settled-late", "chat-done", "chat-idle"]);
       expect(records.finished).toEqual(new Map([["chat-done", true], ["chat-idle", false]]));
       expect(records.unreadable).toBe(0);
+      writers[0].exec(`UPDATE agent_runtime_transitions SET state = 'superseded' WHERE operation_id = 'settled-late'`);
+      expect(readSwitchRecords(db, START).transitions[0].state).toBe("superseded");
     } finally {
       db.close();
     }
+  });
+
+  test("the command prints the table and nothing private, and refuses a wrong number of days", () => {
+    // Only "old" is older than the day the command reads; "settled-late" settled in it.
+    const file = store({ start: Date.now() - 23 * HOUR });
+    const run = spawnSync(process.execPath, [COMMAND, file, "1"], { encoding: "utf8" });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("| Claude, terminal | 1 | 0 | 1 | 0 | 0 | 0 | 2h 00m / 2h 00m |");
+    expect(run.stdout).toContain("| Claude, Chat | 2 | 2 | 0 | 0 | 0 | 0 | 2s / 2s |");
+    expect(run.stdout).toContain("- Claude, Chat: 1 of 2 finished a turn on the new account before the agent's next switch.");
+    expect(run.stdout).not.toMatch(/secret|sqlite/u);
+    expect(run.stdout).not.toContain(path.dirname(file));
+    const wrong = spawnSync(process.execPath, [COMMAND, file, "0"], { encoding: "utf8" });
+    expect(wrong.status).toBe(2);
+    expect(wrong.stderr).toContain("usage: node scripts/qa/account-switch-records.mjs");
   });
 
   test("a store without Chat turns leaves them unknown, and one without switch records is refused", () => {

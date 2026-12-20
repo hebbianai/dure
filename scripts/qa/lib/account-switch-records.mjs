@@ -2,14 +2,19 @@
 // its transition records hold, by kind of agent and final state. The table is
 // posted on a public issue, so it prints only counts, times, operation IDs and
 // the closed codes a record holds: never an agent, an account, a path or
-// message text. Pure: the store is read by account-switch-records.mjs.
+// message text. Pure: the store is read by account-switch-store.mjs.
+import { formatDuration } from "../../lib/ci-queue-wait.mjs";
+import { durationStats } from "./heavy-agent-seed-plan.mjs";
 
-const TOKEN = /^[A-Za-z0-9_.:-]{1,128}$/u;
+/** An operation ID is at most 160 characters (crates/dure-app/src/domain_id.rs). */
+const TOKEN = /^[A-Za-z0-9_.:-]{1,192}$/u;
 const PROVIDERS = new Map([["claude", "Claude"], ["codex", "Codex"]]);
 const INTERACTIONS = new Map([["native_cli", "terminal"], ["structured_protocol", "Chat"]]);
 /** The kinds every table names, with or without a switch. */
 const MAIN_KINDS = ["Claude, terminal", "Claude, Chat", "Codex, terminal", "Codex, Chat"];
 const FINAL = ["committed", "repair_required", "source_retained", "superseded"];
+/** States in which a transition has stopped its source runtime. */
+const SOURCE_STOPPED = new Set(["source_stopped", "target_started", "repair_required", "committed", "superseded"]);
 const COLUMNS = ["Committed", "Repair required", "Source retained", "Superseded", "In progress"];
 
 function token(value) {
@@ -75,6 +80,7 @@ export function readTransition(row) {
     moved: from !== to,
     targetLogin: to,
     requestedAtMs,
+    changedAtMs: row.updated_at_ms,
     endedAtMs: final ? row.updated_at_ms : undefined,
     reason: row.state === "committed" ? undefined : reasonOf(row.state, record),
   };
@@ -82,9 +88,10 @@ export function readTransition(row) {
 
 /**
  * For each committed switch to a Chat, the time span in which a finished turn
- * was the agent's on its new login: from the commit to the agent's next
- * transition that names another login. `transitions` are one store's, oldest
- * first.
+ * was the agent's on its new login: from the commit until a later transition
+ * to another login stopped that runtime. A refused switch, or one still
+ * waiting for the agent's work, leaves it running. `transitions` are one
+ * store's, oldest first.
  */
 export function turnWindows(transitions) {
   const windows = new Map();
@@ -92,25 +99,15 @@ export function turnWindows(transitions) {
     if (!transition.moved || transition.state !== "committed" || !transition.toChat) return;
     const next = transitions.slice(index + 1).find((later) => (
       later.agent === transition.agent && later.targetLogin !== transition.targetLogin
+      && SOURCE_STOPPED.has(later.state)
     ));
     windows.set(transition.operation, {
       agent: transition.agent,
       afterMs: transition.endedAtMs,
-      beforeMs: next ? next.requestedAtMs : Number.MAX_SAFE_INTEGER,
+      beforeMs: next ? next.changedAtMs : Number.MAX_SAFE_INTEGER,
     });
   });
   return windows;
-}
-
-/** A duration the way a person reads it. */
-export function duration(ms) {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 90) return `${seconds} s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 90) return `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours} h ${minutes % 60} min`;
-  return `${Math.floor(hours / 24)} d ${hours % 24} h`;
 }
 
 function utc(ms) {
@@ -119,18 +116,17 @@ function utc(ms) {
 
 function row(kind, switches) {
   const count = (state) => switches.filter((s) => s.state === state).length;
-  const times = switches.filter((s) => s.endedAtMs !== undefined)
-    .map((s) => s.endedAtMs - s.requestedAtMs).sort((a, b) => a - b);
-  const time = times.length === 0
-    ? "–"
-    : `${duration(times[Math.floor((times.length - 1) / 2)])} / ${duration(times.at(-1))}`;
+  // A superseded switch ended when someone retried it: not a time to result.
+  const times = durationStats(switches.filter((s) => s.endedAtMs !== undefined && s.state !== "superseded")
+    .map((s) => s.endedAtMs - s.requestedAtMs));
+  const time = times.count === 0 ? "–" : `${formatDuration(times.medianMs)} / ${formatDuration(times.maxMs)}`;
   const inProgress = switches.length - FINAL.reduce((sum, state) => sum + count(state), 0);
   return `| ${kind} | ${switches.length} | ${FINAL.map(count).join(" | ")} | ${inProgress} | ${time} |`;
 }
 
 /**
  * The table for the switches among `transitions` (from `readTransition`,
- * oldest first) requested in the `days` before `untilMs`. `finished` maps a
+ * oldest first) requested or settled in the `days` before `untilMs`. `finished` maps a
  * committed Chat switch's operation to whether its agent finished a turn on
  * the new login; `undefined` when the store can't say.
  */
@@ -143,7 +139,7 @@ export function switchReport({ transitions, finished, days, untilMs, unreadable 
   }
   const kinds = [...MAIN_KINDS, ...[...byKind.keys()].filter((kind) => !MAIN_KINDS.includes(kind)).sort()];
   const lines = [
-    `**Account switches, ${utc(untilMs - days * 86_400_000)} to ${utc(untilMs)} UTC** (${days} days, one backend's records)`,
+    `**Account switches requested or settled, ${utc(untilMs - days * 86_400_000)} to ${utc(untilMs)} UTC** (${days} days, one backend's records)`,
     "",
     `| Agents | Switches | ${COLUMNS.join(" | ")} | Request to result, median / longest |`,
     `| --- | ${["---", ...COLUMNS].map(() => "---").join(" | ")} | --- |`,
@@ -156,7 +152,7 @@ export function switchReport({ transitions, finished, days, untilMs, unreadable 
   else {
     lines.push("");
     for (const transition of open) {
-      const after = transition.endedAtMs === undefined ? "" : `, result after ${duration(transition.endedAtMs - transition.requestedAtMs)}`;
+      const after = transition.endedAtMs === undefined ? "" : `, result after ${formatDuration(transition.endedAtMs - transition.requestedAtMs)}`;
       lines.push(`- \`${transition.operation}\` ${transition.kind}, requested ${utc(transition.requestedAtMs)}${after}: **${token(transition.state)}**, ${transition.reason}`);
     }
   }
@@ -182,7 +178,9 @@ export function switchReport({ transitions, finished, days, untilMs, unreadable 
     "**Limits**",
     "",
     "- These are the switches one backend ran. Each record names the logins on both sides, so every switch counts, an agent's first included, and a move from the provider's own login to a Dure account counts too.",
-    "- The time from request to result includes any wait for the agent's own work (`--when-idle`).",
+    "- The time from request to result is the median and the longest. It includes any wait for the agent's own work (`--when-idle`).",
+    "- A switch retried after it failed has two records. The first ends `superseded` and isn't timed, since it ended when someone retried it. The retry counts as a switch of its own.",
+    "- A switch still in progress shows again, settled, in the table of the days it settles in.",
     "- A `source_retained` record holds no reason: the refusal went only to whoever asked.",
   );
   if (none.length > 0) {

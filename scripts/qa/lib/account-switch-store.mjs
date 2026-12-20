@@ -7,11 +7,17 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { readTransition, turnWindows } from "./account-switch-records.mjs";
 
-/** `file` opened read-only: a write through it fails. */
-export function openStoreReadOnly(file) {
+/** The URI that opens `file` read-only. */
+export function storeUrl(file) {
   const url = pathToFileURL(path.resolve(file));
   url.searchParams.set("mode", "ro");
-  return new DatabaseSync(url, { readOnly: true });
+  return url;
+}
+
+/** `file` opened read-only: a write through it fails. A read that finds the
+ * store busy waits up to 5 s. */
+export function openStoreReadOnly(file) {
+  return new DatabaseSync(storeUrl(file), { readOnly: true, timeout: 5_000 });
 }
 
 function hasTable(store, name) {
@@ -19,20 +25,30 @@ function hasTable(store, name) {
 }
 
 /**
- * The transitions requested since `sinceMs`, oldest first, and for each
- * committed switch to a Chat whether its agent finished a turn on its new
- * login (`finished`; absent when the store keeps no Chat turns).
+ * The transitions requested or changed since `sinceMs`, oldest first, and for
+ * each committed switch to a Chat whether its agent finished a turn on its new
+ * login (`finished`; absent when the store keeps no Chat turns). One read
+ * transaction, so every query sees the same moment of a live store.
  */
 export function readSwitchRecords(store, sinceMs) {
+  store.exec("BEGIN");
+  try {
+    return readInSnapshot(store, sinceMs);
+  } finally {
+    store.exec("COMMIT");
+  }
+}
+
+function readInSnapshot(store, sinceMs) {
   if (!hasTable(store, "agent_runtime_transitions")) {
     throw new Error("this store holds no switch records (no agent_runtime_transitions table)");
   }
   const rows = store.prepare(`
     SELECT operation_id, agent_id, state, record_json, created_at_ms, updated_at_ms
     FROM agent_runtime_transitions
-    WHERE created_at_ms >= ?
+    WHERE created_at_ms >= ? OR updated_at_ms >= ?
     ORDER BY created_at_ms, operation_id
-  `).all(sinceMs);
+  `).all(sinceMs, sinceMs);
   const read = rows.map(readTransition);
   const transitions = read.filter((transition) => !transition.unreadable);
   const finished = new Map();
