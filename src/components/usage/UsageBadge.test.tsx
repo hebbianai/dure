@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -8,7 +9,11 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClaudeUsageSnapshot, CodexUsageSnapshot } from "@/lib/ipc";
+import type {
+	AntigravityUsageSnapshot,
+	ClaudeUsageSnapshot,
+	CodexUsageSnapshot,
+} from "@/lib/ipc";
 import type {
 	ClaudeAccountRateLimit,
 	CodexAccountUsage,
@@ -59,7 +64,7 @@ vi.mock("@/lib/workspace/dock/openCommandTerminal", async (importOriginal) => ({
 		openCommandTerminalOnMock(...args),
 }));
 
-import { ClaudeUsageDetail } from "@/components/usage/ProviderUsageDetail";
+import { ProviderUsageDetail } from "@/components/usage/ProviderUsageDetail";
 import { UsageBadge } from "@/components/usage/UsageBadge";
 import { t } from "@/lib/i18n";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
@@ -69,6 +74,7 @@ import { useStore } from "@/store";
 /** provider별 팝오버 트리거의 접근성 이름 (PROVIDERS 라벨 기준). */
 const CLAUDE_METER = "Claude Code 사용량 상세 보기";
 const CODEX_METER = "Codex 사용량 상세 보기";
+const ANTIGRAVITY_METER = t("usage.meter.viewDetails", { provider: "Antigravity" });
 
 function meterRing(label: string): HTMLElement {
 	const ring = screen
@@ -110,6 +116,7 @@ function mockUsage(
 		codexAccounts?: CodexAccountUsage[];
 		codexSnapshots?: CodexUsageSnapshot[];
 		claudeSnapshots?: ClaudeUsageSnapshot[];
+		antigravitySnapshots?: AntigravityUsageSnapshot[];
 	} = {},
 ) {
 	usageRecentMock.mockResolvedValue({
@@ -119,6 +126,7 @@ function mockUsage(
 		codexAccounts: accounts.codexAccounts ?? [],
 		codexAccountSnapshots: accounts.codexSnapshots ?? [],
 		claudeAccountSnapshots: accounts.claudeSnapshots ?? [],
+		antigravityAccountSnapshots: accounts.antigravitySnapshots ?? [],
 	});
 }
 
@@ -172,8 +180,7 @@ afterEach(() => {
 		activeAccounts: {},
 		uiPrefs: {
 			...useStore.getState().uiPrefs,
-			showClaudeUsage: true,
-			showCodexUsage: true,
+			hiddenUsageProviders: [],
 		},
 	});
 });
@@ -282,6 +289,26 @@ describe("UsageBadge", () => {
 			expect(useStore.getState().accounts).toEqual([]);
 		},
 	);
+
+	it("keeps the accounts dialog open when the provider's last account is removed in it", async () => {
+		mockUsage({});
+		seedAccounts([{ id: "acc-ag", provider: "antigravity", name: "agy-work" }]);
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(ANTIGRAVITY_METER));
+		// Settings → Stats & Usage has nothing about Antigravity to open.
+		expect(
+			screen.queryByRole("button", { name: t("usage.action.statsUsage") }),
+		).toBeNull();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("settings.accounts.add") }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		act(() => useStore.setState({ accounts: [] }));
+		expect(
+			document.querySelector(`[aria-label="${ANTIGRAVITY_METER}"]`),
+		).toBeNull();
+		expect(screen.getByRole("dialog")).toBe(dialog);
+	});
 
 	it.each([
 		["codex", CODEX_METER],
@@ -512,7 +539,7 @@ describe("UsageBadge", () => {
 		useStore.setState({
 			uiPrefs: {
 				...useStore.getState().uiPrefs,
-				showCodexUsage: false,
+				hiddenUsageProviders: ["codex"],
 			},
 		});
 		const { container } = render(<UsageBadge />);
@@ -522,6 +549,72 @@ describe("UsageBadge", () => {
 		expect(
 			container.querySelector('[data-slot="usage-provider-divider"]'),
 		).toBeNull();
+	});
+
+	it("draws a ring for each provider with a login whose use is read", async () => {
+		const now = Math.floor(Date.now() / 1000);
+		const quota = (group: string, window: string, usedPercent: number) => ({
+			id: `${group}-${window}`,
+			name: "Quota",
+			group,
+			window,
+			usedPercent,
+			resetsAt: now + 7_200,
+		});
+		mockUsage({ usedPercent: 10 }, { usedPercent: 20 }, {
+			antigravitySnapshots: [
+				{
+					credentialId: "acc-ag",
+					capturedAt: now - 60,
+					attemptedAt: now - 60,
+					error: null,
+					buckets: [
+						quota("Gemini Models", "5h", 35),
+						quota("Claude and GPT models", "weekly", 64),
+					],
+				},
+			],
+		});
+		const rings = () =>
+			screen
+				.getAllByRole("button")
+				.map((button) => button.getAttribute("aria-label"));
+		seedAccounts([
+			{ id: "acc-cl", provider: "claude", name: "claude-work" },
+			{ id: "acc-cx", provider: "codex", name: "codex-work" },
+		]);
+		const { unmount } = render(<UsageBadge />);
+		await screen.findByLabelText(CLAUDE_METER);
+		expect(rings()).toEqual([CLAUDE_METER, CODEX_METER]);
+		unmount();
+
+		seedAccounts(
+			[
+				{ id: "acc-cl", provider: "claude", name: "claude-work" },
+				{ id: "acc-cx", provider: "codex", name: "codex-work" },
+				{ id: "acc-ag", provider: "antigravity", name: "agy-work" },
+			],
+			{ antigravity: "acc-ag" },
+		);
+		render(<UsageBadge />);
+		await screen.findByLabelText(ANTIGRAVITY_METER);
+		expect(rings()).toEqual([CLAUDE_METER, CODEX_METER, ANTIGRAVITY_METER]);
+		// Its fullest quota, and each one once it is opened.
+		expect(meterRing(ANTIGRAVITY_METER).dataset.pct).toBe("64");
+		fireEvent.click(screen.getByLabelText(ANTIGRAVITY_METER));
+		await waitFor(() =>
+			expect(
+				[
+					...document.querySelectorAll(
+						'[data-slot="antigravity-usage-popover"] [data-slot="antigravity-model-limit"]',
+					),
+				].map((row) => row.textContent),
+			).toEqual([
+				expect.stringMatching(/Gemini Models.*35%$/),
+				expect.stringMatching(/Claude and GPT models.*64%$/),
+			]),
+		);
+		expect(checkBehindMock).toHaveBeenCalledWith("antigravity");
 	});
 
 	// 사용자 요청(2026-07-29): codex를 누르면 codex dropdown, claude를 누르면 claude dropdown.
@@ -776,19 +869,21 @@ describe("UsageBadge", () => {
 			{ id: "detail-login", provider: "claude", name: "detail-login" },
 		]);
 		render(
-			<ClaudeUsageDetail
-				u5={{
-					claude: provider(),
-					codex: provider(),
-					claudeAccounts: [],
-					codexAccounts: [],
-					codexAccountSnapshots: [],
+			<ProviderUsageDetail
+				provider="claude"
+				reports={{
+					u5: {
+						claude: provider(),
+						codex: provider(),
+						claudeAccounts: [],
+						codexAccounts: [],
+						codexAccountSnapshots: [],
+					},
+					u24: null,
+					nowSec: Date.now() / 1000,
+					collector: null,
 				}}
-				u24={null}
-				nowSec={Date.now() / 1000}
-				collector={null}
-				installing={false}
-				onInstall={vi.fn()}
+				install={{ installing: false, onInstall: vi.fn() }}
 			/>,
 		);
 		fireEvent.click(
@@ -810,31 +905,33 @@ describe("UsageBadge", () => {
 			claude: "detail-check",
 		});
 		render(
-			<ClaudeUsageDetail
-				u5={{
-					claude: provider(),
-					codex: provider(),
-					claudeAccounts: [],
-					codexAccounts: [],
-					codexAccountSnapshots: [],
-					claudeAccountSnapshots: [
-						{
-							credentialId: "detail-check",
-							capturedAt: now - 120,
-							attemptedAt: now - 60,
-							error: "claude_usage_rate_limited",
-							windows: [
-								{ id: "seven_day", kind: "weekly", model: null, usedPercent: 44, resetsAt: now + 2 * 86400 },
-								{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 97, resetsAt: now + 2 * 86400 },
-							],
-						},
-					],
+			<ProviderUsageDetail
+				provider="claude"
+				reports={{
+					u5: {
+						claude: provider(),
+						codex: provider(),
+						claudeAccounts: [],
+						codexAccounts: [],
+						codexAccountSnapshots: [],
+						claudeAccountSnapshots: [
+							{
+								credentialId: "detail-check",
+								capturedAt: now - 120,
+								attemptedAt: now - 60,
+								error: "claude_usage_rate_limited",
+								windows: [
+									{ id: "seven_day", kind: "weekly", model: null, usedPercent: 44, resetsAt: now + 2 * 86400 },
+									{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 97, resetsAt: now + 2 * 86400 },
+								],
+							},
+						],
+					},
+					u24: null,
+					nowSec: now,
+					collector: "installed",
 				}}
-				u24={null}
-				nowSec={now}
-				collector="installed"
-				installing={false}
-				onInstall={vi.fn()}
+				install={{ installing: false, onInstall: vi.fn() }}
 			/>,
 		);
 		const row = document.querySelector('[data-slot="claude-model-limit"]');
@@ -852,30 +949,32 @@ describe("UsageBadge", () => {
 		const now = Math.floor(Date.now() / 1000);
 		const capturedAt = now - 4 * 86400;
 		render(
-			<ClaudeUsageDetail
-				u5={{
-					claude: provider(),
-					codex: provider(),
-					claudeAccounts: [],
-					codexAccounts: [],
-					codexAccountSnapshots: [],
-					claudeAccountSnapshots: [
-						{
-							credentialId: null,
-							capturedAt,
-							attemptedAt: now - 60,
-							error: "claude_usage_login_expired",
-							windows: [
-								{ id: "seven_day", kind: "weekly", model: null, usedPercent: 88, resetsAt: now - 3600 },
-							],
-						},
-					],
+			<ProviderUsageDetail
+				provider="claude"
+				reports={{
+					u5: {
+						claude: provider(),
+						codex: provider(),
+						claudeAccounts: [],
+						codexAccounts: [],
+						codexAccountSnapshots: [],
+						claudeAccountSnapshots: [
+							{
+								credentialId: null,
+								capturedAt,
+								attemptedAt: now - 60,
+								error: "claude_usage_login_expired",
+								windows: [
+									{ id: "seven_day", kind: "weekly", model: null, usedPercent: 88, resetsAt: now - 3600 },
+								],
+							},
+						],
+					},
+					u24: null,
+					nowSec: now,
+					collector: "installed",
 				}}
-				u24={null}
-				nowSec={now}
-				collector="installed"
-				installing={false}
-				onInstall={vi.fn()}
+				install={{ installing: false, onInstall: vi.fn() }}
 			/>,
 		);
 		const at = (sec: number) => momentLabel(sec * 1000, Date.now());
