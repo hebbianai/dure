@@ -1,13 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	type AgentHostAsk,
 	readAgentHostBuilds,
 	readAgentHostBuildsAtPass,
 	readBackendHostBuilds,
 	resetAgentHostBuildReadsForTest,
 	useAgentHostBuildStore,
 } from "@/lib/agents/agentHostBuildRead";
-import { agentHostAsk, olderAgents } from "@/lib/agents/agentUpdate";
+import {
+	type AgentHostAsk,
+	agentHostAsk,
+	olderAgents,
+} from "@/lib/agents/agentUpdate";
 import type {
 	DureBackendRequester,
 	DureBackendResponse,
@@ -73,7 +76,10 @@ function backend(catalog: Record<string, unknown>[]) {
 	const request: DureBackendRequester = async (operation, body) => {
 		if (operation !== "sessions.list") throw new Error(operation);
 		bodies.push(body);
-		const asked = body.prioritized as { sessionId: string; workspaceId: string }[];
+		const asked = body.prioritized as {
+			sessionId: string;
+			workspaceId: string;
+		}[];
 		const first = asked.flatMap((one) =>
 			catalog.filter(
 				(entry) =>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	type AgentHostBuild,
 	afterRestart,
 	agentUpdateCounts,
 	automaticAgentUpdateStage,
@@ -9,7 +10,6 @@ import {
 	restingState,
 	updateOrder,
 } from "@/lib/agents/agentUpdate";
-import type { AgentHostBuild } from "@/lib/agents/agentHostBuildRead";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import {
@@ -304,10 +304,7 @@ describe("the run's order and count", () => {
 			"going",
 		);
 		expect(
-			automaticAgentUpdateStage([
-				forYou,
-				{ kind: "ready", scheduled: true },
-			]),
+			automaticAgentUpdateStage([forYou, { kind: "ready", scheduled: true }]),
 		).toBe("going");
 		expect(automaticAgentUpdateStage([{ kind: "updating" }, forYou])).toBe(
 			"going",

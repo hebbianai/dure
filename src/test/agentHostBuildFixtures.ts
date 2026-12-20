@@ -1,8 +1,6 @@
 // What Update agents last read of each agent's Host, set up for a test.
-import {
-	type AgentHostBuild,
-	useAgentHostBuildStore,
-} from "@/lib/agents/agentHostBuildRead";
+import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
+import type { AgentHostBuild } from "@/lib/agents/agentUpdate";
 import { hmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { Agent } from "@/types";
 

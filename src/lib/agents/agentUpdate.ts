@@ -12,12 +12,8 @@ import {
 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
-import type {
-	AgentHostAsk,
-	BackendHostReads,
-} from "@/lib/agents/agentHostBuildRead";
 import { isNewerVersion } from "@/lib/updates/version";
-import type { Agent } from "@/types";
+import type { Agent, HmuxManagedStopFenceV1 } from "@/types";
 
 // "Update agents" (#2694): a terminal agent's Host keeps the Dure build it
 // started with, so after an update the agents that were running keep the old
@@ -106,6 +102,38 @@ export interface AgentUpdateCandidate {
 	/** Its restart waits for its scheduled tasks, as the automatic run asks
 	 * (`scheduledWorkHolds`); a person's click carries them over instead. */
 	scheduledWorkHolds?: boolean;
+}
+
+/** One agent's session, as its backend is asked about it, with the Host
+ * generation the agent had then (its binding's stop fence, when it has one). */
+export interface AgentHostAsk {
+	agentId: string;
+	sessionId: string;
+	workspaceId: string;
+	stopFence?: HmuxManagedStopFenceV1;
+}
+
+/** What a backend's list said of one asked session:
+ * - `running`: a live Host on that Dure release;
+ * - `stopped`: probed, and no live Host runs it;
+ * - `unprobed`: not probed, or not in the answer: asked again at the next
+ *   watch pass;
+ * - `unreleased`: a live Host on a build that isn't a Dure release. */
+export type AgentHostBuild =
+	| { readonly kind: "running"; readonly release: string }
+	| { readonly kind: "stopped" }
+	| { readonly kind: "unprobed" }
+	| { readonly kind: "unreleased" };
+
+/** What one read said of one agent, with what it was asked about. */
+export type AgentHostRead = AgentHostAsk & { readonly build: AgentHostBuild };
+
+/** One backend's last answer, by agent. `readAgain`: its last read failed,
+ * and `agents` is from the one before, or it left an asked session
+ * unprobed. */
+export interface BackendHostReads {
+	readonly agents: Readonly<Record<string, AgentHostRead>>;
+	readonly readAgain: boolean;
 }
 
 /** The release a build id names: the id up to `+`. */
@@ -366,8 +394,7 @@ export function agentUpdateCounts(
 	return {
 		total: states.length,
 		updated: states.filter((state) => state.kind === "updated").length,
-		waiting:
-			states.filter((state) => state.kind === "waiting").length - forYou,
+		waiting: states.filter((state) => state.kind === "waiting").length - forYou,
 		waitingForYou: forYou,
 	};
 }

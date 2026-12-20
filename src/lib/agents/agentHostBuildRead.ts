@@ -15,7 +15,14 @@
 // pass after a read that failed or left an asked session unprobed. A failed
 // read keeps the last answer.
 import { create } from "zustand";
-import { agentHostAsk, buildRelease } from "@/lib/agents/agentUpdate";
+import {
+	type AgentHostAsk,
+	type AgentHostBuild,
+	type AgentHostRead,
+	agentHostAsk,
+	type BackendHostReads,
+	buildRelease,
+} from "@/lib/agents/agentUpdate";
 import { t } from "@/lib/i18n";
 import {
 	createDureBackendRequester,
@@ -25,7 +32,6 @@ import {
 import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
 import { asRecord } from "@/lib/payloadGuards";
 import { useStore } from "@/store";
-import type { HmuxManagedStopFenceV1 } from "@/types";
 import {
 	MAX_SESSIONS_LIST_ITEMS,
 	parseSessionsListResult,
@@ -35,38 +41,6 @@ import {
 /** How long a backend may probe Hosts for one list: the asked sessions come
  * first, and one it had no time for comes back unprobed. */
 const PROBE_BUDGET_MS = 5_000;
-
-/** One agent's session, as its backend is asked about it, with the Host
- * generation the agent had then (its binding's stop fence, when it has one). */
-export interface AgentHostAsk {
-	agentId: string;
-	sessionId: string;
-	workspaceId: string;
-	stopFence?: HmuxManagedStopFenceV1;
-}
-
-/** What a backend's list said of one asked session:
- * - `running`: a live Host on that Dure release;
- * - `stopped`: probed, and no live Host runs it;
- * - `unprobed`: not probed, or not in the answer: asked again at the next
- *   watch pass;
- * - `unreleased`: a live Host on a build that isn't a Dure release. */
-export type AgentHostBuild =
-	| { readonly kind: "running"; readonly release: string }
-	| { readonly kind: "stopped" }
-	| { readonly kind: "unprobed" }
-	| { readonly kind: "unreleased" };
-
-/** What one read said of one agent, with what it was asked about. */
-type AgentHostRead = AgentHostAsk & { readonly build: AgentHostBuild };
-
-/** One backend's last answer, by agent. `readAgain`: its last read failed,
- * and `agents` is from the one before, or it left an asked session
- * unprobed. */
-export interface BackendHostReads {
-	readonly agents: Readonly<Record<string, AgentHostRead>>;
-	readonly readAgain: boolean;
-}
 
 /** Each backend's last answer, by backend profile. */
 export const useAgentHostBuildStore = create<{
@@ -110,9 +84,15 @@ export async function readBackendHostBuilds(
 	asked: readonly AgentHostAsk[],
 	request: DureBackendRequester,
 ): Promise<Record<string, AgentHostRead>> {
-	const sessions = new Map<string, { sessionId: string; workspaceId: string }>();
+	const sessions = new Map<
+		string,
+		{ sessionId: string; workspaceId: string }
+	>();
 	for (const { sessionId, workspaceId } of asked) {
-		sessions.set(sessionKey(workspaceId, sessionId), { sessionId, workspaceId });
+		sessions.set(sessionKey(workspaceId, sessionId), {
+			sessionId,
+			workspaceId,
+		});
 	}
 	const listed = new Map<string, AgentHostBuild>();
 	const unique = [...sessions.entries()];
@@ -144,7 +124,8 @@ export async function readBackendHostBuilds(
 			ask.agentId,
 			{
 				...ask,
-				build: listed.get(sessionKey(ask.workspaceId, ask.sessionId)) ?? UNPROBED,
+				build:
+					listed.get(sessionKey(ask.workspaceId, ask.sessionId)) ?? UNPROBED,
 			},
 		]),
 	);
@@ -213,7 +194,8 @@ export function readAgentHostBuilds(
 		})
 		.finally(() => {
 			reading.delete(profileId);
-			if (readAfter.delete(profileId)) void readAgentHostBuilds(profileId, request);
+			if (readAfter.delete(profileId))
+				void readAgentHostBuilds(profileId, request);
 		});
 	reading.set(profileId, read);
 	return read;
