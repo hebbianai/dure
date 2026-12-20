@@ -222,6 +222,7 @@ function WorkNativeTranscript({
 		terminalEpoch: record.terminalEpoch,
 		turnCompletedCount: live?.runtime.turnCompletedCount,
 		working: live?.working ?? false,
+		busy: live?.runtime.activity === "working",
 		// Only a running session has a sent prompt still to show.
 		pending: live ? livePending : undefined,
 	});

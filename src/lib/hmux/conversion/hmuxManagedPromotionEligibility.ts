@@ -22,6 +22,11 @@ export interface HmuxManagedPromotionCandidate {
   readonly workspaceId?: string;
   readonly provider?: Provider | null;
   readonly displayState?: AgentDisplayState;
+  /** The Host says the provider works (its `activity`): a turn runs, or work
+   * a turn left runs or is scheduled (a shell, a subagent, a timed prompt).
+   * The display state reads the latter as waiting, and converting would stop
+   * that work with the provider. */
+  readonly busy?: boolean;
   readonly cwd?: string;
 }
 
@@ -58,7 +63,7 @@ export function hmuxManagedPromotionAvailability(
   ) {
     return "hidden";
   }
-  if (candidate.displayState === "working") return "working";
+  if (candidate.busy || candidate.displayState === "working") return "working";
   // Converting stops the provider, so a question, an approval, a sign-in,
   // a terminal dialog or an error it waits on would be lost with it.
   if (waitsForPerson(candidate.displayState)) return "attention_required";

@@ -16,12 +16,12 @@ import type { NativeAgentTranscriptSource } from "../../../cli/lib/agent-transcr
  * with older history loading on request. The window's read for the
  * conversation's owner (`nativeTranscriptReads`) is read whole when the
  * refresh cursor moves (a new conversation or terminal generation, a turn
- * the Host completed, work starting or stopping). While the Agent works and
- * the view is on screen (its pane is the shown tab of an active Space, and
- * the window is not hidden) it also follows what the provider writes: each
- * change the desktop reports on the transcript's file reads what was
- * appended. Neither runs on a timer. `page` is undefined before the first
- * read and null when the transcript cannot be projected. */
+ * the Host completed, work starting or stopping). While the Host says the
+ * provider works and the view is on screen (its pane is the shown tab of an
+ * active Space, and the window is not hidden) it also follows what the
+ * provider writes: each change the desktop reports on the transcript's file
+ * reads what was appended. Neither runs on a timer. `page` is undefined
+ * before the first read and null when the transcript cannot be projected. */
 export function useNativeAgentTranscriptPage({
 	source,
 	ownerKey,
@@ -29,6 +29,7 @@ export function useNativeAgentTranscriptPage({
 	terminalEpoch,
 	turnCompletedCount,
 	working,
+	busy,
 	shown = true,
 	pending,
 }: {
@@ -40,7 +41,13 @@ export function useNativeAgentTranscriptPage({
 	/** Absent for an ended conversation whose record names no generation. */
 	terminalEpoch: string | undefined;
 	turnCompletedCount: string | undefined;
+	/** The agent's turn runs: the page shows it responding. */
 	working: boolean;
+	/** The Host says the provider works (its `activity`): its turn, or work
+	 * that turn left. The transcript can still grow then without a turn the
+	 * Host sees start: Claude Code runs a queued message as a turn of its own
+	 * with no start report, and that turn may end with work still left. */
+	busy: boolean;
 	/** The surface is the shown one where it lives (a pane's visible tab). */
 	shown?: boolean;
 	/** The sent prompts the transcript has not shown yet, in order. */
@@ -65,7 +72,7 @@ export function useNativeAgentTranscriptPage({
 	}, [ownerKey, provider, conversationId, cursor, turnCompletedCount]);
 
 	const visible = useWorkspaceVisible();
-	const following = working && shown && visible;
+	const following = (working || busy) && shown && visible;
 	useEffect(() => {
 		if (!following) return;
 		return nativeTranscriptReads.follow(ownerKey, { provider, conversationId });
