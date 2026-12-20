@@ -80,6 +80,7 @@ export async function codexTurnSettingsProblems(executable, root, answerMs = ANS
         recorded: rolloutTurnSettings(server.codexHome, threadId),
       };
     };
+    let notifies = false;
     for (const [what, settings] of [["The Chat's first turn", STARTED], ["A turn after a pick of another model and effort", PICKED]]) {
       const ran = await turn(settings);
       if (ran.refused) {
@@ -89,11 +90,15 @@ export async function codexTurnSettingsProblems(executable, root, answerMs = ANS
       const wrong = ran.asked.find((request) => !same(request, settings));
       if (ran.asked.length === 0) problems.push(`${what} asked the model nothing`);
       else if (wrong) problems.push(`${what} asked the model for ${named(wrong)}, not the ${named(settings)} it named`);
-      // Where Codex sends it, Dure confirms the pick by it before the turn's end.
+      // Where Codex sends it, Dure confirms the pick by it before the turn's end. A Codex that sent it for the
+      // Chat's first turn sends it for every change after it, or Dure would wait for the turn's end to confirm.
       const confirmed = ran.confirmed.at(-1);
       if (confirmed && !same(confirmed, settings)) {
         problems.push(`${what} was confirmed by thread/settings/updated as ${named(confirmed)}, not ${named(settings)}`);
+      } else if (!confirmed && notifies) {
+        problems.push(`${what} was not confirmed by thread/settings/updated, which Codex sent for the turn before it`);
       }
+      notifies ||= confirmed !== undefined;
       if (!ran.recorded) problems.push(`${what} left no turn_context in Codex's rollout, by which Dure confirms a pick`);
       else if (!same(ran.recorded, settings)) {
         problems.push(`${what} is recorded in Codex's rollout as ${named(ran.recorded)}, not ${named(settings)}`);

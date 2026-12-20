@@ -8,8 +8,8 @@ const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 /** A stand-in for Codex's app-server. Each turn runs at what its `turn/start` names, unless `obeys` is false, when it
- * runs at the thread's model alone. It confirms the turn by `thread/settings/updated` (`confirms`: "match", "wrong" or
- * "never") and records it in its rollout unless `records` is false. With `writesConfig` a turn's model lands in the
+ * runs at the thread's model alone. It confirms the turn by `thread/settings/updated` (`confirms`: "match", "wrong",
+ * "first" for the first turn alone, or "never") and records it in its rollout unless `records` is false. With `writesConfig` a turn's model lands in the
  * account's config.toml. */
 function standInCodex({ obeys = true, confirms = "match", records = true, writesConfig = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-codex-turn-settings-"));
@@ -29,7 +29,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   if (${obeys}) current = { model: params.model ?? current.model, effort: params.effort ?? current.effort };
   const turn = { id: "turn-" + (turns += 1) };
   send({ id, result: { turn } });
-  if (${JSON.stringify(confirms)} !== "never") send({ method: "thread/settings/updated", params: { threadId: "thread-1", threadSettings: ${JSON.stringify(confirms)} === "wrong" ? { model: "gpt-other", effort: "minimal" } : current } });
+  if (${JSON.stringify(confirms)} !== "never" && (${JSON.stringify(confirms)} !== "first" || turns === 1)) send({ method: "thread/settings/updated", params: { threadId: "thread-1", threadSettings: ${JSON.stringify(confirms)} === "wrong" ? { model: "gpt-other", effort: "minimal" } : current } });
   if (${records}) { fs.mkdirSync(path.dirname(rollout), { recursive: true }); fs.appendFileSync(rollout, JSON.stringify({ type: "turn_context", payload: current }) + "\\n"); }
   if (${writesConfig}) fs.appendFileSync(config, "model = " + JSON.stringify(current.model) + "\\n");
   const port = /127\\.0\\.0\\.1:(\\d+)/.exec(fs.readFileSync(config, "utf8"))[1];
@@ -71,6 +71,13 @@ describe("the check of a real Codex's turn settings (#2718)", () => {
     expect(await codexTurnSettingsProblems(executable, root)).toEqual([
       "The Chat's first turn was confirmed by thread/settings/updated as gpt-other at minimal, not gpt-5.5 at low",
       "A turn after a pick of another model and effort was confirmed by thread/settings/updated as gpt-other at minimal, not gpt-5.4 at high",
+    ]);
+  });
+
+  it("fails a Codex that stops confirming a pick by thread/settings/updated", async () => {
+    const { executable, root } = standInCodex({ confirms: "first" });
+    expect(await codexTurnSettingsProblems(executable, root)).toEqual([
+      "A turn after a pick of another model and effort was not confirmed by thread/settings/updated, which Codex sent for the turn before it",
     ]);
   });
 
