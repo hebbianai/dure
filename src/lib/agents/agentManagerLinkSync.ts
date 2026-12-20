@@ -4,47 +4,36 @@
 // forest reads the copy. The main window asks each backend once per app
 // session about the Agents it runs, and again about the Agents the backend
 // announces a new choice for, so a choice made from the CLI or while the app
-// was closed reaches the Work view. Nothing here reads names or messages,
-// and an Agent its backend records nothing for stays as it is.
+// was closed reaches the Work view. Nothing here reads names or messages.
 //
-// An Agent on a remote backend that an agent of this computer started there
-// (#1799) has that agent as its Run parent by this computer's own record
-// (`client_link.runs`), never by the remote's word: it is read with every ask
-// of that backend and recorded first, so the Work view keeps the Run under
-// its parent also while that backend can't be reached, and it stands over
-// any parent the remote reports. An Agent counts as answered only once that
-// record was read too.
-//
-// A choice this client recorded before backends kept them is handed to the
-// backend once, the first time it answers that it has none; a choice the
-// backend refuses (it no longer knows the Agent or its manager, or the
-// choice would close a loop) is dropped here too.
+// Which agent of this computer an Agent on a server is under, by a Run it
+// started there (#1799) or a person's choice (#2823), only this computer's
+// backend knows. So it is asked about those Agents beside the server, and the
+// two answers make one link (serverAgentManagerLink): an Agent stays in its
+// place also while its server can't be reached, and nothing a server says
+// moves it.
 import {
 	type AgentChangeListener,
 	agentManagerBackendProfileId,
 	watchAgentChanges,
 } from "@/lib/agents/agentChangeWatch";
-import type { AgentRunParentV1 } from "@/lib/agents/agentRunParent";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import {
 	type AgentManagerLinkV1,
-	withoutAgentManagerChoices,
+	serverAgentManagerLink,
+	withManagerChoice,
 	withReportedAgentManagerLinks,
 } from "@/lib/agents/relations/agentManagerLink";
 import {
 	AGENT_MANAGER_BATCH,
 	type AgentManagerLinksReadV1,
-	chooseAgentManager,
+	type AgentManagerSource,
+	agentManagerSourceHere,
+	agentManagerSources,
+	agentManagerUnsupported,
 	readAgentManagerLinks,
 	subscribeDureAgentManagerChanges,
 } from "@/lib/ipc/dureAgentManager";
-import { agentRunParentsUnsupported } from "@/lib/ipc/dureAgentRunParents";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
-import {
-	clientLinkRunsUnsupported,
-	type RecordedRunV1,
-	readRecordedRuns,
-} from "@/lib/ipc/dureClientLinkRuns";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -59,23 +48,10 @@ export interface AgentManagerLinkSyncDependencies {
 	/** Called when the Agent list changes. */
 	subscribe(listener: () => void): () => void;
 	read(
-		backendProfileId: string,
+		source: AgentManagerSource,
 		agentIds: readonly string[],
 	): Promise<AgentManagerLinksReadV1>;
-	/** The Runs this computer recorded starting on remote backends whose
-	 * child is one of these Agents. */
-	readRecordedRuns(
-		agentIds: readonly string[],
-	): Promise<readonly RecordedRunV1[]>;
 	record(reported: ReadonlyMap<string, AgentManagerLinkV1>): void;
-	/** Hands choices this client recorded to their backend. */
-	choose(
-		backendProfileId: string,
-		agentIds: readonly string[],
-		choice: AgentManagerChoiceV1,
-	): Promise<void>;
-	/** Drops the choices their backend refused to hold. */
-	forget(agentIds: ReadonlySet<string>): void;
 	/** Follows each backend's manager changes; returns the stop. */
 	watch(listener: AgentChangeListener): () => void;
 	now(): number;
@@ -92,19 +68,10 @@ const defaultDependencies: AgentManagerLinkSyncDependencies = {
 		useStore.subscribe((state, previous) => {
 			if (state.agents !== previous.agents) listener();
 		}),
-	read: (backendProfileId, agentIds) =>
-		readAgentManagerLinks(backendProfileId, agentIds),
-	readRecordedRuns: (agentIds) => readRecordedRuns(agentIds),
+	read: (source, agentIds) => readAgentManagerLinks(source, agentIds),
 	record: (reported) =>
 		useStore.setState((state) => {
 			const agents = withReportedAgentManagerLinks(state.agents, reported);
-			return agents === state.agents ? state : { agents: [...agents] };
-		}),
-	choose: (backendProfileId, agentIds, choice) =>
-		chooseAgentManager(backendProfileId, agentIds, choice),
-	forget: (agentIds) =>
-		useStore.setState((state) => {
-			const agents = withoutAgentManagerChoices(state.agents, agentIds);
 			return agents === state.agents ? state : { agents: [...agents] };
 		}),
 	watch: (listener) =>
@@ -114,54 +81,29 @@ const defaultDependencies: AgentManagerLinkSyncDependencies = {
 	clearInterval: (timer) => clearInterval(timer),
 };
 
-/** Releases a hold: with each Agent's earlier choice when its backend
- * refused the move, with nothing when it recorded it. */
-export type AgentManagerChoiceRelease = (
-	refused?: ReadonlyMap<string, AgentManagerChoiceV1 | undefined>,
-) => void;
+/** Holds a move over every answer about these Agents. Its release, once the
+ * backends recorded or refused the move, has them asked what they keep now. */
+type HoldAgentManagerChoices = (
+	agentIds: readonly string[],
+	choice: AgentManagerChoiceV1,
+) => () => void;
 
 /** The installed sync's hold on moves in flight; none in a window that runs
  * no sync. */
-let holdChoices:
-	| ((
-			profileId: string,
-			agentIds: readonly string[],
-			choice: AgentManagerChoiceV1,
-	  ) => AgentManagerChoiceRelease)
-	| undefined;
+let holdChoices: HoldAgentManagerChoices | undefined;
 
 /** Tells the installed sync, before this window shows a move, which choice it
- * asked these Agents' backend to record, so neither the answers it holds nor
- * a read already on its way puts them back while the backend decides. */
-export function holdAgentManagerChoices(
-	profileId: string,
-	agentIds: readonly string[],
-	choice: AgentManagerChoiceV1,
-): AgentManagerChoiceRelease {
-	return holdChoices?.(profileId, agentIds, choice) ?? (() => undefined);
+ * asked to have recorded of these Agents, so neither the answers it holds nor
+ * a read already on its way puts them back meanwhile. */
+export const holdAgentManagerChoices: HoldAgentManagerChoices = (...move) =>
+	holdChoices?.(...move) ?? (() => undefined);
+
+function sourceKey({ profileId, serverProfileId }: AgentManagerSource): string {
+	return serverProfileId ? `${profileId}\u0000${serverProfileId}` : profileId;
 }
 
-function withChoice(
-	link: AgentManagerLinkV1 | undefined,
-	managerChoice: AgentManagerChoiceV1 | undefined,
-): AgentManagerLinkV1 | undefined {
-	const { managerChoice: _replaced, ...facts } = link ?? {};
-	const next = managerChoice ? { ...facts, managerChoice } : facts;
-	return Object.keys(next).length > 0 ? next : undefined;
-}
-
-function answerKey(profileId: string, agentId: string): string {
-	return `${profileId}\u0000${agentId}`;
-}
-
-/** The backend refused the request itself, so asking again only fails the
- * same way. */
-function refused(error: unknown): boolean {
-	return (
-		error instanceof DureBackendRequestError &&
-		error.failure.kind === "operation" &&
-		error.failure.disposition === "terminal"
-	);
+function answerKey(source: AgentManagerSource, agentId: string): string {
+	return `${sourceKey(source)}\u0000${agentId}`;
 }
 
 /** An Agent whose read failed, and when it may be asked again. */
@@ -170,13 +112,13 @@ interface Failure {
 	readonly dueAt: number;
 }
 
-/** Records each Agent's manager link from its backend. A new Agent is asked
- * as soon as the list changes, and an Agent its backend announces a change
- * for is asked again; one whose read failed waits for the backstop, with
- * backoff, so a failing backend is not asked again on every list change. An
- * answer stays held for the app session: when a later write of the Agent
- * list drops it, as a rehydration from storage written before the answer
- * can, it is recorded again without asking. */
+/** Records each Agent's manager link from the backends that hold its facts. A
+ * new Agent is asked about as soon as the list changes, and one a backend
+ * announces a change for is asked about again; one whose read failed waits
+ * for the backstop, with backoff, so a failing backend is not asked again on
+ * every list change. An answer stays held for the app session: when a later
+ * write of the Agent list drops it, as a rehydration from storage written
+ * before the answer can, it is recorded again without asking. */
 export function installAgentManagerLinkSync(
 	deps: AgentManagerLinkSyncDependencies = defaultDependencies,
 ): () => void {
@@ -184,29 +126,18 @@ export function installAgentManagerLinkSync(
 	let syncing = false;
 	let again = false;
 	let retryAgain = false;
-	/** Each answered Agent's link, undefined when its backend records none. */
+	/** Each answered Agent's link by answer key, undefined when that backend
+	 * says nothing of it. */
 	const answered = new Map<string, AgentManagerLinkV1 | undefined>();
 	const failed = new Map<string, Failure>();
+	/** The sources a backend predates, until it is another one. */
 	const unsupported = new Set<string>();
-	/** This computer's backend records no Runs on remote backends. */
-	let recordsUnsupported = false;
-	/** Each Agent's Run parent as this computer recorded starting it on a
-	 * remote backend, by answer key. */
-	const recorded = new Map<string, AgentRunParentV1>();
-	/** `link` with this computer's recorded parent over the remote's. */
-	const withRecorded = (key: string, link: AgentManagerLinkV1 | undefined) => {
-		const runParent = recorded.get(key);
-		return runParent ? { ...link, runParent } : link;
-	};
-	/** Agents whose choice this client already handed to their backend. */
-	const handedOver = new Set<string>();
-	/** Each Agent's choice a move from this window is waiting on its backend
-	 * for; every answer about it carries this choice until then. */
+	/** Each Agent's choice a move from this window waits for, over every
+	 * answer about it until then. */
 	const held = new Map<string, AgentManagerChoiceV1>();
-	const withHeld = (key: string, link: AgentManagerLinkV1 | undefined) => {
-		const choice = held.get(key);
-		return choice ? withChoice(link, choice) : link;
-	};
+	/** The answer keys to ask again whose read may still be on its way: what
+	 * that one answers is from before. */
+	const overtaken = new Set<string>();
 
 	const fail = (key: string) => {
 		const attempts = (failed.get(key)?.attempts ?? 0) + 1;
@@ -214,186 +145,109 @@ export function installAgentManagerLinkSync(
 		failed.set(key, { attempts, dueAt: deps.now() + wait });
 	};
 
-	/** The Agents to ask now, by the backend to ask. */
+	/** The Agents to ask about now, by whom to ask. */
 	const pending = (retryDue: boolean) => {
 		const now = deps.now();
-		const byBackend = new Map<string, string[]>();
+		const asks = new Map<
+			string,
+			{ source: AgentManagerSource; agentIds: string[] }
+		>();
 		for (const agent of deps.readAgents()) {
 			const profileId = agentManagerBackendProfileId(agent);
-			if (!profileId || unsupported.has(profileId)) continue;
-			const key = answerKey(profileId, agent.id);
-			const failure = failed.get(key);
-			if (
-				answered.has(key) ||
-				(failure && !(retryDue && failure.dueAt <= now))
-			) {
-				continue;
-			}
-			const ids = byBackend.get(profileId);
-			if (ids) ids.push(agent.id);
-			else byBackend.set(profileId, [agent.id]);
-		}
-		return byBackend;
-	};
-
-	/** Hands each choice this client recorded, which its backend just said
-	 * it has none of, to that backend, once per app session. */
-	const handOver = async (profileId: string, agentIds: readonly string[]) => {
-		const byChoice = new Map<
-			string,
-			{ choice: AgentManagerChoiceV1; agentIds: string[] }
-		>();
-		const asked = new Set(agentIds);
-		for (const agent of deps.readAgents()) {
-			const key = answerKey(profileId, agent.id);
-			if (!asked.has(agent.id) || !agent.managerChoice || handedOver.has(key))
-				continue;
-			handedOver.add(key);
-			const choiceKey = JSON.stringify(agent.managerChoice);
-			const group = byChoice.get(choiceKey);
-			if (group) group.agentIds.push(agent.id);
-			else
-				byChoice.set(choiceKey, {
-					choice: agent.managerChoice,
-					agentIds: [agent.id],
-				});
-		}
-		for (const { choice, agentIds: group } of byChoice.values()) {
-			try {
-				await deps.choose(profileId, group, choice);
-			} catch (error) {
-				// A refused choice never shows here again; any other failure
-				// is handed over again next app session.
-				if (refused(error) && !disposed) deps.forget(new Set(group));
+			if (!profileId) continue;
+			for (const source of agentManagerSources(profileId)) {
+				const group = sourceKey(source);
+				const key = answerKey(source, agent.id);
+				const failure = failed.get(key);
+				if (
+					unsupported.has(group) ||
+					answered.has(key) ||
+					(failure && !(retryDue && failure.dueAt <= now))
+				) {
+					continue;
+				}
+				const ask = asks.get(group);
+				if (ask) ask.agentIds.push(agent.id);
+				else asks.set(group, { source, agentIds: [agent.id] });
 			}
 		}
+		return [...asks.values()];
 	};
 
-	/** Reads, and records as their Run parent, the agent of this computer
-	 * that started each of these Agents on the remote backend `profileId`
-	 * reaches, as this computer recorded it. False when the read failed for
-	 * now: those Agents are asked again. */
-	const recordRecordedRuns = async (
-		profileId: string,
-		agentIds: readonly string[],
-	): Promise<boolean> => {
-		if (recordsUnsupported || profileId === "local") return true;
-		let runs: readonly RecordedRunV1[];
-		try {
-			runs = await deps.readRecordedRuns(agentIds);
-		} catch (error) {
-			if (!clientLinkRunsUnsupported(error)) return false;
-			recordsUnsupported = true;
-			return true;
-		}
-		if (disposed) return true;
+	/** Records what the answers say now, wherever the Agent list says
+	 * otherwise: what just arrived, and what a later write of the list lost. A
+	 * move in flight stands over both. */
+	const record = () => {
+		const agents = deps.readAgents();
+		const profiles = new Map(
+			agents.map((agent) => [agent.id, agentManagerBackendProfileId(agent)]),
+		);
 		const links = new Map<string, AgentManagerLinkV1>();
-		for (const run of runs) {
-			if (run.profileId !== profileId) continue;
-			const runParent = { agentId: run.parentAgentId };
-			recorded.set(answerKey(profileId, run.childAgentId), runParent);
-			links.set(run.childAgentId, { runParent });
+		for (const agent of agents) {
+			const profileId = profiles.get(agent.id);
+			if (!profileId) continue;
+			const answerOf = (source: AgentManagerSource) =>
+				answered.get(answerKey(source, agent.id));
+			const link =
+				profileId === "local"
+					? answerOf({ profileId })
+					: serverAgentManagerLink(
+							agent,
+							answerOf({ profileId }),
+							answerOf(agentManagerSourceHere(profileId)),
+							(managerId) => profiles.get(managerId) === "local",
+						);
+			const choice = held.get(agent.id);
+			const current = choice ? withManagerChoice(link ?? {}, choice) : link;
+			if (current) links.set(agent.id, current);
 		}
-		if (links.size > 0) deps.record(links);
-		return true;
+		if (withReportedAgentManagerLinks(agents, links) !== agents) {
+			deps.record(links);
+		}
 	};
 
-	const ask = async (profileId: string, agentIds: readonly string[]) => {
+	const ask = async (
+		source: AgentManagerSource,
+		agentIds: readonly string[],
+	) => {
 		for (
 			let offset = 0;
 			offset < agentIds.length && !disposed;
 			offset += AGENT_MANAGER_BATCH
 		) {
 			const batch = agentIds.slice(offset, offset + AGENT_MANAGER_BATCH);
-			const recordsRead = await recordRecordedRuns(profileId, batch);
-			if (disposed) return;
+			for (const agentId of batch) overtaken.delete(answerKey(source, agentId));
 			let read: AgentManagerLinksReadV1;
 			try {
-				read = await deps.read(profileId, batch);
+				read = await deps.read(source, batch);
 			} catch (error) {
-				// A backend that predates even the Run parent read is not asked
-				// again this app session; any other failure waits for its retry,
-				// and the next batch is still asked.
-				if (agentRunParentsUnsupported(error)) {
-					unsupported.add(profileId);
+				// A backend that predates the read is not asked again until
+				// another one answers there; any other failure waits for its
+				// retry, and the next batch is still asked.
+				if (agentManagerUnsupported(error)) {
+					unsupported.add(sourceKey(source));
 					return;
 				}
-				for (const agentId of batch) fail(answerKey(profileId, agentId));
-				continue;
+				read = { links: new Map(), unread: new Set(batch) };
 			}
 			if (disposed) return;
-			const links = new Map<string, AgentManagerLinkV1>();
-			for (const [agentId, link] of read.links) {
-				const key = answerKey(profileId, agentId);
-				const current = withRecorded(key, withHeld(key, link));
-				if (current) links.set(agentId, current);
-			}
-			deps.record(links);
-			const unchosen: string[] = [];
 			for (const agentId of batch) {
-				const key = answerKey(profileId, agentId);
-				if (read.unread.has(agentId) || !recordsRead) {
+				const key = answerKey(source, agentId);
+				if (overtaken.has(key)) continue;
+				if (read.unread.has(agentId)) {
 					fail(key);
 					continue;
 				}
-				answered.set(
-					key,
-					withRecorded(key, withHeld(key, read.links.get(agentId))),
-				);
+				answered.set(key, read.links.get(agentId));
 				failed.delete(key);
-				if (
-					read.choices &&
-					!held.has(key) &&
-					!read.links.get(agentId)?.managerChoice
-				) {
-					unchosen.push(agentId);
-				}
 			}
-			if (unchosen.length > 0) await handOver(profileId, unchosen);
+			record();
 		}
 	};
-
-	/** Answers the Agent list no longer records, recorded again; a move in
-	 * flight is the answer it holds. */
-	const restore = () => {
-		const agents = deps.readAgents();
-		const lost = new Map<string, AgentManagerLinkV1>();
-		for (const agent of agents) {
-			const profileId = agentManagerBackendProfileId(agent);
-			if (!profileId) continue;
-			const link = answered.get(answerKey(profileId, agent.id));
-			if (link) lost.set(agent.id, link);
-		}
-		if (withReportedAgentManagerLinks(agents, lost) !== agents) {
-			deps.record(lost);
-		}
-	};
-
-	holdChoices = (profileId, agentIds, choice) => {
-		const keys = agentIds.map((agentId) => answerKey(profileId, agentId));
-		for (const key of keys) {
-			held.set(key, choice);
-			if (answered.has(key))
-				answered.set(key, withChoice(answered.get(key), choice));
-		}
-		return (refused) => {
-			keys.forEach((key, index) => {
-				if (held.get(key) !== choice) return;
-				held.delete(key);
-				if (refused && answered.has(key)) {
-					answered.set(
-						key,
-						withChoice(answered.get(key), refused.get(agentIds[index])),
-					);
-				}
-			});
-		};
-	};
-	const ownHold = holdChoices;
 
 	const sync = async (retryDue: boolean) => {
 		if (disposed) return;
-		restore();
+		record();
 		if (syncing) {
 			again = true;
 			retryAgain ||= retryDue;
@@ -406,9 +260,7 @@ export function installAgentManagerLinkSync(
 				again = false;
 				retryAgain = false;
 				await Promise.all(
-					[...pending(retry)].map(([profileId, agentIds]) =>
-						ask(profileId, agentIds),
-					),
+					pending(retry).map(({ source, agentIds }) => ask(source, agentIds)),
 				);
 				retry = retryAgain;
 			} while (again && !disposed);
@@ -417,21 +269,39 @@ export function installAgentManagerLinkSync(
 		}
 	};
 
-	/** A backend announced new choices: its answers about them, or about
-	 * every Agent it runs, are asked again. */
-	const changed: AgentChangeListener = (profileId, agentIds) => {
+	/** Asks again about these Agents, or about all, whoever answered or only
+	 * `by`. With all of them, `by` may be another backend than before. */
+	const askAgain = (agentIds?: readonly string[], by?: string) => {
 		const named = agentIds && new Set(agentIds);
 		for (const agent of deps.readAgents()) {
-			if (named && !named.has(agent.id)) continue;
-			const key = answerKey(profileId, agent.id);
-			answered.delete(key);
-			failed.delete(key);
+			const runsOn = agentManagerBackendProfileId(agent);
+			if (!runsOn || (named && !named.has(agent.id))) continue;
+			for (const source of agentManagerSources(runsOn)) {
+				if (by && source.profileId !== by) continue;
+				const key = answerKey(source, agent.id);
+				answered.delete(key);
+				failed.delete(key);
+				overtaken.add(key);
+				if (!named) unsupported.delete(sourceKey(source));
+			}
 		}
 		void sync(false);
 	};
 
+	const ownHold: HoldAgentManagerChoices = (agentIds, choice) => {
+		for (const agentId of agentIds) held.set(agentId, choice);
+		return () => {
+			const ended = agentIds.filter((id) => held.get(id) === choice);
+			for (const agentId of ended) held.delete(agentId);
+			askAgain(ended);
+		};
+	};
+	holdChoices = ownHold;
+
 	const unsubscribe = deps.subscribe(() => void sync(false));
-	const stopWatching = deps.watch(changed);
+	const stopWatching = deps.watch((profileId, agentIds) =>
+		askAgain(agentIds, profileId),
+	);
 	const timer = deps.setInterval(() => void sync(true), RETRY_TICK_MS);
 	void sync(false);
 

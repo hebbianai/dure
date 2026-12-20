@@ -248,8 +248,6 @@ export function ChatComposer({
 		setAttachments,
 		scope: disabled || replacementInFlight || draftMoving || !authority ? null : `${authority}:${draftEpoch}`,
 		unavailable: attachmentTarget.kind === "unavailable" ? t("agents.chat.attachmentUnavailable") : undefined,
-		imageName: (ext, index) => `pasted-${session.page?.finalCursor.sequence ?? 0}-${index + 1}.${ext}`,
-		onText: (text) => setDraft((current) => current + text),
 		onError: (message) => setAttachmentError({ message }),
 		onAttach: () => setAttachmentError(null),
 		onReadyToSubmit: () => { void submit(); },

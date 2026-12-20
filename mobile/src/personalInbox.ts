@@ -9,7 +9,7 @@
  */
 
 import { readHostAnswer } from "@/lib/team/client/contract";
-import type { TeamRecentRow } from "@/lib/team/client/recentAnswer";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { RecentSource } from "@/lib/team/recentConversations";
 import type { HubSessions } from "./allSessions";
 import { createHubWatch, type HubWatch, rewatchDelay } from "./hubWatch";
@@ -32,7 +32,7 @@ interface Entry {
 	/** Reads that failed in a row. */
 	failures: number;
 	kept?: Kept;
-	rows: readonly TeamRecentRow[];
+	rows: readonly TeamRecentConversation[];
 	readonly watch: HubWatch;
 	reading: boolean;
 	/** Something was said while a read was out. */
@@ -60,7 +60,7 @@ export interface PersonalInbox {
 	dispose(): void;
 }
 
-function readRows(answer: unknown): readonly TeamRecentRow[] | undefined {
+function readRows(answer: unknown): readonly TeamRecentConversation[] | undefined {
 	const read = readHostAnswer(answer, () => "agent");
 	return "answer" in read && read.answer === "recent" ? read.items : undefined;
 }

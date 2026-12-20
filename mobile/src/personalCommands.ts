@@ -6,7 +6,7 @@
  */
 
 import type { TeamQuery, TeamRefused } from "@/lib/team/client/contract";
-import type { HostDocument } from "@/lib/team/client/wireReaders";
+import type { Document } from "@/lib/team/client/wireReaders";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { OWN_BOX } from "./hostListing";
 import { invoke } from "./invokeCommand";
@@ -50,7 +50,7 @@ export const personalCommands = {
 /** What `read` makes of the computer's document, or why there is none. */
 export function readPersonal<T>(
 	outcome: PersonalOutcome,
-	read: (document: HostDocument) => T | TeamRefused,
+	read: (document: Document) => T | TeamRefused,
 ): T | TeamRefused {
 	if ("failed" in outcome) return { refused: { reason: `computer.${outcome.failed}` } };
 	return readHostDocument(outcome.result, read);

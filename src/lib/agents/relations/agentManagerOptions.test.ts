@@ -138,6 +138,39 @@ describe("agentManagerCandidates", () => {
 		expect([...mixed.likely, ...mixed.rest]).toEqual([]);
 	});
 
+	it("offers a server's agents this computer's in the same repository too, never the other way", () => {
+		const copies = [
+			{ id: "here-idle", projectId: "dure-here", on: "local" },
+			{ id: "here-lead", projectId: "dure-here", on: "local" },
+			{ id: "here-other", projectId: "catchtype", on: "local" },
+			{ id: "there", projectId: "dure-there", on: "build-box" },
+			{ id: "there-too", projectId: "dure-there", on: "build-box" },
+			{ id: "elsewhere", projectId: "dure-elsewhere", on: "gpu-box" },
+			{ id: "unbacked", projectId: "dure-here", on: undefined },
+		];
+		const offered = (id: string) => {
+			const options = agentManagerCandidates(
+				[id],
+				copies,
+				buildAgentRelations(
+					copies.map((agent) => agent.id),
+					[],
+				),
+				{ "here-lead": "working" },
+				(agent) => agent.on,
+				(projectId) => projectId.split("-")[0],
+			);
+			return [ids([...options.likely, ...options.rest]), ids(options.here)];
+		};
+		expect(offered("there")).toEqual([
+			["there-too"],
+			["here-lead", "here-idle"],
+		]);
+		expect(offered("elsewhere")).toEqual([[], ["here-lead", "here-idle"]]);
+		expect(offered("here-idle")).toEqual([["here-lead"], []]);
+		expect(offered("unbacked")).toEqual([[], []]);
+	});
+
 	it("can put back only agents a person moved off their Run parent", () => {
 		const chosen = [
 			{ id: "lead", projectId: "catchtype" },

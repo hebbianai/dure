@@ -2,7 +2,7 @@
  * What agents said to the person, for design captures (#2824): the list on
  * home (`home.ts?talks=`) and one conversation (`talk.ts`).
  */
-import type { TeamRecentRow } from "@/lib/team/client/recentAnswer";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { RecentSource } from "@/lib/team/recentConversations";
 
 const MINUTE = 60_000;
@@ -19,7 +19,7 @@ const SAID: readonly (readonly [string, string, number])[] = [
 	["backend-store", "The migration took 41 seconds on the copy of your store. No row was lost.", 0],
 ];
 
-function row(index: number, waits: boolean, now: number, agentId: string | undefined): TeamRecentRow {
+function row(index: number, waits: boolean, now: number, agentId: string | undefined): TeamRecentConversation {
 	const [name, text, files] = SAID[index % SAID.length];
 	const agent = index < SAID.length ? name : `${name}-${Math.floor(index / SAID.length) + 1}`;
 	return {
@@ -41,7 +41,7 @@ export function talksFixture(
 ): readonly RecentSource[] {
 	const [count, waiting] = { none: [0, 0], one: [1, 1], few: [3, 2], many: [40, 12], old: [4, 1] }[scenario];
 	const rows = Array.from({ length: count }, (_, index) => row(index, index < waiting, now, agents[index]));
-	const source = (id: string, label: string, reachable: boolean, of: readonly TeamRecentRow[]): RecentSource => ({
+	const source = (id: string, label: string, reachable: boolean, of: readonly TeamRecentConversation[]): RecentSource => ({
 		id,
 		label,
 		reachable,

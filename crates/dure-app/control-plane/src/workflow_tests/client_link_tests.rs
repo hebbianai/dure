@@ -343,7 +343,7 @@ async fn consent_holds_only_where_the_profile_pointed() {
 
 /// `profile` as a pin writes it for a backend of the Dure home at `home`
 /// that serves as `generation`: at that generation's own socket.
-fn pinned(mut profile: Value, home: &str, generation: &str) -> Value {
+pub(super) fn pinned(mut profile: Value, home: &str, generation: &str) -> Value {
     let socket = generation_socket_path(Path::new(home), generation);
     profile["transport"]["endpoint"] = json!({ "kind": "unix_socket", "path": socket });
     profile["expected"]["generation"] = json!(generation);
@@ -545,8 +545,12 @@ async fn messages_turned_off_before_the_other_host_is_pinned_again_stay_off() {
         pin(&updated, &updated);
         assert!(!holds(&state, "remote-a").await && !holds(&state, "remote-b").await);
         let children = [AgentIdV1::new("child").unwrap()];
-        let runs = state.store.client_link_runs_of_children(&children).await;
-        assert_eq!(runs.unwrap(), []);
+        for profile in ["remote-a", "remote-b"] {
+            let backend = format!("backend-{profile}");
+            let at = (profile, backend.as_str());
+            let runs = state.store.client_link_run_parents(at, &children).await;
+            assert!(runs.unwrap().is_empty());
+        }
     }
 }
 
@@ -2231,10 +2235,12 @@ async fn introduce(
 
 /// The host `remote-b` points at in the relay tests: another than
 /// `remote-a`'s, so that typing the wrong one shows.
-const GPU: &str = "gpu.example.test";
+pub(super) const GPU: &str = "gpu.example.test";
 
 /// The fixture's profiles, with `remote-b` on [`GPU`].
-fn profiles_on_two_hosts(state: &ServiceState) -> std::collections::BTreeMap<String, PathBuf> {
+pub(super) fn profiles_on_two_hosts(
+    state: &ServiceState,
+) -> std::collections::BTreeMap<String, PathBuf> {
     let paths = ssh_references(state);
     let mut gpu = remote_profile("remote-b", false);
     gpu["transport"]["host"] = json!(GPU);

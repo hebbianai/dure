@@ -297,7 +297,7 @@ export async function collectRunsCommand({
       backend = await resolveBackend();
       if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
       return { ...base, ...chosenBackend, ...await collectAgentManagerChoice({ selectors, parent: opts.parent,
-        runParent: opts.runParent === true, registry: loadRegistry(), backend, requestBackend }) };
+        runParent: opts.runParent === true, registry: loadRegistry(), backend, resolveAppBackend, requestBackend }) };
     } catch (error) {
       return failure(backendRequestFailure(error, backend?.profile));
     }
@@ -401,7 +401,7 @@ export async function collectRunsCommand({
     }
     if (action === "show") {
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
-      const manager = await collectAgentManager({ agentId: selected.agentId, backend, requestBackend,
+      const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,
         named: (entry) => withSelector(registry, entry) });
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
         ...launch, ...manager, runtime: runtime.result };

@@ -366,6 +366,9 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 				const next = readable.length > items.length ? items[items.length - 1]?.conversation.id : undefined;
 				return { answer: "conversations", with: { items, ...(next ? { next } : {}) } };
 			}
+			// A personal workspace's list: a team host has no such feature.
+			case "recent":
+				return refused("feature_missing");
 			case "timeline":
 			case "thread":
 			case "messages": {

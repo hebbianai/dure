@@ -5,6 +5,7 @@ import {
 	isPending,
 	updateOrder,
 } from "@/lib/agents/agentUpdate";
+import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
 
 // The one "Update agents" run of this window (#2694). It takes the agents one
 // at a time, each with one guarded backend request, and goes on while the
@@ -95,12 +96,10 @@ let driving = false;
 let stopWatching: (() => void) | undefined;
 let stopTicking: (() => void) | undefined;
 
-const errorText = (error: unknown) =>
-	error instanceof Error ? error.message : String(error);
 /** An error before the restart request: nothing was asked of the agent. */
-const refused = (error: unknown): AgentUpdateRowState => ({
+const refused = (agentId: string, error: unknown): AgentUpdateRowState => ({
 	kind: "refused",
-	message: errorText(error),
+	message: agentUpdateRefusal(agentId, error),
 });
 
 function setState(next: AgentUpdateRunState): void {
@@ -253,7 +252,9 @@ async function drive(): Promise<void> {
 			if (next === undefined) break;
 			const { agentId } = next;
 			setRow(agentId, { kind: "updating" });
-			const outcome = await deps.update(next).catch(refused);
+			const outcome = await deps
+				.update(next)
+				.catch((error: unknown) => refused(next.agentId, error));
 			if (outcome.kind === "waiting") {
 				heldBack.set(agentId, {
 					at: deps.now(),

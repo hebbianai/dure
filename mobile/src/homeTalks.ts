@@ -148,7 +148,7 @@ function renderRow({ talk, agent }: HomeTalk, now: number, actions: HomeTalkActi
 	const { text } = row.newest;
 	// One paragraph, as a list shows it.
 	body.append(head, withMessageLang(element("span", "talks__words", text.replace(/\s+/g, " ")), text));
-	if (waits) body.append(element("span", "talks__spoken", t(waitText(row.asking, row.unread), { n: row.unread })));
+	if (waits) body.append(element("span", "talks__spoken", t(waitText(row.asking ?? 0, row.unread), { n: row.unread })));
 	button.append(lead, body);
 	button.addEventListener("click", () => actions.openTalk?.(talk));
 	item.append(button);

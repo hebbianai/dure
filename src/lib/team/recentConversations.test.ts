@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TeamRecentRow } from "@/lib/team/client/recentAnswer";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import {
 	recentAgent,
 	recentList,
@@ -8,7 +8,7 @@ import {
 	staleSources,
 } from "@/lib/team/recentConversations";
 
-function row(conversation: string, atMs: number, over: Partial<TeamRecentRow> = {}): TeamRecentRow {
+function row(conversation: string, atMs: number, over: Partial<TeamRecentConversation> = {}): TeamRecentConversation {
 	return {
 		conversation,
 		kind: "dm",
@@ -21,7 +21,7 @@ function row(conversation: string, atMs: number, over: Partial<TeamRecentRow> = 
 	};
 }
 
-function source(id: string, rows: readonly TeamRecentRow[], reachable = true): RecentSource {
+function source(id: string, rows: readonly TeamRecentConversation[], reachable = true): RecentSource {
 	return { id, label: id, reachable, readAtMs: 1_000, rows };
 }
 

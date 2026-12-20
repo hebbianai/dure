@@ -487,8 +487,18 @@ async fn hibernate_names_a_source_without_a_resumable_conversation() {
         scheduled_work_holds: false,
         expected_idle: None,
     };
-    for attempt in ["fresh-hibernate", "fresh-hibernate-retry"] {
-        let refused = hibernate(&state, attempt, body.clone()).await.unwrap_err();
+    // A Chat restarts only the conversation it has (#2821 starts only a
+    // terminal Agent fresh).
+    for (attempt, wake_after_stop) in [
+        ("fresh-hibernate", false),
+        ("fresh-hibernate-retry", false),
+        ("fresh-chat-restart", true),
+    ] {
+        let body = HibernateBodyV1 {
+            wake_after_stop,
+            ..body.clone()
+        };
+        let refused = hibernate(&state, attempt, body).await.unwrap_err();
         assert_eq!(
             refused.code,
             "agent_runtime_provider_conversation_unavailable"
