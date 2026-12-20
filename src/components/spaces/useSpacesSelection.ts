@@ -70,6 +70,7 @@ function currentManagedPromotion(space: SpaceRow) {
       workspaceId: space.hmuxWorkspaceId,
       provider: space.provider,
       displayState: sessionRuntimeDisplayState(runtime),
+      busy: runtime?.activity === "working",
       cwd: state.sessionCwd[space.sessionId] || space.cwd,
     },
     state.projects,

@@ -1,21 +1,25 @@
 //! The personal workspace's route (#2651): what its channels say to an
-//! agent of this backend reaches the agent's inbox, once, and never in the
-//! middle of a turn.
+//! agent of this backend reaches the agent's inbox, once. What the person
+//! or their own agents say waits for no turn (#2973): the inbox takes it
+//! while the agent works, and announces it as any Message.
 //!
 //! The home rules decide ([`crate::team::Opened::plan_delivery`],
 //! [`crate::team::Opened::plan_turn`]); this follows the agents' turns and
 //! hands on what the rules give each agent. A mention goes to the agent's
 //! inbox before anything of the decision is kept, under IDs its delivery
 //! names, so a backend that stops in between hands on the same again and
-//! the inbox takes it once. A mention for an agent whose turn runs waits at
-//! the home, on disk before the host hears so, until a reading of the
-//! agent's runtime says the turn ended.
+//! the inbox takes it once. Anyone else's mention for an agent whose turn
+//! runs waits at the home, on disk before the host hears so, until a reading
+//! of the agent's runtime says the turn ended. An agent whose turn ended
+//! with background work still running reads as working here, so such a
+//! mention waits for that work too.
 //!
 //! One route runs while this backend hosts. It reads the turns of the
 //! agents something waits for, more rarely while nothing moves, and wakes
 //! at once when the workspace makes a delivery.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -324,6 +328,33 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
     }
 }
 
+/// How often the files no message carries are looked for: each waits a
+/// day, so an hour more is soon enough.
+const SWEEP_FILES_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// Drops, now and then, the files that waited a day for a message to carry
+/// them (#2651), while the workspace is hosted here.
+pub(crate) async fn sweep_files(workspace: Weak<PersonalWorkspace>) {
+    loop {
+        tokio::time::sleep(SWEEP_FILES_EVERY).await;
+        let Some(workspace) = workspace.upgrade() else {
+            return;
+        };
+        match workspace.opened_if_kept().await {
+            Ok(Some(opened)) => {
+                if let Err(error) = opened.sweep_files().await {
+                    eprintln!("[team-personal] Could not drop the files nobody sent: {error}");
+                }
+            }
+            Ok(None) => {}
+            Err(PersonalError::Closed) => return,
+            Err(error) => {
+                eprintln!("[team-personal] Could not drop the files nobody sent: {error}");
+            }
+        }
+    }
+}
+
 /// What one pass came to.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct Passed {
@@ -549,8 +580,40 @@ async fn give(
     };
     // Only a Session's inbox keeps the sender for its agent to read.
     let sender_read = matches!(inbox, AgentInbox::Session(_));
-    let message = message(opened, mention, &author, sender_read);
+    let files = received(opened, mention).await.map_err(|error| {
+        BackendDispatchError::from(format!("team_route_files_not_received: {error}"))
+    })?;
+    let message = message(opened, mention, &author, sender_read, &files);
     inbox.deliver(state, message).await
+}
+
+/// A file a mention's message carries, as its agent is given it.
+enum Given {
+    /// Its path on this computer.
+    At(PathBuf),
+    /// Its name: it could not be put here.
+    NotPut(String),
+}
+
+/// The files a mention's message carries, put where its agent opens them.
+/// One that can't be put there holds back neither its words nor the
+/// mentions after it: the agent is told so.
+async fn received(opened: &Opened, mention: &Mention) -> Result<Vec<Given>, PersonalError> {
+    let item = &mention.item;
+    let files = opened
+        .files_of(item.conversation.clone(), mention.seq)
+        .await?;
+    let mut given = Vec::with_capacity(files.len());
+    for file in &files {
+        given.push(match opened.receive(file).await {
+            Ok(path) => Given::At(path),
+            Err(error) => {
+                eprintln!("[team-personal] Could not put a file where its agent opens it: {error}");
+                Given::NotPut(file.name.clone())
+            }
+        });
+    }
+    Ok(given)
 }
 
 /// Who wrote a mention, as its agent is told.
@@ -593,7 +656,13 @@ pub(crate) fn mention_ids(organization: &OrgId, delivery: &DeliveryId) -> InboxM
 
 /// The Message a mention is: where it was written, how to answer there, and
 /// its text, quoted. Its IDs are its delivery's.
-fn message(opened: &Opened, mention: &Mention, author: &Author, sender_read: bool) -> InboxMessage {
+fn message(
+    opened: &Opened,
+    mention: &Mention,
+    author: &Author,
+    sender_read: bool,
+    files: &[Given],
+) -> InboxMessage {
     let item = &mention.item;
     let (organization, conversation, delivery) = (
         opened.organization.as_str(),
@@ -649,6 +718,19 @@ fn message(opened: &Opened, mention: &Mention, author: &Author, sender_read: boo
         seq = mention.seq,
     );
     crate::client_link::quote(&mut markdown, &item.body);
+    // The files it carries, where they were put for it on this computer.
+    if !files.is_empty() {
+        markdown.push_str("\nFiles sent with it, on this computer:\n\n");
+        for file in files {
+            let line = match file {
+                Given::At(path) => words(&path.to_string_lossy()),
+                Given::NotPut(name) => {
+                    format!("{}: it could not be put on this computer", words(name))
+                }
+            };
+            markdown.push_str(&format!("- {line}\n"));
+        }
+    }
     let origin = ChannelOrigin {
         organization: organization.to_owned(),
         conversation: conversation.to_owned(),

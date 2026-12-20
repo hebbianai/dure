@@ -37,16 +37,24 @@ function fmtSize(n: number): string {
   return `${n} B`;
 }
 
-export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
+export function FileViewerPanel(
+  props: IDockviewPanelProps<FileViewerParams> & {
+    /** Shown only: no editor input, no source toggle, no save. */
+    readOnly?: boolean;
+  },
+) {
   const { source } = props.params;
+  const readOnly = props.readOnly === true;
   const { autoSaveDelayMs, autoSaveEnabled, minimap } = useFileViewerPanelState();
-  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, document } = useFileDocument(props.params, autoSaveEnabled, autoSaveDelayMs);
-  const dirty = documentIsDirty({ file, draft });
+  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, autoSaveDelayMs);
+  const dirty = !readOnly && documentIsDirty({ file, draft });
   // Markdown and HTML open rendered; this toggles them to their source.
   const [sourceMode, setSourceMode] = useState(false);
   const [cursor, setCursor] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
   const renderedView = file !== null && hasRenderedView(file);
-  const editable = canEditFile(file);
+  // Whole text the editor can hold; a read-only file shows it there unedited.
+  const textual = canEditFile(file);
+  const editable = textual && !readOnly;
   const reveal = useFileReveal(props.params);
   useEffect(() => setSourceMode(false), [document]);
   useEffect(() => {
@@ -68,8 +76,8 @@ export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
     if (file) applyAutomaticPaneTitle(props.api, dirty ? `● ${file.name}` : file.name);
   }, [file, dirty, props.api]);
 
-  const showEditor = editable && (!renderedView || sourceMode);
-  const body = draft ?? file?.content ?? "";
+  const showEditor = textual && (!renderedView || (editable && sourceMode));
+  const body = (readOnly ? null : draft) ?? file?.content ?? "";
   const kindLabel = file && (showEditor || isHtmlFileName(file.name)) ? languageLabel(file.name) : file?.kind;
 
   return (
@@ -175,8 +183,9 @@ export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
               value={body}
               fileName={file.name}
               minimap={minimap}
-              onChange={document.change}
-              onSave={() => void document.save()}
+              readOnly={readOnly}
+              onChange={readOnly ? undefined : document.change}
+              onSave={readOnly ? undefined : () => void document.save()}
               onCursor={(line, col) => setCursor({ line, col })}
               onReady={handleEditorReady}
               reveal={reveal}

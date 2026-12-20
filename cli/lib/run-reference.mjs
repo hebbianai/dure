@@ -21,6 +21,9 @@ export function runReference(report) {
 export const runCommandLine = ({ selector, backendId }, action, ...options) =>
   dureCommandLine(["runs", action, selector, ...options, ...(backendId ? ["--backend", backendId] : [])]);
 
+/** A backend's text as a sentence, for words that follow it. */
+export const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
+
 /** An error for text. Messages are composed with the exact Agent ID. */
 export const namedMessage = (message, { agentId, selector }) =>
   agentId ? message.replaceAll(agentId, quoteArgument(selector)) : message;

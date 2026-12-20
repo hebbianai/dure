@@ -99,7 +99,7 @@ pub(super) async fn preview_agent_spawn(
     if let Some(claim) = &incoming.parent_claim {
         claim.validate()?;
     }
-    let catalog = projects_catalog(state).await?;
+    let catalog = projects_catalog_before_effects(state).await?;
     let project = incoming
         .project_path
         .as_deref()

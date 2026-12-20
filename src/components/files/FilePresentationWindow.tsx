@@ -17,6 +17,7 @@ import { WindowKeepOnTopToggle } from "@/components/workspace/WindowKeepOnTopTog
 import { presentedFileDocumentIO } from "@/lib/files/fileDocumentIO";
 import { type FilePresentation, fileBaseName } from "@/lib/files/filePresentation";
 import { publishFileReopen } from "@/lib/files/fileReopenEvents";
+import { requestFileReveal } from "@/lib/files/fileReveal";
 import { fileDraftKey } from "@/lib/files/fileTarget";
 import { t } from "@/lib/i18n";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
@@ -63,6 +64,8 @@ export function FilePresentationWindowRoot() {
 	useEffect(() => {
 		const previous = shown.current;
 		shown.current = presentation;
+		if (presentation?.reveal && previous?.id !== presentation.id)
+			requestFileReveal(presentation.file, presentation.reveal);
 		if (
 			presentation &&
 			previous &&
@@ -106,7 +109,11 @@ export function FilePresentationWindowRoot() {
 			<div className="relative min-h-0 flex-1">
 				{file && viewerProps ? (
 					<FileDocumentIOContext.Provider value={presentedFileDocumentIO}>
-						<FileViewerPanel key={fileDraftKey(file)} {...viewerProps} />
+						<FileViewerPanel
+							key={fileDraftKey(file)}
+							{...viewerProps}
+							readOnly={presentation?.readOnly}
+						/>
 					</FileDocumentIOContext.Provider>
 				) : (
 					<PanelStatus>{t("panels.filePresentation.empty")}</PanelStatus>
