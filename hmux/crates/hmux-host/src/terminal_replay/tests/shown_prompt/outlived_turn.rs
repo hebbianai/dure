@@ -409,6 +409,36 @@ fn an_end_that_arrives_after_the_dialog_closed() {
     }
 }
 
+/// A Stop hook kept the turn going, and the end of that continuation
+/// overtook the first Stop while it settles: that later end counts the turn
+/// and says what is left, as when the two arrive in order.
+#[test]
+fn an_overtaken_end_leaves_a_later_end_to_settle() {
+    let mut replay = in_a_turn();
+    let counted = replay.agent_runtime_state().unwrap().turn_completed_count;
+    let mut ends = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+    );
+    ends.turn_completion_id = Some("turn-1".into());
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(event(3, ends), now)
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(event(2, turn_end()), now)
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(now + Duration::from_secs(1))
+        .unwrap();
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(
+        (state.activity, state.turn_completed_count),
+        (AgentRuntimeActivity::Waiting, counted + 1)
+    );
+}
+
 /// No dialog stands when the turn ends: the agent rests beside the work it
 /// left, in whichever order that end arrives.
 #[test]
