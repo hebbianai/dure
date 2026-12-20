@@ -11,9 +11,14 @@ import {
 	resetUpdateNotices,
 	updateNoticeSnapshot,
 } from "@/lib/updates/updateNotice";
+import { useStore } from "@/store";
 
 const mocks = vi.hoisted(() => ({ check: vi.fn(), relaunch: vi.fn() }));
-vi.mock("@tauri-apps/plugin-updater", () => ({ check: mocks.check }));
+// The app reads its feed through the Tauri adapter (#2865).
+vi.mock("@/lib/platform/appUpdateFeed", async (original) => ({
+	...(await original<typeof import("@/lib/platform/appUpdateFeed")>()),
+	checkAppUpdateFeed: mocks.check,
+}));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
 
 function deferred<T>() {
@@ -39,6 +44,7 @@ function publish(version: string, download?: Parameters<typeof release>[1]) {
 }
 
 afterEach(() => {
+	useStore.getState().setUiPrefs({ appUpdateBeta: undefined });
 	resetUpdateNotices();
 	vi.resetAllMocks();
 	vi.useRealTimers();
@@ -198,5 +204,57 @@ describe("shared app update checks", () => {
 		mocks.check.mockResolvedValueOnce(null);
 		expect(await checkForAppUpdates()).toBe("current");
 		expect(updateNoticeSnapshot().notices).toEqual([]);
+	});
+});
+
+describe("the Beta and Stable feeds (#2865)", () => {
+	const chooseBeta = (on: boolean) => useStore.getState().setUiPrefs({ appUpdateBeta: on });
+	const offeredVersion = () => updateNoticeSnapshot().notices[0]?.revision;
+
+	it("reads the Beta feed until the person turns Beta off, then the Stable feed", async () => {
+		mocks.check.mockResolvedValue(null);
+		await checkForAppUpdates();
+		chooseBeta(false);
+		await checkForAppUpdates();
+		chooseBeta(true);
+		await checkForAppUpdates();
+		expect(mocks.check.mock.calls).toEqual([[true], [false], [true]]);
+	});
+
+	it("replaces an offer from the other feed, even with an older version or none", async () => {
+		mocks.check.mockResolvedValueOnce(release("1.0.3"));
+		await checkForAppUpdates();
+		expect(offeredVersion()).toBe(JSON.stringify(["1.0.0", "1.0.3"]));
+
+		// Stable is behind Beta: its own version is offered, not Beta's.
+		chooseBeta(false);
+		mocks.check.mockResolvedValueOnce(release("1.0.1"));
+		expect(await checkForAppUpdates()).toBe("available");
+		expect(offeredVersion()).toBe(JSON.stringify(["1.0.0", "1.0.1"]));
+
+		// On one feed an older version still never replaces the offer.
+		mocks.check.mockResolvedValueOnce(release("0.9.9"));
+		await checkForAppUpdates();
+		expect(offeredVersion()).toBe(JSON.stringify(["1.0.0", "1.0.1"]));
+
+		// Back on Beta with nothing newer there: the Stable offer goes too.
+		chooseBeta(true);
+		mocks.check.mockResolvedValueOnce(null);
+		expect(await checkForAppUpdates()).toBe("current");
+		expect(updateNoticeSnapshot().notices).toEqual([]);
+	});
+
+	it("checks the newly chosen feed once the check of the other one settled", async () => {
+		const pending = deferred<null>();
+		mocks.check.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(release("1.0.1"));
+		const first = checkForAppUpdates();
+		chooseBeta(false);
+		const second = checkForAppUpdates();
+		await vi.waitFor(() => expect(mocks.check.mock.calls).toEqual([[true]]));
+		pending.resolve(null);
+		expect(await first).toBe("current");
+		expect(await second).toBe("available");
+		expect(mocks.check.mock.calls).toEqual([[true], [false]]);
+		expect(offeredVersion()).toBe(JSON.stringify(["1.0.0", "1.0.1"]));
 	});
 });

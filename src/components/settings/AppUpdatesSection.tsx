@@ -9,8 +9,10 @@ import {
 	SettingsSection,
 } from "@/components/settings/SettingsSection";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { t } from "@/lib/i18n";
 import { backendCapabilities } from "@/lib/ipc/core";
+import { getsBetaVersions } from "@/lib/platform/appUpdateFeed";
 import {
 	APP_UPDATE_SOURCE_REF,
 	appUpdateCheckSnapshot,
@@ -20,6 +22,7 @@ import {
 import { worktreeReleaseProfile } from "@/lib/platform/worktreeReleaseProfile";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { isMainWindow } from "@/lib/workspace/window/windows";
+import { useStore } from "@/store";
 
 export function AppUpdatesSection() {
 	const worktreeRelease = worktreeReleaseProfile();
@@ -31,6 +34,9 @@ export function AppUpdatesSection() {
 	const notice = useUpdateNoticeSnapshot().notices.find(
 		(entry) => entry.sourceRef === APP_UPDATE_SOURCE_REF,
 	);
+	const beta = useStore((state) => getsBetaVersions(state.uiPrefs));
+	const setUiPrefs = useStore((state) => state.setUiPrefs);
+	const mainWindow = isMainWindow();
 	useEffect(() => {
 		let disposed = false;
 		void backendCapabilities().then((capabilities) => {
@@ -52,7 +58,16 @@ export function AppUpdatesSection() {
 				desc={
 					version === undefined
 						? t("common.loading")
-						: (version ?? t("settings.general.appUpdates.versionUnavailable"))
+						: version === null
+							? t("settings.general.appUpdates.versionUnavailable")
+							: worktreeRelease
+								? version
+								: t("settings.general.appUpdates.versionOnChannel", {
+										version,
+										channel: beta
+											? t("settings.general.appUpdates.channelBeta")
+											: t("settings.general.appUpdates.channelStable"),
+									})
 				}
 				align="center"
 			>
@@ -90,12 +105,32 @@ export function AppUpdatesSection() {
 				</p>
 			) : null}
 			{notice && <UpdateNoticeCard notice={notice} />}
-			{isMainWindow() ? (
+			{!worktreeRelease || mainWindow ? (
 				// Rows of their own, at the page's row gap: the section keeps its
 				// update lines close to the version.
 				<div className="mt-3 flex flex-col gap-6">
-					<AgentUpdateSettingRow />
-					<AgentUpdateAutomaticRow />
+					{!worktreeRelease && (
+						<SettingRow
+							title={t("settings.general.appUpdates.betaTitle")}
+							desc={t("settings.general.appUpdates.betaDesc")}
+						>
+							<Switch
+								checked={beta}
+								onCheckedChange={(on) => {
+									setUiPrefs({ appUpdateBeta: on });
+									// The other feed's offer replaces this one at once.
+									void checkForAppUpdates();
+								}}
+								aria-label={t("settings.general.appUpdates.betaTitle")}
+							/>
+						</SettingRow>
+					)}
+					{mainWindow && (
+						<>
+							<AgentUpdateSettingRow />
+							<AgentUpdateAutomaticRow />
+						</>
+					)}
 				</div>
 			) : null}
 		</SettingsSection>

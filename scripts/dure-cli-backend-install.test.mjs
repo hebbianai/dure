@@ -59,7 +59,7 @@ import {
   RELEASE_REPOSITORY as PUBLISHED_REPOSITORY,
   verifyUpdaterSignature as verifyPublishedSignature,
 } from "./lib/public-release-contract.mjs";
-import { LINUX_UPDATER_PACKAGES } from "./lib/beta-release-metadata.mjs";
+import { LINUX_UPDATER_PACKAGES } from "./lib/release-feed.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 
 const VERSION = "0.2.88";

@@ -7,11 +7,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  BETA_METADATA_PATH,
-  BETA_UPDATER_URL,
-  planBetaMetadataUpdate,
-} from "./lib/beta-release-metadata.mjs";
+import { RELEASE_FEEDS, planFeedUpdate, stableManifest } from "./lib/release-feed.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { draftReleaseNotes } from "./lib/release-notes.mjs";
 import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
@@ -639,17 +635,14 @@ function anonymous(url, file) {
   );
 }
 
-function updateMetadata(tag, files) {
-  const route = `repos/${COMPATIBILITY_REPOSITORY}/contents/${BETA_METADATA_PATH}`;
+/** Move the `channel` feed to `bytes`, the manifest of `tag`. */
+function updateFeed(channel, tag, { bytes, signature }) {
+  const feed = RELEASE_FEEDS[channel];
+  const route = `repos/${COMPATIBILITY_REPOSITORY}/contents/${feed.path}`;
   const read = () =>
     api(`${route}?ref=main`, { absent: true, compatibility: true });
   const plan = (previous) =>
-    planBetaMetadataUpdate({
-      tag,
-      bytes: files.bytes,
-      signature: files.signature,
-      previous,
-    });
+    planFeedUpdate({ channel, tag, bytes, signature, previous });
   const update = plan(read());
   if (update) {
     try {
@@ -658,7 +651,7 @@ function updateMetadata(tag, files) {
       if (plan(read()) !== null) throw error;
     }
   }
-  if (plan(read()) !== null) throw new Error("beta_metadata_readback_mismatch");
+  if (plan(read()) !== null) throw new Error(`${channel}_metadata_readback_mismatch`);
   // raw.githubusercontent.com caches the feed for up to five minutes. Poll the
   // exact client URL for a bounded time; disagreement after that stays red.
   const interval = duration("DURE_RELEASE_FEED_POLL_MS", 20_000);
@@ -667,20 +660,43 @@ function updateMetadata(tag, files) {
   );
   for (let poll = 0; ; poll++) {
     const served = download(
-      "anonymous compatibility feed",
-      () => anonymous(BETA_UPDATER_URL),
+      `anonymous ${channel} feed`,
+      () => anonymous(feed.url),
       { curl: true },
     );
-    if (served.equals(files.bytes)) return;
+    if (served.equals(bytes)) return;
     if (poll >= polls)
       throw new Error(
-        "beta_metadata_anonymous_readback_mismatch: resume metadata-only; do not recreate assets",
+        `${channel}_metadata_anonymous_readback_mismatch: resume ${channel === "beta" ? "metadata-only" : "stable"}; do not recreate assets`,
       );
     console.warn(
-      `Anonymous compatibility feed still serves other bytes; checking again (${poll + 1} of ${polls})`,
+      `Anonymous ${channel} feed still serves other bytes; checking again (${poll + 1} of ${polls})`,
     );
     sleep(interval);
   }
+}
+
+/** How long a version is used on Beta before it may reach Stable. */
+const DAY_ON_BETA_MS = 24 * 60 * 60 * 1000;
+/** The label of a serious report that holds every version back from Stable. */
+const STABLE_BLOCKER_LABEL = "blocks:stable";
+
+/** Refuse a version that hasn't proved itself on Beta, naming what shows it. */
+function stableAdmission(current, proof) {
+  if (proof.verification !== "full")
+    throw new Error(`stable_requires_full_regression: ${current.tag_name} was released with verification=${proof.verification}; the full regression comes before Stable`);
+  const published = Date.parse(current.published_at);
+  assert(Number.isFinite(published), "stable_publication_time_unreadable");
+  const ready = published + DAY_ON_BETA_MS;
+  if (Date.now() < ready)
+    throw new Error(`stable_needs_a_day_on_beta: ${current.tag_name} has been on Beta since ${current.published_at}; promote it after ${new Date(ready).toISOString()}`);
+  const reports = api(
+    `repos/${RELEASE_REPOSITORY}/issues?state=open&labels=${encodeURIComponent(STABLE_BLOCKER_LABEL)}&per_page=100`,
+  );
+  assert(Array.isArray(reports), "stable_reports_unreadable");
+  const open = reports.filter((issue) => !issue.pull_request);
+  if (open.length > 0)
+    throw new Error(`stable_blocked_by_open_reports: ${open.map((issue) => `#${issue.number}`).join(", ")} labelled ${STABLE_BLOCKER_LABEL}`);
 }
 
 // A promotion's copies of the release files, by folder in its evidence
@@ -742,6 +758,12 @@ function promote() {
   if (recovering) assert.equal(current.draft, true, "release_recovery_requires_draft");
   if (command === "metadata-only")
     assert.equal(current.draft, false, "metadata_only_requires_public_release");
+  if (command === "stable") {
+    // Stable gets the versions that have proved themselves on Beta (#2865):
+    // each refusal names what it has seen.
+    assert.equal(current.draft, false, "stable_requires_public_release: a draft has not been on Beta");
+    stableAdmission(current, proof);
+  }
   if (command === "publish")
     assert.equal(
       current.draft,
@@ -916,7 +938,8 @@ function promote() {
     }
     const served = inspectReleaseFiles(publicDirectory, tag, publicKey);
     assert.deepEqual(served.assets, assets);
-    if (command !== "verify") updateMetadata(tag, served);
+    if (command === "stable") updateFeed("stable", tag, { ...served, bytes: stableManifest(served.bytes) });
+    else if (command !== "verify") updateFeed("beta", tag, served);
   }
   const receipt = releaseReceipt({
     command, tag, proof, release: current, assets, recovery,
@@ -944,10 +967,10 @@ try {
   if (command === "preflight") preflight();
   else if (command === "version") version();
   else if (command === "stage") stage();
-  else if (["verify", "publish", "metadata-only", "recover-draft"].includes(command)) promote();
+  else if (["verify", "publish", "metadata-only", "recover-draft", "stable"].includes(command)) promote();
   else
     throw new Error(
-      "usage: release-public.mjs preflight | version CANDIDATE_DIRECTORY | stage TAG ASSETS SOURCE VERIFICATION [LINUX_ASSETS] | verify|metadata-only|recover-draft TAG | publish TAG [VERIFY_RECEIPT]",
+      "usage: release-public.mjs preflight | version CANDIDATE_DIRECTORY | stage TAG ASSETS SOURCE VERIFICATION [LINUX_ASSETS] | verify|metadata-only|recover-draft|stable TAG | publish TAG [VERIFY_RECEIPT]",
     );
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
