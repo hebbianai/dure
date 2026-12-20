@@ -357,19 +357,25 @@ async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effe
     assert_eq!(attach_count.load(Ordering::SeqCst), 0);
 }
 
-/// A provider that records the input of each turn it starts.
+/// A provider that records the input of each turn it starts, and the
+/// runtime generation it started on.
 #[derive(Default)]
 struct RecordingCommands {
     inputs: StdMutex<Vec<String>>,
+    started_on: StdMutex<Vec<String>>,
 }
 
 impl crate::agent_conversation::AgentProviderCommands for RecordingCommands {
     fn start_turn<'a>(
         &'a self,
-        _: &'a AgentInteractionBindingV1,
+        binding: &'a AgentInteractionBindingV1,
         intent: &'a dure_app::AgentStartTurnIntentV1,
     ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
         self.inputs.lock().unwrap().push(intent.input.clone());
+        self.started_on
+            .lock()
+            .unwrap()
+            .push(binding.runtime.runtime_generation.clone());
         Box::pin(async { Ok(json!({ "accepted": true })) })
     }
 
@@ -409,8 +415,15 @@ pub(super) struct RelaunchingRuntime {
     move_marks: std::sync::Mutex<Vec<bool>>,
     /// Whether the next stop is refused, as the Host refuses a busy Query.
     refuse_next_stop: AtomicBool,
-    /// Holds the next stop until it is let go, once it has said so on
-    /// `stopping`: a test's way into the gap between a stop and the start.
+    /// Whether the next stop fails and says nothing of the source, as when
+    /// the older Host does not answer.
+    fail_next_stop: AtomicBool,
+    /// Whether a relaunch fails with nothing started, as the Claude runtime
+    /// reports a sign-in that is gone: the start then needs repair.
+    start_needs_repair: AtomicBool,
+    /// Holds the next stop once it has stopped the provider, until it is let
+    /// go, after saying so on `stopping`: a test's way into the gap between
+    /// a stop and the start.
     stop_gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     stopping: tokio::sync::Notify,
 }
@@ -428,6 +441,15 @@ impl RelaunchingRuntime {
         structured_provider_runtime::StructuredProviderRuntimeErrorV1,
     > {
         let attempt = self.relaunch_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.start_needs_repair.load(Ordering::SeqCst) {
+            return Err(
+                structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+                    "relaunching_runtime_signed_out",
+                )
+                .without_target(),
+            );
+        }
         if self.credential_unavailable.load(Ordering::SeqCst) {
             return Err(
                 structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
@@ -532,10 +554,13 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
                     ),
                 );
             }
-            let gate = self.stop_gate.lock().unwrap().take();
-            if let Some(gate) = gate {
-                self.stopping.notify_one();
-                let _ = gate.await;
+            if self.fail_next_stop.swap(false, Ordering::SeqCst) {
+                return Err(
+                    structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                        structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::StopFailed,
+                        "relaunching_runtime_stop_unanswered",
+                    ),
+                );
             }
             let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
                 &transition.intent.source_authority
@@ -544,8 +569,13 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
             };
             self.registry
                 .retire(&binding.interaction_session_id, &binding.runtime)
-                .map(|_| ())
-                .map_err(|_| CountingStructuredRuntime::unavailable())
+                .map_err(|_| CountingStructuredRuntime::unavailable())?;
+            let gate = self.stop_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                self.stopping.notify_one();
+                let _ = gate.await;
+            }
+            Ok(())
         })
     }
 
@@ -614,6 +644,8 @@ fn use_relaunching_runtime(
         on_older_hosts: std::sync::Mutex::new(Vec::new()),
         move_marks: std::sync::Mutex::new(Vec::new()),
         refuse_next_stop: AtomicBool::new(false),
+        fail_next_stop: AtomicBool::new(false),
+        start_needs_repair: AtomicBool::new(false),
         stop_gate: std::sync::Mutex::new(None),
         stopping: tokio::sync::Notify::new(),
     });
@@ -708,12 +740,10 @@ async fn a_quiet_chat_on_an_older_host_moves_at_once() {
     for task in loops {
         task.abort();
     }
+    let mut backoff = crate::chat_host_move::Backoff::default();
 
-    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding)
-        .await
-        .unwrap();
+    crate::chat_host_move::scan(&state, &mut backoff).await;
 
-    assert!(moved);
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
     assert_eq!(*runtime.move_marks.lock().unwrap(), [true, false]);
     let current = state
@@ -733,6 +763,8 @@ async fn a_quiet_chat_on_an_older_host_moves_at_once() {
             .unwrap(),
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
     ));
+    // The older Host still lists the Chat it ran: it is gone from there.
+    crate::chat_host_move::scan(&state, &mut backoff).await;
     let again = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &current)
         .await
         .unwrap();
@@ -803,12 +835,12 @@ async fn newest_session_row(
     })
 }
 
-/// A move whose start fails, as when the account's sign-in is gone, leaves
-/// the Chat reading as stopped, as any Chat that stopped (#2553): the row
-/// the move withheld is written after all, with the reason. The store
-/// granted the start with the stop, so recovery finishes the move once it
-/// can start, here or in the next backend, as it does for a backend that
-/// ends between the two.
+/// A move whose start fails in a way recovery retries, as when the runtime
+/// can't say whether the start began, leaves the Chat reading as stopped, as
+/// any Chat that stopped (#2553): the row the move withheld is written after
+/// all, with the reason. The store granted the start with the stop, so
+/// recovery finishes the move once it can start, here or in the next
+/// backend.
 #[tokio::test]
 async fn a_move_whose_start_fails_reads_as_stopped_until_recovery_finishes_it() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -876,6 +908,182 @@ async fn a_move_whose_start_fails_reads_as_stopped_until_recovery_finishes_it() 
     }
 }
 
+/// A move whose start fails with nothing started, as the Claude runtime
+/// reports a sign-in that is gone, leaves the Chat reading as stopped, with
+/// the reason (#2553): its start needs repair, as for any restart.
+#[tokio::test]
+async fn a_move_whose_start_needs_repair_reads_as_stopped() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    for task in loops {
+        task.abort();
+    }
+    runtime.start_needs_repair.store(true, Ordering::SeqCst);
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await;
+
+    assert!(moved.is_err(), "{moved:?}");
+    let (session, detail) = newest_session_row(&state, &binding).await.unwrap();
+    assert_eq!(
+        session,
+        dure_app::AgentTimelineLifecycleStateV1::SessionExited
+    );
+    assert!(
+        detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("chat_move_failed:")),
+        "{detail:?}"
+    );
+    let transition = state
+        .store
+        .active_agent_runtime_transition(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        transition.state,
+        dure_app::AgentRuntimeTransitionStateV1::RepairRequired
+    );
+}
+
+/// A move whose stop fails and says nothing of the Chat, as when the older
+/// Host does not answer, writes no row (#2553): its Query may still run
+/// there, and its own end writes the row once recovery's stop goes through.
+#[tokio::test]
+async fn a_move_whose_stop_fails_writes_no_row() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    for task in loops {
+        task.abort();
+    }
+    runtime.fail_next_stop.store(true, Ordering::SeqCst);
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await;
+
+    assert!(moved.is_err(), "{moved:?}");
+    assert_eq!(
+        newest_session_row(&state, &binding).await.unwrap().0,
+        dure_app::AgentTimelineLifecycleStateV1::SessionReady
+    );
+    let transition = state
+        .store
+        .active_agent_runtime_transition(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        transition.state,
+        dure_app::AgentRuntimeTransitionStateV1::Admitted
+    );
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+    let loops = spawn_conversation_loops(&state);
+    eventually(async || {
+        matches!(
+            crate::agent_runtime_projection::read_from(&state.store, &binding.agent_id).await,
+            Ok(crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. })
+        )
+    })
+    .await
+    .expect("recovery never finished the move");
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A move the backend's end cut off between the stop and the start leaves
+/// a Chat that stopped while its conversation reads as running: the next
+/// backend writes the withheld row as it starts, once, and its recovery
+/// starts the Chat (#2553).
+#[tokio::test]
+async fn a_move_cut_off_by_the_backends_end_reads_as_stopped_in_the_next() {
+    use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    for task in loops {
+        task.abort();
+    }
+    // The move's restart, its start failing once, and no backend left to
+    // write the row.
+    runtime.credential_unavailable.store(true, Ordering::SeqCst);
+    let restarted = hibernate(
+        &state,
+        "cut-off-move",
+        HibernateBodyV1 {
+            schema_version: 1,
+            agent_id: binding.agent_id.clone(),
+            expected_source_revision: 1,
+            wake_after_stop: true,
+            scheduled_work_holds: false,
+            expected_idle: None,
+        },
+    )
+    .await;
+    assert!(
+        restarted.is_err(),
+        "the start failed, so the restart answers an error"
+    );
+    assert_eq!(
+        newest_session_row(&state, &binding).await.unwrap().0,
+        dure_app::AgentTimelineLifecycleStateV1::SessionReady
+    );
+
+    crate::chat_host_move::settle_interrupted_moves(&state)
+        .await
+        .unwrap();
+    crate::chat_host_move::settle_interrupted_moves(&state)
+        .await
+        .unwrap();
+
+    let (session, detail) = newest_session_row(&state, &binding).await.unwrap();
+    assert_eq!(
+        session,
+        dure_app::AgentTimelineLifecycleStateV1::SessionExited
+    );
+    assert!(
+        detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("chat_move_interrupted")),
+        "{detail:?}"
+    );
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, &current, 128)
+        .await
+        .unwrap()
+        .unwrap();
+    let exits = page
+        .rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.item.body,
+                dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                    state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(exits, 1);
+    runtime.sign_in();
+    let loops = spawn_conversation_loops(&state);
+    eventually(async || {
+        matches!(
+            crate::agent_runtime_projection::read_from(&state.store, &binding.agent_id).await,
+            Ok(crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. })
+        )
+    })
+    .await
+    .expect("recovery never finished the move");
+    for task in loops {
+        task.abort();
+    }
+}
+
 /// A message that comes between a move's stop and its start reaches the
 /// Chat once, after the start, on the new runtime (#2553).
 #[tokio::test]
@@ -905,6 +1113,17 @@ async fn a_message_in_the_middle_of_a_move_is_delivered_once_after_it() {
     assert_eq!(
         *runtime.commands.inputs.lock().unwrap(),
         ["the message in the gap"]
+    );
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(current.runtime, binding.runtime);
+    assert_eq!(
+        *runtime.commands.started_on.lock().unwrap(),
+        [current.runtime.runtime_generation.clone()]
     );
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
     assert_eq!(*runtime.move_marks.lock().unwrap(), [true, false]);

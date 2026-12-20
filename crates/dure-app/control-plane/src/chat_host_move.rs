@@ -12,12 +12,16 @@
 //! is left where it is, and so is one whose folder is gone, since it can't
 //! start there (#2639), and one with a wakeup pending, which Claude Code drops
 //! as it resumes a conversation: it moves once the wakeup has fired. One the
-//! Host refuses, or whose move fails, is asked again after 30 minutes, 1
-//! hour, 2 hours, then every 4 hours.
+//! Host refuses, whose folder is gone, or whose move fails, is asked again
+//! after 30 minutes, 1 hour, 2 hours, then every 4 hours, as the idle
+//! schedule asks again.
 //!
-//! A Chat that does not start on this build reads as stopped, as any Chat
-//! that stopped: the row the move withheld is written after all, with the
-//! reason, and recovery goes on starting it as for any restart.
+//! A Chat that stopped and does not start on this build reads as stopped, as
+//! any Chat that stopped: the row the move withheld is written after all,
+//! with the reason, and recovery goes on starting it as for any restart. A
+//! move the backend's end cut off between the stop and the start leaves that
+//! to the next backend, which writes the row as it starts
+//! ([`settle_interrupted_moves`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,14 +30,17 @@ use std::time::Duration;
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInteractionBindingV1,
     AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeSelectionV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
-    AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1, AgentTimelineMutationV1,
-    AgentTimelineStore, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMutationV1, AgentTimelineStore,
+    MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
 };
 use sha2::{Digest, Sha256};
 
-use crate::agent_conversation_outcome::{ConversationActivity, ConversationOutcome, read_tail};
-use crate::agent_runtime_transition_apply::deferred::idle::lock_stable_source;
+use crate::agent_conversation_outcome::{ConversationActivity, read_tail};
+use crate::agent_runtime_transition_apply::deferred::idle::{
+    lock_stable_source, scheduled_backoff_ms,
+};
 use crate::agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate_locked};
 use crate::agent_runtime_transition_apply::source_background_work::dropped_wakeup;
 use crate::structured_provider_runtime::StructuredProviderRuntime;
@@ -45,44 +52,50 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(60);
 /// moment between two of its steps.
 const QUIET_FOR_MS: i64 = 5 * 60 * 1_000;
 
-/// The wait before a refused or failed Chat is asked again.
-const BACKOFF_MS: i64 = 30 * 60 * 1_000;
-
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut timer = tokio::time::interval(SCAN_INTERVAL);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut backoff = Backoff::default();
+    let mut settled = false;
     loop {
         timer.tick().await;
         if !state.is_mutation_authority() {
             continue;
         }
-        // One at a time: each move is done, or has failed, before the next
-        // begins.
-        for binding in state
-            .structured_runtimes
-            .conversations_on_older_hosts()
-            .await
-        {
-            let Some(runtime) = state.structured_runtimes.resolve(&binding.provider_id) else {
-                continue;
-            };
-            let Ok(now) = now_ms() else { break };
-            if !backoff.due(&binding.agent_id, now) {
-                continue;
-            }
-            match move_if_quiet(&state, runtime.as_ref(), &binding).await {
-                Ok(true) => backoff.clear(&binding.agent_id),
-                Ok(false) => {}
-                Err(code) => {
-                    backoff.refused(&binding.agent_id, now);
-                    // The Host refusing a busy Chat is expected.
-                    if !code.contains("busy") && !code.contains("retained") {
-                        eprintln!(
-                            "dure-control-plane: Chat {} stays where the older build started it: {code}",
-                            binding.interaction_session_id.as_str(),
-                        );
-                    }
+        if !settled {
+            settled = settle_interrupted_moves(&state).await.is_ok();
+        }
+        scan(&state, &mut backoff).await;
+    }
+}
+
+/// One look at the Chats an older build's Host runs, moving each that is
+/// quiet. One at a time: each move is done, or has failed, before the next
+/// begins.
+pub(crate) async fn scan(state: &ServiceState, backoff: &mut Backoff) {
+    for binding in state
+        .structured_runtimes
+        .conversations_on_older_hosts()
+        .await
+    {
+        let Some(runtime) = state.structured_runtimes.resolve(&binding.provider_id) else {
+            continue;
+        };
+        let Ok(now) = now_ms() else { break };
+        if !backoff.due(&binding.agent_id, now) {
+            continue;
+        }
+        match move_if_quiet(state, runtime.as_ref(), &binding).await {
+            Ok(true) => backoff.clear(&binding.agent_id),
+            Ok(false) => {}
+            Err(code) => {
+                backoff.refused(&binding.agent_id, now);
+                // The Host refusing a busy Chat is expected.
+                if !code.contains("busy") && !code.contains("retained") {
+                    eprintln!(
+                        "dure-control-plane: Chat {} stays where the older build started it: {code}",
+                        binding.interaction_session_id.as_str(),
+                    );
                 }
             }
         }
@@ -91,7 +104,7 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
 
 /// When each refused or failed Chat is asked again, in memory only.
 #[derive(Default)]
-struct Backoff(BTreeMap<AgentIdV1, (u32, i64)>);
+pub(crate) struct Backoff(BTreeMap<AgentIdV1, (u32, i64)>);
 
 impl Backoff {
     fn due(&self, agent_id: &AgentIdV1, now_ms: i64) -> bool {
@@ -100,9 +113,8 @@ impl Backoff {
 
     fn refused(&mut self, agent_id: &AgentIdV1, now_ms: i64) {
         let refusals = self.0.get(agent_id).map_or(0, |(refusals, _)| *refusals) + 1;
-        let wait = BACKOFF_MS << (refusals.clamp(1, 4) - 1);
-        self.0
-            .insert(agent_id.clone(), (refusals, now_ms.saturating_add(wait)));
+        let due = now_ms.saturating_add(scheduled_backoff_ms(refusals));
+        self.0.insert(agent_id.clone(), (refusals, due));
     }
 
     fn clear(&mut self, agent_id: &AgentIdV1) {
@@ -157,14 +169,15 @@ pub(crate) async fn move_if_quiet(
     let Some(conversation) = binding.provider_conversation_ref.as_deref() else {
         return Ok(false);
     };
-    if !activity.quiescent
-        || now.saturating_sub(quiet_since) < QUIET_FOR_MS
-        // A Chat whose folder is gone or out of reach can't start there.
-        || crate::agent_runtime_transition_apply::runtime_workspace(state, &selection)
-            .await
-            .is_err()
-    {
+    if !activity.quiescent || now.saturating_sub(quiet_since) < QUIET_FOR_MS {
         return Ok(false);
+    }
+    // A Chat whose folder is gone or out of reach can't start there.
+    if crate::agent_runtime_transition_apply::runtime_workspace(state, &selection)
+        .await
+        .is_err()
+    {
+        return Err("chat_move_workspace_unavailable".to_owned());
     }
     // Claude Code drops a pending wakeup as it resumes a conversation, and a
     // Chat can't be told to set it again without a turn nobody asked for. So
@@ -183,27 +196,68 @@ pub(crate) async fn move_if_quiet(
         restart_locked(state, &selection, binding, &attempt).await
     };
     // A Chat that stopped and did not start again reads as stopped, with the
-    // reason. One the Host refused still runs where it was, and is left
-    // alone.
+    // reason. One whose stop was refused, or did not happen, still runs where
+    // it was, or its stop is retried, and its end writes its own row.
     if let Err(code) = &moved
-        && !runs(state, &binding.agent_id).await
+        && stopped_unstarted(state, &binding.agent_id).await
     {
-        let _ = close_withheld_session(
+        let closed = close_withheld_session(
             state,
             &binding.agent_id,
             &format!("chat_move_failed:{code}"),
         )
         .await;
+        report_unclosed(&binding.agent_id, closed);
     }
     moved.map(|()| true)
 }
 
-/// Whether the Agent's Chat runs: its selection is stable, on whichever
-/// runtime.
-async fn runs(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
+/// Writes, as the backend starts, the row a move withheld when the backend
+/// before it ended between the move's stop and its start: the Chat then
+/// reads as stopped until recovery starts it again. Under each Agent's
+/// operation lock, so a start recovery made first is seen. A restart whose
+/// stop wrote its own row is passed over.
+pub(crate) async fn settle_interrupted_moves(state: &ServiceState) -> Result<(), String> {
+    let agents = state
+        .store
+        .agent_runtime_incomplete_recovery_candidates()
+        .await
+        .map_err(|_| "chat_move_transitions_unavailable".to_owned())?;
+    for agent_id in agents {
+        let _guard = state.agent_operations.acquire(&agent_id).await;
+        if !stopped_unstarted(state, &agent_id).await {
+            continue;
+        }
+        let closed = close_withheld_session(state, &agent_id, "chat_move_interrupted").await;
+        report_unclosed(&agent_id, closed);
+    }
+    Ok(())
+}
+
+fn report_unclosed(agent_id: &AgentIdV1, closed: Result<bool, String>) {
+    if let Err(code) = closed {
+        eprintln!(
+            "dure-control-plane: the Chat of {} reads as running though it stopped: {code}",
+            agent_id.as_str(),
+        );
+    }
+}
+
+/// Whether the Agent's Chat stopped and nothing started in its place: a
+/// restart stopped its structured source and has not started the target,
+/// whether it is still to, needs repair, or waits for a message. Not while
+/// the stop is unconfirmed: its Query may still run, and write.
+async fn stopped_unstarted(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
     matches!(
-        crate::agent_runtime_projection::read_from(&state.store, agent_id).await,
-        Ok(crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. })
+        state.store.active_agent_runtime_transition(agent_id).await,
+        Ok(Some(transition)) if matches!(
+            transition.state,
+            AgentRuntimeTransitionStateV1::SourceStopped
+                | AgentRuntimeTransitionStateV1::RepairRequired
+        ) && matches!(
+            transition.intent.source_authority,
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+        )
     )
 }
 
@@ -234,13 +288,15 @@ async fn restart_locked(
     .map_err(|error| error.code)
 }
 
-/// Writes the row a move withheld, when the Agent's Chat did not start on
-/// this build: the conversation then reads as stopped, with `reason`, as any
-/// Chat that stopped (#2553). It goes on the conversation's current runtime,
-/// also when a failed start left a new one.
-/// Nothing is written while the newest session row already says it ended.
-/// The hibernation's own replay is committed by then: its Query was retired
-/// before its source counted as stopped. True when it wrote the row.
+/// Writes the row a move withheld, for a caller that saw the Agent's Chat
+/// stopped with nothing started in its place: the conversation then reads as
+/// stopped, with `reason`, as any Chat that stopped (#2553). It goes on the
+/// conversation's current runtime, also when a failed start left a new one,
+/// which stopped too. Nothing is written while the newest session row already
+/// says it ended; a page with none reads as running, as a long Chat's does.
+/// The stop's own replay is committed by then: its Query was retired before
+/// its source counted as stopped, so nothing else takes the row's place in
+/// its numbering. True when it wrote the row.
 async fn close_withheld_session(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -258,22 +314,18 @@ async fn close_withheld_session(
         .await
         .map_err(|_| "chat_move_conversation_unavailable".to_owned())?
         .ok_or_else(|| "chat_move_conversation_changed".to_owned())?;
-    let reads_running = page.rows.iter().rev().find_map(|row| match row.item.body {
+    let ended = page.rows.iter().rev().find_map(|row| match row.item.body {
         AgentTimelineItemBodyV1::Lifecycle {
             state: AgentTimelineLifecycleStateV1::SessionReady,
             ..
-        } => Some(true),
+        } => Some(false),
         AgentTimelineItemBodyV1::Lifecycle {
             state: AgentTimelineLifecycleStateV1::SessionExited,
             ..
-        } => Some(false),
+        } => Some(true),
         _ => None,
     });
-    if reads_running != Some(true)
-        || ConversationOutcome::from_page(&page)
-            .provider_exit
-            .is_some()
-    {
+    if ended == Some(true) {
         return Ok(false);
     }
     let service = &state.agent_conversations;
