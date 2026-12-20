@@ -701,6 +701,18 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
     expect(() => currentRunPresentationPlan(report, f.runtime)).toThrow();
   });
 
+  /** The app request `runs open` sends for a Run with its backend's current runtime. */
+  function currentRequest({ receipt, runtime }) {
+    const { plan } = receipt;
+    Object.assign(runtime.receipt, { agentId: plan.agentId, providerId: plan.request.providerId });
+    Object.assign(runtime.projectionContext.agent, { agentId: plan.agentId, providerId: plan.request.providerId,
+      workspaceId: plan.workspaceId });
+    runtime.projectionContext.workspace = { ...runtime.projectionContext.workspace, workspaceId: plan.workspaceId,
+      projectId: plan.authority.projectId, rootPath: "/repo" };
+    return runPresentationRequest({ report: { receipt }, currentRuntime: runtime,
+      target: { state: "background" }, profile: { id: "local", transport: { kind: "local" } } });
+  }
+
   it("opens a terminal or Chat Run with the account and permission mode it has now (#2905)", () => {
     const now = { selectionRevision: 2, permissionMode: "plan",
       executionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" } };
@@ -715,22 +727,32 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
     const binding = chat.receipt.completed.find((stage) => stage.stage === "structured_launch").evidence.binding;
     Object.assign(chat.runtime.receipt, now, { authority: { interactionProfile: "structured_protocol",
       binding: { ...binding, executionProfile: now.executionProfile } } });
-    const bodies = [terminal, chat].map(({ receipt, runtime }) => {
-      const { plan } = receipt;
-      Object.assign(runtime.receipt, { agentId: plan.agentId, providerId: plan.request.providerId });
-      Object.assign(runtime.projectionContext.agent, { agentId: plan.agentId, providerId: plan.request.providerId,
-        workspaceId: plan.workspaceId });
-      runtime.projectionContext.workspace = { ...runtime.projectionContext.workspace, workspaceId: plan.workspaceId,
-        projectId: plan.authority.projectId, rootPath: "/repo" };
-      return runPresentationRequest({ report: { receipt }, currentRuntime: runtime,
-        target: { state: "background" }, profile: { id: "local", transport: { kind: "local" } } });
-    });
+    const bodies = [terminal, chat].map(currentRequest);
     for (const body of bodies) {
       expect(body).toMatchObject({ permissionMode: "plan", executionProfile: now.executionProfile });
     }
     expect(bodies[0]).toMatchObject({ sessionId: "session-after-switch", launchIdempotencyKey: "switch-launch",
       generation: { hostInstanceId: "host-after-switch" } });
     expect(bodies[1]).toMatchObject({ interactionSessionId: binding.interactionSessionId });
+  });
+
+  it("opens a Run that switched between terminal and Chat as the kind it is now (#2905)", () => {
+    const toChat = fixture();
+    const { plan } = toChat.receipt;
+    toChat.runtime.receipt.authority = { interactionProfile: "structured_protocol", binding: {
+      agentId: plan.agentId, providerId: plan.request.providerId, interactionSessionId: "interaction-after-switch" } };
+    expect(currentRequest(toChat)).toMatchObject({ interactionProfile: "structured_protocol",
+      operationId: toChat.receipt.operationId, interactionSessionId: "interaction-after-switch" });
+
+    const toTerminal = fixture();
+    toTerminal.receipt = succeededStructuredReceipt();
+    toTerminal.runtime.receipt.launchIdempotencyKey = "switch-launch";
+    toTerminal.runtime.receipt.authority.authority.binding.sessionId = "session-after-switch";
+    const body = currentRequest(toTerminal);
+    expect(body).toMatchObject({ runtime: "hmux_managed_v1", operationId: toTerminal.receipt.operationId,
+      sessionId: "session-after-switch", launchIdempotencyKey: "switch-launch" });
+    // A Chat Run had no prepared Session; the app derives it from the operation.
+    expect(body.preparedSessionId).toBeUndefined();
   });
 });
 
