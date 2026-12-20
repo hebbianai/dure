@@ -6,6 +6,7 @@
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
+import { moment } from "@/lib/team/client/wireReaders";
 import type {
 	ConversationId,
 	OrganizationId,
@@ -224,8 +225,6 @@ const record = (value: unknown): Document | undefined =>
 const text = (value: unknown): value is string => typeof value === "string";
 const count = (value: unknown): value is number =>
 	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-const moment = (value: unknown): value is number =>
-	typeof value === "number" && Number.isSafeInteger(value);
 const texts = (value: unknown): readonly string[] | undefined =>
 	Array.isArray(value) && value.every(text) ? value : undefined;
 /** Each item `read` can read; an item it cannot is left out. */
@@ -310,7 +309,11 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		clientId: text(doc.clientId) ? doc.clientId : "",
 		createdAtMs: doc.createdAtMs,
 		...(moment(doc.editedAtMs) ? { editedAtMs: doc.editedAtMs } : {}),
-		...(moment(doc.deletedAtMs) ? { deletedAtMs: doc.deletedAtMs } : {}),
+		// A window shows that it was deleted, not when: a time that can't be
+		// read must not bring it back.
+		...(typeof doc.deletedAtMs === "number"
+			? { deletedAtMs: moment(doc.deletedAtMs) ? doc.deletedAtMs : doc.createdAtMs }
+			: {}),
 		replies: count(doc.replies) ? doc.replies : 0,
 		...(reactions.length ? { reactions } : {}),
 		...(attachments.length ? { attachments } : {}),
