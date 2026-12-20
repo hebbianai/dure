@@ -15,10 +15,10 @@ assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state 
 const PHASES = ["few-light", "few-dark", "many-light", "many-dark", "none-light", "none-dark"];
 /** The files each answer names, in the order it names them. */
 const LINKS = {
-  few: ["~/briefs/review.md", "src/billing/invoice.ts:42"],
+  few: ["~/briefs/review.md", "app/billing/invoice.ts:42"],
   many: [
-    "src/billing/flags.ts:12", "src/billing/invoice.ts:42", "src/billing/invoice.test.ts",
-    "src/billing/plans/annual.ts", "src/billing/plans/monthly.ts", "docs/billing/flags.md",
+    "app/billing/flags.ts:12", "app/billing/invoice.ts:42", "app/billing/invoice.test.ts",
+    "app/billing/plans/annual.ts", "app/billing/plans/monthly.ts", "docs/billing/flags.md",
     "docs/billing/legacy.md", "scripts/migrate-flags.mjs", "config/billing.json:3", "~/notes/release.md",
   ],
   none: [],
