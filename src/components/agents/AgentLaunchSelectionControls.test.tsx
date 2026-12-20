@@ -346,6 +346,71 @@ describe("AgentLaunchSelectionControls", () => {
 		});
 	});
 
+	it("during a turn, takes a named effort from the next turn and keeps Auto and permissions for after it", () => {
+		const launch = launchView({
+			loaded: true,
+			model: "gpt-5.6-sol",
+			effort: "high",
+			permissionMode: "default",
+		});
+		render(
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launch}
+				busy={false}
+				turnRunning
+				turnSettings={{ model: "gpt-5.6-sol", effort: "low" }}
+			/>,
+		);
+		const waiting = t("agents.runtime.fromNextTurn");
+		// The runtime still runs Low: High waits for the next turn.
+		const effort = screen.getByRole("combobox", {
+			name: `${t("agents.chat.effortLabel")}: ${waiting}`,
+		});
+		const model = screen.getByRole("combobox", { name: t("agents.chat.modelLabel") });
+		const permission = screen.getByRole("combobox", {
+			name: t("agents.chat.permissionLabel"),
+		});
+		expect([effort, model, permission].map((pill) => pill.hasAttribute("disabled")))
+			.toEqual([false, false, true]);
+
+		// The composer says so beside the pills, and the menu as its first row.
+		expect(screen.getByRole("status").textContent).toBe(waiting);
+		openSelect(effort);
+		// The open menu hides the rest from assistive tech: this is its row.
+		const listbox = screen.getByRole("listbox");
+		expect(listbox.contains(screen.getByRole("status"))).toBe(true);
+		expect(screen.getByRole("status").textContent).toBe(waiting);
+		const auto = screen.getByRole("option", {
+			name: new RegExp(t("agents.quickDispatch.autoEffort")),
+		});
+		expect(auto.getAttribute("aria-disabled")).toBe("true");
+		expect(auto.textContent).toContain(t("agents.runtime.restartsAfterTurn"));
+		fireEvent.click(screen.getByRole("option", { name: "Medium" }));
+		expect(vi.mocked(launch.switchSelection).mock.calls[0]?.[2]).toEqual({
+			inPlace: true,
+		});
+	});
+
+	it("keeps every pill for after the turn on a runtime that takes none in place", () => {
+		render(
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" })}
+				busy={false}
+				turnRunning
+			/>,
+		);
+		for (const name of ["agents.chat.modelLabel", "agents.chat.effortLabel"] as const) {
+			expect(screen.getByRole("combobox", { name: t(name) }).hasAttribute("disabled"))
+				.toBe(true);
+		}
+	});
+
 	it("returns effort to Auto without changing the other source fields", () => {
 		const launch = launchView({
 			loaded: true,

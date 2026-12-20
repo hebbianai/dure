@@ -6,6 +6,7 @@ import {
 	observedProviderCatalog,
 	observedProviderExit,
 	observedSessionInit,
+	observedTurnSettings,
 } from "@/lib/agents/chat/observedRuntimeFacts";
 
 describe("observedProviderExit", () => {
@@ -214,6 +215,43 @@ describe("observedSessionInit", () => {
 			model: null,
 			permissionMode: null,
 		});
+	});
+});
+
+describe("observedTurnSettings", () => {
+	it("reads what the runtime said it runs last", () => {
+		expect(
+			observedTurnSettings(
+				page([
+					evidence("settings-1", 1, "turn_settings", {
+						model: "gpt-5.5",
+						effort: "low",
+					}),
+					evidence("settings-2", 2, "turn_settings", {
+						model: "gpt-5.4",
+						effort: null,
+					}),
+				]),
+			),
+		).toEqual({ model: "gpt-5.4", effort: null });
+	});
+
+	it("is null for a runtime that reports none, and never reads other evidence", () => {
+		expect(observedTurnSettings(undefined)).toBeNull();
+		expect(
+			observedTurnSettings(
+				page([
+					evidence("init", 1, "provider_session_initialized", {
+						model: "gpt-5.5",
+					}),
+				]),
+			),
+		).toBeNull();
+		expect(
+			observedTurnSettings(
+				page([evidence("bad", 1, "turn_settings", { model: 5, effort: "" })]),
+			),
+		).toEqual({ model: null, effort: null });
 	});
 });
 

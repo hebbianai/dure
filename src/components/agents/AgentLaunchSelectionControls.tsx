@@ -30,9 +30,11 @@ import {
 	type AgentLaunchSelectionSurface,
 	agentLaunchSelectionCommandRunner,
 	agentLaunchSelectionPresentation,
+	nextTurnPresentation,
 } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
+import type { ObservedTurnSettings } from "@/lib/agents/chat/observedRuntimeFacts";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import {
 	type LaunchRuntime,
@@ -62,6 +64,7 @@ function SelectionPill({
 	status,
 	footer,
 	warning,
+	waiting,
 }: {
 	label: string;
 	display: string;
@@ -85,12 +88,15 @@ function SelectionPill({
 	/** Why the selection may not run now: the pill marks it, and the menu
 	 * says why as its first row, above any long list of options. */
 	warning?: string;
+	/** When the selection starts to run: the pill marks it waiting. */
+	waiting?: string;
 }) {
 	const title = display === label ? label : `${label}: ${display}`;
+	const note = warning ?? waiting;
 	return (
 		<SelectField
-			aria-label={warning ? `${label}: ${warning}` : label}
-			title={warning ? `${title} · ${warning}` : title}
+			aria-label={note ? `${label}: ${note}` : label}
+			title={note ? `${title} · ${note}` : title}
 			value={checkedValue ?? ""}
 			onValueChange={(next) => onSelect(next || null)}
 			open={open}
@@ -99,6 +105,8 @@ function SelectionPill({
 			leadingIcon={
 				warning ? (
 					<TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-warn" />
+				) : waiting ? (
+					<Clock3 aria-hidden="true" className="size-3.5 shrink-0" />
 				) : (
 					icon
 				)
@@ -109,6 +117,11 @@ function SelectionPill({
 			{warning && (
 				<p role="note" className="px-2 py-1 text-xs text-status-warn">
 					{warning}
+				</p>
+			)}
+			{waiting && (
+				<p role="status" className="px-2 py-1 text-xs text-muted-foreground">
+					{waiting}
 				</p>
 			)}
 			{status && (
@@ -146,7 +159,14 @@ interface AgentLaunchSelectionOwnerOptions {
 	observedModel?: string | null;
 	catalog?: readonly ObservedProviderModelV1[] | null;
 	catalogSource?: ProviderCatalogSource;
+	/** Nothing can change now. */
 	busy: boolean;
+	/** A turn runs or is being sent: a change that restarts the runtime
+	 * waits, and so does every change unless the runtime takes it. */
+	turnRunning?: boolean;
+	/** What the runtime says it runs, when it takes a named model and effort
+	 * from its next turn (#2718). */
+	turnSettings?: ObservedTurnSettings | null;
 	/** The Agent's Dure account, whose usage reading may say the chosen
 	 * model's quota is used up. */
 	account?: AccountProfile;
@@ -164,6 +184,8 @@ export function useAgentLaunchSelectionOwner({
 	catalog = null,
 	catalogSource,
 	busy,
+	turnRunning = false,
+	turnSettings = null,
 	account,
 }: AgentLaunchSelectionOwnerOptions): AgentLaunchSelectionSurface | undefined {
 	const discovered = useProviderCatalog(catalogSource);
@@ -175,6 +197,9 @@ export function useAgentLaunchSelectionOwner({
 	);
 	const models =
 		discovered.catalog?.models ?? (discovered.error ? [] : (catalog ?? []));
+	const nextTurn = launch
+		? nextTurnPresentation(launch, turnSettings)
+		: undefined;
 	const settings = launch
 		? agentRuntimeSettingActions({
 				provider,
@@ -183,6 +208,8 @@ export function useAgentLaunchSelectionOwner({
 				runtimeVersion: launchRuntimeVersion(discovered.catalog, runtime),
 				observedModel,
 				busy,
+				turnRunning,
+				takesTurnSettings: nextTurn !== undefined,
 				refreshCatalog: catalogSource ? discovered.refresh : undefined,
 			})
 		: undefined;
@@ -199,6 +226,7 @@ export function useAgentLaunchSelectionOwner({
 			settings,
 			observedModel,
 			modelQuotaNote,
+			nextTurn,
 			catalog: {
 				offered: catalogSource !== undefined,
 				status: discovered.loading
@@ -234,7 +262,10 @@ export function AgentLaunchSelectionControls({
 	return (
 		<AgentLaunchSelectionSurfaceControls
 			surface={surface}
-			busy={busy}
+			busy={
+				busy ||
+				(owner.turnRunning === true && !surface.presentation.nextTurn)
+			}
 			className={className}
 			presentation={presentation}
 			modelPickerRequest={modelPickerRequest}
@@ -296,15 +327,26 @@ export function AgentLaunchSelectionSurfaceControls({
 		effortOptions,
 		permissionOptions,
 		observedModel,
+		nextTurn,
+		restartsAfterTurn,
 	} = launch;
+	// Auto restarts the runtime: during a turn it waits.
+	const auto = (label: string) => ({
+		value: null,
+		label,
+		...(restartsAfterTurn !== undefined
+			? { unavailableReason: restartsAfterTurn }
+			: {}),
+	});
 	const selectableModelOptions = [
-		{ value: null, label: t("agents.quickDispatch.autoModel") },
+		auto(t("agents.quickDispatch.autoModel")),
 		...modelOptions,
 	];
 	const selectableEffortOptions = [
-		{ value: null, label: t("agents.quickDispatch.autoEffort") },
+		auto(t("agents.quickDispatch.autoEffort")),
 		...effortOptions,
 	];
+	const fromNextTurn = t("agents.runtime.fromNextTurn");
 	const selection = launch.pending
 		? { ...launch.pending.selection, loaded: true }
 		: launch;
@@ -315,8 +357,18 @@ export function AgentLaunchSelectionSurfaceControls({
 	const selectedEffort = effortOptions.find(
 		(option) => option.value === selection.effort,
 	);
+	const waitsForNextTurn =
+		nextTurn !== undefined && (nextTurn.modelWaiting || nextTurn.effortWaiting);
 	return (
-		<div className={cn("flex min-w-0 items-center gap-0.5", className)}>
+		<div
+			className={cn(
+				"flex min-w-0 items-center gap-0.5",
+				// The state below is read whole: beside the pills where it
+				// fits, else on the next line.
+				waitsForNextTurn && "flex-wrap",
+				className,
+			)}
+		>
 			{launch.hydrationError && (
 				<div className="flex min-w-0 items-center gap-1">
 					<ErrorText className="min-w-0 truncate">
@@ -428,6 +480,7 @@ export function AgentLaunchSelectionSurfaceControls({
 								: catalogStatus
 						}
 						warning={modelQuotaNote}
+						waiting={nextTurn?.modelWaiting ? fromNextTurn : undefined}
 						footer={
 							modelRuntimeNote !== undefined && (
 								<ModelRuntimeFooter note={modelRuntimeNote} />
@@ -461,6 +514,7 @@ export function AgentLaunchSelectionSurfaceControls({
 						}
 						checkedValue={selection.loaded ? selection.effort : null}
 						options={selectableEffortOptions}
+						waiting={nextTurn?.effortWaiting ? fromNextTurn : undefined}
 						onOpenChange={loadCatalogOnOpen}
 						status={
 							launch.pending
@@ -494,11 +548,23 @@ export function AgentLaunchSelectionSurfaceControls({
 					status={
 						launch.pending ? t("agents.runtime.settingsPending") : undefined
 					}
-					disabled={busy || permissionOptions.length === 0}
+					disabled={
+						busy ||
+						restartsAfterTurn !== undefined ||
+						permissionOptions.length === 0
+					}
 					onSelect={(value) => {
 						void run({ kind: "select", field: "permissionMode", value });
 					}}
 				/>,
+			)}
+			{waitsForNextTurn && (
+				<span
+					role="status"
+					className="shrink-0 whitespace-nowrap pl-1 text-[0.85em] text-muted-foreground"
+				>
+					{fromNextTurn}
+				</span>
 			)}
 		</div>
 	);

@@ -109,6 +109,41 @@ export function observedSessionInit(
 	return EMPTY;
 }
 
+/** The model and effort a Chat's runtime reports it runs (#2718). */
+export interface ObservedTurnSettings {
+	readonly model: string | null;
+	readonly effort: string | null;
+}
+
+/** What a Chat's runtime says it runs: a Codex thread's model and effort, as
+ * its thread started or resumed, as Codex says they changed, and as its
+ * rollout records a turn. Only a runtime that takes a pick of its model and
+ * effort from its next turn, without a restart, reports them: null for any
+ * other, and until one is on the page. Newest evidence wins. */
+export function observedTurnSettings(
+	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
+): ObservedTurnSettings | null {
+	if (!page) return null;
+	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
+		const body = page.rows[index]?.item.body;
+		if (
+			!body ||
+			body.type !== "provider_evidence" ||
+			body.kind !== "turn_settings" ||
+			typeof body.value !== "object" ||
+			body.value === null
+		) {
+			continue;
+		}
+		const { model, effort } = body.value as Record<string, unknown>;
+		return {
+			model: typeof model === "string" && model ? model : null,
+			effort: typeof effort === "string" && effort ? effort : null,
+		};
+	}
+	return null;
+}
+
 /** The provider-reported conversation title (codex thread name; a Claude
  * session summary later). A description, never an identity — the agent name
  * stays the only user-renamable label. Newest evidence wins. */

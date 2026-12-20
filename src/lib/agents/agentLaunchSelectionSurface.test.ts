@@ -5,6 +5,7 @@ import {
 	type AgentLaunchSelectionCommand,
 	agentLaunchSelectionCommandRunner,
 	agentLaunchSelectionPresentation,
+	nextTurnPresentation,
 	parseAgentLaunchSelectionCommand,
 	parseAgentLaunchSelectionPresentation,
 } from "./agentLaunchSelectionSurface";
@@ -168,6 +169,58 @@ describe("launch selection presentation", () => {
 			parseAgentLaunchSelectionPresentation({ ...presentation, modelQuotaNote: 1 }),
 		).toBeUndefined();
 		expect(presentationOf(launchView())).not.toHaveProperty("modelQuotaNote");
+	});
+
+	it("names the pick a runtime that takes its next turn's settings has not yet run", () => {
+		const observed = { model: "gpt-5.6-sol", effort: "low" };
+		expect(nextTurnPresentation(launchView(), observed)).toEqual({
+			modelWaiting: false,
+			effortWaiting: true,
+		});
+		expect(
+			nextTurnPresentation(launchView({ model: null, effort: null }), observed),
+		).toEqual({ modelWaiting: false, effortWaiting: false });
+		expect(nextTurnPresentation(launchView(), null)).toBeUndefined();
+		expect(
+			nextTurnPresentation(launchView({ loaded: false }), observed),
+		).toEqual({ modelWaiting: false, effortWaiting: false });
+	});
+
+	it("sends what waits for the next turn and why a restart waits for the turn", () => {
+		const launch = launchView();
+		const settings = agentRuntimeSettingActions({
+			provider: "codex",
+			launch,
+			models: codexModelCatalog,
+			observedModel: null,
+			busy: false,
+			turnRunning: true,
+			takesTurnSettings: true,
+		});
+		const presentation = agentLaunchSelectionPresentation({
+			launch,
+			settings,
+			observedModel: null,
+			catalog: { offered: true, status: "idle" },
+			nextTurn: { modelWaiting: true, effortWaiting: false },
+		});
+		expect(presentation).toMatchObject({
+			nextTurn: { modelWaiting: true, effortWaiting: false },
+			restartsAfterTurn: settings.restartsAfterTurn,
+		});
+		const sent = JSON.parse(JSON.stringify(presentation));
+		expect(parseAgentLaunchSelectionPresentation(sent)).toEqual(presentation);
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...sent,
+				nextTurn: { modelWaiting: "yes", effortWaiting: false },
+			}),
+		).toBeUndefined();
+		expect(
+			parseAgentLaunchSelectionPresentation({ ...sent, restartsAfterTurn: 1 }),
+		).toBeUndefined();
+		expect(presentationOf(launch)).not.toHaveProperty("nextTurn");
+		expect(presentationOf(launch)).not.toHaveProperty("restartsAfterTurn");
 	});
 
 	it("refuses a malformed presentation from another window", () => {

@@ -5,6 +5,7 @@ import {
 } from "@/lib/ipc/dureAgentRuntime";
 import { isRecord, nonEmptyString } from "@/lib/payloadGuards";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+import type { ObservedTurnSettings } from "./chat/observedRuntimeFacts";
 import type { AgentRuntimeLaunchSelectionView } from "./agentRuntimeLaunchSelection";
 import type { agentRuntimeSettingActions } from "./agentRuntimeSettingActions";
 
@@ -53,6 +54,36 @@ export interface AgentLaunchSelectionPresentationV1 {
 	readonly modelQuotaNote?: string;
 	readonly effortOptions: readonly AgentLaunchSelectionOptionV1[];
 	readonly permissionOptions: readonly AgentLaunchSelectionOptionV1[];
+	/** The running runtime takes a named model and effort from its next turn,
+	 * without a restart (#2718): which pick it has not yet said it runs. A
+	 * window that predates it reads none. */
+	readonly nextTurn?: {
+		readonly modelWaiting: boolean;
+		readonly effortWaiting: boolean;
+	};
+	/** A turn runs on such a runtime: why Auto and a permission mode, which
+	 * restart it, wait for the turn to end. */
+	readonly restartsAfterTurn?: string;
+}
+
+/** Which pick a runtime that takes a named model and effort from its next
+ * turn has not yet said it runs (#2718); none for any other runtime. */
+export function nextTurnPresentation(
+	launch: Pick<
+		AgentRuntimeLaunchSelectionView,
+		"loaded" | "model" | "effort" | "pending"
+	>,
+	observed: ObservedTurnSettings | null,
+): AgentLaunchSelectionPresentationV1["nextTurn"] {
+	if (!observed || launch.pending) return undefined;
+	return {
+		modelWaiting:
+			launch.loaded && launch.model !== null && launch.model !== observed.model,
+		effortWaiting:
+			launch.loaded &&
+			launch.effort !== null &&
+			launch.effort !== observed.effort,
+	};
 }
 
 const SELECTION_FIELDS = ["model", "effort", "permissionMode"] as const;
@@ -92,12 +123,14 @@ export function agentLaunchSelectionPresentation({
 	observedModel,
 	catalog,
 	modelQuotaNote,
+	nextTurn,
 }: {
 	launch: AgentRuntimeLaunchSelectionView;
 	settings: AgentRuntimeSettings;
 	observedModel: string | null;
 	catalog: AgentLaunchSelectionPresentationV1["catalog"];
 	modelQuotaNote?: string;
+	nextTurn?: AgentLaunchSelectionPresentationV1["nextTurn"];
 }): AgentLaunchSelectionPresentationV1 {
 	const option = ({
 		value,
@@ -145,6 +178,10 @@ export function agentLaunchSelectionPresentation({
 		...(modelQuotaNote !== undefined ? { modelQuotaNote } : {}),
 		effortOptions: settings.effortOptions.map(option),
 		permissionOptions: settings.permissionOptions.map(option),
+		...(nextTurn ? { nextTurn } : {}),
+		...(settings.restartsAfterTurn !== undefined
+			? { restartsAfterTurn: settings.restartsAfterTurn }
+			: {}),
 	};
 }
 
@@ -279,6 +316,8 @@ export function parseAgentLaunchSelectionPresentation(
 				: null;
 	const effortOptions = parseOptions(value.effortOptions);
 	const permissionOptions = parseOptions(value.permissionOptions);
+	const nextTurn =
+		value.nextTurn === undefined ? undefined : parseNextTurn(value.nextTurn);
 	if (
 		typeof value.loaded !== "boolean" ||
 		typeof value.hydrationError !== "boolean" ||
@@ -298,7 +337,9 @@ export function parseAgentLaunchSelectionPresentation(
 		modelRuntimeNote === null ||
 		modelQuotaNote === null ||
 		!effortOptions ||
-		!permissionOptions
+		!permissionOptions ||
+		nextTurn === null ||
+		(value.restartsAfterTurn !== undefined && !text(value.restartsAfterTurn))
 	)
 		return undefined;
 	return {
@@ -320,7 +361,23 @@ export function parseAgentLaunchSelectionPresentation(
 		...(modelQuotaNote !== undefined ? { modelQuotaNote } : {}),
 		effortOptions,
 		permissionOptions,
+		...(nextTurn ? { nextTurn } : {}),
+		...(value.restartsAfterTurn !== undefined
+			? { restartsAfterTurn: value.restartsAfterTurn }
+			: {}),
 	};
+}
+
+function parseNextTurn(
+	value: unknown,
+): AgentLaunchSelectionPresentationV1["nextTurn"] | null {
+	if (
+		!isRecord(value) ||
+		typeof value.modelWaiting !== "boolean" ||
+		typeof value.effortWaiting !== "boolean"
+	)
+		return null;
+	return { modelWaiting: value.modelWaiting, effortWaiting: value.effortWaiting };
 }
 
 /** A command another window sent, or undefined when it is malformed. */

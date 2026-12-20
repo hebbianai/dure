@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
 import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
 import type { AgentRuntimeLaunchSelectionView } from "./agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "./agentRuntimeSettingActions";
@@ -129,6 +130,88 @@ describe("shared runtime setting actions", () => {
 			}),
 		).toMatchObject({ outcome: "applied" });
 		expect(cancelPending).toHaveBeenCalledOnce();
+	});
+
+	it("during a turn, takes a named model or effort from the next turn and keeps a restart for after it", async () => {
+		const launch = { ...fixture().launch, effort: "ultra" };
+		const settings = agentRuntimeSettingActions({
+			provider: "codex",
+			launch,
+			models: codexModelCatalog,
+			observedModel: null,
+			busy: false,
+			turnRunning: true,
+			takesTurnSettings: true,
+		});
+		const restarts = t("agents.runtime.restartsAfterTurn");
+		expect(settings.restartsAfterTurn).toBe(restarts);
+		// Luna offers no ultra effort, so it would take the effort back to Auto.
+		expect(
+			settings.modelOptions.map(({ value, unavailableReason }) => [
+				value,
+				unavailableReason,
+			]),
+		).toEqual([
+			["gpt-5.6-sol", undefined],
+			["gpt-5.6-luna", restarts],
+		]);
+		expect(
+			settings.actions["settings.effort"].definition.parameters.value,
+		).toMatchObject({ nullable: false });
+
+		expect(
+			await settings.actions["settings.effort"]({ value: "low" }),
+		).toMatchObject({ outcome: "applied" });
+		expect(vi.mocked(launch.switchSelection).mock.calls[0]?.[2]).toEqual({
+			inPlace: true,
+		});
+		for (const [action, value] of [
+			["settings.model", null],
+			["settings.model", "gpt-5.6-luna"],
+			["settings.effort", null],
+			["settings.permission", "default"],
+		] as const) {
+			expect(await settings.actions[action]({ value })).toMatchObject({
+				outcome: "refused",
+			});
+		}
+		expect(launch.switchSelection).toHaveBeenCalledOnce();
+	});
+
+	it("between turns, marks only a pick of named settings as taken from the next turn", async () => {
+		const { launch } = fixture();
+		const { actions } = agentRuntimeSettingActions({
+			provider: "codex",
+			launch,
+			models: codexModelCatalog,
+			observedModel: null,
+			busy: false,
+			takesTurnSettings: true,
+		});
+		await actions["settings.model"]({ value: "gpt-5.6-luna" });
+		await actions["settings.model"]({ value: null });
+		await actions["settings.permission"]({ value: "skip_permissions" });
+		expect(
+			vi.mocked(launch.switchSelection).mock.calls.map((call) => call[2]),
+		).toEqual([{ inPlace: true }, undefined, undefined]);
+	});
+
+	it("refuses every pick during a turn of a runtime that takes none in place", async () => {
+		const { launch } = fixture();
+		const { actions, restartsAfterTurn } = agentRuntimeSettingActions({
+			provider: "codex",
+			launch,
+			models: codexModelCatalog,
+			observedModel: null,
+			busy: false,
+			turnRunning: true,
+		});
+		expect(restartsAfterTurn).toBeUndefined();
+		expect(await actions["settings.effort"]({ value: "low" })).toMatchObject({
+			outcome: "refused",
+			error: { code: "pane_action_busy" },
+		});
+		expect(launch.switchSelection).not.toHaveBeenCalled();
 	});
 
 	it("refuses unsupported provider choices and busy panes without invoking a switch", async () => {
