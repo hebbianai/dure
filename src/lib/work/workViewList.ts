@@ -59,8 +59,13 @@ export interface WorkViewListFacts {
 		readonly key: string;
 		readonly restingSince: number;
 	}[];
-	/** Registered projects, in the order the person keeps them. */
-	readonly projects: readonly { readonly id: string; readonly name: string }[];
+	/** Registered projects, in the order the person keeps them, each with what
+	 * tells it from another of the same name. */
+	readonly projects: readonly {
+		readonly id: string;
+		readonly name: string;
+		readonly hint?: string;
+	}[];
 	readonly depth: WorkDepth;
 	readonly grouping: WorkGrouping;
 }
@@ -163,6 +168,8 @@ interface WorkListGroup extends WorkListBranch {
 	 * without grouping. */
 	readonly projectId?: string;
 	readonly projectName?: string;
+	/** What tells the project from another of the same name. */
+	readonly projectHint?: string;
 }
 
 export interface WorkViewList {
@@ -377,7 +384,10 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		restingSince,
 	});
 	const group = (
-		identity: Pick<WorkListGroup, "key" | "projectId" | "projectName">,
+		identity: Pick<
+			WorkListGroup,
+			"key" | "projectId" | "projectName" | "projectHint"
+		>,
 		keys: readonly string[],
 	): WorkListGroup => ({
 		...identity,
@@ -397,7 +407,7 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 			if (keys) keys.push(key);
 			else rootsByGroup.set(id, [key]);
 		}
-		for (const { id, name } of facts.projects) {
+		for (const { id, name, hint } of facts.projects) {
 			const keys = rootsByGroup.get(id);
 			if (keys) {
 				groups.push(
@@ -406,6 +416,7 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 							key: workGroupKey("project", id),
 							projectId: id,
 							projectName: name,
+							...(hint ? { projectHint: hint } : {}),
 						},
 						keys,
 					),

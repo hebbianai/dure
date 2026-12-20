@@ -1251,7 +1251,7 @@ pub(crate) fn read_versioned_as<T: serde::de::DeserializeOwned, R: Read>(
         .map_err(|_| ConversationError::Frame(FrameError::Malformed(unreadable)))
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ConversationError {
     Frame(FrameError),
     UnsupportedVersion { found: u16 },

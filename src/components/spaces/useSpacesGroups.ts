@@ -5,6 +5,7 @@
 import { useMemo } from "react";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import type { SpaceRow } from "@/components/spaces/useSpaces";
+import { projectIndexFor, type ProjectPathRecord } from "@/lib/spaces/projectIndex";
 import {
 	groupSpacesByRepository,
 	groupSpacesByRepositoryAcrossDesktops,
@@ -114,8 +115,8 @@ const NO_HIDDEN_FILE_PANES: Record<string, HiddenFilePaneRecord> = {};
 export function useSpacesGroups({
 	spaces,
 	desktops,
-	projects,
-	pinnedProjectIds,
+	projects: registered,
+	pinnedProjectIds: pinned,
 	pinnedPanes,
 	groupBy,
 	orderBy,
@@ -126,7 +127,7 @@ export function useSpacesGroups({
 	spaces: readonly SpaceRow[];
 	desktops: readonly Desktop[];
 	/** Registered repositories: listed even with nothing open (repository-first). */
-	projects: readonly { readonly id: string; readonly name: string }[];
+	projects: readonly (ProjectPathRecord & { readonly name: string })[];
 	/** Pinned repositories lead the repository-first list, in pin order. */
 	pinnedProjectIds: readonly string[];
 	pinnedPanes: PinnedPanes;
@@ -142,6 +143,15 @@ export function useSpacesGroups({
 		() => orderDesktopsWithPopouts(desktops),
 		[desktops],
 	);
+	// A repository is listed once, by the project that stands for its copies,
+	// and one pinned copy pins it.
+	const { projects, pinnedProjectIds } = useMemo(() => {
+		const { repositoryId } = projectIndexFor(registered);
+		return {
+			projects: registered.filter(({ id }) => repositoryId(id) === id),
+			pinnedProjectIds: [...new Set(pinned.map(repositoryId))],
+		};
+	}, [registered, pinned]);
 	const pinnedKeys = useMemo(
 		() => new Set(pinnedProjectIds.map(repositoryGroupKeyForProject)),
 		[pinnedProjectIds],
@@ -272,7 +282,7 @@ export function useSpacesGroups({
 		}
 		if (groupBy === "space") {
 			const representedProjects = new Set(
-				[...allRowsByPin.body, ...allRowsByPin.panes].map((row) => row.projectId),
+				[...allRowsByPin.body, ...allRowsByPin.panes].map((row) => row.repositoryId),
 			);
 			const trailingRepositories = narrowed
 				? []

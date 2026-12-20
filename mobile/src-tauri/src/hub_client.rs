@@ -1145,6 +1145,7 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
         let mut stream = Duplex::new(catalog::encode(&sent).expect("encodes"));
 
@@ -1169,6 +1170,7 @@ mod tests {
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                personal: None,
             };
             let mut stream = Duplex::new(catalog::encode(&catalog).expect("encodes"));
             read_catalog(&mut stream)

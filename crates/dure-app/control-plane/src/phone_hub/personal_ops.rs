@@ -85,9 +85,23 @@ pub(crate) async fn dispatch(
             let (workspace, unsaved) = state.phone_hub.switch_personal(request.on).await?;
             Ok(status(&workspace, unsaved).await)
         }
+        _ => serve(state, None, operation, body).await,
+    }
+}
+
+/// Serves an operation on the workspace: on `given`, for a phone's request,
+/// which must not wait for the hub, since the hub may be waiting for its phones
+/// to be let go. Without it, on the one this backend hosts now.
+pub(super) async fn serve(
+    state: &ServiceState,
+    given: Option<&Arc<PersonalWorkspace>>,
+    operation: &str,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    match operation {
         QUERY => {
             let request: QueryRequest = parse(body)?;
-            let (opened, home) = opened(state).await?;
+            let (opened, home) = opened(state, given).await?;
             let who = match speaker(state, request.agent.as_ref()).await? {
                 Some(agent) => Who::Agent(agent),
                 None => Who::Person {
@@ -108,7 +122,7 @@ pub(crate) async fn dispatch(
         }
         COMMAND => {
             let request: CommandRequest = parse(body)?;
-            let (opened, home) = opened(state).await?;
+            let (opened, home) = opened(state, given).await?;
             let who = match speaker(state, request.agent.as_ref()).await? {
                 Some(agent) => Who::Agent(agent),
                 None => Who::Person {
@@ -126,7 +140,7 @@ pub(crate) async fn dispatch(
         }
         WATCH => {
             let request: WatchRequest = parse(body)?;
-            let (opened, home) = opened(state).await?;
+            let (opened, home) = opened(state, given).await?;
             let watched = opened
                 .watch(&home, request.cursor, request.limit, WATCH_WAIT)
                 .await;
@@ -143,7 +157,7 @@ pub(crate) async fn dispatch(
             if request.agents.len() > MOST_ASKED || request.principals.len() > MOST_ASKED {
                 return Err(BackendDispatchError::terminal("team_request_invalid"));
             }
-            let (opened, home) = opened(state).await?;
+            let (opened, home) = opened(state, given).await?;
             match opened
                 .agents(&home, request.agents, request.principals)
                 .await
@@ -160,7 +174,7 @@ pub(crate) async fn dispatch(
                 Err(error) => Err(personal_error(error)),
             }
         }
-        personal_direct::OPEN => personal_direct::dispatch(state, operation, body).await,
+        personal_direct::OPEN => personal_direct::dispatch(state, given, operation, body).await,
         _ => Err(BackendDispatchError::terminal("team_operation_unknown")),
     }
 }
@@ -198,11 +212,19 @@ impl PhoneHubService {
     }
 }
 
+/// What this backend offers of the workspace, to the desktop and to its
+/// phones: all of the core's features there, and [`KEPT_NOTICES`]. A
+/// phone is offered the person's messages only when both are here.
+pub(super) fn features() -> Vec<&'static str> {
+    let mut features = PERSONAL_FEATURES.to_vec();
+    features.push(KEPT_NOTICES);
+    features
+}
+
 /// Its person's switch, and which organization the workspace is and who
 /// its person is there, once it was founded. A switch that is on founds it,
 /// as the old Channels tab needs; otherwise it is founded only by what is
-/// kept there. Its features are the core's names of what its host offers,
-/// and [`KEPT_NOTICES`]: a client asks for no more.
+/// kept there. Its features are [`features`]: a client asks for no more.
 async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
     let on = workspace.on();
     let opened = if on {
@@ -219,19 +241,23 @@ async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
         Err(error) => json!({ "unavailable": error.to_string() }),
     };
     personal["on"] = json!(on);
-    let mut features: Vec<&str> = PERSONAL_FEATURES.to_vec();
-    features.push(KEPT_NOTICES);
-    personal["features"] = json!(features);
+    personal["features"] = json!(features());
     json!({ "schemaVersion": 1, "personal": personal, "unsaved": unsaved })
 }
 
 /// The workspace, open, and this backend as the home of its agents.
-pub(super) async fn opened(state: &ServiceState) -> Result<(Opened, HomeId), BackendDispatchError> {
+pub(super) async fn opened(
+    state: &ServiceState,
+    given: Option<&Arc<PersonalWorkspace>>,
+) -> Result<(Opened, HomeId), BackendDispatchError> {
     // The backend's own data scope names it as the home of its agents: it
     // is the one id this backend's data has wherever it runs.
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))?;
-    let (workspace, _) = state.phone_hub.personal().await?;
+    let workspace = match given {
+        Some(workspace) => Arc::clone(workspace),
+        None => state.phone_hub.personal().await?.0,
+    };
     let opened = workspace.opened().await.map_err(personal_error)?;
     Ok((opened, home))
 }
@@ -239,7 +265,7 @@ pub(super) async fn opened(state: &ServiceState) -> Result<(Opened, HomeId), Bac
 /// The workspace, open: for a test to reach what a request does not.
 #[cfg(test)]
 pub(crate) async fn opened_at_home(state: &ServiceState) -> Opened {
-    let (opened, _) = opened(state).await.expect("the workspace opens");
+    let (opened, _) = opened(state, None).await.expect("the workspace opens");
     opened
 }
 

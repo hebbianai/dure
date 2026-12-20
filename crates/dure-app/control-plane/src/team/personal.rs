@@ -165,6 +165,7 @@ impl PersonalWorkspace {
             close(opened).await;
         }
         self.route.notify_one();
+        self.wake.rise();
     }
 
     /// The workspace, open: opened now if it was not, and founded if this
@@ -300,9 +301,10 @@ impl PersonalWorkspace {
     /// What its store is given. Nobody reaches it over the relay, so it has
     /// no route. Its watch cursors are sealed with a key of its own place,
     /// made when it is first opened: nothing is written for a person no
-    /// agent ever spoke to. Whatever it logs wakes whoever watches, from this
-    /// computer: its windows ([`Opened::watch`]). A delivery it makes wakes
-    /// its route.
+    /// agent ever spoke to. Whatever it logs wakes whoever watches: its
+    /// windows on this computer ([`Opened::watch`]) and the person's phones.
+    /// So does what its log leaves out and a list still shows: what was read,
+    /// and what became of an answer. A delivery it makes wakes its route.
     fn ports(&self) -> Ports {
         let cursors = self.home.cursor_key().map_or_else(
             |error| {
@@ -314,10 +316,12 @@ impl PersonalWorkspace {
         let (wake, route) = (Arc::clone(&self.wake), Arc::clone(&self.route));
         let stored = move |stored: Stored| {
             let changes = &stored.changes;
-            if changes
-                .iter()
-                .any(|change| matches!(change, Change::Log { .. }))
-            {
+            if changes.iter().any(|change| {
+                matches!(
+                    change,
+                    Change::Log { .. } | Change::MarkRead { .. } | Change::SettleDelivery { .. }
+                )
+            }) {
                 wake.rise();
             }
             if changes
@@ -518,11 +522,25 @@ impl Opened {
             if !quiet || left.is_zero() {
                 return Ok(asked);
             }
-            let wake = Arc::clone(&self.wake);
-            tokio::task::spawn_blocking(move || wake.wait_past(seen, left))
-                .await
-                .map_err(|_| PersonalError::Unavailable("its watch stopped".to_string()))?;
+            self.changed_past(seen, left).await?;
         }
+    }
+
+    /// How many times what its person reads changed so far.
+    pub(crate) fn changed(&self) -> u64 {
+        self.wake.count()
+    }
+
+    /// Waits until [`Self::changed`] is no longer `seen`, or `wait` has passed.
+    pub(crate) async fn changed_past(
+        &self,
+        seen: u64,
+        wait: Duration,
+    ) -> Result<(), PersonalError> {
+        let wake = Arc::clone(&self.wake);
+        tokio::task::spawn_blocking(move || wake.wait_past(seen, wait))
+            .await
+            .map_err(|_| PersonalError::Unavailable("its watch stopped".to_string()))
     }
 
     /// The agent of this backend that a principal of the workspace is, if

@@ -4,7 +4,7 @@
 //! written.
 
 use super::*;
-use crate::agent_chat::{AgentChatSink, ChatAction, ChatChanges};
+use crate::agent_chat::{AgentChatSink, BackendFailure, ChatAction, ChatChanges};
 use crate::agent_mute::AgentMutes;
 use crate::agent_read::{AgentReads, Marks};
 use crate::conversation::{
@@ -12,6 +12,7 @@ use crate::conversation::{
     TranscriptRequest,
 };
 use crate::host::remote_box_tests::{RowsOnly, sessions_reaching};
+use crate::personal::PersonalBackend;
 use crate::roundtrip::Deliver;
 use crate::server::HubServices;
 use crate::session_file::{PasteTarget, SessionPastes};
@@ -28,6 +29,7 @@ use dure_hub_protocol::conversation::{
     HubConversationTranscriptResult,
 };
 use dure_hub_protocol::hello::{HubRequest, SourceControlAction};
+use dure_hub_protocol::personal::{PersonalCommand, encode_command};
 use dure_hub_protocol::prompt_image::test_pictures::png;
 use dure_hub_protocol::prompt_image::{PromptImageHeader, PromptImageType, write_image};
 use dure_hub_protocol::session_account::HubSessionAccountResult;
@@ -38,6 +40,7 @@ use dure_hub_protocol::ssh_key_ask::{
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::watch::Changes;
 use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
+use serde_json::Value;
 use std::io::{Read as _, Write as _};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -99,6 +102,9 @@ kinds! {
     AgentChatInterruptV1 => Write,
     AgentChatAnswerV1 => Write,
     AgentChatWatchV1 => Read,
+    PersonalQueryV1 => Read,
+    PersonalCommandV1 => Write,
+    PersonalWatchV1 => Read,
     AgentApprovalAnswerV1 => Write,
     SshKeyAnswerV1 => Write,
     SetAgentSettingV1 => Write,
@@ -197,6 +203,24 @@ impl AgentChatSink for Sides {
     }
 
     fn watch(&self, _: &str) -> Result<ChatChanges, (AgentChatRefusal, String)> {
+        unreachable!("no example reads")
+    }
+}
+
+impl PersonalBackend for Sides {
+    fn request(
+        &self,
+        operation: &str,
+        _: Value,
+        _: Duration,
+        asks: Asks<'_>,
+    ) -> Result<Value, BackendFailure> {
+        let permission = asks.permission().expect("no example reads");
+        self.write(operation, &permission);
+        Ok(Value::Null)
+    }
+
+    fn changes(&self, _: Duration) -> Result<ChatChanges, BackendFailure> {
         unreachable!("no example reads")
     }
 }
@@ -435,6 +459,15 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::PersonalCommandV1 {
+                box_id: BOX_ID.into(),
+            },
+            &encode_command(&PersonalCommand::Open {
+                agent_id: id("agent"),
+            })
+            .unwrap(),
+        ),
+        with(
             HubRequest::SshKeyAnswerV1 {
                 answer: key_answer(),
             },
@@ -517,6 +550,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .changing_agent_settings(sides.clone())
             .holding_mutes(sides.clone())
             .serving_agent_chats(sides.clone())
+            .serving_personal(sides.clone())
             .saving_pastes_with(sides.clone(), Arc::default())
     });
     let made = home.path().join("made");

@@ -10,6 +10,7 @@
 //!   agents ([`name_parties`]).
 //! - [`keep_notice`]: an agent's notice, kept as its message to the person.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use dure_app::DomainStore as _;
@@ -20,7 +21,7 @@ use serde_json::{Value, json};
 
 use super::notices::Sender;
 use super::personal_ops::{Versioned, decided, here, opened, parse, personal_error};
-use crate::team::Decided;
+use crate::team::{Decided, PersonalWorkspace};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const OPEN: &str = "team.personal_open";
@@ -29,20 +30,27 @@ pub(crate) const OPEN: &str = "team.personal_open";
 /// does again a moment after an update.
 const HOSTING_WAIT: Duration = Duration::from_secs(2);
 
+/// Serves `operation` on `given`, for a phone's request, or on the
+/// workspace this backend hosts now.
 pub(super) async fn dispatch(
     state: &ServiceState,
+    given: Option<&Arc<PersonalWorkspace>>,
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     match operation {
-        OPEN => open(state, parse(body)?).await,
+        OPEN => open(state, given, parse(body)?).await,
         _ => Err(BackendDispatchError::terminal("team_operation_unknown")),
     }
 }
 
 /// The person opens their direct conversation with one of this backend's
 /// agents, by its id here. Asked again, it answers the same conversation.
-async fn open(state: &ServiceState, request: OpenRequest) -> Result<Value, BackendDispatchError> {
+async fn open(
+    state: &ServiceState,
+    given: Option<&Arc<PersonalWorkspace>>,
+    request: OpenRequest,
+) -> Result<Value, BackendDispatchError> {
     let unknown = || {
         BackendDispatchError::terminal("team_agent_unknown")
             .with_message("this backend runs no such agent")
@@ -51,7 +59,7 @@ async fn open(state: &ServiceState, request: OpenRequest) -> Result<Value, Backe
     let Some(name) = live_name(state, &agent).await? else {
         return Err(unknown());
     };
-    let (opened, home) = opened(state).await?;
+    let (opened, home) = opened(state, given).await?;
     let opening = opened.open_with(&home, agent, name).await;
     Ok(decided(
         opening.map_err(personal_error)?,
@@ -160,7 +168,7 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, text: Str
     };
     let deadline = tokio::time::Instant::now() + HOSTING_WAIT;
     let (opened, home) = loop {
-        match opened(state).await {
+        match opened(state, None).await {
             Ok(opened) => break opened,
             Err(_) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(100)).await;

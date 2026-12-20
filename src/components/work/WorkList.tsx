@@ -299,6 +299,7 @@ const WorkListContent = memo(function WorkListContent({
 											? undefined
 											: (group.projectName ?? t("work.list.noProject"))
 									}
+									hint={group.projectHint}
 								>
 									{lines(group, project)}
 								</WorkSection>
@@ -353,10 +354,13 @@ function WorkListOptions() {
 
 function WorkSection({
 	heading,
+	hint,
 	children,
 }: {
 	/** Absent for the one list shown without grouping. */
 	heading: string | undefined;
+	/** What tells this heading from another of the same name. */
+	hint?: string;
 	children: ReactNode;
 }) {
 	const headingId = useId();
@@ -369,9 +373,14 @@ function WorkSection({
 			{labelled && (
 				<h3
 					id={headingId}
-					className="flex h-7 items-center px-2 text-meta font-medium text-muted-foreground"
+					className="flex h-7 items-center gap-1 px-2 text-meta font-medium text-muted-foreground"
 				>
-					{heading}
+					{heading}{" "}
+					{hint && (
+						<span className="min-w-0 truncate font-normal text-muted-foreground/70">
+							· {hint}
+						</span>
+					)}
 				</h3>
 			)}
 			{children}

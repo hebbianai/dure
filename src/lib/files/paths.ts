@@ -17,6 +17,12 @@ export function pathParentName(path: string): string {
 	return path.split("/").filter(Boolean).slice(-2, -1)[0] ?? "";
 }
 
+/** A folder with the one above it, as "work/app": enough to tell two folders
+ *  of one name apart. */
+export function pathLastFolders(path: string): string {
+	return path.split("/").filter(Boolean).slice(-2).join("/");
+}
+
 /** The folders above an absolute path, nearest first, without the filesystem
  *  root. A Windows path has a drive or a share as its root; in a POSIX path a
  *  backslash is part of a name. */

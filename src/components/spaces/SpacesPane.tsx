@@ -61,7 +61,6 @@ import {
 } from "@/components/spaces/useFoldMotion";
 import { SpacesUnopenedRepositoryGroup } from "@/components/spaces/SpacesUnopenedRepositoryGroup";
 import { useSpacesGroups } from "@/components/spaces/useSpacesGroups";
-import { DetectedWorktreeSessionsSection } from "@/components/spaces/DetectedWorktreeSessionsSection";
 import { DesktopAddMenuButton } from "@/components/spaces/DesktopAddMenuButton";
 import { WorktreeAgentDialog } from "@/components/agents/WorktreeAgentDialog";
 import { LocationManagerDialog } from "@/components/spaces/LocationManagerDialog";
@@ -75,11 +74,6 @@ import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { useSidebarScrollMemory } from "@/components/sidebar/useSidebarScrollMemory";
 import { useDiffReviewCapabilities } from "@/components/scm/useDiffReviewCapabilities";
 import { standaloneDiffSource } from "@/lib/scm/review/diffReviewCapability";
-import {
-  detectedWorktreeSessionCount,
-  selectDetectedWorktreeSessions,
-  type DetectedWorktreeSession,
-} from "@/lib/spaces/detectedWorktreeSessions";
 import {
   useSpaces,
   type SpaceRow,
@@ -121,13 +115,11 @@ export function SpacesPane() {
     desktops,
     projects,
     pinnedPanes,
-    detected,
     activeDesktopId,
     setActiveDesktop,
     sshHosts,
     readActiveDesktopId,
     readAgents,
-    adoptAgent,
     spacesViewOptions,
     setSpacesViewOptions,
     focusedRowKey,
@@ -193,6 +185,7 @@ export function SpacesPane() {
       unopenedAgentRows({
         candidates,
         projects,
+        sshHosts,
         conversationIndex: unopenedConversationIndex,
         activity,
         ...attention,
@@ -203,6 +196,7 @@ export function SpacesPane() {
       candidates,
       hiddenUnopenedAgents,
       projects,
+      sshHosts,
       activity,
       attention,
       normalizedQuery,
@@ -238,16 +232,6 @@ export function SpacesPane() {
     clearingUnopenedRef.current = false;
     setClearingUnopened(false);
   };
-  const detectedWorktreeSessions = useMemo(
-    () =>
-      selectDetectedWorktreeSessions({
-        projects,
-        detected,
-        agents,
-        query: normalizedQuery,
-      }),
-    [projects, detected, agents, normalizedQuery],
-  );
   // The hook owns the repository, desktop, and runtime-facet hierarchies,
   // including popout nesting, row bucketing, visible folds, and trailing
   // hidden-file desktops. The pane only renders the shape it returns.
@@ -414,21 +398,6 @@ export function SpacesPane() {
     },
     [forkRegisteredAgent],
   );
-  const adoptDetectedWorktree = useCallback(
-    async (candidate: DetectedWorktreeSession, provider: Provider) => {
-      const desktopId = readActiveDesktopId();
-      const agent = await adoptAgent({
-        projectId: candidate.projectId,
-        provider,
-        worktreePath: candidate.worktree.path,
-        branch: candidate.worktree.branch,
-        resume:
-          detectedWorktreeSessionCount(candidate.worktree, provider) > 0,
-      });
-      openAgentPanel(desktopId, agent);
-    },
-    [],
-  );
   // 데스크탑 '+'의 agent 항목 — ⋮ "새 에이전트 시작"과 같은 다이얼로그.
   const onAddAgent = useCallback((desktopId: string) => {
     setWorktreeAgentTarget({ desktopId });
@@ -532,14 +501,13 @@ export function SpacesPane() {
     onAddRepositoryAgentWithOptions,
   };
   // A retained desktop is not content. Search/filter recovery takes precedence
-  // over the first-use welcome, and unopened/hidden/detected rows still count.
+  // over the first-use welcome, and unopened/hidden rows still count.
   const emptyKind =
     (normalizedQuery || filtersActive
       ? hierarchy.visibleRowCount === 0
       : spaces.length === 0) &&
     unopenedAgents.length === 0 &&
-    unopenedHiddenCount === 0 &&
-    detectedWorktreeSessions.length === 0
+    unopenedHiddenCount === 0
       ? spacesEmptyStateKind({
           query: normalizedQuery,
           filtersActive,
@@ -867,12 +835,6 @@ export function SpacesPane() {
               2386:41391에 없는 섹션이고, Spaces는 ‘지금 열려 있는 것’만 담는다.
               과거 대화는 세션 패널(레일의 ‘세션’ 탭)이 그대로 갖고 있다.
               RecentWorkSection 자체는 SessionsPane이 계속 쓰므로 지우지 않는다. */}
-          <DetectedWorktreeSessionsSection
-            sessions={detectedWorktreeSessions}
-            searchActive={normalizedQuery.length > 0}
-            onAdopt={adoptDetectedWorktree}
-          />
-
           {emptyState}
         </SidebarScrollArea>
       )}
