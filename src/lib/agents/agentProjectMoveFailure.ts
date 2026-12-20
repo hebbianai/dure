@@ -1,6 +1,7 @@
 import { ownLoginCause } from "@/lib/agents/ownLoginCause";
 import { t } from "@/lib/i18n";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
+import { endsAgentProjectMovePlan } from "../../../cli/lib/contracts/agent-project-move.mjs";
 
 /** What a failed move step says, and whether the dialog starts over with a
  * fresh preparation because the refusal changed nothing. */
@@ -8,13 +9,6 @@ export interface AgentProjectMoveFailure {
 	readonly message: string;
 	readonly startOver: boolean;
 }
-
-/** Refusals that changed nothing: the plan they refused is spent. */
-const START_OVER: readonly string[] = [
-	"agent_project_move_preview_stale",
-	"agent_runtime_source_busy",
-	"agent_runtime_source_retained",
-];
 
 /** A move step's error, from the backend or across the window bridge, which
  * keeps the backend's `details.reasonCode`: a busy session says so, before
@@ -33,7 +27,8 @@ export function agentProjectMoveFailure(
 			: {};
 	const code = typeof fields.code === "string" ? fields.code : "";
 	const reasonCode = fields.details?.reasonCode;
-	const startOver = START_OVER.includes(code) || fields.submitted === false;
+	const startOver =
+		endsAgentProjectMovePlan(code) || fields.submitted === false;
 	if (code.startsWith("agent_project_move_provider_version_")) {
 		return { message: t("agents.projectMove.versionRequired"), startOver };
 	}
