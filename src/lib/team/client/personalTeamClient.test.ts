@@ -490,6 +490,48 @@ describe("the personal workspace's watch", () => {
 		expect(watch).toHaveBeenCalledTimes(14);
 	});
 
+	it("goes on at once after a window seen again cut a pause short", async () => {
+		vi.useFakeTimers();
+		let again: () => void = () => {};
+		let down = true;
+		const watch = vi.fn(async () => {
+			if (down) throw { code: "team_unreachable" };
+			return watch.mock.calls.length > 5 ? new Promise<unknown>(() => {}) : page("k1", { gap: true });
+		});
+		const stop = client(calls({ watch }), [], {
+			restartMs: 1_000,
+			maxRestartMs: 30_000,
+			onVisible: (told: () => void) => {
+				again = told;
+				return () => {};
+			},
+		}).watch("org-mine", () => {});
+		// Failed at 0, 1, 3 and 7 s: the next pause is 8 s.
+		await vi.advanceTimersByTimeAsync(7_000);
+		expect(watch).toHaveBeenCalledTimes(4);
+		down = false;
+		again();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(watch).toHaveBeenCalledTimes(6);
+		// And what was left of that pause starts no watch beside it.
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(watch).toHaveBeenCalledTimes(6);
+		stop();
+	});
+
+	it("keeps its pace also when what is done with a page takes longer than that", async () => {
+		vi.useFakeTimers();
+		let cursor = 0;
+		const watch = vi.fn(async () => page(`k${++cursor}`, { events: [{ event: "posted", ...message(cursor, "prn-agent") }] }));
+		const stop = client(calls({ watch }), [], { paceMs: 1_000 }).watch(
+			"org-mine",
+			() => new Promise((resolve) => setTimeout(resolve, 2_000)),
+		);
+		await vi.advanceTimersByTimeAsync(29_999);
+		expect(watch).toHaveBeenCalledTimes(10);
+		stop();
+	});
+
 	it("is taken up again only once what it told of was taken in", async () => {
 		const watch = vi.fn((cursor: string | undefined) =>
 			cursor === undefined ? Promise.resolve(page("k1", { gap: true })) : new Promise<unknown>(() => {}),

@@ -251,7 +251,7 @@ describe("the conversations with the person's agents", () => {
 		await vi.advanceTimersByTimeAsync(10_000);
 		expect(build.held).toBe(held);
 		answer();
-		await settle();
+		await vi.advanceTimersByTimeAsync(1_000);
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["e", "d", "c"]);
 		expect(build.held).toBe(held + 1);
 		stop();
@@ -307,6 +307,26 @@ describe("the conversations with the person's agents", () => {
 		await vi.advanceTimersByTimeAsync(60 * 60_000);
 		build.says = open;
 		await vi.advanceTimersByTimeAsync(30_000);
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["a"]);
+		stop();
+	});
+
+	it("of a server without any for a long time are asked for soon again after it was away", async () => {
+		const build = backend("build", [{ conversation: "a", atMs: 100 }]);
+		const open = build.says;
+		build.says = { says: "empty" };
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		// No more often than one whose watch is held.
+		expect(build.status.mock.calls.length).toBeLessThanOrEqual(361);
+		build.down = true;
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(made.getState().sources[0].state).toBe("unreachable");
+		build.down = false;
+		build.says = open;
+		await vi.advanceTimersByTimeAsync(10_000);
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["a"]);
 		stop();
 	});
@@ -515,6 +535,27 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("tell of an answer that did not go out also where its conversation is not in the list", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		build.down = true;
+		const { made, keepers } = list({ build });
+		const post = { clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: true as const };
+		keepers.get("build")?.put({ ...post, conversation: "c" });
+		keepers.get("build")?.put({ ...post, conversation: "gone", clientId: "c-2" });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		const told = () => made.getState().sources[0].notSent.map(({ clientId }) => clientId);
+		expect(told()).toEqual(["c-1", "c-2"]);
+		build.down = false;
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(made.getState().rows[0].notSent).toBe(true);
+		expect(told()).toEqual(["c-2"]);
+		made.takeBack("build", "c-2");
+		expect(told()).toEqual([]);
+		stop();
+	});
+
 	it("go with their server once its connection is removed", async () => {
 		const here = backend("local", [{ conversation: "a", atMs: 10 }]);
 		const build = backend("build", [{ conversation: "c", atMs: 20, unread: 4 }]);
@@ -658,5 +699,9 @@ describe("the conversations with the person's agents", () => {
 		keepers.get("build")?.put({ conversation: "c", clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: true });
 		expect(made.takeBack("build", "c-1")).toMatchObject({ body: "B, please." });
 		expect(made.takeBack("build", "c-1")).toBeUndefined();
+		// One that is on its way may arrive: its words are not given back.
+		keepers.get("build")?.put({ conversation: "c", clientId: "c-2", body: "A.", after: 0, atMs: NOW });
+		expect(made.takeBack("build", "c-2")).toBeUndefined();
+		expect(keepers.get("build")?.list()).toHaveLength(1);
 	});
 });

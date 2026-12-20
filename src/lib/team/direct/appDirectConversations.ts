@@ -2,11 +2,9 @@
 // (#2825), over the app's own backends.
 import { useEffect, useSyncExternalStore } from "react";
 import { noticeProfiles } from "@/lib/agents/agentNoticeFeed";
-import { backendFeedRetryDelayMs } from "@/lib/agents/backendProfileFeedWatch";
 import { t } from "@/lib/i18n";
 import { backendCalls, backendWorkspace, openBackendConversation } from "@/lib/ipc/backendWorkspace";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
-import { spread } from "@/lib/team/client/pacing";
 import {
 	createDirectConversations,
 	type DirectConversations,
@@ -35,23 +33,17 @@ export function directConversations(): DirectConversations {
  * is called. */
 function followSources(list: DirectConversations): () => void {
 	let turn = 0;
-	let failures = 0;
-	let again: ReturnType<typeof setTimeout> | undefined;
+	/** No connection was read the last time. */
+	let none = false;
 	const tell = async () => {
 		const mine = ++turn;
-		clearTimeout(again);
 		// None at all is also what connections that can't be opened come to, so
-		// no server is known to be gone then, and they are read again later.
+		// no server is known to be gone then.
 		const profiles = await listDureBackendProfilesIfAny().catch(() => []);
 		if (mine !== turn) return;
-		if (profiles.length > 0) {
-			failures = 0;
-			forgetServers(new Set(profiles.map(({ id }) => id)));
-		} else {
-			again = setTimeout(() => void tell(), spread(backendFeedRetryDelayMs(failures)));
-			failures += 1;
-			if (list.getState().sources.length > 0) return;
-		}
+		none = profiles.length === 0;
+		if (none && list.getState().sources.length > 0) return;
+		if (!none) forgetServers(new Set(profiles.map(({ id }) => id)));
 		const state = useStore.getState();
 		list.setSources(
 			directSources({
@@ -65,10 +57,18 @@ function followSources(list: DirectConversations): () => void {
 	const unsubscribe = useStore.subscribe((state, before) => {
 		if (state.sshHosts !== before.sshHosts || !sameProfiles(noticeProfiles(state), noticeProfiles(before))) void tell();
 	});
+	/** A backend that is away now may have had its connection removed, and
+	 * connections that were not read may be there by the time one answers. */
+	let away = 0;
+	const unfollow = list.subscribe(() => {
+		const before = away;
+		away = list.getState().sources.filter(({ state }) => state === "unreachable").length;
+		if (none || away > before) void tell();
+	});
 	void tell();
 	return () => {
 		turn += 1;
-		clearTimeout(again);
+		unfollow();
 		unsubscribe();
 	};
 }

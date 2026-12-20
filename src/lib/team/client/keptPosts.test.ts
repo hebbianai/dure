@@ -299,6 +299,31 @@ describe("a post that got no answer", () => {
 		}
 	});
 
+	it("is told as not sent when a server that is there goes on not saying", async () => {
+		const there = server();
+		there.calls.query.mockRejectedValue({ code: "team_host_error" });
+		const posts = keeper([kept()]);
+		const asked = client(there.calls, posts);
+		const stop = asked.watch(ORG, () => {});
+		for (let turn = 0; turn < 9; turn += 1) await there.answers();
+		expect(posts.list()).toEqual([kept()]);
+		for (let turn = 0; turn < 20; turn += 1) await there.answers();
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
+		expect(there.calls.query).toHaveBeenCalledTimes(10);
+		expect(there.calls.command).not.toHaveBeenCalled();
+		stop();
+	});
+
+	it("waits for as long as the server is out of reach", async () => {
+		const there = server();
+		there.calls.query.mockRejectedValue(UNREACHED);
+		const posts = keeper([kept()]);
+		const stop = client(there.calls, posts).watch(ORG, () => {});
+		for (let turn = 0; turn < 30; turn += 1) await there.answers();
+		expect(posts.list()).toEqual([kept()]);
+		stop();
+	});
+
 	it("is looked for on a bounded number of pages, whatever the server goes on naming", async () => {
 		const there = server();
 		there.calls.query.mockImplementation(async (query: unknown) => {
@@ -412,6 +437,41 @@ describe("a post that got no answer", () => {
 		expect(there.calls.command).toHaveBeenLastCalledWith({ ...POST });
 		expect(posts.list()).toEqual([]);
 		expect(await asked.tryAgain(ORG, "c-1")).toBeNull();
+	});
+
+	it("sent again by the person is looked for like any other when its answer is lost", async () => {
+		for (const again of ["one", "all"]) {
+			const there = server();
+			there.state.deaf = true;
+			const posts = keeper([kept({ atMs: 5, notSent: true })]);
+			const asked = client(there.calls, posts);
+			if (again === "one") await asked.tryAgain(ORG, "c-1");
+			else await asked.tryAllAgain(ORG, []);
+			// It may be there: it is not told as not sent.
+			expect(posts.list()).toEqual([kept({ atMs: 5 })]);
+			there.state.deaf = false;
+			const stop = asked.watch(ORG, () => {});
+			await there.answers();
+			expect(posts.list()).toEqual([]);
+			expect(there.state.posted).toHaveLength(1);
+			stop();
+		}
+	});
+
+	it("is looked for from the newest message read there, as long as that is remembered", async () => {
+		const there = server();
+		const posts = keeper();
+		const asked = client(there.calls, posts);
+		there.calls.query.mockImplementation(async (query: unknown) => {
+			const { conversation } = query as { conversation: string };
+			const message = { id: "m", conversation, seq: 41, author: "prn-agent", body: "x", mentions: [], clientId: "x", createdAtMs: 1 };
+			return { answer: { answer: "messages", with: { messages: [message], more: false } } };
+		});
+		for (let at = 0; at <= 1_000; at += 1)
+			await asked.query(ORG, { read: "timeline", conversation: `cnv-${at}`, range: { after: 0 }, limit: 50 });
+		there.state.down = true;
+		for (const at of [0, 1, 1_000]) await asked.command(ORG, { ...POST, conversation: `cnv-${at}`, clientId: `c-${at}` });
+		expect(posts.list().map(({ after }) => after)).toEqual([0, 41, 41]);
 	});
 
 	it("goes out with the others in the order they were written, up to one that gets no answer", async () => {

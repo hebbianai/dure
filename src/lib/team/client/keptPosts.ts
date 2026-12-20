@@ -21,6 +21,8 @@ export const RESEND_WITHIN_MS = 10 * 60_000;
  * go on naming messages for as long as it is asked. */
 const PAGE = 50;
 const MOST_PAGES = 20;
+/** How often a host that is there may not say whether it has a post. */
+const MOST_UNSAID = 10;
 /** The most conversations whose newest message is remembered. */
 const MOST_REMEMBERED = 1_000;
 
@@ -28,8 +30,8 @@ const NOT_SENT: TeamRefused = { refused: { reason: "not_sent" } };
 /** What a request comes to when no answer can be read for it: whether a post
  * arrived is then not known. */
 const NO_ANSWER: ReadonlySet<string> = new Set(["unavailable", "unreadable", "host_error"]);
-/** Whether a host that was asked for a post may say more later: it was not
- * reached, is busy, or can't read what it keeps now. */
+/** Whether a host that was reached may say more later: it is busy, or can't
+ * read what it keeps now. */
 const mayYetSay = ({ refused: { reason } }: TeamRefused): boolean =>
 	NO_ANSWER.has(reason) || reason === "busy" || reason.startsWith("hosting.");
 
@@ -99,6 +101,8 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 	const newest = new Map<ConversationId, number>();
 	/** Those on their way now, from here. */
 	const sending = new Set<string>();
+	/** How often the host did not say whether it has a post. */
+	const unsaid = new Map<string, number>();
 	let settling: Promise<boolean> | undefined;
 
 	const inOrder = () => [...kept.list()].sort((a, b) => a.atMs - b.atMs);
@@ -120,6 +124,13 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 		}
 	};
 
+	/** Sends `post` because the person says so. It may arrive without an
+	 * answer, so from here on it is looked for like any other. */
+	const sendAgain = ({ notSent: _notSent, ...post }: KeptPost) => {
+		kept.put(post);
+		return send(post);
+	};
+
 	/** Whether the host has `post`: `later` while it may yet say, `untold`
 	 * when it will not. */
 	const lookUp = async (post: KeptPost): Promise<"there" | "missing" | "later" | "untold"> => {
@@ -131,7 +142,12 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 				range: { after },
 				limit: PAGE,
 			});
-			if ("refused" in answer) return mayYetSay(answer) ? "later" : "untold";
+			if ("refused" in answer) {
+				if (answer.refused.reason === "unavailable") return "later";
+				const times = (unsaid.get(post.clientId) ?? 0) + 1;
+				unsaid.set(post.clientId, times);
+				return mayYetSay(answer) && times < MOST_UNSAID ? "later" : "untold";
+			}
 			if (answer.answer !== "messages") return "untold";
 			if (answer.messages.some((each) => each.author === person && each.clientId === post.clientId)) return "there";
 			if (!answer.more) return "missing";
@@ -147,6 +163,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 	const settleOne = async (asked: KeptPost): Promise<boolean> => {
 		const found = await lookUp(asked);
 		if (found === "later") return false;
+		unsaid.delete(asked.clientId);
 		// Meanwhile the person may have taken it back, or sent it themselves.
 		const post = open().find((each) => each.clientId === asked.clientId);
 		if (!post) return false;
@@ -214,14 +231,14 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			})),
 		async tryAgain(message: string): Promise<TeamReply | TeamRefused | null> {
 			const post = heldAs(message);
-			return post ? send(post) : null;
+			return post ? sendAgain(post) : null;
 		},
 		async tryAllAgain(except: readonly ConversationId[]): Promise<TeamAgain> {
 			const posts = inOrder().filter((post) => !except.includes(post.conversation));
 			const refused: { message: string; notice: TeamRefused["refused"] }[] = [];
 			let answered = 0;
 			for (const post of posts) {
-				const reply = await send(post);
+				const reply = await sendAgain(post);
 				if (reply === NOT_SENT) break;
 				if ("refused" in reply) refused.push({ message: post.clientId, notice: reply.refused });
 				else answered += 1;

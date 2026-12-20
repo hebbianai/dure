@@ -12,6 +12,8 @@ import { asRecord } from "@/lib/payloadGuards";
 import {
 	convergeDurableRecord,
 	createFieldwiseDurableStateConvergence,
+	DURABLE_FIELD_MISSING,
+	type DurableFieldConvergence,
 } from "@/lib/persistence/durableWriteCoordinator";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import { readAnswers } from "@/lib/team/client/askContract";
@@ -73,10 +75,26 @@ function readMemory(value: unknown): DirectMemory {
 	};
 }
 
+/** A post that either window let go of is gone, whatever the other wrote of it
+ * meanwhile: it arrived, or its words are with the person. */
+const convergeKept: DurableFieldConvergence<DirectMemory["kept"]> = (base, local, remote) => {
+	const merged = convergeDurableRecord(base, local, remote);
+	if (
+		base === DURABLE_FIELD_MISSING ||
+		local === DURABLE_FIELD_MISSING ||
+		remote === DURABLE_FIELD_MISSING ||
+		merged === DURABLE_FIELD_MISSING
+	)
+		return merged;
+	return Object.fromEntries(
+		Object.entries(merged).filter(([key]) => !(key in base) || (key in local && key in remote)),
+	);
+};
+
 const storage = createReferenceAwareLocalStorage<DirectMemory>({
 	convergeState: createFieldwiseDurableStateConvergence<DirectMemory>({
 		servers: convergeDurableRecord,
-		kept: convergeDurableRecord,
+		kept: convergeKept,
 	}),
 });
 

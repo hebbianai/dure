@@ -67,8 +67,9 @@ export interface PersonalClientOptions {
 	/** Where the person's posts are kept until the host answers them. Without
 	 * it a post without an answer stays with whoever wrote it. */
 	kept?: KeptPosts;
-	/** The least time from one watch to the next, also when a host answers at
-	 * once with nothing. The gap that begins a watch is followed at once. */
+	/** The least time a watch takes: after one that a host answered sooner, the
+	 * rest of it passes before the next. The gap that begins a watch is
+	 * followed at once. */
 	paceMs?: number;
 	restartMs?: number;
 	maxRestartMs?: number;
@@ -267,6 +268,9 @@ export function createPersonalTeamClient(
 				if (stopped || running) return;
 				// Unseen, it waits to be seen; what came meanwhile is read then.
 				if (!visible()) return;
+				// It takes the place of one that waits its turn.
+				clearTimeout(timer);
+				timer = undefined;
 				running = true;
 				try {
 					await turn();
@@ -288,6 +292,7 @@ export function createPersonalTeamClient(
 					return options.onAway?.();
 				}
 				if (stopped) return;
+				const early = (options.paceMs ?? 0) - (performance.now() - from);
 				const doc = record(answered);
 				const page = doc && doc.refused === undefined ? readHostWatched(doc.answer, mark) : UNREADABLE;
 				if ("refused" in page) {
@@ -319,7 +324,6 @@ export function createPersonalTeamClient(
 				if (again) return later();
 				if (gap) return;
 				wait = restartMs;
-				const early = (options.paceMs ?? 0) - (performance.now() - from);
 				if (early > 0) after(early);
 			};
 			const stopSeeing = options.onVisible?.(() => void next()) ?? (() => {});

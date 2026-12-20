@@ -90,6 +90,32 @@ describe("this window's list of conversations with agents", () => {
 		expect(keptPostsOf("build").list()).toHaveLength(1);
 	});
 
+	it("lets go of a server whose connection was removed elsewhere, once it can't be asked", async () => {
+		rememberServer("build");
+		let gone = false;
+		const answered = mocks.invoke.getMockImplementation();
+		mocks.invoke.mockImplementation(async (command: string, args?: { operation?: string; backend?: { profile: string } }) => {
+			if (command !== "hub_personal" || args?.backend?.profile !== "build" || gone) return answered?.(command, args);
+			if (args.operation === "status")
+				return {
+					schemaVersion: 1,
+					personal: {
+						on: true,
+						organizationId: "org-build",
+						person: "prn-me",
+						features: ["kept_notices.v1", "conversations.recent.v1"],
+					},
+				};
+			return new Promise((_, reject) => setTimeout(() => reject({ code: "team_unreachable" }), 50));
+		});
+		const hook = shown();
+		await vi.waitFor(() => expect(profiles(hook)).toEqual(["local", "build"]));
+		gone = true;
+		catalog = [HERE];
+		await vi.waitFor(() => expect(profiles(hook)).toEqual(["local"]), { timeout: 5_000 });
+		expect(rememberedServers()).toEqual([]);
+	});
+
 	it("shows this computer's while the connections can't be read, and the servers' once they can", async () => {
 		rememberServer("build");
 		catalog = undefined;

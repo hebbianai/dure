@@ -5,8 +5,9 @@
 //
 // Nothing here runs on a timer while a backend is there: one watch is held
 // for each, and only while the list shows in a window somebody sees. One that
-// can't be reached, is from before it kept what its agents say, or has nothing
-// from them yet, is asked again with growing pauses.
+// can't be reached, or is from before it kept what its agents say, is asked
+// again with growing pauses, and one that has nothing from them yet with
+// steady ones.
 import { backendFeedRetryDelayMs } from "@/lib/agents/backendProfileFeedWatch";
 import type { OpenedConversation, WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
@@ -32,8 +33,8 @@ const PAGE = 50;
 const MOST = 1_000;
 /** The least time from one watch of a backend to the next. */
 const PACE_MS = 1_000;
-/** The longest until a backend that has nothing from its agents yet is asked
- * again: their first message shows no later than this. */
+/** How long until a backend that has nothing from its agents yet is asked
+ * again. A held watch asks more often than that. */
 const FIRST_MESSAGE_MS = 10_000;
 
 /** A backend whose conversations are in the list. */
@@ -63,7 +64,9 @@ export interface DirectConversationsState {
 	/** The unread messages and the open questions in what was read. */
 	unread: number;
 	asking: number;
-	sources: readonly (DirectSource & { state: DirectSourceState })[];
+	/** `notSent`: the person's answers that did not go out and whose
+	 * conversation is not among the rows. */
+	sources: readonly (DirectSource & { state: DirectSourceState; notSent: readonly KeptPost[] })[];
 	/** Older ones can be read. */
 	more: boolean;
 }
@@ -121,15 +124,16 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 
 	const hasMore = () => next !== undefined && rows.length < MOST;
 
-	/** Starts again from the backend's status after a while. */
-	const retry = (as: DirectSourceState, longestMs = Number.POSITIVE_INFINITY) => {
+	/** Starts again from the backend's status after `pauseMs`, or without it
+	 * after a while that grows each time. */
+	const retry = (as: DirectSourceState, pauseMs?: number) => {
 		const mine = run;
 		if (!mine) return;
 		mine.unwatch?.();
 		mine.unwatch = undefined;
 		clearTimeout(mine.timer);
-		mine.timer = setTimeout(() => void open(), Math.min(spread(backendFeedRetryDelayMs(failures)), longestMs));
-		failures += 1;
+		mine.timer = setTimeout(() => void open(), pauseMs ?? spread(backendFeedRetryDelayMs(failures)));
+		failures = pauseMs === undefined ? failures + 1 : 0;
 		become(as);
 	};
 	/** The client of the workspace the backend says it has. */
@@ -272,14 +276,15 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 	let state: DirectConversationsState = { rows: [], unread: 0, asking: 0, sources: [], more: false };
 
 	const changed = () => {
-		const held = [...lists.values()].map(({ source, list }) => ({ source, ...list.read() }));
-		const rows = held.flatMap(({ source, rows: own }) => {
-			const notSent = new Set(
-				options
-					.kept(source.profile)
-					.list()
-					.flatMap((post) => (post.notSent ? [post.conversation] : [])),
-			);
+		const held = [...lists.values()].map(({ source, list }) => {
+			const notSent = options
+				.kept(source.profile)
+				.list()
+				.filter((post) => post.notSent);
+			return { source, notSent, ...list.read() };
+		});
+		const rows = held.flatMap(({ source, rows: own, notSent: posts }) => {
+			const notSent = new Set(posts.map((post) => post.conversation));
 			return own.map(
 				(row): DirectConversation => ({
 					...row,
@@ -293,7 +298,10 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			rows: rows.sort((a, b) => b.newest.atMs - a.newest.atMs),
 			unread: rows.reduce((all, row) => all + row.unread, 0),
 			asking: rows.reduce((all, row) => all + (row.asking ?? 0), 0),
-			sources: held.map(({ source, state: is }) => ({ ...source, state: is })),
+			sources: held.map(({ source, state: is, rows: own, notSent }) => {
+				const inSight = new Set(own.map((row) => row.conversation));
+				return { ...source, state: is, notSent: notSent.filter((post) => !inSight.has(post.conversation)) };
+			}),
 			more: held.some(({ more }) => more),
 		};
 		for (const listener of listeners) listener();
@@ -372,11 +380,12 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			return opened;
 		},
 		/** Lets go of an answer that did not go out, and gives it back for the
-		 * box: its words, and the message it answers. */
+		 * box: its words, and the message it answers. One that may have arrived
+		 * is not given back: written again, it would stand twice. */
 		takeBack(profile: string, clientId: string): KeptPost | undefined {
 			const kept = options.kept(profile);
 			const post = kept.list().find((each) => each.clientId === clientId);
-			if (!post) return undefined;
+			if (!post?.notSent) return undefined;
 			kept.drop(clientId);
 			changed();
 			return post;

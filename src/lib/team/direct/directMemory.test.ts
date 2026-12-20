@@ -130,6 +130,19 @@ describe("what the app keeps of the conversations with agents", () => {
 			await expect.poll(() => ids(keptPostsOf("build").list())).toEqual(["c-2", "c-3"]);
 		});
 
+		it("lets go of a post one of them settled, whatever the other said of it before", async () => {
+			keptPostsOf("build").put(post("c-1"));
+			await expect.poll(() => JSON.stringify(stored())).toContain("c-1");
+			const other = await window2();
+			other.keptPostsOf("build").put(post("c-1", { notSent: true }));
+			await expect.poll(() => JSON.stringify(stored())).toContain("notSent");
+			keptPostsOf("build").drop("c-1");
+			await expect.poll(() => stored()?.kept).toEqual({});
+			told();
+			await expect.poll(() => other.keptPostsOf("build").list()).toEqual([]);
+			expect(keptPostsOf("build").list()).toEqual([]);
+		});
+
 		it("keeps a post written just before it hears of the other's", async () => {
 			const other = await window2();
 			other.keptPostsOf("build").put(post("c-2"));
