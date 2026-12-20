@@ -28,7 +28,7 @@ const APPLICATION_ID: i64 = 0x4472_546d;
 /// What takes the file from each version to the next. A new file runs all
 /// of them. One that has shipped is never changed: the next change to the
 /// tables is another entry.
-const MIGRATIONS: &[&str] = &[
+pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("member/schema.sql"),
     include_str!("message.sql"),

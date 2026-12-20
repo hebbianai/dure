@@ -11,5 +11,6 @@ mod file;
 mod flood;
 mod members;
 mod plans;
+mod steps;
 mod store;
 mod support;
