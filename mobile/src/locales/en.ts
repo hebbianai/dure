@@ -733,7 +733,7 @@ export const en: Record<string, string> = {
   "talk.gone": "{agent} was removed and takes no messages.",
   "talk.stale": "Can't reach {computer}. Messages as of {time}.",
   "talk.unreachable": "Can't reach {computer}.",
-  "talk.waiting": "Waits for {agent}'s turn to end",
+  "talk.waiting": "Waiting to be delivered to {agent}",
   "talk.undelivered.removed": "Not delivered: {agent} was removed",
   "talk.undelivered.full": "Not delivered: too many messages already wait for {agent}",
   "talk.undelivered.limit": "Not delivered: {agent} reached its message limit for now",

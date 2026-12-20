@@ -354,7 +354,7 @@ export const ko: Record<string, string> = {
   "talk.gone": "{agent} 에이전트가 삭제되어 메시지를 받지 않습니다.",
   "talk.stale": "{computer}에 연결할 수 없습니다. {time}까지의 메시지입니다.",
   "talk.unreachable": "{computer}에 연결할 수 없습니다.",
-  "talk.waiting": "{agent}의 턴이 끝나면 전달됩니다",
+  "talk.waiting": "{agent}에게 전달 대기 중",
   "talk.undelivered.removed": "전달되지 않음: {agent} 에이전트가 삭제되었습니다",
   "talk.undelivered.full": "전달되지 않음: {agent}에게 대기 중인 메시지가 너무 많습니다",
   "talk.undelivered.limit": "전달되지 않음: {agent}의 메시지 한도에 도달했습니다",
