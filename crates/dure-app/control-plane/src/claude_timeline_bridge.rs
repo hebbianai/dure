@@ -1312,6 +1312,10 @@ fn map_event(
             });
         }
         "query_exited" => {
+            // A close Dure asked for (a switch, an idle stop) is a clean end,
+            // which says nothing to act on; any other end keeps its status
+            // (#2790).
+            let closed = event.payload.get("reason").and_then(Value::as_str) == Some("closed");
             mutations.push(AgentTimelineMutationV1::Append {
                 item: item(
                     identity,
@@ -1319,7 +1323,7 @@ fn map_event(
                     "query-exited",
                     AgentTimelineItemBodyV1::Lifecycle {
                         state: AgentTimelineLifecycleStateV1::SessionExited,
-                        detail: Some(event.payload.to_string()),
+                        detail: (!closed).then(|| event.payload.to_string()),
                     },
                     None,
                     None,

@@ -5,7 +5,7 @@
 //! that ended unseen is ended when the next one is seen, and an agent that
 //! is gone lets go of everything that waited for it.
 
-use super::inbox::{inbox_item, screen};
+use super::inbox::{inbox_item, screen, waits_for_no_turn};
 use super::{Held, HomeChange, HomeFacts, InboxRef, Origin, Released, Turn, TurnCause};
 use crate::host::Settlement;
 use crate::id::{AgentRef, DeliveryId, OrgId, TurnId};
@@ -52,6 +52,7 @@ pub fn observe(facts: &dyn HomeFacts, agent: &AgentRef, observed: &Observed) -> 
     let turn = match observed {
         Observed::Running { turn, cause } => {
             if matches!(&recorded, Turn::Running { turn: running, .. } if running == turn) {
+                release_owners(facts, agent, &mut moved);
                 return moved;
             }
             // A different turn was running: it ended and nobody said so.
@@ -115,13 +116,30 @@ pub fn observe(facts: &dyn HomeFacts, agent: &AgentRef, observed: &Observed) -> 
 fn end(facts: &dyn HomeFacts, agent: &AgentRef, turn: Turn, moved: &mut Moved) -> Turn {
     match turn {
         Turn::Running { origin: last, .. } => release(facts, agent, last, false, moved),
-        turn => turn,
+        turn => {
+            release_owners(facts, agent, moved);
+            turn
+        }
     }
 }
 
-/// Gives the agent the oldest thing that waits, and what belongs to the same
-/// request. With nothing waiting it is idle, and last worked under `last`.
-/// `gone` says whether it is there to read what it gets.
+/// Gives the agent, whatever it is doing, what waits for no turn. A backend
+/// before that rule held it (#2973). Nothing is let go unread here: the
+/// turn's end does that.
+fn release_owners(facts: &dyn HomeFacts, agent: &AgentRef, moved: &mut Moved) {
+    for held in facts.held(agent) {
+        if let Some((origin, released)) = ready(facts, &held)
+            && waits_for_no_turn(&held, &origin)
+        {
+            give(agent, &held, released, moved);
+        }
+    }
+}
+
+/// Gives the agent the oldest thing that waits, what belongs to the same
+/// request, and what waits for no turn. With nothing waiting it is idle, and
+/// last worked under `last`. `gone` says whether it is there to read what it
+/// gets.
 pub(super) fn release(
     facts: &dyn HomeFacts,
     agent: &AgentRef,
@@ -131,40 +149,48 @@ pub(super) fn release(
 ) -> Turn {
     let mut next: Option<Origin> = None;
     for held in facts.held(agent) {
-        let (origin, released) = match &held {
-            // Its message went while it waited: the agent is not given it.
-            Held::Team(deliver) if facts.withdrawn(deliver) => {
-                drop_held(agent, &held, moved);
-                continue;
-            }
-            // What the owner allows may have changed while it waited.
-            Held::Team(deliver) => match screen(facts, deliver) {
-                Ok(origin) => {
-                    let item = Box::new(inbox_item(deliver, &origin));
-                    (Origin::Team(origin), Released::Team(item))
-                }
-                Err(_) => {
-                    drop_held(agent, &held, moved);
-                    continue;
-                }
-            },
-            Held::Produced { input, origin } => (origin.clone(), Released::Produced(input.clone())),
+        let Some((origin, released)) = ready(facts, &held) else {
+            drop_held(agent, &held, moved);
+            continue;
         };
         if next
             .as_ref()
             .is_some_and(|next| !next.same_request(&origin))
+            && !waits_for_no_turn(&held, &origin)
         {
             continue;
         }
-        moved.changes.push(HomeChange::Release {
-            agent: agent.clone(),
-            held: held.id(),
-        });
-        settle(&held, Settlement::Taken, moved);
-        moved.inbox.push(released);
+        give(agent, &held, released, moved);
         next.get_or_insert(origin);
     }
     next.map_or(Turn::Idle { last }, |origin| Turn::Claimed { origin, gone })
+}
+
+/// What waited, as its agent gets it, and its origin; `None` when the agent
+/// may not have it now.
+fn ready(facts: &dyn HomeFacts, held: &Held) -> Option<(Origin, Released)> {
+    match held {
+        // Its message went while it waited: the agent is not given it.
+        Held::Team(deliver) if facts.withdrawn(deliver) => None,
+        // What the owner allows may have changed while it waited.
+        Held::Team(deliver) => {
+            let origin = screen(facts, deliver).ok()?;
+            let item = Box::new(inbox_item(deliver, &origin));
+            Some((Origin::Team(origin), Released::Team(item)))
+        }
+        Held::Produced { input, origin } => {
+            Some((origin.clone(), Released::Produced(input.clone())))
+        }
+    }
+}
+
+fn give(agent: &AgentRef, held: &Held, released: Released, moved: &mut Moved) {
+    moved.changes.push(HomeChange::Release {
+        agent: agent.clone(),
+        held: held.id(),
+    });
+    settle(held, Settlement::Taken, moved);
+    moved.inbox.push(released);
 }
 
 fn drop_held(agent: &AgentRef, held: &Held, moved: &mut Moved) {

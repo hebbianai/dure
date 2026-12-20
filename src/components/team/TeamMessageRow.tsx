@@ -206,7 +206,7 @@ export function TeamMessageRow({
 				mode !== "read" && "bg-glass-tint-hover/60",
 			)}
 		>
-			{!grouped && <TeamAvatar principal={author} size={24} className="row-span-2 mt-0.5" />}
+			{!grouped && <TeamAvatar principal={author} size={24} live={false} className="row-span-2 mt-0.5" />}
 			{!grouped && (
 				<header className="col-start-2 flex h-6 min-w-0 items-baseline gap-1.5 pt-0.5">
 					<span className="truncate text-xs font-medium text-foreground">

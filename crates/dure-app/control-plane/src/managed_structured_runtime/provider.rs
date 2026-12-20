@@ -51,13 +51,16 @@ impl ManagedProviderKind {
             }
             // OpenCode and Pi run only on their own default login
             // (`credential_home`), which no attach checks and no launch can
-            // find failed, so nothing here differs for a stop.
+            // find failed, so `login` only says how long they may take.
             Self::Pi => {
-                crate::pi_timeline_bridge::attach(binding, endpoint, cwd, settings, service).await
+                crate::pi_timeline_bridge::attach(binding, endpoint, cwd, login, settings, service)
+                    .await
             }
             Self::OpenCode => {
-                crate::opencode_timeline_bridge::attach(binding, endpoint, cwd, settings, service)
-                    .await
+                crate::opencode_timeline_bridge::attach(
+                    binding, endpoint, cwd, login, settings, service,
+                )
+                .await
             }
         }
     }

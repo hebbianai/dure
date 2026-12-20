@@ -40,7 +40,13 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("ssh-build")).toEqual({
 			says: "open",
 			workspace: { organization: "org-build", person: "prn-me" },
+			files: false,
 		});
+	});
+
+	it("says whether files go there", async () => {
+		says({ ...OPEN, features: [...KEEPS, "files.v1"] });
+		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", files: true });
 	});
 
 	it("needs an update while the server does not offer both", async () => {
@@ -108,11 +114,15 @@ describe("a server's workspace", () => {
 		await calls.command({ do: "mark_read" });
 		await calls.watch(undefined, 50);
 		await calls.watch("k1", 50);
+		await calls.upload({ do: "end", upload: "0f1e" });
+		await calls.file({ attachment: "att-1" });
 		expect(mocks.invoke.mock.calls).toEqual([
 			["hub_personal", { backend, operation: "query", body: { query: { read: "recent" } } }],
 			["hub_personal", { backend, operation: "command", body: { command: { do: "mark_read" } } }],
 			["hub_personal", { backend, operation: "watch", body: { limit: 50 } }],
 			["hub_personal", { backend, operation: "watch", body: { limit: 50, cursor: "k1" } }],
+			["hub_personal", { backend, operation: "upload", body: { do: "end", upload: "0f1e" } }],
+			["hub_personal", { backend, operation: "file", body: { attachment: "att-1" } }],
 		]);
 	});
 });

@@ -3,8 +3,12 @@
 //! One turn has one origin. Whatever starts a turn gives the turn its
 //! origin, and anything from elsewhere waits until the turn ends: a
 //! delivery from a host, and equally what another agent's turn produced. So
-//! one turn never mixes two people's requests, or a teammate's request with
-//! the owner's authority.
+//! one turn never mixes two teammates' requests, or gives a teammate's
+//! request the owner's authority.
+//!
+//! What the owner sends their own agent waits for no turn (#2973): a turn
+//! may not end for as long as work runs beside it. A turn it joins keeps
+//! its origin, so a teammate's turn gains no authority by it.
 
 use super::{
     AgentSettings, Held, HomeAgent, HomeChange, HomeFacts, HomeRefusal, InboxItem, MAX_HELD,
@@ -109,6 +113,13 @@ enum Entry {
     Full,
 }
 
+/// Whether `held`, of `origin`, waits for no turn: a delivery that is the
+/// owner's own request from end to end. What another agent's turn produced
+/// is not: no one sent it to this agent's conversations.
+pub(super) fn waits_for_no_turn(held: &Held, origin: &Origin) -> bool {
+    matches!((held, origin), (Held::Team(_), Origin::Team(origin)) if origin.by_owner)
+}
+
 /// Whether something of `origin` joins what the agent is doing, or waits.
 fn enter(facts: &dyn HomeFacts, agent: &AgentRef, origin: Origin, held: Held) -> Entry {
     let seen = HomeChange::Seen(held.id());
@@ -130,7 +141,9 @@ fn enter(facts: &dyn HomeFacts, agent: &AgentRef, origin: Origin, held: Held) ->
         }
         | Turn::Running {
             origin: current, ..
-        } if current.same_request(&origin) => Entry::Join(vec![seen]),
+        } if current.same_request(&origin) || waits_for_no_turn(&held, &origin) => {
+            Entry::Join(vec![seen])
+        }
         _ if facts.held(agent).len() >= MAX_HELD => Entry::Full,
         _ => Entry::Wait(vec![
             seen,

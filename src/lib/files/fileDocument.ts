@@ -1,3 +1,4 @@
+import { sha256Hex } from "@/lib/platform/sha256";
 import { fileDraftKey, type FileTarget } from "@/lib/files/fileTarget";
 import type { FileContent } from "@/lib/ipc/files";
 import { createValueStore } from "@/lib/state/broadcast";
@@ -200,10 +201,7 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
           const current = state.get();
           const drafts: [string, string][] = [];
           if (canEditFile(current.file) && documentIsDirty(current)) {
-            const digest = async (value: string) => {
-              const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-              return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-            };
+            const digest = (value: string) => sha256Hex(new TextEncoder().encode(value));
             // Only content-free fingerprints leave this document owner.
             drafts.push(await Promise.all([digest(fileDraftKey(at(current.path))), digest(current.draft!)]));
             if (state.get().draft !== current.draft || state.get().path !== current.path) throw new Error("app_restart_documents_changed");
