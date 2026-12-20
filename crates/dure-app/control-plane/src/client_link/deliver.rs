@@ -36,7 +36,7 @@ use super::message::{EntryKey, Kind, frame, frame_child_result, remote_sender, w
 use super::reach::{account_of, profile_ids};
 use crate::ServiceState;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::capability_wire::clock;
 use crate::child_result_delivery::ChildParent;
 use agent_orchestration::domain::InteractionSender;
@@ -170,6 +170,12 @@ pub(crate) enum Decision {
 /// Who an entry's recipient is here.
 enum Recipient {
     Agent(AgentIdV1),
+    /// An agent that may be launching. An entry for it waits in its lane, and
+    /// is looked up again: by then its name may go to another agent.
+    Launching(AgentIdV1),
+    /// An agent whose removal isn't finished, and can still be refused. An
+    /// entry for it waits in the same way.
+    Leaving(AgentIdV1),
     /// No agent here the consent opens up by that name or ID, that runs or
     /// can resume; or a name several share. For a child's result: no Run
     /// recorded here that it fits, or a parent that can't receive again.
@@ -237,7 +243,11 @@ pub(crate) async fn decide(
     let recipient = match &held.recipient {
         Some(recipient) => recipient.clone(),
         None => match find(state, consent, entry).await {
-            Ok(Recipient::Agent(agent_id)) => agent_id,
+            Ok(Recipient::Agent(agent_id)) => {
+                held.recipient = Some(agent_id.clone());
+                agent_id
+            }
+            Ok(Recipient::Launching(agent_id) | Recipient::Leaving(agent_id)) => agent_id,
             Ok(Recipient::NotHere) => {
                 return keep(
                     state,
@@ -250,7 +260,6 @@ pub(crate) async fn decide(
             Err(()) => return retry(None, RETRY),
         },
     };
-    held.recipient = Some(recipient.clone());
     let lane = Lane {
         kind,
         agent: recipient.clone(),
@@ -519,8 +528,9 @@ async fn recorded_parent(
 
 /// The agent the remote names, as this computer finds it: an exact Agent ID
 /// first, then the one agent with that name, only among agents that run or
-/// can resume, and only those the consent opens up. `Err` when the store
-/// can't be read now.
+/// can resume, and only those the consent opens up. With none of those, the
+/// one with that name that may be launching, then the one being removed.
+/// `Err` when the store can't be read now.
 async fn resolve(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
@@ -536,28 +546,34 @@ async fn resolve(
         // no agent here.
         ClientOutboxRecipientV1::Relay(_) => return Ok(Recipient::NotHere),
     };
-    if let Ok(agent_id) = AgentIdV1::new(named.clone())
-        && let Recipient::Agent(agent_id) = reachable_in_scope(state, consent, agent_id).await?
-    {
-        return Ok(Recipient::Agent(agent_id));
+    if let Ok(agent_id) = AgentIdV1::new(named.clone()) {
+        match reachable_in_scope(state, consent, agent_id).await? {
+            Recipient::NotHere => {}
+            found => return Ok(found),
+        }
     }
     let named = state.store.agents_named(named).await.map_err(|_| ())?;
     // A full page: more may share the name, which names none of them.
     if named.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
         return Ok(Recipient::NotHere);
     }
-    let mut found = Vec::new();
+    let (mut found, mut launching, mut leaving) = (Vec::new(), Vec::new(), Vec::new());
     for record in named {
-        if let Recipient::Agent(agent_id) =
-            reachable_in_scope(state, consent, record.agent_id).await?
-        {
-            found.push(agent_id);
+        match reachable_in_scope(state, consent, record.agent_id).await? {
+            Recipient::Agent(agent_id) => found.push(agent_id),
+            Recipient::Launching(agent_id) => launching.push(agent_id),
+            Recipient::Leaving(agent_id) => leaving.push(agent_id),
+            Recipient::NotHere => {}
         }
     }
-    Ok(match found.as_slice() {
-        [agent_id] => Recipient::Agent(agent_id.clone()),
-        _ => Recipient::NotHere,
-    })
+    Ok(
+        match (found.as_slice(), launching.as_slice(), leaving.as_slice()) {
+            ([agent_id], _, _) => Recipient::Agent(agent_id.clone()),
+            ([], [agent_id], _) => Recipient::Launching(agent_id.clone()),
+            ([], [], [agent_id]) => Recipient::Leaving(agent_id.clone()),
+            _ => Recipient::NotHere,
+        },
+    )
 }
 
 /// `agent_id`, while it runs or can resume and the consent opens it up: an
@@ -598,7 +614,7 @@ async fn introduced(
     Ok(false)
 }
 
-/// `agent_id`, while it runs or can resume.
+/// `agent_id`, while it runs, can resume, or may yet do so.
 async fn reachable(state: &ServiceState, agent_id: AgentIdV1) -> Result<Recipient, ()> {
     // An agent that never was here, or was removed, is told at once.
     if state
@@ -610,20 +626,17 @@ async fn reachable(state: &ServiceState, agent_id: AgentIdV1) -> Result<Recipien
     {
         return Ok(Recipient::NotHere);
     }
-    let observed = {
-        let _guard = state.agent_operations.acquire(&agent_id).await;
-        read_locked(state, &agent_id).await.map_err(|_| ())?
-    };
-    let reachable = match observed {
+    let (observed, busy) = read_unwaited(state, &agent_id).await.map_err(|_| ())?;
+    Ok(match observed {
+        removed if removed.is_removed() => Recipient::NotHere,
         AgentRuntimeObservedV1::Stable { .. } | AgentRuntimeObservedV1::Transitioning { .. } => {
-            true
+            Recipient::Agent(agent_id)
         }
-        AgentRuntimeObservedV1::Closed { owner, .. } => owner.admits_successor(),
-        AgentRuntimeObservedV1::Unmanaged => false,
-    };
-    Ok(if reachable {
-        Recipient::Agent(agent_id)
-    } else {
-        Recipient::NotHere
+        AgentRuntimeObservedV1::Closed { owner, .. } if owner.admits_successor() => {
+            Recipient::Agent(agent_id)
+        }
+        AgentRuntimeObservedV1::Closed { .. } => Recipient::Leaving(agent_id),
+        AgentRuntimeObservedV1::Unmanaged if busy => Recipient::Launching(agent_id),
+        AgentRuntimeObservedV1::Unmanaged => Recipient::NotHere,
     })
 }

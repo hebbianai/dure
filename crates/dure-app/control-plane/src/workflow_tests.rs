@@ -102,6 +102,7 @@ mod phone_hub_chat_tests;
 mod phone_hub_seat_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
+mod reread_tests;
 mod run_conversation_observation_tests;
 mod runtime_close_recovery_tests;
 mod runtime_close_retirement_tests;

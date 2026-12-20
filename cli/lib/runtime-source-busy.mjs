@@ -124,15 +124,33 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
   return isSourceRetained(error) ? { ...error, message: sourceKeptMessage(error.reasonCode) } : error;
 }
 
+/** Why a change that restarts the session on its own login was refused, when
+ * that login can't be used; undefined for any other error (#2662). */
+export function ownLoginReason(error) {
+  const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
+  return failure && LOGIN_FAILURES[failure];
+}
+
+/** Whether the login a change was refused for can come back, as
+ * OWN_LOGIN_NEXT says: once its account can be used again, the same change
+ * goes through, and one the backend already admitted finishes by itself. A
+ * login registered again since stays old, so neither happens. Undefined for
+ * a refusal of anything else (#2662). */
+export function ownLoginComesBack(error) {
+  const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
+  return failure && Object.hasOwn(OWN_LOGIN_NEXT, failure);
+}
+
 /** Replace the transport's generic text when a change that restarts the
  * session on its own login was refused because that login can't be used.
  * The check comes before the stop; `known` says what else the caller knows
  * didn't happen. Other errors pass (#2662). */
 export function withOwnLoginGuidance(error, known = "Nothing was stopped.") {
-  const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
-  if (!failure) return error;
+  const reason = ownLoginReason(error);
+  if (!reason) return error;
+  const failure = ownLoginFailure(error.remoteCode ?? error.code);
   const next = Object.hasOwn(OWN_LOGIN_NEXT, failure) ? [OWN_LOGIN_NEXT[failure]] : [];
-  return { ...error, message: [LOGIN_FAILURES[failure], known, ...next].join(" ") };
+  return { ...error, message: [reason, known, ...next].join(" ") };
 }
 
 /** The Host holds a turn's limit until the session's next turn, not until

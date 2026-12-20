@@ -7,6 +7,7 @@ import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol
 import {
   agentExecutionProfile,
   agentRuntimeHibernateBody,
+  agentRuntimeChangeOutcome,
   agentRuntimeIdleConfigureBody,
   agentRuntimeRepairTarget,
   agentRuntimeTargetFailure,
@@ -328,6 +329,18 @@ export async function collectAgentRuntimeCommand({
     }
     return failure(refusal);
   }
+}
+
+/** What `agentId`'s runtime says about a change the backend refused with an
+ * answer that leaves open whether it admitted the change, read once and
+ * classified by agentRuntimeChangeOutcome, with the runtime it read. Only a
+ * backend's own answer is read after: a request lost on the way may still
+ * run. Never sends the change again (#2662, #2877). */
+export async function readAgentRuntimeChangeOutcome(failure, { agentId, backend, requestBackend, ...change }) {
+  if (!failure?.remoteCode) return { outcome: "unknown" };
+  const read = await collectAgentRuntimeCommand({ args: ["get", agentId],
+    resolveBackend: async () => backend, requestBackend });
+  return read.ok ? { outcome: agentRuntimeChangeOutcome(read.result, change), observed: read.result } : { outcome: "unknown" };
 }
 
 /** The `dure runtime wake` arguments that wake `agentId`'s dormant runtime
