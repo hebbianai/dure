@@ -770,25 +770,56 @@ struct NativeTargetLaunch {
 /// between. Only a switch that hands its conversation over describes its
 /// target this early; a target that can't be described yet leaves the switch
 /// as it was, and its start then meets the same failure.
+///
+/// When another session holds the conversation, Hmux would refuse the
+/// target's create, so a source that still runs is kept as it is: nothing
+/// stops and nothing starts (hebbianai/dure#2880). A source that has exited,
+/// or whose Host does not answer, goes on to its stop as before.
 pub(crate) async fn hand_off_before_stop(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
     prepared_profile: &PreparedProviderCredentialLaunchV1,
-) {
+) -> Result<(), SourceStopFailure> {
     if !handoff::applies(state, transition).await {
-        return;
+        return Ok(());
     }
     let Ok(target) = target_launch(state, transition, prepared_profile).await else {
-        return;
+        return Ok(());
     };
-    handoff::prepare(
+    let Some(other) = handoff::prepare(
         state,
         transition,
         &target.launch,
         &target.environment,
         target.presentation_predecessor.as_ref(),
     )
-    .await;
+    .await
+    else {
+        return Ok(());
+    };
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
+        &transition.intent.source_authority
+    else {
+        return Ok(());
+    };
+    match observe_source(state, &transition.intent.source, authority).await? {
+        SourceObservation::Inspected(inspection) if !inspection.is_exited_exact() => {}
+        _ => return Ok(()),
+    }
+    match &other {
+        handoff::OtherWriter::Holds(holder) => tracing::info!(
+            workspace = holder.workspace_id(),
+            session = holder.session_id(),
+            "a runtime switch keeps its source: another session holds its conversation"
+        ),
+        handoff::OtherWriter::Unknown(error) => tracing::info!(
+            error = %error,
+            "a runtime switch keeps its source: another session may still hold its conversation"
+        ),
+    }
+    Err(SourceStopFailure::SourceRetained(Some(
+        other.reason().to_owned(),
+    )))
 }
 
 pub(super) async fn start_target(
@@ -804,6 +835,8 @@ pub(super) async fn start_target(
     } = target_launch(state, transition, &prepared_profile).await?;
     // Again with the request as it now stands: the handoff names its exact
     // digest, which a launch default changed since the stop also changes.
+    // The source has stopped, so another holder found here changes nothing:
+    // the target's create meets Hmux's own answer.
     handoff::prepare(
         state,
         transition,

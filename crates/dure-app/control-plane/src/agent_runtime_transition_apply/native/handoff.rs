@@ -9,6 +9,11 @@
 //! ends only its own: several backends may share one discovery root. A switch
 //! whose target waits for a wake (a hibernation) hands nothing over. Hmux keeps a handoff only when its runtime lists the handoff
 //! capability; otherwise the switch goes on as before.
+//!
+//! A source can run on a conversation another session holds: one that
+//! continued into it (Claude's `/clear`) after that session took it, or one
+//! started before Hmux kept writer claims. Its handoff then finds that owner,
+//! and the switch looks once more before its source stops (hebbianai/dure#2880).
 
 use dure_app::{
     AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1,
@@ -16,14 +21,15 @@ use dure_app::{
     WorkflowSessionLaunchRequestV1,
 };
 use hmux_client::recovery_journal::managed_create_ledger::{
-    ConversationWriterHandoffRelease, ConversationWriterSession,
-    pending_conversation_writer_handoffs, prepare_conversation_writer_handoff,
-    release_conversation_writer_handoff,
+    ConversationWriterHandoffRelease, ConversationWriterSession, ManagedCreateAdmissionError,
+    conversation_writer_holder, pending_conversation_writer_handoffs,
+    prepare_conversation_writer_handoff, release_conversation_writer_handoff,
 };
 use hmux_client::{
     MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY, ManagedCreateReconcileRequest,
-    PresentationCheckpointPredecessor, ProviderStateEnvironment,
+    ManagedCreateRequest, PresentationCheckpointPredecessor, ProviderStateEnvironment,
 };
+use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE;
 
 use super::{ServiceState, store_error, target_attempt_operation_id, target_identity};
 
@@ -49,48 +55,111 @@ pub(super) async fn applies(
             .is_some_and(|info| info.lists(MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY))
 }
 
+/// Another session that holds the conversation a switch's target would
+/// resume, so Hmux would refuse that target's create.
+pub(super) enum OtherWriter {
+    /// A session other than the switch's source and target holds it now.
+    Holds(ManagedCreateReconcileRequest),
+    /// Preparing found another owner, and the look again could not tell
+    /// whether it still holds it: it may not have exited.
+    Unknown(String),
+}
+
+impl OtherWriter {
+    /// The reason a source kept for it gives: a confirmed holder, or one that
+    /// may still hold the conversation.
+    pub(super) fn reason(&self) -> &'static str {
+        match self {
+            Self::Holds(_) => MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
+            Self::Unknown(_) => CONVERSATION_WRITER_UNKNOWN_CODE,
+        }
+    }
+}
+
+/// Why a switch kept its source when it could not tell whether another
+/// session still holds the conversation.
+const CONVERSATION_WRITER_UNKNOWN_CODE: &str =
+    "agent_runtime_conversation_writer_unknown";
+
 /// Hand the switch's source conversation to the exact create `launch` sends.
-/// Nothing here fails the switch: a request the launcher would refuse, a
-/// conversation another session already holds, or a ledger Hmux can't read
-/// leaves the switch as it was before handoffs, and its target's own create
-/// then meets the same answer.
+/// Nothing here fails the switch: a request the launcher would refuse, or a
+/// ledger Hmux can't read, leaves the switch as it was before handoffs, and
+/// its target's own create then meets the same answer. A conversation another
+/// session holds is looked up once more, and a holder found is returned.
 pub(super) async fn prepare(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
     launch: &WorkflowSessionLaunchRequestV1,
     environment: &ProviderStateEnvironment,
     presentation_predecessor: Option<&PresentationCheckpointPredecessor>,
-) {
+) -> Option<OtherWriter> {
     let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
         &transition.intent.source_authority
     else {
-        return;
+        return None;
     };
     if launch.provider_conversation_ref.is_none() || !applies(state, transition).await {
-        return;
+        return None;
     }
-    let Ok(request) = crate::workflow_launch::managed_create_request(
+    let request = crate::workflow_launch::managed_create_request(
         launch,
         environment.clone(),
         presentation_predecessor.cloned(),
-    ) else {
-        return;
-    };
-    let Ok(source) = ConversationWriterSession::new(
+    )
+    .ok()?;
+    let source = ConversationWriterSession::new(
         &authority.runtime_workspace_id,
         &authority.binding.session_id,
-    ) else {
-        return;
-    };
+    )
+    .ok()?;
     let holder = transition.intent.source.agent_id.as_str().to_owned();
     let preparer = preparer(state);
     let root = state.hmux_identity.discovery_root.clone();
-    let prepared = tokio::task::spawn_blocking(move || {
-        prepare_conversation_writer_handoff(&root, &source, &request, &holder, &preparer)
+    tokio::task::spawn_blocking(move || {
+        match prepare_conversation_writer_handoff(&root, &source, &request, &holder, &preparer) {
+            Ok(_) => None,
+            Err(ManagedCreateAdmissionError::ConversationWriterConflict { .. }) => {
+                other_writer(&root, &source, &request)
+            }
+            Err(error) => {
+                tracing::info!(error = %error, "a runtime switch goes on without a conversation handoff");
+                None
+            }
+        }
     })
-    .await;
-    if let Ok(Err(error)) = prepared {
-        tracing::info!(error = %error, "a runtime switch goes on without a conversation handoff");
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The session, other than `source` and the create `target`, that holds
+/// `target`'s conversation now. Hmux's holder check repeats what every
+/// create's admission does, so an owner that exited since the handoff found it
+/// holds nothing, unless it handed the conversation on. A lookup that fails
+/// cannot show that it exited.
+fn other_writer(
+    root: &std::path::Path,
+    source: &ConversationWriterSession,
+    target: &ManagedCreateRequest,
+) -> Option<OtherWriter> {
+    let conversation = target.conversation_identity()?;
+    let found = ManagedCreateReconcileRequest::new(
+        target.idempotency_key(),
+        target.session_id(),
+        target.workspace_id(),
+    )
+    .map_err(|error| error.to_string())
+    .and_then(|target| conversation_writer_holder(root, conversation, &[&target]));
+    match found {
+        // The ledger names one create per session, and the source's own
+        // create key is not in its binding.
+        Ok(holder) => holder
+            .filter(|holder| {
+                holder.workspace_id() != source.workspace_id()
+                    || holder.session_id() != source.session_id()
+            })
+            .map(OtherWriter::Holds),
+        Err(error) => Some(OtherWriter::Unknown(error)),
     }
 }
 

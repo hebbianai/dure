@@ -107,10 +107,26 @@ const OWN_LOGIN_NEXT = {
   managed_provider_credential_unavailable: "Once that account can be used again, run the same command again.",
 };
 
-/** What a kept source that wasn't busy says: why its login failed, when
- * that is the cause, else that it could not be stopped safely. */
-const sourceKeptMessage = (reasonCode) => Object.hasOwn(LOGIN_FAILURES, reasonCode ?? "")
-  ? `${LOGIN_FAILURES[reasonCode]} ${LOGIN_KEPT}` : SOURCE_KEPT;
+/** Why a switch kept a session whose conversation another session holds,
+ * by the backend's code (#2880): Hmux would refuse the new session, so the
+ * switch stopped nothing. The second is a holder that couldn't be ruled out. */
+const WRITER_HELD = {
+  hmux_managed_conversation_writer_conflict: "Another session holds this conversation, so a new session " +
+    "could not start on it.",
+  agent_runtime_conversation_writer_unknown: "Another session held this conversation, and Dure could not " +
+    "tell whether it still does.",
+};
+const WRITER_KEPT = "This session was kept running as it was. Nothing was stopped or changed. " +
+  `Once the other session has ended, make the change again ${AS_NEW_REQUEST}`;
+
+/** What a kept source that wasn't busy says: why its login failed or who
+ * holds its conversation, when that is the cause, else that it could not be
+ * stopped safely. */
+const sourceKeptMessage = (reasonCode) => {
+  if (Object.hasOwn(LOGIN_FAILURES, reasonCode ?? "")) return `${LOGIN_FAILURES[reasonCode]} ${LOGIN_KEPT}`;
+  if (Object.hasOwn(WRITER_HELD, reasonCode ?? "")) return `${WRITER_HELD[reasonCode]} ${WRITER_KEPT}`;
+  return SOURCE_KEPT;
+};
 
 /** Replace the transport's generic text on a busy refusal or a kept source;
  * other errors pass. `interactionProfile` is the refused source's mode, when

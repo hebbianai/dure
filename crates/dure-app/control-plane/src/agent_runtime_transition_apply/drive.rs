@@ -10,20 +10,21 @@ pub(crate) async fn drive_locked(
     loop {
         transition = match transition.state {
             AgentRuntimeTransitionStateV1::Admitted => {
-                prepared_profile = Some(
-                    state
-                        .credential_profiles
-                        .prepare_for_launch(
-                            &transition.intent.source.provider_id,
-                            &transition.intent.target_execution_profile,
-                        )
-                        .await
-                        .map_err(|error| error.code().to_string())?,
-                );
-                if let Some(prepared) = prepared_profile.as_ref() {
-                    native::hand_off_before_stop(state, &transition, prepared).await;
-                }
-                match stop_source(state, &transition).await {
+                let prepared = state
+                    .credential_profiles
+                    .prepare_for_launch(
+                        &transition.intent.source.provider_id,
+                        &transition.intent.target_execution_profile,
+                    )
+                    .await
+                    .map_err(|error| error.code().to_string())?;
+                let stopped =
+                    match native::hand_off_before_stop(state, &transition, &prepared).await {
+                        Ok(()) => stop_source(state, &transition).await,
+                        Err(kept) => Err(kept),
+                    };
+                prepared_profile = Some(prepared);
+                match stopped {
                     Ok(stopped) => stopped,
                     Err(SourceStopFailure::SourceRetained(reason)) => {
                         advance(
