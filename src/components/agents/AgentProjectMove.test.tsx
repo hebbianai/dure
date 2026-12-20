@@ -236,6 +236,10 @@ it.each([
 		expect((await screen.findByRole("alert")).textContent).toBe(message());
 		// Nothing moved, so the dialog starts over instead of offering a repair.
 		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+		// The chosen project still reads, held until the move is prepared again.
+		const select = screen.getByRole("combobox") as HTMLSelectElement;
+		expect(select.disabled).toBe(true);
+		expect(select.selectedOptions[0]?.textContent).toBe("New");
 		expect(
 			screen.getByRole("button", { name: t("common.retry") }),
 		).toBeTruthy();
