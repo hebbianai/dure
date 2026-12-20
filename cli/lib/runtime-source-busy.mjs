@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
 import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
+import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
@@ -96,6 +97,14 @@ const LOGIN_FAILURES = {
 const LOGIN_KEPT = "The session was kept as it was, still running on that login. Nothing was stopped or changed. " +
   `Once that account can be used again, make the change again ${AS_NEW_REQUEST}`;
 
+/** What helps a change refused before anything stopped because the session's
+ * own login can't be used, by its failure. A login registered again since the
+ * session started has no step yet: its account can be used, and only the
+ * session's login is old. */
+const OWN_LOGIN_NEXT = {
+  managed_provider_credential_unavailable: "Once that account can be used again, run the same command again.",
+};
+
 /** What a kept source that wasn't busy says: why its login failed, when
  * that is the cause, else that it could not be stopped safely. */
 const sourceKeptMessage = (reasonCode) => Object.hasOwn(LOGIN_FAILURES, reasonCode ?? "")
@@ -111,6 +120,16 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
       next: next === "retry" && isSourceRetained(error) ? "renew" : next }) };
   }
   return isSourceRetained(error) ? { ...error, message: sourceKeptMessage(error.reasonCode) } : error;
+}
+
+/** Replace the transport's generic text when a change that restarts the
+ * session on its own login, such as a project move, was refused because that
+ * login can't be used; other errors pass (#2662). */
+export function withOwnLoginGuidance(error) {
+  const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
+  if (!failure) return error;
+  const next = Object.hasOwn(OWN_LOGIN_NEXT, failure) ? [OWN_LOGIN_NEXT[failure]] : [];
+  return { ...error, message: [LOGIN_FAILURES[failure], "Nothing was stopped or changed.", ...next].join(" ") };
 }
 
 /** The Host holds a turn's limit until the session's next turn, not until
