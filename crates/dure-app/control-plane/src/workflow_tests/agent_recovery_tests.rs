@@ -1886,11 +1886,11 @@ async fn the_continuation_worker_resends_once_on_the_same_account_after_the_rese
 }
 
 /// A Chat waiting for its limit's reset that takes a pick of its model and
-/// effort from its next turn keeps waiting, and at the reset goes on, on the
-/// same runtime, with the pick (#2718). The stored attempt still names the
+/// effort from its next turn keeps waiting, and at the reset the runtime
+/// that took the pick goes on, with no restart (#2718). The stored attempt still names the
 /// selection it failed at: the in-place change leads from it to the pick.
 #[tokio::test]
-async fn a_pick_taken_in_place_keeps_the_wait_for_the_reset_and_goes_on_with_it() {
+async fn a_pick_taken_in_place_keeps_the_wait_and_the_runtime_that_took_it_goes_on() {
     let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
     let (_root, state, runtime, agent_id) =
         recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset_at_ms)).await;

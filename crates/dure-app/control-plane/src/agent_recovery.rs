@@ -601,8 +601,11 @@ async fn advance_locked(
         let owns_runtime = match current {
             AgentRuntimeObservedV1::Stable { selection, .. } => {
                 // A pick the Chat took from its next turn kept the runtime a
-                // wait for the reset holds (#2718).
-                let selection = if record.target().is_none() {
+                // wait for the reset holds (#2718). A terminal's selection
+                // never changes in place.
+                let selection = if record.target().is_none()
+                    && matches!(record, AgentRecoveryAttemptV1::Conversation(_))
+                {
                     state
                         .store
                         .agent_runtime_selection_before_in_place(

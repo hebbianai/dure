@@ -893,8 +893,10 @@ pub(crate) async fn selection_before_in_place_on(
         && let Some(operation_id) = &selection.selected_by_operation_id
         && let Some(transition) = transition_on(connection, operation_id).await?
         && transition.is_committed_in_place()
-        && transition.intent.source.agent_id == selection.agent_id
-        && transition.intent.source.revision.checked_add(1) == Some(selection.revision)
+        && transition
+            .intent
+            .target_selection_at(transition.updated_at_ms)
+            .is_ok_and(|target| target == selection)
     {
         selection = transition.intent.source;
     }
@@ -908,6 +910,9 @@ impl SqliteDomainStore {
         selection: &AgentRuntimeSelectionV1,
         floor: i64,
     ) -> Result<AgentRuntimeSelectionV1, DomainStoreErrorV1> {
+        if selection.revision <= floor {
+            return Ok(selection.clone());
+        }
         let mut connection = self
             .pool
             .acquire()

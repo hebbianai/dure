@@ -150,6 +150,16 @@ async fn admit_switch(
 
 async fn switch(store: &SqliteDomainStore, record: &AgentRecoveryRecordV1, attempt_id: &str) {
     let plan = admit_switch(store, record, attempt_id).await;
+    replace(store, record, plan).await;
+}
+
+/// Drives the admitted `plan` that replaces the record's source runtime to
+/// its commit, as its effects would.
+async fn replace(
+    store: &SqliteDomainStore,
+    record: &AgentRecoveryRecordV1,
+    plan: AgentRuntimeTransitionIntentV1,
+) {
     let operation_id = plan.operation_id.clone();
     store
         .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
@@ -3108,19 +3118,22 @@ async fn pick_in_place(
         .await
         .unwrap()
         .unwrap();
+    let binding = store
+        .agent_interaction_for_agent(&record.source.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
     let pick = AgentRuntimeTransitionIntentV1 {
         schema_version: 1,
         operation_id,
         idempotency_key,
         source,
-        source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
-            binding: record.source.clone(),
-        },
-        source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
         provider_conversation_ref: AgentProviderConversationPlanV1::from_option(
-            record.source.provider_conversation_ref.clone(),
+            binding.provider_conversation_ref.clone(),
         )
         .unwrap(),
+        source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+        source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
         target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         target_execution_profile: record.source.execution_profile.clone(),
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
@@ -3141,10 +3154,10 @@ async fn pick_in_place(
 
 /// Picks a Chat took from its next turn while it waited for its reset leave
 /// the wait to go on at the reset, on the runtime that took them (#2718),
-/// and the stored attempt as it was. A change that replaced the runtime
-/// after them still ends the wait, as any replacement did.
+/// and the stored attempt as it was. A restart on the same account among
+/// them, as Auto asks for, still ends the wait, as any replacement did.
 #[tokio::test]
-async fn picks_taken_in_place_keep_the_wait_and_a_replacement_still_ends_it() {
+async fn picks_taken_in_place_keep_the_wait_and_a_restart_among_them_still_ends_it() {
     for replaced in [false, true] {
         let root = TempDir::new().unwrap();
         let input = start_turn().client_message_id;
@@ -3166,9 +3179,45 @@ async fn picks_taken_in_place_keep_the_wait_and_a_replacement_still_ends_it() {
         pick_in_place(&store, &record, "pick-high", "high", 301).await;
         pick_in_place(&store, &record, "pick-low", "low", 302).await;
         if replaced {
-            let mut moved = record.clone();
-            moved.target = Some(policy().accounts[1].clone());
-            switch(&store, &moved, "a-person-moves-it").await;
+            // Auto can't be taken from the next turn: the runtime restarts,
+            // on the same account, and then takes one more pick in place.
+            let (operation_id, idempotency_key) =
+                agent_runtime_transition_identity("a-person-picks-auto").unwrap();
+            let source = store
+                .agent_runtime_selection(&record.source.agent_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let restart = AgentRuntimeTransitionIntentV1 {
+                schema_version: 1,
+                operation_id,
+                idempotency_key,
+                source,
+                source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                    binding: record.source.clone(),
+                },
+                source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+                provider_conversation_ref: AgentProviderConversationPlanV1::from_option(
+                    record.source.provider_conversation_ref.clone(),
+                )
+                .unwrap(),
+                target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+                target_execution_profile: record.source.execution_profile.clone(),
+                target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                    model: None,
+                    effort: None,
+                    permission_mode: None,
+                }),
+                workspace_move: None,
+                requested_at_ms: 310,
+                pending_scheduled_prompts: None,
+            };
+            store
+                .admit_agent_runtime_transition(&restart)
+                .await
+                .unwrap();
+            replace(&store, &record, restart).await;
+            pick_in_place(&store, &record, "pick-after-restart", "high", 360).await;
         }
 
         let sent = store
@@ -3183,6 +3232,16 @@ async fn picks_taken_in_place_keep_the_wait_and_a_replacement_still_ends_it() {
             .unwrap();
         assert_eq!(stored.source_selection_revision, 1, "replaced: {replaced}");
         if replaced {
+            assert_eq!(
+                store
+                    .agent_interaction_for_agent(&record.source.agent_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .execution_profile,
+                record.source.execution_profile,
+                "the same account, so only the restart ends the wait"
+            );
             assert!(sent.is_none());
             assert_eq!(stored.stopped, Some(AgentRecoveryStopV1::Superseded));
             continue;
