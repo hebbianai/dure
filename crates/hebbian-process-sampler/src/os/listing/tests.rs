@@ -1,6 +1,6 @@
 use super::*;
 use crate::os::process_start_time;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 
 /// A child stopped and reaped when the test ends, however it ends.
 struct Running(Child);
@@ -94,27 +94,27 @@ fn a_process_is_listed_as_ps_shows_it() {
 
 #[test]
 fn a_command_line_is_what_ps_shows() {
-    let child = Running::shell("sleep 300; :", &["probe", "two words", "\u{c548}\u{b155}"]);
-    let shown = loop {
-        let shown = Command::new("ps")
-            .args(["-o", "command=", "-p", &child.pid().to_string()])
-            .output()
-            .unwrap();
-        let shown = String::from_utf8_lossy(&shown.stdout).trim_end().to_owned();
-        if shown.starts_with("/bin/sh") {
-            break shown;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    };
+    // Not through /bin/sh, as above: a read while that replaces itself on macOS
+    // finds no arguments. `cat` waits for its input, which stays open, and
+    // never gets to the files it is told to read after that.
+    let child = Running(
+        Command::new("/bin/cat")
+            .args(["-", "probe", "two words", "\u{c548}\u{b155}"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let shown = Command::new("ps")
+        .args(["-o", "command=", "-p", &child.pid().to_string()])
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout).trim_end().to_owned();
     let read = command_line(child.pid()).expect("the child's command line");
     // `ps` escapes what it cannot print; this reads the arguments as they are.
+    assert_eq!(read, "/bin/cat - probe two words \u{c548}\u{b155}");
     assert_eq!(
-        read,
-        "/bin/sh -c sleep 300; : probe two words \u{c548}\u{b155}"
-    );
-    assert_eq!(
-        shown.split_whitespace().take(7).collect::<Vec<_>>(),
-        read.split_whitespace().take(7).collect::<Vec<_>>()
+        shown.split_whitespace().take(5).collect::<Vec<_>>(),
+        read.split_whitespace().take(5).collect::<Vec<_>>()
     );
 }
 

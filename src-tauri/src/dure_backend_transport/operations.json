@@ -61,7 +61,6 @@
 		"projects.register": "projects.register",
 		"provider_catalog.read": "provider_catalog.read",
 		"provider_credential_profile.register": "provider_credential_profile.register",
-		"provider_credential_profile.rename": "provider_credential_profile.rename.v1",
 		"provider_credential_profile.select": "provider_credential_profile.register",
 		"provider_launch_defaults.get": "provider_launch_defaults.get",
 		"provider_launch_defaults.put": "provider_launch_defaults.put",
@@ -87,6 +86,8 @@
 		"client_link.relay.put": "client_link.relay.v1",
 		"client_link.relay.remove": "client_link.relay.v1",
 		"client_link.runs": "client_link.v1",
+		"provider_credential_profile.clear_name": "provider_credential_profile.clear_name.v1",
+		"provider_credential_profile.rename": "provider_credential_profile.rename.v1",
 		"provider_credential_profile.servers.copy": "provider_credential_profile.servers.v1",
 		"provider_credential_profile.servers.list": "provider_credential_profile.servers.v1"
 	},

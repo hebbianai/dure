@@ -9,6 +9,7 @@ mod agents;
 mod differential;
 mod file;
 mod flood;
+mod home;
 mod members;
 mod plans;
 mod store;

@@ -97,6 +97,30 @@ export function registryKeeps(
 }
 
 /**
+ * Whether an account's login leaves the app's list with it, so the name its
+ * backend keeps should go too once the account is removed (#2659). It stays
+ * when another ID of the login names its profile directory, as the ID the
+ * CLI registers does: the next sync lists the login again under that ID and
+ * the backend's name. Without a read of the registry, it leaves.
+ */
+export function loginLeavesWithAccount(
+	account: Pick<AccountProfile, "id" | "provider">,
+	snapshots:
+		| readonly { providerId: string; profiles: readonly RecoveryProfile[] }[]
+		| undefined,
+): boolean {
+	const profiles =
+		snapshots?.find(({ providerId }) => providerId === account.provider)
+			?.profiles ?? [];
+	const login = registeredLogins(profiles).find(({ referenceIds }) =>
+		referenceIds.includes(account.id),
+	);
+	return !login?.referenceIds.some(
+		(id) => id !== account.id && namesProviderDirectory(account.provider, id),
+	);
+}
+
+/**
  * The provider's registered logins the app's account list lacks, as entries
  * of that list. A login already has one when an account's ID is one of its
  * IDs or an account uses its directory. The backend keeps directories
