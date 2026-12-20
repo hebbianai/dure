@@ -231,6 +231,12 @@ impl HmuxSessionInspection {
         })
     }
 
+    /// The provider's turn settled on an error, whether or not its reporter
+    /// named why, and no typed input is pending: not a sign-in.
+    pub(crate) fn is_settled_on_error(&self) -> bool {
+        self.settled_error_state().is_some()
+    }
+
     /// The provider's turn settled on an error whose reporter named no
     /// reason the Host knows, such as agy's (#1925), and no typed input is
     /// pending. Only another fact, such as the login's usage reading, can say
