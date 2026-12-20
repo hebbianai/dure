@@ -6,6 +6,7 @@ import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscrip
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
+import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
@@ -47,7 +48,8 @@ import type { Agent } from "@/types";
  * the last conversation it recorded, read only. Otherwise a note that there
  * is none. It never mounts a terminal, so showing it or sending from it
  * never changes a terminal's size, and it never takes focus on its own:
- * what the composer cannot answer goes to the large window. */
+ * what the composer cannot answer goes to the large window. The files its
+ * messages name open as they do in the agent's pane (ChatFileLinks). */
 export function WorkConversation({
 	agent,
 	paneId,
@@ -70,16 +72,18 @@ export function WorkConversation({
 			data-slot="work-conversation"
 			className="relative flex min-h-0 flex-1 flex-col"
 		>
-			{target?.kind === "chat" ? (
-				<WorkChatConversation agent={agent} profile={target.profile} />
-			) : (
-				<WorkNativeConversation
-					agent={agent}
-					paneId={paneId}
-					launchPaneId={launchPaneId}
-					onOpenLargeWindow={onOpenLargeWindow}
-				/>
-			)}
+			<ChatFileLinks agent={agent}>
+				{target?.kind === "chat" ? (
+					<WorkChatConversation agent={agent} profile={target.profile} />
+				) : (
+					<WorkNativeConversation
+						agent={agent}
+						paneId={paneId}
+						launchPaneId={launchPaneId}
+						onOpenLargeWindow={onOpenLargeWindow}
+					/>
+				)}
+			</ChatFileLinks>
 		</section>
 	);
 }

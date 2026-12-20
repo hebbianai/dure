@@ -92,6 +92,41 @@ export function terminalTextLinkAt(
 	return pathLinkAt(text, index);
 }
 
+/** A file path that text names, as `terminalTextLinkAt` finds it. */
+export type TextPathLink = Extract<TerminalTextLink, { kind: "path" }>;
+
+/** Every file path `text` names, in order, by the rule a click in a terminal
+ * follows; a web address is none. One pass over the text's tokens. */
+export function textPathLinks(text: string): TextPathLink[] {
+	const urls = Array.from(text.matchAll(URL_PATTERN), (match) => ({
+		start: match.index ?? 0,
+		end: (match.index ?? 0) + match[0].length,
+	}));
+	const links: TextPathLink[] = [];
+	let tokenStart = 0;
+	while (tokenStart < text.length) {
+		if (PATH_BOUNDARY.test(text[tokenStart] ?? " ")) {
+			tokenStart += 1;
+			continue;
+		}
+		let tokenEnd = tokenStart + 1;
+		while (tokenEnd < text.length && !PATH_BOUNDARY.test(text[tokenEnd] ?? " ")) {
+			tokenEnd += 1;
+		}
+		let first = tokenStart;
+		while (first < tokenEnd && LEADING_OPENERS.includes(text[first] ?? "")) {
+			first += 1;
+		}
+		const inUrl = urls.some(
+			(url) => url.start < tokenEnd && url.end > tokenStart,
+		);
+		const link = inUrl || first === tokenEnd ? null : pathLinkAt(text, first);
+		if (link?.kind === "path") links.push(link);
+		tokenStart = tokenEnd;
+	}
+	return links;
+}
+
 /** Reads the logical line under one viewport cell and returns the link it
  * covers. A cell that carries an OSC 8 hyperlink belongs to that anchor, so
  * plain-text detection never competes with it. */

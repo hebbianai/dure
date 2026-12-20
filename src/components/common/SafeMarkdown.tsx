@@ -16,6 +16,7 @@ import remarkGfm from "remark-gfm";
 import { MarkdownCodeBlock } from "@/components/common/MarkdownCodeBlock";
 import { MarkdownList } from "@/components/common/MarkdownList";
 import { RemoteImagePlaceholder } from "@/components/common/RemoteImagePlaceholder";
+import { remarkFilePathLinks } from "@/lib/files/markdownFilePaths";
 import { messageLang } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -38,6 +39,10 @@ function containsImageNode(value: unknown): boolean {
  * in the document. */
 const writtenLinkTarget: UrlTransform = (url, key) =>
 	key === "href" ? url : defaultUrlTransform(url);
+
+/** Where a surface opens files, the paths its words name are links too. */
+const WORDS = [remarkGfm];
+const WORDS_AND_PATHS = [remarkGfm, remarkFilePathLinks];
 
 /** The pointer's travel, in pixels, that makes a press a text selection. */
 const SELECTING = 3;
@@ -90,7 +95,8 @@ function MarkdownLink({
 /** Synchronous, inert GFM rendering for service/provider-owned Markdown.
  * Raw HTML and implicit remote media are disabled. HTTP(S) navigation and
  * opening a file only exist when the owning product surface supplies their
- * openers; any other link is its text. */
+ * openers; any other link is its text. With a file opener, a path in the
+ * words or a code span is a link as well (remarkFilePathLinks). */
 export const SafeMarkdown = memo(function SafeMarkdown({
 	markdown,
 	onOpenExternal,
@@ -161,7 +167,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 		>
 			<Markdown
 				skipHtml
-				remarkPlugins={[remarkGfm]}
+				remarkPlugins={fileLinks ? WORDS_AND_PATHS : WORDS}
 				components={components}
 				urlTransform={writtenLinkTarget}
 			>
