@@ -14,7 +14,7 @@
     "dev:frontend": "vite --config vite.frontend.config.ts",
     "build": "node scripts/run-with-build-storage.mjs full -- corepack pnpm build:implementation",
     "build:app": "node scripts/build-local-app.mjs",
-    "build:implementation": "node scripts/side-by-side.mjs --lane 'Hmux and the CLI' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs' --lane 'SSH host programs' 'pnpm remote-tools:stage:release' --lane Frontend 'pnpm typecheck && pnpm build:frontend'",
+    "build:implementation": "node scripts/side-by-side.mjs --lane 'Hmux, CLI and frontend' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs && pnpm typecheck && pnpm build:frontend' --lane 'SSH host programs' 'pnpm remote-tools:stage:release'",
     "build:windows": "pnpm git-checkout:remote:stage && pnpm typecheck && pnpm build:frontend",
     "build:linux": "pnpm typecheck && pnpm build:frontend",
     "build:frontend": "node scripts/run-with-build-storage.mjs frontend -- corepack pnpm build:frontend:implementation",

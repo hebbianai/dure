@@ -8,10 +8,11 @@
 // (scripts/lib/native-build-slot.mjs): on a shared or personal Mac they go one
 // at a time, and two at once on a hosted runner that runs nothing else.
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import { constants } from "node:os";
 import { pathToFileURL } from "node:url";
+import { parseProcessCensus, processTree } from "./lib/foreground-priority-guard.mjs";
 
 const USAGE = "usage: side-by-side.mjs --lane <name> <shell command> [--lane <name> <shell command>]...";
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -60,22 +61,35 @@ export function timingReport(lanes, elapsed) {
   return { text: `${text.join("\n")}\n`, markdown: `${markdown.join("\n")}\n` };
 }
 
+// Lanes stay in the caller's process group, as one shell command did, so
+// whoever stops that group stops the lanes with it.
 function startShell(command) {
-  // Each lane leads its own process group, so stopping it reaches the
-  // compilers below its shell, and only those.
-  return spawn(command, {
-    shell: true,
-    detached: process.platform !== "win32",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  return spawn(command, { shell: true, stdio: ["ignore", "pipe", "pipe"] });
 }
 
-function stopShell(child, signal = "SIGTERM") {
+/** The lane's shell and everything below it in one look at the process
+ *  table, parents first. Without a process table, the shell alone. */
+function laneProcesses(pid) {
   try {
-    if (process.platform === "win32") child.kill(signal);
-    else process.kill(-child.pid, signal);
-  } catch (error) {
-    if (error.code !== "ESRCH") throw error;
+    const census = execFileSync("ps", ["-A", "-o", "pid=,ppid=,nice=,pri=,comm="], {
+      encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 10_000,
+    });
+    return processTree(parseProcessCensus(census), pid).map((member) => member.pid);
+  } catch {
+    return [pid];
+  }
+}
+
+// Parents get the signal before their children, so a stopped lane starts
+// nothing new while it ends.
+function stopShell(child, signal = "SIGTERM") {
+  if (!child.pid) return;
+  for (const pid of laneProcesses(child.pid)) {
+    try {
+      process.kill(pid, signal);
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
   }
 }
 

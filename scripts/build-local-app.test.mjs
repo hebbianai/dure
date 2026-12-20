@@ -58,15 +58,16 @@ fs.appendFileSync(process.env.DURE_TEST_RECEIPT, 'build\\n');\n`;
   }
 });
 
-test("the macOS build stages the CLI after the sidecars it carries, beside the other programs and the frontend", () => {
+test("the macOS build stages the CLI after the sidecars it carries, then the frontend, beside the programs for SSH hosts", () => {
   const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  const build = scripts["build:implementation"];
-  expect(build.startsWith("node scripts/side-by-side.mjs ")).toBe(true);
-  for (const lane of [
-    "--lane 'Hmux and the CLI' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs'",
+  // The frontend follows the CLI rather than running in a lane of its own:
+  // its typecheck needs about 2 GB, which the 7 GB hosted Mac then shares
+  // with one compiler, not two.
+  expect(scripts["build:implementation"]).toBe([
+    "node scripts/side-by-side.mjs",
+    "--lane 'Hmux, CLI and frontend' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs && pnpm typecheck && pnpm build:frontend'",
     "--lane 'SSH host programs' 'pnpm remote-tools:stage:release'",
-    "--lane Frontend 'pnpm typecheck && pnpm build:frontend'",
-  ]) expect(build).toContain(lane);
+  ].join(" "));
 });
 
 test.each([

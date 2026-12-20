@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -101,10 +101,30 @@ test.skipIf(process.platform === "win32")("the first failure stops the other lan
   const report = out.join("");
   expect(report).toMatch(/Slow +\d+m \d\ds {2}stopped/);
   expect(report).toMatch(/Broken +\d+m \d\ds {2}failed with exit code 7/);
-  // The stopped lane's background child went with its shell's process group.
+  // The stopped lane's background child was stopped with its shell.
   await new Promise((resolve) => setTimeout(resolve, Math.max(0, began + 3000 - Date.now())));
   expect(() => readFileSync(marker)).toThrow();
 });
+
+test.skipIf(process.platform === "win32")("whoever stops the caller's process group stops the lanes with it", async () => {
+  const root = scratch();
+  const marker = join(root, "survived");
+  // The runner leads its own group here, as under an agent's command or a QA
+  // runner that kills the build's group when its time is up.
+  const runner = spawn(process.execPath, [
+    script, "--lane", "Slow",
+    `${node("setTimeout(() => require('node:fs').writeFileSync(process.argv[1], ''), 2000)", marker)} & echo started; wait`,
+  ], { detached: true, env: scriptTestEnvironment(), stdio: ["ignore", "pipe", "ignore"] });
+  let seen = "";
+  await new Promise((resolve) => runner.stdout.on("data", (chunk) => {
+    seen += chunk;
+    if (seen.includes("started")) resolve();
+  }));
+  process.kill(-runner.pid, "SIGKILL");
+  // The lane's child would leave the marker 2 s after it started.
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  expect(() => readFileSync(marker)).toThrow();
+}, 15_000);
 
 test.skipIf(process.platform === "win32")("a stop request ends every lane and reports a signal status", async () => {
   const { out, options } = collect();
