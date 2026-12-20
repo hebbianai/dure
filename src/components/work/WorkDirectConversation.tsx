@@ -18,7 +18,7 @@ import {
 } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
-import { useReadingMark } from "@/components/team/useChannelsSelection";
+import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
@@ -35,10 +35,11 @@ import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { cn } from "@/lib/utils";
-import { grantedBetweenTwo, newAfter, withProviders } from "@/lib/work/directConversationView";
+import { grantedBetweenTwo, withProviders } from "@/lib/work/directConversationView";
 
 /** The new Work screen's main area (#2651): the person's conversation with
  * the agent of the row the list shows, and its work beside it when asked. */
@@ -150,8 +151,9 @@ function ClientSource({
 		void store.start();
 		return () => store.stop();
 	}, [store]);
-	// What the person reads here waits no longer in the list. Before the
-	// conversation under it reads its first mark, in its own effect.
+	// What the person reads here waits no longer in the list, nor on the rail
+	// and the app's icon. Before the conversation under it reads its first
+	// mark, in its own effect.
 	useLayoutEffect(
 		() =>
 			store.observeReadMarks(({ conversation, seq }) =>
@@ -159,6 +161,7 @@ function ClientSource({
 			),
 		[store, profile],
 	);
+	useLayoutEffect(() => shareReadMarks(store), [store]);
 	const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
 	const getState = useCallback(() => store.getState(), [store]);
 	const state = useSyncExternalStore(subscribe, getState);
@@ -197,9 +200,9 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 	const { snapshot, actions } = useTeamChannels();
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
-	const readMark = useReadingMark(listed);
 	const [latest, setLatest] = useState(true);
-	useTellChatView({ ...conversationOf(key), latest });
+	const told = useTellChatView({ ...conversationOf(key), latest });
+	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
 	const milestones = snapshot.milestones.get(key);
@@ -209,11 +212,7 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 			timelineRows(
 				messages ?? [],
 				milestones ?? [],
-				{
-					kind: "conversation",
-					lastReadSeq: newAfter(readMark, messages ?? [], snapshot.viewer),
-					viewer: snapshot.viewer,
-				},
+				{ kind: "conversation", lastReadSeq: readMark, viewer: snapshot.viewer },
 				missing,
 			),
 		[messages, milestones, readMark, snapshot.viewer, missing],
