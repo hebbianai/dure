@@ -23,6 +23,8 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { useStore } from "@/store";
@@ -293,6 +295,8 @@ function columnKeys(): string[] {
 
 beforeEach(() => {
 	// jsdom has no layout; expose a visible viewport to the virtualizer.
+	// The old Work screen, until 0.3.1 removes it with these tests.
+	if (workPreviewOn()) turnWorkPreview();
 	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
 		function (this: HTMLElement) {
 			return this.hasAttribute("data-index") ? 32 : 600;
@@ -1578,6 +1582,23 @@ describe("Work detail", () => {
 		);
 	});
 
+	it("keeps a live agent's composer when its transcript can't be read", async () => {
+		mocks.read.mockReset();
+		mocks.read.mockRejectedValue(
+			new Error("read provider transcript: Permission denied (os error 13)"),
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		expect(await within(conversation).findByRole("alert")).toBeTruthy();
+		expect(
+			within(conversation).getByText(t("agents.nativeChat.transcriptUnavailable")),
+		).toBeTruthy();
+		expect(composerOf(conversation)).toBeTruthy();
+	});
+
 	it("says there is no conversation record only when an ended agent's history is gone", async () => {
 		const show = async (error: Error) => {
 			mocks.read.mockReset();
@@ -2347,5 +2368,35 @@ describe("closing a column", () => {
 		);
 		expect(columnKeys()).toEqual([]);
 		expect(document.activeElement).toBe(listRow("a"));
+	});
+});
+
+describe("the new Work screen, for an agent that never wrote to the person", () => {
+	beforeEach(() => {
+		if (!workPreviewOn()) turnWorkPreview();
+		// d at the top level, so the list shows it.
+		useStore.setState({
+			agents: agents.map((each) => (each.id === "d" ? { ...each, runParent: undefined } : each)),
+		});
+		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+	});
+
+	afterEach(() => {
+		if (workPreviewOn()) turnWorkPreview();
+		useWorkConversationStore.setState({ selected: null, all: false });
+	});
+
+	it("shows the agent's work with its timeline and a place to write, not an empty page", async () => {
+		render(<WorkMain />);
+		const work = column("d");
+		expect(work).toBeTruthy();
+		const conversation = within(work).getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		expect(await within(conversation).findByText("Fix the flaky test")).toBeTruthy();
+		expect(composerOf(conversation)).toBeTruthy();
+		// Its work is what shows: no second head with a way to show it.
+		expect(screen.queryByRole("button", { name: t("work.conversation.showWork") })).toBeNull();
+		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
 	});
 });

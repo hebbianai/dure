@@ -485,7 +485,7 @@ impl Opened {
                         person: &person,
                         home: &home,
                         present: &present,
-                        moved: None,
+                        moved: Vec::new(),
                     };
                     match act(&at_home, agent, &organization) {
                         Ok(acting) => Some(acting),
@@ -667,7 +667,7 @@ impl Opened {
                 person: &person,
                 home: &home,
                 present: &present,
-                moved: None,
+                moved: Vec::new(),
             };
             let read = Served {
                 answer: Ok(read(&home)),
@@ -719,9 +719,9 @@ struct Home<'a> {
     person: &'a PrincipalId,
     home: &'a HomeId,
     present: &'a BTreeSet<AgentRef>,
-    /// Where one agent is between turns once a reading moved it, before
-    /// that is kept: its record says otherwise until then.
-    moved: Option<(AgentRef, Turn)>,
+    /// What a reading decided and is not kept yet: the records say
+    /// otherwise until then.
+    moved: Vec<HomeChange>,
 }
 
 impl HomeFacts for Home<'_> {
@@ -764,14 +764,22 @@ impl HomeFacts for Home<'_> {
     }
 
     fn turn(&self, agent: &AgentRef) -> Turn {
-        match &self.moved {
-            Some((moved, turn)) if moved == agent => turn.clone(),
-            _ => self.records.turn(agent),
-        }
+        let moved = self.moved.iter().rev().find_map(|change| match change {
+            HomeChange::SetTurn { agent: set, turn } if set == agent => Some(turn.clone()),
+            _ => None,
+        });
+        moved.unwrap_or_else(|| self.records.turn(agent))
     }
 
     fn held(&self, agent: &AgentRef) -> Vec<Held> {
-        self.records.held(agent)
+        let mut held = self.records.held(agent);
+        held.retain(|held| {
+            !self.moved.iter().any(|change| {
+                matches!(change, HomeChange::Release { held: gone, .. }
+                    | HomeChange::Drop { held: gone, .. } if gone == &held.id())
+            })
+        });
+        held
     }
 
     fn seen(&self, item: &InboxRef) -> bool {
