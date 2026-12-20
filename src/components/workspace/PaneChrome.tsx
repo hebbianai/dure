@@ -16,9 +16,7 @@ import {
   ShieldCheck,
   SquareSplitHorizontal,
   SquareSplitVertical,
-  TriangleAlert,
   X,} from "lucide-react";
-import { useSshRefusal } from "@/components/ssh/useSshRefusal";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { Titled } from "@/components/ui/tooltip";
 import { PaneChromeIcon } from "@/components/workspace/PaneChromeIcon";
@@ -187,7 +185,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     desktopKind,
     spaces,
     project,
-    gitError,
     liveCwd,
     terminalTitle,
     sessionProvider,
@@ -215,7 +212,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     pinKey,
     includeSwitchCandidates: paneMenuOpen || paneContextMenuOpen,
   });
-  const { refusal: gitRefusal } = useSshRefusal(gitError);
   const paneActionParams: PaneParams | undefined = component === "agent"
     ? {
         agentId: agent?.id,
@@ -637,17 +633,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
           panelId={props.api.id}
           agentId={agent?.id}
         />
-      )}
-      {gitError && (
-        <Titled title={t("workspace.pane.gitStatusRefreshFailed", {
-          error: gitRefusal?.message ?? gitError,
-        })}>
-          <span
-            className="flex shrink-0"
-          >
-            <TriangleAlert className="size-3 text-status-warn" />
-          </span>
-        </Titled>
       )}
       <span className="min-w-0 flex-1" aria-hidden="true" />
       {!rehostActions.rehostBusy && healthChip ? (

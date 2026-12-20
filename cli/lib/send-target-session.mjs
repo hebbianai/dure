@@ -56,26 +56,27 @@ const OTHER_AGENTS = [
   }],
 ];
 
-const FIND_LIVE = "Find a live Agent with: dure ls --alive";
+export const FIND_LIVE = "Find a live Agent with: dure ls --alive";
 
 /** A failed send as it is reported: any failure but an unavailable target is
  * itself. A name selects a registry record, not a live Agent: an unavailable
  * match says which registration and Session it was, so it is not read as
  * every Agent with that name being down. Other Agents suggest where to
- * resend; they do not prove the suggested Agent is alive. */
-export function sessionUnavailableFailure(error, registry, agent) {
+ * resend; they do not prove the suggested Agent is alive. When the backend
+ * could not be read, or runs the Agent otherwise now (`instead`, `{ code,
+ * message, cause? }`), that is said instead, under its code. */
+export function sessionUnavailableFailure(error, registry, agent, instead) {
   if (!isSessionUnavailable(error)) return error;
-  const refusal = (message) => Object.assign(new SendFailure(error.code, message), { sessionId: error.sessionId, state: error.state });
+  const refusal = (message, { code = error.code, cause } = {}) =>
+    Object.assign(new SendFailure(code, message, { cause }), { sessionId: error.sessionId, state: error.state });
   if (typeof agent === "string") return refusal(`${error.message}\n${FIND_LIVE}`);
+  const matched = `${qualifiedAgentName(agent)} matched Session ${error.sessionId}, which ${error.state}. Nothing was sent.`;
+  if (instead) return refusal(`${matched}\n${instead.message}`, instead);
   let others = (registry?.agents ?? []).filter((candidate) => candidate !== agent && candidate.sessionId !== error.sessionId);
   const hints = OTHER_AGENTS.flatMap(([label, fits]) => {
     const named = others.filter(fits(agent));
     others = others.filter((candidate) => !named.includes(candidate));
     return named.length ? [`${label}: ${named.slice(0, 5).map(qualifiedAgentName).join(", ")}`] : [];
   });
-  return refusal([
-    `${qualifiedAgentName(agent)} matched Session ${error.sessionId}, which ${error.state}. Nothing was sent.`,
-    ...hints,
-    FIND_LIVE,
-  ].join("\n"));
+  return refusal([matched, ...hints, FIND_LIVE].join("\n"));
 }

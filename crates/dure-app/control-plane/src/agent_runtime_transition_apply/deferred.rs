@@ -228,13 +228,13 @@ pub(crate) async fn hibernate(
         activation,
     )
     .await?;
-    let AdmissionOutcome::Transition(transition) = admission else {
+    let AdmissionOutcome::Transition(transition, prepared) = admission else {
         return Err("agent_runtime_transition_conflict".into());
     };
     state.agent_runtime_recovery_wake.notify_one();
     // A stop that woke its runtime goes on to start it here, as recovery
     // would after a restart.
-    let outcome = drive_locked(state, *transition).await?;
+    let outcome = drive_prepared(state, *transition, prepared.map(|prepared| *prepared)).await?;
     hibernate_answer(body.wake_after_stop, outcome)?;
     inspect_projection_locked(state, body.agent_id)
         .await

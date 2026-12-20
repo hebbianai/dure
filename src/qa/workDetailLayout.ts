@@ -3,7 +3,6 @@ import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
 import { qaLog } from "@/lib/qa/qaLog";
-import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
@@ -259,9 +258,9 @@ function turnGaps(conversation: Element | null): number[] {
 	return gaps;
 }
 
-/** A column's card: how wide its column is, its controls and diff badge,
- * where its first line ends against the controls, and where the lines
- * below it end. */
+/** A column's card: how wide its column is, its controls, whether its first
+ * line carries Git marks (C, W, arrows; #2906 removed them), where that line
+ * ends against the controls, and where the lines below it end. */
 function cardFacts(key: string) {
 	const root = column(key);
 	const card = root?.querySelector<HTMLElement>(
@@ -276,7 +275,13 @@ function cardFacts(key: string) {
 	return {
 		columnWidth: root?.getBoundingClientRect().width ?? null,
 		controls: controls?.querySelectorAll("button").length ?? 0,
-		badge: Boolean(first?.querySelector(".font-mono")),
+		// Each mark was its own element ("C2", "W3", "↑1"); the line's whole
+		// text runs the title into them with no space between.
+		gitMarks: Array.from(first?.querySelectorAll("*") ?? []).some(
+			(element) =>
+				element.childElementCount === 0 &&
+				/^(?:[CW]\d+|[↑↓]\d+)$/.test(element.textContent?.trim() ?? ""),
+		),
 		titleWidth: first?.firstElementChild?.getBoundingClientRect().width ?? null,
 		firstLineEnd: first
 			? Math.max(...Array.from(first.children, end), 0)
@@ -460,19 +465,9 @@ async function run(report: (phase: string, facts?: object) => void) {
 		expected: texts,
 		settled: () => columnFacts(key, texts).transcript.shows.every(Boolean),
 	});
-	const diffBadge = {
-		added: 140,
-		deleted: 32,
-		binary: 0,
-		files: 5,
-		committed: { added: 120, deleted: 20, binary: 0, files: 3 },
-		worktree: { added: 20, deleted: 12, binary: 0, files: 2 },
-		ahead: 4,
-		behind: 1,
-	};
-	/** Five controls and a diff badge on a pinned card at the column's least
-	 * width, 22rem: four pinned columns and no selection, which would scroll
-	 * the last into view. */
+	/** Five controls on a pinned card at the column's least width, 22rem:
+	 * four pinned columns and no selection, which would scroll the last into
+	 * view. */
 	const narrow = (theme: "light" | "dark") => () => {
 		useWorkViewStore.setState({
 			pinned: [endedFew, endedMany, solo, five],
@@ -482,17 +477,9 @@ async function run(report: (phase: string, facts?: object) => void) {
 	};
 	const narrowSettled = {
 		expected: ENDED_TEXT.few,
-		settled: () => {
-			// The app's own poll replaces the badge with what it reads from
-			// the fixture's worktree, which has no changes; hold the seeded
-			// one (setting the same badge again changes nothing).
-			useDiffBadges.getState().setBadge(endedFew, diffBadge);
-			return (
-				ended(endedFew, ENDED_TEXT.few).settled() &&
-				cardFacts(endedFew).badge &&
-				document.querySelectorAll("[data-work-column]").length === 4
-			);
-		},
+		settled: () =>
+			ended(endedFew, ENDED_TEXT.few).settled() &&
+			document.querySelectorAll("[data-work-column]").length === 4,
 	};
 	const phases: [
 		string,
