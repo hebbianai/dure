@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { agentNow } from "./agentNow";
+
+const running = (programStatus: HmuxAgentRuntimeState["programStatus"]) => ({
+	lifecycle: "running" as const,
+	programStatus,
+});
+
+describe("agentNow", () => {
+	it("says an agent responds while it works or connects, with the time its turn moved", () => {
+		expect(agentNow("working", { turnAtMs: 1_000 })).toEqual({ kind: "responding", sinceMs: 1_000 });
+		expect(agentNow("connecting")).toEqual({ kind: "responding" });
+	});
+
+	it("repeats what a working program reports, only while a live stream supports it", () => {
+		const runtime = running({ state: "working", message: "Reading src/​main.ts" });
+		expect(agentNow("working", { runtime, observed: true })).toEqual({
+			kind: "responding",
+			reported: "Reading src/main.ts",
+		});
+		expect(agentNow("working", { runtime, observed: false })).toEqual({ kind: "responding" });
+		// An exited runtime or a report of anything but work says nothing more.
+		expect(agentNow("working", { runtime: { ...runtime, lifecycle: "exited" }, observed: true })).toEqual({
+			kind: "responding",
+		});
+		expect(
+			agentNow("working", { runtime: running({ state: "idle", message: "Idle" }), observed: true }),
+		).toEqual({ kind: "responding" });
+	});
+
+	it("names each wait for the person as its mark does, with the program's words when they say something", () => {
+		const asks = running({ state: "blocked", blocked_kind: "question", message: "Which branch?" });
+		expect(agentNow("input", { runtime: asks, observed: true })).toEqual({
+			kind: "waits",
+			display: "input",
+			reported: "Which branch?",
+		});
+		expect(agentNow("input", { runtime: asks, observed: false })).toEqual({ kind: "waits", display: "input" });
+		// A label for the state is not words for the person.
+		const labelled = running({ state: "blocked", blocked_kind: "permission", message: "dialog open" });
+		expect(agentNow("blocked", { runtime: labelled, observed: true })).toEqual({
+			kind: "waits",
+			display: "blocked",
+		});
+		for (const display of ["error", "signedOut"] as const) {
+			expect(agentNow(display)).toEqual({ kind: "waits", display });
+		}
+	});
+
+	it("says a session ended, and nothing for an agent at rest or one the app can't tell of", () => {
+		expect(agentNow("exited")).toEqual({ kind: "ended" });
+		expect(agentNow("waiting")).toBeUndefined();
+		expect(agentNow("unknown")).toBeUndefined();
+	});
+});

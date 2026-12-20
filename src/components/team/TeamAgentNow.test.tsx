@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+
+import { cleanup, render } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TeamAgentNow } from "@/components/team/TeamAgentNow";
+import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { t } from "@/lib/i18n";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import type { TeamAgent, TeamListedConversation, TeamPrincipal } from "@/lib/team/teamModel";
+import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
+
+const viewer = "prn-me";
+const me: TeamPrincipal = { kind: "person", id: viewer, name: "Me", handle: "me" };
+const helper: TeamAgent = { kind: "agent", id: "prn-helper", name: "Helper", handle: "helper", owner: viewer };
+
+const listed = {
+	key: "o/dm-1",
+	conversation: { id: "dm-1", kind: "dm", visibility: "private", parties: [viewer, helper.id], lastSeq: 3 },
+} as unknown as TeamListedConversation;
+
+function inChannels(other: TeamPrincipal) {
+	const source = {
+		snapshot: { viewer, directory: new Map([me, other].map((principal) => [principal.id, principal])) },
+		actions: {},
+	} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
+	return ({ children }: { children: ReactNode }) => (
+		<TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>
+	);
+}
+
+const shows = (other: TeamPrincipal = { ...helper, agentId: "agent-helper" }) =>
+	render(<TeamAgentNow listed={listed} />, { wrapper: inChannels(other) });
+const line = () => document.querySelector("[data-slot=team-agent-now]")?.textContent ?? null;
+
+function runtime(programStatus: HmuxAgentRuntimeState["programStatus"]): HmuxAgentRuntimeState {
+	return {
+		terminalEpoch: "terminal-1",
+		revision: "3",
+		observedThroughOutputSeq: "9",
+		lifecycle: "running",
+		activity: "working",
+		attention: "none",
+		source: "provider_event",
+		programStatus,
+	};
+}
+
+/** The helper runs on this app, shown as `display`, its program reporting
+ * `programStatus` through a live stream. */
+function runsHere(display: AgentDisplayState, programStatus?: HmuxAgentRuntimeState["programStatus"]) {
+	useAgentAttention.setState({ ...useAgentAttention.getInitialState(), displayStates: { "agent-helper": display } });
+	useStore.setState({
+		agents: [agentFixture({ id: "agent-helper", sessionId: "session-helper" })],
+		agentActivity: {},
+		sessionActivity: { "session-helper": { text: "Review this", at: Date.now() - 65_000 } },
+		sessionAgentRuntimeState: programStatus ? { "session-helper": runtime(programStatus) } : {},
+		sessionAgentRuntimeObservers: programStatus ? { "session-helper": { stream: "terminal-1" } } : {},
+	});
+}
+
+beforeEach(() => runsHere("waiting"));
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
+});
+
+describe("TeamAgentNow", () => {
+	it("is the Chat's responding line while the agent works: its program's words, then the time its turn runs", () => {
+		runsHere("working", { state: "working", message: "Reading files" });
+		shows();
+		expect(line()).toBe(
+			`${t("agents.chat.streaming")}${t("agents.row.programQuote", { message: "Reading files" })}1m 05s`,
+		);
+	});
+
+	it("names the wait as the agent's mark does, with the question its program asks", () => {
+		runsHere("input", { state: "blocked", blocked_kind: "question", message: "Which branch?" });
+		shows();
+		expect(line()).toBe(
+			`${t("agents.status.awaitingInput")}${t("agents.row.programQuote", { message: "Which branch?" })}`,
+		);
+	});
+
+	it("says the session ended", () => {
+		runsHere("exited");
+		shows();
+		expect(line()).toBe(t("agents.chat.lifecycle.session_exited"));
+	});
+
+	it("shows nothing while the agent rests, or for a person", () => {
+		shows();
+		expect(line()).toBeNull();
+		cleanup();
+		shows({ kind: "person", id: helper.id, name: "Bo", handle: "bo" });
+		expect(line()).toBeNull();
+	});
+
+	it("reads an agent this app doesn't run as its workspace says", () => {
+		shows({ ...helper, state: "working" });
+		expect(line()).toBe(t("agents.chat.streaming"));
+		cleanup();
+		shows({ ...helper, state: "needs_owner" });
+		expect(line()).toBe(t("agents.status.approvalRequired"));
+	});
+});

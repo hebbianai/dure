@@ -16,6 +16,7 @@ import {
 	useOptionalTeamChannels,
 	useTeamChannels,
 } from "@/components/team/TeamChannelsContext";
+import { TeamAgentNow } from "@/components/team/TeamAgentNow";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useChannelsSelection";
@@ -223,6 +224,7 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 					rowsAtEnd
 				/>
 			)}
+			<TeamAgentNow listed={listed} />
 			<TeamComposer
 				key={String(key)}
 				conversation={key}
