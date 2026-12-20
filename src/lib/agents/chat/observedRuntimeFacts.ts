@@ -110,7 +110,7 @@ export function observedSessionInit(
 }
 
 /** A model and effort a Chat's runtime reports (#2718). */
-export interface TurnSettingsValues {
+interface TurnSettingsValues {
 	readonly model: string | null;
 	readonly effort: string | null;
 }

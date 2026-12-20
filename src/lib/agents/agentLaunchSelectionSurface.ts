@@ -69,7 +69,7 @@ export interface AgentLaunchSelectionPresentationV1 {
 }
 
 /** Where a pick the runtime has not said it runs stands (#2718). */
-export type NextTurnPickState = "next_turn" | "this_turn" | "not_taken";
+type NextTurnPickState = "next_turn" | "this_turn" | "not_taken";
 const NEXT_TURN_PICK_STATES: readonly NextTurnPickState[] = [
 	"next_turn",
 	"this_turn",
