@@ -1263,7 +1263,7 @@ fn a_turn_claude_began_by_itself_starts_under_the_id_the_host_named_it_by() {
     );
     assert_eq!(
         mapped(json!({})).unwrap_err().reason(),
-        "turn_started_invalid"
+        "client_message_id_invalid"
     );
 }
 

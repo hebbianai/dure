@@ -1170,7 +1170,7 @@ fn map_event(
         // the ID the SDK Host named it by, as a prompt's turn does, unless a
         // prompt's turn the store admitted first holds it (#2836).
         "turn_started" => {
-            let turn = string(payload, "clientMessageId", "turn_started_invalid")?;
+            let turn = string(payload, "clientMessageId", "client_message_id_invalid")?;
             let mut started = item(
                 identity,
                 event.sequence,
@@ -1185,7 +1185,7 @@ fn map_event(
             )?;
             started.turn_id = Some(
                 AgentTurnIdV1::new(turn)
-                    .map_err(|_| ClaudeTimelineBridgeError::new("turn_started_invalid"))?,
+                    .map_err(|_| ClaudeTimelineBridgeError::new("client_message_id_invalid"))?,
             );
             mutations.push(AgentTimelineMutationV1::StartTurn { item: started });
         }
