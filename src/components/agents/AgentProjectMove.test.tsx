@@ -168,7 +168,7 @@ it.each([
 		"its own login",
 		{ details: { reasonCode: "managed_provider_credential_stale" } },
 		() =>
-			t("agents.runtime.sourceKeptLogin", {
+			t("agents.projectMove.loginRefused", {
 				reason: t("agents.runtime.keptLogin.stale"),
 			}),
 	],
@@ -176,7 +176,7 @@ it.each([
 		"its own login, from the Agent's large window",
 		{ reasonCode: "codex_app_server_credential_unavailable" },
 		() =>
-			t("agents.runtime.sourceKeptLogin", {
+			t("agents.projectMove.loginRefused", {
 				reason: t("agents.runtime.keptLogin.signedOut"),
 			}),
 	],
@@ -224,7 +224,7 @@ it("names the agent's own login when the move is refused before anything stops (
 		screen.getByRole("button", { name: t("agents.projectMove.preview") }),
 	);
 	expect((await screen.findByRole("alert")).textContent).toBe(
-		t("agents.runtime.sourceKeptLogin", {
+		t("agents.projectMove.loginRefused", {
 			reason: t("agents.runtime.keptLogin.unavailable"),
 		}),
 	);

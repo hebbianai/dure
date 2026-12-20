@@ -13,7 +13,7 @@ const keptAcrossWindows = (reasonCode: string) => ({
 	reasonCode,
 });
 const loginSentence = (reason: string) =>
-	t("agents.runtime.sourceKeptLogin", { reason: t(reason) });
+	t("agents.projectMove.loginRefused", { reason: t(reason) });
 
 describe("agentProjectMoveFailure", () => {
 	it.each([
@@ -76,6 +76,11 @@ describe("agentProjectMoveFailure", () => {
 				message: loginSentence(reason),
 				startOver: false,
 			});
+			// A stopped conversation doesn't keep running: the move says only
+			// that nothing moved, not the switch's sentence.
+			expect(agentProjectMoveFailure({ code }).message).not.toBe(
+				t("agents.runtime.sourceKeptLogin", { reason: t(reason) }),
+			);
 		},
 	);
 

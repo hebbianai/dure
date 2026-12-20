@@ -135,16 +135,18 @@ describe("conversation project move command", () => {
     expect(f.requestBackend).toHaveBeenCalledTimes(2);
   });
   it.each([
-    ["provider_credential_profile_unavailable", "folder is missing"],
-    ["provider_credential_profile_stale_generation", "registered again"],
-  ])("says why a move was refused for the agent's own login before anything stopped: %s (#2662)", async (code, words) => {
+    ["provider_credential_profile_unavailable", "folder is missing", true],
+    // The account can be used; only the session's login is old, which no step fixes yet.
+    ["provider_credential_profile_stale_generation", "registered again", false],
+  ])("says why a move was refused for the agent's own login before anything stopped: %s (#2662)", async (code, words, retry) => {
     const f = fixture();
     f.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_remote_error", { details: { code } }));
     const result = await collectAgentProjectMove(f);
     expect(result).toMatchObject({ ok: false, state: "refused", execution: "not_requested", error: { remoteCode: code } });
     expect(result.error.message).toContain(words);
     expect(result.error.message).toContain("Nothing was stopped or changed.");
-    expect(result.error.message).toContain("run the same command again");
+    if (retry) expect(result.error.message).toContain("Once that account can be used again, run the same command again.");
+    else expect(result.error.message).toMatch(/Nothing was stopped or changed\.$/);
     expect(formatAgentProjectMove(result, { agentId: "agent-1", name: "worker", selector: "worker" }))
       .toContain(`${code}: ${result.error.message}`);
   });

@@ -97,9 +97,13 @@ const LOGIN_FAILURES = {
 const LOGIN_KEPT = "The session was kept as it was, still running on that login. Nothing was stopped or changed. " +
   `Once that account can be used again, make the change again ${AS_NEW_REQUEST}`;
 
-/** What a change refused before anything stopped says when the session's
- * own login was the cause: the same command passes once it can be used. */
-const LOGIN_REFUSED = "Nothing was stopped or changed. Once that account can be used again, run the same command again.";
+/** What helps a change refused before anything stopped because the session's
+ * own login can't be used, by its failure. A login registered again since the
+ * session started has no step yet: its account can be used, and only the
+ * session's login is old. */
+const OWN_LOGIN_NEXT = {
+  managed_provider_credential_unavailable: "Once that account can be used again, run the same command again.",
+};
 
 /** What a kept source that wasn't busy says: why its login failed, when
  * that is the cause, else that it could not be stopped safely. */
@@ -123,7 +127,9 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
  * login can't be used; other errors pass (#2662). */
 export function withOwnLoginGuidance(error) {
   const failure = ownLoginRefusal(error?.remoteCode ?? error?.code);
-  return failure ? { ...error, message: `${LOGIN_FAILURES[failure]} ${LOGIN_REFUSED}` } : error;
+  if (!failure) return error;
+  const next = Object.hasOwn(OWN_LOGIN_NEXT, failure) ? [OWN_LOGIN_NEXT[failure]] : [];
+  return { ...error, message: [LOGIN_FAILURES[failure], "Nothing was stopped or changed.", ...next].join(" ") };
 }
 
 /** The Host holds a turn's limit until the session's next turn, not until

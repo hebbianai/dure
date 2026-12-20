@@ -1,4 +1,4 @@
-import { ownLoginRefusedMessage } from "@/lib/agents/ownLoginRefused";
+import { ownLoginRefused } from "@/lib/agents/ownLoginRefused";
 import { t } from "@/lib/i18n";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 
@@ -42,10 +42,13 @@ export function agentProjectMoveFailure(
 	if (isSourceBusyRefusal(code, reasonCode)) {
 		return { message: t("agents.projectMove.sourceBusy"), startOver };
 	}
+	// The conversation may be stopped, so the move says only that it didn't
+	// happen, not that the agent keeps running.
+	const login = ownLoginRefused(code, reasonCode);
 	return {
-		message:
-			ownLoginRefusedMessage(code, reasonCode) ??
-			t("agents.projectMove.failed"),
+		message: login
+			? t("agents.projectMove.loginRefused", { reason: login })
+			: t("agents.projectMove.failed"),
 		startOver,
 	};
 }
