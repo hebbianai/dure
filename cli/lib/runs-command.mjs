@@ -540,6 +540,14 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
         const { here, others } = await holders.mayHaveIt(place);
         return { here: candidates(here), others };
       } : undefined,
+      // A writer that appears after the lookup above refuses the start late.
+      // Asked once more, the one Agent bound to the only session here that runs
+      // the conversation now is named (#2883).
+      runsItNow: !opts.newAgent && holders ? async () => {
+        const again = await conversationHolders({ ...asked, backend, requestBackend, native });
+        const [only, ...more] = again?.running ?? [];
+        return only && more.length === 0 && only.agentIds.length === 1 ? only.agentIds : [];
+      } : undefined,
       projectId: opts.project, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,
