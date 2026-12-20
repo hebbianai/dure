@@ -77,9 +77,10 @@ impl OtherWriter {
 }
 
 /// Why a switch kept its source when it could not tell whether another
-/// session still holds the conversation.
-const CONVERSATION_WRITER_UNKNOWN_CODE: &str =
-    "agent_runtime_conversation_writer_unknown";
+/// session still holds the conversation. The clients' list,
+/// `cli/lib/contracts/conversation-writer-reasons.mjs`, names both reasons,
+/// and a test keeps it equal.
+const CONVERSATION_WRITER_UNKNOWN_CODE: &str = "agent_runtime_conversation_writer_unknown";
 
 /// Hand the switch's source conversation to the exact create `launch` sends.
 /// Nothing here fails the switch: a request the launcher would refuse, or a
@@ -245,4 +246,30 @@ fn still_needs(
     ) && !transition.target_is_deferred()
         && identity.session_id == target.session_id()
         && identity.launch_idempotency_key == target.idempotency_key()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The backend keeps a source for another session's hold with these
+    /// codes, and the CLI words exactly the ones its list names (#2880).
+    #[test]
+    fn writer_reasons_are_the_clients_list() {
+        let module =
+            include_str!("../../../../../../cli/lib/contracts/conversation-writer-reasons.mjs");
+        let list = module
+            .split_once("CONVERSATION_WRITER_REASONS = Object.freeze([")
+            .and_then(|(_, rest)| rest.split_once("]);"))
+            .expect("the list the CLI reads")
+            .0;
+        let listed: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        let holder = ManagedCreateReconcileRequest::new("create-1", "session-1", "workspace-1")
+            .expect("a valid create identity");
+        let reasons = [
+            OtherWriter::Holds(holder).reason(),
+            OtherWriter::Unknown("unreadable".into()).reason(),
+        ];
+        assert_eq!(reasons.as_slice(), listed.as_slice());
+    }
 }

@@ -108,11 +108,11 @@ const OWN_LOGIN_NEXT = {
 };
 
 /** Why a switch kept a session whose conversation another session holds,
- * by the backend's code (#2880): Hmux would refuse the new session, so the
- * switch stopped nothing. The second is a holder that couldn't be ruled out. */
+ * by the backend's code; its keys are the list in
+ * contracts/conversation-writer-reasons (#2880). */
 const WRITER_HELD = {
-  hmux_managed_conversation_writer_conflict: "Another session holds this conversation, so a new session " +
-    "could not start on it.",
+  hmux_managed_conversation_writer_conflict: "Another session holds this conversation, and only one session " +
+    "may write a conversation at a time.",
   agent_runtime_conversation_writer_unknown: "Another session held this conversation, and Dure could not " +
     "tell whether it still does.",
 };

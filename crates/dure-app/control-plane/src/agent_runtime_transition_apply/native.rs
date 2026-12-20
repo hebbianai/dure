@@ -71,22 +71,7 @@ pub(super) async fn stop_source(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
 ) -> Result<AgentRuntimeTransitionRecordV1, SourceStopFailure> {
-    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
-        &transition.intent.source_authority
-    else {
-        return Err(SourceStopFailure::Failed(
-            "agent_runtime_native_authority_stale".into(),
-        ));
-    };
-    let current_authority = state
-        .store
-        .agent_checkpoint_binding_authority(&transition.intent.source.agent_id)
-        .await
-        .map_err(store_error)?
-        .ok_or(SourceStopFailure::SourceRetained(None))?;
-    if current_authority != *authority {
-        return Err(SourceStopFailure::SourceRetained(None));
-    }
+    let authority = bound_source(state, transition).await?;
     let (_, workspace) = runtime_workspace(state, &transition.intent.source)
         .await
         .map_err(|error| source_context_failure(error.into()))?;
@@ -192,6 +177,31 @@ pub(super) async fn stop_source(
         }
     }
     finish_source_stop(state, transition, authority).await
+}
+
+/// The native source a transition stops, while its Agent is still bound to
+/// it. A binding that moved on since admission keeps whatever runs now.
+async fn bound_source<'a>(
+    state: &ServiceState,
+    transition: &'a AgentRuntimeTransitionRecordV1,
+) -> Result<&'a AgentCheckpointBindingAuthorityV1, SourceStopFailure> {
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
+        &transition.intent.source_authority
+    else {
+        return Err(SourceStopFailure::Failed(
+            "agent_runtime_native_authority_stale".into(),
+        ));
+    };
+    let current_authority = state
+        .store
+        .agent_checkpoint_binding_authority(&transition.intent.source.agent_id)
+        .await
+        .map_err(store_error)?
+        .ok_or(SourceStopFailure::SourceRetained(None))?;
+    if current_authority != *authority {
+        return Err(SourceStopFailure::SourceRetained(None));
+    }
+    Ok(authority)
 }
 
 /// What each look at a source must show before the stop may end it: the
@@ -797,11 +807,8 @@ pub(crate) async fn hand_off_before_stop(
     else {
         return Ok(());
     };
-    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
-        &transition.intent.source_authority
-    else {
-        return Ok(());
-    };
+    // The same first looks as the stop's, which would come next.
+    let authority = bound_source(state, transition).await?;
     match observe_source(state, &transition.intent.source, authority).await? {
         SourceObservation::Inspected(inspection) if !inspection.is_exited_exact() => {}
         _ => return Ok(()),

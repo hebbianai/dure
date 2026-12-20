@@ -1672,8 +1672,8 @@ describe("Run account switching", () => {
   });
 
   it.each([
-    ["hmux_managed_conversation_writer_conflict", "Another session holds this conversation, so a new session " +
-      "could not start on it."],
+    ["hmux_managed_conversation_writer_conflict", "Another session holds this conversation, and only one session " +
+      "may write a conversation at a time."],
     ["agent_runtime_conversation_writer_unknown", "Another session held this conversation, and Dure could not " +
       "tell whether it still does."],
   ])("says that another session holds the conversation when %s kept the session (#2880)", async (reasonCode, why) => {
