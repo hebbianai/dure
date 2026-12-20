@@ -402,12 +402,16 @@ describe("the conversations with the person's agents", () => {
 		const stop = made.watch();
 		await settle();
 		build.says = { says: "open", workspace: { organization: "org-new", person: "prn-new" } };
-		build.rows = [];
+		// More than a page: what is older than it would stay in sight otherwise.
+		build.rows = Array.from({ length: 60 }, (_, at) => ({ conversation: `n${at}`, atMs: 1_000 - at }));
 		stop();
 		const again = made.watch();
 		await settle();
 		expect(made.workspaceOf("build")?.organization).toBe("org-new");
-		expect(made.getState().rows).toEqual([]);
+		await made.more();
+		const names = made.getState().rows.map((row) => row.conversation);
+		expect(names).toHaveLength(60);
+		expect(names).not.toContain("c");
 		again();
 	});
 

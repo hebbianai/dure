@@ -37,7 +37,7 @@ const kept = (more: Partial<KeptPost> = {}): KeptPost => ({
 /** A server that keeps the posts that reach it, once each. `down`: nothing
  * reaches it. `deaf`: a post arrives and its answer does not. */
 function server() {
-	const state = { down: false, deaf: false, posted: [] as { seq: number; clientId: string; body: string }[] };
+	const state = { down: false, deaf: false, posted: [] as { seq: number; clientId: string; body: string; author?: string }[] };
 	const reach = () => {
 		if (state.down) throw UNREACHED;
 	};
@@ -48,10 +48,10 @@ function server() {
 			const { range, limit } = query as { range: { after: number }; limit: number };
 			const later = state.posted.filter((each) => each.seq > range.after);
 			const messages = later.slice(0, limit).map((each) => ({
+				author: ME,
 				...each,
 				id: `msg-${each.seq}`,
 				conversation: CNV,
-				author: ME,
 				mentions: [],
 				createdAtMs: 1,
 			}));
@@ -163,6 +163,17 @@ describe("a post that got no answer", () => {
 			{ read: "timeline", conversation: CNV, range: { after: 7 }, limit: 50 },
 			{ read: "timeline", conversation: CNV, range: { after: 57 }, limit: 50 },
 		]);
+		stop();
+	});
+
+	it("is not taken for there by someone else's message under its id", async () => {
+		const there = server();
+		there.state.posted = [{ seq: 8, clientId: "c-1", body: "mine", author: "prn-agent" }];
+		const posts = keeper([kept({ atMs: 5 })]);
+		const asked = client(there.calls, posts);
+		const stop = asked.watch(ORG, () => {});
+		await there.answers();
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", notSent: true }]);
 		stop();
 	});
 
