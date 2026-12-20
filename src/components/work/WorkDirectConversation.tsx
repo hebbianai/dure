@@ -16,11 +16,13 @@ import {
 	useOptionalTeamChannels,
 	useTeamChannels,
 } from "@/components/team/TeamChannelsContext";
+import { TeamAgentNow } from "@/components/team/TeamAgentNow";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
+import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
 import {
 	useAgentProjectName,
@@ -50,7 +52,7 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent?.app;
 	return (
-		<div className="flex min-h-0 min-w-0 flex-1">
+		<WorkConversationArea openWork={agent ? () => setWorkShown(true) : undefined}>
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
 				<WorkConversationHead
 					row={row}
@@ -73,7 +75,7 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 					/>
 				</div>
 			)}
-		</div>
+		</WorkConversationArea>
 	);
 }
 
@@ -235,6 +237,7 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 					rowsAtEnd
 				/>
 			)}
+			<TeamAgentNow listed={listed} />
 			<TeamComposer
 				key={String(key)}
 				conversation={key}
