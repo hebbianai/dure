@@ -25,11 +25,15 @@ import {
 	registerPaneActions,
 } from "@/lib/workspace/pane/paneActionRegistry";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
+import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
 import { useStore } from "@/store";
 import {
 	hmuxSessionMetadataFixture,
 	managedAgentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
 } from "@/test/agentFixtures";
+import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
 import type { AgentActivity, Project } from "@/types";
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -118,6 +122,7 @@ const covers = () =>
 
 let recovery: HmuxPaneRecovery | undefined;
 beforeEach(() => {
+	useAgentHostBuildStore.setState({ backends: {} });
 	useStore.setState({
 		agents: [agent],
 		projects: [{ id: "project-1", name: "repo", path: "/repo" }] as Project[],
@@ -289,14 +294,9 @@ describe("a status card whose agent is gone", () => {
 			] as Project[],
 			agentActivity: { [agent.id]: "waiting" },
 		});
-		const host = (health: "compatible_old_healthy" | "current_healthy", version: string) =>
-			metadata({
-				lifecycle: "ready",
-				health,
-				hostBuildVersion: version,
-				inputAllowed: true,
-			});
-		host("compatible_old_healthy", "0.2.142+abc");
+		// Its backend lists its Host on 0.2.142; the pane reads it as live.
+		metadata({ lifecycle: "ready", inputAllowed: true });
+		seedAgentHostBuild(agent, "0.2.142");
 		render(<Card activity="waiting" />);
 		expect(updateLine()).toBeNull();
 
@@ -309,7 +309,19 @@ describe("a status card whose agent is gone", () => {
 			t("agents.update.paneUpdating", { version: "0.2.150" }),
 		]);
 		// The new Host is recorded a moment before the request settles.
-		act(() => host("current_healthy", "0.2.150+def"));
+		act(() =>
+			useStore.setState({
+				agents: [
+					{
+						...agent,
+						runtimeBinding: {
+							...managedBindingFixture(),
+							stopFence: stopFenceFixture({ terminalEpoch: "terminal-2" }),
+						},
+					},
+				],
+			}),
+		);
 		expect(updateLine()).toBeTruthy();
 		act(finish);
 		expect(updateLine()).toBeNull();
