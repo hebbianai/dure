@@ -229,15 +229,18 @@ export function createPersonalTeamClient(
 	/** Who watches the workspace now. One watch is held for all of them:
 	 * the list and the open conversation read the same host. */
 	const watchers = new Set<Watcher>();
-	let held: { stop(): void; answering(): boolean } | undefined;
+	let held: { stop(): void; current(): boolean; wake(): void } | undefined;
 	/** Tells `watcher` of `watched` once it took in what it was told before,
 	 * unless it stopped watching by then. The first it is told is a gap: it
-	 * has read nothing yet. */
+	 * has read nothing yet. One that fails to take in a page stops nobody's
+	 * watch, its own included. */
 	const tell = (watcher: Watcher, watched: TeamWatched): Promise<unknown> => {
 		const page = watcher.fresh ? { ...watched, gap: true } : watched;
 		watcher.fresh = false;
 		if (!page.gap && page.events.length === 0) return watcher.taking;
-		watcher.taking = watcher.taking.then(() => watchers.has(watcher) && watcher.onWatched(page));
+		watcher.taking = watcher.taking
+			.then(() => watchers.has(watcher) && watcher.onWatched(page))
+			.catch((error: unknown) => console.error("[team] A watch's page was not taken in", error));
 		return watcher.taking;
 	};
 	/** Watches the host until it is stopped: one watch after another, each
@@ -339,7 +342,10 @@ export function createPersonalTeamClient(
 				if (timer !== undefined) clearTimeout(timer);
 				stopSeeing();
 			},
-			answering: () => answering,
+			/** It holds a place in the host's log where somebody sees it. */
+			current: () => answering && visible(),
+			/** Asks now rather than after a pause. */
+			wake: () => void next(),
 		};
 	};
 
@@ -368,10 +374,10 @@ export function createPersonalTeamClient(
 			watchers.add(watcher);
 			held ??= holdWatch();
 			// One that comes once the watch is held reads what is there now; the
-			// rest is told with the next page, as to everyone.
-			if (held.answering()) {
-				void Promise.resolve().then(() => watcher.fresh && tell(watcher, FIRST));
-			}
+			// rest is told with the next page, as to everyone. One that comes
+			// while it waits to ask again need not wait: it was just found there.
+			if (held.current()) void Promise.resolve().then(() => watcher.fresh && tell(watcher, FIRST));
+			else held.wake();
 			return () => {
 				if (!watchers.delete(watcher) || watchers.size > 0) return;
 				held?.stop();

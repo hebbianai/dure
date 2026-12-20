@@ -646,13 +646,15 @@ describe("the personal workspace's watch", () => {
 		expect(watch).toHaveBeenCalledTimes(2);
 		const open: unknown[] = [];
 		const stopOpen = mine.watch("org-mine", (watched) => open.push(watched));
+		// It is asked at once for the one that came, and is still away.
 		await vi.advanceTimersByTimeAsync(0);
+		expect(watch).toHaveBeenCalledTimes(3);
 		expect(open).toEqual([]);
 		// Back from where it was: what came meanwhile, and a gap for the one
 		// that has read nothing yet.
 		answers.push(page("k2", posted(6)), "held");
-		await vi.advanceTimersByTimeAsync(1_000);
-		expect(watch).toHaveBeenCalledTimes(4);
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(watch).toHaveBeenCalledTimes(5);
 		expect(open).toEqual([{ gap: true, events: [expect.objectContaining({ event: "posted" })] }]);
 		stopList();
 		stopOpen();
@@ -681,6 +683,77 @@ describe("the personal workspace's watch", () => {
 		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2"]));
 		expect(open).toHaveBeenCalledTimes(1);
 		stopList();
+	});
+
+	it("goes on for the others, and for itself, when one fails to take in a page", async () => {
+		const said = vi.spyOn(console, "error").mockImplementation(() => {});
+		const backend = heldWatch();
+		const mine = client(calls({ watch: backend.watch }));
+		const list: unknown[] = [];
+		let pages = 0;
+		const stopList = mine.watch("org-mine", (watched) => list.push(watched));
+		const stopOpen = mine.watch("org-mine", () => {
+			pages += 1;
+			if (pages === 2) throw new Error("taken in badly");
+		});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(2));
+		backend.answer("k2", posted(8));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2"]));
+		backend.answer("k3", posted(9));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2", "k3"]));
+		expect(list).toHaveLength(3);
+		expect(pages).toBe(3);
+		expect(said).toHaveBeenCalledTimes(1);
+		said.mockRestore();
+		stopList();
+		stopOpen();
+	});
+
+	it("asks at once for one that comes while it waits to ask again after a failure", async () => {
+		vi.useFakeTimers();
+		let away = true;
+		const asked: number[] = [];
+		const watch = vi.fn(async (): Promise<unknown> => {
+			asked.push(Date.now());
+			if (away) throw { code: "team_unreachable" };
+			return asked.length === 2 ? page("k1", { gap: true }) : new Promise<unknown>(() => {});
+		});
+		const mine = client(calls({ watch }), [], { restartMs: 30_000 });
+		const stopOpen = mine.watch("org-mine", () => {});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(watch).toHaveBeenCalledTimes(1);
+		away = false;
+		const list: unknown[] = [];
+		const stopList = mine.watch("org-mine", (watched) => list.push(watched));
+		await vi.advanceTimersByTimeAsync(0);
+		// Asked when it came, not 30 s after the failure; the gap is followed
+		// at once.
+		expect(asked).toEqual([asked[0], asked[0], asked[0]]);
+		expect(list).toEqual([{ gap: true, events: [] }]);
+		stopOpen();
+		stopList();
+	});
+
+	it("tells one that comes while nobody sees the window nothing until there is a page", async () => {
+		const backend = heldWatch();
+		let seen = true;
+		const mine = client(calls({ watch: backend.watch }), [], { visible: () => seen });
+		const stopList = mine.watch("org-mine", () => {});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1"]));
+		seen = false;
+		const open: unknown[] = [];
+		const stopOpen = mine.watch("org-mine", (watched) => open.push(watched));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(open).toEqual([]);
+		seen = true;
+		backend.answer("k2", posted(10));
+		await vi.waitFor(() => expect(open).toEqual([{ gap: true, events: [expect.objectContaining({ event: "posted" })] }]));
+		stopList();
+		stopOpen();
 	});
 
 	it("goes on while anyone watches, stops with the last, and starts from now after that", async () => {
