@@ -9,6 +9,7 @@ import {
 	useShortcutKeys,
 } from "@/lib/settings/catalogShortcuts";
 import { setShortcutCaptureActive } from "@/lib/settings/shortcutBindings";
+import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { useStore } from "@/store";
 
 const removers: (() => void)[] = [];
@@ -40,6 +41,13 @@ function focusedInside(className: string, role?: string) {
 	container.append(input);
 	document.body.append(container);
 	input.focus();
+	return input;
+}
+
+/** A focused terminal input, marked the way terminal views mark theirs. */
+function focusedTerminalInput() {
+	const input = focusedInside("plain");
+	input.setAttribute(TERMINAL_INPUT_ATTRIBUTE, "");
 	return input;
 }
 
@@ -112,7 +120,7 @@ describe("catalog shortcuts", () => {
 	it("yields to a focused terminal only when Terminal first is chosen", () => {
 		const yielding = binding({ yieldTo: ["terminal-first"] });
 		install("capture", [yielding]);
-		const terminal = focusedInside("xterm");
+		const terminal = focusedTerminalInput();
 
 		expect(press(terminal).defaultPrevented).toBe(true);
 		setTerminalFirst(true);
@@ -130,7 +138,7 @@ describe("catalog shortcuts", () => {
 		install("capture", [terminalCommand]);
 		setTerminalFirst(true);
 
-		expect(press(focusedInside("xterm")).defaultPrevented).toBe(true);
+		expect(press(focusedTerminalInput()).defaultPrevented).toBe(true);
 		expect(terminalCommand.run).toHaveBeenCalledTimes(1);
 	});
 
@@ -164,7 +172,7 @@ describe("catalog shortcuts", () => {
 	it("runs before the focused element in capture and keeps the key from it when asked", () => {
 		const exclusive = binding({ stopPropagation: true });
 		install("capture", [exclusive]);
-		const terminal = focusedInside("xterm");
+		const terminal = focusedTerminalInput();
 		const reachedTerminal = vi.fn();
 		terminal.addEventListener("keydown", reachedTerminal);
 

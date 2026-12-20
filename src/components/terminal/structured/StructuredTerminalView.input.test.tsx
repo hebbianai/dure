@@ -20,7 +20,10 @@ import {
 	terminalInputLatency,
 } from "@/lib/terminal/interaction/terminalInputLatency";
 import { t } from "@/lib/i18n";
+import { installCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
+import { isTerminalInput } from "@/lib/terminal/interaction/terminalInputMarker";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
+import { useStore } from "@/store";
 import {
 	registerDockview,
 	unregisterDockview,
@@ -2821,6 +2824,30 @@ describe("StructuredTerminalView resize transaction", () => {
 });
 
 describe("terminal editing chords and external file drop", () => {
+	it("marks its input as a terminal's, so Terminal first leaves catalog chords to it", async () => {
+		const { view } = await bootTerminalWithFrame();
+		const input = terminalInput(view);
+		input.focus();
+		const run = vi.fn();
+		const remove = installCatalogShortcuts("capture", [
+			{ id: "quick-dispatch", yieldTo: ["terminal-first"], run },
+		]);
+		const prefs = useStore.getState().uiPrefs;
+		registerTestCleanup(() => {
+			remove();
+			prefs.shortcutTerminalFirst = false;
+		});
+		const pressQuickDispatch = () =>
+			fireEvent.keyDown(input, { key: "n", metaKey: true });
+
+		expect(isTerminalInput(input)).toBe(true);
+		pressQuickDispatch();
+		expect(run).toHaveBeenCalledOnce();
+		prefs.shortcutTerminalFirst = true;
+		pressQuickDispatch();
+		expect(run).toHaveBeenCalledOnce();
+	});
+
 	it("sends the catalog control sequence for the terminal editing chords", async () => {
 		const { view } = await bootTerminalWithFrame();
 		const input = terminalInput(view);

@@ -31,6 +31,7 @@ import {
   resizeFailureReceiptRecord,
   resizeRefusedReceiptRecord,
 } from "@/test/terminalRecordFixtures";
+import { isTerminalInput } from "@/lib/terminal/interaction/terminalInputMarker";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { t } from "./i18n";
 import { mountStructuredTerminal } from "./structuredTerminal";
@@ -209,6 +210,13 @@ describe("mobile structured terminal", () => {
       if (body.case !== "inputIntent" || body.value.intent.case !== "paste") throw new Error("Expected paste");
       expect(new TextDecoder().decode(body.value.intent.value.utf8)).toBe("한글\nsecond line");
     } finally { mounted.surface.dispose(); mounted.host.remove(); }
+  });
+
+  it("marks its keyboard input as a terminal's, apart from text fields", () => {
+    const { host, surface } = mountScripted([]);
+    try {
+      expect(isTerminalInput(host.querySelector("textarea"))).toBe(true);
+    } finally { surface.dispose(); host.remove(); }
   });
 
   it("retains complete text and cursor during a synchronized redraw while input advances", async () => {

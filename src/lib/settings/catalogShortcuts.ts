@@ -12,6 +12,7 @@ import {
 	matchesChord,
 	shortcutChord,
 } from "@/lib/settings/shortcutBindings";
+import { isTerminalInput } from "@/lib/terminal/interaction/terminalInputMarker";
 import { useStore } from "@/store";
 
 function targetWithin(event: KeyboardEvent, selector: string): boolean {
@@ -23,11 +24,9 @@ function targetWithin(event: KeyboardEvent, selector: string): boolean {
 /** Focused surfaces that can keep a chord for themselves. */
 const YIELD_RULES = {
 	/** Settings › Shortcuts › Terminal first, while a terminal has focus. */
-	"terminal-first": () =>
-		Boolean(
-			useStore.getState().uiPrefs?.shortcutTerminalFirst &&
-				document.activeElement?.closest(".xterm"),
-		),
+	"terminal-first": ({ target }) =>
+		Boolean(useStore.getState().uiPrefs?.shortcutTerminalFirst) &&
+		isTerminalInput(target),
 	/** A code editor and its own bindings, the file editor's save among them. */
 	"code-editor": (event) => targetWithin(event, ".cm-editor"),
 	/** Text inputs, textareas (a terminal's included) and editable content,
