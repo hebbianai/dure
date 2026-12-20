@@ -68,6 +68,9 @@ const CLOSERS: Readonly<Record<string, string>> = {
 	"}": "{",
 };
 const LEADING_OPENERS = "([{";
+/** Letters of another script right after a file's name or line: a Korean or
+ * Japanese particle, as in `review.md에` or `src/a.ts:3에서`. */
+const PARTICLE = /[A-Za-z0-9)]([^ -~]+)$/;
 const MARKDOWN_LINK_SEAM = "](";
 /** `path:line[:col]` or the `path(line[,col])` form TypeScript prints. The
  * suffix must end the token or precede another `:` (grep's `path:12:text`). */
@@ -110,7 +113,10 @@ export function textPathLinks(text: string): TextPathLink[] {
 			continue;
 		}
 		let tokenEnd = tokenStart + 1;
-		while (tokenEnd < text.length && !PATH_BOUNDARY.test(text[tokenEnd] ?? " ")) {
+		while (
+			tokenEnd < text.length &&
+			!PATH_BOUNDARY.test(text[tokenEnd] ?? " ")
+		) {
 			tokenEnd += 1;
 		}
 		let first = tokenStart;
@@ -288,6 +294,11 @@ function pathLinkAt(text: string, index: number): TerminalTextLink | null {
 		tokenStart += 1;
 	}
 	token = token.slice(0, trimmedEnd(token));
+	const particle = PARTICLE.exec(token)?.[1];
+	if (particle) {
+		const named = token.slice(0, -particle.length);
+		if (LOCATION_SUFFIX.test(named) || hasFileExtension(named)) token = named;
+	}
 	if (!token) return null;
 	const located = LOCATION_SUFFIX.exec(token);
 	const path = located ? (located[1] ?? "") : token;

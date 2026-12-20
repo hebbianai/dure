@@ -48,7 +48,10 @@ async function openAgentFile(
  * for an Agent on another computer, whose files that window can't read,
  * and while nothing says which computer the Agent runs on. */
 export function useAgentFileLinkOpener(
-	agent: Pick<Agent, "runtimeBinding" | "projectId" | "worktreePath" | "sessionId">,
+	agent: Pick<
+		Agent,
+		"runtimeBinding" | "projectId" | "worktreePath" | "sessionId"
+	>,
 ): FileLinkOpener | undefined {
 	const desktopId = useWorkspaceRuntimeDesktopId();
 	// A string, so the opener stays the same while the place does: the Host's
@@ -60,7 +63,8 @@ export function useAgentFileLinkOpener(
 	const workingDirectory = agent.worktreePath;
 	const { sessionId } = agent;
 	return useMemo(() => {
-		if (hostId === undefined || (desktopId === undefined && hostId)) return undefined;
+		if (hostId === undefined || (desktopId === undefined && hostId))
+			return undefined;
 		const context: FileLocationContext = {
 			backend: hostId ? { source: "ssh", hostId } : { source: "local" },
 			workingDirectory,

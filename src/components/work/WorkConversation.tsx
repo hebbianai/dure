@@ -8,11 +8,9 @@ import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
+import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
-import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
-import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
-import type { AgentRuntimeRepairStep } from "@/lib/agents/agentRuntimeRepair";
 import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import {
@@ -27,6 +25,8 @@ import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structur
 import { Button } from "@/components/ui/button";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useAgentPaneLaunchSelection } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
+import type { AgentRuntimeRepairStep } from "@/lib/agents/agentRuntimeRepair";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
@@ -327,7 +327,13 @@ function WorkContinuedNote({ agent }: { agent: Agent }) {
 
 /** In the composer's place once the session has ended: the end bar its pane
  * shows, so the two never disagree. */
-function WorkEndedSession({ agent, paneId }: { agent: Agent; paneId?: string }) {
+function WorkEndedSession({
+	agent,
+	paneId,
+}: {
+	agent: Agent;
+	paneId?: string;
+}) {
 	const { recovery, signInRequired } = useWorkEndedRecovery(agent, paneId);
 	return (
 		<StructuredTerminalRecoveryStatus
@@ -352,9 +358,16 @@ function WorkNoConversation({
 			data-slot="work-no-conversation"
 			className="m-auto flex max-w-72 flex-col items-center gap-2 p-4 text-center"
 		>
-			<p className="text-xs text-muted-foreground">{t("work.conversation.none")}</p>
+			<p className="text-xs text-muted-foreground">
+				{t("work.conversation.none")}
+			</p>
 			{onOpenLargeWindow && (
-				<Button type="button" variant="ghost" size="xs" onClick={onOpenLargeWindow}>
+				<Button
+					type="button"
+					variant="ghost"
+					size="xs"
+					onClick={onOpenLargeWindow}
+				>
 					<Expand />
 					{t("terminal.largeView.open")}
 				</Button>

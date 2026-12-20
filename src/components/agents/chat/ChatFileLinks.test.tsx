@@ -172,19 +172,34 @@ describe("files an agent links in Chat", () => {
 		);
 		// A relative path with no folder of the agent's to read it from. The
 		// one button is the code block's own copy button.
-		expect(document.querySelectorAll("button[aria-labelledby]")).toHaveLength(0);
+		expect(document.querySelectorAll("button[aria-labelledby]")).toHaveLength(
+			0,
+		);
 		expect(screen.getAllByRole("button")).toHaveLength(1);
 		expect(screen.getByText(/cat \/home\/me\/a\.md/)).toBeTruthy();
 	});
 
 	it("opens a file of this computer in the file window where there is no Space, as in Work", async () => {
-		const agent = { ...agentIn("here", "/repo"), sessionId: "session-1" } as Agent;
-		render(transcript(agent, "Done: `docs/report.md` and [notes](~/notes.md)."));
+		const agent = {
+			...agentIn("here", "/repo"),
+			sessionId: "session-1",
+		} as Agent;
+		render(
+			transcript(agent, "Done: `docs/report.md` and [notes](~/notes.md)."),
+		);
 		fireEvent.click(screen.getByRole("button", { name: "docs/report.md" }));
 		fireEvent.click(screen.getByRole("button", { name: "notes" }));
 		await waitFor(() => expect(presentLocalFile).toHaveBeenCalledTimes(2));
-		expect(presentLocalFile).toHaveBeenNthCalledWith(1, "/repo/docs/report.md", "session-1");
-		expect(presentLocalFile).toHaveBeenNthCalledWith(2, "/Users/me/notes.md", "session-1");
+		expect(presentLocalFile).toHaveBeenNthCalledWith(
+			1,
+			"/repo/docs/report.md",
+			"session-1",
+		);
+		expect(presentLocalFile).toHaveBeenNthCalledWith(
+			2,
+			"/Users/me/notes.md",
+			"session-1",
+		);
 		expect(openFileViewer).not.toHaveBeenCalled();
 	});
 

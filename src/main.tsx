@@ -7,6 +7,7 @@ import { WindowContentPainted } from "./components/workspace/WindowContentPainte
 import { WindowMotion } from "./components/workspace/WindowMotion";
 import "dockview-react/dist/styles/dockview.css";
 import "./index.css";
+import { TeamSpaceRoot } from "@/components/team/TeamSpaceRoot";
 import { startCliServer } from "@/lib/cli/cliServer";
 import { removeRetiredInteractionInboxProjection } from "@/lib/persistence/persistStorage";
 import { autoReloadForStaleModule } from "@/lib/platform/staleModuleReload";
@@ -15,7 +16,6 @@ import { installWindowPerformanceReporter } from "@/lib/workspace/performance/wi
 import { installAppRestartParticipant } from "@/lib/workspace/window/appRestart";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import { installQa } from "./qa";
-import { TeamSpaceRoot } from "@/components/team/TeamSpaceRoot";
 
 removeRetiredInteractionInboxProjection();
 void markMissingBackdropBlur();
@@ -180,6 +180,11 @@ if (import.meta.env.DEV) {
 			probe.runWorkConversationImagesProbe(),
 		);
 	}
+	if (qaParams.has("qaWorkFileLinks")) {
+		void import("./qa/workFileLinks").then((probe) =>
+			probe.runWorkFileLinksProbe(),
+		);
+	}
 	if (qaParams.has("qaConversationRhythm")) {
 		void import("./qa/conversationRhythm").then((probe) =>
 			probe.runConversationRhythmProbe(),
@@ -329,9 +334,11 @@ if (import.meta.env.DEV) {
 }
 
 if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
-	void import("./qa/projectRepository").then(({ runProjectRepositoryFixture }) =>
-		runProjectRepositoryFixture(root, qaParams.get("qaProjectRepository")!),
-	).catch(renderEntryFailure);
+	void import("./qa/projectRepository")
+		.then(({ runProjectRepositoryFixture }) =>
+			runProjectRepositoryFixture(root, qaParams.get("qaProjectRepository")!),
+		)
+		.catch(renderEntryFailure);
 } else if (import.meta.env.DEV && qaParams.has("qaAgentPanePlacement")) {
 	import("./qa/agentPanePlacement")
 		.then(({ runAgentPanePlacementFixture }) =>
@@ -401,7 +408,9 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 		.catch((error) => renderEntryFailure(error));
 } else if (import.meta.env.DEV && qaParams.has("qaWebviewDiagnostics")) {
 	import("./qa/webviewDiagnostics")
-		.then(({ WebviewDiagnosticsQaRoot }) => root.render(<WebviewDiagnosticsQaRoot />))
+		.then(({ WebviewDiagnosticsQaRoot }) =>
+			root.render(<WebviewDiagnosticsQaRoot />),
+		)
 		.catch((error) => renderEntryFailure(error));
 } else if (import.meta.env.DEV && qaParams.has("qaWebviewRealm")) {
 	import("./qa/webviewRealm")
@@ -409,7 +418,9 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 		.catch((error) => renderEntryFailure(error));
 } else if (import.meta.env.DEV && qaParams.has("qaDesktopTabReorder")) {
 	import("./qa/desktopTabReorder")
-		.then(({ DesktopTabReorderQaRoot }) => root.render(<DesktopTabReorderQaRoot />))
+		.then(({ DesktopTabReorderQaRoot }) =>
+			root.render(<DesktopTabReorderQaRoot />),
+		)
 		.catch((error) => renderEntryFailure(error));
 } else if (import.meta.env.DEV && qaParams.has("qaSpacesPaneMove")) {
 	import("./qa/spacesPaneMove")
@@ -462,10 +473,7 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 			);
 		})
 		.catch((error) => renderEntryFailure(error, "source-control-window"));
-} else if (
-	windowRole.kind === "panel" &&
-	windowRole.panel === "presentation"
-) {
+} else if (windowRole.kind === "panel" && windowRole.panel === "presentation") {
 	import("./components/files/FilePresentationWindow")
 		.then(({ FilePresentationWindowRoot }) => {
 			renderAuxiliaryWindowRoot(
