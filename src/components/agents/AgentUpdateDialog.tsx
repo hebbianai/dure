@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import {
+	useAgentUpdateAutomaticSwitch,
 	useAgentUpdateRows,
 	useAgentUpdateRun,
 	useInstalledDureVersion,
@@ -23,6 +24,7 @@ import {
 	isAgentUpdateRunning,
 	startAgentAgain,
 	startAgentUpdate,
+	updateAgentNow,
 } from "@/lib/agents/agentUpdateRun";
 import {
 	agentUpdateRowText,
@@ -31,6 +33,7 @@ import {
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { closeSettings } from "@/lib/settings/settingsBus";
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 
 function AgentUpdateListRow({
@@ -45,6 +48,10 @@ function AgentUpdateListRow({
 	// Dure can't restart it at all: Start again would do nothing.
 	const startable =
 		row.state.kind === "start_failed" && row.state.cause !== "cannot_restart";
+	// Its scheduled tasks hold it: the person may restart it now, as a click
+	// on Update agents does, and carry them over.
+	const scheduled =
+		row.state.kind === "waiting" && row.state.reason === "scheduled_tasks";
 	const item = useRef<HTMLLIElement>(null);
 	// In a long list, the agent the run stopped at may be out of sight.
 	useEffect(() => {
@@ -55,7 +62,8 @@ function AgentUpdateListRow({
 			ref={item}
 			className={cn(
 				"flex items-center gap-2 rounded-lg",
-				failed && "bg-destructive/10 pe-2",
+				failed && "bg-destructive/10",
+				(startable || scheduled) && "pe-2",
 			)}
 		>
 			{/* A row opens its agent: the run goes on behind it. The ring is
@@ -101,7 +109,43 @@ function AgentUpdateListRow({
 					{t("agents.update.startAgain")}
 				</Button>
 			) : null}
+			{scheduled ? (
+				<Button
+					type="button"
+					size="sm"
+					variant="outline"
+					className="shrink-0"
+					onClick={() => updateAgentNow(row.agentId)}
+				>
+					{t("agents.update.updateNow")}
+				</Button>
+			) : null}
 		</li>
+	);
+}
+
+/** "Update agents after each update", the switch Settings has, as one line
+ * under the list. */
+function AgentUpdateAutomaticLine() {
+	const automatic = useAgentUpdateAutomaticSwitch();
+	const id = useId();
+	return (
+		<div className="flex items-start gap-2">
+			<Switch
+				id={id}
+				size="sm"
+				className="mt-0.5"
+				checked={automatic.checked}
+				disabled={automatic.disabled}
+				onCheckedChange={automatic.onCheckedChange}
+			/>
+			<label htmlFor={id} className="text-xs text-muted-foreground">
+				{t("agents.update.auto.title")}
+				{automatic.unsupported ? (
+					<span className="block">{t("agents.update.auto.needsBackend")}</span>
+				) : null}
+			</label>
+		</div>
 	);
 }
 
@@ -153,6 +197,7 @@ export function AgentUpdateDialog() {
 						{t("agents.update.waitLine")}
 					</p>
 				) : null}
+				<AgentUpdateAutomaticLine />
 				<DialogFooter>
 					{stopped ? (
 						<Button type="button" variant="outline" onClick={goOnWithoutAgent}>

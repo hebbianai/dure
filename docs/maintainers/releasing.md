@@ -440,6 +440,17 @@ build the bundle carries, run its backend from that build, and stay up.
 - To rehearse it, dispatch the workflow with `-f tag=vX.Y.Z`. Add
   `-f previous_tag=vA.B.C` to update from an older release.
 
+The [account switch acceptance](../../.github/workflows/account-switch-acceptance.yml)
+(#2675) starts by itself when a Release run on main succeeds, and it only
+reports: nothing in the release waits for it. It takes that run's
+`linux-packages-<tag>-x86_64` artifact and runs
+`scripts/qa/account-switch-acceptance-container.sh` on it, with the newest
+Claude Code and Codex from npm and no network while the cases run. It comments
+the table on #2675 when a line changed since the last release's run, when the
+run left no table, and on its first run. To rehearse it, dispatch the workflow
+with `-f release_run=<Release run ID>`. A rehearsal comments the same way but
+doesn't become the next release's baseline.
+
 No runner offers macOS 11 to 14 or versions newer than 26. Start the app on a Mac
 with those versions as part of the acceptance below. Before the first release
 signed with the keychain entitlement is published, its signed build must have

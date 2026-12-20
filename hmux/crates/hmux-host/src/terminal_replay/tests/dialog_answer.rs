@@ -447,6 +447,45 @@ fn a_dialog_answer_waits_while_the_program_works_from_it() {
     assert!(!replay.has_pending_controller_input());
 }
 
+/// The person approves in the terminal, and the program goes on working from
+/// the answer. A prompt to a provider that takes input while it works waits
+/// for that answer and goes in once a turn it began would have been
+/// reported; one sent while the dialog stands is refused at once, as is one
+/// to a provider that takes no input while it works (#2705).
+#[test]
+fn a_prompt_waits_through_an_answer_only_where_its_provider_takes_input_meanwhile() {
+    let target = while_working_prompt_target();
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Refused,
+        "the dialog stands"
+    );
+    answer_in_terminal(&mut replay);
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Refused,
+        "the program has not left the dialog"
+    );
+    let left = Instant::now();
+    replay.ingest_output_at(WORKING, left).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending,
+        "the program works from the answer"
+    );
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay
+        .expire_agent_runtime_state(left + REPORT_DELAY)
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Eligible
+    );
+}
+
 /// A record the program clears says nothing about where it stopped, so it
 /// does not end the wait, nor start the time in which a turn begun from the
 /// dialog is reported; only a report of rest ends it.
