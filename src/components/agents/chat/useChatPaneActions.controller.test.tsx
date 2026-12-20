@@ -13,6 +13,8 @@ import type {
 	DureAgentConversationClient,
 } from "@/lib/ipc/dureAgentConversation";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+// The controller loads the store on first use; loaded here, so no test waits for it.
+import "@/store";
 
 const acquire = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/agents/chat/agentChatSessionRuntime", () => ({
