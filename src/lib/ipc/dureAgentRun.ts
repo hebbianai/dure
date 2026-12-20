@@ -828,6 +828,37 @@ function stageEvidence(
 	return evidence;
 }
 
+/** The same completed stages attest to a launch in an apply or a later status read. */
+export function runWorktreeEvidence(
+	completed: unknown[], plan: Pick<ParsedPlan, "workspaceId" | "worktree">, registration: unknown,
+) {
+	const workspace = stageEvidence(completed, 0, "worktree");
+	if (workspace.workspace_id !== plan.workspaceId) throw invalidReceipt();
+	const worktree = completedWorktree(plan.worktree, plan.workspaceId, workspace, registration);
+	if (!worktree) throw invalidReceipt();
+	return worktree;
+}
+
+export function nativeRunEvidence(
+	completed: unknown[], plan: Pick<ParsedPlan, "operationId" | "workspaceId"> & { providerId: string },
+	preparedSessionId: string,
+) {
+	const evidence = stageEvidence(completed, 1, "runtime_launch");
+	const session = record(evidence.session);
+	const generation = parseHmuxManagedGenerationV1(session);
+	const preparedKey = `spawn-runtime:${plan.operationId}`;
+	const explicitKey = evidence.launch_idempotency_key;
+	if (explicitKey !== undefined && !token(explicitKey)) throw invalidReceipt();
+	const launchIdempotencyKey = explicitKey ?? preparedKey;
+	if (
+		!session || !token(session.sessionId) || !generation ||
+		session.workspaceId !== plan.workspaceId ||
+		session.providerId !== plan.providerId ||
+		(session.sessionId === preparedSessionId) !== (launchIdempotencyKey === preparedKey)
+	) throw invalidReceipt();
+	return { preparedSessionId, sessionId: session.sessionId, launchIdempotencyKey, generation };
+}
+
 function parseLaunchedRun(
 	result: Record<string, unknown>,
 	receipt: ParsedReceipt,
@@ -848,17 +879,7 @@ function parseLaunchedRun(
 	) {
 		throw invalidReceipt();
 	}
-	const workspaceEvidence = stageEvidence(completed, 0, "worktree");
-	if (workspaceEvidence.workspace_id !== receipt.plan.workspaceId) {
-		throw invalidReceipt();
-	}
-	const worktree = completedWorktree(
-		receipt.plan.worktree,
-		receipt.plan.workspaceId,
-		workspaceEvidence,
-		raw.checkoutRegistration,
-	);
-	if (!worktree) throw invalidReceipt();
+	const worktree = runWorktreeEvidence(completed, receipt.plan, raw.checkoutRegistration);
 	const base = {
 		schemaVersion: 1,
 		backend,
@@ -874,55 +895,17 @@ function parseLaunchedRun(
 		permissionMode: receipt.plan.permissionMode,
 	} satisfies DureAgentRunResultBaseV1;
 	if (receipt.plan.launch.interactionProfile === "native_cli") {
-		const runtimeEvidence = stageEvidence(completed, 1, "runtime_launch");
-		const session = record(runtimeEvidence.session);
-		const generation = session
-			? parseHmuxManagedGenerationV1({
-					runnerPrincipal: session.runnerPrincipal,
-					runnerInstance: session.runnerInstance,
-					channelEpoch: session.channelEpoch,
-					hostInstanceId: session.hostInstanceId,
-					terminalEpoch: session.terminalEpoch,
-				})
-			: undefined;
-		const preparedLaunchIdempotencyKey = `spawn-runtime:${receipt.operationId}`;
-		const launchIdempotencyKey =
-			runtimeEvidence.launch_idempotency_key === undefined
-				? session?.sessionId === receipt.plan.launch.sessionId
-					? preparedLaunchIdempotencyKey
-					: undefined
-				: token(runtimeEvidence.launch_idempotency_key)
-					? runtimeEvidence.launch_idempotency_key
-					: undefined;
-		if (
-			!session ||
-			!token(session.sessionId) ||
-			!generation ||
-			!launchIdempotencyKey ||
-			session.workspaceId !== receipt.plan.workspaceId ||
-			session.providerId !== receipt.plan.providerId ||
-			(session.sessionId === receipt.plan.launch.sessionId) !==
-				(launchIdempotencyKey === preparedLaunchIdempotencyKey)
-		) {
-			throw invalidReceipt();
-		}
+		const native = nativeRunEvidence(completed, receipt.plan, receipt.plan.launch.sessionId);
 		if (options.requirePromptDelivery && receipt.plan.promptDigest !== null) {
 			const promptEvidence = stageEvidence(completed, 2, "prompt_delivery");
 			if (
-				promptEvidence.session_id !== session.sessionId ||
+				promptEvidence.session_id !== native.sessionId ||
 				!token(promptEvidence.delivery_id)
 			) {
 				throw invalidReceipt();
 			}
 		}
-		return {
-			...base,
-			interactionProfile: "native_cli",
-			preparedSessionId: receipt.plan.launch.sessionId,
-			sessionId: session.sessionId,
-			launchIdempotencyKey,
-			generation,
-		};
+		return { ...base, interactionProfile: "native_cli", ...native };
 	}
 
 	const launchEvidence = stageEvidence(completed, 1, "structured_launch");
@@ -1102,11 +1085,11 @@ export function canonicalAddAgentRunIdempotencyKey(actionId: string): string {
 	return `add-agent:${actionId}`;
 }
 
-export function createDureAgentRunTransport(options?: {
-	invokeCommand?: DureBackendInvoke;
-}): DureAgentRunTransport {
-	const backendRequest = createDureBackendRequester({
-		invokeCommand: options?.invokeCommand,
+export { invalidReceipt as invalidRunReceipt };
+
+export function createRunRequester(invokeCommand?: DureBackendInvoke) {
+	return createDureBackendRequester({
+		invokeCommand,
 		invalidResponseCode: "agent_run_response_invalid",
 		invalidResponseMessage: t("ipc.dureRun.invalidResponse"),
 		backendChangedCode: "agent_run_backend_changed",
@@ -1114,6 +1097,12 @@ export function createDureAgentRunTransport(options?: {
 		requestFailedCode: "agent_run_transport_failed",
 		requestFailedMessage: t("ipc.dureRun.requestFailed"),
 	});
+}
+
+export function createDureAgentRunTransport(options?: {
+	invokeCommand?: DureBackendInvoke;
+}): DureAgentRunTransport {
+	const backendRequest = createRunRequester(options?.invokeCommand);
 
 	return {
 		async run(request, routeAuthority) {

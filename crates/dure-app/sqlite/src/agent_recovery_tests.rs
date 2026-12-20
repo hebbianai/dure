@@ -2188,8 +2188,7 @@ mod native {
 
     /// A login of Claude's, whose account folders the shared fixture's provider
     /// cannot name. `work` is another ID of account A's login.
-    /// `policy` for agy, whose conversation stays on the account it started
-    /// on and whose quotas are per group of models (#1925).
+    /// `policy` for agy, whose quotas are per group of models (#1925).
     fn antigravity_policy(policy: ProviderRecoveryPolicyPutV1) -> ProviderRecoveryPolicyPutV1 {
         let provider_id = ProviderIdV1::new("antigravity").unwrap();
         ProviderRecoveryPolicyPutV1 {
@@ -2241,11 +2240,11 @@ mod native {
         store
     }
 
-    /// An agy limit never gives the conversation another account, which it
-    /// cannot move to: it waits for the reset on its own account, and the
+    /// An agy limit never picks another account by itself, since no reading
+    /// ranks its accounts: it waits for the reset on its own account, and the
     /// sign-out list promises no move either.
     #[tokio::test]
-    async fn a_conversation_that_stays_on_its_account_waits_for_the_reset_there() {
+    async fn a_provider_without_an_account_pool_waits_for_the_reset_on_its_account() {
         let root = TempDir::new().unwrap();
         let store = antigravity_store(
             &root.path().join("agy-wait.sqlite"),

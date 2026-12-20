@@ -5,6 +5,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { CODEX_LOGIN_UNAVAILABLE } from "./spawn-credential-refusal.mjs";
 import { isScheduleChatRuntime, isScheduleRuntime, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
 
 // A schedule that records the interface its runs start on (`native_cli`).
@@ -525,7 +526,7 @@ export function formatScheduleCommand(report) {
 
 // A chat runtime refuses to start a provider that has no login on its host.
 const PROVIDER_LOGIN_UNAVAILABLE = new Set([
-  "codex_app_server_credential_unavailable",
+  CODEX_LOGIN_UNAVAILABLE,
   "claude_conversation_credential_unavailable",
 ]);
 

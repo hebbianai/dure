@@ -697,6 +697,7 @@ async fn advance_locked(
                 expected_operation_id: None,
                 source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
                 only_if_ended: false,
+                share_conversations: false,
                 target_execution_profile: Some(target.execution_profile()),
                 target_launch_selection: None,
             },

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const { register, rename } = vi.hoisted(() => ({
+const { clearName, register, rename } = vi.hoisted(() => ({
+	clearName: vi.fn(),
 	register: vi.fn(),
 	rename: vi.fn(),
 }));
@@ -9,15 +10,19 @@ vi.mock("@/lib/ipc/dureProviderCredentialProfile", async (importOriginal) => ({
 		typeof import("@/lib/ipc/dureProviderCredentialProfile")
 	>()),
 	registerDureProviderCredentialProfile: register,
+}));
+vi.mock("@/lib/ipc/dureAccountNames", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureAccountNames")>()),
 	renameDureProviderCredentialProfile: rename,
+	clearDureProviderCredentialProfileName: clearName,
 }));
 
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
-import { ACCOUNT_NAME_CAPABILITY } from "@/lib/ipc/dureProviderCredentialProfile";
+import { ACCOUNT_NAME_CAPABILITY } from "@/lib/ipc/dureAccountNames";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { type AccountProfile, PROVIDERS } from "@/types";
-import { accountNameRefusal, renameAccount } from "./accountRename";
+import { accountNameRefusal, forgetAccountName, renameAccount } from "./accountRename";
 
 const work: AccountProfile = {
 	id: "acc-work",
@@ -132,4 +137,34 @@ it("says which account has a refused name, and that an unsaved one keeps the old
 	expect(accountNameRefusal("codex", "home", "failed")).toBe(
 		t("settings.accounts.renameFailed"),
 	);
+});
+
+it("forgets the backend's name of a removed account by its ID, and never fails the removal", async () => {
+	clearName.mockResolvedValueOnce(undefined);
+	await forgetAccountName(work);
+	expect(clearName).toHaveBeenCalledWith({ providerId: "codex", referenceId: "acc-work" });
+	for (const error of [
+		refusedForGood("provider_credential_profile_unregistered"),
+		refusal("dure_backend_unreachable"),
+	]) {
+		clearName.mockRejectedValueOnce(error);
+		await expect(forgetAccountName(work)).resolves.toBeUndefined();
+	}
+});
+
+it("keeps the name of a login the next sync lists again under its folder's ID, and of a login Dure signs in", async () => {
+	const ofLogin = (referenceId: string) => ({
+		schemaVersion: 1 as const,
+		providerId: "codex",
+		referenceId,
+		credentialGeneration: "credential-v1-work",
+	});
+	clearName.mockResolvedValue(undefined);
+	await forgetAccountName(work, [
+		{ providerId: "codex", profiles: [ofLogin("acc-work"), ofLogin("codex-work")] },
+	]);
+	await forgetAccountName({ id: "acc-agy", provider: "antigravity" });
+	expect(clearName).not.toHaveBeenCalled();
+	await forgetAccountName(work, [{ providerId: "codex", profiles: [ofLogin("acc-work")] }]);
+	expect(clearName).toHaveBeenCalledTimes(1);
 });

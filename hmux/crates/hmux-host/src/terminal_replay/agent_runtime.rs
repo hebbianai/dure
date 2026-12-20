@@ -669,9 +669,7 @@ impl TerminalReplay {
             None => {}
         }
         self.apply_controller_draft_edit(edit, read);
-        let released =
-            self.unsubmitted_controller_draft.is_empty() && self.held_agent_prompts.release();
-        if !released && !self.held_agent_prompts.holds_any() {
+        if !self.held_agent_prompts.holds_any() {
             return Ok(None);
         }
         self.republish_presentation(Instant::now())
@@ -779,7 +777,7 @@ impl TerminalReplay {
     }
 
     /// Republishes the agent projection after a fact from the terminal side
-    /// changed: the program's own status, the prompts unsent input holds, a
+    /// changed: the program's own status, the prompts the person's input holds, a
     /// person-wait the Host raises (see `person_wait`) coming due or ending,
     /// or whether a raised approval's or question's dialog takes an answer
     /// from outside the terminal (`answerable`). Only those and the ordering
@@ -792,11 +790,12 @@ impl TerminalReplay {
         &mut self,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.release_unheld_prompts();
         let Some(current) = &self.agent_runtime_state else {
             return Ok(None);
         };
         let program_status = self.program_status_projection(current.lifecycle);
-        let held_prompts = self.held_prompts_projection(current.lifecycle);
+        let held_prompts = self.held_prompts_projection(current.lifecycle, now);
         let wait_changes = self.raised_wait_changes(now);
         if current.program_status == program_status
             && current.held_prompts == held_prompts
