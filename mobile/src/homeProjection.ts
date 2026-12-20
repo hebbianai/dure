@@ -56,6 +56,7 @@ import { hostListing } from "./hostListing";
 import { facetLabel } from "./homeViewLabels";
 import { t } from "./i18n";
 import { keyAskCards } from "./homeKeyAsk";
+import { homeTalks } from "./homeTalks";
 import type { RemoteSession } from "./sessions";
 import { lifecycleDisplayState } from "./sessionRows";
 
@@ -771,7 +772,7 @@ function foldGroup(group: Omit<HomeGroup, "folds">): HomeGroup {
 export function projectHome(
 	model: Pick<
 		CensusModel,
-		"census" | "hubs" | "layout" | "held" | "arranged" | "rests" | "seenResults" | "sentReadMarks"
+		"census" | "hubs" | "layout" | "held" | "arranged" | "rests" | "seenResults" | "sentReadMarks" | "said"
 	>,
 	options: SpacesViewOptions,
 	now: number,
@@ -818,6 +819,7 @@ export function projectHome(
 		filteredOut: rows.length === 0 && universe.rows.length > 0,
 		needsYou: needsYou(universe.rows),
 		keyAsks: keyAskCards(model.hubs),
+		talks: homeTalks(model.said ?? [], universe.rows),
 		finished: recentlyFinished(universe.rows, now, model.seenResults, model.sentReadMarks),
 	};
 }

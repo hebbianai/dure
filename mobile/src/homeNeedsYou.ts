@@ -23,6 +23,7 @@ import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import { createRequestPresses } from "./requestPress";
 import "./homeNeedsYou.css";
+import { drawParts } from "./textParts";
 
 /** The card's answers, least committal first: Deny, then Allow once. */
 const CARD_CHOICES: readonly AgentApprovalChoice[] = ["deny", "approve"];
@@ -184,9 +185,7 @@ function renderCard(
 	if (said !== undefined) ask.textContent = said;
 	else
 		ask.append(
-			...needsPersonParts(card.status, card.server).map((part) =>
-				part.whole ? element("span", "needs-you__whole", part.text) : part.text,
-			),
+			...drawParts(needsPersonParts(card.status, card.server)),
 		);
 	const choices = CARD_CHOICES.filter((choice) =>
 		approval?.request.choices.includes(choice),

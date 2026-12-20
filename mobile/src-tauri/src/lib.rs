@@ -32,6 +32,7 @@ pub mod hub_client;
 pub mod hub_conversation;
 pub mod hub_key_asks;
 mod hub_pairing;
+pub mod hub_personal;
 pub mod hub_store;
 mod hub_transport;
 pub mod hub_watch;
@@ -2992,6 +2993,7 @@ fn describe(
             .map(hub_key_asks::HubProbeKeyAsk::from)
             .collect(),
         ssh_key_answer: catalog.ssh_key_answer,
+        personal: catalog.personal == Some(dure_hub_protocol::personal::HubPersonal::SERVED),
         boxes: catalog.boxes.clone(),
         held_hosts: catalog.held_hosts,
     }
@@ -3122,6 +3124,10 @@ pub struct HubProbe {
     /// The computer takes an answer to them (`ssh_key_answer`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ssh_key_answer: bool,
+    /// The computer serves what its agents say to the person, in the version
+    /// this phone reads (`HubCatalog::personal`, #2824).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub personal: bool,
     /// The account the computer reached each of its boxes as, from the
     /// catalog's `boxes` (#2247): the screen tells by it which of the
     /// computer's rows a full Host's own hub brings too. None from an older
@@ -3593,6 +3599,9 @@ pub fn run() {
             hub_conversation::hub_agent_chat_action,
             hub_watch::hub_agent_chat_watch,
             hub_watch::hub_conversation_watch,
+            hub_watch::hub_personal_watch,
+            hub_personal::hub_personal_query,
+            hub_personal::hub_personal_command,
             hub_watch::hub_unwatch,
             hub_conversation::hub_agent_approval_answer,
             hub_key_asks::hub_ssh_key_answer,
@@ -3755,6 +3764,41 @@ mod tests {
         );
         for quiet in [NEWEST_PHONE_FEATURE, 0] {
             assert_eq!(newer(quiet), (None, None), "{quiet}");
+        }
+    }
+
+    /// A computer is asked for what its agents say only where it serves that
+    /// in this phone's version.
+    #[test]
+    fn the_screen_hears_whether_a_computer_serves_what_agents_say() {
+        use dure_hub_protocol::personal::{HubPersonal, HUB_PERSONAL_VERSION};
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/dure-hub-protocol/testdata/personal-v1.json"
+        ))
+        .unwrap();
+        let catalog: dure_hub_protocol::catalog::HubCatalog =
+            serde_json::from_value(vector["catalog"].clone()).unwrap();
+        let later = HubPersonal {
+            version: HUB_PERSONAL_VERSION + 1,
+        };
+        for (personal, told) in [
+            (catalog.personal, Some(serde_json::json!(true))),
+            (Some(later), None),
+            (None, None),
+        ] {
+            let ack = dure_hub_protocol::hello::HubHelloAck {
+                hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
+                device_id: "device-1".into(),
+                device_label: "phone".into(),
+                newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
+            };
+            let catalog = dure_hub_protocol::catalog::HubCatalog {
+                personal,
+                ..catalog.clone()
+            };
+            let probe = describe("hub-1", "Laptop", false, ack, &catalog);
+            let value = serde_json::to_value(&probe).unwrap();
+            assert_eq!(value.get("personal").cloned(), told, "{personal:?}");
         }
     }
 
