@@ -14,7 +14,7 @@ use dure_app::{
 };
 
 use crate::agent_final_response::AgentInterface;
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::{AgentRuntimeLifecycle, HmuxSessionInspection};
 use crate::{BackendDispatchError, ServiceState};
@@ -170,9 +170,10 @@ pub(crate) enum ChildRuntime {
         operation_id: OperationIdV1,
         interface: AgentInterface,
     },
-    /// Removed, or never run by this backend.
+    /// Never run by this backend.
     Gone,
-    /// Closing, or between runtimes.
+    /// Launching, closing or between runtimes, or a terminal that may be
+    /// restarting.
     Changing,
 }
 
@@ -198,10 +199,7 @@ pub(crate) async fn child_runtime(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<ChildRuntime, BackendDispatchError> {
-    let observed = {
-        let _guard = state.agent_operations.acquire(agent_id).await;
-        read_locked(state, agent_id).await?
-    };
+    let (observed, busy) = read_unwaited(state, agent_id).await?;
     Ok(match observed {
         AgentRuntimeObservedV1::Closed { close, .. }
             if close.state == AgentRuntimeCloseStateV1::Stopped =>
@@ -211,14 +209,12 @@ pub(crate) async fn child_runtime(
                 interface: AgentInterface::of(&close.intent.source_authority),
             }
         }
-        AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => {
-            ChildRuntime::Gone
-        }
-        AgentRuntimeObservedV1::Unmanaged => ChildRuntime::Gone,
+        AgentRuntimeObservedV1::Unmanaged if !busy => ChildRuntime::Gone,
         AgentRuntimeObservedV1::Stable {
             selection,
             authority,
         } => match *authority {
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. } if busy => ChildRuntime::Changing,
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
                 ChildRuntime::Terminal(selection, authority)
             }
@@ -226,9 +222,9 @@ pub(crate) async fn child_runtime(
                 ChildRuntime::Chat(binding)
             }
         },
-        AgentRuntimeObservedV1::Closed { .. } | AgentRuntimeObservedV1::Transitioning { .. } => {
-            ChildRuntime::Changing
-        }
+        AgentRuntimeObservedV1::Unmanaged
+        | AgentRuntimeObservedV1::Closed { .. }
+        | AgentRuntimeObservedV1::Transitioning { .. } => ChildRuntime::Changing,
     })
 }
 

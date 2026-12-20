@@ -588,8 +588,6 @@ export const agents: Record<string, string> = {
 	"agents.delegate.taskName": "任务名称",
 	"agents.delegate.taskNamePlaceholder": "例如：审查更改",
 	"agents.delegate.taskNameTooLong": "任务名称必须为单行且不超过 512 字节。",
-	"agents.diff.noLocalPatch": "无本地任务补丁；分支 ↓{behind}",
-	"agents.diff.patchSummary": "已提交的任务补丁：{taskFiles} 个文件；本地 WIP：{wipFiles} 个文件；分支 ↑{ahead} ↓{behind} — 点击查看 Diff",
 	"agents.fork.toLabel": "分叉到 {label}",
 	"agents.location.chooseAnotherFolder": "选择其他文件夹…",
 	"agents.location.chooseFolder": "请选择文件夹",

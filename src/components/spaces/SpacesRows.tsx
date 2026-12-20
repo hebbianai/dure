@@ -14,7 +14,6 @@ import {
 } from "react";
 import { EyeOff, GitBranch, ShieldCheck } from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
-import { AgentDiffBadge } from "@/components/agents/AgentDiffBadge";
 import { ProgramStatusNoticeBadge } from "@/components/agents/ProgramStatusBadge";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
@@ -169,8 +168,8 @@ function openSpaceRowPropsEqual(prev: OpenSpaceRowProps, next: OpenSpaceRowProps
 }
 
 /**
- * The row's trailing metadata, stacked outside the focus button: Git status
- * on the title line, the relative time on the metadata line, both ending on
+ * The row's trailing metadata, stacked outside the focus button: a program's
+ * notice on the title line, the relative time on the metadata line, both ending on
  * one right edge. Inside the button the time stopped at the button's edge
  * while the badge sat beyond it, so the two read as unrelated (owner report
  * 2026-09-06). Without a metadata line the time keeps the title line, ahead
@@ -286,13 +285,6 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
       {lastActivity}
     </span>
   );
-  const diffBadge =
-    space.agentId && visibleFields.includes("gitStatus") ? (
-      <AgentDiffBadge
-        agentId={space.agentId}
-        onClick={() => menuHandlers.onViewDiff(space.key)}
-      />
-    ) : undefined;
   // Outside the focus button so it can carry its author in a tooltip; a click
   // still goes where the rest of the row goes.
   const programBadge = space.programStatusKind && (
@@ -447,14 +439,7 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
             </span>
           </button>
           <SpacesRowTrailingMeta
-            badge={
-              programBadge || diffBadge ? (
-                <>
-                  {programBadge}
-                  {diffBadge}
-                </>
-              ) : undefined
-            }
+            badge={programBadge || undefined}
             activity={activityLabel}
             hasInfoLine={hasInfoLine}
             // A narrow container wraps the row (the button takes the full
@@ -702,14 +687,6 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
             </span>
           </button>
           <SpacesRowTrailingMeta
-            badge={
-              visibleFields.includes("gitStatus") ? (
-                <AgentDiffBadge
-                  agentId={agent.id}
-                  onClick={() => onViewDiff(agent)}
-                />
-              ) : undefined
-            }
             activity={activityLabel}
             hasInfoLine={hasInfoLine}
           />

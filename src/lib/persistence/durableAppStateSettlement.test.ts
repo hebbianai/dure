@@ -64,8 +64,6 @@ describe("settleDurableAppState", () => {
 			agentRuntimeLaunchPresentation: { "agent-1": "working" },
 			agentRuntimeRepair: { "agent-1": { operationId: "switch-1" } },
 			diffComments: { "agent-1": [] },
-			gitStatuses: { "agent-1": [] },
-			gitStatusErrors: { "agent-1": "error" },
 			sessionAgentRuntimeState: { "session-old": "working" },
 			sessionAgentRuntimeObservers: { "session-old": { "view-1": "epoch-old" } },
 			sessionCwd: { "session-old": "/repo" },

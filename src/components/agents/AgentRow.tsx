@@ -1,5 +1,4 @@
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
-import { AgentDiffBadge } from "@/components/agents/AgentDiffBadge";
 import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
@@ -339,7 +338,6 @@ export function AgentRow({
 					>
 						{name ?? row.title}
 					</span>
-					<AgentDiffBadge agentId={row.agentId} />
 				</span>
 				{meta && (
 					<span className="truncate text-meta leading-4 text-muted-foreground">

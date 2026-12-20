@@ -15,22 +15,23 @@ import {
 } from "@/components/agents/chat/ChatComposerShell";
 import { Titled } from "@/components/ui/tooltip";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
+import {
+	AgentLaunchInPaneControl,
+	AgentLaunchSelectionSurfaceControls,
+} from "@/components/agents/AgentLaunchSelectionControls";
 import { AgentSlackShare } from "@/components/agents/chat/AgentSlackShare";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
 import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { useChatInputLatency } from "@/components/agents/chat/useChatInputLatency";
-import { useObservedTurnSettings } from "@/components/agents/chat/useObservedTurnSettings";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { usePaneInputFocus } from "@/components/workspace/usePaneInputFocus";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
-import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import {
 	type ActionErrorPresentation,
@@ -48,11 +49,7 @@ import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionVie
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
-import {
-	observedProviderCatalog,
-	observedProviderCommands,
-	observedSessionInit,
-} from "@/lib/agents/chat/observedRuntimeFacts";
+import { observedProviderCommands } from "@/lib/agents/chat/observedRuntimeFacts";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import {
 	type ChatSlashCommand,
@@ -62,14 +59,8 @@ import {
 	resolveSlashCommand,
 	slashCommandQuery,
 } from "@/lib/agents/chat/slashCommands";
-import { PROVIDER_IDS } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { track } from "@/lib/ipc/telemetry";
-import type { Provider } from "@/types";
-
-function knownProvider(value: string): Provider | null {
-	return PROVIDER_IDS.find((candidate) => candidate === value) ?? null;
-}
 
 function submissionAuthority(session: AgentChatSessionView): string | null {
 	const binding = session.page?.binding;
@@ -92,18 +83,21 @@ function submissionAuthority(session: AgentChatSessionView): string | null {
 /** The floating glass composer: session-level error banners, a single-line
  * auto-growing textarea, and a control row below it — launch-selection
  * pickers on the left, send/interrupt on the right. Edits the shared IDE draft.
- * Only a surface that owns the Agent's launch selection passes `launch`; one
- * without it (the large window, the Work view) offers no pickers and no
- * `/model`, since nothing there could apply a choice. Attached files are
+ * `launchSelection` is the pills of the Agent's pane, which runs every pick:
+ * its own there, followed in the large window and the Work view (#2718).
+ * Without them the composer offers no pickers and no `/model`, or, given
+ * `onOpenLaunchPane`, the way to the pane that has them. Attached files are
  * saved at `attachmentTarget`, where the Agent runs, before the message that
  * references them is sent. `runtimeRepair` comes from the surface that owns
- * the Agent's runtime actions, as `launch` does. */
+ * the Agent's runtime actions, as the pills do. */
 export function ChatComposer({
 	session,
 	paneApi,
 	disabled,
-	launch,
-	catalogSource,
+	launchSelection,
+	replacing = false,
+	onSubmittingChange,
+	onOpenLaunchPane,
 	shimmer = false,
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	onNewConversation,
@@ -112,8 +106,16 @@ export function ChatComposer({
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
 	disabled: boolean;
-	launch?: AgentRuntimeLaunchSelectionView;
-	catalogSource?: ProviderCatalogSource;
+	launchSelection?: AgentLaunchSelectionSurface;
+	/** A switch replaces the runtime: only the pane tells one from a pick
+	 * its runtime takes in place, so elsewhere a switch just locks the pills. */
+	replacing?: boolean;
+	/** Given by the pane that owns `launchSelection`, which holds the picks a
+	 * turn holds while a send of this composer is on its way. A composer that
+	 * follows the pane holds every pick until its own send is sent. */
+	onSubmittingChange?: (submitting: boolean) => void;
+	/** Shows the pane that has the pills, offered where none are followed. */
+	onOpenLaunchPane?: () => void;
 	shimmer?: boolean;
 	attachmentTarget?: ChatAttachmentTarget;
 	/** The pane's existing "new conversation" control; `/clear` runs it. */
@@ -138,11 +140,7 @@ export function ChatComposer({
 	const rows = session.page?.rows;
 	const historyFacts = useMemo(() => {
 		const page = rows ? { rows } : undefined;
-		return {
-			model: observedSessionInit(page).model,
-			catalog: observedProviderCatalog(page),
-			commands: observedProviderCommands(page),
-		};
+		return { commands: observedProviderCommands(page) };
 	}, [rows]);
 	const latestFailure = session.page?.latestFailure;
 	const pageFailure = useMemo(
@@ -171,9 +169,8 @@ export function ChatComposer({
 	sessionRef.current = session;
 	authorityRef.current = authority;
 	attachmentTargetRef.current = attachmentTarget;
-	const provider = binding ? knownProvider(binding.providerId) : null;
 	const launchControlsPresentation = useAgentLaunchControlsPresentation(
-		launch,
+		launchSelection?.presentation,
 		{ modelAttention: failureAsksForModel },
 	);
 	const modelPicker = useChatModelPicker();
@@ -184,16 +181,18 @@ export function ChatComposer({
 	// nothing (#2718).
 	// A pick its runtime takes in place keeps the pills and the draft; until
 	// the backend answers, which may be by a restart after all, nothing sends.
-	const switchInFlight = launch?.switching === true;
-	const replacementInFlight = switchInFlight && launch.switchingInPlace !== true;
-	const turnSettings = useObservedTurnSettings(
-		rows,
-		binding
-			? `${binding.interactionSessionId}:${binding.runtime.runtimeGeneration}:${binding.runtime.providerEpoch}`
-			: null,
-	);
+	const switchInFlight = launchSelection?.presentation.switching === true;
+	const replacementInFlight = replacing;
 	const submissionInFlight =
 		authority !== null && submittingAuthority === authority;
+	const reportSubmitting = useRef(onSubmittingChange);
+	reportSubmitting.current = onSubmittingChange;
+	useEffect(() => {
+		const report = reportSubmitting.current;
+		if (!submissionInFlight || !report) return;
+		report(true);
+		return () => report(false);
+	}, [submissionInFlight]);
 	// The Host the in-flight send's files are uploading to, by name.
 	const [uploadingTo, setUploadingTo] = useState<{
 		authority: string;
@@ -264,8 +263,7 @@ export function ChatComposer({
 	// `/model` opens the composer's model pill, so it exists only while that
 	// pill is on screen; `/clear` only where the pane offers a new conversation.
 	const modelCommandAvailable =
-		provider !== null &&
-		launch !== undefined &&
+		launchSelection !== undefined &&
 		!replacementInFlight &&
 		!launchControlsPresentation.hidden.has("launch-model");
 	const newConversationAvailable = onNewConversation !== undefined;
@@ -734,26 +732,29 @@ export function ChatComposer({
 			}}
 			controls={
 				<>
-					{provider && launch && !replacementInFlight && (
-						<AgentLaunchSelectionControls
-							provider={provider}
-							runtime="chat"
-							launch={launch}
-							presentation={launchControlsPresentation}
-							modelPickerRequest={modelPicker.request}
-							observedModel={historyFacts.model}
-							catalog={historyFacts.catalog}
-							catalogSource={catalogSource}
-							busy={disabled || draftMoving || launch.switching}
-							turnRunning={
-								submissionInFlight ||
-								session.sending ||
-								Boolean(session.activeTurn)
-							}
-							turnSettings={turnSettings}
-						/>
-					)}
-					{replacementInFlight && launch && (
+					{launchSelection
+						? !replacementInFlight && (
+								<AgentLaunchSelectionSurfaceControls
+									surface={launchSelection}
+									presentation={launchControlsPresentation}
+									modelPickerRequest={modelPicker.request}
+									busy={
+										disabled ||
+										draftMoving ||
+										switchInFlight ||
+										launchSelection.presentation.busy === true ||
+										// A send on its way holds the picks a turn holds; the
+										// pane, told of its own composer's send, holds them too.
+										(submissionInFlight &&
+											(!launchSelection.presentation.nextTurn ||
+												!onSubmittingChange))
+									}
+								/>
+							)
+						: onOpenLaunchPane && (
+								<AgentLaunchInPaneControl onOpen={onOpenLaunchPane} />
+							)}
+					{replacementInFlight && (
 						<TextShimmer
 							active={shimmer}
 							className="min-w-0 truncate pl-1 text-[0.85em]"

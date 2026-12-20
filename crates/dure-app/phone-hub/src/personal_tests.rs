@@ -12,6 +12,7 @@ use dure_hub_protocol::personal::{
 };
 use dure_hub_protocol::watch::WatchSignal;
 use std::io::{ErrorKind, Read as _};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -21,6 +22,7 @@ struct Backend {
     asked: Mutex<Vec<(String, Value, bool)>>,
     says: Result<Value, BackendFailure>,
     changes: Mutex<Option<ChatChanges>>,
+    has_any: AtomicBool,
 }
 
 impl Backend {
@@ -29,6 +31,7 @@ impl Backend {
             asked: Mutex::default(),
             says,
             changes: Mutex::default(),
+            has_any: AtomicBool::new(true),
         })
     }
 
@@ -54,6 +57,10 @@ fn failure(code: &str) -> BackendFailure {
 }
 
 impl PersonalBackend for Backend {
+    fn has_any(&self) -> bool {
+        self.has_any.load(Ordering::SeqCst)
+    }
+
     fn request(
         &self,
         operation: &str,
@@ -374,18 +381,29 @@ fn a_failure_of_the_backend_is_told_by_its_reason() {
     }
 }
 
-/// The catalog says where the messages are kept. A hub that keeps none says
-/// nothing of them, and answers each kind as one that predates it.
+/// What the hub's catalog says of the messages.
+fn offered(hub: &TestHub) -> Option<HubPersonal> {
+    let catalog = catalog::read(&mut hub.ask(HubRequest::Catalog));
+    catalog.unwrap().personal
+}
+
+/// The catalog says where there are messages, from the first one on: until
+/// then no phone asks for them or watches.
+#[test]
+fn the_messages_are_offered_once_there_are_any() {
+    let backend = Backend::saying(Ok(Value::Null));
+    let hub = serving(&backend);
+    backend.has_any.store(false, Ordering::SeqCst);
+    assert_eq!(offered(&hub), None);
+    backend.has_any.store(true, Ordering::SeqCst);
+    assert_eq!(offered(&hub), Some(HubPersonal::SERVED));
+    assert_eq!(backend.asked(), [], "a catalog asks for no message");
+}
+
+/// A hub that keeps no messages says nothing of them, and answers each kind as
+/// one that predates it.
 #[test]
 fn a_hub_without_the_messages_answers_as_an_older_one() {
-    let offered = |hub: &TestHub| {
-        catalog::read(&mut hub.ask(HubRequest::Catalog))
-            .unwrap()
-            .personal
-    };
-    let kept = serving(&Backend::saying(Ok(Value::Null)));
-    assert_eq!(offered(&kept), Some(HubPersonal::SERVED));
-
     let without = TestHub::start(|services| services);
     assert_eq!(offered(&without), None);
     let box_id = BOX_ID.to_string();

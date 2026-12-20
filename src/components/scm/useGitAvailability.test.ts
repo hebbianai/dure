@@ -5,8 +5,12 @@ import { useGitAvailability } from "./useGitAvailability";
 import { useStore } from "@/store";
 import type { GitAvailability } from "@/lib/ipc/git";
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+const { invoke, serverGitAnswered } = vi.hoisted(() => ({
+	invoke: vi.fn(),
+	serverGitAnswered: vi.fn(),
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@/lib/spaces/remoteRepositoryKeys", () => ({ serverGitAnswered }));
 
 const remote = {
 	id: "remote",
@@ -18,6 +22,7 @@ const remote = {
 };
 beforeEach(() => {
 	invoke.mockReset();
+	serverGitAnswered.mockReset();
 	useStore.setState({ sshHosts: [remote] });
 });
 afterEach(cleanup);
@@ -93,4 +98,26 @@ it("does not probe for hidden consumers or substitute local Git for an unregiste
 	rerender({ hostId: "removed-host", enabled: true });
 	expect(result.current.state.status).toBe("unknown");
 	expect(invoke).not.toHaveBeenCalled();
+});
+
+it("tells the server's repository keys that a server answered only when git answered there", async () => {
+	invoke
+		.mockRejectedValueOnce(new Error("connection lost"))
+		.mockResolvedValueOnce({ status: "missing" })
+		.mockResolvedValue({ status: "available" });
+	const { result } = renderHook(() => useGitAvailability(remote.id));
+	await waitFor(() => expect(result.current.state.status).toBe("unknown"));
+	act(() => result.current.recheck());
+	await waitFor(() => expect(result.current.state.status).toBe("missing"));
+	expect(serverGitAnswered).not.toHaveBeenCalled();
+	act(() => result.current.recheck());
+	await waitFor(() => expect(result.current.state.status).toBe("available"));
+	expect(serverGitAnswered).toHaveBeenCalledWith(remote.id);
+});
+
+it("tells nothing about this computer's own git", async () => {
+	invoke.mockResolvedValue({ status: "available" });
+	const { result } = renderHook(() => useGitAvailability(null));
+	await waitFor(() => expect(result.current.state.status).toBe("available"));
+	expect(serverGitAnswered).not.toHaveBeenCalled();
 });

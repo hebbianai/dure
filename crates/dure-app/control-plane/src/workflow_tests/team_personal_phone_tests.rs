@@ -135,6 +135,24 @@ async fn a_phone_reads_and_answers_as_the_person() {
     assert_eq!(offers_personal(), kept, "{features:?}");
 }
 
+/// A phone is offered the messages from the first one on. Looking whether there
+/// are any makes no place for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_for_messages_makes_no_place_for_them() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let hosted = state.phone_hub.host(Arc::downgrade(&state)).await;
+    hosted.unwrap();
+    let phones = personal_phones(&state).await;
+    for _ in 0..2 {
+        assert!(!phones.has_any());
+    }
+    switch(&state, true).await;
+    notes(&state).await;
+    assert!(phones.has_any());
+}
+
 /// Whoever turns the hub on or off holds it while its phones are let go. A
 /// phone's request is answered meanwhile, so neither waits for the other.
 #[tokio::test(flavor = "multi_thread")]
