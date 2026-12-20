@@ -112,18 +112,30 @@ pub fn shows(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) -> Shows 
 }
 
 /// Whether a turn started or ended between `before` and `now`: the time a
-/// row is dated by. A first reading, or one of a new Host generation, is no
-/// turn: it began before anyone read it (`hostTurnMoved`). The caller passes
-/// readings in the Host's order, as the desktop keeps only a newer revision
-/// before it asks.
+/// row is dated by. A turn starts when it runs ([`turn_runs`]) and ends when
+/// the Host counts it or, raising no count, grants the background work it
+/// left: the Host grants that only from a turn's end, so a watch that missed
+/// the turn running still dates it. A first reading, or one of a new Host
+/// generation, is no turn: it began before anyone read it (`hostTurnMoved`).
+/// The caller passes readings in the Host's order, as the desktop keeps only
+/// a newer revision before it asks.
 #[must_use]
 pub fn turn_moved(before: Option<&Reading>, now: &Reading) -> bool {
     let Some(before) = before.filter(|before| before.terminal_epoch == now.terminal_epoch) else {
         return false;
     };
-    (now.activity == AgentRuntimeActivity::Working
-        && before.activity != AgentRuntimeActivity::Working)
+    (turn_runs(now) && !turn_runs(before))
+        || (now.background_work && !before.background_work)
         || now.turn_completed_count > before.turn_completed_count
+}
+
+/// Whether the provider's own turn runs (`hostTurnRuns`): the Host reports
+/// working and not only for the background work an ended turn left. That
+/// work keeps the Host busy, but the turn is over and the agent waits, as
+/// `dure ls` reads it.
+#[must_use]
+pub fn turn_runs(reading: &Reading) -> bool {
+    reading.activity == AgentRuntimeActivity::Working && !reading.background_work
 }
 
 /// What the backend's feed says one chat agent is doing, as it sends it
@@ -176,6 +188,7 @@ pub fn chat_reading(activity: &ChatActivity) -> Reading {
             "working" => AgentRuntimeActivity::Working,
             _ => AgentRuntimeActivity::Waiting,
         },
+        background_work: false,
         input_reason: None,
         held_prompts: None,
     }
@@ -243,10 +256,8 @@ fn activity_state(reading: &Reading) -> State {
         }
         AgentRuntimeAttention::InputRequired => State::Input,
         AgentRuntimeAttention::ApprovalRequired => State::Blocked,
-        AgentRuntimeAttention::None => match reading.activity {
-            AgentRuntimeActivity::Working => State::Working,
-            AgentRuntimeActivity::Waiting => State::Waiting,
-        },
+        AgentRuntimeAttention::None if turn_runs(reading) => State::Working,
+        AgentRuntimeAttention::None => State::Waiting,
     }
 }
 

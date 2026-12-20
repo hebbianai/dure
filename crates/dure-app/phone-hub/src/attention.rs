@@ -40,6 +40,10 @@ pub struct Reading {
     /// How many turns the agent finished in this epoch.
     #[serde(default, with = "hmux_session_protocol::json_u64")]
     pub turn_completed_count: u64,
+    /// Beside `working`: the provider's turn ended, and only background work
+    /// it started runs or is scheduled.
+    #[serde(default)]
+    pub background_work: bool,
     /// Why the Host itself waits on the person, beside `input_required`.
     #[serde(default)]
     pub input_reason: Option<AgentInputReason>,

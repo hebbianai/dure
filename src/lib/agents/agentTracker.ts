@@ -1,4 +1,5 @@
 import { notifyAgentExited } from "@/lib/agents/agentAttentionNotifier";
+import { hostTurnRuns } from "@/lib/agents/agentStateModel";
 import { useStore } from "@/store";
 
 /**
@@ -12,6 +13,9 @@ import { useStore } from "@/store";
  * exited (reload, adopting a dead session) and a newer epoch of a session the
  * store already holds as exited (reattach converging to the exit fact) are
  * baselines, the same rule agentAttentionWatch applies to its episodes.
+ *
+ * The agent works while its turn runs (`hostTurnRuns`), as the state model
+ * reads it: a turn that ended with background work left waits.
  */
 export function installAgentTracker(): () => void {
 	return useStore.subscribe((state, previous) => {
@@ -39,12 +43,10 @@ export function installAgentTracker(): () => void {
 			}
 
 			if (!agent) continue;
-			if (runtime.activity === "working") {
-				state.setAgentActivity(agent.id, "working");
-				continue;
-			}
-
-			state.setAgentActivity(agent.id, "waiting");
+			state.setAgentActivity(
+				agent.id,
+				hostTurnRuns(runtime) ? "working" : "waiting",
+			);
 		}
 	});
 }
