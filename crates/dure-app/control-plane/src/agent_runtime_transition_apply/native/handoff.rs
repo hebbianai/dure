@@ -66,21 +66,13 @@ pub(super) enum OtherWriter {
 }
 
 impl OtherWriter {
-    /// The reason a source kept for it gives: a confirmed holder, or one that
-    /// may still hold the conversation.
-    pub(super) fn reason(&self) -> &'static str {
-        match self {
-            Self::Holds(_) => MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
-            Self::Unknown(_) => CONVERSATION_WRITER_UNKNOWN_CODE,
-        }
-    }
+    /// The reason a source kept for either one gives. In both, preparing saw
+    /// another session's claim and the look again saw no release; only the
+    /// log tells them apart. The clients' list,
+    /// `cli/lib/contracts/conversation-writer-reasons.mjs`, names it, and a
+    /// test keeps it equal.
+    pub(super) const REASON: &'static str = MANAGED_CONVERSATION_WRITER_CONFLICT_CODE;
 }
-
-/// Why a switch kept its source when it could not tell whether another
-/// session still holds the conversation. The clients' list,
-/// `cli/lib/contracts/conversation-writer-reasons.mjs`, names both reasons,
-/// and a test keeps it equal.
-const CONVERSATION_WRITER_UNKNOWN_CODE: &str = "agent_runtime_conversation_writer_unknown";
 
 /// Hand the switch's source conversation to the exact create `launch` sends.
 /// Nothing here fails the switch: a request the launcher would refuse, or a
@@ -252,8 +244,8 @@ fn still_needs(
 mod tests {
     use super::*;
 
-    /// The backend keeps a source for another session's hold with these
-    /// codes, and the CLI words exactly the ones its list names (#2880).
+    /// The backend keeps a source for another session's hold with this code,
+    /// and the CLI words exactly the ones its list names (#2880).
     #[test]
     fn writer_reasons_are_the_clients_list() {
         let module =
@@ -264,12 +256,6 @@ mod tests {
             .expect("the list the CLI reads")
             .0;
         let listed: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
-        let holder = ManagedCreateReconcileRequest::new("create-1", "session-1", "workspace-1")
-            .expect("a valid create identity");
-        let reasons = [
-            OtherWriter::Holds(holder).reason(),
-            OtherWriter::Unknown("unreadable".into()).reason(),
-        ];
-        assert_eq!(reasons.as_slice(), listed.as_slice());
+        assert_eq!([OtherWriter::REASON].as_slice(), listed.as_slice());
     }
 }

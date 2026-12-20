@@ -111,10 +111,8 @@ const OWN_LOGIN_NEXT = {
  * by the backend's code; its keys are the list in
  * contracts/conversation-writer-reasons (#2880). */
 const WRITER_HELD = {
-  hmux_managed_conversation_writer_conflict: "Another session holds this conversation, and only one session " +
-    "may write a conversation at a time.",
-  agent_runtime_conversation_writer_unknown: "Another session held this conversation, and Dure could not " +
-    "tell whether it still does.",
+  hmux_managed_conversation_writer_conflict: "Another session claimed this conversation, and Dure saw no sign " +
+    "that it let it go. Only one session may write a conversation at a time.",
 };
 const WRITER_KEPT = "This session was kept running as it was. Nothing was stopped or changed. " +
   `Once the other session has ended, make the change again ${AS_NEW_REQUEST}`;

@@ -91,7 +91,7 @@ async fn a_switch_keeps_its_source_when_looking_again_fails() {
     assert_eq!(refused.code, "agent_runtime_source_retained", "{refused:?}");
     assert_eq!(
         refused.details,
-        Some(json!({ "reasonCode": "agent_runtime_conversation_writer_unknown" }))
+        Some(json!({ "reasonCode": "hmux_managed_conversation_writer_conflict" }))
     );
     assert!(after.same_generation(&before));
     assert_eq!(after.lifecycle, hmux_client::SessionLifecycle::Ready);

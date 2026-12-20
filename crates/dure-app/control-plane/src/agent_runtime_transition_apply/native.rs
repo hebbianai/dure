@@ -825,7 +825,7 @@ pub(crate) async fn hand_off_before_stop(
         ),
     }
     Err(SourceStopFailure::SourceRetained(Some(
-        other.reason().to_owned(),
+        handoff::OtherWriter::REASON.to_owned(),
     )))
 }
 
