@@ -65,6 +65,7 @@ mod agent_conversation_recovery_tests;
 mod agent_goal_tests;
 mod agent_manager_tests;
 mod agent_mute_tests;
+mod agent_name_tests;
 mod agent_read_tests;
 mod agent_recovery_tests;
 mod agent_stake_tests;
@@ -1597,6 +1598,7 @@ async fn fixture_with_source_launch_authority(
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
+        agent_name_changes: crate::agent_name::changes_topic(),
         client_outbox: crate::client_outbox::OutboxRuntime::default(),
         agent_runtime_recovery_wake: Notify::new(),
         native_recovery_watches: Default::default(),
@@ -1899,6 +1901,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
+        agent_name_changes: crate::agent_name::changes_topic(),
         client_outbox: crate::client_outbox::OutboxRuntime::default(),
         agent_runtime_recovery_wake: Notify::new(),
         native_recovery_watches: Default::default(),

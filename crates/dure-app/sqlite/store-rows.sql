@@ -385,3 +385,6 @@ VALUES ('provider_credential_profiles.provider_id', 'provider_credential_profile
 
 -- step 86 -> 87
 UPDATE agent_runtime_closes SET resting_turn_json = '{"turn":"turn_completed:interaction-1:turn-3","heard_turn":"turn_completed:interaction-1:turn-2"}';
+
+-- step 87 -> 88
+UPDATE agents SET named_by = 'person';
