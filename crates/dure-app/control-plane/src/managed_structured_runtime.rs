@@ -1165,7 +1165,7 @@ where
                     if error.kind.is_login_failure()
                         && next_login.is_some_and(|next| *next != binding.execution_profile) =>
                 {
-                    return self.stop_left_login_source(binding, &settings).await;
+                    return self.stop_left_login_source(binding, &settings, error).await;
                 }
                 probe => probe.map_err(Error::retaining_source)?,
             };
@@ -1276,11 +1276,16 @@ where
     /// Chat's runtime: it is not registered, put in the slot or watched, so
     /// no turn or queued prompt reaches it, and the slot stays locked and
     /// empty until this is done. A stop that doesn't happen lets go of it,
-    /// and the provider runs on, unattached, as it was.
+    /// and the provider runs on, unattached, as it was. When the attach
+    /// fails, the source stays as `login_failure` left it, and that is the
+    /// answer: Codex can't resume a thread whose account folder is gone,
+    /// and no other login can either, so that driver is the conversation's
+    /// only live copy.
     async fn stop_left_login_source(
         &self,
         binding: &AgentInteractionBindingV1,
         settings: &ProviderTurnSettings,
+        login_failure: Error,
     ) -> Result<StoppedManagedRuntime, Error> {
         let slot = self.slot(binding).await;
         let active = slot.lock().await;
@@ -1289,7 +1294,7 @@ where
         }
         let files = runtime_files(&self.configuration, binding)?;
         let attached = self
-            .attach_only_to_stop(binding, settings, &files)
+            .attach_only_to_stop(binding, settings, &files, login_failure)
             .await
             .map_err(Error::retaining_source)?;
         let stopped = match attached {
@@ -1334,12 +1339,14 @@ where
 
     /// Attaches to `binding`'s driver only to stop it
     /// ([`AttachLogin::StopsOnly`]), with what it runs on now: `None` when
-    /// none runs, so nothing needs stopping.
+    /// none runs, so nothing needs stopping. A provider that refuses the
+    /// attach answers with `login_failure`.
     async fn attach_only_to_stop(
         &self,
         binding: &AgentInteractionBindingV1,
         settings: &ProviderTurnSettings,
         files: &RuntimeFiles,
+        login_failure: Error,
     ) -> Result<Option<(SessionDescriptor, AttachedProviderConnection)>, Error> {
         let (workspace_id, cwd) = self.runtime_place(binding, true, None).await?;
         let descriptor = match reconcile_existing_managed_connection_driver(
@@ -1378,7 +1385,8 @@ where
                 settings,
                 Arc::clone(&self.conversation_service),
             )
-            .await?;
+            .await
+            .map_err(|_| login_failure)?;
         Ok(Some((descriptor, attached)))
     }
 

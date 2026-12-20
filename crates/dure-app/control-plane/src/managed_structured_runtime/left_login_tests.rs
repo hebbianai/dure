@@ -25,7 +25,8 @@ use tokio_tungstenite::tungstenite::Message;
 enum FailedLogin {
     /// Another sign-in took the account's folder since the Chat started.
     Replaced,
-    /// The account's folder is gone.
+    /// The account's folder is gone, and with it the thread's history,
+    /// which Codex then refuses to resume.
     FolderGone,
     /// Codex says nobody is signed in there, as for a revoked or expired
     /// token.
@@ -325,7 +326,7 @@ async fn fixture(failed: FailedLogin, status: &'static str) -> Fixture {
         &files.endpoint,
         &exact_directory(&base.join("workspace-0")).unwrap(),
         &account,
-        failed == FailedLogin::SignedOut,
+        failed,
         status,
         Arc::clone(&asked),
     );
@@ -342,13 +343,13 @@ async fn fixture(failed: FailedLogin, status: &'static str) -> Fixture {
 }
 
 /// A Codex app-server on `socket` running thread `thread-left` in `cwd` on
-/// the login in `home`, signed out there when `signed_out` says so. Its
-/// newest turn has `status`. It notes each method it is asked in `asked`.
+/// the login in `home`, which fails there as `failed` says. Its newest turn
+/// has `status`. It notes each method it is asked in `asked`.
 fn app_server(
     socket: &Path,
     cwd: &Path,
     home: &Path,
-    signed_out: bool,
+    failed: FailedLogin,
     status: &'static str,
     asked: Arc<std::sync::Mutex<Vec<String>>>,
 ) {
@@ -369,13 +370,23 @@ fn app_server(
                     asked.lock().unwrap().push(method.clone());
                     let reply = match method.as_str() {
                         "initialize" => json!({ "id": id, "result": { "codexHome": home } }),
-                        "account/read" if signed_out => json!({ "id": id, "result": {
-                            "account": null, "requiresOpenaiAuth": true,
-                        }}),
+                        "account/read" if failed == FailedLogin::SignedOut => {
+                            json!({ "id": id, "result": {
+                                "account": null, "requiresOpenaiAuth": true,
+                            }})
+                        }
                         "account/read" => {
                             json!({ "id": id, "result": { "account": { "type": "apiKey" } } })
                         }
                         "config/read" => json!({ "id": id, "result": { "config": {} } }),
+                        // Codex 0.179.0's answer when the thread's rollout
+                        // was in the folder that is gone.
+                        "thread/resume" if failed == FailedLogin::FolderGone => {
+                            json!({ "id": id, "error": {
+                                "code": -32600,
+                                "message": "invalid paginated history lineage for thread-left: missing source rollout",
+                            }})
+                        }
                         "thread/resume" => json!({ "id": id, "result": {
                             "thread": { "id": "thread-left", "turns": [turn(status)] },
                             "cwd": cwd,
@@ -457,13 +468,40 @@ async fn a_switch_stops_the_driver_of_a_replaced_login() {
 }
 
 #[tokio::test]
-async fn a_switch_stops_the_driver_of_a_login_whose_folder_is_gone() {
-    assert_a_switch_stops_the_driver_without_the_login(FailedLogin::FolderGone).await;
-}
-
-#[tokio::test]
 async fn a_switch_stops_the_driver_of_a_signed_out_login() {
     assert_a_switch_stops_the_driver_without_the_login(FailedLogin::SignedOut).await;
+}
+
+/// A switch away from a login whose folder is gone keeps the source, and
+/// says why: the thread's history went with the folder, so no login can
+/// continue the conversation, and its driver is the only live copy. The
+/// stop doesn't guess that the driver is idle when the provider can't
+/// resume the thread to show it.
+#[tokio::test]
+async fn a_switch_keeps_a_source_whose_login_folder_is_gone() {
+    let case = FailedLogin::FolderGone;
+    let fixture = fixture(case, "completed").await;
+    fixture.queue_prompt().await;
+
+    let error = fixture
+        .stop(Some(&AgentExecutionProfileV1::ProviderDefault))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        (error.kind, error.code.as_str()),
+        (
+            ErrorKind::CredentialUnavailable,
+            "managed_provider_credential_unavailable"
+        ),
+        "{error:?}"
+    );
+    assert!(error.retains_source(), "{error:?}");
+    assert_eq!(fixture.asked("thread/resume"), 1);
+    assert_eq!(fixture.asked("account/read"), 0);
+    assert!(!fixture.stopped(), "{}", fixture.hmux_calls());
+    assert_eq!(fixture.queued().await, 1);
+    fixture.assert_unattached(case).await;
 }
 
 /// A driver of a login left behind that is busy stays as it was: nothing
