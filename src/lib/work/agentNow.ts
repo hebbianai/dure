@@ -2,7 +2,7 @@
 // last message in the new Work screen (#2967). Read from the app's one
 // display state and the runtime it already holds; nothing of its own.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { NEEDS_PERSON_DISPLAY_STATES } from "@/lib/agents/needsPerson";
+import { waitsForPerson } from "@/lib/agents/needsPerson";
 import {
 	readableProgramMessage,
 	waitingProgramStatusNotice,
@@ -18,8 +18,9 @@ export type AgentNow =
 	/** It waits for its person: the wait as its mark names it, and the
 	 * program's own words for it when they say something. */
 	| { kind: "waits"; display: AgentDisplayState; reported?: string }
-	/** Its session ended. */
-	| { kind: "ended" };
+	/** Its session ended, or this window can't reach it: each as its mark
+	 * names it, so one that can't be reached is never called ended. */
+	| { kind: "away"; display: "exited" | "unknown" };
 
 /** What the app holds of the agent. */
 export interface AgentNowFacts {
@@ -47,7 +48,7 @@ export function unansweredSinceMs(
 	return undefined;
 }
 
-/** At rest, or when the app can't tell, there is no line. */
+/** At rest there is no line. */
 export function agentNow(
 	display: AgentDisplayState,
 	{ runtime, observed, askedAtMs }: AgentNowFacts = {},
@@ -60,7 +61,7 @@ export function agentNow(
 			...(askedAtMs !== undefined ? { sinceMs: askedAtMs } : {}),
 		};
 	}
-	if (NEEDS_PERSON_DISPLAY_STATES.has(display)) {
+	if (waitsForPerson(display)) {
 		const message = waitingProgramStatusNotice(runtime, observed)?.message;
 		return {
 			kind: "waits",
@@ -68,6 +69,6 @@ export function agentNow(
 			...(message && readableProgramMessage(message) ? { reported: message } : {}),
 		};
 	}
-	if (display === "exited") return { kind: "ended" };
+	if (display === "exited" || display === "unknown") return { kind: "away", display };
 	return undefined;
 }
