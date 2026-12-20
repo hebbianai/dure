@@ -1,0 +1,37 @@
+/* A conversation with one agent (`talkView.ts`), on the chats' frame. */
+
+/* Where a day begins, and where what the person has not read begins. */
+.talk__line {
+  margin: 8px 0 0;
+  color: var(--muted-foreground);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
+  text-align: center;
+}
+
+.talk__line--new {
+  color: var(--status-blocked);
+}
+
+/* Said together with the one above. */
+.talk__row--grouped {
+  margin-top: -6px;
+}
+
+.talk .chat__row--agent > .chat__meta {
+  justify-content: flex-start;
+}
+
+.talk__row--undelivered > .chat__meta {
+  color: var(--destructive);
+}
+
+/* An agent that was removed takes no message: that, and how old its messages
+   are while the computer can't be reached. */
+.talk__closed {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.talk__closed p {
+  margin: 0;
+}

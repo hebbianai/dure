@@ -229,8 +229,10 @@ as an agent a schedule started, the command says so (`listed: false` in
 `dure runs show` prints who manages an agent now. The backend refuses
 the agent itself, a manager below it and a manager on another backend; a
 manager in another project is refused by the CLI when the app's Agent list names
-both. Its Run keeps the parent it was started with, which `dure wait
---children` and child result Messages follow.
+both. With `--backend SERVER`, a server's agent also goes under an agent of this
+computer (`agent_manager.servers.v1`): only this computer keeps that, and it
+only changes where the agent is listed. Its Run keeps the parent it was started
+with, which `dure wait --children` and child result Messages follow.
 
 ```sh
 dure run --worktree fix-12 "fix #12"
@@ -403,7 +405,8 @@ Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and
 wait for its next finished turn with `dure wait <agent-id>`, not `dure read`. A local Run the connected app adopts stays a terminal
-session. If that exact Session
+session, unless `--runtime chat` asks for its chat runtime; the app lists either without a pane.
+If that exact Session
 is visible in multiple Spaces, specify `--space`; Dure will not guess. A pane
 failure never replays or stops a successful Run: `dure run` exits 3 with
 `presentation.state: failed`, and the agent keeps working headlessly, so do not
@@ -577,9 +580,10 @@ The backend protects busy turns and unsubmitted input. A switch does not resend
 failed work or enable automatic switching. When the Agent stopped on a failure, for
 example at a usage limit, the preview and the result say so and print the `dure send`
 that continues its work (`accountSwitch.lastTurnFailure`: `reason` and `continueWith`).
-A Terminal Agent whose account's limit or sign-in stopped its turn is told by its new
-session's first prompt to continue, and the result says so (`continued: true`); send
-the command only if it does not go on. Any other Agent stays idle until you send it.
+An Agent whose account's limit or sign-in stopped its turn is told to continue by its
+new session's first prompt, or in Chat by Dure's next message, and the result says so
+(`continued: true`); send the command only if it does not go on. Any other Agent stays
+idle until you send it.
 Codex in a terminal reports
 only a stop at its sign-in, so after any other failure read it with `dure read`. A busy refusal is `refused`: nothing
 changed, and `error.reasonCode` says why (`agent_working`, `agent_background_work`,
@@ -716,6 +720,9 @@ exact source, destination, conversation and credential reference, then use the r
 command with its `--move-plan` and `--confirm-restart`. Retain the exact plan and
 backend for retries. The shared runtime journal owns the workspace handoff; project
 files and original launch provenance are preserved. It does not migrate hosts.
+An apply refused before anything stopped because the source was busy, kept or
+changed since the preview reports `state: "refused"` and returns only
+`continuation.preview`: that plan is spent, so preview again.
 
 A live source requires a preview of its exact idle revision and output position.
 Any activity after preview refuses the move; preview again only after the source

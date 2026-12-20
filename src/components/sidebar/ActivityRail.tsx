@@ -43,6 +43,8 @@ import {
 	resurfaceUpdateNotices,
 } from "@/lib/updates/updateNotice";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
+import { showToast } from "@/lib/toast";
+import { turnWorkPreview } from "@/lib/work/workPreview";
 import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -268,7 +270,13 @@ export function ActivityRail({
 								aria-label={attentionLabel}
 								aria-pressed={selected}
 								aria-expanded={selected && sidebarOpen}
-								onClick={() => {
+								onClick={(event) => {
+									// The new Work screen, off in 0.2.x (#2863), is turned
+									// on and off here, where nobody clicks by chance.
+									if (id === "work" && event.altKey && event.shiftKey) {
+										showToast(t(turnWorkPreview() ? "work.preview.on" : "work.preview.off"));
+										return;
+									}
 									if (sidebarTab === id) {
 										toggleSidebar();
 									} else {

@@ -2889,6 +2889,32 @@ async function ownTurnOpened(observed, providerMessageId) {
 	);
 }
 
+// hebbianai/dure#2790: the turn Claude runs on its own when a background
+// task reports back is refused at the account's limit as the pinned CLI
+// streams it (Claude Code 2.1.351 against a stand-in API): a rejected
+// reading, the synthetic message, then a result that says it failed.
+const WEEKLY_LIMIT = "You've hit your weekly limit · resets 11:37am (UTC)";
+const OWN_RESULT_UUID = "eeeeeeee-0000-4111-8222-333333333333";
+
+function rejectedReading(resetsAt) {
+	return {
+		rate_limit_info: { isUsingOverage: false, rateLimitType: "seven_day", resetsAt, status: "rejected" },
+		session_id: SESSION_ID,
+		type: "rate_limit_event",
+		uuid: "bbbbbbbb-0000-4111-8222-333333333333",
+	};
+}
+
+function limitedOwnTurnResult(ownTurn) {
+	return {
+		...ownTurnResultMessage(ownTurn, WEEKLY_LIMIT),
+		api_error_status: 429,
+		is_error: true,
+		terminal_reason: "api_error",
+		uuid: OWN_RESULT_UUID,
+	};
+}
+
 for (const ownTurn of OWN_TURNS) {
 	test(`${ownTurn.name} between host turns stays provider evidence`, { timeout: 5_000 }, async () => {
 		const prepared = binding();
@@ -3036,6 +3062,101 @@ for (const ownTurn of OWN_TURNS) {
 				.filter(({ kind }) => kind === "assistant_delta")
 				.map(({ payload }) => payload.text),
 			["first answer", "Claude's own answer", "the prompt's answer"],
+		);
+		await controller.close();
+	});
+
+	test(`${ownTurn.name} that its limit refuses with no host turn open stops the conversation there`, { timeout: 5_000 }, async () => {
+		const soon = Math.floor(Date.now() / 1000) + 3600;
+		const prepared = binding();
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			steeredQuery(observed, (output, inputs) => {
+				answerPrompt(output, inputs.at(-1).uuid, `answer ${inputs.length}`, `message-${inputs.length}`);
+				if (inputs.length > 1) return;
+				pushOwnTurnOpening(output, observed.bindings.at(-1), { ownTurn });
+				output.push(rejectedReading(soon));
+				output.push(apiErrorMessage("rate_limit", WEEKLY_LIMIT));
+				output.push(limitedOwnTurnResult(ownTurn));
+			}),
+			{ usageLimitErrorPrefixes: SDK_USAGE_LIMIT_PREFIXES },
+		);
+
+		await controller.startTurn({ clientMessageId: "own-limit-message-1", input: "go" });
+		await waitForCondition(
+			() =>
+				observed.terminals.length > 0 ||
+				observed.events.some(({ kind }) => kind === "provider_turn_failed"),
+		);
+		assert.deepEqual(observed.terminals, [], "Claude's own stop is not a stream failure");
+		assert.deepEqual(
+			observed.events.filter(({ kind }) => kind === "provider_turn_failed").map(({ payload }) => payload),
+			[
+				{
+					turnId: `provider-turn-${OWN_RESULT_UUID}`,
+					reason: "rate_limit",
+					resetsAtMs: soon * 1000,
+					cause: { error: "rate_limit", message: WEEKLY_LIMIT, requiredRuntimeVersion: null, status: 429 },
+				},
+			],
+		);
+		// The next prompt starts a turn of the host's, which Claude answers.
+		const next = await controller.startTurn({ clientMessageId: "own-limit-message-2", input: "hello" });
+		assert.equal(next.sdkUserMessageId, observed.inputs[1].uuid);
+		assert.equal(
+			observed.events.filter(({ kind }) => kind === "provider_turn_failed").length,
+			1,
+			"a turn that succeeds reports no stop",
+		);
+		await controller.close();
+	});
+
+	test(`a prompt Claude holds behind ${ownTurn.name} that its limit refuses reports the stop as its own`, { timeout: 5_000 }, async () => {
+		const soon = Math.floor(Date.now() / 1000) + 3600;
+		const prepared = binding();
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			steeredQuery(observed, (output, inputs) => {
+				const latest = inputs.at(-1).uuid;
+				if (inputs.length === 1) {
+					answerPrompt(output, latest, "first answer", "message-1");
+					pushOwnTurnOpening(output, observed.bindings.at(-1), { ownTurn });
+					output.push(rejectedReading(soon));
+					output.push(apiErrorMessage("rate_limit", WEEKLY_LIMIT));
+					return;
+				}
+				// Claude ends its own turn at the limit, then the prompt's turn
+				// meets the same limit.
+				output.push(commandLifecycle(latest, "queued"));
+				output.push(limitedOwnTurnResult(ownTurn));
+				output.push(commandLifecycle(latest, "started"));
+				output.push(initializationMessage(observed.bindings.at(-1)));
+				output.push(rejectedReading(soon));
+				output.push(apiErrorMessage("rate_limit", WEEKLY_LIMIT));
+				output.push({
+					...successResult(latest, WEEKLY_LIMIT),
+					api_error_status: 429,
+					is_error: true,
+					terminal_reason: "api_error",
+				});
+			}),
+			{ usageLimitErrorPrefixes: SDK_USAGE_LIMIT_PREFIXES },
+		);
+
+		await controller.startTurn({ clientMessageId: "own-held-limit-message-1", input: "go" });
+		await ownTurnOpened(observed, "message-api-error");
+		await assert.rejects(
+			controller.startTurn({ clientMessageId: "own-held-limit-message-2", input: "hello" }),
+			(error) => error.reason === "rate_limit" && error.resetsAtMs === soon * 1000,
+		);
+		assert.deepEqual(
+			observed.events.filter(({ kind }) => kind === "provider_turn_failed"),
+			[],
+			"the open host turn reports where the conversation stopped",
 		);
 		await controller.close();
 	});

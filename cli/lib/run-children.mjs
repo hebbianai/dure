@@ -43,10 +43,11 @@ const SETTLEMENT_KEYS = new Set(["state", "turnCompletedCount", "turnCompletedSe
 const LAUNCH_FAILED = new Set(["failed", "manual_intervention_required"]);
 const LAUNCH_INCOMPLETE = new Set(["retry_required", "inspect_before_retry", "prompt_delivery_uncertain"]);
 
-/** A child whose launch has not succeeded, from its Run record; null once
- * it launched. A launch that stopped short waits for someone to inspect or
- * retry it. */
-function launchState(run) {
+/** How far a Run's launch is from succeeding, by its record's (or receipt's)
+ * `launchState`: `launching` while it goes on by itself, `launch_failed`, or
+ * `launch_incomplete` when it stopped short and waits for someone to inspect
+ * or retry it; null once it launched. */
+export function unfinishedLaunch(run) {
   if (LAUNCH_FAILED.has(run.launchState)) return { state: "launch_failed" };
   if (LAUNCH_INCOMPLETE.has(run.launchState)) return { state: "launch_incomplete" };
   return run.launchState === "succeeded" ? null : { state: "launching" };
@@ -87,7 +88,7 @@ function validSettlement(run) {
  * backend says it stands and the outcome that is. */
 function settledChild(run) {
   const { state, ...detail } = run.settlement ?? {};
-  return launchState(run) ??
+  return unfinishedLaunch(run) ??
     { ...SETTLEMENT_STATES[state], ...detail, ...(run.outcomeId ? { outcomeId: run.outcomeId } : {}) };
 }
 
@@ -161,7 +162,7 @@ export async function listChildRuns({ parent, backend, listRuns, deadlineMs }) {
  * failed or stopped short. Silence and terminal output are never evidence.
  */
 export function classifyChild(run, sessionReport, conversation) {
-  const launch = launchState(run);
+  const launch = unfinishedLaunch(run);
   if (launch) return launch;
   if (conversation) return classifyConversation(conversation);
   if (typeof run.sessionId !== "string") {
@@ -239,7 +240,7 @@ export function childrenObserver({
   return async (deadlineMs) => {
     // Launch states change only until each child's launch settles; the Run
     // records are re-read while any child is still launching.
-    if (!runs || runs.some((run) => launchState(run)?.state === "launching")) {
+    if (!runs || runs.some((run) => unfinishedLaunch(run)?.state === "launching")) {
       const listed = await listChildRuns({ parent, backend, listRuns, deadlineMs });
       if (listed.error) return listed;
       runs = listed.children;

@@ -59,9 +59,7 @@ const FIELDS: readonly [SpacesShowItem, string][] = [
 	["environment", "spaces.pane.environment"],
 	["space", "common.space"],
 	["branch", "spaces.pane.branch"],
-	["machine", "spaces.pane.machine"],
 	["details", "spaces.pane.details"],
-	["gitStatus", "spaces.pane.gitStatus"],
 ];
 const FILTERS: readonly [SpacesFilterFacet, string][] = [
 	["status", "spaces.pane.status"],
@@ -342,9 +340,7 @@ function axesOf(
 			facet === "repository" || facet === "location"
 				? choices[facet].map((choice) => ({
 						value: choice.value,
-						label:
-							choice.label ??
-							(choice.value === "unknown" ? t("common.unknown") : choice.value),
+						label: choice.label ?? t("common.unknown"),
 					}))
 				: facet === "status"
 					? choices.status.map((value) => ({ value, label: statusLabel(value) }))

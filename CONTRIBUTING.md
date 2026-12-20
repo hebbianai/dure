@@ -763,6 +763,16 @@ principles apply to both human contributors and coding agents.
 - When changing shared code, inspect its real consumers and verify their behavior
   at the affected contracts, including failure cases and supported platforms.
   Keep improvements focused and preserve existing behavior outside the change.
+- Uncertainty alone is no reason to block a request.
+  Block only a request that would lose or mix up data, allow unauthorized
+  access or execution, cause unwanted charges or repeated irreversible
+  actions, or exhaust resources other work needs. Recheck the facts before
+  refusing and recover automatically when the risk clears. If a reply is
+  missing, check the receipt first and repeat the action only if it had no
+  effect or the same request cannot take effect twice. Record the reason and
+  retry outcome locally and give the person one clear next step if needed.
+  For each new check, name the harm and test a harmless case such as an
+  unchanged file with a new timestamp.
 - Use English for new code comments, test names and everything scripts, gates
   and the CLI print, error and assertion messages included. Existing Korean
   comments can stay until you edit them. Korean text that a test or QA client
@@ -947,16 +957,17 @@ fitness](#architecture-fitness), design token coverage, types, lint, dependency
 graph and unused code, runs frontend tests and builds the web UI; CI splits the
 frontend tests across three shards.
 `test:scripts` parses every script module and runs the script and CLI fixture
-suites with the repository's existing project boundaries; CI runs them in one
-job, and the files whose project requires an invocation of their own in a few
-more: there each file runs by itself, one after the other, in an empty home, and
-the job's summary names the files and tests that failed. `verify:push:hmux-core`
+suites with the repository's existing project boundaries; CI runs them in two
+shards, and the files whose project requires an invocation of their own in a few
+more jobs: there each file runs by itself, one after the other, in an empty home,
+and the job's summary names the files and tests that failed. `verify:push:hmux-core`
 formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
 terminal core, and lints the core-free `hmux-host` build that the desktop app
 and the CLI link. It also lints the Windows Hmux runtime for
 `x86_64-pc-windows-msvc`, without the Ghostty core, whose C shim needs the
 Windows SDK. `app:verify` checks the generated extension contracts and formats,
-tests and lints the `crates/dure-app` workspace and its provider driver.
+lints and tests the `crates/dure-app` workspace and its provider driver; CI runs
+the lints and the two halves of the tests side by side.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
 desktop crate in `src-tauri`. `verify:push:hmux-core` and `verify:push:desktop`
 build the Ghostty core, so they need a Mac with Apple silicon.
@@ -1072,10 +1083,12 @@ older run, and that cancelled run fails this result.
 [Pending or red checks](#pending-or-red-checks) says what to do when it waits
 or fails.
 
-The label `ci: urgent` is for a fix that a release waits for. **Only a
-maintainer sets it.** Write access is enough to set a label, so this is a
+The label `ci: urgent` marks a fix that a release or the team waits for. **Only
+a maintainer sets it.** Write access is enough to set a label, so this is a
 rule, not a permission: contributors and agents who work on a pull request ask
-for it and don't set it themselves.
+for it and don't set it themselves. The label changes nothing in CI by itself.
+A maintainer puts the pull request next in the merge queue with
+`node scripts/enqueue-pull-request.mjs <number> --next`.
 
 Contributors submit changes to `main` through pull requests. Merging requires
 passing checks and resolved review conversations.

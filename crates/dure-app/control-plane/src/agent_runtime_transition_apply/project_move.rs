@@ -54,7 +54,7 @@ pub(crate) async fn apply(
         .acquire(&body.plan.source.agent_id)
         .await;
     body.plan.validate().map_err(store_error)?;
-    let transition = if let Some(existing) = state
+    let (transition, prepared) = if let Some(existing) = state
         .store
         .agent_runtime_transition(&body.plan.operation_id)
         .await
@@ -63,8 +63,21 @@ pub(crate) async fn apply(
         if existing.intent != body.plan {
             return Err("agent_project_move_idempotency_conflict".into());
         }
-        existing
+        (existing, None)
     } else {
+        // A source changed since its preview (an account switch, a resume)
+        // is no longer the plan's, and only a new preview describes it: its
+        // re-plan would fail the intent's own check as an invalid request
+        // (#2662).
+        if state
+            .store
+            .agent_runtime_selection(&body.plan.source.agent_id)
+            .await
+            .map_err(store_error)?
+            .is_some_and(|selection| selection != body.plan.source)
+        {
+            return Err("agent_project_move_preview_stale".into());
+        }
         let movement = body.plan.workspace_move.as_ref().unwrap();
         let current = plan(
             state,
@@ -77,6 +90,19 @@ pub(crate) async fn apply(
         if current != body.plan {
             return Err("agent_project_move_preview_stale".into());
         }
+        // The plan only resolved the agent's login. Its launch also prepares
+        // the account folder, and a refusal there after admission left the
+        // move admitted, for recovery to finish once the login worked. So the
+        // login is prepared, as the drive uses it, before anything is
+        // journaled (#2662).
+        let prepared = state
+            .credential_profiles
+            .prepare_for_launch(
+                &body.plan.source.provider_id,
+                &body.plan.target_execution_profile,
+            )
+            .await
+            .map_err(|error| error.code().to_owned())?;
         // Retain legacy checkout ownership through the shared lifecycle owner
         // before stopping. A retry resolves the same normalized Agent claim.
         crate::agent_runtime_checkout::ensure(
@@ -85,13 +111,14 @@ pub(crate) async fn apply(
             &body.plan.source_authority,
         )
         .await?;
-        state
+        let admitted = state
             .store
             .admit_agent_runtime_transition(&body.plan)
             .await
-            .map_err(store_error)?
+            .map_err(store_error)?;
+        (admitted, Some(prepared))
     };
-    let receipt = drive_outcome(drive_locked(state, transition).await?)?;
+    let receipt = drive_outcome(drive_prepared(state, transition, prepared).await?)?;
     // Read the committed relation while the Agent operation lock is still held.
     // A planned destination alone is never proof of the provider's placement.
     let agent = state

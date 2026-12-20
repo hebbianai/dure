@@ -8,7 +8,7 @@ import {
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { collectAgentRuntimeCommand, wakeAgentRuntime } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, restartRefusedBeforeStop, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { recoverAgentConversation } from "./agent-conversation-recover.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
 import { isSourceBusyRefusal } from "./runtime-source-busy.mjs";
@@ -82,9 +82,11 @@ const parkedRestart = (prepared, error) => {
 };
 
 /** One guarded restart of a running Agent, the one the app's Update agents
- * sends: the backend stops it once it rests and starts the same conversation
- * on the installed build. While it works the backend refuses; nothing then
- * waits to try again, and the preview's restart now stops its step. */
+ * sends: the backend stops it once it rests and starts it on the installed
+ * build, in the same conversation or fresh for one never given a message.
+ * While it works the backend refuses; nothing then waits to try again, and
+ * the preview's restart now stops its step. A refusal for its conversation
+ * also stops nothing, but a restart now can't help there. */
 async function restartBetweenTurns({ prepared, backend, requestBackend }) {
   const { restartNow, ...admitted } = prepared.continuation;
   const { expectedSourceRevision } = admitted;
@@ -96,6 +98,10 @@ async function restartBetweenTurns({ prepared, backend, requestBackend }) {
     return { ...prepared, ok: false, state: "refused", backendExecution: "refused", publication: "unchanged",
       error: { ...report.error, message: "Dure didn't restart this Agent, and nothing waits to try again. " +
         report.error.message } };
+  }
+  if (restartRefusedBeforeStop(report.error)) {
+    return { ...prepared, continuation: admitted, ok: false, state: "refused", backendExecution: "refused",
+      publication: "unchanged", error: { ...report.error, message: `Dure didn't restart this Agent. ${report.error.message}` } };
   }
   // Past a busy refusal the backend may have stopped the Agent's session, so
   // a restart now could start a second provider on its conversation.
@@ -115,13 +121,13 @@ async function restartBetweenTurns({ prepared, backend, requestBackend }) {
 }
 
 /** Compose the existing owners once; publication failure never repeats native execution.
- * `onlyIfEnded` and `conversationId` are the preview's. */
+ * `onlyIfEnded`, `conversationId` and `runtime` are the preview's. */
 export async function collectManagedRehostNamed({
-  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle, onlyIfEnded, conversationId,
+  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle, onlyIfEnded, conversationId, runtime,
 }) {
   let backend;
   const prepared = await collectManagedRehostPreview({
-    opts, registry, agentId, requestBackend, command, run, onlyIfEnded, conversationId,
+    opts, registry, agentId, requestBackend, command, run, onlyIfEnded, conversationId, runtime,
     resolveBackend: async () => {
       backend = await resolveBackend();
       return backend;

@@ -273,6 +273,8 @@ export interface HubSessions extends ListedBoxes {
   readonly newerPhoneFeature?: number;
   /** Server keys that wait on the person, which the computer takes an answer to. */
   readonly keyAsks?: readonly HubKeyAsk[];
+  /** The computer serves what its agents say to the person (`personalCommands.ts`). */
+  readonly personal?: true;
   /** For a full Host's own hub, the account it runs as (#2247). */
   readonly account?: HostAccount | null;
 }
