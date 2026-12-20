@@ -1,9 +1,11 @@
 // Who may start jobs on the account's few hosted macOS runners next (#836, #1598).
 //
-// Main and release work never asks: the release, and the public checks on main,
-// on what its merge queue is about to put there and on a release tag. Every
-// other run stands in one line, oldest first, and the run at its front asks
-// decideTurn() until it may start. The next run then comes to the front.
+// Main and release work never stands in the line: the release, and the public
+// checks on main, on what its merge queue is about to put there and on a release
+// tag. Only an entry of the merge queue lets a release that still has to get its
+// runners go first (decideQueueTurn, #2866). Every other run stands in one line,
+// oldest first, and the run at its front asks decideTurn() until it may start.
+// The next run then comes to the front.
 //
 // It starts when neither a release, nor main or its merge queue, nor the run that
 // had its turn before still has to get a hosted macOS runner. That last part is
@@ -58,6 +60,34 @@ export function releaseNeed({ jobs }) {
   const unlabelled = builds.some((job) => jobIsWaiting(job) && !job.labels?.length);
   if (unlabelled || waitingMacosJobs(jobs).length > 0) return "has hosted macOS jobs waiting for a runner";
   return builds.length > 0 && supplies.length > 0 ? null : "has not queued its builds yet";
+}
+
+// The longest a merge queue entry lets a release go first. A queue job that got
+// its runner before the release asked keeps it, and the longest of those, the
+// Desktop checks, takes about 17 minutes.
+export const RELEASE_FIRST_LIMIT_MS = 30 * 60_000;
+
+/**
+ * Whether a merge queue entry starts its hosted macOS jobs now (#2866). A new
+ * version goes out as soon as it is built, so the release gets the runners
+ * first. Without that, the entries building at once took all five runners:
+ * v0.2.155 waited 14 minutes for a runner before its build, and 11 and 15 for
+ * its two launch checks.
+ * The entry waits only while the release still has to get its runners, and at
+ * most RELEASE_FIRST_LIMIT_MS since it asked. A look that failed has found
+ * nothing, so the entry starts.
+ *
+ * `state` is { now, askedAt, switchedOff } with `release` (as for decideTurn) or
+ * `problem`. Answers like decideTurn; `because` is "turn", "release" (the limit),
+ * "unread" or "switched off".
+ */
+export function decideQueueTurn(state) {
+  if (state.switchedOff) return { start: true, because: "switched off" };
+  if (state.problem) return { start: true, because: "unread" };
+  const needed = state.release && releaseNeed(state.release);
+  if (!needed) return { start: true, because: "turn" };
+  if (state.now - state.askedAt >= RELEASE_FIRST_LIMIT_MS) return { start: true, because: "release" };
+  return { start: false, run: state.release.run, reason: needed };
 }
 
 /** Why an unfinished main or queue run still needs a hosted macOS runner, or null. */

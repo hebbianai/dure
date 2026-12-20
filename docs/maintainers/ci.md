@@ -187,6 +187,12 @@ nor its merge queue has a hosted macOS job waiting for a runner, and when the
 run that had its turn before has its runners. So at most one run's jobs stand in
 front of the merge queue's.
 
+A new version goes out as soon as it is built, so the release comes first. An
+entry of the merge queue starts its hosted macOS jobs at once, unless the release
+still has to get its runners. It then waits until the release has them, for at
+most 30 minutes. Entries of the queue don't wait for each other or for anything
+else. If GitHub can't be read, the entry doesn't wait.
+
 The wait can delay checks but never skips or fails them. It ends when neither
 `main` nor the merge queue has moved for 90 minutes and the run before has
 waited for a runner as long, when GitHub can't be read and the run has waited
