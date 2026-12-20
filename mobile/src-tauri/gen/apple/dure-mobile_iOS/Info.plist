@@ -22,6 +22,8 @@
 	<string>0.1.13</string>
 	<key>CFBundleVersion</key>
 	<string>13</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>페어링 QR 코드를 읽을 때와 에이전트에게 보낼 사진을 찍을 때 카메라를 씁니다. / Used to read the pairing QR code and to take photos you send to an agent.</string>
 	<key>NSFaceIDUsageDescription</key>
