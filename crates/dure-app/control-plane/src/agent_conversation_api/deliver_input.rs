@@ -21,7 +21,7 @@ use super::{AgentConversationApi, AgentConversationApiErrorV1, InputState, refus
 /// Where one input stands for [`AgentConversationApi::deliver_client_input`].
 enum Standing {
     /// The record that answers where it went.
-    Kept(AgentInputReceiptV1),
+    Kept(Box<AgentInputReceiptV1>),
     /// Nothing is kept under its ID.
     Undelivered,
     /// Kept as a steer its provider refused, with no queued copy yet.
@@ -113,11 +113,13 @@ where
                 && receipt.intent.turn_id != intent.turn_id
                 && receipt.intent.input == intent.input);
         if !steer_refused {
-            return Ok(Standing::Kept(kept));
+            return Ok(Standing::Kept(Box::new(kept)));
         }
         let queued = refused_steer_requeue(intent)?;
         let kept = self.kept(session, &queued.client_message_id).await?;
-        Ok(kept.map_or(Standing::SteerRefused, Standing::Kept))
+        Ok(kept.map_or(Standing::SteerRefused, |kept| {
+            Standing::Kept(Box::new(kept))
+        }))
     }
 
     async fn answer(

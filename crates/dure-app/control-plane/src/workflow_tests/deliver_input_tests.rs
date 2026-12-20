@@ -63,7 +63,9 @@ impl AgentProviderCommands for Provider {
 
     fn steers(&self) -> bool {
         let before = self.before_steer.lock().unwrap().take();
-        before.map(|before| before());
+        if let Some(before) = before {
+            before();
+        }
         !self.lacks_steering.load(Ordering::SeqCst)
     }
 
@@ -307,7 +309,7 @@ async fn an_attempt_cut_short_after_its_refused_steer_is_finished_by_the_next() 
     let chat = Chat::working().await;
     *chat.provider.refusal.lock().unwrap() = Some("turn_not_running");
     let mut steer = serde_json::to_value(chat.intent("m-1", TEXT)).unwrap();
-    steer["turnId"] = json!("started-1");
+    steer["turnId"] = json!("child-turn");
     let conversations = &chat.state.agent_conversations;
     let refused = conversations.dispatch("agent_conversation.steer_turn", &steer);
     assert!(refused.await.expect("an operation").is_err());
@@ -416,11 +418,11 @@ async fn an_input_sent_again_before_its_provider_confirmed_it_is_looked_up() {
         };
         let confirms = Arc::new(Semaphore::new(0));
         *chat.provider.confirms.lock().unwrap() = Some(Arc::clone(&confirms));
+        // It holds no request slot of the test connection.
         let body = chat.body("m-1", TEXT);
         let state = Arc::clone(&chat.state);
-        let first = tokio::spawn(async move {
-            request_over_test_connection(state, DELIVER, CAPABILITY, body).await
-        });
+        let first =
+            tokio::spawn(async move { state.agent_conversations.dispatch(DELIVER, &body).await });
         while chat.provider.heard().is_empty() {
             tokio::task::yield_now().await;
         }
@@ -429,9 +431,9 @@ async fn an_input_sent_again_before_its_provider_confirmed_it_is_looked_up() {
             went("unconfirmed", "m-1")
         );
         confirms.add_permits(1);
-        let first = first.await.unwrap();
+        let first = first.await.unwrap().expect("an operation").unwrap();
         let delivery = if working { "steered" } else { "started" };
-        assert_eq!(first["result"]["delivery"], delivery, "{first}");
+        assert_eq!(first["delivery"], delivery, "{first}");
         assert_eq!(chat.delivered_twice("m-1").await, went(delivery, "m-1"));
         assert_eq!(chat.provider.heard(), [TEXT]);
         assert!(chat.queue().await.is_empty());
