@@ -27,7 +27,7 @@ const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
 /** Whether the step was done isn't known. Done twice, it is there once. */
 const UNSURE: ReadonlySet<string | undefined> = new Set(["unreached", "computer.unavailable"]);
 /** The computer waited too long for it, or kept it and its word was lost. */
-const FORGOTTEN = "computer.upload_unknown";
+const FORGOTTEN = "computer.upload_lost";
 
 const reasonOf = (answer: unknown) => (answer as Partial<TeamRefused>).refused?.reason;
 

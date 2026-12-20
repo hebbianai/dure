@@ -53,7 +53,7 @@ describe("the files the person sends", () => {
 		command.mockReset().mockImplementation(async (asked) => {
 			steps.push([asked.do, "offset" in asked ? asked.offset : "clientId" in asked ? asked.clientId : undefined]);
 			const what = mishap(asked);
-			if (what === "forgotten") return { failed: "upload_unknown" };
+			if (what === "forgotten") return { failed: "upload_lost" };
 			if (what === "late") return { failed: "unavailable" };
 			const answer = done(asked);
 			if (what === "lost") throw new Error("the link broke");

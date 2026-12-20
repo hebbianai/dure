@@ -601,8 +601,8 @@ fn a_part_ends_with_the_piece_that_is_not_taken() {
     for (stop, told) in [
         (Ok(refused.clone()), PersonalOutcome::Result(refused)),
         (
-            Err(failure("team_upload_unknown")),
-            PersonalOutcome::Failed(PersonalFailure::UploadUnknown),
+            Err(failure("team_upload_lost")),
+            PersonalOutcome::Failed(PersonalFailure::UploadLost),
         ),
         (
             Err(failure("team_upload_busy")),

@@ -313,7 +313,7 @@ fn own_box(route: BoxRoute) -> Result<(), PersonalFailure> {
 fn why(failure: &BackendFailure) -> PersonalFailure {
     match failure.code.as_str() {
         INVALID => PersonalFailure::InvalidRequest,
-        "team_upload_unknown" => PersonalFailure::UploadUnknown,
+        "team_upload_lost" => PersonalFailure::UploadLost,
         "team_agent_unknown" => PersonalFailure::AgentUnknown,
         _ => PersonalFailure::Unavailable,
     }

@@ -24,7 +24,7 @@ type PersonalFailure =
 	| "remote_unsupported"
 	| "unavailable"
 	/** The upload named is none that is coming in: it waited too long. */
-	| "upload_unknown"
+	| "upload_lost"
 	| "unknown";
 
 /** `hub_personal_query`'s and `hub_personal_command`'s answer. */

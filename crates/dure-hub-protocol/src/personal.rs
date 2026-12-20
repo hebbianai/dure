@@ -213,7 +213,7 @@ pub enum PersonalFailure {
     Unavailable,
     /// The upload a part or an end names is none that is coming in: it waited
     /// too long, or the backend started again. The phone begins it again.
-    UploadUnknown,
+    UploadLost,
     #[serde(other)]
     Unknown,
 }
