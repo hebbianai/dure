@@ -9,7 +9,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
+import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import { currentLang, t } from "@/lib/i18n";
@@ -404,12 +406,17 @@ describe("a failed turn's actions", () => {
 		);
 
 	it("name Dure's runtime for a model it is too old for, and offer another model or an update", () => {
-		render(
-			<AgentChatSurface
-				session={runtimeOutdated()}
-				launchSelection={agentLaunchSelectionFixture()}
-			/>,
-		);
+		const launch = agentLaunchSelectionFixture();
+		// The pane's own surface, which owns the launch selection.
+		function PaneSurface({ value }: { value: AgentChatSessionView }) {
+			const { launchSelection } = useChatLaunchSelectionOwner(value, {
+				agentId: value.draftIdentity.agentId,
+				launch,
+				busy: false,
+			});
+			return <AgentChatSurface session={value} launchSelection={launchSelection} />;
+		}
+		render(<PaneSurface value={runtimeOutdated()} />);
 		expect(
 			screen.getByText(t("agents.chat.turnFailure.runtimeOutdated")),
 		).toBeTruthy();

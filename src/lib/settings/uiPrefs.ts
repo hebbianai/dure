@@ -42,10 +42,8 @@ export interface UiPrefs {
   terminalFontFamily: string;
   /** Terminal and code-view row height as a multiplier of font size. */
   terminalLineHeight: number;
-  /** 상단 바 Claude 사용량 미터 표시 */
-  showClaudeUsage: boolean;
-  /** 상단 바 Codex 사용량 미터 표시 */
-  showCodexUsage: boolean;
+  /** Providers whose usage ring the person took out of the title bar. */
+  hiddenUsageProviders: Provider[];
   /** 터미널 포커스 시 앱 전역 단축키를 터미널로 넘길지(=Terminal 먼저). false면 앱 먼저 */
   shortcutTerminalFirst: boolean;
   /** 첫 실행 가이드를 사용자가 닫았는지. 저장하는 온보딩 상태는 이 한 비트뿐
@@ -121,8 +119,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   theme: "dark", // 기존 동작 유지 (라이트는 아직 하드코딩 다크 표면이 남음)
   terminalFontFamily: "",
   terminalLineHeight: DEFAULT_TERMINAL_LINE_HEIGHT,
-  showClaudeUsage: true,
-  showCodexUsage: true,
+  hiddenUsageProviders: [],
   shortcutTerminalFirst: false,
   onboardingDismissed: false,
   diffFileListWidth: 264,
@@ -169,8 +166,7 @@ export const UI_PREFS_KEYS = [
   "themeScheme",
   "terminalFontFamily",
   "terminalLineHeight",
-  "showClaudeUsage",
-  "showCodexUsage",
+  "hiddenUsageProviders",
   "shortcutTerminalFirst",
   "onboardingDismissed",
   "agentUpdateNotNow",

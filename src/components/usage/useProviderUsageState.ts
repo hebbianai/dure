@@ -4,12 +4,12 @@
 // Each selector stays its own useStore subscription so rerender semantics
 // match the previous inline wiring exactly.
 import { currentLang } from "@/lib/i18n";
-import type { ClaudeCollectorState, UsageRecentReport } from "@/lib/ipc";
 import {
-	claudeUsageView,
-	codexUsageView,
 	type ProviderUsageView,
+	type UsageViewInput,
+	usageSurface,
 } from "@/lib/usage/providerUsageView";
+import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
@@ -38,42 +38,25 @@ function useActiveAccount(provider: Provider) {
 	return accounts.find((a) => a.provider === provider && a.id === activeId);
 }
 
-/** The active Claude account's usage view, shared by the badge popover and
- *  the settings detail. */
-export function useClaudeUsageView(
-	u5: UsageRecentReport,
-	u24: UsageRecentReport | null,
-	nowSec: number,
-	collector: ClaudeCollectorState | null,
-): ProviderUsageView {
-	const working = useWorkingAgentCount("claude");
-	const account = useActiveAccount("claude");
-	return claudeUsageView({
-		u5,
-		u24,
-		working,
-		nowSec,
-		account,
-		collector,
-		language: currentLang(),
-	});
-}
+/** The usage reports a provider's surfaces are drawn from. */
+export type ProviderUsageReports = Pick<
+	UsageViewInput,
+	"u5" | "u24" | "nowSec" | "collector"
+>;
 
-/** The active Codex account's usage view, shared by the badge popover and
+/** A provider's active account's usage view, shared by the badge popover and
  *  the settings detail. */
-export function useCodexUsageView(
-	u5: UsageRecentReport,
-	u24: UsageRecentReport | null,
-	nowSec: number,
+export function useProviderUsageView(
+	provider: UsageRefreshProvider,
+	reports: ProviderUsageReports,
 ): ProviderUsageView {
-	const working = useWorkingAgentCount("codex");
-	const account = useActiveAccount("codex");
-	return codexUsageView({
-		u5,
-		u24,
+	const working = useWorkingAgentCount(provider);
+	const account = useActiveAccount(provider);
+	return usageSurface(provider).view({
+		...reports,
 		working,
-		nowSec,
-		credentialId: account?.id,
+		account,
+		language: currentLang(),
 	});
 }
 

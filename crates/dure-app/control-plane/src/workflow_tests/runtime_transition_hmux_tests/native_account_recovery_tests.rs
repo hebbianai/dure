@@ -616,7 +616,7 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
              account \"account-a\" (organization \"workspace-account-a\") to account \
              \"account-b\" (organization \"workspace-account-b\"); continue where you left \
              off. {}",
-            agent_recovery::NATIVE_MOVE_ENDED
+            agent_recovery::ACCOUNT_MOVE_ENDED
         )
     );
 
@@ -908,7 +908,7 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
              this conversation from account \"account-a\" (organization \
              \"workspace-account-a\") to account \"account-b\" (organization \
              \"workspace-account-b\"); continue where you left off. {}",
-            agent_recovery::NATIVE_MOVE_ENDED
+            agent_recovery::ACCOUNT_MOVE_ENDED
         )
     );
     agent_runtime_close_apply::apply(

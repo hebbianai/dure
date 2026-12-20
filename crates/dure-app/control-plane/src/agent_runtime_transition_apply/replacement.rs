@@ -43,7 +43,7 @@ pub(super) async fn admit_replacement(
     super::release_unused_handoffs(state, Some(&current.intent.source.agent_id)).await;
     let (AgentRuntimeTransitionEffectAuthorizationV1::Authorized(successor)
     | AgentRuntimeTransitionEffectAuthorizationV1::Replayed(successor)) = authorization;
-    Ok(AdmissionOutcome::Transition(Box::new(successor)))
+    Ok(AdmissionOutcome::Transition(Box::new(successor), None))
 }
 
 pub(super) async fn corrected_successor_intent(

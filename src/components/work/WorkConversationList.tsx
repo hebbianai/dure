@@ -1,0 +1,133 @@
+import { Bot, Paperclip } from "lucide-react";
+import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
+import { SidebarScrollArea } from "@/components/ui/scroll-area";
+import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { t } from "@/lib/i18n";
+import { dayLabel } from "@/lib/team/teamTime";
+import { clockTime, daysBefore } from "@/lib/ui/moment";
+import { cn } from "@/lib/utils";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+
+/** The new Work screen's list (#2651): one row for each agent the person
+ * works with, what waits for them first. */
+export function WorkConversationList({ className }: { className?: string }) {
+	const list = useWorkConversations();
+	const all = useWorkConversationStore((state) => state.all);
+	const showAll = useWorkConversationStore((state) => state.showAll);
+	const select = useWorkConversationStore((state) => state.select);
+	// Times say "Yesterday" from midnight on.
+	useLocalDayTick();
+	const rows = all ? list.rows : list.rows.slice(0, list.shown);
+	return (
+		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
+			<SectionHeaderRow as="h2" className="shrink-0" label={t("work.title")} />
+			{list.rows.length === 0 ? (
+				<p className="px-3 py-2 text-meta text-muted-foreground">{t("work.list.empty")}</p>
+			) : (
+				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pb-3">
+					<ul className="flex flex-col gap-px px-1.5">
+						{rows.map((row) => (
+							<li key={row.key}>
+								<WorkConversationRow
+									row={row}
+									selected={row.key === list.selected?.key}
+									onSelect={() => select(row.key)}
+								/>
+							</li>
+						))}
+					</ul>
+					{!all && list.shown < list.rows.length && (
+						<button
+							type="button"
+							className="mx-1.5 mt-1 rounded-md px-2 py-1 text-left text-meta text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground"
+							onClick={showAll}
+						>
+							{t("work.conversations.showAll", { count: list.rows.length })}
+						</button>
+					)}
+				</SidebarScrollArea>
+			)}
+		</div>
+	);
+}
+
+/** The newest words, "You: …" when they are the person's own. */
+function rowWords(row: WorkRow): string | undefined {
+	const newest = row.direct?.newest;
+	if (!newest) return undefined;
+	const mine = row.direct?.with.some((each) => each.kind === "person" && each.principal === newest.author);
+	return mine ? t("work.conversations.yours", { text: newest.text }) : newest.text;
+}
+
+/** Today's time, else the day. */
+function rowTime(atMs: number, nowMs: number): string {
+	return daysBefore(atMs, nowMs) === 0 ? clockTime(atMs) : dayLabel(atMs, nowMs);
+}
+
+function WorkConversationRow({
+	row,
+	selected,
+	onSelect,
+}: {
+	row: WorkRow;
+	selected: boolean;
+	onSelect(): void;
+}) {
+	const name = useRowName(row);
+	const activity = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
+	const words = rowWords(row);
+	const files = row.direct?.newest.files ?? 0;
+	return (
+		<button
+			type="button"
+			aria-current={selected || undefined}
+			className={cn(
+				"flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left",
+				selected ? "bg-glass-tint-selected" : "hover:bg-glass-tint-hover",
+			)}
+			onClick={onSelect}
+		>
+			{row.agent ? (
+				<AgentActivityGlyph
+					size={14}
+					provider={row.agent.app.provider}
+					activity={activity}
+					className="h-4 items-center"
+				/>
+			) : (
+				<Bot aria-hidden="true" className="mt-px size-3.5 shrink-0 text-muted-foreground" />
+			)}
+			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+				<span className="flex min-w-0 items-center gap-1.5">
+					<span className={cn("min-w-0 flex-1 truncate text-xs", row.waits ? "font-medium text-foreground" : "text-foreground/90")}>
+						{name}
+					</span>
+					{files > 0 && (
+						<Paperclip
+							aria-label={t("work.conversations.files", { count: files })}
+							className="size-3 shrink-0 text-muted-foreground"
+						/>
+					)}
+					{row.atMs !== undefined && (
+						<time className="shrink-0 text-meta text-muted-foreground tabular-nums">
+							{rowTime(row.atMs, Date.now())}
+						</time>
+					)}
+				</span>
+				{words && (
+					<span
+						className={cn(
+							"min-w-0 text-meta [overflow-wrap:anywhere]",
+							row.waits ? "line-clamp-2 text-foreground/90" : "truncate text-muted-foreground",
+						)}
+					>
+						{words}
+					</span>
+				)}
+			</span>
+		</button>
+	);
+}

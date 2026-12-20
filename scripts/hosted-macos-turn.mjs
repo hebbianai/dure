@@ -4,10 +4,11 @@
 // scarcest; scripts/lib/hosted-macos-line.mjs says who gets them next, and why.
 //
 // `check` lets main and release work start at once and sends every other run to
-// its line. `wait` runs only for the run at the front of a line, because the
-// workflow queues the others without a runner: a waiting job holds one of the
-// jobs the account may run at once (#1379). So the number of waiting runs changes
-// neither the runners nor the API requests this takes.
+// its line. A merge queue entry gets a line of its own only while the release
+// asks for runners first (#2866). `wait` runs only for the run at the front of a
+// line, because the workflow queues the others without a runner: a waiting job
+// holds one of the jobs the account may run at once (#1379). So the number of
+// waiting runs changes neither the runners nor the API requests this takes.
 //
 // The wait can only delay checks. It never fails them: it ends after a limit, and
 // the hosted macOS jobs then start.
@@ -16,7 +17,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { formatDuration, latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { repositoryHasLabel } from "./lib/github-labels.mjs";
-import { decideTurn, lastMove, releaseNeed } from "./lib/hosted-macos-line.mjs";
+import { decideQueueTurn, decideTurn, lastMove, releaseAsksFirst, releaseNeed } from "./lib/hosted-macos-line.mjs";
 import { MERGE_QUEUE_BRANCH_PREFIX } from "./lib/main-merge-queue.mjs";
 import { isReleaseTag } from "./lib/public-release-contract.mjs";
 
@@ -38,8 +39,8 @@ const TURN_WORKFLOW = ".github/workflows/hosted-macos-turn.yml";
 // main, on what its merge queue is about to put there (#1598), and on the
 // release's exact tag. Everything else waits its turn:
 // pull requests, dispatches on other branches (such as the checks the
-// Dependabot jobs start), manual installer builds and measurements such as the
-// release build rehearsal, also when they run on main.
+// Dependabot jobs start) and manual builds such as the installer's or a QA
+// control plane, also when they run on main.
 const MAIN_AND_RELEASE_WORK = Object.freeze({
   [RELEASE_WORKFLOW]: (refName) => refName === "main",
   [PUBLIC_WORKFLOW]: (refName) =>
@@ -55,6 +56,9 @@ export const SWITCH_LABEL = "ci: macos line off";
 // fronts of both still start one at a time.
 export const LINES = Object.freeze({ ordinary: "line", overflow: "line-2" });
 export const LINE_LIMIT = 80;
+// A merge queue entry that lets a release go first waits in a line of its own,
+// named after its run (#2866).
+export const QUEUE_LINE_PREFIX = "release-first-";
 export const RECHECK_MS = 2 * 60_000;
 // Every workflow run of the repository shares GITHUB_TOKEN's hourly API budget
 // (5,000 requests here). Below this many, a check reads nothing and leaves the
@@ -92,12 +96,7 @@ export function lineFor({ api, repository }) {
   return waiting >= LINE_LIMIT ? LINES.overflow : LINES.ordinary;
 }
 
-/**
- * The part of decideTurn's state that GitHub knows; throws when it can't be read.
- * The switch is not part of it: waitForTurn reads that first and by itself, so
- * that it works while the rest can't be read.
- */
-export function readState({ api, repository, runId, switchedOff = false }) {
+function reader({ api, repository }) {
   const remaining = api("rate_limit")?.resources?.core?.remaining;
   if (!Number.isFinite(remaining)) throw new Error("the API budget is unreadable");
   if (remaining < API_RESERVE) throw new Error(`only ${remaining} API requests remain this hour`);
@@ -107,12 +106,36 @@ export function readState({ api, repository, runId, switchedOff = false }) {
     return runs;
   };
   const withJobs = (run) => ({ run, jobs: latestRunJobs(api, repository, run.id) });
+  return { listRuns, withJobs };
+}
 
-  // Dispatches first: a release that still has to get its runners decides alone.
+// The main and release dispatches, and the release that runs or is next.
+// Releases run one at a time: one behind another asks for nothing until that ends.
+function readDispatches({ listRuns }) {
   const dispatches = listRuns(`event=workflow_dispatch&per_page=${RUNS_PER_EVENT}`).filter(isPriorityRun);
   const releases = dispatches.filter((run) => run.path === RELEASE_WORKFLOW && UNFINISHED_RUN_STATUSES.has(run.status));
-  // Releases run one at a time: one behind another asks for nothing until that ends.
-  const unfinished = releases.find((run) => STARTED_RUN_STATUSES.has(run.status)) ?? releases[0];
+  return { dispatches, unfinished: releases.find((run) => STARTED_RUN_STATUSES.has(run.status)) ?? releases[0] };
+}
+
+/**
+ * The unfinished release with its jobs, or null, for decideQueueTurn; throws
+ * when it can't be read.
+ */
+export function readRelease({ api, repository }) {
+  const read = reader({ api, repository });
+  const { unfinished } = readDispatches(read);
+  return { release: unfinished ? read.withJobs(unfinished) : null };
+}
+
+/**
+ * The part of decideTurn's state that GitHub knows; throws when it can't be read.
+ * The switch is not part of it: waitForTurn reads that first and by itself, so
+ * that it works while the rest can't be read.
+ */
+export function readState({ api, repository, runId, switchedOff = false }) {
+  const { listRuns, withJobs } = reader({ api, repository });
+  // Dispatches first: a release that still has to get its runners decides alone.
+  const { dispatches, unfinished } = readDispatches({ listRuns });
   // The rule before yields to a release whatever its jobs do, so it doesn't read them.
   if (unfinished && switchedOff) return { release: { run: unfinished, jobs: [] } };
   const release = unfinished ? withJobs(unfinished) : null;
@@ -138,13 +161,21 @@ const describe = ({ run, reason }) =>
   run ? `${run.name} run ${run.id} (${run.event} on ${run.head_branch}) ${reason}` : reason;
 
 /**
- * Asks decideTurn until the run at the front may start, with `readSwitch()` for
- * whether the rule is switched off and `read(switchedOff)` for what else GitHub
- * knows. `askedAt` is when the run joined the line. Resolves with why it starts,
- * the time since it asked and the last reason of each run it waited for; it never
- * rejects.
+ * Asks `decide` (decideTurn, or decideQueueTurn for a merge queue entry) until
+ * the run may start, with `readSwitch()` for whether the rule is switched off and
+ * `read(switchedOff)` for what else GitHub knows. `askedAt` is when the run
+ * asked. Resolves with why it starts, the time since it asked and the last
+ * reason of each run it waited for; it never rejects.
  */
-export async function waitForTurn({ readSwitch, read, askedAt, now = Date.now, sleep = delay, log = console.log }) {
+export async function waitForTurn({
+  readSwitch,
+  read,
+  askedAt,
+  decide = decideTurn,
+  now = Date.now,
+  sleep = delay,
+  log = console.log,
+}) {
   const frontSince = now();
   const heldBy = new Map();
   let problemSince = null;
@@ -154,11 +185,11 @@ export async function waitForTurn({ readSwitch, read, askedAt, now = Date.now, s
     let decision;
     try {
       switchedOff = readSwitch();
-      decision = decideTurn({ ...times, switchedOff, ...read(switchedOff) });
+      decision = decide({ ...times, switchedOff, ...read(switchedOff) });
       problemSince = null;
     } catch (error) {
       problemSince ??= times.now;
-      decision = decideTurn({ ...times, switchedOff, problem: messageOf(error), problemSince });
+      decision = decide({ ...times, switchedOff, problem: messageOf(error), problemSince });
     }
     if (decision.start) return { because: decision.because, waitedMs: now() - askedAt, heldBy: [...heldBy.values()] };
     if (decision.run) heldBy.set(decision.run.id, decision);
@@ -172,6 +203,8 @@ const ENDED_BY_LIMIT = Object.freeze({
   stalled: "Stopped waiting: neither main nor its merge queue has moved for a long time.",
   stuck: "Stopped waiting: the run that had its turn before has waited for a runner for a long time.",
   unreadable: "Stopped waiting: GitHub could not be read for a long time.",
+  release: "Stopped letting the release go first: it has had the longest time allowed.",
+  unread: "Did not wait for the release: GitHub could not be read.",
 });
 
 /** The warning for a wait that a limit ended, or null. */
@@ -204,7 +237,25 @@ const MODES = Object.freeze({
       return;
     }
     if (isMainOrReleaseWork({ event, workflow, refName })) {
-      console.log(`This ${event} run of ${workflow} on ${refName} is main or release work, so its hosted macOS jobs never wait.`);
+      if (event !== "merge_group") {
+        console.log(`This ${event} run of ${workflow} on ${refName} is main or release work, so its hosted macOS jobs never wait.`);
+        return;
+      }
+      let needed;
+      try {
+        const { release } = readRelease({ api: gitHubApi, repository });
+        needed = release && releaseAsksFirst(release);
+      } catch (error) {
+        console.log(`GitHub is unreadable, so this merge queue run starts its hosted macOS jobs now: ${messageOf(error)}`);
+        return;
+      }
+      if (!needed) {
+        console.log("No release asks for hosted macOS runners, so this merge queue run starts its hosted macOS jobs now.");
+        return;
+      }
+      console.log(`The release ${needed}, so this merge queue run lets it have the hosted macOS runners first.`);
+      // A line of its own: the entries of the merge queue don't wait for each other.
+      appendFileSync(process.env.GITHUB_OUTPUT, `line=${QUEUE_LINE_PREFIX}${process.env.GITHUB_RUN_ID || Date.now()}\nasked-at=${Date.now()}\n`);
       return;
     }
     let line = LINES.ordinary;
@@ -217,13 +268,16 @@ const MODES = Object.freeze({
     appendFileSync(process.env.GITHUB_OUTPUT, `line=${line}\nasked-at=${Date.now()}\n`);
   },
 
-  async wait({ repository }) {
+  async wait({ repository, event, refName, workflow }) {
     const askedAt = Number(process.env.ASKED_AT || Number.NaN);
     if (!Number.isFinite(askedAt)) throw new Error("ASKED_AT must be the time the first job reported");
+    const queueEntry = event === "merge_group" && isMainOrReleaseWork({ event, workflow, refName });
     const result = await waitForTurn({
       readSwitch: () => isSwitchedOff({ api: gitHubApi, repository }),
-      read: (switchedOff) =>
-        readState({ api: gitHubApi, repository, runId: process.env.GITHUB_RUN_ID, switchedOff }),
+      read: queueEntry
+        ? () => readRelease({ api: gitHubApi, repository })
+        : (switchedOff) => readState({ api: gitHubApi, repository, runId: process.env.GITHUB_RUN_ID, switchedOff }),
+      decide: queueEntry ? decideQueueTurn : decideTurn,
       askedAt,
     });
     const summary = turnSummary(result);

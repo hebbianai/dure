@@ -83,7 +83,7 @@ export function draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification,
   const notice =
     verification === "full"
       ? "Full release regression completed."
-      : "Full regression is DEFERRED for this emergency 0.2.x beta; no full-suite success is claimed. Focused and packaged checks do not certify every provider, platform or previously reported incident.";
+      : "Beta: this version had the short check every Beta version gets: the repository checks of its commit, signing, notarization and the packaged start. The full regression comes before a version reaches Stable, and no full-suite success is claimed for this one.";
   const platforms = linux
     ? "macOS Apple Silicon and Linux (x86_64, arm64)"
     : "macOS Apple Silicon";

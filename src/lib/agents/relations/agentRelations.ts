@@ -7,8 +7,9 @@
 // children, and nodes nest to any depth. Every fact is kept with its source;
 // one of them is the agent's display manager, unless a person put the agent
 // at the top level. Missing facts never exclude anyone: an agent with no
-// usable fact is a root. The module imports no store, i18n or React, so the
-// phone's build can share it.
+// usable fact is a root, and a manager outside the list is named so that
+// its client can list it (`unlistedManagers`). The module imports no store,
+// i18n or React, so the phone's build can share it.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 
@@ -55,6 +56,11 @@ export interface AgentRelations {
 	managedBy(agentId: string): readonly string[];
 	/** The agents with no display manager, in start order. */
 	readonly roots: readonly string[];
+	/** The agents outside the nodes that some node's highest-priority fact
+	 * names as its manager, each once, in the order first named: the node
+	 * stands under it once it is a node too. A shell is never one, nor the
+	 * manager of a node a person put at the top level. */
+	readonly unlistedManagers: readonly string[];
 	/** Its display managers, outermost first; empty for a root. With
 	 * `below`, only the managers under that agent when it is one of them, so
 	 * a list nested under an agent names the path from there. */
@@ -90,10 +96,11 @@ function rank(edge: AgentRelationEdge): number {
 }
 
 /** The forest over `nodes`, given in start order. A fact naming the agent
- * itself or an agent outside `nodes` is unusable and ignored; repeated nodes
- * count once. `topLevel` names the agents a person put at the top level:
- * their facts stay listed, but none is their display manager. Builds in
- * O(n + edges), with no recursion, so depth is unbounded. */
+ * itself or an agent outside `nodes` is unusable and ignored, though the
+ * second kind names an unlisted manager; repeated nodes count once.
+ * `topLevel` names the agents a person put at the top level: their facts
+ * stay listed, but none is their display manager. Builds in O(n + edges),
+ * with no recursion, so depth is unbounded. */
 export function buildAgentRelations(
 	nodes: readonly string[],
 	edges: readonly AgentRelationEdge[],
@@ -103,12 +110,19 @@ export function buildAgentRelations(
 	for (const id of nodes) if (!order.has(id)) order.set(id, order.size);
 
 	const facts = new Map<string, AgentRelationEdge[]>();
+	/** Each node's highest-priority fact naming an agent outside `nodes`. */
+	const outside = new Map<string, AgentRelationEdge>();
 	for (const edge of edges) {
-		if (
-			edge.child === edge.manager ||
-			!order.has(edge.child) ||
-			!order.has(edge.manager)
-		) {
+		if (edge.child === edge.manager || !order.has(edge.child)) continue;
+		if (!order.has(edge.manager)) {
+			const best = outside.get(edge.child);
+			// A shell outside the nodes is gone; nobody can list it.
+			if (
+				edge.source !== "run_parent_shell" &&
+				(!best || rank(edge) < rank(best))
+			) {
+				outside.set(edge.child, edge);
+			}
 			continue;
 		}
 		const known = facts.get(edge.child);
@@ -127,8 +141,16 @@ export function buildAgentRelations(
 		manager.set(child, known[0].manager);
 		if (known[0].source === "person_chosen") chosen.add(child);
 	}
-	for (const id of topLevel) manager.delete(id);
+	const top = new Set(topLevel);
+	for (const id of top) manager.delete(id);
 	breakCycles(order, manager, chosen);
+
+	const unlistedManagers = new Set<string>();
+	for (const [child, edge] of outside) {
+		const shown = facts.get(child)?.[0];
+		if (top.has(child) || (shown && rank(shown) <= rank(edge))) continue;
+		unlistedManagers.add(edge.manager);
+	}
 
 	const managed = new Map<string, string[]>();
 	const roots: string[] = [];
@@ -148,6 +170,7 @@ export function buildAgentRelations(
 		managersOf: (agentId) => facts.get(agentId) ?? NONE,
 		managedBy: (agentId) => managed.get(agentId) ?? NONE,
 		roots,
+		unlistedManagers: [...unlistedManagers],
 		chain(agentId, below) {
 			const chain: string[] = [];
 			for (

@@ -2,9 +2,13 @@ import { createRoot } from "react-dom/client";
 import { useState } from "react";
 import { DockviewReact, type DockviewApi } from "dockview-react";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
-import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
+import {
+	AgentLaunchSelectionSurfaceControls,
+	useAgentLaunchSelectionOwner,
+} from "@/components/agents/AgentLaunchSelectionControls";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFrame";
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
@@ -12,7 +16,6 @@ import { SelectField, SelectOption } from "@/components/ui/select-field";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
-import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
@@ -35,6 +38,13 @@ const evidence = (window.__PANE_TOOLBAR_FIXTURE__ = {
 	switches: 0,
 } as Window["__PANE_TOOLBAR_FIXTURE__"]);
 const agent = managedAgentFixture();
+const project = {
+	id: agent.projectId,
+	name: "repo",
+	path: "/repo",
+	kind: "local" as const,
+	isRepo: true,
+};
 const account = {
 	id: "toolbar-account",
 	provider: "codex" as const,
@@ -47,20 +57,6 @@ useStore.setState({
 		...useStore.getState().uiPrefs,
 		interfaceMode: "pro",
 		hiddenToolbarControls: ["launch-permissions"],
-	},
-});
-useDiffBadges.setState({
-	badges: {
-		[agent.id]: {
-			added: 20,
-			deleted: 4,
-			binary: 0,
-			files: 5,
-			committed: { added: 12, deleted: 1, binary: 0, files: 2 },
-			worktree: { added: 8, deleted: 3, binary: 0, files: 3 },
-			ahead: 1,
-			behind: 10,
-		},
 	},
 });
 const catalogSource = {
@@ -104,6 +100,15 @@ function ToolbarPane() {
 	const [chat, setChat] = useState(false);
 	const launch = useLaunch("fixture-toolbar");
 	const presentation = useAgentLaunchControlsPresentation(launch);
+	// The pane owns its pills, as a terminal pane does.
+	const pills = useAgentLaunchSelectionOwner({
+		provider: "codex",
+		runtime: "terminal",
+		launch,
+		busy: false,
+		catalog: codexModelCatalog,
+		catalogSource,
+	});
 	return (
 		<div className="h-full bg-surface-pane" data-toolbar-fixture-pane>
 			<AgentPanelToolbarFrame agent={agent} hmux presentFork={noop}>
@@ -122,14 +127,13 @@ function ToolbarPane() {
 					onCopyToHost={noop}
 					onManageAccounts={noop}
 				/>
-				<AgentLaunchSelectionControls
-					provider="codex"
-					launch={launch}
-					busy={false}
-					catalog={codexModelCatalog}
-					catalogSource={catalogSource}
-					presentation={presentation}
-				/>
+				{pills && (
+					<AgentLaunchSelectionSurfaceControls
+						surface={pills}
+						busy={false}
+						presentation={presentation}
+					/>
+				)}
 				<AgentRuntimeProfileSwitch
 					target={chat ? "terminal" : "chat"}
 					onSwitch={async () => {
@@ -137,7 +141,7 @@ function ToolbarPane() {
 						evidence.switches += 1;
 					}}
 				/>
-				<AgentPanelWindowActions agent={agent} showDiff />
+				<AgentPanelWindowActions agent={agent} project={project} />
 			</AgentPanelToolbarFrame>
 		</div>
 	);
@@ -210,12 +214,18 @@ const chatSession: AgentChatSessionView = {
 
 function ChatPane() {
 	const launch = useLaunch("fixture-chat", "skip_permissions");
+	// The pane owns the pills its composer shows (#2718).
+	const { launchSelection: pills } = useChatLaunchSelectionOwner(chatSession, {
+		agentId: chatSession.draftIdentity.agentId,
+		launch,
+		catalogSource,
+		busy: false,
+	});
 	return (
 		<div className="h-full" data-chat-fixture-pane>
 			<AgentChatSurface
 				session={chatSession}
-				launchSelection={launch}
-				catalogSource={catalogSource}
+				launchSelection={pills}
 				typography={{ fontSize: 13, lineHeight: 1.5 }}
 			/>
 		</div>

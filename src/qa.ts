@@ -66,8 +66,7 @@ export function installQa() {
     import("@/lib/files/fileViewerPane"),
     import("@/lib/workspace/dock/standaloneShellTerminal"),
     import("@/lib/workspace/dock/terminalOpen"),
-    import("@/lib/scm/status/diffBadgesStore"),
-  ]).then(([store, dock, dockRegistry, fileViewerPane, standaloneShellTerminal, terminalOpen, diffBadges]) => {
+  ]).then(([store, dock, dockRegistry, fileViewerPane, standaloneShellTerminal, terminalOpen]) => {
     // 리브랜딩 전 QA 하네스의 임시 호환 alias. 새 자동화는 Dure 이름만 쓴다.
     // dock.ts no longer re-exports its former barrel names; recompose the
     // harness namespace from the defining modules so __DURE_DOCK__ keeps the
@@ -77,7 +76,6 @@ export function installQa() {
       window,
       store.useStore,
       { ...dock, ...dockRegistry, ...fileViewerPane, ...standaloneShellTerminal, ...terminalOpen },
-      diffBadges.useDiffBadges,
     );
   });
 

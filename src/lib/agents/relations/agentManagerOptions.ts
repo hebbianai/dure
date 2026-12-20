@@ -1,6 +1,7 @@
 // Who a person can put agents under, read from the relation forest: the
 // other agents of their project that can hold the link (on the backend that
-// runs them, or, for agents no backend runs, another such agent), never one
+// runs them, or, for agents no backend runs, another such agent; for a
+// server's agents also this computer's in the same repository), never one
 // below any of them. Likely managers come first, and each candidate carries
 // what tells it apart from the others. The backend that runs them checks and
 // records the choice (agentManagerChoiceState.ts). The module imports no
@@ -38,18 +39,24 @@ export interface AgentManagerCandidates<A> {
 	readonly likely: readonly A[];
 	/** Every other candidate, in start order. */
 	readonly rest: readonly A[];
+	/** For Agents a server runs, this computer's agents in their repository,
+	 * likely ones first. Being put under one only changes where an Agent is
+	 * listed. */
+	readonly here: readonly A[];
 }
 
 /** The Agents they can be put under: the others in their one project that
  * `backendOf` puts on their one backend (or on none, as they are), except
- * those below any of them, which would close a cycle. Agents of different
- * projects or backends have none. */
+ * those below any of them, which would close a cycle; and for a server's, this
+ * computer's agents in the copies `repositoryOf` counts as one repository.
+ * Agents of different projects or backends have none. */
 export function agentManagerCandidates<A extends CandidateAgent>(
 	agentIds: readonly string[],
 	agents: readonly A[],
 	relations: AgentRelations,
 	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
 	backendOf: (agent: A) => string | undefined = () => undefined,
+	repositoryOf: (projectId: string) => string = (projectId) => projectId,
 ): AgentManagerCandidates<A> {
 	const asked = new Set(agentIds);
 	const moving = agents.filter((agent) => asked.has(agent.id));
@@ -61,8 +68,11 @@ export function agentManagerCandidates<A extends CandidateAgent>(
 	);
 	const likely: A[] = [];
 	const rest: A[] = [];
+	const here: { likely: A[]; rest: A[] } = { likely: [], rest: [] };
 	if (places.size === 1) {
 		const [place] = places;
+		const server = backendOf(moving[0]) ?? "local";
+		const repository = repositoryOf(moving[0].projectId);
 		// The forest has no cycles; an agent below two moving ones is one
 		// visit.
 		const below = new Set(moving.map((agent) => agent.id));
@@ -75,16 +85,22 @@ export function agentManagerCandidates<A extends CandidateAgent>(
 			}
 		}
 		for (const agent of agents) {
-			if (
-				JSON.stringify([agent.projectId, backendOf(agent)]) !== place ||
-				below.has(agent.id)
-			) {
-				continue;
-			}
+			if (below.has(agent.id)) continue;
+			const backend = backendOf(agent);
+			const offered =
+				JSON.stringify([agent.projectId, backend]) === place
+					? { likely, rest }
+					: server !== "local" &&
+							backend === "local" &&
+							repositoryOf(agent.projectId) === repository
+						? here
+						: undefined;
+			if (!offered) continue;
 			const manages = relations.managedBy(agent.id).length > 0;
-			(manages || displayStates[agent.id] === "working" ? likely : rest).push(
-				agent,
-			);
+			(manages || displayStates[agent.id] === "working"
+				? offered.likely
+				: offered.rest
+			).push(agent);
 		}
 	}
 	return {
@@ -96,6 +112,7 @@ export function agentManagerCandidates<A extends CandidateAgent>(
 		overridden: moving.some((agent) => overridesRunParent(agent.managerChoice)),
 		likely,
 		rest,
+		here: [...here.likely, ...here.rest],
 	};
 }
 
