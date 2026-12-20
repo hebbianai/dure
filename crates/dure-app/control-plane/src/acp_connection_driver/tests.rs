@@ -1,6 +1,9 @@
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, sleep, timeout};
 
 use super::relay::{AcpRelay, OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
@@ -355,9 +358,36 @@ while IFS= read -r line; do
 done
 "#;
 
-async fn connect(endpoint: &Path) -> (JsonRpcSocketClient, JsonRpcSocketIncoming) {
+/// The driver's socket goes only in a folder only its owner can open.
+fn private_root() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
+fn driver(endpoint: &Path, executable: &Path, log: &Path) -> JoinHandle<Result<(), Error>> {
+    tokio::spawn(super::run_from_arguments(
+        [
+            "--endpoint".into(),
+            endpoint.as_os_str().to_owned(),
+            "--".into(),
+            executable.as_os_str().to_owned(),
+            log.as_os_str().to_owned(),
+        ]
+        .into_iter(),
+    ))
+}
+
+async fn connect(
+    endpoint: &Path,
+    driver: &mut JoinHandle<Result<(), Error>>,
+) -> (JsonRpcSocketClient, JsonRpcSocketIncoming) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
+        if driver.is_finished() {
+            panic!("the ACP driver ended: {:?}", driver.await);
+        }
         match JsonRpcSocketClient::connect(endpoint).await {
             Ok(connection) => return connection,
             Err(_) if Instant::now() < deadline => sleep(Duration::from_millis(20)).await,
@@ -374,27 +404,35 @@ fn logged(log: &Path) -> Vec<Value> {
         .collect()
 }
 
+#[tokio::test]
+async fn the_driver_refuses_a_socket_others_can_reach() {
+    let root = private_root();
+    std::fs::set_permissions(root.path(), Permissions::from_mode(0o755)).unwrap();
+    let executable = root.path().join("agent");
+    crate::fixture_executable::write_fixture_executable(&executable, AGENT);
+    let ended = driver(
+        &root.path().join("driver.sock"),
+        &executable,
+        &root.path().join("agent.log"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ended.unwrap_err().to_string(), "socket_parent_unsafe");
+    assert!(!root.path().join("agent.log").exists());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_connection_answers_the_agent_and_gets_the_first_ones_prompt_answer() {
-    let root = tempfile::tempdir().unwrap();
+    let root = private_root();
     let executable = root.path().join("agent");
     crate::fixture_executable::write_fixture_executable(&executable, AGENT);
     let log = root.path().join("agent.log");
     let endpoint = root.path().join("driver.sock");
-    let driver = tokio::spawn(super::run_from_arguments(
-        [
-            "--endpoint".into(),
-            endpoint.clone().into_os_string(),
-            "--".into(),
-            executable.into_os_string(),
-            log.clone().into_os_string(),
-        ]
-        .into_iter(),
-    ));
+    let mut driver = driver(&endpoint, &executable, &log);
     let initialize = json!({"protocolVersion": 1, "clientCapabilities": {}});
     let ask = json!({"sessionId": "s", "prompt": [{"type": "text", "text": "ASK"}], "clientMessageId": "m2"});
 
-    let (first, mut first_incoming) = connect(&endpoint).await;
+    let (first, mut first_incoming) = connect(&endpoint, &mut driver).await;
     assert_eq!(
         first
             .request("initialize", initialize.clone())
@@ -439,7 +477,7 @@ async fn a_second_connection_answers_the_agent_and_gets_the_first_ones_prompt_an
     first.disconnect();
     assert!(asking.await.unwrap().is_err());
 
-    let (second, _second_incoming) = connect(&endpoint).await;
+    let (second, _second_incoming) = connect(&endpoint, &mut driver).await;
     assert_eq!(
         second.request("initialize", initialize).await.unwrap(),
         json!({"protocolVersion": 1})
