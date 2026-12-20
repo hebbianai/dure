@@ -2029,6 +2029,7 @@ async fn replace_with_chat_runtime_resuming(
             target_execution_profile: current.execution_profile.clone(),
             provider_conversation_ref: conversation,
             replaced_at_ms: 30,
+            target_provider_id: None,
         })
         .await
         .unwrap();

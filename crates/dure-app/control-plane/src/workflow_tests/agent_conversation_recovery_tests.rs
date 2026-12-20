@@ -39,6 +39,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for DeterministicCod
                     target_execution_profile: binding.execution_profile.clone(),
                     provider_conversation_ref: binding.provider_conversation_ref.clone(),
                     replaced_at_ms: binding.updated_at_ms + 1,
+                    target_provider_id: None,
                 })
                 .await
                 .map_err(|_| CountingStructuredRuntime::unavailable())
@@ -346,6 +347,7 @@ async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effe
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -441,6 +443,7 @@ impl RelaunchingRuntime {
                 target_execution_profile: binding.execution_profile.clone(),
                 provider_conversation_ref: binding.provider_conversation_ref.clone(),
                 replaced_at_ms: binding.updated_at_ms + 1,
+                target_provider_id: None,
             })
             .await
             .map_err(|_| CountingStructuredRuntime::unavailable())?;
@@ -1098,6 +1101,7 @@ async fn stop_terminal_for_chat(
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();

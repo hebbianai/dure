@@ -508,6 +508,7 @@ async fn a_terminal_agent_with_an_old_conversation_is_never_on_chat_while_it_cha
             requested_at_ms: at_ms,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();

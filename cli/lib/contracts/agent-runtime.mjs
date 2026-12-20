@@ -394,6 +394,7 @@ export function agentRuntimeTransitionBody({
   shareConversations = false,
   targetExecutionProfile,
   targetLaunchSelection,
+  targetProviderId,
 }) {
   return {
     schemaVersion: 1,
@@ -405,6 +406,7 @@ export function agentRuntimeTransitionBody({
     ...(onlyIfEnded ? { onlyIfEnded } : {}),
     ...(shareConversations ? { shareConversations } : {}),
     ...(targetExecutionProfile === undefined ? {} : { targetExecutionProfile }),
+    ...(targetProviderId === undefined ? {} : { targetProviderId }),
     ...(targetLaunchSelection === undefined
       ? {}
       : { targetLaunchSelection: runtimeLaunchSelectionBody(targetLaunchSelection) }),

@@ -26,7 +26,7 @@ pub(super) async fn drive_prepared(
                     None => state
                         .credential_profiles
                         .prepare_for_launch(
-                            &transition.intent.source.provider_id,
+                            transition.intent.target_provider_id(),
                             &transition.intent.target_execution_profile,
                         )
                         .await
@@ -61,7 +61,7 @@ pub(super) async fn drive_prepared(
                         state
                             .credential_profiles
                             .prepare_for_launch(
-                                &transition.intent.source.provider_id,
+                                transition.intent.target_provider_id(),
                                 &transition.intent.target_execution_profile,
                             )
                             .await

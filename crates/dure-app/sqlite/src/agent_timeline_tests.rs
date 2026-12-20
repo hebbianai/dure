@@ -850,6 +850,7 @@ async fn a_replacement_keeps_the_answer_its_cut_turn_had_streamed() {
             target_execution_profile: interaction_binding().execution_profile,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: 130,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -939,6 +940,7 @@ async fn pending_snapshots_converge_and_runtime_replacement_fences_stale_answers
         target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
         provider_conversation_ref: Some("conversation-1".into()),
         replaced_at_ms: 140,
+        target_provider_id: None,
     };
     let replacement = store
         .replace_agent_interaction_runtime(&replacement_request)
@@ -1084,6 +1086,7 @@ async fn a_request_never_changes_under_its_id() {
             target_execution_profile: interaction_binding().execution_profile,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: 140,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2251,6 +2254,7 @@ async fn runtime_replacement_marks_only_prepared_pending_answers_uncertain() {
             target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: 140,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2618,6 +2622,7 @@ async fn runtime_replacement_converges_open_turns_with_a_terminal_row() {
         target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
         provider_conversation_ref: Some("conversation-1".into()),
         replaced_at_ms: 140,
+        target_provider_id: None,
     };
     store
         .replace_agent_interaction_runtime(&replacement_request)
@@ -2697,6 +2702,7 @@ async fn runtime_replacement_leaves_finished_turns_alone() {
             target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: 140,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2793,4 +2799,114 @@ async fn bindings_page_in_order_and_the_newest_finished_turn_is_found_behind_lat
     assert_eq!(written(epoch, Item("nothing")).await, None);
     let older = AgentTimelineEpochV1::new("timeline-before").unwrap();
     assert_eq!(written(&older, Sequence(sequence)).await, None);
+}
+
+/// A move to another provider (#2857) goes on in the conversation the person
+/// reads: the epoch stays and the new provider's rows follow the old ones,
+/// also where both providers keyed an item alike, as Claude's and Codex's
+/// item IDs then differ only by their prefixes. The new conversation has no
+/// history of its own, so it is complete and nothing is seeded after the old
+/// rows, even when the old provider's history was still incomplete. A
+/// retried replacement adds nothing.
+#[tokio::test]
+async fn a_move_to_another_provider_keeps_the_conversation_and_both_providers_rows() {
+    let temp_dir = TempDir::new().unwrap();
+    let mut source = interaction_binding();
+    source.provider_id = ProviderIdV1::new("claude").unwrap();
+    source.history_complete = false;
+    let store =
+        provision_with_binding(&temp_dir.path().join("domain.sqlite"), source.clone()).await;
+    let answer = |item_id: &str, markdown: &str| AgentTimelineMutationV1::Append {
+        item: AgentTimelineItemDraftV1 {
+            item_id: AgentTimelineItemIdV1::new(item_id).unwrap(),
+            turn_id: None,
+            client_message_id: None,
+            provider_message_id: None,
+            body: AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                markdown: markdown.into(),
+            },
+            created_at_ms: 125,
+        },
+    };
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![answer("claude-item-same", "on Claude")],
+        ))
+        .await
+        .unwrap();
+
+    let codex = ProviderIdV1::new("codex").unwrap();
+    let replacement = AgentRuntimeReplacementV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: source.interaction_session_id.clone(),
+        expected_binding_revision: 1,
+        source: runtime(1),
+        source_execution_profile: source.execution_profile.clone(),
+        target: runtime(2),
+        target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        provider_conversation_ref: None,
+        replaced_at_ms: 140,
+        target_provider_id: Some(codex.clone()),
+    };
+    let moved = store
+        .replace_agent_interaction_runtime(&replacement)
+        .await
+        .unwrap();
+    assert_eq!(moved.provider_id, codex);
+    assert_eq!(moved.provider_conversation_ref, None);
+    assert_eq!(moved.timeline_epoch, source.timeline_epoch);
+    assert!(moved.history_complete);
+    assert_eq!(
+        store
+            .replace_agent_interaction_runtime(&replacement)
+            .await
+            .unwrap(),
+        moved
+    );
+
+    let mut on_codex = provider_event(1, vec![answer("codex-item-same", "on Codex")]);
+    on_codex.event.runtime = runtime(2);
+    store.apply_agent_provider_event(&on_codex).await.unwrap();
+    let page = tail(&store).await;
+    let answers: Vec<_> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Message { markdown, .. } => Some(markdown.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, ["on Claude", "on Codex"]);
+    assert_eq!(page.binding, moved);
+}
+
+/// A replacement that names another provider starts that provider's own
+/// conversation: it can't name one to resume.
+#[tokio::test]
+async fn a_move_to_another_provider_never_resumes_a_named_conversation() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+    let source = interaction_binding();
+    let error = store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: source.interaction_session_id.clone(),
+            expected_binding_revision: 1,
+            source: runtime(1),
+            source_execution_profile: source.execution_profile.clone(),
+            target: runtime(2),
+            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            provider_conversation_ref: Some("conversation-1".into()),
+            replaced_at_ms: 140,
+            target_provider_id: Some(ProviderIdV1::new("codex").unwrap()),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, DomainStoreErrorV1::InvalidRecord { .. }),
+        "{error:?}"
+    );
+    assert_eq!(tail(&store).await.binding, source);
 }

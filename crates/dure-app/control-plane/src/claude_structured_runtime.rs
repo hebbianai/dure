@@ -765,6 +765,7 @@ where
             target_execution_profile: binding.execution_profile.clone(),
             provider_conversation_ref: binding.provider_conversation_ref.clone(),
             replaced_at_ms,
+            target_provider_id: None,
         };
         let replaced = self
             .conversation_service
@@ -1754,8 +1755,11 @@ where
         if current != *binding {
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
+        // A Chat on another provider (#2857) takes no Query here: the
+        // source retires as it does for a Terminal target.
         let allowed_target = if transition.intent.target_interaction_profile
             == AgentInteractionProfileV1::StructuredProtocol
+            && !transition.intent.moves_provider()
         {
             let mut target = binding.clone();
             target.runtime = replacement_runtime_for_operation(
@@ -2200,6 +2204,7 @@ where
             target_execution_profile: request.execution_profile.clone(),
             provider_conversation_ref: request.provider_conversation_ref.clone(),
             replaced_at_ms,
+            target_provider_id: None,
         };
         let replaced = self
             .conversation_service
@@ -2360,6 +2365,7 @@ where
             target_execution_profile: request.execution_profile.clone(),
             provider_conversation_ref: request.provider_conversation_ref.clone(),
             replaced_at_ms,
+            target_provider_id: None,
         };
         let replaced = self
             .conversation_service

@@ -949,6 +949,7 @@ async fn native_account_switch_moves_a_signed_out_agent_uses_real_hmux() {
         share_conversations: false,
         target_execution_profile: Some(accounts[1].execution_profile()),
         target_launch_selection: None,
+        target_provider_id: None,
     };
     state_reporter::report(
         &hmux,
@@ -1809,6 +1810,7 @@ async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     state_reporter::report_conversation(
         &hmux,
@@ -1908,6 +1910,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     state_reporter::report_conversation(
         &hmux,
@@ -1961,6 +1964,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     let refused = agent_runtime_transition_apply::apply(
         &state,

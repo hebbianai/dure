@@ -16,6 +16,7 @@ async fn unchanged_request_replay_cannot_retarget_after_credential_or_profile_ch
             share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
+            target_provider_id: None,
         };
         let original = agent_runtime_transition_apply::apply(&state, "unchanged", body.clone())
             .await
@@ -150,6 +151,7 @@ async fn commit_intervening_selection(
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
+        target_provider_id: None,
     };
     state
         .store
@@ -188,6 +190,7 @@ async fn commit_intervening_selection(
                 target_execution_profile: execution,
                 provider_conversation_ref: binding.provider_conversation_ref.clone(),
                 replaced_at_ms: 30,
+                target_provider_id: None,
             })
             .await
             .unwrap();

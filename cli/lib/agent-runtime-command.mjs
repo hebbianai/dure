@@ -31,7 +31,7 @@ export const RUNTIME_HELP = `Usage:
   dure runtime switch <agent-id> chat|terminal [--backend ID] [--json]
     [--idempotency-key KEY] [--deadline-ms MS] [--expected-revision N]
     [--expected-operation-id ID] [--only-if-ended] [--share-conversations]
-    [--account ACCOUNT_ID|default [--credential-generation ID]]
+    [--account ACCOUNT_ID|default [--credential-generation ID] [--provider PROVIDER]]
   dure runtime hibernate <agent-id> --expected-revision N [--wake-after-stop] [--backend ID] [--json]
   dure runtime wake <agent-id> --operation-id ID --expected-revision N
     [--conversation-id ID] [--backend ID] [--json] [--idempotency-key KEY] [--deadline-ms MS]
@@ -76,6 +76,14 @@ account requires its exact --credential-generation; default requires none.
 Both account selections require --expected-revision. A local Terminal switch
 whose provider exits as it starts is saved but not running; it reports
 agent_runtime_target_exited with the dure runs resume command that restarts it.
+--provider moves a Chat agent to another provider's Chat, now Claude to Codex,
+on the account --account names there. It stays the same agent and goes on in a
+new conversation, told what was done so far; the earlier one stays readable.
+Its permission mode stays, or the nearest stricter one that provider has; the
+model and effort are that provider's own. Only work on a personal login moves,
+whoever asks: work never goes from a company login to a personal one or to
+another company, and providers name a company differently, so Dure can't tell
+that two of them are the same company.
 Use dure runs switch-account <name-or-id> --account ACCOUNT to preview a
 same-conversation switch and obtain the revision-fenced command, including for
 an Agent without a Run record. recovery get PROVIDER lists registered accounts
@@ -95,6 +103,8 @@ After response loss, inspect with get before taking another action. Reusing
 
 /** The backend refuses a switch whose source still runs when asked to. */
 const ONLY_IF_ENDED_CAPABILITY = "agent_runtime.transition.only_if_ended.v1";
+/** The backend moves an agent to another provider (#2857). */
+const PROVIDER_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.v1";
 /** The backend starts a hibernated runtime again once its stop is recorded. */
 const WAKE_AFTER_STOP_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.v1";
 
@@ -169,6 +179,8 @@ export async function collectAgentRuntimeCommand({
   operationId,
   conversationId,
   account,
+  // Another provider the agent goes on with, on `account`.
+  provider,
   shareConversations = false,
   // Whether the caller asked `refuseSharingByAgent` already.
   agreementChecked = false, environment, loadRegistry,
@@ -214,6 +226,7 @@ export async function collectAgentRuntimeCommand({
       (action !== "switch" || !isDureDomainIdV1(expectedOperationId) ||
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) ||
     (account !== undefined && !accountSwitch) ||
+    (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
     (wakeAfterStop && action !== "hibernate") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
@@ -244,6 +257,7 @@ export async function collectAgentRuntimeCommand({
         requestId,
         operation,
         requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : []),
+          ...(provider === undefined ? [] : [PROVIDER_MOVE_CAPABILITY]),
           ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : [])],
         body: action === "switch"
           ? agentRuntimeTransitionBody({
@@ -254,6 +268,7 @@ export async function collectAgentRuntimeCommand({
               onlyIfEnded,
               shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
+              ...(provider === undefined ? {} : { targetProviderId: provider }),
             })
           : idleBody ?? lifecycleBody ?? (idle ? { schemaVersion: 1 } : { schemaVersion: 1, agentId }),
       },
@@ -268,7 +283,8 @@ export async function collectAgentRuntimeCommand({
         result.receipt.selectionRevision !== expectedRevision + 1
       )) || (accountSwitch && (
         result.receipt.authority?.interactionProfile !== PROFILES[target] ||
-        !sameAgentExecutionProfile(result.receipt.executionProfile, targetExecutionProfile)
+        !sameAgentExecutionProfile(result.receipt.executionProfile, targetExecutionProfile) ||
+        (provider !== undefined && result.receipt.providerId !== provider)
       )) || (idleConfigure && (result.policyRevision !== expectedRevision + 1 ||
         result.configuration !== (idleBody.policy.mode === "enabled" ? "enabled" : "disabled") ||
         result.afterMs !== (idleBody.policy.afterMs ?? null)))) {
