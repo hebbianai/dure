@@ -782,7 +782,8 @@ impl TerminalReplay {
     /// beside the work it left, as when the end arrives in order: what a
     /// standing prompt's answer lets go on is that work
     /// (`read_where_the_program_decides`), and with no prompt standing the
-    /// provider rests beside it, its prompt ready, instead of working on.
+    /// provider rests beside it, its prompt ready, instead of working on,
+    /// unless a later end still settles.
     fn follow_overtaken_turn_end(
         &mut self,
         report: &AgentStateReportObservation,
@@ -798,6 +799,10 @@ impl TerminalReplay {
         }
         if self.provider_prompt.is_open() {
             self.provider_prompt.turn_ended_beside_work();
+            return Ok(None);
+        }
+        // A later end that still settles says what is left once it does.
+        if self.pending_turn_completion.is_some() {
             return Ok(None);
         }
         let works_its_turn = self.running_agent().is_some_and(|state| {
