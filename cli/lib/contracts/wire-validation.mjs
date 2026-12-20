@@ -37,15 +37,13 @@ function rejectedCharacter(character, multiline, rejectC1) {
   return codePoint === DEL || (rejectC1 && codePoint > DEL && codePoint <= C1_LAST);
 }
 
-/** Where in `value` the first control character is that boundedText refuses
- * under the same options, or -1. */
-export function controlCharacterIndex(value, { multiline = false, rejectC1 = false } = {}) {
-  let index = 0;
+/** The first control character in `value` that boundedText refuses under the
+ * same options, or undefined. */
+export function firstControlCharacter(value, { multiline = false, rejectC1 = false } = {}) {
   for (const character of value) {
-    if (rejectedCharacter(character, multiline, rejectC1)) return index;
-    index += character.length;
+    if (rejectedCharacter(character, multiline, rejectC1)) return character;
   }
-  return -1;
+  return undefined;
 }
 
 /**
@@ -60,5 +58,5 @@ export function boundedText(
 ) {
   if (typeof value !== "string" || value.length === 0) return false;
   if (TEXT_SIZE[unit](value) > maximum) return false;
-  return controlCharacterIndex(value, { multiline, rejectC1 }) === -1;
+  return firstControlCharacter(value, { multiline, rejectC1 }) === undefined;
 }

@@ -1,6 +1,6 @@
 // What the prompt of a new Run may hold, and what `dure run` says about one
 // that can't be sent. The backend refuses a longer prompt too.
-import { boundedText, controlCharacterIndex } from "./contracts/wire-validation.mjs";
+import { boundedText, firstControlCharacter } from "./contracts/wire-validation.mjs";
 
 export const MAX_RUN_PROMPT_BYTES = 16 * 1024;
 const PROMPT_CHARACTERS = Object.freeze({ multiline: true, rejectC1: true });
@@ -37,14 +37,13 @@ export function runPromptRefusal(prompt) {
       details: { promptBytes, maxPromptBytes: MAX_RUN_PROMPT_BYTES },
     };
   }
-  const index = controlCharacterIndex(prompt, PROMPT_CHARACTERS);
-  const character = `U+${prompt.charCodeAt(index).toString(16).toUpperCase().padStart(4, "0")}`;
-  const line = prompt.slice(0, index).split("\n").length;
+  const codePoint = firstControlCharacter(prompt, PROMPT_CHARACTERS).codePointAt(0);
+  const character = `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
   return {
     disposition: "terminal",
     reasonCode: "prompt_control_character",
-    message: `The prompt has the control character ${character} in line ${grouped(line)}. ` +
-      "Nothing was started. Remove it: only tabs and LF line breaks can be in a prompt.",
-    details: { character, line },
+    message: `The prompt has the control character ${character}. Nothing was started. ` +
+      "Remove it: only tabs and LF line breaks can be in a prompt.",
+    details: { character },
   };
 }

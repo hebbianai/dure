@@ -1189,20 +1189,20 @@ describe("agent spawn query contract", () => {
       }
     });
 
-    it("is refused by its control character, which the report names with its line", async () => {
-      for (const [sent, character, line] of [
-        ["one\ntwo\u0000", "U+0000", 2],
-        ["one\r\ntwo", "U+000D", 1],
-        ["😀\n\n\u0085", "U+0085", 3],
+    it("is refused by its control character, which the report names", async () => {
+      for (const [sent, character] of [
+        ["one\ntwo\u0000", "U+0000"],
+        ["one\r\ntwo", "U+000D"],
+        ["😀\u0085", "U+0085"],
       ]) {
         const { calls, report } = await send(requests.preview, sent);
         expect(calls).toEqual([]);
         expect(report.error).toMatchObject({
           code: "agent_spawn_request_invalid",
           reasonCode: "prompt_control_character",
-          details: { character, line },
+          details: { character },
         });
-        expect(formatAgentSpawnQuery(report)).toContain(`the control character ${character} in line ${line}.`);
+        expect(formatAgentSpawnQuery(report)).toContain(`The prompt has the control character ${character}.`);
       }
     });
 
