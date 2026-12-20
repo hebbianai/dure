@@ -176,10 +176,9 @@ work gets them first: the Release workflow on `main`, and the public checks on
 `main`, on an entry of its merge queue or on a release tag. Every other run with
 a job on a hosted macOS runner (the macOS supply of the Windows installer and
 of the Linux packages, a dispatch on another branch such as the checks the
-Dependabot jobs start, the release build rehearsal, a control-plane build for
-macOS QA, and a pull request that runs
-its macOS checks itself, such as one with the label `ci: macos`) first waits for its [hosted macOS
-turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
+Dependabot jobs start, a control-plane build for macOS QA, and a pull request
+that runs its macOS checks itself, such as one with the label `ci: macos`)
+first waits for its [hosted macOS turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
 oldest first. Only the run at the front uses a runner to wait, because the
 number of jobs the account may run at once is limited. It starts its macOS jobs
 when no release still has to get the runners for its builds, when neither `main`

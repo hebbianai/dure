@@ -110,9 +110,10 @@ host in `scripts/lib/disk-space.mjs`): the VM is discarded after the job and
 shares its volume with no other build. A `macos-15` VM has about 46 GiB free.
 That is below the 60 GiB floor and the 50 GiB full-build reservation used on a
 shared build host, but well above what the release build uses.
-After uploading the signed files, the build job removes the outputs it left in
-its own release checkout (`git clean -ffdx` in `source/`, about 8 GiB), even when
-an earlier step failed. It does not touch the runner-owned Cargo target
+On the signing host, after uploading the signed files, the build job removes
+the outputs it left in its own release checkout (`git clean -ffdx` in `source/`,
+about 8 GiB), even when an earlier step failed. A hosted VM is discarded with
+them, after its [compiled dependencies](#compiled-dependencies) are saved. It does not touch the runner-owned Cargo target
 generations under `_hebbian-ci-targets-v1` or anything else outside that checkout.
 A cleanup failure only warns; it never fails a build that already uploaded its
 signed files.
@@ -607,26 +608,25 @@ directly; it uploads unsigned packages as run artifacts for 14 days:
 gh workflow run linux-desktop.yml --repo hebbianai/dure --ref main
 ```
 
-## Rehearse the release build
+## Compiled dependencies
 
-On a hosted runner, the signed macOS build is most of a release: about 55 of
-its 70 minutes are nine sequential release Cargo builds (#836). To measure a
-build change before it enters the release path, dispatch the
-[release build rehearsal](../../.github/workflows/release-build-rehearsal.yml).
-It runs the release's toolchain setup and build command without signing or
-any secret, and builds three times from clean outputs, one job after another:
-- `source_ref` without a compile cache;
-- `cache_ref` (for example the previous release's source) with an empty
-  sccache compile cache, which it keeps as a run artifact;
-- `source_ref` again, starting from that artifact.
+On a hosted runner the signed macOS build is most of a release, and most of
+that build is compiling Rust (#836, #2866). The macOS build, the Linux supply
+and each Linux package therefore start from the third-party crates the last
+release compiled with the same dependencies, through the pinned
+`Swatinem/rust-cache` action under keys that begin with `v0-release`. The key
+leaves version numbers out, so a release compiles only Dure's own crates again;
+a change to a lockfile, a manifest's dependencies or a toolchain compiles what
+changed and keeps a new copy.
 
-It is a measurement, not release work. Each build first waits its hosted macOS
-turn, so main CI and releases go first, also between builds. Its summary
-compares the times and cache hits. It fails if the two builds of `source_ref`
-staged different bytes, because a cache may only save time:
+Only a release whose source is `main` itself saves a copy, and only when it
+built without one under its exact key. Pull requests, the merge queue, other
+branches and a release of another source only read it. The signing host keeps
+no copy. To start from nothing, delete the copies and dispatch again:
 
 ```sh
-gh workflow run release-build-rehearsal.yml --repo hebbianai/dure --ref main -f cache_ref=<previous release source>
+gh cache list --repo hebbianai/dure --key v0-release
+gh cache delete --repo hebbianai/dure <key>
 ```
 
 ## Homebrew cask

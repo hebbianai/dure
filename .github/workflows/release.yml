@@ -432,6 +432,24 @@ jobs:
       - name: Install the Ghostty VT proof toolchain
         if: runner.environment == 'github-hosted'
         run: rustup toolchain install 1.85.0 --profile minimal
+      # The third-party crates the last release compiled, for the app and
+      # every helper it carries (#2866). The key ignores version numbers, so
+      # a release compiles only its own crates again; a dependency change
+      # compiles what changed and keeps a new copy. A fresh hosted VM needs
+      # it; the signing host keeps none. Only a release of main itself saves
+      # one, never a pull request, the merge queue or another branch.
+      - name: Restore the compiled dependencies
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v0-release
+          shared-key: macos-app
+          workspaces: |
+            source/hmux -> target
+            source/crates/dure-app -> target
+            source/src-tauri -> target
+          cache-bin: false
+          save-if: ${{ contains(fromJSON('["main", "refs/heads/main"]'), needs.source.outputs.source_ref) }}
       # Tauri's beforeBuildCommand and the push gates call `pnpm` directly; a
       # hosted VM has no global pnpm, only Corepack.
       - name: Enable the pinned package manager
@@ -564,9 +582,11 @@ jobs:
           retention-days: 90
       # The signed files are uploaded from runner temp above. Remove the about
       # 8 GiB of Cargo targets, staged runtimes, dependencies and bundles this
-      # job left in its own release checkout, and nothing outside it.
+      # job left in its own release checkout on the signing host, and nothing
+      # outside it. A hosted VM is discarded after the job, and the compiled
+      # dependencies are saved from its Cargo targets after this last step.
       - name: Remove this job's build outputs
-        if: always()
+        if: always() && runner.environment != 'github-hosted'
         # The signed assets are already uploaded; a cleanup failure must not
         # fail the build after its version tag exists.
         continue-on-error: true
@@ -586,7 +606,7 @@ jobs:
   # They build from the same version-only tag commit on GitHub-hosted runners
   # that receive no credentials; the macOS jobs above are unchanged either way.
   linux-packages:
-    needs: version
+    needs: [source, version]
     if: always() && !cancelled() && needs.version.result == 'success' && vars.DURE_RELEASE_LINUX == 'true'
     permissions:
       contents: read
@@ -596,6 +616,8 @@ jobs:
       tauri-config: src-tauri/tauri.beta.conf.json
       artifact-prefix: linux-packages-${{ needs.version.outputs.tag }}
       telemetry: true
+      # As the macOS build: only a release of main itself keeps them.
+      save-cache: ${{ contains(fromJSON('["main", "refs/heads/main"]'), needs.source.outputs.source_ref) }}
 
   # Only this protected job and the macOS build receive the updater key. It
   # builds nothing: it signs the hosted packages, checks every signature against

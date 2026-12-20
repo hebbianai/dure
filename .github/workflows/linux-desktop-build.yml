@@ -27,6 +27,11 @@ on:
         required: false
         default: false
         type: boolean
+      save-cache:
+        description: Keep this build's compiled dependencies for later builds; only a release of main does
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -57,6 +62,19 @@ jobs:
         run: |
           rustup show active-toolchain
           rustup toolchain install 1.85.0 --profile minimal
+      # The third-party crates the last release compiled for these Linux
+      # helpers (#2866). The key ignores version numbers; only a release of
+      # main saves a copy, which every other build only reads.
+      - name: Restore the compiled dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v0-release
+          shared-key: linux-supply
+          workspaces: |
+            hmux -> target
+            crates/dure-app -> target
+          cache-bin: false
+          save-if: ${{ inputs.save-cache && github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -114,6 +132,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.97.1
+      # As in the supply job, for the CLI and the app of this architecture.
+      - name: Restore the compiled dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v0-release
+          shared-key: linux-package
+          workspaces: |
+            crates/dure-app -> target
+            src-tauri -> target
+          cache-bin: false
+          save-if: ${{ inputs.save-cache && github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version

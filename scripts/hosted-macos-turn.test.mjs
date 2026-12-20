@@ -85,14 +85,14 @@ describe("main and release work", () => {
     expect(work("pull_request", PUBLIC, queueBranch(1574))).toBe(false);
   });
 
-  it("leaves everything else to wait its turn, measurements and manual builds on main too", () => {
+  it("leaves everything else to wait its turn, manual builds on main too", () => {
     expect(work("pull_request", PUBLIC, "1108/merge")).toBe(false);
     // The checks the Dependabot jobs start on a Dependabot branch are pull request work.
     expect(work("workflow_dispatch", PUBLIC, "dependabot/cargo/hmux/cargo-3b7c4cc83d")).toBe(false);
     expect(work("workflow_dispatch", PUBLIC, "agent/roadmap-836")).toBe(false);
     expect(work("workflow_dispatch", PUBLIC, "v0.2")).toBe(false);
     expect(work("workflow_dispatch", RELEASE, "agent/roadmap-836")).toBe(false);
-    expect(work("workflow_dispatch", ".github/workflows/release-build-rehearsal.yml", "main")).toBe(false);
+    expect(work("workflow_dispatch", ".github/workflows/control-plane-macos-artifact.yml", "main")).toBe(false);
     expect(work("workflow_dispatch", ".github/workflows/windows-desktop.yml", "main")).toBe(false);
     expect(work("schedule", PUBLIC, "main")).toBe(false);
   });
@@ -492,7 +492,6 @@ describe("hosted macOS turn wiring", () => {
       "public-repository.yml hmux",
       "public-repository.yml mobile-rust",
       "public-repository.yml shared-protocol",
-      "release-build-rehearsal-build.yml build",
       "release-launch-check.yml launch",
       "windows-desktop.yml supply",
     ]);
@@ -620,11 +619,11 @@ describe("hosted macOS turn wiring", () => {
     });
 
     it("sends other work to the line with the time it asked, also when its labels are unreadable", () => {
-      // The rehearsal on main is not main or release work.
+      // A QA build dispatched on main is not main or release work.
       const before = Date.now();
-      const rehearsal = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF_NAME: "main", GITHUB_WORKFLOW_REF: caller("release-build-rehearsal.yml") };
+      const qaBuild = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF_NAME: "main", GITHUB_WORKFLOW_REF: caller("control-plane-macos-artifact.yml") };
       const request = { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF_NAME: "7/merge", GITHUB_WORKFLOW_REF: caller("public-repository.yml"), PULL_REQUEST: "7" };
-      for (const environment of [rehearsal, request]) {
+      for (const environment of [qaBuild, request]) {
         const result = start(["check"], environment);
         expect(result.status, result.stderr).toBe(0);
         const since = Number(result.output.match(/^line=line\nasked-at=(\d+)\n$/)?.[1]);

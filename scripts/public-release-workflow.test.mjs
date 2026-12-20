@@ -29,6 +29,10 @@ const isCertificatePresenceCheck = (step) =>
   JSON.stringify(step.env) === JSON.stringify({ CERTIFICATE_CONFIGURED: CERTIFICATE_PRESENCE });
 const isCertificateImport = (step) =>
   step.name === "Import the signing certificate into a job keychain";
+// Only a release whose source is main itself keeps compiled dependencies.
+const RELEASE_OF_MAIN =
+  "${{ contains(fromJSON('[\"main\", \"refs/heads/main\"]'), needs.source.outputs.source_ref) }}";
+const RUST_CACHE = "Swatinem/rust-cache@";
 const STORAGE_ADMISSION = `node scripts/run-with-build-storage.mjs --wait-minutes ${RELEASE_HOST_WAIT_MINUTES} full -- true`;
 
 function runStep(run, env = {}) {
@@ -416,8 +420,10 @@ test("keeps the selection and signed assets for the promotion and recovery windo
 test("the build removes only its own release checkout outputs after uploading", () => {
   const steps = workflow.jobs.build.steps;
   const cleanup = steps.at(-1);
+  // On a hosted VM nothing is left behind, and the compiled dependencies are
+  // saved from its Cargo targets after this step.
   expect(cleanup).toMatchObject({
-    if: "always()",
+    if: "always() && runner.environment != 'github-hosted'",
     "continue-on-error": true,
     "working-directory": "${{ github.workspace }}",
     env: { RELEASE_SHA: "${{ needs.version.outputs.release_sha }}" },
@@ -775,13 +781,14 @@ const evaluateIf = (expression, needs, vars = {}) =>
 
 test("Linux packages stay off until the repository variable switches them on", () => {
   const packages = workflow.jobs["linux-packages"];
-  expect(packages.needs).toBe("version");
+  expect(packages.needs).toEqual(["source", "version"]);
   expect(packages.uses).toBe("./.github/workflows/linux-desktop-build.yml");
   expect(packages.with).toEqual({
     ref: "${{ needs.version.outputs.release_sha }}",
     "tauri-config": "src-tauri/tauri.beta.conf.json",
     "artifact-prefix": "linux-packages-${{ needs.version.outputs.tag }}",
     telemetry: true,
+    "save-cache": RELEASE_OF_MAIN,
   });
   expect(packages.permissions).toEqual({ contents: "read" });
   const version = { result: "success" };
@@ -793,6 +800,49 @@ test("Linux packages stay off until the repository variable switches them on", (
   for (const name of ["source", "candidate", "verification", "host-preflight", "version", "build"]) {
     const needs = [workflow.jobs[name].needs ?? []].flat();
     expect(needs.some((need) => need.startsWith("linux-")), name).toBe(false);
+  }
+});
+
+test("compiled dependencies come from a cache that only a release of main saves", () => {
+  const steps = workflow.jobs.build.steps;
+  const cache = steps.find((step) => step.uses?.startsWith(RUST_CACHE));
+  expect(cache).toMatchObject({ name: "Restore the compiled dependencies", if: HOSTED_ONLY });
+  expect(cache.with).toEqual({
+    "prefix-key": "v0-release",
+    "shared-key": "macos-app",
+    workspaces: "source/hmux -> target\nsource/crates/dure-app -> target\nsource/src-tauri -> target\n",
+    "cache-bin": false,
+    "save-if": RELEASE_OF_MAIN,
+  });
+  // Its key covers the Cargo home and every toolchain the build uses, so it
+  // comes after all three are set up, and before the build that reads it.
+  const index = steps.indexOf(cache);
+  for (const setup of ["Isolate Cargo home", "Install the Ghostty VT proof toolchain"])
+    expect(index, setup).toBeGreaterThan(steps.findIndex((step) => step.name === setup));
+  expect(index).toBeGreaterThan(steps.findIndex((step) => step.uses?.startsWith("dtolnay/rust-toolchain@")));
+  expect(index).toBeLessThan(steps.findIndex((step) => step.name === "Build signed and notarized beta"));
+  expect(steps.filter((step) => /cache/i.test(step.uses ?? ""))).toEqual([cache]);
+  expect(JSON.stringify(cache)).not.toContain("secrets.");
+  // The Linux builds keep theirs the same way, under keys of their own.
+  expect(linuxWorkflow.on.workflow_call.inputs["save-cache"]).toMatchObject({ default: false, type: "boolean" });
+  const sharedKeys = [cache.with["shared-key"]];
+  for (const [name, job] of Object.entries(linuxWorkflow.jobs)) {
+    const rust = job.steps.filter((step) => step.uses?.startsWith(RUST_CACHE));
+    expect(rust, name).toHaveLength(1);
+    expect(rust[0].with, name).toMatchObject({
+      "prefix-key": "v0-release",
+      "cache-bin": false,
+      "save-if": "${{ inputs.save-cache && github.ref == 'refs/heads/main' }}",
+    });
+    sharedKeys.push(rust[0].with["shared-key"]);
+  }
+  expect(new Set(sharedKeys).size).toBe(sharedKeys.length);
+  // No other workflow asks for a copy to be kept, or writes under these keys.
+  for (const file of fs.readdirSync(".github/workflows")) {
+    if (file === "release.yml" || file === "linux-desktop-build.yml") continue;
+    const text = fs.readFileSync(path.join(".github/workflows", file), "utf8");
+    expect(text, file).not.toContain("save-cache");
+    expect(text, file).not.toContain("v0-release");
   }
 });
 
