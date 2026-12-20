@@ -32,7 +32,6 @@ describe("a Session and workspace typed as dure ls shows them", () => {
 
   it("refuses a beginning that fits several, naming each whole, as --json carries the message too", async () => {
     const { error } = await wholeSessionPair({ sessionId: "970661", workspaceId: "970661", list: census([run, twin]) });
-    expect(error.code).toBe("session_selector_ambiguous");
     expect(error.message.split("\n")).toEqual([
       "2 Sessions match 970661 --workspace 970661. Retry with one of them:",
       `  ${run.sessionId} --workspace ${run.workspaceId}`,

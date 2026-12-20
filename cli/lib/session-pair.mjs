@@ -18,9 +18,9 @@ export async function sessionCensus(keep, { backend = null, collect } = {}) {
     keep, collect);
 }
 
+// Each command refuses with its own code for a target that is not unique.
 function ambiguous(count, typed, lines) {
-  return { error: { code: "session_selector_ambiguous",
-    message: [`${count} match ${typed}. Retry with one of them:`, ...lines].join("\n") } };
+  return { error: { message: [`${count} match ${typed}. Retry with one of them:`, ...lines].join("\n") } };
 }
 
 /** The whole Session and workspace IDs that `sessionId` and `workspaceId`
