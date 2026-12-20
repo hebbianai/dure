@@ -3,6 +3,7 @@ use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandFuture, AgentProviderCommands,
 };
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
+use crate::agent_inbox::Hearing;
 use dure_app::{
     AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalWriter,
     AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentStartTurnIntentV1,
@@ -860,6 +861,30 @@ async fn hub_message(
     assert_eq!(receipt["receipt"]["state"], "accepted", "{receipt}");
 }
 
+/// A channel message that mentions the agent `id`, heard as the personal
+/// workspace's route hands it to the inbox (#2651): the person's own, or
+/// another agent's.
+async fn mention(state: &Arc<ServiceState>, id: &str, hearing: Hearing) {
+    let session = AgentInteractionSessionIdV1::new(format!("conversation-{id}")).unwrap();
+    let conversations = &state.agent_conversations;
+    let binding = conversations.binding(&session).await.unwrap().unwrap();
+    let inbox = crate::agent_inbox::AgentInbox::Conversation(binding.clone());
+    let message = crate::agent_inbox::InboxMessage {
+        ids: crate::agent_inbox::InboxMessageIds {
+            interaction_id: "message.team-mention.goal".into(),
+            input_id: "team-mention-goal".into(),
+        },
+        title: "The user wrote to you in #notes".into(),
+        markdown: "Write it to the other folder instead.".into(),
+        from: None,
+        hearing,
+        chat_notice: false,
+    };
+    inbox.deliver(state, message).await.unwrap();
+    let started = conversations.start_queued_turn(&binding).await.unwrap();
+    assert!(started.is_some());
+}
+
 /// An agent's or a scheduled run's message to the agent `id`, as the
 /// backend's inbox gives it (`agent_inbox`): Dure's input, which starts the
 /// next turn.
@@ -887,7 +912,13 @@ async fn the_backends_hub_carries_the_mark_it_is_given_to_the_goal_rule() {
     // person's message the hub marks, the same request with no mark, or an
     // agent's or a scheduled run's message through the backend's inbox.
     for cause in ["decline", "pause"] {
-        for (message, lifted) in [("phone", true), ("unmarked", false), ("inbox", false)] {
+        for (message, lifted) in [
+            ("phone", true),
+            ("unmarked", false),
+            ("inbox", false),
+            ("persons-mention", true),
+            ("agents-mention", false),
+        ] {
             let (_root, state, _) = goal_fixture(None, false).await;
             put(&state, "goal-b", 0, "active").await;
             match cause {
@@ -903,6 +934,8 @@ async fn the_backends_hub_carries_the_mark_it_is_given_to_the_goal_rule() {
                     hub_message(&state, "goal-b", person).await;
                 }
                 "unmarked" => hub_message(&state, "goal-b", None).await,
+                "persons-mention" => mention(&state, "goal-b", Hearing::PersonsTurn).await,
+                "agents-mention" => mention(&state, "goal-b", Hearing::OwnTurn).await,
                 _ => inbox_message(&state, "goal-b").await,
             }
             let revision = kept["revision"].as_u64().unwrap();

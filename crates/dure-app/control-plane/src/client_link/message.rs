@@ -168,7 +168,7 @@ pub(crate) fn frame_child_result(
 
 /// Appends `text` to `body` quoted line by line, without what could steer
 /// a terminal or hide text.
-fn quote(body: &mut String, text: &str) {
+pub(crate) fn quote(body: &mut String, text: &str) {
     for line in plain(text).split('\n') {
         body.push('>');
         if !line.is_empty() {

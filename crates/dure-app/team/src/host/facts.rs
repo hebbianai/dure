@@ -192,9 +192,15 @@ pub trait HostFacts: PolicyFacts + Membership {
 
     fn delivery(&self, id: &DeliveryId) -> Option<Delivery>;
 
-    /// The oldest deliveries still waiting to be sent to `home`, at most
-    /// `limit`.
-    fn pending_deliveries(&self, home: &HomeId, limit: usize) -> Vec<Delivery>;
+    /// The oldest deliveries still waiting to be sent to `home`, made after
+    /// `after` when it names one, at most `limit`: a reader that can't take
+    /// up some of them now goes on past them.
+    fn pending_deliveries(
+        &self,
+        home: &HomeId,
+        after: Option<&DeliveryId>,
+        limit: usize,
+    ) -> Vec<Delivery>;
 
     /// How many deliveries wait to be sent to `agent`, counted up to
     /// `limit`.

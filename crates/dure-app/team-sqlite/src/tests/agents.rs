@@ -68,7 +68,7 @@ async fn register(both: &mut Both, person: &PrincipalId, name: &str) -> Principa
 
 /// What both say of the agents and their deliveries.
 async fn agree(both: &Both, agents: &[(&PrincipalId, &str)]) -> Vec<Delivery> {
-    let pending = HostFacts::pending_deliveries(&both.memory, &home(), 10);
+    let pending = HostFacts::pending_deliveries(&both.memory, &home(), None, 10);
     for (principal, name) in agents {
         let (principal, name) = ((*principal).clone(), agent(name));
         let expected = (
@@ -94,11 +94,23 @@ async fn agree(both: &Both, agents: &[(&PrincipalId, &str)]) -> Vec<Delivery> {
         .map(|it| HostFacts::delivery(&both.memory, &it.id))
         .collect();
     let ids: Vec<_> = pending.iter().map(|it| it.id.clone()).collect();
+    // A reader goes on past the first: both give what was made after it.
+    let first = ids.first().cloned();
+    let past_first = HostFacts::pending_deliveries(&both.memory, &home(), first.as_ref(), 10);
+    assert_eq!(past_first, pending.get(1..).unwrap_or_default());
     let seen = look(&both.store, move |facts| {
         let each: Vec<Option<Delivery>> = ids.iter().map(|id| facts.delivery(id)).collect();
-        (facts.pending_deliveries(&home(), 10), each)
+        let past_first = facts.pending_deliveries(&home(), first.as_ref(), 10);
+        (
+            facts.pending_deliveries(&home(), None, 10),
+            each,
+            past_first,
+        )
     });
-    assert_eq!(seen.await.expect("looked"), (pending.clone(), each));
+    assert_eq!(
+        seen.await.expect("looked"),
+        (pending.clone(), each, past_first)
+    );
     pending
 }
 

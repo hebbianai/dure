@@ -54,14 +54,14 @@ impl<'a> HomeRecords<'a> {
         self.found(found, None).unwrap_or_else(idle)
     }
 
-    /// The agents whose turn runs or is claimed, by name, at most `limit`:
-    /// whatever waits at this home waits for one of them.
-    pub fn busy(&self, limit: usize) -> Vec<AgentRef> {
+    /// The agents whose turn runs or is claimed, by name, after `after`
+    /// when it names one, at most `limit`: whatever waits at this home waits
+    /// for one of them.
+    pub fn busy(&self, after: Option<&AgentRef>, limit: usize) -> Vec<AgentRef> {
         let read = |row: &Row<'_>| token(row, "agent");
-        self.found(
-            sql::BUSY.many(self.connection, [bound(limit)], read),
-            Vec::new(),
-        )
+        // No name is empty: every one sorts after "".
+        let values = params![after.map_or("", AgentRef::as_str), bound(limit)];
+        self.found(sql::BUSY.many(self.connection, values, read), Vec::new())
     }
 
     /// What waits for the agent's turn to end, oldest first, at most
