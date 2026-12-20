@@ -87,6 +87,15 @@ describe("parseFilePresentation", () => {
 			expect(at(reveal)).toBeUndefined();
 	});
 
+	it("keeps a file that is shown only, and nothing else in its place", () => {
+		expect(parseFilePresentation({ ...first, readOnly: true })).toEqual({
+			...first,
+			readOnly: true,
+		});
+		for (const readOnly of [false, "true", 1, null])
+			expect(parseFilePresentation({ ...first, readOnly })).toEqual(first);
+	});
+
 	it.each([
 		null,
 		[],

@@ -37,6 +37,7 @@ import {
 import { workListLevel } from "@/lib/work/workListFocus";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import {
 	resetWindowBootForTest,
 	WINDOW_CONTENT_PAINTED_EVENT,
@@ -158,6 +159,8 @@ function rowTitles(): string[] {
 let stopRestWatch: () => void = () => {};
 
 beforeEach(() => {
+	// The old Work screen, until 0.3.1 removes it with these tests.
+	if (workPreviewOn()) turnWorkPreview();
 	useStore.setState({
 		agents,
 		activeSpaceId: "space-a",
@@ -243,6 +246,8 @@ describe("Work list", () => {
 
 	it("says at its top which agents are starting, each until it has its row", async () => {
 		localStorage.clear();
+		// Still the old Work screen.
+		localStorage.setItem("dure-preview-work", "off");
 		const request = { promptText: "Say hello", attachmentPaths: [], projectId: "p-app", providerId: "codex" as const, accountId: null, model: null, effort: null, typedName: null, useWorktree: false };
 		const remoteTarget = { hostId: "h1", path: "/srv", host: "10.0.0.1", port: 22, user: "dev", registrationGeneration: null, sshConfigAlias: null };
 		useStore.setState({ sshHosts: [{ id: "h1", name: "build-box", host: "10.0.0.1", port: 22, user: "dev", auth: "auto" }] });

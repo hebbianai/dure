@@ -18,6 +18,9 @@ export interface FilePresentation {
 	readonly presenterAgentId?: string;
 	/** The line to show, when the file was opened at one. */
 	readonly reveal?: FileRevealPosition;
+	/** Shown only, never edited: a copy of a file that came with a message,
+	 *  whose sender would never see a change made to it. */
+	readonly readOnly?: true;
 }
 
 const place = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
@@ -37,7 +40,7 @@ export function parseFilePresentation(
 ): FilePresentation | undefined {
 	if (!value || typeof value !== "object" || Array.isArray(value))
 		return undefined;
-	const { id, file, presenterAgentId, reveal } = value as Record<string, unknown>;
+	const { id, file, presenterAgentId, reveal, readOnly } = value as Record<string, unknown>;
 	const { line, column } = (reveal ?? {}) as Record<string, number>;
 	if (!identifier(id) || !file || typeof file !== "object") return undefined;
 	const { source, path } = file as Record<string, unknown>;
@@ -48,6 +51,7 @@ export function parseFilePresentation(
 			file: { source, path: localFilePanePath(path, { absolute: true }) },
 			...(identifier(presenterAgentId) ? { presenterAgentId } : {}),
 			...(place(line) ? { reveal: place(column) ? { line, column } : { line } } : {}),
+			...(readOnly === true ? { readOnly } : {}),
 		};
 	} catch {
 		return undefined;

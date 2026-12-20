@@ -9,6 +9,7 @@ import {
 	useShortcutKeys,
 } from "@/lib/settings/catalogShortcuts";
 import { setShortcutCaptureActive } from "@/lib/settings/shortcutBindings";
+import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { useStore } from "@/store";
 
 const removers: (() => void)[] = [];
@@ -16,6 +17,9 @@ const removers: (() => void)[] = [];
 function install(...args: Parameters<typeof installCatalogShortcuts>) {
 	removers.push(installCatalogShortcuts(...args));
 }
+
+/** Ctrl+N, the same catalog chord, which a terminal sends as ^N. */
+const CTRL = { metaKey: false, ctrlKey: true };
 
 /** ⌘N, quick-dispatch's catalog chord. */
 function press(target: EventTarget = window, init: KeyboardEventInit = {}) {
@@ -40,6 +44,13 @@ function focusedInside(className: string, role?: string) {
 	container.append(input);
 	document.body.append(container);
 	input.focus();
+	return input;
+}
+
+/** A focused terminal input, marked the way terminal views mark theirs. */
+function focusedTerminalInput() {
+	const input = focusedInside("plain");
+	input.setAttribute(TERMINAL_INPUT_ATTRIBUTE, "");
 	return input;
 }
 
@@ -112,17 +123,27 @@ describe("catalog shortcuts", () => {
 	it("yields to a focused terminal only when Terminal first is chosen", () => {
 		const yielding = binding({ yieldTo: ["terminal-first"] });
 		install("capture", [yielding]);
-		const terminal = focusedInside("xterm");
+		const terminal = focusedTerminalInput();
 
-		expect(press(terminal).defaultPrevented).toBe(true);
+		expect(press(terminal, CTRL).defaultPrevented).toBe(true);
 		setTerminalFirst(true);
-		expect(press(terminal).defaultPrevented).toBe(false);
+		expect(press(terminal, CTRL).defaultPrevented).toBe(false);
 		expect(yielding.run).toHaveBeenCalledTimes(1);
 
 		// Elsewhere the preference does not apply.
 		const field = focusedInside("form");
-		expect(press(field).defaultPrevented).toBe(true);
+		expect(press(field, CTRL).defaultPrevented).toBe(true);
 		expect(yielding.run).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a chord the terminal would drop, Terminal first included", () => {
+		const yielding = binding({ yieldTo: ["terminal-first"] });
+		install("capture", [yielding]);
+		setTerminalFirst(true);
+
+		// A terminal sends no ⌘ chord to its session, so ⌘N stays with Dure.
+		expect(press(focusedTerminalInput()).defaultPrevented).toBe(true);
+		expect(yielding.run).toHaveBeenCalledTimes(1);
 	});
 
 	it("never yields without a stated rule, Terminal first included", () => {
@@ -130,7 +151,7 @@ describe("catalog shortcuts", () => {
 		install("capture", [terminalCommand]);
 		setTerminalFirst(true);
 
-		expect(press(focusedInside("xterm")).defaultPrevented).toBe(true);
+		expect(press(focusedTerminalInput(), CTRL).defaultPrevented).toBe(true);
 		expect(terminalCommand.run).toHaveBeenCalledTimes(1);
 	});
 
@@ -164,7 +185,7 @@ describe("catalog shortcuts", () => {
 	it("runs before the focused element in capture and keeps the key from it when asked", () => {
 		const exclusive = binding({ stopPropagation: true });
 		install("capture", [exclusive]);
-		const terminal = focusedInside("xterm");
+		const terminal = focusedTerminalInput();
 		const reachedTerminal = vi.fn();
 		terminal.addEventListener("keydown", reachedTerminal);
 
