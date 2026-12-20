@@ -47,7 +47,7 @@ pub(super) async fn retired(
             || receipt.host_instance_id() != authority.host_instance_id
             || receipt.terminal_epoch() != authority.terminal_epoch
         {
-            return Err(SourceStopFailure::SourceRetained);
+            return Err(SourceStopFailure::SourceRetained(None));
         }
         if !finalized {
             let request = exact_request(&authority, None, receipt.stop_id().to_owned(), None)?;

@@ -120,12 +120,17 @@ async fn reported_reset_on(
     Ok(reset.flatten())
 }
 
-/// When a same-account continuation is due: a reset reported after the
-/// failure, within the longest provider window, plus a jitter that the
-/// attempt's identity keeps stable. A reset already behind a late backend is
-/// due at once.
+/// Whether a reported reset can be one: after the failure, within the
+/// longest provider window.
+fn credible_reset(reset_ms: i64, failed_at_ms: i64) -> bool {
+    reset_ms > failed_at_ms && reset_ms - failed_at_ms <= MAX_RESET_AHEAD_MS
+}
+
+/// When a same-account continuation is due: a credible reset, plus a jitter
+/// that the attempt's identity keeps stable. A reset already behind a late
+/// backend is due at once.
 fn resume_after(reset_ms: i64, failed_at_ms: i64, digest: &[u8]) -> Option<i64> {
-    if reset_ms <= failed_at_ms || reset_ms - failed_at_ms > MAX_RESET_AHEAD_MS {
+    if !credible_reset(reset_ms, failed_at_ms) {
         return None;
     }
     let jitter = i64::from(u16::from_be_bytes([digest[0], digest[1]])) * RESET_JITTER_SPAN_MS
@@ -1691,6 +1696,23 @@ async fn native_terminal_agents_on(
 }
 
 impl SqliteDomainStore {
+    /// When the limit that failed a conversation's turn resets, as its
+    /// provider named it in that turn.
+    pub async fn reported_limit_reset(
+        &self,
+        conversation: &dure_app::AgentInteractionBindingV1,
+        failure: &dure_app::AgentTimelineFailureV1,
+    ) -> Result<Option<i64>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_recovery_reported_reset", error))?;
+        Ok(reported_reset_on(&mut connection, conversation, failure)
+            .await?
+            .filter(|reset| credible_reset(*reset, failure.created_at_ms)))
+    }
+
     /// Candidate enumeration for native account recovery, in pages: open
     /// native terminal Agents whose provider switches accounts, continues
     /// after a reset or reports its quotas per group of models, and Agents

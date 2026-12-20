@@ -98,6 +98,13 @@ const ONLY_IF_ENDED_CAPABILITY = "agent_runtime.transition.only_if_ended.v1";
 /** The backend starts a hibernated runtime again once its stop is recorded. */
 const WAKE_AFTER_STOP_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.v1";
 
+/** Whether a hibernate may ask the backend to start the runtime again after
+ * its stop: the profile declares it, so the request may require it, and the
+ * backend that answered has it. */
+export const restartsAfterStop = (profile, observed) =>
+  [profile?.expected?.capabilities, observed?.capabilities]
+    .every((capabilities) => Array.isArray(capabilities) && capabilities.includes(WAKE_AFTER_STOP_CAPABILITY));
+
 const PROFILES = { chat: "structured_protocol", terminal: "native_cli" };
 
 /** Hibernate wakes only the conversation it retained. The backend refuses a

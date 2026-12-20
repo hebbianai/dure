@@ -48,6 +48,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { stopDisposableRoot } from "./lib/disposable-root-processes.mjs";
 
 const USAGE = "usage: node scripts/qa/headless-messaging-smoke.mjs --bundle DIR [--cli DIR] " +
   "[--control-plane FILE] [--evidence DIR] [--keep]\n";
@@ -146,33 +147,8 @@ const check = (name, ok, detail = "") => {
   log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? `: ${detail}` : ""}`);
 };
 
-/** Whether process `pid` carries this run's discovery root or HOME. */
-function ours(pid) {
-  let variables;
-  try {
-    variables = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-  } catch {
-    return false;
-  }
-  return variables.includes(`HMUX_DISCOVERY_ROOT=${discovery}`) || variables.includes(`HOME=${home}`);
-}
-const ownedProcesses = () => fs.readdirSync("/proc")
-  .filter((entry) => /^\d+$/.test(entry) && Number(entry) !== process.pid && ours(entry)).map(Number);
-
-/** The backend's alias under /tmp/d.<uid>, when it points into this run's root. */
-function removeBackendAlias() {
-  const aliases = path.join("/tmp", `d.${os.userInfo().uid}`);
-  let names = [];
-  try { names = fs.readdirSync(aliases); } catch { return; }
-  for (const name of names) {
-    const alias = path.join(aliases, name);
-    try {
-      if (fs.lstatSync(alias).isSymbolicLink() && fs.readlinkSync(alias).startsWith(`${root}${path.sep}`)) {
-        fs.unlinkSync(alias);
-      }
-    } catch { /* gone meanwhile */ }
-  }
-}
+/** What only this run's processes carry in their environment. */
+const marks = [`HMUX_DISCOVERY_ROOT=${discovery}`, `HOME=${home}`];
 
 const agents = {};
 try {
@@ -330,20 +306,7 @@ try {
   check("the smoke ran to its end", false, error instanceof Error ? error.message : String(error));
 } finally {
   for (const agent of Object.values(agents)) if (agent.agentId) dure(["remove", agent.agentId, "--yes"]);
-  try {
-    const record = JSON.parse(fs.readFileSync(path.join(dureHome, "backend", "control-plane.json"), "utf8"));
-    if (Number.isSafeInteger(record.processId) && ours(record.processId)) process.kill(record.processId, "SIGTERM");
-  } catch {
-    // No backend record: nothing started one, or it is already gone.
-  }
-  await sleep(2000);
-  for (const signal of ["SIGTERM", "SIGKILL"]) {
-    for (const pid of ownedProcesses()) {
-      try { process.kill(pid, signal); } catch { /* it exited */ }
-    }
-    await sleep(1000);
-  }
-  removeBackendAlias();
+  await stopDisposableRoot({ root, dureHome, marks });
   const failed = checks.filter((item) => !item.ok);
   fs.writeFileSync(path.join(evidence, "summary.json"), `${JSON.stringify({ ok: failed.length === 0, checks }, null, 2)}\n`);
   process.stdout.write(`${checks.length - failed.length}/${checks.length} checks passed; log: ${logFile}\n` +

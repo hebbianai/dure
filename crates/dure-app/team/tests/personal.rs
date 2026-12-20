@@ -7,7 +7,7 @@ mod support;
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::feature::{AGENTS, JOIN, MEMBERS, PERSONAL_FEATURES, SIGNATURES};
 use dure_team::host::{Acting, Answer, Caller, Command, Query, Refusal, Reply};
-use dure_team::id::{ClientId, PrincipalId};
+use dure_team::id::{ClientId, LimitKind, PrincipalId};
 use dure_team::identity::PublicKey;
 use dure_team::memory::MemoryHost;
 use dure_team::policy::{Attested, Context, DenyReason, Policy, PolicyFacts};
@@ -54,6 +54,30 @@ fn post(body: &str, id: &str) -> Command {
         attachments: Vec::new(),
         client_id: client(id),
         signed: None,
+    }
+}
+
+/// A post in `notes` that names `named`.
+fn naming(named: &PrincipalId, id: &str) -> Command {
+    Command::Post {
+        conversation: conversation("notes"),
+        thread: None,
+        body: "over to you".to_string(),
+        mentions: vec![named.clone()],
+        attachments: Vec::new(),
+        client_id: client(id),
+        signed: None,
+    }
+}
+
+/// Mina's backend, speaking for `agent`.
+fn as_agent(mina: &PrincipalId, agent: &PrincipalId) -> Caller {
+    Caller {
+        acting: Some(Acting {
+            agent: agent.clone(),
+            for_delivery: None,
+        }),
+        ..local(mina)
     }
 }
 
@@ -223,4 +247,57 @@ fn only_a_backend_registers_its_person_s_agents() {
         host.run(&policy, &no_backend, &register),
         Err(Refusal::NoHome)
     );
+}
+
+/// Agents that only answer each other pause after four deliveries there,
+/// sooner than in a team workspace: the person's own budgets count nothing
+/// her agents ask of each other. Her writing there starts the run over.
+#[test]
+fn agents_that_only_answer_each_other_pause_after_four() {
+    let (policy, mut host, mina) = founded();
+    let lead = with_agent(&policy, &mut host, &mina);
+    let register = Command::RegisterAgent {
+        agent: agent("reviewer"),
+        managers: Vec::new(),
+    };
+    let Ok(Reply::Agent {
+        principal: reviewer,
+    }) = host.run(&policy, &local(&mina), &register)
+    else {
+        panic!("her second agent is registered");
+    };
+    let seat = Command::SeatAgent {
+        conversation: conversation("notes"),
+        agent: reviewer.clone(),
+        with_managers: false,
+    };
+    assert_eq!(host.run(&policy, &local(&mina), &seat), Ok(Reply::Done));
+
+    let answer = |host: &mut MemoryHost, from: &PrincipalId, to: &PrincipalId, id: &str| {
+        let posted = host.run(&policy, &as_agent(&mina, from), &naming(to, id));
+        let Ok(Reply::Posted { not_delivered, .. }) = posted else {
+            panic!("the agent posts: {posted:?}");
+        };
+        not_delivered
+            .into_iter()
+            .map(|missed| missed.limit)
+            .collect::<Vec<LimitKind>>()
+    };
+    let run = LimitKind::new("conversation.agent_run").expect("a limit");
+    let stopped: Vec<Vec<LimitKind>> = (0..5)
+        .map(|at| {
+            let (from, to) = if at % 2 == 0 {
+                (&lead, &reviewer)
+            } else {
+                (&reviewer, &lead)
+            };
+            answer(&mut host, from, to, &format!("c-run-{at}"))
+        })
+        .collect();
+    let four_then_paused = [vec![], vec![], vec![], vec![], vec![run]];
+    assert_eq!(stopped, four_then_paused);
+
+    let posted = host.run(&policy, &local(&mina), &post("carry on", "c-mina-1"));
+    assert!(matches!(posted, Ok(Reply::Posted { .. })), "{posted:?}");
+    assert_eq!(answer(&mut host, &reviewer, &lead, "c-run-5"), []);
 }

@@ -82,6 +82,7 @@ fn message(woken: &WokenInteractionV1) -> Value {
         agent,
         label,
         remote,
+        origin,
         ..
     }) = told.sender
     {
@@ -95,6 +96,12 @@ fn message(woken: &WokenInteractionV1) -> Value {
         // label an app that doesn't read this shows.
         if let Some(remote) = remote {
             message["remote"] = json!(remote);
+        }
+        // Where on this backend it came from: a channel that mentioned the
+        // agent (#2651). A view knows a mention by this, never by the label
+        // any sender can write.
+        if let Some(origin) = origin {
+            message["origin"] = json!(origin);
         }
     }
     message

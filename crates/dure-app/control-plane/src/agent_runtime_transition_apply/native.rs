@@ -83,9 +83,9 @@ pub(super) async fn stop_source(
         .agent_checkpoint_binding_authority(&transition.intent.source.agent_id)
         .await
         .map_err(store_error)?
-        .ok_or(SourceStopFailure::SourceRetained)?;
+        .ok_or(SourceStopFailure::SourceRetained(None))?;
     if current_authority != *authority {
-        return Err(SourceStopFailure::SourceRetained);
+        return Err(SourceStopFailure::SourceRetained(None));
     }
     let (_, workspace) = runtime_workspace(state, &transition.intent.source)
         .await
@@ -94,7 +94,7 @@ pub(super) async fn stop_source(
         transition.intent.source.provider_id.as_str(),
         authority.binding.provider_conversation_id.clone(),
     )
-    .map_err(|_| SourceStopFailure::SourceRetained)?;
+    .map_err(|_| SourceStopFailure::SourceRetained(None))?;
     let operation_id = &transition.intent.operation_id;
     let mut observed = observe_source(state, &transition.intent.source, authority).await?;
     if !transition.intent.source_stop_policy.requires_idle() {
@@ -105,7 +105,7 @@ pub(super) async fn stop_source(
                     &transition.intent.provider_conversation_ref,
                     &inspection,
                 )
-                .map_err(|_| SourceStopFailure::SourceRetained)?;
+                .map_err(|_| SourceStopFailure::SourceRetained(None))?;
                 if !inspection.is_exited_exact() {
                     stop_exact(
                         state,
@@ -144,7 +144,7 @@ pub(super) async fn stop_source(
             &transition.intent.provider_conversation_ref,
             &inspection,
         )
-        .map_err(|_| SourceStopFailure::SourceRetained)?;
+        .map_err(|_| SourceStopFailure::SourceRetained(None))?;
         if inspection.is_exited_exact() {
             break;
         }
@@ -154,14 +154,14 @@ pub(super) async fn stop_source(
             && transition.intent.source_stop_policy
                 == dure_app::AgentRuntimeSourceStopPolicyV1::Preserve
         {
-            return Err(SourceStopFailure::SourceRetained);
+            return Err(SourceStopFailure::SourceRetained(None));
         }
         let quiescence = source_stop_fence(state, transition, &inspection).await?;
         if !transition.intent.source_stop_policy.accepts_observation(
             quiescence.runtime_revision(),
             quiescence.observed_through_output_seq(),
         ) {
-            return Err(SourceStopFailure::SourceRetained);
+            return Err(SourceStopFailure::SourceRetained(None));
         }
         let stop_id = quiescent_stop_identity(
             operation_id,
@@ -193,13 +193,13 @@ pub(super) async fn stop_source(
                     &transition.intent.provider_conversation_ref,
                     &refreshed,
                 )
-                .map_err(|_| SourceStopFailure::SourceRetained)?;
+                .map_err(|_| SourceStopFailure::SourceRetained(None))?;
                 if refreshed.is_exited_exact() {
                     break;
                 }
                 let refreshed_quiescence = source_stop_fence(state, transition, &refreshed).await?;
                 if refreshed_quiescence == quiescence {
-                    return Err(SourceStopFailure::SourceRetained);
+                    return Err(SourceStopFailure::SourceRetained(None));
                 }
                 observed = SourceObservation::Inspected(refreshed);
             }
@@ -306,7 +306,7 @@ async fn ensure_exited_source_not_replaced(
     .map_err(|_| SourceStopFailure::Failed("agent_runtime_stop_outcome_unknown".into()))?;
     match lookup {
         ManagedRehostResolutionLookup::NotFound => Ok(()),
-        ManagedRehostResolutionLookup::Resolved(_) => Err(SourceStopFailure::SourceRetained),
+        ManagedRehostResolutionLookup::Resolved(_) => Err(SourceStopFailure::SourceRetained(None)),
         ManagedRehostResolutionLookup::RetryRequired { .. } => {
             state.managed_rehost_recovery_wake.notify_one();
             Err(SourceStopFailure::Failed(
@@ -329,7 +329,7 @@ async fn source_stop_fence(
     let Some(admitted) = &intent.pending_scheduled_prompts else {
         return inspection
             .managed_stop_quiescence_fence()
-            .map_err(|_| SourceStopFailure::SourceRetained);
+            .map_err(|_| SourceStopFailure::SourceRetained(None));
     };
     match super::only_scheduled_prompts(
         state,
@@ -340,7 +340,7 @@ async fn source_stop_fence(
     .await
     {
         Some((fence, prompts)) if prompts == *admitted => Ok(fence),
-        _ => Err(SourceStopFailure::SourceRetained),
+        _ => Err(SourceStopFailure::SourceRetained(None)),
     }
 }
 
@@ -355,9 +355,9 @@ pub(crate) async fn stop_current(
         .agent_checkpoint_binding_authority(&source.agent_id)
         .await
         .map_err(store_error)?
-        .ok_or(SourceStopFailure::SourceRetained)?;
+        .ok_or(SourceStopFailure::SourceRetained(None))?;
     if current_authority != *authority {
-        return Err(SourceStopFailure::SourceRetained);
+        return Err(SourceStopFailure::SourceRetained(None));
     }
     if stop::retired(state, authority).await? {
         // A prior retirement proves only this generation's exit. The removal
@@ -411,9 +411,9 @@ pub(crate) async fn stop_current(
 fn source_context_failure(error: String) -> SourceStopFailure {
     match error.as_str() {
         "agent_runtime_agent_unavailable" | "agent_runtime_selection_stale" => {
-            SourceStopFailure::SourceRetained
+            SourceStopFailure::SourceRetained(None)
         }
-        _ if super::is_workspace_unavailable(&error) => SourceStopFailure::SourceRetained,
+        _ if super::is_workspace_unavailable(&error) => SourceStopFailure::SourceRetained(None),
         _ => SourceStopFailure::Failed(error),
     }
 }
@@ -422,7 +422,7 @@ fn source_inspection_failure(error: HmuxSessionInspectionFailure) -> SourceStopF
     if error == HmuxSessionInspectionFailure::RuntimeIdentityChanged
         || error.proves_identity_mismatch()
     {
-        SourceStopFailure::SourceRetained
+        SourceStopFailure::SourceRetained(None)
     } else {
         SourceStopFailure::Failed(error.code().into())
     }
@@ -603,7 +603,9 @@ enum ExactStopFailure {
 impl From<ExactStopFailure> for SourceStopFailure {
     fn from(error: ExactStopFailure) -> Self {
         match error {
-            ExactStopFailure::RequestInvalid | ExactStopFailure::Refused => Self::SourceRetained,
+            ExactStopFailure::RequestInvalid | ExactStopFailure::Refused => {
+                Self::SourceRetained(None)
+            }
             ExactStopFailure::Unreachable(reason) => Self::Failed(format!(
                 "{}: the source's Host does not answer, and {reason}",
                 HmuxSessionInspectionFailure::DescriptorUnavailable.code()
@@ -1395,7 +1397,7 @@ mod tests {
         ] {
             assert!(matches!(
                 source_context_failure(code.into()),
-                SourceStopFailure::SourceRetained
+                SourceStopFailure::SourceRetained(_)
             ));
         }
         for failure in [
@@ -1407,7 +1409,7 @@ mod tests {
         ] {
             assert!(matches!(
                 source_inspection_failure(failure),
-                SourceStopFailure::SourceRetained
+                SourceStopFailure::SourceRetained(_)
             ));
         }
         assert!(matches!(

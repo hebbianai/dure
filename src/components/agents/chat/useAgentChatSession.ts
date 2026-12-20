@@ -5,11 +5,15 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentChatDraftIdentity } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
 import { acquireAgentChatSession } from "@/lib/agents/chat/agentChatSessionRuntime";
-import type { AgentChatLiveText } from "@/lib/agents/chat/agentChatSessionView";
+import {
+	type AgentChatLiveText,
+	hiddenChatSnapshotReader,
+} from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentGoalUpdateV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
@@ -80,10 +84,12 @@ export function useAgentChatSession(
 		(listener: () => void) => controller?.subscribe(listener) ?? (() => {}),
 		[controller],
 	);
-	const getSnapshot = useCallback(
-		() => controller?.getSettledSnapshot() ?? DETACHED,
-		[controller],
-	);
+	const visible = useWorkspaceVisible();
+	const getSnapshot = useMemo(() => {
+		if (!controller) return () => DETACHED;
+		const read = controller.getSettledSnapshot;
+		return visible ? read : hiddenChatSnapshotReader(read);
+	}, [controller, visible]);
 	const liveText = useMemo<AgentChatLiveText>(
 		() => ({
 			subscribe,

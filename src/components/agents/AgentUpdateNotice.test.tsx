@@ -11,7 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentUpdateDialog } from "@/components/agents/AgentUpdateDialog";
 import { AgentUpdateNotice } from "@/components/agents/AgentUpdateNotice";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
-import { resetAgentUpdateRunForTest } from "@/lib/agents/agentUpdateRun";
+import {
+	addAgentUpdate,
+	resetAgentUpdateRunForTest,
+} from "@/lib/agents/agentUpdateRun";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -164,6 +167,51 @@ describe("Update agents", () => {
 				screen.getAllByText(t("agents.update.state.updated")),
 			).toHaveLength(2),
 		);
+		expect(agentUpdateBackend.update).toHaveBeenCalledTimes(2);
+	});
+
+	it("offers Update agents for the others while an agent its pane handed over waits", async () => {
+		seed(["Builder", "Reviewer"]);
+		vi.mocked(agentUpdateBackend.update)
+			.mockResolvedValueOnce({ kind: "waiting", reason: "agent_working", message: "" })
+			.mockResolvedValue({ kind: "updated" });
+		// Builder's pane hands it to the run, and the backend refuses for now.
+		act(() => {
+			addAgentUpdate(
+				{
+					agentId: "agent-0",
+					sessionId: "session-0",
+					name: "Builder",
+					fromVersion: "0.2.142",
+					toVersion: "0.2.150",
+				},
+				agentUpdateBackend,
+			);
+		});
+		renderCorner();
+		await waitFor(() => expect(agentUpdateBackend.update).toHaveBeenCalledOnce());
+
+		// The card counts only the agent the run doesn't have.
+		expect(
+			await screen.findByRole("heading", {
+				name: t("agents.update.cardTitleOne"),
+			}),
+		).toBeTruthy();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.update.startOne") }),
+		);
+		await waitFor(() =>
+			expect(agentUpdateBackend.update).toHaveBeenLastCalledWith(
+				expect.objectContaining({ agentId: "agent-1" }),
+			),
+		);
+		await waitFor(() =>
+			expect(screen.getAllByText(t("agents.update.state.updated"))).toHaveLength(1),
+		);
+		// Builder keeps its wait; it was not asked again.
 		expect(agentUpdateBackend.update).toHaveBeenCalledTimes(2);
 	});
 

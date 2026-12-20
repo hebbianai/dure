@@ -127,7 +127,7 @@ async fn native_close_refuses_retirement_for_a_different_selected_generation() {
         assert!(
             matches!(
                 result,
-                Err(crate::agent_runtime_stop_boundary::SourceStopFailure::SourceRetained)
+                Err(crate::agent_runtime_stop_boundary::SourceStopFailure::SourceRetained(_))
             ),
             "{field}: a mismatched receipt must refuse before any broker"
         );

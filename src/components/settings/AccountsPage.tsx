@@ -44,15 +44,13 @@ import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
-import { accountNameRefusal, accountNameTaken, forgetAccountName } from "@/lib/agents/accountRename";
+import { accountInRecovery, removeAccountFromApp } from "@/lib/agents/accountRemoval";
+import { accountNameRefusal, accountNameTaken } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import {
-	openProviderAccountRemoval,
-	openProviderSignIn,
-} from "@/lib/agents/providerSignIn";
+import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import {
 	accountProviders,
 	accountThroughDureFolderName,
@@ -438,7 +436,6 @@ export function AccountsPage({
 		accounts,
 		activeAccounts,
 		addAccount,
-		removeAccount,
 		setActiveAccount,
 	} = useAccountsPageState();
 	const { u5, checkWhenBehind } = useRecentUsage(accounts);
@@ -504,6 +501,8 @@ export function AccountsPage({
 	const [confirmingRemoveId, setConfirmingRemoveId] = useState<string | null>(
 		null,
 	);
+	/** Accounts whose confirmed removal is under way: their rows wait. */
+	const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
 	const nowSec = Date.now() / 1000;
 
 	const accountUsage = (
@@ -728,32 +727,43 @@ export function AccountsPage({
 										{pool.map((a) => (
 											<Fragment key={a.id}>
 												<Separator />
-												{confirmingRemoveId === a.id ? (
+												{confirmingRemoveId === a.id || removing.has(a.id) ? (
 													<InlineConfirmRow
-														question={t(
-															PROVIDERS[provider].accountsThroughDure
-																? "settings.accounts.removeSignedInConfirm"
-																: "settings.accounts.removeConfirm",
-															{ name: a.name },
-														)}
+														question={[
+															t(
+																PROVIDERS[provider].accountsThroughDure
+																	? "settings.accounts.removeSignedInConfirm"
+																	: "settings.accounts.removeConfirm",
+																{ name: a.name },
+															),
+															accountInRecovery(a, registry) &&
+																t("settings.accounts.removeLeavesRecovery"),
+														]
+															.filter(Boolean)
+															.join(" ")}
+														wholeQuestion={accountInRecovery(a, registry)}
 														confirmLabel={t(
-															"settings.accounts.removeConfirmLabel",
+															removing.has(a.id)
+																? "common.removing"
+																: "settings.accounts.removeConfirmLabel",
 														)}
+														busy={removing.has(a.id)}
 														onConfirm={() => {
-															// Its sign-in goes with it; the pane says how
-															// that went, and a removal that failed brings
-															// the account back on the next sync.
-															setConfirmingRemoveId(null);
-															if (
-																PROVIDERS[provider].accountsThroughDure &&
-																!openProviderAccountRemoval(a)
-															) {
-																return;
-															}
-															removeAccount(a.id);
-															void forgetAccountName(a, registry);
+															setError(null);
+															setRemoving((ids) => new Set(ids).add(a.id));
+															void removeAccountFromApp(a, registry).then((outcome) => {
+																setRemoving((ids) => new Set([...ids].filter((id) => id !== a.id)));
+																setConfirmingRemoveId((id) => (id === a.id ? null : id));
+																if (outcome === "recovery_failed")
+																	setError({
+																		provider,
+																		message: t("settings.accounts.removeKeptInRecovery", {
+																			name: a.name,
+																		}),
+																	});
+															});
 														}}
-														onCancel={() => setConfirmingRemoveId(null)}
+														onCancel={() => !removing.has(a.id) && setConfirmingRemoveId(null)}
 													/>
 												) : (
 												<AccountRow

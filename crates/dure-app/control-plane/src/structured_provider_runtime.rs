@@ -80,6 +80,10 @@ pub(crate) struct StructuredProviderRuntimeErrorV1 {
     /// Evidence behind `code`, carried from the provider runtime so a failed
     /// spawn can say why rather than only which code. Never matched on.
     pub detail: Option<String>,
+    /// The failure left the source as it was whatever its kind: a stop whose
+    /// idle check could not run touched nothing. Its kind and code still say
+    /// why, so a stop that failed to launch isn't reported as busy (#2662).
+    pub source_retained: bool,
 }
 
 impl StructuredProviderRuntimeErrorV1 {
@@ -90,6 +94,7 @@ impl StructuredProviderRuntimeErrorV1 {
             target_quiescence: StructuredProviderTargetQuiescenceV1::Unknown,
             target_workspace: None,
             detail: None,
+            source_retained: false,
         }
     }
 
@@ -127,14 +132,21 @@ impl StructuredProviderRuntimeErrorV1 {
         self
     }
 
+    /// See [`Self::source_retained`].
+    pub(crate) fn retaining_source(mut self) -> Self {
+        self.source_retained = true;
+        self
+    }
+
     pub(crate) fn retains_source(&self) -> bool {
-        matches!(
-            self.kind,
-            StructuredProviderRuntimeErrorKindV1::RequestInvalid
-                | StructuredProviderRuntimeErrorKindV1::CredentialStale
-                | StructuredProviderRuntimeErrorKindV1::SourceBusy
-                | StructuredProviderRuntimeErrorKindV1::RuntimeConflict
-        )
+        self.source_retained
+            || matches!(
+                self.kind,
+                StructuredProviderRuntimeErrorKindV1::RequestInvalid
+                    | StructuredProviderRuntimeErrorKindV1::CredentialStale
+                    | StructuredProviderRuntimeErrorKindV1::SourceBusy
+                    | StructuredProviderRuntimeErrorKindV1::RuntimeConflict
+            )
     }
 }
 

@@ -345,7 +345,7 @@ async fn a_switch_admitted_over_other_scheduled_prompts_stops_nothing() {
         agent_runtime_transition_apply::drive_locked(&state, admitted)
             .await
             .unwrap(),
-        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
     ));
     assert!(launcher.requests().is_empty());
 }

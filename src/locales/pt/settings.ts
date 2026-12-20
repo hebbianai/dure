@@ -767,6 +767,8 @@ export const settings: Record<string, string> = {
 	"settings.accounts.rename": "Renomear",
 	"settings.accounts.nameTaken": "Outra conta {provider} já se chama {name}.",
 	"settings.accounts.renameFailed": "A conta mantém o nome anterior: o backend do Dure não conseguiu salvar o novo. Tente de novo.",
+	"settings.accounts.removeLeavesRecovery": "A recuperação automática não moverá mais agentes para ela.",
+	"settings.accounts.removeKeptInRecovery": "'{name}' continua na lista: o Dure não conseguiu tirá-la da recuperação automática. Tente de novo.",
 	"settings.appearance.scheme.import.duplicateId": "Este id já está em uso: {id}. Altere o id no JSON e tente novamente.",
 	"settings.notifications.status.alreadyHandled": "Este evento de notificação já foi processado.",
 	"settings.providers.capability.resume": "Continuar",

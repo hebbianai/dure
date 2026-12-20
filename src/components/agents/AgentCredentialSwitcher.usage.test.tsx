@@ -153,6 +153,41 @@ describe("pane account usage", () => {
 		expect(usageRecentMock).not.toHaveBeenCalled();
 	});
 
+	it("takes only 'signed out' from this computer's backend: the numbers stay this computer's (#2658)", async () => {
+		const nowMs = Date.now();
+		const usage = {
+			capturedAtMs: nowMs,
+			fiveHour: { usedPercent: 63, resetsAtMs: nowMs + 2 * 3_600_000 },
+			weekly: null,
+			modelWeekly: [],
+			otherWindows: [],
+			groupWindows: [],
+			resetWindows: [],
+		};
+		render(
+			<AgentCredentialSwitcher
+				{...props}
+				accounts={[
+					{ ...accounts[0], reading: { signedIn: true, usage } },
+					{ ...accounts[1], reading: { signedIn: false, usage: null } },
+					{ ...accounts[2], reading: { signedIn: null, usage: null } },
+				]}
+			/>,
+		);
+		openMenu();
+		const work = await screen.findByRole("menuitem", { name: /work/ });
+		expect(await within(work).findByText("41%")).toBeTruthy();
+		expect(within(work).queryByText("63%")).toBeNull();
+		expect(
+			screen.getByRole("menuitem", { name: /personal/ }).textContent,
+		).toContain(t("agents.status.signedOut"));
+		// Nobody could check it: it shows what was known, as before.
+		const unknown = screen.getByRole("menuitem", { name: /unknown/ }).textContent;
+		expect(unknown).not.toContain(t("agents.status.signedOut"));
+		expect(unknown).not.toContain(t("usage.account.notCheckedYet"));
+		expect(usageRecentMock).toHaveBeenCalledExactlyOnceWith(5);
+	});
+
 	describe("a remote backend's logins (#1432)", () => {
 		const remote = {
 			...props,

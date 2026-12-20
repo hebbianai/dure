@@ -769,6 +769,8 @@ export const settingsEnglishTranslations = {
 	"settings.accounts.rename": "Rename",
 	"settings.accounts.nameTaken": "Another {provider} account is already called {name}.",
 	"settings.accounts.renameFailed": "The account keeps its old name: Dure's backend couldn't save the new one. Try again.",
+	"settings.accounts.removeLeavesRecovery": "Automatic recovery no longer moves agents to it.",
+	"settings.accounts.removeKeptInRecovery": "'{name}' stays in the list: Dure couldn't take it out of automatic recovery. Try again.",
 	"settings.appearance.scheme.import.duplicateId": "This id is already in use: {id}. Change the id in the JSON and try again.",
 	"settings.notifications.status.alreadyHandled": "This notification event was already handled.",
 	"settings.providers.capability.resume": "Continue",

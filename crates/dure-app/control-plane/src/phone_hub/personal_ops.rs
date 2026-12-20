@@ -31,6 +31,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{PhoneHubService, switch_not_kept};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who};
 use crate::{BackendDispatchError, ServiceState};
@@ -312,16 +313,34 @@ async fn present(
 }
 
 /// Whether this backend runs the agent it names so.
-async fn here(state: &ServiceState, agent: &AgentRef) -> Result<bool, BackendDispatchError> {
+pub(super) async fn here(
+    state: &ServiceState,
+    agent: &AgentRef,
+) -> Result<bool, BackendDispatchError> {
     let Ok(agent_id) = AgentIdV1::new(agent.as_str()) else {
         return Ok(false);
     };
-    let record = state
-        .store
-        .agent(&agent_id)
-        .await
-        .map_err(|error| BackendDispatchError::from(format!("team_storage_failed: {error}")))?;
-    Ok(record.is_some())
+    Ok(!removed(state, &agent_id).await?)
+}
+
+/// Whether this backend no longer has `agent`: it keeps no record of it, or
+/// its removal was taken up, after which it never runs here again. A
+/// removed agent's record stays until its removal is finished.
+pub(super) async fn removed(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Result<bool, BackendDispatchError> {
+    let failed =
+        |error: String| BackendDispatchError::from(format!("team_storage_failed: {error}"));
+    let record = state.store.agent(agent).await;
+    if record.map_err(|error| failed(error.to_string()))?.is_none() {
+        return Ok(true);
+    }
+    let observed = read_from(&state.store, agent).await.map_err(failed)?;
+    Ok(matches!(
+        observed,
+        AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor()
+    ))
 }
 
 /// What a request came to. A refusal is an answer, not a failure.

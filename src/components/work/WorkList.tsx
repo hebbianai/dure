@@ -1,3 +1,4 @@
+import { useSurfaceCommit } from "@/components/common/usePageWork";
 import {
 	type CSSProperties,
 	type KeyboardEvent,
@@ -122,6 +123,7 @@ const FOLD_LOOK: Readonly<
  * While the pointer or focus is in the list its arrangement holds still; what
  * the person opens or closes shows at once. */
 export function WorkList({ className }: { className?: string }) {
+	useSurfaceCommit("commit.workView");
 	const view = useWorkView();
 	const { value: list, region, presence } = useHeldWhilePresent(view.list);
 	const selected = useWorkViewStore((state) => state.selected);

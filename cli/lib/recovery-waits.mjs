@@ -4,6 +4,8 @@
 // starts, stops or resends anything.
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { formatDuration } from "./hub-run-records.mjs";
+import { namingProjection } from "./session-naming.mjs";
 
 export const RECOVERY_WAITS_OPERATION = "agent_recovery.waits";
 export const RECOVERY_WAITS_CAPABILITY = "account_recovery.waits.v1";
@@ -53,4 +55,25 @@ export async function readRecoveryWaits(backend, {
   } catch {
     return null;
   }
+}
+
+/** The CONTINUES column of a listed Session: when recovery continues its
+ * waiting Agents, measured against the same observation as IDLE. A row that
+ * names Agents its backend could not report on is unknown; a wait whose time
+ * has come is due. A Chat row stopped at its provider's limit that recovery
+ * does not continue says no, and when that limit resets, since the reset alone
+ * starts nothing. */
+export function continuesColumn(session) {
+  const waits = session.recoveryWaits;
+  if (waits === null) return namingProjection(session).agents.length > 0 ? "unknown" : "-";
+  const { observedAtMs } = session.liveness;
+  if (waits?.length) {
+    return waits.map(({ resumeAtMs }) =>
+      resumeAtMs > observedAtMs ? `in ${formatDuration(resumeAtMs - observedAtMs)}` : "due").join(",");
+  }
+  const resetsAtMs = waits && session.chatRuntime?.limitResetsAtMs;
+  if (!resetsAtMs) return "-";
+  return resetsAtMs > observedAtMs
+    ? `no, limit resets in ${formatDuration(resetsAtMs - observedAtMs)}`
+    : "no, limit has reset";
 }

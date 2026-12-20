@@ -1,3 +1,4 @@
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { shallow } from "zustand/shallow";
 import type { AgentInputDelivery } from "../../../../cli/lib/contracts/agent-input-delivery.mjs";
 import { AgentChatSubmissionController } from "./agentChatSubmissionController";
@@ -707,6 +708,7 @@ export class AgentChatSessionController {
 	}
 
 	private onInvalidation(event: AgentConversationInvalidationV1): void {
+		pageWork.counts["event.chat"]++;
 		if (!this.active) return;
 		if (event.kind === "error") {
 			void this.disconnectAndReconnect(

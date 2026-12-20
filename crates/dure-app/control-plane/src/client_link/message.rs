@@ -139,7 +139,10 @@ pub(crate) fn frame_child_result(
          Your child Run `{child}` on `{profile_id}` {state}.\n"
     );
     if let Some(response) = response.filter(|response| !plain(response).trim().is_empty()) {
-        body.push_str("\nIts answer begins:\n\n");
+        body.push_str(match outcome {
+            ClientOutboxChildOutcomeV1::Error => "\nWhat its backend says of the error:\n\n",
+            _ => "\nIts answer begins:\n\n",
+        });
         quote(&mut body, response);
     }
     let read_answer =
@@ -168,7 +171,7 @@ pub(crate) fn frame_child_result(
 
 /// Appends `text` to `body` quoted line by line, without what could steer
 /// a terminal or hide text.
-fn quote(body: &mut String, text: &str) {
+pub(crate) fn quote(body: &mut String, text: &str) {
     for line in plain(text).split('\n') {
         body.push('>');
         if !line.is_empty() {
@@ -688,6 +691,32 @@ mod tests {
             assert!(!body.contains("Its answer begins"), "{body}");
             assert!(body.contains("`agent-child-1` on `build-box` exited.\n"));
         }
+    }
+
+    /// What a failed child's backend says of its error is quoted as that, not
+    /// as the child's answer.
+    #[test]
+    fn a_failed_childs_error_is_quoted_as_its_backends_words() {
+        let (title, body) = frame_child_result(
+            "build-box",
+            &AgentIdV1::new("agent-child-1").unwrap(),
+            &OperationIdV1::new("operation-child-1").unwrap(),
+            ClientOutboxChildOutcomeV1::Error,
+            Some("It stopped at its provider's limit."),
+        );
+        assert_eq!(
+            title,
+            "Child Run agent-child-1 on build-box stopped on an error"
+        );
+        assert!(
+            body.contains(
+                "`agent-child-1` on `build-box` stopped on an error and is waiting.\n\n\
+                 What its backend says of the error:\n\n\
+                 > It stopped at its provider's limit.\n"
+            ),
+            "{body}"
+        );
+        assert!(!body.contains("Its answer begins"), "{body}");
     }
 
     /// Only a child that can take a message is answered with one: a person

@@ -5,6 +5,7 @@
 // providerLaunchDefaultsStoreSlice); implementations moved verbatim so update
 // and no-op semantics are unchanged.
 
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import {
 	type AgentRuntimeRepair,
@@ -149,6 +150,7 @@ function projectRuntime(
 	now = Date.now(),
 ): Pick<SessionRuntimeStoreSlice, "sessionAgentRuntimeState"> &
 	Partial<Pick<SessionRuntimeStoreSlice, "sessionActivity">> {
+	pageWork.counts["event.hostObservation"]++;
 	const sessionAgentRuntimeState = projectAgentRuntimeState(current, sessionId, state);
 	const previous = current.sessionActivity[sessionId];
 	if (

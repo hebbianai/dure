@@ -448,6 +448,39 @@ async fn chat_account_switch_names_a_running_turn_and_a_pending_approval() {
     }
 }
 
+/// A Chat source whose host can't say what it does is admitted, and its
+/// idle-only stop finds it busy: the refusal says why, so a client can wait
+/// for the turn rather than report a switch that may have happened (#2662).
+#[tokio::test]
+async fn a_chat_switch_whose_stop_finds_the_source_busy_says_why() {
+    let (_root, _destination, state, runtime) = fixture("codex", false, true).await;
+
+    let error = agent_runtime_transition_apply::apply(
+        &state,
+        "chat-busy-stop-switch",
+        chat_account_switch(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.code, "agent_runtime_source_retained", "{error:?}");
+    // The host can't say what the source does, so neither can the refusal.
+    assert_eq!(
+        error.details.as_ref().unwrap()["reasonCode"],
+        "agent_state_unavailable"
+    );
+    assert_eq!(error.disposition, BackendFailureDispositionV1::Terminal);
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
+    assert!(runtime.opens.lock().unwrap().is_empty());
+    let selection = state
+        .store
+        .agent_runtime_selection(&AgentIdV1::new("coordinator-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selection.revision, 1, "the account is unchanged");
+}
+
 #[tokio::test]
 async fn structured_move_busy_source_never_launches_destination() {
     let (_root, _destination, state, runtime) = fixture("codex", false, true).await;

@@ -1,3 +1,4 @@
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import {
 	normalizePersistedState,
@@ -30,7 +31,7 @@ export const agentChatSubmissionStore: AgentChatSubmissionStore = {
 		const { durableAppStorage, DURABLE_APP_STORE_NAME } = await import(
 			"@/store"
 		);
-		// Asked for every event of a Chat.
+		pageWork.counts["read.chatSubmissions"]++;
 		const inputs = await durableAppStorage.query(
 			DURABLE_APP_STORE_NAME,
 			retainedInputs,
