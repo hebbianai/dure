@@ -7,7 +7,10 @@ import {
 	restingState,
 } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateAsk } from "@/lib/agents/agentUpdateAsk";
-import type { AgentUpdateDependencies } from "@/lib/agents/agentUpdateRun";
+import type {
+	AgentUpdateDependencies,
+	AgentUpdateMessageOutcome,
+} from "@/lib/agents/agentUpdateRun";
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
@@ -22,7 +25,9 @@ import {
 import {
 	agentInputNotWritten,
 	sendHmuxAgentCommandInput,
+	sendHmuxInitialAgentPrompt,
 } from "@/lib/sessions/managed/managedAgentInput";
+import { ManagedAgentInputError } from "@/lib/sessions/managed/managedAgentInputError";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import {
@@ -196,21 +201,38 @@ function setAsk(agentId: string, ask: AgentUpdateAsk | null): void {
 }
 
 /** One guarded write, which the Host refuses at once while the prompt is the
- * person's. One whose answer was lost may have arrived, and counts as sent:
- * an agent is never asked twice. */
+ * person's. A session that just started may not take keys yet, so it gets the
+ * message as its first prompt, which the Host keeps until the provider takes
+ * it; once that is spent, as by the backend's word of its scheduled tasks or
+ * by a person, the message goes in as any other. A write whose answer was
+ * lost may have arrived, and counts as sent: no agent hears it twice. */
 async function message(
 	agentId: string,
 	session: string,
 	text: string,
-): Promise<boolean> {
+	started?: "started",
+): Promise<AgentUpdateMessageOutcome> {
 	const agent = useStore.getState().agents.find((one) => one.id === agentId);
-	if (agent?.sessionId !== session) return false;
-	try {
-		await sendHmuxAgentCommandInput(agent, text, true, 0);
-		return true;
-	} catch (error) {
-		return !agentInputNotWritten(error);
+	if (agent?.sessionId !== session) return "not_sent";
+	const sends = [
+		...(started ? [() => sendHmuxInitialAgentPrompt(agent, text)] : []),
+		() => sendHmuxAgentCommandInput(agent, text, true, 0),
+	];
+	let outcome: AgentUpdateMessageOutcome = "not_sent";
+	for (const send of sends) {
+		try {
+			await send();
+			return "sent";
+		} catch (error) {
+			if (!agentInputNotWritten(error)) return "sent";
+			outcome =
+				error instanceof ManagedAgentInputError &&
+				error.code === "hmux_input_draft_pending"
+					? "unsent_text"
+					: "not_sent";
+		}
 	}
+	return outcome;
 }
 
 /** Agents shown in the active pane of a Space this window has mounted. */

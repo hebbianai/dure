@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 	follow: vi.fn(),
 	resume: vi.fn(),
 	send: vi.fn(),
+	sendFirst: vi.fn(),
 }));
 vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
 	...(await original<object>()),
@@ -38,6 +39,7 @@ vi.mock("@/lib/agents/agentRuntimeStoreProjector", () => ({
 vi.mock("@/lib/sessions/managed/managedAgentInput", async (original) => ({
 	...(await original<object>()),
 	sendHmuxAgentCommandInput: mocks.send,
+	sendHmuxInitialAgentPrompt: mocks.sendFirst,
 }));
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	resumeAgentRuntimeRepair: mocks.resume,
@@ -369,37 +371,71 @@ describe("Start again", () => {
 describe("a message to an agent", () => {
 	const { message, host, asks, setAsk } = agentUpdateBackend;
 
+	const failed = (
+		deliveryState: ManagedAgentInputError["deliveryState"],
+		code = "code",
+	) =>
+		Object.assign(new ManagedAgentInputError(code, "text"), { deliveryState });
+
 	it("goes to the session it is for, guarded, without waiting for the person's text", async () => {
 		mocks.send.mockResolvedValue({});
-		await expect(message(AGENT, "session-1", "hello")).resolves.toBe(true);
+		await expect(message(AGENT, "session-1", "hello")).resolves.toBe("sent");
 		expect(mocks.send).toHaveBeenCalledWith(
 			useStore.getState().agents[0],
 			"hello",
 			true,
 			0,
 		);
-		await expect(message(AGENT, "session-0", "hello")).resolves.toBe(false);
-		await expect(message("gone", "session-1", "hello")).resolves.toBe(false);
+		await expect(message(AGENT, "session-0", "hello")).resolves.toBe(
+			"not_sent",
+		);
+		await expect(message("gone", "session-1", "hello")).resolves.toBe(
+			"not_sent",
+		);
 		expect(mocks.send).toHaveBeenCalledTimes(1);
+		expect(mocks.sendFirst).not.toHaveBeenCalled();
 	});
 
-	it("counts as sent unless nothing was written", async () => {
-		const failed = (
-			deliveryState: ManagedAgentInputError["deliveryState"],
-		) =>
-			Object.assign(new ManagedAgentInputError("code", "text"), {
-				deliveryState,
-			});
+	it("counts as sent unless nothing was written, and tells unsent text apart", async () => {
 		const outcomes = [
-			[failed("not_written"), false],
-			[new PaneCommandError("pane_changed", "moved"), false],
-			[failed("unknown"), true],
-			[failed("body_written_submit_unknown"), true],
+			[failed("not_written"), "not_sent"],
+			[failed("not_written", "hmux_input_draft_pending"), "unsent_text"],
+			[new PaneCommandError("pane_changed", "moved"), "not_sent"],
+			[failed("unknown"), "sent"],
+			[failed("body_written_submit_unknown"), "sent"],
 		] as const;
-		for (const [error, sent] of outcomes) {
+		for (const [error, outcome] of outcomes) {
 			mocks.send.mockRejectedValueOnce(error);
-			await expect(message(AGENT, "session-1", "hello")).resolves.toBe(sent);
+			await expect(message(AGENT, "session-1", "hello")).resolves.toBe(outcome);
 		}
+	});
+
+	it("is a started session's first prompt, and goes in as any other once that is spent", async () => {
+		const agent = useStore.getState().agents[0];
+		// Written, kept by the Host until the provider takes it, or lost.
+		mocks.sendFirst.mockResolvedValueOnce({ held: true });
+		await expect(
+			message(AGENT, "session-1", "hello", "started"),
+		).resolves.toBe("sent");
+		expect(mocks.sendFirst).toHaveBeenCalledWith(agent, "hello");
+		mocks.sendFirst.mockRejectedValueOnce(failed("unknown"));
+		await expect(
+			message(AGENT, "session-1", "hello", "started"),
+		).resolves.toBe("sent");
+		expect(mocks.send).not.toHaveBeenCalled();
+
+		mocks.sendFirst.mockRejectedValue(failed("not_written"));
+		mocks.send.mockResolvedValueOnce({});
+		await expect(
+			message(AGENT, "session-1", "hello", "started"),
+		).resolves.toBe("sent");
+		expect(mocks.send).toHaveBeenCalledWith(agent, "hello", true, 0);
+		mocks.send.mockRejectedValueOnce(
+			failed("not_written", "hmux_input_draft_pending"),
+		);
+		await expect(
+			message(AGENT, "session-1", "hello", "started"),
+		).resolves.toBe("unsent_text");
 	});
 
 	it("names no session for a Chat or a removed agent", () => {

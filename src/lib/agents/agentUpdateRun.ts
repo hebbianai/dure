@@ -49,6 +49,10 @@ export interface AgentUpdateRunState {
 	automaticVersion: string | null;
 }
 
+/** Whether a message went to the agent: not over unsent text, or not for
+ * another reason. */
+export type AgentUpdateMessageOutcome = "sent" | "unsent_text" | "not_sent";
+
 export interface AgentUpdateDependencies {
 	/** One guarded restart: `updated`, or why not. */
 	update(candidate: AgentUpdateCandidate): Promise<AgentUpdateRowState>;
@@ -73,8 +77,14 @@ export interface AgentUpdateDependencies {
 	/** Records what an agent was asked; `null` forgets it. */
 	setAsk(agentId: string, ask: AgentUpdateAsk | null): void;
 	/** Writes `text` to the agent's prompt in `session`, never into unsent
-	 * text, a question or a dialog there: false when nothing was written. */
-	message(agentId: string, session: string, text: string): Promise<boolean>;
+	 * text, a question or a dialog there. The first message to a session that
+	 * just `started` waits in its Host until the provider takes it. */
+	message(
+		agentId: string,
+		session: string,
+		text: string,
+		started?: "started",
+	): Promise<AgentUpdateMessageOutcome>;
 	/** Agents in a pane that has the focus. */
 	focused(): ReadonlySet<string>;
 	/** Calls `wake` on every Host report; returns the unsubscribe. */
@@ -164,19 +174,30 @@ function withAsk(
 		: outcome;
 }
 
+const UNSENT_TEXT: AgentUpdateRowState = {
+	kind: "waiting",
+	reason: "controller_input_pending",
+	message: "",
+};
+
 /** Asks `row`'s agent to end its background work. One whose own turn runs by
- * now, or whose prompt is the person's, isn't asked: the backend then says
- * what holds it. */
+ * now isn't asked: the backend then says what holds it. One with unsent text
+ * says so here, as the backend names its background work first, and is asked
+ * when the run next looks and finds its prompt free. */
 async function askToFinish(
 	deps: AgentUpdateDependencies,
 	row: AgentUpdateRow,
 ): Promise<void> {
 	const { agentId, sessionId, toVersion } = row;
+	const outcome = waitsForBackgroundWork(deps.host(agentId).resting)
+		? await deps.message(agentId, sessionId, finishUpText(row))
+		: "not_sent";
+	if (outcome === "unsent_text") {
+		setRow(agentId, UNSENT_TEXT);
+		return;
+	}
 	askRequests.delete(agentId);
-	const asked =
-		waitsForBackgroundWork(deps.host(agentId).resting) &&
-		(await deps.message(agentId, sessionId, finishUpText(row)));
-	if (!asked) {
+	if (outcome === "not_sent") {
 		heldBack.delete(agentId);
 		return;
 	}
@@ -185,19 +206,24 @@ async function askToFinish(
 }
 
 /** The next agent to ask: one the person wants asked, that the backend holds
- * back for its background work. Any other request is done with. */
+ * back for its background work. One with unsent text is asked later; any
+ * other request is done with. */
 function nextAsk(): AgentUpdateRow | undefined {
 	for (const agentId of askRequests) {
 		const row = state.rows.find((one) => one.agentId === agentId);
 		if (row && waitsForBackgroundWork(row.state)) return row;
-		askRequests.delete(agentId);
+		if (
+			row?.state.kind !== "waiting" ||
+			row.state.reason !== "controller_input_pending"
+		)
+			askRequests.delete(agentId);
 	}
 	return undefined;
 }
 
 /** Tells each agent that was asked and has restarted since to start its work
- * again, once its new Host reads as being at its prompt. A refused message
- * is sent again when the Host reports a change. */
+ * again, once its new Host reads as being at rest. A message that wasn't
+ * sent is sent again when the Host reports a change. */
 async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 	for (const [agentId, ask] of Object.entries(deps.asks())) {
 		const { session, revision, resting } = deps.host(agentId);
@@ -213,10 +239,16 @@ async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 			(resting.kind !== "ready" && !waitsForBackgroundWork(resting))
 		)
 			continue;
-		const version =
-			state.rows.find((row) => row.agentId === agentId)?.toVersion ??
-			ask.version;
-		if (await deps.message(agentId, session, startAgainText(version))) {
+		const version = state.rows.find(
+			(row) => row.agentId === agentId,
+		)?.toVersion;
+		const outcome = await deps.message(
+			agentId,
+			session,
+			startAgainText(version),
+			"started",
+		);
+		if (outcome === "sent") {
 			untold.delete(agentId);
 			deps.setAsk(agentId, null);
 		} else {
@@ -314,8 +346,9 @@ async function lookAgain(deps: AgentUpdateDependencies): Promise<void> {
 }
 
 /** Watches the Hosts while some agent waits, holds, is asked to start again
- * or is still to be told that it restarted, and ticks while one of them is due without a Host report: not for
- * an agent the person went on without alone. */
+ * or is still to be told that it restarted, and ticks while one of them is
+ * due without a Host report: not for an agent the person went on without
+ * alone. */
 function settle(deps: AgentUpdateDependencies): void {
 	const timed =
 		state.stoppedAt !== null ||

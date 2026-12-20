@@ -62,9 +62,9 @@ function fakeBackend(
 		{ session?: string; revision?: string; resting: AgentUpdateRowState }
 	> = {};
 	const asks: Record<string, AgentUpdateAsk> = {};
-	const messages: [agentId: string, session: string, text: string][] = [];
-	/** Agents whose Host refuses a message now. */
-	const refusing = new Set<string>();
+	const messages: (string | undefined)[][] = [];
+	/** Agents that take no message now, and why. */
+	const refusing = new Map<string, "unsent_text" | "not_sent">();
 	let wakeHosts: (() => void) | undefined;
 	let wakeTick: (() => void) | undefined;
 	let now = 1_000;
@@ -95,10 +95,11 @@ function fakeBackend(
 			if (ask) asks[agentId] = ask;
 			else delete asks[agentId];
 		},
-		message: async (agentId, session, text) => {
-			if (refusing.has(agentId)) return false;
-			messages.push([agentId, session, text]);
-			return true;
+		message: async (agentId, session, text, ...started) => {
+			const refusal = refusing.get(agentId);
+			if (refusal) return refusal;
+			messages.push([agentId, session, text, ...started]);
+			return "sent";
 		},
 		focused: () => new Set(["focused"]),
 		watchHosts: (wake) => {
@@ -741,6 +742,7 @@ describe("Ask to finish", () => {
 			"a",
 			"session-a2",
 			startAgainText("0.2.150"),
+			"started",
 		]);
 		expect(backend.asks).toEqual({});
 		expect(backend.watching()).toBe(false);
@@ -775,19 +777,45 @@ describe("Ask to finish", () => {
 		}
 	});
 
-	it("doesn't count an agent as asked when a turn began or its prompt is the person's, and says why it waits now", async () => {
+	it("says that unsent text keeps it from asking, and asks once the prompt is free", async () => {
 		const UNSENT: AgentUpdateRowState = {
 			kind: "waiting",
 			reason: "controller_input_pending",
 			message: "",
 		};
-		const refused = busy(UNSENT);
-		refused.refusing.add("a");
-		askAgentsToFinish([candidate("a")], refused.deps);
+		// The backend names the background work first, also beside unsent text.
+		const backend = busy(BACKGROUND, BACKGROUND);
+		backend.refusing.set("a", "unsent_text");
+		askAgentsToFinish([candidate("a")], backend.deps);
 		await settled();
-		expect(refused.asks).toEqual({});
-		expect(refused.calls).toEqual(["a", "a"]);
+		expect(backend.calls).toEqual(["a"]);
+		expect(backend.asks).toEqual({});
 		expect(rowState("a")).toEqual(UNSENT);
+
+		// Still there a minute later.
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(backend.calls).toEqual(["a", "a"]);
+		expect(rowState("a")).toEqual(UNSENT);
+
+		backend.refusing.clear();
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(backend.messages).toHaveLength(1);
+		expect(backend.asks).toEqual({ a: ask });
+		expect(rowState("a")).toEqual(ASKED);
+	});
+
+	it("doesn't count an agent as asked when a turn began or its session moved, and says why it waits now", async () => {
+		const moved = busy(WORKING);
+		moved.refusing.set("a", "not_sent");
+		askAgentsToFinish([candidate("a")], moved.deps);
+		await settled();
+		expect(moved.asks).toEqual({});
+		expect(moved.calls).toEqual(["a", "a"]);
+		expect(rowState("a")).toEqual(WORKING);
 		resetAgentUpdateRunForTest();
 
 		const working = busy(WORKING);
@@ -803,7 +831,7 @@ describe("Ask to finish", () => {
 		const backend = busy({ kind: "updated" });
 		askAgentsToFinish([candidate("a")], backend.deps);
 		await settled();
-		backend.refusing.add("a");
+		backend.refusing.set("a", "unsent_text");
 		backend.hosts.a = restartedOn("session-a2");
 		backend.advance(AGENT_UPDATE_RETRY_MS);
 		backend.hostReport();
@@ -855,7 +883,8 @@ describe("Ask to finish", () => {
 		expect(backend.calls).toEqual(["a"]);
 		expect(rowState("a")).toEqual(ASKED);
 		expect(backend.messages).toEqual([
-			["b", "session-b2", startAgainText("0.2.150")],
+			// Not restarted by this run, which can't say on which release.
+			["b", "session-b2", startAgainText(), "started"],
 		]);
 		expect(backend.asks).toEqual({ a: ask });
 

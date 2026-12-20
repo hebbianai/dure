@@ -29,10 +29,11 @@ export function finishUpText(versions: {
 	);
 }
 
-/** The message to an agent that was asked, once it restarted. */
-export function startAgainText(version: string): string {
+/** The message to an agent that was asked, once it restarted: on `version`,
+ * when the run restarted it and so knows. */
+export function startAgainText(version?: string): string {
 	return (
-		`This message comes from Dure, not from a person. Dure restarted you on ${version}, in this conversation. ` +
+		`This message comes from Dure, not from a person. Dure restarted you${version ? ` on ${version}` : ""}, in this conversation. ` +
 		"Start again the background work you ended for the restart, if you still need it."
 	);
 }

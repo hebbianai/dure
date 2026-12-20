@@ -43,7 +43,7 @@ const fake = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 	agentUpdateBackend: {
-		message: vi.fn(async () => true),
+		message: vi.fn(async () => "sent" as const),
 		asks: () => ({ ...fake.asks }),
 		setAsk: (agentId: string, ask: object | null) => {
 			if (ask) fake.asks[agentId] = ask;

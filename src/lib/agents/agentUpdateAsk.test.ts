@@ -16,6 +16,7 @@ describe("what Update agents asks an agent", () => {
 			expect(text).not.toContain("\n");
 		}
 		expect(ask).toContain("you still run on 0.2.142");
+		expect(startAgainText()).toContain("Dure restarted you, in this conversation.");
 	});
 
 	it("counts as asked only in the same session and for the same release", () => {

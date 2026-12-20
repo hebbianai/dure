@@ -212,6 +212,9 @@ export function AgentUpdateDialog() {
 							{t("agents.update.goOn")}
 						</Button>
 					) : null}
+					<Button type="button" variant="outline" onClick={closeAgentUpdate}>
+						{outside.length === 0 ? t("common.close") : t("common.cancel")}
+					</Button>
 					{askable.length > 0 ? (
 						<Button
 							type="button"
@@ -223,25 +226,16 @@ export function AgentUpdateDialog() {
 								: t("agents.update.askMany", { count: askable.length })}
 						</Button>
 					) : null}
-					{outside.length === 0 ? (
-						<Button type="button" variant="outline" onClick={closeAgentUpdate}>
-							{t("common.close")}
+					{outside.length > 0 ? (
+						<Button
+							type="button"
+							onClick={() => startAgentUpdate(outside, agentUpdateBackend)}
+						>
+							{outside.length === 1
+								? t("agents.update.startOne")
+								: t("agents.update.startMany", { count: outside.length })}
 						</Button>
-					) : (
-						<>
-							<Button type="button" variant="outline" onClick={closeAgentUpdate}>
-								{t("common.cancel")}
-							</Button>
-							<Button
-								type="button"
-								onClick={() => startAgentUpdate(outside, agentUpdateBackend)}
-							>
-								{outside.length === 1
-									? t("agents.update.startOne")
-									: t("agents.update.startMany", { count: outside.length })}
-							</Button>
-						</>
-					)}
+					) : null}
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
