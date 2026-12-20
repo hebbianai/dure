@@ -121,6 +121,8 @@ pub(crate) struct CodexTimelineBridge<S> {
     /// What Codex last said its thread runs at, recorded as timeline
     /// evidence when it changes.
     thread_settings: std::sync::Mutex<Option<CodexThreadSettings>>,
+    /// What the newest `turn/start` sent, until its turn starts.
+    started_settings: std::sync::Mutex<Option<ProviderTurnSettings>>,
     service: Arc<AgentConversationService<S>>,
     sequence: Mutex<i64>,
     connection_generation: String,
@@ -166,6 +168,7 @@ where
             provider_home,
             settings: std::sync::Mutex::new(settings),
             thread_settings: std::sync::Mutex::new(None),
+            started_settings: std::sync::Mutex::new(None),
             service,
             sequence: Mutex::new(sequence),
             connection_generation: connection_generation()?,
@@ -2411,11 +2414,11 @@ mod tests {
         server.abort();
     }
 
-    /// A pick of a Codex Chat's model and effort starts its next turn, and
-    /// what Codex ran that turn at is recorded at its end (#2718): from its
-    /// rollout's `turn_context` when it should have run a pick Codex hadn't
-    /// confirmed, else again as last confirmed, so the newest stays near the
-    /// timeline's end.
+    /// A pick of a Codex Chat's model and effort starts its next turn, which
+    /// says so as it starts, and what Codex ran that turn at is recorded at
+    /// its end (#2718): from its rollout's `turn_context` when it should have
+    /// run a pick Codex hadn't confirmed, else again as last confirmed, so the
+    /// newest stays near the timeline's end.
     #[tokio::test]
     async fn a_pick_starts_the_next_turn_and_what_codex_runs_is_recorded() {
         use std::io::Write as _;
@@ -2484,6 +2487,7 @@ mod tests {
             json!({ "threadId": "thread-history",
                 "turn": { "id": turn, "status": "completed", "items": [] } })
         };
+        let started = |turn: &str| json!({ "threadId": "thread-history", "turn": { "id": turn } });
         let turn = |number: u32| AgentStartTurnIntentV1 {
             schema_version: 1,
             interaction_session_id: binding.interaction_session_id.clone(),
@@ -2514,6 +2518,11 @@ mod tests {
             (&second["params"]["model"], &second["params"]["effort"]),
             (&json!("gpt-5.4"), &json!("high"))
         );
+        // The turn that carries the pick says so as it starts.
+        bridge
+            .handle_incoming(notify("turn/started", started("provider-turn-2")))
+            .await
+            .unwrap();
         let mut rollout = std::fs::OpenOptions::new()
             .append(true)
             .open(day.join("rollout-2026-12-20T00-00-00-thread-history.jsonl"))
@@ -2530,9 +2539,14 @@ mod tests {
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(2)).await;
-        // A turn with no pick between: what Codex last ran, again.
+        // A turn with no pick between: nothing waits as it starts, and at
+        // its end what Codex last ran, again.
         bridge.start_turn(&binding, &turn(3)).await.unwrap();
         received.recv().await.unwrap();
+        bridge
+            .handle_incoming(notify("turn/started", started("provider-turn-3")))
+            .await
+            .unwrap();
         bridge
             .handle_incoming(notify("turn/completed", completed("provider-turn-3")))
             .await
@@ -2553,9 +2567,10 @@ mod tests {
         assert_eq!(
             recorded,
             [
-                json!({ "model": "gpt-5.5", "effort": "low" }),
-                json!({ "model": "gpt-5.4", "effort": "high" }),
-                json!({ "model": "gpt-5.4", "effort": "high" }),
+                json!({ "phase": "ran", "model": "gpt-5.5", "effort": "low" }),
+                json!({ "phase": "started", "model": "gpt-5.4", "effort": "high" }),
+                json!({ "phase": "ran", "model": "gpt-5.4", "effort": "high" }),
+                json!({ "phase": "ran", "model": "gpt-5.4", "effort": "high" }),
             ]
         );
         drop(bridge);

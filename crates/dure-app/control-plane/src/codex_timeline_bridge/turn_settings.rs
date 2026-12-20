@@ -15,8 +15,11 @@ use super::*;
 /// takes a pick with the next turn writes it, so a composer that finds it
 /// offers a pick during a turn and shows one waiting until Codex runs it
 /// (`observedTurnSettings` in `src/lib/agents/chat/observedRuntimeFacts.ts`).
-/// It is written when a thread starts and again at each turn's end, so the
-/// newest stays among the rows a composer holds.
+/// Its `phase` says which: `ran`, what Codex says the thread runs at, written
+/// when a thread starts and again at each turn's end, so the newest stays
+/// among the rows a composer holds; or `started`, the values a turn started
+/// with that Codex hadn't said it runs, until that turn's end says whether
+/// it took them.
 pub(super) const TURN_SETTINGS_EVIDENCE_KIND: &str = "turn_settings";
 
 /// The model and effort a Codex thread runs at, as Codex spells them.
@@ -39,10 +42,28 @@ impl CodexThreadSettings {
         (model.is_some() || effort.is_some()).then_some(Self { model, effort })
     }
 
-    /// The key of the evidence that a thread runs at these: two values seen
-    /// in the same millisecond are two rows, and one seen twice is one.
-    fn evidence_key(&self) -> String {
-        json!(["turn-settings", self.model, self.effort]).to_string()
+    /// From what a `turn/start` sends: `None` where it names neither.
+    fn sent(settings: &ProviderTurnSettings) -> Option<Self> {
+        Self::named(
+            settings
+                .model
+                .as_ref()
+                .map(|model| model.as_str().to_owned()),
+            settings
+                .effort
+                .as_ref()
+                .map(|effort| effort.as_str().to_owned()),
+        )
+    }
+
+    /// The evidence that a thread runs at these, or that a turn started
+    /// with them, as `phase` says: two values or phases seen in the same
+    /// millisecond are two rows, and one seen twice is one.
+    fn evidence(&self, phase: &str) -> (String, Value) {
+        (
+            json!(["turn-settings", phase, self.model, self.effort]).to_string(),
+            json!({ "phase": phase, "model": self.model, "effort": self.effort }),
+        )
     }
 
     /// Whether `settings` names a model or effort other than these.
@@ -85,6 +106,33 @@ where
         *locked(&self.settings) = settings.clone();
     }
 
+    /// What a `turn/start` sends, kept for the turn it starts.
+    pub(super) fn settings_for_turn_start(&self) -> ProviderTurnSettings {
+        let settings = self.turn_settings();
+        *locked(&self.started_settings) = Some(settings.clone());
+        settings
+    }
+
+    /// As a turn starts with values Codex hasn't said the thread runs at,
+    /// the evidence that it carries them, so a composer tells a pick this
+    /// turn runs from one that waits for the next.
+    pub(super) fn turn_start_settings_mutation(
+        &self,
+        observed_at_ms: i64,
+    ) -> Result<Option<AgentTimelineMutationV1>, AgentProviderCommandErrorV1> {
+        let Some(settings) = locked(&self.started_settings).take() else {
+            return Ok(None);
+        };
+        let confirmed = locked(&self.thread_settings)
+            .as_ref()
+            .is_some_and(|observed| !observed.differs_from(&settings));
+        let Some(started) = CodexThreadSettings::sent(&settings).filter(|_| !confirmed) else {
+            return Ok(None);
+        };
+        self.evidence_mutation(&started, "started", observed_at_ms)
+            .map(Some)
+    }
+
     /// The evidence that Codex's thread now runs at `observed`, when that
     /// is news.
     pub(super) fn thread_settings_mutation(
@@ -123,19 +171,30 @@ where
             }
             *last = Some(observed.clone());
         }
+        self.evidence_mutation(&observed, "ran", observed_at_ms)
+            .map(Some)
+    }
+
+    fn evidence_mutation(
+        &self,
+        settings: &CodexThreadSettings,
+        phase: &str,
+        observed_at_ms: i64,
+    ) -> Result<AgentTimelineMutationV1, AgentProviderCommandErrorV1> {
+        let (key, value) = settings.evidence(phase);
         let item = self.item(
-            &observed.evidence_key(),
+            &key,
             AgentTimelineItemBodyV1::ProviderEvidence {
                 namespace: "provider.codex".into(),
                 kind: TURN_SETTINGS_EVIDENCE_KIND.into(),
-                value: json!({ "model": observed.model, "effort": observed.effort }),
+                value,
             },
             None,
             None,
             None,
             observed_at_ms,
         )?;
-        Ok(Some(AgentTimelineMutationV1::Append { item }))
+        Ok(AgentTimelineMutationV1::Append { item })
     }
 
     /// What the turn that ends ran at, as Codex's rollout records it, when
@@ -208,14 +267,40 @@ mod tests {
 
     #[test]
     fn two_values_are_two_pieces_of_evidence_and_one_value_is_one() {
-        let at = |model: &str, effort: &str| {
+        let at = |phase: &str, model: &str, effort: &str| {
             CodexThreadSettings::named(Some(model.into()), Some(effort.into()))
                 .unwrap()
-                .evidence_key()
+                .evidence(phase)
         };
 
-        assert_ne!(at("gpt-5.4", "high"), at("gpt-5.4", "low"));
-        assert_ne!(at("gpt-5.4", "high"), at("gpt-5.5", "high"));
-        assert_eq!(at("gpt-5.4", "high"), at("gpt-5.4", "high"));
+        assert_ne!(
+            at("ran", "gpt-5.4", "high").0,
+            at("ran", "gpt-5.4", "low").0
+        );
+        assert_ne!(
+            at("ran", "gpt-5.4", "high").0,
+            at("ran", "gpt-5.5", "high").0
+        );
+        assert_ne!(
+            at("ran", "gpt-5.4", "high").0,
+            at("started", "gpt-5.4", "high").0
+        );
+        assert_eq!(at("ran", "gpt-5.4", "high"), at("ran", "gpt-5.4", "high"));
+        assert_eq!(
+            at("started", "gpt-5.4", "high").1,
+            json!({ "phase": "started", "model": "gpt-5.4", "effort": "high" })
+        );
+    }
+
+    #[test]
+    fn a_turn_start_sends_what_it_names() {
+        assert_eq!(
+            CodexThreadSettings::sent(&picked(Some("gpt-5.4"), None)),
+            Some(CodexThreadSettings {
+                model: Some("gpt-5.4".into()),
+                effort: None,
+            })
+        );
+        assert_eq!(CodexThreadSettings::sent(&picked(None, None)), None);
     }
 }

@@ -319,6 +319,7 @@ where
                         observed_at_ms,
                     )?,
                 });
+                mutations.extend(self.turn_start_settings_mutation(observed_at_ms)?);
                 if let (Some(turn_id), Some(client_message_id)) =
                     (turn_id.as_ref(), client_message_id.as_ref())
                 {

@@ -36,7 +36,7 @@ where
                 .client
                 .request(
                     "turn/start",
-                    self.turn_settings()
+                    self.settings_for_turn_start()
                         .turn_start_params(&self.thread_id, intent),
                 )
                 .await;
