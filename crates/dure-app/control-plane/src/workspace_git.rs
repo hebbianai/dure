@@ -345,8 +345,9 @@ async fn read_ref(
     let object = format!("{reference}^{{commit}}");
     let output = git_read(
         project_root,
-        GitRead::Reference,
-        &["rev-parse", "--verify", "--quiet", object.as_str()],
+        GitRead::Reference {
+            object: object.as_str(),
+        },
     )
     .await?;
     if output.status.success() {
@@ -391,12 +392,7 @@ async fn create_ownership_refs(
 }
 
 async fn list_worktrees(project_root: &Path) -> Result<Vec<WorktreeEntry>, WorkspaceFailure> {
-    let output = git_read(
-        project_root,
-        GitRead::WorktreeList,
-        &["worktree", "list", "--porcelain", "-z"],
-    )
-    .await?;
+    let output = git_read(project_root, GitRead::WorktreeList).await?;
     if !output.status.success() {
         return Err(WorkspaceFailure::new("workspace_repository_unavailable"));
     }

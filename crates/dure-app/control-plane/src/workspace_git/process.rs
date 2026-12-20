@@ -11,18 +11,29 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(20);
 const GIT_TIMEOUT_FAILURE: &str = "workspace_git_timeout";
 const MAX_GIT_OUTPUT_BYTES: usize = 1024 * 1024;
 
-/// A question to Git that changes nothing. A receipt names it by this, never
-/// by its arguments, which carry branch names and paths.
+/// A question to Git that changes nothing. Each builds its own command, so
+/// no write can be asked through `git_read`, and a receipt names it by
+/// `name`, never by its arguments, which carry branch names and paths.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum GitRead {
-    Reference,
+pub(super) enum GitRead<'a> {
+    /// The commit `object` names, through `rev-parse --verify --quiet`.
+    Reference {
+        object: &'a str,
+    },
     WorktreeList,
 }
 
-impl GitRead {
+impl<'a> GitRead<'a> {
+    fn arguments(self) -> [&'a str; 4] {
+        match self {
+            Self::Reference { object } => ["rev-parse", "--verify", "--quiet", object],
+            Self::WorktreeList => ["worktree", "list", "--porcelain", "-z"],
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
-            Self::Reference => "reference read",
+            Self::Reference { .. } => "reference read",
             Self::WorktreeList => "worktree list",
         }
     }
@@ -32,17 +43,17 @@ impl GitRead {
 /// nothing, and the caller checks the second answer as it checks any, so a
 /// branch or owner that did change still stops it. A second timeout ends the
 /// wait and names the read. Commands that write, such as `update-ref` or
-/// `worktree add`, never come here: they are not repeated.
+/// `worktree add`, are not reads and are never repeated.
 pub(super) async fn git_read(
     project_root: &Path,
-    read: GitRead,
-    arguments: &[&str],
+    read: GitRead<'_>,
 ) -> Result<CommandOutput, WorkspaceFailure> {
-    match ask(project_root, arguments).await {
+    let arguments = read.arguments();
+    match ask(project_root, &arguments).await {
         Err(failure) if failure.code == GIT_TIMEOUT_FAILURE => {}
         answered => return answered,
     }
-    ask(project_root, arguments).await.map_err(|failure| {
+    ask(project_root, &arguments).await.map_err(|failure| {
         if failure.code != GIT_TIMEOUT_FAILURE {
             return failure;
         }
