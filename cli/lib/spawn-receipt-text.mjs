@@ -30,14 +30,15 @@ function receiptOutcomeLines(receipt) {
 }
 
 /** A receipt as `dure spawn` prints it, whole IDs and plan token included,
- * which its next step takes, or each ID as `show` gives it. */
+ * which its next step takes, or each Session and Agent ID as `show` gives it.
+ * The operation stays whole, as --operation-id takes it. */
 export function formatAgentSpawnQuery(report, show = (id) => id) {
   if (report.kind === "dure.agent_spawn.error") return spawnUnavailableText(report.error);
   if (!report.found) return "Agent spawn receipt not found.";
   const receipt = report.receipt;
   const launch = normalizedLaunch(receipt.plan);
   return [
-    `operation\t${show(receipt.operationId)}`,
+    `operation\t${receipt.operationId}`,
     `plan\t${receipt.plan.planToken}`,
     `state\t${receipt.state}`,
     `agent\t${receipt.plan.request.agentName}`,
@@ -47,14 +48,12 @@ export function formatAgentSpawnQuery(report, show = (id) => id) {
   ].join("\n");
 }
 
-/** A receipt as `dure run` prints it: the same lines, each ID short
- * (short-id.mjs). The operation selects its Agent in every command that takes
- * one, and the Session goes with its workspace, which has the same random
- * part. */
+/** A receipt as `dure run` prints it: the same lines, each Session and Agent
+ * ID short (short-id.mjs), which every command that takes one accepts. */
 export function formatRunReceipt(report) {
   if (report.kind === "dure.agent_spawn.error" || !report.found) return formatAgentSpawnQuery(report);
-  const { operationId, plan } = report.receipt;
+  const { plan } = report.receipt;
   const launch = normalizedLaunch(plan);
-  return formatAgentSpawnQuery(report, shortIds([operationId, launch?.sessionId, plan.request.parent?.sessionId,
+  return formatAgentSpawnQuery(report, shortIds([launch?.sessionId, plan.request.parent?.sessionId,
     plan.request.parentAgent?.agentId].filter((id) => id !== undefined)));
 }

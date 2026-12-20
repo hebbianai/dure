@@ -119,9 +119,12 @@ async function requestAppStop(appServer, { selector, targetPanelId }, requestApp
 export async function collectAgentRemoval({ selector: typed, targetPanelId, appServer, resolveBackend, registry,
   requestApp = loopbackFetch, requestBackend = performBackendProfileRequest, command = "remove" }) {
   // The app selects by name and whole ID, so the beginning of an ID first
-  // becomes the whole ID it selects among the app's list and the records.
-  const whole = targetPanelId || !shortForm(typed) ? {} : await wholeAgentId({ selector: typed, registry,
-    backend: await resolveBackend(), requestBackend, retry: (agentId) => [command, agentId, "--yes"] });
+  // becomes the whole ID it selects among the app's list and the records. A
+  // backend that can't be reached leaves it as typed, and the removal below
+  // reports that backend as it does for any selector.
+  const whole = targetPanelId || !shortForm(typed) ? {} : await resolveBackend().then((backend) => wholeAgentId({
+    selector: typed, registry, backend, requestBackend, retry: (agentId) => [command, agentId, "--yes"] }))
+    .catch(() => ({}));
   if (whole.error) return agentStopReport({ ok: false, error: whole.error }, true);
   const selector = whole.agentId ?? typed;
   const request = { selector, targetPanelId };

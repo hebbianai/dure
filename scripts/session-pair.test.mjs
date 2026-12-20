@@ -54,7 +54,22 @@ describe("a Session and workspace typed as dure ls shows them", () => {
     ]);
   });
 
-  it("keeps what nothing fits, and what a name or a listed Agent's Session selects by itself", async () => {
+  it("makes a listed Agent's Session whole, and refuses a beginning that also fits a listed Agent elsewhere", async () => {
+    const registry = { agents: [{ id: `agent-${part("970661a0")}`, name: "builder", sessionId: run.sessionId }] };
+    expect(await wholeSessionPair({ sessionId: "970661a0", workspaceId: "970661a0", registry, list: census([run]) }))
+      .toEqual(run);
+    expect(await wholeSessionPair({ sessionId: "970661a0", alone: true, registry, list: census([run]) })).toEqual(run);
+    // A Chat runtime's Agent has no Session in the census.
+    const chat = { id: `agent-${part("12345678")}`, name: "chat", sessionId: `claude-chat-${part("12345678").slice(0, 24)}` };
+    const { error } = await wholeSessionPair({ sessionId: "123456", alone: true, registry: { agents: [chat] },
+      list: census([run, shell]) });
+    expect(error.message.split("\n")).toEqual([
+      "2 Sessions match 123456. Retry with one of them:",
+      `  ${shell.sessionId} --workspace ${shell.workspaceId}`, `  ${chat.id}`,
+    ]);
+  });
+
+  it("keeps what nothing fits, and what a name in the app's list selects by itself", async () => {
     const list = census([run, shell]);
     expect(await wholeSessionPair({ sessionId: "abcdef12", workspaceId: "abcdef12", list }))
       .toEqual({ sessionId: "abcdef12", workspaceId: "abcdef12" });

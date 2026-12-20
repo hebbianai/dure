@@ -594,11 +594,11 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
 function formatRun(report, reference, nowMs) {
   const { run, runtime, parentSelector } = report;
   const source = runtime.receipt?.authority?.authority;
-  // Sessions and workspaces are taken by their short IDs (short-id.mjs), and
-  // an operation is when its Run record is there; the Agent's ID is shown as
-  // its reference says.
+  // Sessions and workspaces are taken by their short IDs (short-id.mjs); the
+  // Agent's ID is shown as its reference says, and the operation whole, as
+  // --operation-id takes it.
   const show = shortIds([reference.agentId, source?.binding.sessionId, source?.runtimeWorkspaceId,
-    run?.operationId, run?.parent?.sessionId, run?.parent?.workspaceId].filter((id) => id !== undefined));
+    run?.parent?.sessionId, run?.parent?.workspaceId].filter((id) => id !== undefined));
   // Open, switch-account and resume act on the recorded runtime and are refused
   // without one. Its provider may still run, when only recording it failed.
   const hasRuntime = runtime.state !== "unmanaged";
@@ -610,7 +610,7 @@ function formatRun(report, reference, nowMs) {
     ...formatRunLaunch(report),
     ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
     ...(run ? [
-      `Operation: ${show(run.operationId)}`,
+      `Operation: ${run.operationId}`,
       ...pullRequestLines(run, nowMs),
       ...(run.parentAgent ? [`Parent agent: ${parentSelector ?? "not in the app's Agent list"}`] : []),
       ...(run.parent ? [`Parent session: ${show(run.parent.sessionId)} --workspace ${show(run.parent.workspaceId)}`] : []),

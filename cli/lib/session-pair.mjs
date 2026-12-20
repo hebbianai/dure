@@ -1,9 +1,9 @@
 // A Session and its workspace as `dure ls` text shows them (#2924): by the
 // beginning of each ID (short-id.mjs). A command that takes `<session>
 // --workspace <workspace>` takes either or both as they are shown, and they
-// select one Session of the census, as scripts pass a row on. A name, or a
-// Session of an Agent in the app's list, selects by itself first
-// (matchingAgents), so a name that looks like a beginning wins.
+// select one Session of the census, as scripts pass a row on. A name or a
+// whole ID in the app's list selects by itself first (matchingAgents), so a
+// name that looks like a beginning wins.
 import { loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { hmuxCommand } from "./hmux-command.mjs";
 import { beginsWith, idBeginning, shortForm } from "./short-id.mjs";
@@ -26,24 +26,34 @@ function ambiguous(count, typed, lines) {
 /** The whole Session and workspace IDs that `sessionId` and `workspaceId`
  * select, each typed whole or as a beginning. `list(keep)` reads the census
  * (sessionCensus). Without a workspace, a Session is looked up only when the
- * command takes one `alone`. Several that fit are refused with each one
- * whole, since --json carries the message too; none keeps what was typed, so
- * the command answers as it did, and a workspace beginning still selects the
- * workspace for an Agent in it. */
+ * command takes one `alone`, and an Agent of the app's list whose ID it
+ * begins is one more that fits, wherever its Session is. Several that fit are
+ * refused with each one whole, since --json carries the message too; none
+ * keeps what was typed, so the command answers as it did, and a workspace
+ * beginning still selects the workspace for an Agent in it. */
 export async function wholeSessionPair({ sessionId, workspaceId, alone = false, registry, list }) {
-  const word = shortForm(sessionId) && matchingAgents(registry, sessionId).length === 0 ? sessionId : undefined;
+  const named = matchingAgents(registry, sessionId, { beginnings: false }).length > 0;
+  const word = shortForm(sessionId) && !named ? sessionId : undefined;
   const scoped = typeof workspaceId === "string";
   const unchanged = { sessionId, workspaceId };
   if (scoped ? word === undefined && !shortForm(workspaceId) : !alone || word === undefined) return unchanged;
   const report = await list((session) => !scoped || fits(session.workspaceId, workspaceId));
   if (report.kind !== "dure.sessions.list") return unchanged;
   const complete = report.inventoryComplete;
-  const pairs = word === undefined ? [] : report.sessions.filter((session) => fits(session.sessionId, word));
-  if (pairs.length === 1 && complete) return { sessionId: pairs[0].sessionId, workspaceId: pairs[0].workspaceId };
+  const agents = word === undefined ? [] : matchingAgents(registry, word);
+  const pairs = word === undefined ? [] : report.sessions.filter((session) => fits(session.sessionId, word) ||
+    agents.some((agent) => agent.sessionId === session.sessionId));
+  // A workspace narrows to the census; without one, a listed Agent outside it
+  // fits too, such as a Chat runtime.
+  const elsewhere = scoped ? [] : agents.filter((agent) => !pairs.some((session) => session.sessionId === agent.sessionId));
+  if (pairs.length === 1 && elsewhere.length === 0 && complete) {
+    return { sessionId: pairs[0].sessionId, workspaceId: pairs[0].workspaceId };
+  }
   const typed = scoped ? `${sessionId ?? ""} --workspace ${workspaceId}`.trim() : sessionId;
   if (pairs.length > 0) {
-    return ambiguous(`${complete ? "" : "More than "}${pairs.length} Sessions`, typed,
-      pairs.map((session) => `  ${session.sessionId} --workspace ${session.workspaceId}`));
+    return ambiguous(`${complete ? "" : "More than "}${pairs.length + elsewhere.length} Sessions`, typed, [
+      ...pairs.map((session) => `  ${session.sessionId} --workspace ${session.workspaceId}`),
+      ...elsewhere.map((agent) => `  ${agent.id}`)]);
   }
   const workspaces = [...new Set(report.sessions.map((session) => session.workspaceId))];
   if (!scoped || !shortForm(workspaceId) || workspaces.length === 0) return unchanged;
@@ -53,10 +63,12 @@ export async function wholeSessionPair({ sessionId, workspaceId, alone = false, 
 }
 
 // Where each command parsed by parseOpts takes its Session, by position.
-const SESSION_WORDS = { read: { at: 0, alone: true }, attach: { at: 0 }, inspect: { at: 0 }, transcript: { at: null } };
+// `alone` marks a command that takes a Session without its workspace.
+const SESSION_WORDS = { read: { at: 0, alone: true }, attach: { at: 0 }, inspect: { at: 0, alone: true },
+  transcript: { at: null } };
 
 function sessionWord(cmd, rest) {
-  if (cmd === "sessions") return rest[0] === "show" ? { at: 1 } : null;
+  if (cmd === "sessions") return rest[0] === "show" ? { at: 1, alone: true } : null;
   if (cmd === "hmux") return rest[0] === "rehost" && ["start", "status", "retry"].includes(rest[1]) ? { at: 2 } : null;
   return Object.hasOwn(SESSION_WORDS, cmd) ? SESSION_WORDS[cmd] : null;
 }
@@ -67,12 +79,14 @@ function sessionWord(cmd, rest) {
 export async function sessionPairOptions(cmd, opts, context, fail) {
   const word = sessionWord(cmd, opts.rest);
   if (!word || (opts.workspace === undefined && !word.alone)) return opts;
-  const sessionId = word.at === null ? undefined : opts.rest[word.at];
+  // A command missing its Session word answers with its own usage.
+  const at = word.at !== null && word.at < opts.rest.length ? word.at : null;
+  const sessionId = at === null ? undefined : opts.rest[at];
   if (!shortForm(sessionId) && !shortForm(opts.workspace)) return opts;
   const { registry, backend } = await context(loadSessionClientProjection);
   const pair = await wholeSessionPair({ sessionId, workspaceId: opts.workspace, alone: word.alone, registry,
     list: (keep) => sessionCensus(keep, { backend }) });
   if (pair.error) return fail(pair.error.message);
-  return { ...opts, rest: word.at === null ? opts.rest : opts.rest.with(word.at, pair.sessionId),
+  return { ...opts, rest: at === null ? opts.rest : opts.rest.with(at, pair.sessionId),
     workspace: pair.workspaceId };
 }

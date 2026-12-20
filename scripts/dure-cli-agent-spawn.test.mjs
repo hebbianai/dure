@@ -298,7 +298,7 @@ describe("agent spawn query contract", () => {
   describe("dure run prints the lines dure spawn does, each ID short (#2924)", () => {
     const applied = (value) => ({ kind: "dure.agent_spawn.apply", action: "apply", found: true, receipt: value });
 
-    it("keeps every line in its place, the operation and Session by their short IDs", () => {
+    it("keeps every line in its place, the Session by its short ID and the operation whole for --operation-id", () => {
       const value = succeededNativeReceipt();
       expect([value.operationId, value.plan.agentId, value.plan.launch.sessionId]).toEqual([
         "spawn-0123456789abcdef0123456789abcdef", "agent-0123456789abcdef0123456789abcdef",
@@ -307,7 +307,7 @@ describe("agent spawn query contract", () => {
       const whole = formatAgentSpawnQuery(applied(value)).split("\n");
       expect(formatAgentRun(applied(value), { presentation,
         registration: { state: "failed", error: { code: "client_unreachable" } } }).split("\n")).toEqual([
-        "operation\t01234567", `plan\t${value.plan.planToken}`, "state\tsucceeded", "agent\tcodex-1",
+        `operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded", "agent\tcodex-1",
         "account\tprovider_default", "session\t01234567", "pane\tspace-1/panel-1",
         "registration\tfailed (client_unreachable); inspect with dure runs show 01234567",
       ]);

@@ -125,7 +125,21 @@ describe("removing a Run the app has not opened", () => {
     // A name in the app's list that looks like a beginning goes to the app as it is.
     expect(await remove("970661", { state: "available", agents: [{ id: "agent-named", name: "970661" }] }))
       .toMatchObject({ ok: true });
-    expect(names).toEqual([`agent-${part("12345678")}`, "970661"]);
+    // An Agent of the app's list on another backend: the app removes it there.
+    const remote = { id: `agent-${part("abcdef12")}`, name: "remote", sessionId: `session-${part("abcdef12")}`,
+      runtimeBinding: { source: "ssh", hostId: "host-1", backendProfileId: "devbox" } };
+    expect(await remove("abcdef", { state: "available", agents: [remote] })).toMatchObject({ ok: true });
+    expect(names).toEqual([`agent-${part("12345678")}`, "970661", remote.id]);
+  });
+
+  it("asks the app with the beginning as typed when the backend can't be reached, and reports what it says", async () => {
+    const requestApp = async () => new Response(JSON.stringify(appReceipt), { status: 409 });
+    for (const resolveBackend of [async () => { throw new Error("no profile"); }, async () => ({ error: { code: "x" } })]) {
+      const report = await collectAgentRemoval({ selector: "970661", appServer: { port: 4321, token: "t" },
+        registry: { state: "available", agents: [] }, resolveBackend, requestApp,
+        requestBackend: async () => { throw new Error("unreachable"); } });
+      expect(report).toMatchObject({ apiVersion: "dure.agent-stop/v1", ok: false });
+    }
   });
 
   it("resumes an authorized stop at its recorded revision without planning another", async () => {

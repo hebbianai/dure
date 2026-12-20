@@ -1664,7 +1664,8 @@ describe("Run account switching", () => {
           const text = formatRunsCommand(report);
           expect(text).toContain(reason.replaceAll("{name}", f.entry.name));
           expect(text).not.toContain(`${f.entry.agentId},`);
-          expect(text).toContain(`ID: ${f.entry.agentId}`);
+          // Text names the Agent by one short ID (#2924); --json keeps the whole one.
+          expect(text.split("\n")).toContain(`ID: ${f.entry.agentId.slice("agent-".length, "agent-".length + 8)}`);
         }
       });
 

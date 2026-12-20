@@ -250,12 +250,13 @@ function listedCandidate(registry, agent) {
 
 /** The app's Agent list maps a name, project/name, Session or pane to an
  * Agent ID; it never proves that the selected backend owns a runtime for that
- * Agent. An Agent the list places on another backend is not a candidate. */
+ * Agent. An Agent the list places on another backend is not a candidate,
+ * unless `backend` is null, for the app, which acts on its Agents anywhere. */
 function clientAgentCandidates(registry, selector, backend, options) {
   if (registry?.state !== "available") return [];
   const seen = new Set();
   return matchingAgents(registry, selector, options)
-    .filter((agent) => agentMayRunOn(agent, backend) && isDureDomainIdV1(agent.id) &&
+    .filter((agent) => (backend === null || agentMayRunOn(agent, backend)) && isDureDomainIdV1(agent.id) &&
       !seen.has(agent.id) && seen.add(agent.id))
     .map((agent) => listedCandidate(registry, agent));
 }
@@ -416,19 +417,22 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
   return qualified && selection.run ? { run: { ...selection.run, selector } } : selection;
 }
 
-/** The whole Agent ID an ID beginning selects on this backend among the
- * app's list and the Run records (selectRunByBeginning), for a command whose
- * own lookups take names and whole IDs: `{ agentId }`, `{ error }` when it
- * fits several, or `{}` for a selector that is no beginning or that a name or
- * an ID of either already selects. */
+/** The whole Agent ID an ID beginning selects among the app's list, on any
+ * backend, and the Run records of `backend` (selectRunByBeginning), for the
+ * app, whose own lookups take names and whole IDs: `{ agentId }`, `{ error }`
+ * when it fits several, or `{}` for a selector that is no beginning, that a
+ * name or an ID of either already selects, or that the records could not be
+ * read for, which the caller then reports as it would without a beginning. */
 export async function wholeAgentId({ selector, retry, registry, backend, requestBackend }) {
   if (!shortForm(selector) || matchingAgents(registry, selector, { beginnings: false }).length) return {};
+  if (!backend?.profile || backend.error) return {};
   const scope = { backend, requestBackend };
   const named = await listRunRecords({ ...scope, selector });
-  if (named.error || named.page.runs.length) return named.error ? named : {};
+  if (named.error || named.page.runs.length) return {};
   const selection = await selectRunRecord({ page: named.page, selector, retry, ...scope,
-    listed: clientAgentCandidates(registry, selector, backend), listAfter: (cursor) => listRunRecords({ ...scope, cursor }) });
-  return selection.error ? selection : { agentId: selection.run?.agentId ?? selection.listed?.agentId };
+    listed: clientAgentCandidates(registry, selector, null), listAfter: (cursor) => listRunRecords({ ...scope, cursor }) });
+  if (selection.error) return selection.error.candidates ? selection : {};
+  return { agentId: selection.run?.agentId ?? selection.listed?.agentId };
 }
 
 /** The Agent a selector names on this backend: `{ run }` when it has a Run
