@@ -13,7 +13,7 @@ const vectors = JSON.parse(
   ),
 );
 
-test("the names dure run, runs resume and Slack make up are the ones the control plane recognizes", () => {
+test("the names dure run and runs resume make up, and those Dure Tag made up, are the ones the control plane recognizes", () => {
   expect(vectors.schemaVersion).toBe(1);
   expect(vectors.madeUpAgentNames.length).toBeGreaterThan(0);
   for (const { providerId, idempotencyKey, agentName } of vectors.madeUpAgentNames) {

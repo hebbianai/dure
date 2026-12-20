@@ -123,7 +123,6 @@ mod provider_recovery_api;
 mod provider_sign_in;
 mod release_use;
 pub use release_use::release_use;
-mod slack_connector;
 mod workspace_environment;
 use provider_executable::resolve_provider_executable;
 mod provider_model_catalog;
@@ -788,7 +787,6 @@ struct ServiceDescriptor {
 struct ServiceState {
     scope_id: String,
     browser: browser_service::BrowserService,
-    slack: slack_connector::SlackConnectorService,
     phone_hub: phone_hub::PhoneHubService,
     descriptor: ServiceDescriptor,
     canonical_descriptor_path: PathBuf,
@@ -949,8 +947,8 @@ impl ServiceState {
     }
 
     async fn wait_for_mutation_authority(&self) {
-        // Staged activation is published by another process. Both persisted
-        // Slack ingress and goal continuation wait for this same authority.
+        // Staged activation is published by another process. Goal
+        // continuation waits for this authority.
         while !self.is_mutation_authority() {
             tokio::time::sleep(self.replacement.poll()).await;
         }
@@ -4100,9 +4098,6 @@ async fn dispatch_authorized(
     authority: BackendRequestAuthority,
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
-    if request.operation == slack_connector::OPERATION {
-        return boxed_operation(|| state.slack.dispatch(&request.body)).await;
-    }
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
     }

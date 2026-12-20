@@ -26,7 +26,7 @@ const fileLines = (files, more) => [...files.flatMap(({ path, target, movedTo, m
   ...(target ? [`  actual location: ${target}`] : []), ...(movedTo ? [`  new location: ${movedTo}`] : []),
   ...(movedToTarget ? [`  actual new location: ${movedToTarget}`] : [])]), ...(more > 0 ? [`and ${more} more`] : [])];
 
-/** The files a request changes, as plain English text for Slack and the CLI. */
+/** The files a request changes, as plain English text for the CLI. */
 export function permissionFilesText({ outside, inside, moreOutside, moreInside }) {
   const parts = [];
   if (outside.length + moreOutside > 0) parts.push(["Files outside the working folder:", ...fileLines(outside, moreOutside)]);
@@ -130,9 +130,9 @@ export function pendingPresentation(request) {
     ...(isPendingPlanApproval(request.payload) ? { plan: true } : {}) };
 }
 
-/** Everything a waiting request asks, as plain English text for Slack and the
- * CLI. The page of a connector to reconnect is opened from Dure alone: Slack
- * itself fetches the addresses in a message, and an agent may read this. */
+/** Everything a waiting request asks, as plain English text for the CLI. The
+ * page of a connector to reconnect is opened from Dure alone, never from this
+ * text: an agent may read it. */
 export function pendingRequestText({ kind, questions, reconnect, permission, toolName, input, plan }) {
   if (reconnect) return [`Reconnect ${reconnect.connector}`, reconnect.message].filter(Boolean).join("\n\n");
   if (kind === "question") {

@@ -88,7 +88,7 @@ it("unmounts Automations in Basic and restores its selection in Pro", async () =
 	).toBe("true");
 });
 
-it("shows Automations and Dure Tag in production Beta", async () => {
+it("shows Automations in production Beta", async () => {
 	vi.stubEnv("PROD", true);
 	render(<Sidebar />);
 
@@ -98,5 +98,4 @@ it("shows Automations and Dure Tag in production Beta", async () => {
 	expect(
 		screen.getByRole("button", { name: t("automations.title") }),
 	).toBeTruthy();
-	expect(screen.getByRole("button", { name: t("tag.title") })).toBeTruthy();
 });

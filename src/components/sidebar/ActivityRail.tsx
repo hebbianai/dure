@@ -1,6 +1,5 @@
 import { useSurfaceCommit } from "@/components/common/usePageWork";
 import {
-	AtSign,
 	Bot,
 	Download,
 	Folder,
@@ -87,7 +86,6 @@ const RAIL_TABS = [
 	// Talking with teammates and their agents: shown only while the team
 	// space is (TeamSpaceRoot), so a release without the team link has none.
 	{ id: "channels", icon: MessagesSquare, label: () => t("team.title") },
-	{ id: "tag", icon: AtSign, label: () => t("tag.title") },
 	// id는 영속 키라 "recovery" 유지 — 라벨만 "세션" 패널로 승격(2026-08-01)
 	{ id: "recovery", icon: History, label: () => t("common.session") },
 	{ id: "files", icon: Folder, label: () => t("common.file") },

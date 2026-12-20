@@ -2,7 +2,6 @@ const SIDEBAR_TABS = [
   "work",
   "spaces",
   "channels",
-  "tag",
   "recovery",
   "files",
   "extension",

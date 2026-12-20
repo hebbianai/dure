@@ -97,7 +97,6 @@ describe("bundled plugin copy", () => {
 				"plugins/beads/contributions/settings.json",
 				"plugins/core/contributions/workflows.json",
 				"plugins/github/contributions/views.json",
-				"plugins/slack/dure-plugin.json",
 			]),
 		);
 	});

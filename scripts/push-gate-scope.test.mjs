@@ -265,7 +265,7 @@ describe("push-gate-scope", () => {
       "app-core",
       "qa-tooling",
     ]);
-    expect(classifyChangedPaths(["src-tauri/src/plugin_bundled_package/slack.rs"])).toEqual([
+    expect(classifyChangedPaths(["src-tauri/src/dure_backend_transport/operations.json"])).toEqual([
       "app-core",
       "desktop",
     ]);
