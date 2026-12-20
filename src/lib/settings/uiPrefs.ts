@@ -59,7 +59,7 @@ export interface UiPrefs {
   /** "Get Beta versions" under App updates: the app takes every version from
    *  the Beta feed, or only those promoted to Stable. Unset is Beta until the
    *  first Stable version exists (#2865). Read through
-   *  lib/platform/appUpdateFeed.ts. */
+   *  lib/ipc/appUpdateFeed.ts. */
   appUpdateBeta?: boolean;
   /** diff 창 좌측 파일 목록 패널 폭(px). 창을 다시 열어도 유지된다 — 매번
    *  다시 끌게 만들면 조절 기능이 없는 것과 크게 다르지 않다. */

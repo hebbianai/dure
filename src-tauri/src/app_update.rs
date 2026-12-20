@@ -7,7 +7,7 @@
 //! returns.
 
 use serde::Serialize;
-use tauri::Url;
+use tauri::{Manager, Url};
 use tauri_plugin_updater::{Update, UpdaterBuilder, UpdaterExt};
 
 /// The feeds the release tooling writes (`scripts/lib/release-feed.mjs`;
@@ -129,9 +129,14 @@ mod tests {
 
     fn app() -> tauri::App<MockRuntime> {
         let mut context = mock_context(noop_assets());
+        // The feed server here is plain http, which only a debug build
+        // otherwise allows.
         context.config_mut().plugins.0.insert(
             "updater".into(),
-            serde_json::json!({ "pubkey": "unused here" }),
+            serde_json::json!({
+                "pubkey": "unused here",
+                "dangerousInsecureTransportProtocol": true,
+            }),
         );
         mock_builder()
             .plugin(tauri_plugin_updater::Builder::new().build())

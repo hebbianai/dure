@@ -7,7 +7,9 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { RELEASE_FEEDS, planFeedUpdate, stableManifest } from "./lib/release-feed.mjs";
+import {
+  RELEASE_FEEDS, STABLE_BLOCKER_LABEL, awaitServedFeed, planFeedUpdate, stableAdmission, stableManifest,
+} from "./lib/release-feed.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { draftReleaseNotes } from "./lib/release-notes.mjs";
 import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
@@ -42,7 +44,6 @@ import {
 } from "./lib/public-release-contract.mjs";
 import {
   VERSION_FILES,
-  compareVersions,
   readUnifiedVersion,
   readVersionText,
 } from "./lib/release-version.mjs";
@@ -658,63 +659,16 @@ function updateFeed(channel, tag, { bytes, signature }) {
     }
   }
   if (plan(read()) !== null) throw new Error(`${channel}_metadata_readback_mismatch`);
-  // raw.githubusercontent.com caches the feed for up to five minutes. Poll the
-  // exact client URL for a bounded time; disagreement after that stays red.
   const interval = duration("DURE_RELEASE_FEED_POLL_MS", 20_000);
   const polls = Math.floor(
     duration("DURE_RELEASE_FEED_WAIT_MS", 360_000) / Math.max(interval, 1),
   );
-  for (let poll = 0; ; poll++) {
-    let served = null;
-    try {
-      served = download(
-        `anonymous ${channel} feed`,
-        () => anonymous(feed.url),
-        { curl: true },
-      );
-    } catch (error) {
-      // The cache can keep answering 404 for a feed this write created, as
-      // for the first Stable version: that is other bytes, polled again.
-      if (error.status !== 22 || !/\b404\b/.test(String(error.stderr ?? ""))) throw error;
-    }
-    if (served?.equals(bytes)) return;
-    if (poll >= polls)
-      throw new Error(
-        `${channel}_metadata_anonymous_readback_mismatch: resume ${channel === "beta" ? "metadata-only" : "stable"}; do not recreate assets`,
-      );
-    console.warn(
-      `Anonymous ${channel} feed still serves other bytes; checking again (${poll + 1} of ${polls})`,
-    );
-    sleep(interval);
-  }
-}
-
-/** How long a version is used on Beta before it may reach Stable. */
-const DAY_ON_BETA_MS = 24 * 60 * 60 * 1000;
-/** The label of a serious report that holds every version back from Stable. */
-const STABLE_BLOCKER_LABEL = "blocks:stable";
-
-/** Refuse a version that hasn't proved itself on Beta, naming what shows it. */
-function stableAdmission(current, proof) {
-  if (proof.verification !== "full")
-    throw new Error(`stable_requires_full_regression: ${current.tag_name} was released with verification=${proof.verification}; the full regression comes before Stable`);
-  const published = Date.parse(current.published_at);
-  assert(Number.isFinite(published), "stable_publication_time_unreadable");
-  const ready = published + DAY_ON_BETA_MS;
-  if (Date.now() < ready)
-    throw new Error(`stable_needs_a_day_on_beta: ${current.tag_name} has been on Beta since ${current.published_at}; promote it after ${new Date(ready).toISOString()}`);
-  const reports = api(
-    `repos/${RELEASE_REPOSITORY}/issues?state=open&labels=${encodeURIComponent(STABLE_BLOCKER_LABEL)}&per_page=100`,
-  );
-  assert(Array.isArray(reports), "stable_reports_unreadable");
-  const open = reports.filter((issue) => !issue.pull_request);
-  if (open.length > 0)
-    throw new Error(`stable_blocked_by_open_reports: ${open.map((issue) => `#${issue.number}`).join(", ")} labelled ${STABLE_BLOCKER_LABEL}`);
-  // Publishing can stop before the Beta feed moves: then nobody had it.
-  const beta = readFeed("beta");
-  const offered = beta && JSON.parse(Buffer.from(beta.content, "base64")).version;
-  if (!offered || compareVersions(offered, current.tag_name.slice(1)) < 0)
-    throw new Error(`stable_not_on_beta: the Beta feed offers ${offered ?? "nothing"}, so ${current.tag_name} has not been on Beta; resume metadata-only first`);
+  awaitServedFeed(channel, bytes, {
+    fetchServed: () => download(`anonymous ${channel} feed`, () => anonymous(feed.url), { curl: true }),
+    interval,
+    polls,
+    sleep,
+  });
 }
 
 // A promotion's copies of the release files, by folder in its evidence
@@ -780,7 +734,10 @@ function promote() {
     // Stable gets the versions that have proved themselves on Beta (#2865):
     // each refusal names what it has seen.
     assert.equal(current.draft, false, "stable_requires_public_release: a draft has not been on Beta");
-    stableAdmission(current, proof);
+    stableAdmission(current, proof, {
+      openReports: () => api(`repos/${RELEASE_REPOSITORY}/issues?state=open&labels=${encodeURIComponent(STABLE_BLOCKER_LABEL)}&per_page=100`),
+      betaFeed: () => readFeed("beta"),
+    });
   }
   if (command === "publish")
     assert.equal(

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	checkAppUpdateFeed,
 	getsBetaVersions,
-} from "@/lib/platform/appUpdateFeed";
+} from "@/lib/ipc/appUpdateFeed";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async (original) => ({

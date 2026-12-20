@@ -1,5 +1,5 @@
 import type { Update } from "@tauri-apps/plugin-updater";
-import { checkAppUpdateFeed, getsBetaVersions } from "@/lib/platform/appUpdateFeed";
+import { checkAppUpdateFeed, getsBetaVersions } from "@/lib/ipc/appUpdateFeed";
 import { AppUpdateSession } from "@/lib/platform/appUpdateSession";
 import { createValueStore } from "@/lib/state/broadcast";
 import { worktreeReleaseProfile } from "@/lib/platform/worktreeReleaseProfile";

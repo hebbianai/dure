@@ -1,5 +1,6 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { parseVersion } from "./release-version.mjs";
+import { compareVersions, parseVersion } from "./release-version.mjs";
 
 /** The two update feeds in the compatibility repository (#2865). Beta gets
  * every version at once; Stable only one that `release-public.mjs stable`
@@ -119,4 +120,57 @@ export function planFeedUpdate({ channel = "beta", tag, bytes, signature, previo
     content: bytes.toString("base64"),
     ...(sha ? { sha } : {}),
   };
+}
+
+/** Poll the anonymous URL a written feed is served at until it serves
+ * `bytes`: raw.githubusercontent.com caches a feed for up to five minutes,
+ * and disagreement after `polls` checks stays red. */
+export function awaitServedFeed(channel, bytes, { fetchServed, interval, polls, sleep }) {
+  for (let poll = 0; ; poll++) {
+    let served = null;
+    try {
+      served = fetchServed();
+    } catch (error) {
+      // The cache can keep answering 404 for a feed this write created, as
+      // for the first Stable version: that is other bytes, polled again.
+      if (error.status !== 22 || !/\b404\b/.test(String(error.stderr ?? ""))) throw error;
+    }
+    if (served?.equals(bytes)) return;
+    if (poll >= polls)
+      throw new Error(
+        `${channel}_metadata_anonymous_readback_mismatch: resume ${channel === "beta" ? "metadata-only" : "stable"}; do not recreate assets`,
+      );
+    console.warn(
+      `Anonymous ${channel} feed still serves other bytes; checking again (${poll + 1} of ${polls})`,
+    );
+    sleep(interval);
+  }
+}
+
+/** How long a version is used on Beta before it may reach Stable. */
+const DAY_ON_BETA_MS = 24 * 60 * 60 * 1000;
+/** The label of a serious report that holds every version back from Stable. */
+export const STABLE_BLOCKER_LABEL = "blocks:stable";
+
+/** Refuse `release` unless it has proved itself on Beta. `openReports()` reads
+ * the open issues labelled STABLE_BLOCKER_LABEL; `betaFeed()` reads the Beta
+ * feed as the contents API holds it, or null before it exists. */
+export function stableAdmission(release, proof, { openReports, betaFeed }) {
+  if (proof.verification !== "full")
+    throw new Error(`stable_requires_full_regression: ${release.tag_name} was released with verification=${proof.verification}; the full regression comes before Stable`);
+  const published = Date.parse(release.published_at);
+  assert(Number.isFinite(published), "stable_publication_time_unreadable");
+  const ready = published + DAY_ON_BETA_MS;
+  if (Date.now() < ready)
+    throw new Error(`stable_needs_a_day_on_beta: ${release.tag_name} has been on Beta since ${release.published_at}; promote it after ${new Date(ready).toISOString()}`);
+  const reports = openReports();
+  assert(Array.isArray(reports), "stable_reports_unreadable");
+  const open = reports.filter((issue) => !issue.pull_request);
+  if (open.length > 0)
+    throw new Error(`stable_blocked_by_open_reports: ${open.map((issue) => `#${issue.number}`).join(", ")} labelled ${STABLE_BLOCKER_LABEL}`);
+  // Publishing can stop before the Beta feed moves: then nobody had it.
+  const beta = betaFeed();
+  const offered = beta && JSON.parse(Buffer.from(beta.content, "base64")).version;
+  if (!offered || compareVersions(offered, release.tag_name.slice(1)) < 0)
+    throw new Error(`stable_not_on_beta: the Beta feed offers ${offered ?? "nothing"}, so ${release.tag_name} has not been on Beta; resume metadata-only first`);
 }

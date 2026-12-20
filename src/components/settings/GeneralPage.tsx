@@ -18,6 +18,7 @@ import { SettingRow, SettingsSection } from "@/components/settings/SettingsSecti
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { langSettingFrom, t } from "@/lib/i18n";
+import { getsBetaVersions } from "@/lib/ipc/appUpdateFeed";
 import { normalizeAutoSaveDelay } from "@/lib/settings/autoSave";
 import {
   hiddenAgentToolbarControlDescriptors,
@@ -51,7 +52,10 @@ export function GeneralPage() {
     <>
       <PageTitle title={t("settings.common.general")} desc={t("settings.general.description")} />
       <div className="flex w-full flex-col">
-        <AppUpdatesSection />
+        <AppUpdatesSection
+          beta={getsBetaVersions(ui)}
+          onBetaChange={(on) => setUi({ appUpdateBeta: on })}
+        />
         {showInterfaceSection && (
           <SettingsSection label={t("settings.general.section.interface")}>
             {interfaceMode.selectable && (

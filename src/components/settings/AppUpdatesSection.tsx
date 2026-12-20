@@ -12,7 +12,6 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/lib/i18n";
 import { backendCapabilities } from "@/lib/ipc/core";
-import { getsBetaVersions } from "@/lib/platform/appUpdateFeed";
 import {
 	APP_UPDATE_SOURCE_REF,
 	appUpdateCheckSnapshot,
@@ -22,9 +21,16 @@ import {
 import { worktreeReleaseProfile } from "@/lib/platform/worktreeReleaseProfile";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { isMainWindow } from "@/lib/workspace/window/windows";
-import { useStore } from "@/store";
 
-export function AppUpdatesSection() {
+/** `beta` is whether the person takes every version from the Beta feed
+ * (#2865); the page that holds the settings wiring passes it. */
+export function AppUpdatesSection({
+	beta,
+	onBetaChange,
+}: {
+	beta: boolean;
+	onBetaChange: (on: boolean) => void;
+}) {
 	const worktreeRelease = worktreeReleaseProfile();
 	const [version, setVersion] = useState<string | null>();
 	const status = useSyncExternalStore(
@@ -34,8 +40,6 @@ export function AppUpdatesSection() {
 	const notice = useUpdateNoticeSnapshot().notices.find(
 		(entry) => entry.sourceRef === APP_UPDATE_SOURCE_REF,
 	);
-	const beta = useStore((state) => getsBetaVersions(state.uiPrefs));
-	const setUiPrefs = useStore((state) => state.setUiPrefs);
 	useEffect(() => {
 		let disposed = false;
 		void backendCapabilities().then((capabilities) => {
@@ -108,7 +112,7 @@ export function AppUpdatesSection() {
 							<Switch
 								checked={beta}
 								onCheckedChange={(on) => {
-									setUiPrefs({ appUpdateBeta: on });
+									onBetaChange(on);
 									// The other feed's offer, if any, replaces this one at once.
 									void checkForAppUpdates();
 								}}
