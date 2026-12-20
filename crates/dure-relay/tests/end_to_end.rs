@@ -18,7 +18,7 @@ use dure_hub_protocol::relay::{
     encode_bytes, encode_nonce, registration_transcript,
 };
 use dure_hub_protocol::{fingerprint, hello};
-use dure_relay::{DialRate, PAIR_TIMEOUT, Relay, RelayLimits, Sources, serve};
+use dure_relay::{DialRate, OnLoopback, PAIR_TIMEOUT, Relay, RelayLimits, Sources};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
@@ -50,6 +50,31 @@ fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut TcpStream) -> Result<
     frame::read(stream, MAX_RELAY_FRAME_BYTES)
 }
 
+/// A relay a test drops lets go of its hubs and takes no connection after
+/// that, so it ends with the test that started it (#2346).
+#[test]
+fn a_dropped_relay_lets_its_hubs_go_and_takes_nothing_more() {
+    let served = OnLoopback::serve(Relay::new()).expect("a loopback relay");
+    let endpoint = served.endpoint().to_string();
+    let mut control = register_control(&endpoint, "server-closed", &hub_identity());
+    assert!(wait_until(|| served.relay().live_hub_count() == 1));
+
+    drop(served);
+
+    control
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a deadline");
+    let ended = control.read(&mut [0u8; 1]);
+    assert!(
+        matches!(ended, Ok(0))
+            || ended
+                .as_ref()
+                .is_err_and(|error| error.kind() == ErrorKind::ConnectionReset),
+        "the hub's connection ended: {ended:?}"
+    );
+    assert!(TcpStream::connect(&endpoint).is_err());
+}
+
 /// 릴레이 하나를 띄운다.
 fn start_relay() -> String {
     start_relay_with(RelayLimits::default()).0
@@ -60,14 +85,11 @@ fn start_relay_with(limits: RelayLimits) -> (String, Arc<Relay>) {
     start(Relay::with_limits(limits))
 }
 
-/// Serve `relay` on a loopback port of its own.
+/// Serve `relay` on a loopback port of its own, until the test ends.
 fn start(relay: Relay) -> (String, Arc<Relay>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("바인드");
-    let endpoint = listener.local_addr().expect("주소").to_string();
-    let relay = Arc::new(relay);
-    let served = Arc::clone(&relay);
-    thread::spawn(move || serve(&listener, &served));
-    (endpoint, relay)
+    OnLoopback::serve(relay)
+        .expect("a loopback relay")
+        .for_this_thread()
 }
 
 /// Connect to the relay and say who is calling.
