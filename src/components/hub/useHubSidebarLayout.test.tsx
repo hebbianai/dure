@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
@@ -10,6 +10,10 @@ import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
+import { HubSessionBridge } from "@/components/hub/HubSessionBridge";
+import * as git from "@/components/hub/useHubGitStatus";
+import * as diff from "@/components/hub/useHubFileDiff";
+import * as system from "@/lib/ipc/system";
 import { useHubSidebarLayout } from "@/components/hub/useHubSidebarLayout";
 import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { setAgentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
@@ -85,6 +89,31 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			readMarks: {},
 			readMarksKnown: {},
 		});
+	});
+
+	it("keeps both repository readers current without redrawing the window", () => {
+		const status = vi.spyOn(git, "useHubGitStatus").mockImplementation(() => {});
+		const patch = vi.spyOn(diff, "useHubFileDiff").mockImplementation(() => {});
+		const send = vi.spyOn(system, "hubSetSidebarLayout").mockResolvedValue();
+		try {
+			const Shell = vi.fn(() => <HubSessionBridge />);
+			const { unmount } = render(<Shell />);
+			const [locations] = status.mock.calls[0];
+			expect(patch.mock.calls[0][0]).toBe(locations);
+			expect(locations.current.get("hmux-1")).toEqual({
+				kind: "local", worktreePath: agent.worktreePath,
+			});
+			expect(send.mock.calls[0][0].placements).toHaveProperty("hmux-1");
+			act(() => useStore.setState({ agents: [] }));
+			expect(locations.current.has("hmux-1")).toBe(false);
+			expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ placements: {} }));
+			expect(Shell).toHaveBeenCalledTimes(1);
+			unmount();
+		} finally {
+			send.mockRestore();
+			patch.mockRestore();
+			status.mockRestore();
+		}
 	});
 
 	it("publishes pin and unpin changes for the exact Space and pane", () => {

@@ -4,7 +4,7 @@ import { scheduledUntold } from "./background-work-summary.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
-import { formatTurnNotResent, readLastTurnFailure } from "./last-turn-failure.mjs";
+import { formatLastTurnFailure, landedTurnFailure, readLastTurnFailure } from "./last-turn-failure.mjs";
 import { nativeTargetExited, readSourceSession } from "./managed-rehost-source-host.mjs";
 import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccountUnavailableMessage,
   selectRegisteredAccount } from "./registered-account-profiles.mjs";
@@ -236,8 +236,10 @@ export async function collectRunAccountSwitch({
   // local Hmux can show that exit.
   if (target !== "terminal" || backend.profile.transport?.kind !== "local" ||
       !await nativeTargetExited({ receipt, command: native.command, run: native.run })) {
-    return completed;
+    return { ...completed, ...landedTurnFailure(undone, receipt, { agentId: run.agentId, backend }) };
   }
+  // A restarted target was not told to continue, so the command that does
+  // is named as before.
   const restart = await collectManagedRehostNamed({
     opts: { rest: ["rehost", run.agentId], confirmRestart: true }, agentId: run.agentId,
     resolveBackend: async () => backend, requestBackend, ...native,
@@ -286,7 +288,7 @@ const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the sw
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
   preview: (report, reference, account) => [`Apply: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
-    ...formatTurnNotResent(report.lastTurnFailure)],
+    ...formatLastTurnFailure(report.lastTurnFailure, { terminalAhead: report.target === "terminal" })],
   not_agreed: (report, reference, account) => [
     `Apply and agree: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
   not_shared: (report, reference, account) => ["Nothing was stopped or switched.",
@@ -296,7 +298,8 @@ const NEXT_STEPS = {
     : [`Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
       `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`],
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
-    "Running the switch again is not needed.", ...formatTurnNotResent(report.lastTurnFailure)],
+    "Running the switch again is not needed.",
+    ...formatLastTurnFailure(report.lastTurnFailure, { terminalAhead: report.target === "terminal" })],
   unconfirmed: (report, reference) => [
     `Status: ${runCommandLine(reference, "show")}`,
     `Retry: ${dureCommandLine(report.continuation.retry)}`,
@@ -313,7 +316,7 @@ const NEXT_STEPS = {
   completed: (report, reference) => [
     ...(report.restart ? ["The provider exited as it started on the new account; restarted the same conversation.",
       ...scheduledUntold(report.result?.receipt)] : []),
-    ...formatTurnNotResent(report.lastTurnFailure),
+    ...formatLastTurnFailure(report.lastTurnFailure),
   ],
   unchanged: (_report, reference) => [
     "This Agent already uses this account, so nothing was switched or restarted.",

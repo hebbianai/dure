@@ -149,6 +149,7 @@ async fn commit_intervening_selection(
         workspace_move: None,
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     state
         .store

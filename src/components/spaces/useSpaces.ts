@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useStableRows } from "@/components/common/useStableRows";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import {
 	isAgentUnread,
@@ -49,7 +50,6 @@ import {
 	agentRowActivityAt,
 	agentRowPrompt,
 } from "@/lib/spaces/unopenedAgentPresentation";
-import { reuseStableRows } from "@/lib/ui/stableRows";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { subscribeDockviewRegistration } from "@/lib/workspace/dock/dockviewRegistration";
@@ -505,16 +505,7 @@ export function useSpaces() {
 		endedByMetadataKey,
 	]);
 
-	// 재계산은 허용하되 내용이 같으면 이전 참조를 재사용 — 배열·행 정체성이
-	// 유지돼 하위 memo(행·그룹·locationsByDesktop)가 깨지지 않는다. 렌더 중
-	// ref 대입은 이전-값 캐시 용도라, 중단된 렌더가 값을 남겨도 다음 비교의
-	// 기준이 될 뿐 정확성에는 영향이 없다.
-	const previousRows = useRef<readonly (typeof rows)[number][]>(undefined);
-	const stableRows = reuseStableRows(previousRows.current, rows);
-	previousRows.current = stableRows;
-	// readonly 유지 — 소비자가 캐시된 배열을 제자리 정렬하면 재사용 기준이
-	// 오염된다.
-	return stableRows;
+	return useStableRows(rows);
 }
 
 /** 화면에 그릴 준비가 끝난 스페이스 한 줄 (내부 분류 타입 `Space`와 구분) */
