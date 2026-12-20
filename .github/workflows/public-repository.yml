@@ -470,8 +470,8 @@ jobs:
           # Only main's runs save it, so pull requests and merge queue entries
           # restore main's copy instead of each filling the cache space with
           # their own. A push refills it when the commits since main's last
-          # checked run change what its key covers, or main's copy is old
-          # (main-caches.mjs).
+          # checked run change what its key covers, or main has no copy for a
+          # system (main-caches.mjs).
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check shared protocol formatting
         run: cargo fmt --manifest-path crates/dure-hub-protocol/Cargo.toml --all --check
