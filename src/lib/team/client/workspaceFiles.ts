@@ -6,7 +6,7 @@ import { base64ToBytes, bytesToBase64 } from "@/lib/platform/base64";
 import { sha256Hex } from "@/lib/platform/sha256";
 import { readAttachment, type TeamRefused } from "@/lib/team/client/contract";
 import { reached, UNREADABLE } from "@/lib/team/client/personalTeamClient";
-import { record, text } from "@/lib/team/client/wireReaders";
+import { type Document, record, text } from "@/lib/team/client/wireReaders";
 import type { ConversationId, TeamAttachment } from "@/lib/team/teamModel";
 
 /** The largest file a workspace keeps. */
@@ -39,7 +39,7 @@ export interface OutgoingFile {
 	clientId: string;
 }
 
-interface TransferOptions {
+export interface TransferOptions {
 	/** Ends it between two parts; it rejects then. */
 	signal?: AbortSignal;
 	/** How many bytes are there. */
@@ -53,40 +53,10 @@ export function createWorkspaceFiles(calls: FileCalls) {
 		/** Sends a file for `conversation`, for a post there to carry. */
 		async send(
 			conversation: ConversationId,
-			{ name, mediaType, bytes, clientId }: OutgoingFile,
-			{ signal, onProgress }: TransferOptions = {},
+			file: OutgoingFile,
+			options: TransferOptions = {},
 		): Promise<TeamAttachment | TeamRefused> {
-			if (bytes.length === 0) return EMPTY;
-			if (bytes.length > MAX_FILE_BYTES) return TOO_LARGE;
-			const sha256 = await sha256Hex(bytes);
-			signal?.throwIfAborted();
-			const begun = await reached(
-				() => calls.upload({ do: "begin", conversation, name, clientId, bytes: bytes.length, sha256 }),
-				({ upload }) => (text(upload) ? { upload } : UNREADABLE),
-			);
-			if ("refused" in begun) return begun;
-			const { upload } = begun;
-			for (let offset = 0; offset < bytes.length; offset += PART_BYTES) {
-				signal?.throwIfAborted();
-				const part = bytes.subarray(offset, offset + PART_BYTES);
-				const there = offset + part.length;
-				const taken = await reached(
-					() => calls.upload({ do: "part", upload, offset, data: bytesToBase64(part) }),
-					({ received }) => (received === there ? { received } : UNREADABLE),
-				);
-				if ("refused" in taken) return taken;
-				onProgress?.(there);
-			}
-			signal?.throwIfAborted();
-			return reached(
-				() => calls.upload({ do: "end", upload }),
-				(doc) => {
-					const reply = record(doc.reply);
-					return reply?.reply === "uploaded" && text(reply.attachment)
-						? { id: reply.attachment, name, mediaType, bytes: bytes.length, sha256 }
-						: UNREADABLE;
-				},
-			);
+			return sendWhole(conversation, file, (step, read) => reached(() => calls.upload(step), read), options);
 		},
 		/** The bytes of a file a message carries, once they are the ones that
 		 * message says. */
@@ -106,6 +76,58 @@ export function createWorkspaceFiles(calls: FileCalls) {
 			);
 		},
 	};
+}
+
+/** A step of sending a file. */
+type UploadStep =
+	| {
+			do: "begin";
+			conversation: ConversationId;
+			name: string;
+			clientId: string;
+			bytes: number;
+			sha256: string;
+	  }
+	| { do: "part"; upload: string; offset: number; data: string }
+	| { do: "end"; upload: string };
+
+/** Asks for a step, and has its answer read. */
+export type TakeStep = <T>(step: UploadStep, read: (doc: Document) => T | TeamRefused) => Promise<T | TeamRefused>;
+
+/** Sends `file` for `conversation` step by step, `partBytes` at a time. */
+export async function sendWhole(
+	conversation: ConversationId,
+	{ name, mediaType, bytes, clientId }: OutgoingFile,
+	take: TakeStep,
+	{ signal, onProgress, partBytes = PART_BYTES }: TransferOptions & { partBytes?: number } = {},
+): Promise<TeamAttachment | TeamRefused> {
+	if (bytes.length === 0) return EMPTY;
+	if (bytes.length > MAX_FILE_BYTES) return TOO_LARGE;
+	const sha256 = await sha256Hex(bytes);
+	signal?.throwIfAborted();
+	const begun = await take(
+		{ do: "begin", conversation, name, clientId, bytes: bytes.length, sha256 },
+		({ upload }) => (text(upload) ? { upload } : UNREADABLE),
+	);
+	if ("refused" in begun) return begun;
+	const { upload } = begun;
+	for (let offset = 0; offset < bytes.length; offset += partBytes) {
+		signal?.throwIfAborted();
+		const part = bytes.subarray(offset, offset + partBytes);
+		const there = offset + part.length;
+		const taken = await take({ do: "part", upload, offset, data: bytesToBase64(part) }, ({ received }) =>
+			received === there ? { received } : UNREADABLE,
+		);
+		if ("refused" in taken) return taken;
+		onProgress?.(there);
+	}
+	signal?.throwIfAborted();
+	return take({ do: "end", upload }, (doc) => {
+		const reply = record(doc.reply);
+		return reply?.reply === "uploaded" && text(reply.attachment)
+			? { id: reply.attachment, name, mediaType, bytes: bytes.length, sha256 }
+			: UNREADABLE;
+	});
 }
 
 /** A part of a file, from where it was asked for. */
