@@ -9,10 +9,11 @@ import {
 	workingProgramMessage,
 } from "@/lib/agents/programStatus";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 
 export type AgentNow =
-	/** It works on the person's message: what its program reports it is
-	 * doing, and since when its turn runs, where the app knows them. */
+	/** It works: what its program reports it is doing, and since when the
+	 * person's message waits for its answer, where the app knows them. */
 	| { kind: "responding"; reported?: string; sinceMs?: number }
 	/** It waits for its person: the wait as its mark names it, and the
 	 * program's own words for it when they say something. */
@@ -20,27 +21,43 @@ export type AgentNow =
 	/** Its session ended. */
 	| { kind: "ended" };
 
-/** What the app holds of an agent it runs. */
+/** What the app holds of the agent. */
 export interface AgentNowFacts {
 	runtime?: Pick<HmuxAgentRuntimeState, "lifecycle" | "programStatus">;
 	/** Whether a live stream supports `runtime`; without one its program's
 	 * last report may be long over and its words are not repeated. */
 	observed?: boolean;
-	/** When its latest turn moved: began, ended, or took a prompt. */
-	turnAtMs?: number;
+	/** When the person's message it has yet to answer was sent. */
+	askedAtMs?: number;
+}
+
+/** When the person's message the agent has yet to answer was sent: the
+ * conversation's newest message, when it is theirs. The Chat counts from its
+ * turn's message the same way; a Host's turn start is not held, and its last
+ * activity moves within a turn. */
+export function unansweredSinceMs(
+	messages: readonly Pick<TeamMessage, "author" | "createdAtMs" | "threadRoot">[] | undefined,
+	viewer: PrincipalId,
+): number | undefined {
+	for (let index = (messages?.length ?? 0) - 1; index >= 0; index -= 1) {
+		const message = messages?.[index];
+		if (message === undefined || message.threadRoot !== undefined) continue;
+		return message.author === viewer ? message.createdAtMs : undefined;
+	}
+	return undefined;
 }
 
 /** At rest, or when the app can't tell, there is no line. */
 export function agentNow(
 	display: AgentDisplayState,
-	{ runtime, observed, turnAtMs }: AgentNowFacts = {},
+	{ runtime, observed, askedAtMs }: AgentNowFacts = {},
 ): AgentNow | undefined {
 	if (display === "working" || display === "connecting") {
 		const reported = workingProgramMessage(runtime, observed);
 		return {
 			kind: "responding",
 			...(reported ? { reported } : {}),
-			...(turnAtMs !== undefined ? { sinceMs: turnAtMs } : {}),
+			...(askedAtMs !== undefined ? { sinceMs: askedAtMs } : {}),
 		};
 	}
 	if (NEEDS_PERSON_DISPLAY_STATES.has(display)) {

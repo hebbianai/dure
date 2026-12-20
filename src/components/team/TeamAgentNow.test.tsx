@@ -22,9 +22,17 @@ const listed = {
 	conversation: { id: "dm-1", kind: "dm", visibility: "private", parties: [viewer, helper.id], lastSeq: 3 },
 } as unknown as TeamListedConversation;
 
+/** The conversation's messages: by whom, how many seconds ago. */
+let said: [string, number][] = [];
+
 function inChannels(other: TeamPrincipal) {
+	const messages = said.map(([author, agoS], index) => ({ seq: index + 1, author, createdAtMs: Date.now() - agoS * 1000 }));
 	const source = {
-		snapshot: { viewer, directory: new Map([me, other].map((principal) => [principal.id, principal])) },
+		snapshot: {
+			viewer,
+			directory: new Map([me, other].map((principal) => [principal.id, principal])),
+			messages: new Map([[listed.key, messages]]),
+		},
 		actions: {},
 	} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
 	return ({ children }: { children: ReactNode }) => (
@@ -56,13 +64,17 @@ function runsHere(display: AgentDisplayState, programStatus?: HmuxAgentRuntimeSt
 	useStore.setState({
 		agents: [agentFixture({ id: "agent-helper", sessionId: "session-helper" })],
 		agentActivity: {},
-		sessionActivity: { "session-helper": { text: "Review this", at: Date.now() - 65_000 } },
+		// The session's last activity is no measure of the person's wait.
+		sessionActivity: { "session-helper": { text: "Review this", at: Date.now() - 5_000 } },
 		sessionAgentRuntimeState: programStatus ? { "session-helper": runtime(programStatus) } : {},
 		sessionAgentRuntimeObservers: programStatus ? { "session-helper": { stream: "terminal-1" } } : {},
 	});
 }
 
-beforeEach(() => runsHere("waiting"));
+beforeEach(() => {
+	said = [["prn-helper", 600], [viewer, 65]];
+	runsHere("waiting");
+});
 afterEach(() => {
 	cleanup();
 	vi.useRealTimers();
@@ -70,12 +82,19 @@ afterEach(() => {
 });
 
 describe("TeamAgentNow", () => {
-	it("is the Chat's responding line while the agent works: its program's words, then the time its turn runs", () => {
+	it("is the Chat's responding line while the agent works: its program's words, then how long the person's message waits", () => {
 		runsHere("working", { state: "working", message: "Reading files" });
 		shows();
 		expect(line()).toBe(
 			`${t("agents.chat.streaming")}${t("agents.row.programQuote", { message: "Reading files" })}1m 05s`,
 		);
+	});
+
+	it("counts no time once the agent answered the person's last message", () => {
+		said = [[viewer, 600], ["prn-helper", 65]];
+		runsHere("working");
+		shows();
+		expect(line()).toBe(t("agents.chat.streaming"));
 	});
 
 	it("names the wait as the agent's mark does, with the question its program asks", () => {
@@ -102,7 +121,7 @@ describe("TeamAgentNow", () => {
 
 	it("reads an agent this app doesn't run as its workspace says", () => {
 		shows({ ...helper, state: "working" });
-		expect(line()).toBe(t("agents.chat.streaming"));
+		expect(line()).toBe(`${t("agents.chat.streaming")}1m 05s`);
 		cleanup();
 		shows({ ...helper, state: "needs_owner" });
 		expect(line()).toBe(t("agents.status.approvalRequired"));

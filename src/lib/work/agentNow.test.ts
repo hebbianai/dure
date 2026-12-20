@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
-import { agentNow } from "./agentNow";
+import { agentNow, unansweredSinceMs } from "./agentNow";
 
 const running = (programStatus: HmuxAgentRuntimeState["programStatus"]) => ({
 	lifecycle: "running" as const,
@@ -8,8 +8,8 @@ const running = (programStatus: HmuxAgentRuntimeState["programStatus"]) => ({
 });
 
 describe("agentNow", () => {
-	it("says an agent responds while it works or connects, with the time its turn moved", () => {
-		expect(agentNow("working", { turnAtMs: 1_000 })).toEqual({ kind: "responding", sinceMs: 1_000 });
+	it("says an agent responds while it works or connects, since the person's message waits for its answer", () => {
+		expect(agentNow("working", { askedAtMs: 1_000 })).toEqual({ kind: "responding", sinceMs: 1_000 });
 		expect(agentNow("connecting")).toEqual({ kind: "responding" });
 	});
 
@@ -52,5 +52,25 @@ describe("agentNow", () => {
 		expect(agentNow("exited")).toEqual({ kind: "ended" });
 		expect(agentNow("waiting")).toBeUndefined();
 		expect(agentNow("unknown")).toBeUndefined();
+	});
+});
+
+describe("unansweredSinceMs", () => {
+	const said = (author: string, createdAtMs: number, threadRoot?: number) => ({
+		author,
+		createdAtMs,
+		...(threadRoot === undefined ? {} : { threadRoot }),
+	});
+
+	it("is when the person's newest message was sent, while nothing answers it", () => {
+		expect(unansweredSinceMs([said("agent", 1), said("me", 2), said("me", 3)], "me")).toBe(3);
+		// A reply in a thread is not the conversation's newest message.
+		expect(unansweredSinceMs([said("me", 2), said("agent", 3, 1)], "me")).toBe(2);
+	});
+
+	it("is nothing once the agent spoke last, or before any message", () => {
+		expect(unansweredSinceMs([said("me", 2), said("agent", 3)], "me")).toBeUndefined();
+		expect(unansweredSinceMs([], "me")).toBeUndefined();
+		expect(unansweredSinceMs(undefined, "me")).toBeUndefined();
 	});
 });

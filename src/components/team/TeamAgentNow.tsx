@@ -1,13 +1,15 @@
 // The one line under a direct conversation's last message that says what its
 // agent is doing now (#2967): the Chat's own `Responding…` line, with what
-// its program reports and the time since its turn began where they are
-// known; the wait as its mark names it; or that its session ended.
+// its program reports and the time since the person's message waits for its
+// answer where they are known; the wait as its mark names it; or that its
+// session ended.
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useAgentNow } from "@/components/team/useAgentNow";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { t } from "@/lib/i18n";
 import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
+import { unansweredSinceMs } from "@/lib/work/agentNow";
 
 function Quote({ message }: { message: string | undefined }) {
 	return message ? (
@@ -19,7 +21,10 @@ function Quote({ message }: { message: string | undefined }) {
 
 export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 	const { snapshot } = useTeamChannels();
-	const now = useAgentNow(dmPartner(snapshot, listed.conversation));
+	const now = useAgentNow(
+		dmPartner(snapshot, listed.conversation),
+		unansweredSinceMs(snapshot.messages.get(listed.key), snapshot.viewer),
+	);
 	if (now === undefined) return null;
 	return (
 		// No live region: its time changes every second, as the Chat's does.

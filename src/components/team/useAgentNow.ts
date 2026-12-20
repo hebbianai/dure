@@ -9,9 +9,11 @@ import { type AgentNow, agentNow } from "@/lib/work/agentNow";
 import { useStore } from "@/store";
 
 /** An agent this app runs is read as its own mark reads it, with its
- * runtime and the time its turn moved; one it doesn't, as its workspace
- * says. A person has no line. */
-export function useAgentNow(principal: TeamPrincipal | undefined): AgentNow | undefined {
+ * runtime; one it doesn't, as its workspace says. A person has no line. */
+export function useAgentNow(
+	principal: TeamPrincipal | undefined,
+	askedAtMs: number | undefined,
+): AgentNow | undefined {
 	const id = principal?.kind === "agent" ? principal.agentId : undefined;
 	const sessionId = useStore((state) =>
 		id === undefined ? undefined : state.agents.find((agent) => agent.id === id)?.sessionId,
@@ -29,10 +31,7 @@ export function useAgentNow(principal: TeamPrincipal | undefined): AgentNow | un
 					state.sessionAgentRuntimeObservers[sessionId],
 				),
 	);
-	const turnAtMs = useStore((state) =>
-		sessionId === undefined ? undefined : state.sessionActivity[sessionId]?.at,
-	);
 	if (principal?.kind !== "agent") return undefined;
-	if (sessionId === undefined) return agentNow(agentDisplayState(principal.state));
-	return agentNow(presentedAgentDisplayState(resolved, activity), { runtime, observed, turnAtMs });
+	if (sessionId === undefined) return agentNow(agentDisplayState(principal.state), { askedAtMs });
+	return agentNow(presentedAgentDisplayState(resolved, activity), { runtime, observed, askedAtMs });
 }

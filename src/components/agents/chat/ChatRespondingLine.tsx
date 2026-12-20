@@ -16,14 +16,15 @@ function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
 		return () => clearInterval(timer);
 	}, [visible]);
 	return (
-		<span className="font-mono text-muted-foreground tabular-nums">
+		<span className="shrink-0 font-mono text-muted-foreground tabular-nums">
 			{formatWorkedDuration(Math.max(0, now - startedAtMs))}
 		</span>
 	);
 }
 
 /** The line under a live turn's last message: `Responding…` while the agent
- * answers, what else is known of it, and the time since the turn began. */
+ * answers, what else is known of it, and the time since the message it
+ * answers was sent. */
 export function ChatRespondingLine({
 	responding,
 	sinceMs,
@@ -35,7 +36,7 @@ export function ChatRespondingLine({
 }) {
 	return (
 		<div className="flex min-w-0 items-baseline gap-2 text-[0.85em]">
-			{responding && <TextShimmer>{t("agents.chat.streaming")}</TextShimmer>}
+			{responding && <TextShimmer className="shrink-0">{t("agents.chat.streaming")}</TextShimmer>}
 			{children}
 			{sinceMs !== null && <LiveElapsed startedAtMs={sinceMs} />}
 		</div>
