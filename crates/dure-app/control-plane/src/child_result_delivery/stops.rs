@@ -71,7 +71,9 @@ pub(crate) async fn resting_chat(
     binding: &AgentInteractionBindingV1,
 ) -> Option<RestingChat> {
     let (run, parent) = parent_of(state, &binding.agent_id).await?;
-    let (page, outcome) = read_chat(state, binding).await.ok()??;
+    // Work its provider started that still runs keeps it from resting, as
+    // background work on a Host does (`idle_stop`).
+    let ChatReading { page, outcome, .. } = read_chat(state, binding, true).await.ok()??;
     let turn = outcome
         .filter(|o| o.outcome == ChildOutcomeV1::TurnCompleted)?
         .marker;
@@ -96,7 +98,8 @@ impl RestingChat {
         {
             return None;
         }
-        let (page, outcome) = read_chat(state, binding).await.ok()??;
+        // The stop ended whatever work its provider had started.
+        let ChatReading { page, outcome, .. } = read_chat(state, binding, false).await.ok()??;
         (page.final_cursor == self.cursor && outcome?.marker == self.resting.turn)
             .then_some(self.resting)
     }

@@ -236,11 +236,26 @@ function othersOfTheBackend(profileId, consents) {
   return [...new Set(all.filter((ids) => ids.includes(profileId)).flat())].filter((id) => id !== profileId);
 }
 
+/** The consents of other profiles of the backend `profileId` reaches that
+ * hold, and so hold for it too. */
+function holdingThrough(profileId, consents) {
+  return consents.filter((entry) => entry.holds && entry.alsoFor?.includes(profileId));
+}
+
+/** Whether `consents`, as this computer's backend lists them
+ * (`client_link.consents`), let agents on the backend `profileId` reaches
+ * message this computer's agents now: its own consent holds, or another
+ * profile's of that backend does. */
+export function messagesOn(profileId, consents) {
+  return consents.some((entry) => entry.holds && entry.consent?.profileId === profileId) ||
+    holdingThrough(profileId, consents).length > 0;
+}
+
 /** What the consents say of the backend `profileId` reaches: its own, and
  * those that other profiles of that backend have, which are for it too. */
 function describeBackend(profileId, consents, keyUsable) {
   const own = consents.find((entry) => entry.consent.profileId === profileId);
-  const through = consents.filter((entry) => entry.holds && entry.alsoFor?.includes(profileId));
+  const through = holdingThrough(profileId, consents);
   const ids = through.map((entry) => entry.consent.profileId);
   const others = othersOfTheBackend(profileId, consents);
   const together = others.length === 0
