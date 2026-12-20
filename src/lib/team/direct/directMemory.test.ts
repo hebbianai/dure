@@ -74,7 +74,7 @@ describe("what the app keeps of the conversations with agents", () => {
 		await useDirectMemory.persist.rehydrate();
 		expect(keptPostsOf("build").list()).toEqual([
 			post("c-1", { attachments }),
-			post("c-2", { attachments, notSent: true }),
+			post("c-2", { attachments, incomplete: true }),
 		]);
 	});
 

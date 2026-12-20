@@ -879,9 +879,11 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 /** What trying every kept change again came to. */
 export interface TeamAgain {
 	answered: number;
-	/** The messages whose change the host refused, kept no longer, and why. */
+	/** The messages whose change the host refused, and why. A team's host has
+	 * them kept no longer; an answer to an agent stays, as not sent. */
 	refused: readonly { message: string; notice: TeamNotice }[];
-	/** Those still not sent: the first got no answer, and the rest wait. */
+	/** Those still kept: one that got no answer, those that wait behind it, and
+	 * those that stay though refused. */
 	unsent: number;
 }
 

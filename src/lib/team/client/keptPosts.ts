@@ -71,6 +71,9 @@ export interface KeptPost {
 	 * out by itself no more: it is too old, or the host refused it. Sent again
 	 * it keeps its client id, so one the host has after all stands once. */
 	notSent?: true;
+	/** One of its files can't be read here any more: it may be there whole, and
+	 * goes out without that file only when the person says so. */
+	incomplete?: true;
 }
 
 /** Where one workspace's posts are kept: beyond a restart of the app. */
@@ -112,9 +115,9 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 	const inOrder = () => [...kept.list()].sort((a, b) => a.atMs - b.atMs);
 	const heldAs = (clientId: string) => kept.list().find((each) => each.clientId === clientId);
 
-	/** Sends `post` and lets go of it once the host answered. `alone`: nobody
-	 * is at the composer it came from, so the words of one that is refused
-	 * stay here, unless the person took them back meanwhile. */
+	/** Sends `post` and lets go of it once the host answered. `alone`: its
+	 * words are in no composer any more, so those of one that is refused stay
+	 * here, unless the person took them back meanwhile. */
 	const send = async (post: KeptPost, alone = false): Promise<TeamReply | TeamRefused> => {
 		sending.add(post.clientId);
 		try {
@@ -134,9 +137,9 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 
 	/** Sends `post` because the person says so. It may arrive without an
 	 * answer, so from here on it is looked for like any other. */
-	const sendAgain = ({ notSent: _notSent, ...post }: KeptPost) => {
+	const sendAgain = ({ notSent: _notSent, incomplete: _incomplete, ...post }: KeptPost) => {
 		kept.put(post);
-		return send(post);
+		return send(post, true);
 	};
 
 	/** Whether the host has `post`: `later` while it may yet say, `untold`
@@ -183,7 +186,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 		const age = Date.now() - post.atMs;
 		// One from a later time than now was written by a clock that was wrong.
 		const isNew = age >= 0 && age < RESEND_WITHIN_MS;
-		if (found === "missing" && isNew) return (await send(post, true)) !== NOT_SENT;
+		if (found === "missing" && isNew && !post.incomplete) return (await send(post, true)) !== NOT_SENT;
 		kept.put({ ...post, notSent: true });
 		return true;
 	};
@@ -255,10 +258,13 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 				const post = heldAs(clientId);
 				const reply = post && (await sendAgain(post));
 				if (reply === NOT_SENT) break;
+				if (reply && "refused" in reply) {
+					// Not sent all the same, and kept.
+					refused.push({ message: clientId, notice: reply.refused });
+					continue;
+				}
 				unsent -= 1;
-				if (!reply) continue;
-				if ("refused" in reply) refused.push({ message: clientId, notice: reply.refused });
-				else answered += 1;
+				if (reply) answered += 1;
 			}
 			return { answered, refused, unsent };
 		},

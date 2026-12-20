@@ -54,8 +54,8 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["invalid_file.too_long", "team.notice.fileName"],
 	["unknown_attachment", "team.notice.fileGone"],
 	["too_many_attachments", "team.notice.tooManyFiles"],
-	["member.storage", "team.notice.fileNoRoom"],
-	["disk_low", "team.notice.fileNoRoom"],
+	["member.storage", "team.notice.noRoom"],
+	["disk_low", "team.notice.noRoom"],
 	[UNAVAILABLE, "team.notice.unavailable"],
 	// The workspace flows' reasons (`flows/flowsModel.ts` lists the app's own).
 	["presence.cancelled", "team.notice.presenceCancelled"],

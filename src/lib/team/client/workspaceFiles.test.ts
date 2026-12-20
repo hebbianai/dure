@@ -124,7 +124,7 @@ describe("a file of the person's", () => {
 		for (const reason of ["hosting.upload_too_large", "invalid_file.too_large"])
 			expect(noticeKey(reason)).toBe("team.notice.fileTooLarge");
 		expect(noticeKey("invalid_file.no_bytes")).toBe("team.notice.fileEmpty");
-		for (const reason of ["member.storage", "disk_low"]) expect(noticeKey(reason)).toBe("team.notice.fileNoRoom");
+		for (const reason of ["member.storage", "disk_low"]) expect(noticeKey(reason)).toBe("team.notice.noRoom");
 		expect(noticeKey("too_many_attachments")).toBe("team.notice.tooManyFiles");
 		expect(noticeKey("unknown_attachment")).toBe("team.notice.fileGone");
 		for (const why of ["path", "hidden_character", "control_character", "not_one_line", "too_long"])
