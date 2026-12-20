@@ -26,6 +26,19 @@ const NOT_SENT: TeamRefused = { refused: { reason: "not_sent" } };
 const NO_ANSWER: ReadonlySet<string> = new Set(["unavailable", "unreadable"]);
 
 type Post = Extract<TeamCommand, { do: "post" }>;
+/** What a kept post goes out again with. */
+type KeptField = "do" | "conversation" | "body" | "mentions" | "clientId";
+/** A post that is kept whole: one that says more goes out as it is, and stays
+ * with whoever wrote it. */
+export type PlainPost = Pick<Post, KeptField>;
+
+/** What a post may say beyond that. Each is named, so a field it gains does
+ * not go missing when the post goes out again. */
+const MORE: Readonly<Record<Exclude<keyof Post, KeptField>, true>> = { thread: true, target: true };
+
+export const isPlainPost = (command: TeamCommand): command is PlainPost & Post =>
+	command.do === "post" &&
+	Object.keys(MORE).every((field) => (command as unknown as Record<string, unknown>)[field] === undefined);
 
 /** A post without an answer. */
 export interface KeptPost {
@@ -53,10 +66,10 @@ export interface KeptPosts {
 
 interface Host {
 	query(query: TeamQuery): Promise<TeamAnswer | TeamRefused>;
-	post(post: Post): Promise<TeamReply | TeamRefused>;
+	post(post: PlainPost): Promise<TeamReply | TeamRefused>;
 }
 
-const postOf = ({ conversation, clientId, body, mentions }: KeptPost): Post => ({
+const postOf = ({ conversation, clientId, body, mentions }: KeptPost): PlainPost => ({
 	do: "post",
 	conversation,
 	body,
@@ -137,7 +150,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			for (const { conversation, seq } of messages)
 				newest.set(conversation, Math.max(newest.get(conversation) ?? 0, seq));
 		},
-		async post({ conversation, clientId, body, mentions }: Post): Promise<TeamReply | TeamRefused> {
+		async post({ conversation, clientId, body, mentions }: PlainPost): Promise<TeamReply | TeamRefused> {
 			const post: KeptPost = {
 				conversation,
 				clientId,

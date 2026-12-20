@@ -17,7 +17,7 @@ import {
 	type TeamRefused,
 	type TeamWatched,
 } from "@/lib/team/client/contract";
-import { createPostSettling, type KeptPosts } from "@/lib/team/client/keptPosts";
+import { createPostSettling, isPlainPost, type KeptPosts } from "@/lib/team/client/keptPosts";
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
 import type { OrganizationId, PrincipalId, TeamAgent, TeamPrincipal } from "@/lib/team/teamModel";
 
@@ -234,7 +234,7 @@ export function createPersonalTeamClient(
 		},
 		command: async (asked, change) => {
 			if (!here(asked)) return ELSEWHERE;
-			return posts && change.do === "post" ? posts.post(change) : command(change);
+			return posts && isPlainPost(change) ? posts.post(change) : command(change);
 		},
 		watch: (asked, onWatched) => {
 			if (!here(asked)) return () => {};

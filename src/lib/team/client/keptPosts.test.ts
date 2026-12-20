@@ -123,6 +123,17 @@ describe("a post that got no answer", () => {
 		expect(await asked.unsent(ORG)).toEqual([{ conversation: CNV, change: "post", message: "c-1", body: "B, please." }]);
 	});
 
+	it("in a thread goes out as it was written, and is not kept", async () => {
+		const there = server();
+		const posts = keeper();
+		const reply = { ...POST, thread: 3 };
+		await client(there.calls, posts).command(ORG, reply);
+		expect(there.calls.command).toHaveBeenCalledExactlyOnceWith(reply);
+		there.state.down = true;
+		expect(await client(there.calls, posts).command(ORG, reply)).toEqual({ refused: { reason: "unavailable" } });
+		expect(posts.list()).toEqual([]);
+	});
+
 	it("is not kept when the server refused it, or it may not go to a server", async () => {
 		for (const error of [
 			{ code: "team_refused", refusal: { refused: "denied" } },
