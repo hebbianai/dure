@@ -1,4 +1,4 @@
-import { keptLoginMessage } from "@/lib/agents/keptSourceLogin";
+import { ownLoginRefusedMessage } from "@/lib/agents/ownLoginRefused";
 import { t } from "@/lib/i18n";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 
@@ -19,7 +19,8 @@ const START_OVER: readonly string[] = [
 /** A move step's error, as the pane's window gets it from the backend
  * (`details.reasonCode`) or the Agent's large window from the window bridge
  * (`reasonCode`): a busy session says so, before admission or kept by the
- * stop, and one kept on its own failed login names it (#2662). */
+ * stop, and a move refused for the agent's own login names why, whether the
+ * check before it or the stop found it (#2662). */
 export function agentProjectMoveFailure(
 	cause: unknown,
 ): AgentProjectMoveFailure {
@@ -43,7 +44,8 @@ export function agentProjectMoveFailure(
 	}
 	return {
 		message:
-			keptLoginMessage(code, reasonCode) ?? t("agents.projectMove.failed"),
+			ownLoginRefusedMessage(code, reasonCode) ??
+			t("agents.projectMove.failed"),
 		startOver,
 	};
 }

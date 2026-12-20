@@ -208,6 +208,35 @@ it.each([
 	},
 );
 
+it("names the agent's own login when the move is refused before anything stops (#2662)", async () => {
+	f.preview.mockRejectedValueOnce(
+		Object.assign(new Error("provider_credential_profile_unavailable"), {
+			code: "provider_credential_profile_unavailable",
+		}),
+	);
+	render(<AgentProjectMove port={port} />);
+	fireEvent.click(
+		screen.getByRole("button", { name: t("agents.projectMove.title") }),
+	);
+	await screen.findByRole("option", { name: "New" });
+	fireEvent.change(screen.getByRole("combobox"), { target: { value: "new" } });
+	fireEvent.click(
+		screen.getByRole("button", { name: t("agents.projectMove.preview") }),
+	);
+	expect((await screen.findByRole("alert")).textContent).toBe(
+		t("agents.runtime.sourceKeptLogin", {
+			reason: t("agents.runtime.keptLogin.unavailable"),
+		}),
+	);
+	// Once the folder is back, the same preview runs again.
+	fireEvent.click(
+		screen.getByRole("button", { name: t("agents.projectMove.preview") }),
+	);
+	await screen.findByText("/new");
+	expect(f.prepare).toHaveBeenCalledOnce();
+	expect(f.apply).not.toHaveBeenCalled();
+});
+
 it("refreshes a locally stale preparation without closing the dialog", async () => {
 	f.preview.mockRejectedValueOnce(
 		Object.assign(new Error("client_project_move_preview_stale"), {

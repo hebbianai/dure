@@ -11,11 +11,11 @@ import {
 } from "@/components/ui/dialog";
 import { ErrorText } from "@/components/ui/error-text";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
+import { agentProjectMoveFailure } from "@/lib/agents/agentProjectMoveFailure";
 import type {
 	AgentProjectMovePort,
 	PreparedAgentProjectMove,
 } from "@/lib/agents/agentProjectMoveTypes";
-import { agentProjectMoveFailure } from "@/lib/agents/agentProjectMoveFailure";
 import { t } from "@/lib/i18n";
 import type { AgentProjectMovePlan } from "@/lib/ipc/dureAgentProjectMove";
 

@@ -165,7 +165,7 @@ describe("large-view source command routing", () => {
 			desktopId: "desktop-2",
 			panelId: "agent:agent-1",
 			targetCredentialId: "account-2",
-			shareConversations: true,
+					shareConversations: true,
 		});
 		stop();
 	});
@@ -267,28 +267,26 @@ describe("large-view source command routing", () => {
 	it("runs the large window's project move steps in the exact source pane", async () => {
 		const backend = transport();
 		const plan = movePlan();
-		const execute = vi.fn(
-			async (command: { action: string; step?: string }) => {
-				switch (command.step) {
-					case "prepare":
-						return {
-							kind: "project_move_prepared" as const,
-							moveId: "move-1",
-							projects: [{ id: "project-new", displayName: "New" }],
-							complete: true,
-						};
-					case "preview":
-						return { kind: "project_move_previewed" as const, plan };
-					case "status":
-						return {
-							kind: "project_move_status" as const,
-							status: "repair_required" as const,
-						};
-					default:
-						return { kind: "project_move_done" as const };
-				}
-			},
-		);
+		const execute = vi.fn(async (command: { action: string; step?: string }) => {
+			switch (command.step) {
+				case "prepare":
+					return {
+						kind: "project_move_prepared" as const,
+						moveId: "move-1",
+						projects: [{ id: "project-new", displayName: "New" }],
+						complete: true,
+					};
+				case "preview":
+					return { kind: "project_move_previewed" as const, plan };
+				case "status":
+					return {
+						kind: "project_move_status" as const,
+						status: "repair_required" as const,
+					};
+				default:
+					return { kind: "project_move_done" as const };
+			}
+		});
 		const stop = subscribeAgentSessionWindowCommands(execute as never, backend);
 		await vi.waitFor(() =>
 			expect(backend.listenCommand).toHaveBeenCalledOnce(),
@@ -319,12 +317,7 @@ describe("large-view source command routing", () => {
 		// the plan itself is never sent back to the source.
 		expect(execute.mock.calls.map(([command]) => command)).toEqual([
 			{ ...source, step: "prepare" },
-			{
-				...source,
-				step: "preview",
-				moveId: "move-1",
-				projectId: "project-new",
-			},
+			{ ...source, step: "preview", moveId: "move-1", projectId: "project-new" },
 			...(["status", "repair", "apply"] as const).map((step) => ({
 				...source,
 				step,
@@ -427,11 +420,7 @@ describe("large-view source command routing", () => {
 			return () => {};
 		});
 		const execute = vi.fn();
-		const stop = subscribeAgentSessionWindowCommands(
-			execute,
-			backend,
-			() => 10,
-		);
+		const stop = subscribeAgentSessionWindowCommands(execute, backend, () => 10);
 		await vi.waitFor(() => expect(commandListener).toBeTypeOf("function"));
 
 		for (const [generation, step] of [
@@ -715,10 +704,7 @@ describe("large-view source command routing", () => {
 			["generation-9", { step: "run", command: { kind: "restart" } }],
 			[
 				"generation-10",
-				{
-					step: "run",
-					command: { kind: "select", field: "provider", value: "x" },
-				},
+				{ step: "run", command: { kind: "select", field: "provider", value: "x" } },
 			],
 		] as const) {
 			commandListener?.({

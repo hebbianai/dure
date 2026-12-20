@@ -4,7 +4,7 @@ import { isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/a
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
-import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { refusalLabel, withOwnLoginGuidance, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** The backend previews and journals the move. This adapter carries the exact
  * reviewed plan on retry; neither run provenance nor pane state is rewritten. */
@@ -51,7 +51,7 @@ export async function collectAgentProjectMove({ agentId, projectId, movePlan, co
   } catch (error) {
     return { ...(prepared ?? base), ok: false, state: prepared && confirmRestart ? "unconfirmed" : "refused",
       execution: prepared && confirmRestart ? "unconfirmed" : "not_requested",
-      error: withSourceBusyGuidance(backendRequestFailure(error, backend.profile)) };
+      error: withOwnLoginGuidance(withSourceBusyGuidance(backendRequestFailure(error, backend.profile))) };
   }
 }
 

@@ -10,6 +10,7 @@ import { collectAgentRuntimeCommand, RUNTIME_HELP } from "../cli/lib/agent-runti
 import { agentRuntimeBackendEnvelope, nativeRuntimeReceipt } from "../src/test/dureAgentRuntimeFixtures.ts";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import { assertNoConversationProjectOptions } from "../cli/lib/conversation-project-options.mjs";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 
 function fixture(profile = "native_cli") {
   const plan = { schemaVersion: 1, operationId: "move-1", idempotencyKey: "request-1",
@@ -132,6 +133,20 @@ describe("conversation project move command", () => {
     expect(result).toMatchObject({ ok: false, execution: "unconfirmed" });
     expect(result.continuation.retry).toEqual(preview.continuation.retry);
     expect(f.requestBackend).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    ["provider_credential_profile_unavailable", "folder is missing"],
+    ["provider_credential_profile_stale_generation", "registered again"],
+  ])("says why a move was refused for the agent's own login before anything stopped: %s (#2662)", async (code, words) => {
+    const f = fixture();
+    f.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_remote_error", { details: { code } }));
+    const result = await collectAgentProjectMove(f);
+    expect(result).toMatchObject({ ok: false, state: "refused", execution: "not_requested", error: { remoteCode: code } });
+    expect(result.error.message).toContain(words);
+    expect(result.error.message).toContain("Nothing was stopped or changed.");
+    expect(result.error.message).toContain("run the same command again");
+    expect(formatAgentProjectMove(result, { agentId: "agent-1", name: "worker", selector: "worker" }))
+      .toContain(`${code}: ${result.error.message}`);
   });
   it("rejects switching the backend of an existing preview before effects", async () => {
     const f = fixture(); const preview = await collectAgentProjectMove(f);

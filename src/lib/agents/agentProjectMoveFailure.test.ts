@@ -58,6 +58,27 @@ describe("agentProjectMoveFailure", () => {
 		},
 	);
 
+	it.each([
+		[
+			"provider_credential_profile_unavailable",
+			"agents.runtime.keptLogin.unavailable",
+		],
+		[
+			"provider_credential_profile_stale_generation",
+			"agents.runtime.keptLogin.stale",
+		],
+	])(
+		"names the agent's own login when the check before the move refuses it: %s (#2662)",
+		(code, reason) => {
+			// The dialog keeps its preparation: the same preview passes once the
+			// login can be used again.
+			expect(agentProjectMoveFailure({ code })).toEqual({
+				message: loginSentence(reason),
+				startOver: false,
+			});
+		},
+	);
+
 	it("starts over after any step that wasn't submitted", () => {
 		expect(
 			agentProjectMoveFailure({

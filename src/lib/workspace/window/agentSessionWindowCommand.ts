@@ -33,6 +33,11 @@ import { t } from "@/lib/i18n";
 import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import type { AgentSessionChatPaneResult } from "./agentSessionWindowChatPane";
+import {
+	AgentSessionWindowCommandError,
+	type AgentSessionWindowCommandRefusal,
+	agentSessionWindowCommandRefusal,
+} from "./agentSessionWindowCommandRefusal";
 import type { AgentSessionLaunchSelectionResult } from "./agentSessionWindowLaunchSelection";
 import {
 	type AgentSessionPaneChannelStep,
@@ -175,61 +180,14 @@ type CommandPayload = AgentSessionWindowCommand & {
 	expiresAtMs: number;
 };
 
-/** The typed part of a source-window refusal. A refusal keeps its code across
- * the bridge, so the requesting surface decides from it exactly as the source
- * pane's own surface does. `submitted: false` says the refused step started
- * nothing. */
-interface AgentSessionWindowCommandRefusal {
-	code?: string;
-	/** The backend's typed reason, such as why a stop kept the source. */
-	reasonCode?: string;
-	submitted?: false;
-}
-
 type ResultPayload =
 	| {
 			generation: string;
 			ok: true;
 			result: AgentSessionWindowCommandResult;
 	  }
-	| ({
-			generation: string;
-			ok: false;
-			error: string;
-	  } & AgentSessionWindowCommandRefusal);
-
-class AgentSessionWindowCommandError extends Error {
-	readonly code?: string;
-	readonly reasonCode?: string;
-	readonly submitted?: false;
-	constructor(message: string, refusal: AgentSessionWindowCommandRefusal) {
-		super(message);
-		if (refusal.code !== undefined) this.code = refusal.code;
-		if (refusal.reasonCode !== undefined) this.reasonCode = refusal.reasonCode;
-		if (refusal.submitted === false) this.submitted = false;
-	}
-}
-
-/** What a refused step tells the window that sent it: its code, the
- * backend's reason (top level once it crossed, under `details` from the
- * backend), and whether nothing was submitted. */
-function commandRefusal(value: unknown): AgentSessionWindowCommandRefusal {
-	if (!value || typeof value !== "object") return {};
-	const { code, submitted, reasonCode, details } = value as Record<
-		string,
-		unknown
-	>;
-	const reason =
-		reasonCode ??
-		(details && typeof details === "object"
-			? (details as Record<string, unknown>).reasonCode
-			: undefined);
-	return {
-		...(boundedNonEmptyString(code, 256) ? { code } : {}),
-		...(boundedNonEmptyString(reason, 256) ? { reasonCode: reason } : {}),
-		...(submitted === false ? { submitted } : {}),
-	};
-}
+	| ({ generation: string; ok: false; error: string } &
+			AgentSessionWindowCommandRefusal);
 
 export interface AgentSessionWindowCommandBackend {
 	currentWindowLabel(): string;
@@ -356,10 +314,7 @@ function parseCommand(value: unknown): CommandPayload | undefined {
 			: undefined;
 	}
 	if (isAgentSessionPaneChannelAction(payload.action)) {
-		return agentSessionPaneChannelStepValid({
-			...payload,
-			action: payload.action,
-		})
+		return agentSessionPaneChannelStepValid({ ...payload, action: payload.action })
 			? (payload as unknown as CommandPayload)
 			: undefined;
 	}
@@ -438,7 +393,7 @@ function parseResult(value: unknown): ResultPayload | undefined {
 		error: boundedNonEmptyString(payload.error, 4_096)
 			? payload.error
 			: "source window command failed",
-		...commandRefusal(payload),
+		...agentSessionWindowCommandRefusal(payload),
 	};
 }
 
@@ -541,17 +496,11 @@ async function requestAgentSessionViewCommand(
 	transport: AgentSessionWindowCommandBackend = backend,
 	now: () => number = Date.now,
 ): Promise<AgentSessionViewCommandResult> {
-	const result = await requestAgentSessionWindowCommand(
-		request,
-		transport,
-		now,
-	);
+	const result = await requestAgentSessionWindowCommand(request, transport, now);
 	const expected =
 		request.action === "set_native_view" ? "view_set" : "chat_handover";
 	if (result.kind !== expected)
-		throw new Error(
-			"The view command receipt is invalid; the outcome is uncertain.",
-		);
+		throw new Error("The view command receipt is invalid; the outcome is uncertain.");
 	return result as AgentSessionViewCommandResult;
 }
 
@@ -887,7 +836,7 @@ export function subscribeAgentSessionWindowCommands(
 							generation: payload.generation,
 							ok: false,
 							error: String(error),
-							...commandRefusal(error),
+							...agentSessionWindowCommandRefusal(error),
 						}),
 				)
 				.catch(() => {});

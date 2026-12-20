@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
 import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
+import { ownLoginRefusal } from "./contracts/agent-login-failures.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
@@ -96,6 +97,10 @@ const LOGIN_FAILURES = {
 const LOGIN_KEPT = "The session was kept as it was, still running on that login. Nothing was stopped or changed. " +
   `Once that account can be used again, make the change again ${AS_NEW_REQUEST}`;
 
+/** What a change refused before anything stopped says when the session's
+ * own login was the cause: the same command passes once it can be used. */
+const LOGIN_REFUSED = "Nothing was stopped or changed. Once that account can be used again, run the same command again.";
+
 /** What a kept source that wasn't busy says: why its login failed, when
  * that is the cause, else that it could not be stopped safely. */
 const sourceKeptMessage = (reasonCode) => Object.hasOwn(LOGIN_FAILURES, reasonCode ?? "")
@@ -111,6 +116,14 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
       next: next === "retry" && isSourceRetained(error) ? "renew" : next }) };
   }
   return isSourceRetained(error) ? { ...error, message: sourceKeptMessage(error.reasonCode) } : error;
+}
+
+/** Replace the transport's generic text when a change that restarts the
+ * session on its own login, such as a project move, was refused because that
+ * login can't be used; other errors pass (#2662). */
+export function withOwnLoginGuidance(error) {
+  const failure = ownLoginRefusal(error?.remoteCode ?? error?.code);
+  return failure ? { ...error, message: `${LOGIN_FAILURES[failure]} ${LOGIN_REFUSED}` } : error;
 }
 
 /** The Host holds a turn's limit until the session's next turn, not until

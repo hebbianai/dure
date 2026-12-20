@@ -1,8 +1,8 @@
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
 import {
-	keptLoginMessage,
-	keptSourceLogin,
-} from "@/lib/agents/keptSourceLogin";
+	ownLoginRefused,
+	ownLoginRefusedMessage,
+} from "@/lib/agents/ownLoginRefused";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
 	type AgentProjectMovePlan,
@@ -108,7 +108,7 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 	 * (#2662). Neither waiting nor a stop that discards helps: that stop
 	 * needs the same login. */
 	get loginFailure(): string | undefined {
-		return keptSourceLogin(
+		return ownLoginRefused(
 			this.requestError.code,
 			this.requestError.details?.reasonCode,
 		);
@@ -128,7 +128,7 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 /** A kept source names its own failed login, the one cause a person can see
  * and fix there (#2662); any other kept source can't say more. */
 function sourceActiveMessage(requestError: DureBackendRequestError): string {
-	const login = keptLoginMessage(
+	const login = ownLoginRefusedMessage(
 		requestError.code,
 		requestError.details?.reasonCode,
 	);
@@ -178,10 +178,7 @@ export interface DureAgentRuntimeTransitionFailureV1 {
 export function agentRuntimeTransitionFailure(
 	error: unknown,
 ): DureAgentRuntimeTransitionFailureV1 {
-	if (
-		error instanceof DureAgentRuntimeSourceActiveError &&
-		error.loginFailure
-	) {
+	if (error instanceof DureAgentRuntimeSourceActiveError && error.loginFailure) {
 		return { sentence: error.message };
 	}
 	const refusal =
