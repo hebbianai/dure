@@ -93,12 +93,15 @@ pub fn beginning(text: &str, most: usize) -> String {
     if characters.next().is_some_and(char::is_whitespace) {
         return format!("{}…", fits.trim_end());
     }
+    // Counted in characters, as the command's copy of this counts them.
+    let half = fits.chars().count() / 2;
     let word_ends = fits
         .char_indices()
-        .rev()
-        .find(|(_, character)| character.is_whitespace())
-        .map(|(at, _)| at)
-        .filter(|at| *at >= fits.len() / 2);
+        .enumerate()
+        .filter(|(_, (_, character))| character.is_whitespace())
+        .last()
+        .filter(|(position, _)| *position >= half)
+        .map(|(_, (at, _))| at);
     let kept = word_ends.map_or(fits.as_str(), |at| &fits[..at]);
     format!("{}…", kept.trim_end())
 }
@@ -601,6 +604,10 @@ mod tests {
         let unspaced = "가".repeat(30);
         let cut = beginning(&unspaced, 10);
         assert_eq!(cut, format!("{}…", "가".repeat(9)));
+        // Its second half is counted in characters, not bytes, as the
+        // command's copy in `cli/lib/notify-command.mjs` counts it.
+        assert_eq!(beginning("가나다라 bcdefgh", 11), "가나다라 bcdef…");
+        assert_eq!(beginning("가나다라마 bcdefgh", 11), "가나다라마…");
     }
 
     /// A mark says that a message was there, and what its replies name it by.

@@ -482,7 +482,9 @@ CREATE INDEX conversation_newest ON conversation (kind, last_at_ms, id);
 -- `seen_at_ms` is when the one it was for first had it: a file nobody has
 -- seen is never removed to make room. `made_room_at_ms` is when its bytes
 -- were removed to make room for newer ones; the row stays, so the message
--- still says what it carried. Its indexes come with what reads it.
+-- still says what it carried. Its index by member finds a forgotten
+-- principal's files, and later each member's total; the others come with
+-- what reads them.
 CREATE TABLE upload (
     id TEXT NOT NULL PRIMARY KEY,
     conversation TEXT NOT NULL REFERENCES conversation (id),
@@ -502,6 +504,8 @@ CREATE TABLE upload (
     CHECK ((attached_to IS NULL) = (position IS NULL))
 ) STRICT, WITHOUT ROWID;
 
+CREATE INDEX upload_of_member ON upload (member);
+
 -- Why a delivery stopped after its message was written: the agent was
 -- removed, or its inbox was full. None for one that went, or stopped as
 -- the message was written.
@@ -514,9 +518,10 @@ CREATE TABLE home_agent_name (
     name TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 
--- What an agent's message asks the person, and which question a message
--- of the person's answers: as the core checked them, in the shape of its
--- answer, as `reactions` is kept. None for a message that does neither.
+-- What an agent's message asks the person, and which message of the same
+-- conversation a message answers: a question, or any other it replies to.
+-- As the core checked them, in the shape of its answer, as `reactions` is
+-- kept. None for a message that does neither.
 ALTER TABLE message ADD COLUMN ask TEXT;
 ALTER TABLE message ADD COLUMN answers TEXT;
 

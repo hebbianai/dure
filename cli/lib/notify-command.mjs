@@ -13,9 +13,10 @@ const PHONE_HUB_CAPABILITY = "phone_hub.v1";
 /** What a backend answers while it does not take notices, or is busy: the
  * app's path is then the one that reaches the person. */
 const BACKEND_STEPS_ASIDE = new Set(["backend_operation_unsupported", ...BACKEND_ADMISSION_REFUSALS]);
-/** How long this host's backend may take: it waits up to 3 s for the apps it
- * told, and a backend that does not answer by then is not waited for. */
-const BACKEND_DEADLINE_MS = 6_000;
+/** How long this host's backend may take: it waits up to 2 s for the
+ * person's workspace to be hosted and up to 3 s for the apps it told, and a
+ * backend that does not answer by then is not waited for. */
+const BACKEND_DEADLINE_MS = 10_000;
 /** Transport failures after the request reached the backend: it may have
  * shown the message through an app's notice feed already, so the app is not
  * asked again. */
@@ -195,15 +196,19 @@ async function noticeFromBackend({ loadBackend, message, environment, requestBac
     const code = backendRefusalCode(error);
     if (code === undefined && error instanceof BackendTransportError && BACKEND_MAY_HAVE_ACTED.has(error.code)) {
       throw Object.assign(new Error(
-        "This host's backend took the message but did not say what became of it; it may have been shown. It was not sent again."),
+        "This host's backend took the message but did not say what became of it; it may have been kept or shown. It was not sent again."),
       { code: error.code });
     }
     if (code === undefined) return { aside: { why: "unreachable", code: error?.code } };
     if (code === "backend_operation_unsupported") return { aside: { why: "unsupported", code } };
     if (BACKEND_STEPS_ASIDE.has(code)) return { aside: { why: "busy", code } };
-    throw Object.assign(new Error(code === "phone_hub_notice_invalid"
-      ? "This host's backend refused the message. Nothing was shown."
-      : `This host's backend could not take the message (${code}). Nothing was shown.`), { code });
+    // A backend from before keeps nothing and takes 280 characters.
+    const tooLongBefore = code === "phone_hub_notice_invalid" && [...message].length > MAX_CODE_POINTS;
+    throw Object.assign(new Error(code !== "phone_hub_notice_invalid"
+      ? `This host's backend could not take the message (${code}). Nothing was shown.`
+      : tooLongBefore
+        ? `This host's backend refused the message: one from before Dure kept messages takes at most ${MAX_CODE_POINTS} characters. Nothing was shown.`
+        : "This host's backend refused the message. Nothing was shown."), { code });
   }
 }
 
@@ -346,7 +351,9 @@ export async function runNotifyCommand(args, {
   const sessionId = senderSessionId(environment);
   let receipt;
   try {
-    const shown = beginning(message, MAX_CODE_POINTS);
+    // What the backend's alerts show, without what looks like a secret;
+    // a backend from before says nothing of it.
+    const shown = typeof fromBackend?.shown === "string" ? fromBackend.shown : beginning(message, MAX_CODE_POINTS);
     receipt = await request({ descriptor, path: "/agent/notify", body: { message: shown, ...(sessionId ? { sessionId } : {}) } });
   } catch (error) {
     if (fromBackend && reached(fromBackend)) return print(fromBackend);

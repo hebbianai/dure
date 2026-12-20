@@ -275,12 +275,43 @@ async fn only_an_agents_notice_is_kept_and_its_alert_carries_the_beginning() {
     assert!(event.text.chars().count() <= 280, "{}", event.text);
     assert!(event.text.ends_with('…'), "{}", event.text);
     assert!(!event.text.contains(&secret));
+    // An app the feed does not reach is given the same.
+    assert_eq!(result["shown"], event.text.as_str());
     let kept = event.kept.expect("the feed says where it is kept");
     assert_eq!(json!(kept.conversation), result["kept"]["conversation"]);
     let messages = timeline(&state, &result["kept"]["conversation"]).await;
     let body = messages[0]["body"].as_str().unwrap();
     assert!(body.contains(" the key is "), "{body}");
     assert!(!body.contains(&secret), "{body}");
+}
+
+/// While the person's workspace can't be had, an agent's notice is not
+/// kept. One longer than an alert carries is then shown nowhere rather than
+/// in part, and costs nothing: neither the agent's budget nor this
+/// computer's day. A short one is shown as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_that_could_not_be_kept_is_shown_whole_or_not_at_all() {
+    let (root, state) = backend().await;
+    let state = Arc::new(state);
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let long = "word ".repeat(100);
+    let tries = (0..4).map(|_| notify(&state, from(LEAD, &long)));
+    for answer in futures_util::future::join_all(tries).await {
+        let result = &answer["result"];
+        assert_eq!(result["status"], "not_delivered", "{answer}");
+        assert_eq!(result["kept"], Value::Null, "{answer}");
+        assert_eq!(result["notKept"], "store_unavailable", "{answer}");
+        assert_eq!(result["desktop"]["reason"], "not_kept", "{answer}");
+        assert_eq!(result["phone"]["reason"], "not_kept", "{answer}");
+    }
+    // Four charged would have spent the three it may send at once.
+    let short = notify(&state, from(LEAD, "the build is green")).await;
+    let result = &short["result"];
+    assert_eq!(result["kept"], Value::Null, "{short}");
+    assert_ne!(result["status"], "rate_limited", "{short}");
+    assert_eq!(result["shown"], "the build is green");
+    let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
+    assert!(day.contains("\"count\":1"), "{day}");
 }
 
 /// The person writes to an agent first with one request, which this backend

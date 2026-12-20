@@ -394,14 +394,24 @@ impl Notices {
         .unwrap_or(Err(Refused::Unavailable))
     }
 
-    /// Charge the sender's own budget alone: what an agent's notice is kept
-    /// by.
-    fn admit_sender(&self, key: &str, now: Instant) -> Result<(), Refused> {
+    /// How long the sender must wait before its own budget takes another
+    /// notice: zero when it takes one now. Nothing is charged.
+    fn sender_wait(&self, key: &str, now: Instant) -> Duration {
         let mut admission = self
             .admission
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        admission.admit_sender(key, now)
+        admission.senders.wait(key, now)
+    }
+
+    /// Charge the sender's own budget alone, for an agent's notice that was
+    /// kept.
+    fn spend_sender(&self, key: &str, now: Instant) {
+        let mut admission = self
+            .admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _ = admission.senders.spend(key, now);
     }
 
     /// Charge this computer's pace and day: what a kept notice's alert
@@ -626,16 +636,6 @@ fn busy() -> Value {
 }
 
 impl Admission {
-    /// Charges the sender's own budget alone.
-    fn admit_sender(&mut self, key: &str, now: Instant) -> Result<(), Refused> {
-        let wait = self.senders.wait(key, now);
-        if !wait.is_zero() {
-            return Err(Refused::RateLimited(wait));
-        }
-        let _ = self.senders.spend(key, now);
-        Ok(())
-    }
-
     /// Charges this computer's pace and day together, or neither.
     fn admit_computer(&mut self, now: Instant, wall: SystemTime) -> Result<(), Refused> {
         let wait = self.hub.wait("hub", now).max(self.day.wait(wall));
@@ -850,49 +850,70 @@ fn check_short(text: &str) -> Result<(), BackendDispatchError> {
 /// An agent's notice: kept for the person unless the sender's own budget
 /// is spent, then alerted as this computer's pace and day allow. What
 /// alerts and the feed carry is its beginning, without what looks like a
-/// secret.
+/// secret; the answer carries it too (`shown`), for an app the feed does
+/// not reach. The sender's budget is charged only for a notice that was
+/// kept or shown.
 async fn from_agent(
     state: &ServiceState,
     text: String,
     sender: Sender,
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
+    let key = sender.agent_id.as_str().to_string();
     let now = Instant::now();
-    if let Err(Refused::RateLimited(wait)) = notices.admit_sender(sender.agent_id.as_str(), now) {
+    let wait = notices.sender_wait(&key, now);
+    if !wait.is_zero() {
         let answer = rate_limited(wait, sender.json());
         return Ok(with_keeping(
             answer,
             &Keeping::NotKept("rate_limited", None),
         ));
     }
-    let shown = beginning(&redact(&text).text, RECENT_TEXT_CHARACTERS);
+    let redacted = redact(&text).text;
+    let shown = beginning(&redacted, RECENT_TEXT_CHARACTERS);
+    let whole = shown == redacted;
     let keeping = keep_notice(state, &sender, text).await;
-    let kept = match &keeping {
-        Keeping::Kept(at) => Some(at.clone()),
-        Keeping::NotKept(..) => None,
-    };
-    let answer = match (notices.admit_computer(now, SystemTime::now()).await, &kept) {
-        (Ok(()), _) => {
-            let id = match &kept {
-                Some(at) => at.notice(),
-                None => format!("n.{}", random_hex()?),
-            };
-            let (desktop, phone) = alert(state, &id, &shown, Some(&sender), None, kept).await;
-            alerted(&id, sender.json(), &desktop, &phone)
+    let mut answer = match &keeping {
+        Keeping::Kept(at) => {
+            notices.spend_sender(&key, now);
+            match notices.admit_computer(now, SystemTime::now()).await {
+                Ok(()) => {
+                    let id = at.notice();
+                    let kept = Some(at.clone());
+                    let (desktop, phone) =
+                        alert(state, &id, &shown, Some(&sender), None, kept).await;
+                    alerted(&id, sender.json(), &desktop, &phone)
+                }
+                // Kept all the same: this computer's limits hold back only
+                // its alert.
+                Err(_) => {
+                    let held = DesktopReceipt::not_sent("computer_limit");
+                    let phone = PhonePart::NotSent("computer_limit");
+                    alerted(&at.notice(), sender.json(), &held, &phone)
+                }
+            }
         }
-        // Kept all the same: this computer's limits hold back only its alert.
-        (Err(_), Some(at)) => {
-            let held = DesktopReceipt::not_sent("computer_limit");
-            alerted(
-                &at.notice(),
-                sender.json(),
-                &held,
-                &PhonePart::NotSent("computer_limit"),
-            )
+        // Not kept, and an alert would carry only its beginning: nothing is
+        // shown, so the person never takes a part for the whole, and the
+        // agent can send it again.
+        Keeping::NotKept(..) if !whole => {
+            let id = format!("n.{}", random_hex()?);
+            let held = DesktopReceipt::not_sent("not_kept");
+            alerted(&id, sender.json(), &held, &PhonePart::NotSent("not_kept"))
         }
-        (Err(Refused::RateLimited(wait)), None) => rate_limited(wait, sender.json()),
-        (Err(Refused::Unavailable), None) => return Err(day_unavailable()),
+        Keeping::NotKept(..) => match notices.admit(key, now, SystemTime::now()).await {
+            Ok(()) => {
+                let id = format!("n.{}", random_hex()?);
+                let (desktop, phone) = alert(state, &id, &shown, Some(&sender), None, None).await;
+                alerted(&id, sender.json(), &desktop, &phone)
+            }
+            Err(Refused::RateLimited(wait)) => rate_limited(wait, sender.json()),
+            Err(Refused::Unavailable) => return Err(day_unavailable()),
+        },
     };
+    if answer["status"] != "rate_limited" {
+        answer["shown"] = json!(shown);
+    }
     Ok(with_keeping(answer, &keeping))
 }
 

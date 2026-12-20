@@ -82,8 +82,11 @@ pub struct AskField {
     pub value: Option<String>,
 }
 
-/// Which question a message of the person's answers, and with what. No
-/// value when the person answered in their own words.
+/// Which message of the same direct conversation a message answers, the
+/// person's or an agent's: a question, which an answer settles while it is
+/// open, or any other message, whose words it only says it refers to. A
+/// value answers an open question alone; none when the words are the
+/// answer.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Answers {

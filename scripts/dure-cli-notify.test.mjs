@@ -258,7 +258,7 @@ describe("dure notify through this host's backend", () => {
       withBackend({ answer: () => ({ result: queued }), app: APP });
     expect(await run(["Build", "is", "green"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
     // Longer than the backend's 3 s wait for its apps, and no longer.
-    expect(backendOptions[0].deadlineMs).toBe(6_000);
+    expect(backendOptions[0].deadlineMs).toBe(10_000);
     expect(backendRequests).toEqual([{
       operation: "phone_hub.notify",
       body: { schemaVersion: 1, text: "Build is green", sender: { agentId: "agent-1" } },
@@ -306,6 +306,10 @@ describe("dure notify through this host's backend", () => {
     expect(await invalid.run(["hi", "--json"])).toBe(2);
     expect(JSON.parse(invalid.output.stderr).error.code).toBe("phone_hub_notice_invalid");
     expect(invalid.appRequests).toEqual([]);
+    // An agent's long message to a backend from before Dure kept them.
+    const before = withBackend({ answer: refusedBy("phone_hub_notice_invalid"), app: APP });
+    expect(await before.run(["x".repeat(281), "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(2);
+    expect(JSON.parse(before.output.stderr).error.message).toContain("takes at most 280 characters");
     const unavailable = withBackend({ answer: refusedBy("phone_hub_notice_unavailable"), app: APP });
     expect(await unavailable.run(["hi"])).toBe(1);
     expect(unavailable.appRequests).toEqual([]);
@@ -420,6 +424,15 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(await shownOnly.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
     expect(shownOnly.output.stdout).toBe(
       "Not kept: Dure could not keep it just now. Delivered from Builder: desktop shown, phone not sent (no_phone).\n");
+
+    // Longer than an alert carries and not kept: nothing showed a part of
+    // it, no app is asked to, and the agent can send it again.
+    const partOnly = { status: "not_delivered", notice: "n.6", kept: null, notKept: "store_unavailable", agent: builder,
+      desktop: notSent("not_kept"), phone: notSent("not_kept") };
+    const long = withBackend({ answer: () => ({ result: partOnly }), app: APP });
+    expect(await long.run(["word ".repeat(100).trim()], { DURE_AGENT_ID: "agent-1" })).toBe(1);
+    expect(long.output.stdout).toMatch(/^Not kept: Dure could not keep it just now\./u);
+    expect(long.appRequests).toEqual([]);
   });
 
   it("takes up to 16 KiB from an agent, and 280 characters from anything else or through the app", async () => {
@@ -454,6 +467,13 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(JSON.parse(older.output.stdout)).toMatchObject({
       status: "delivered", alerted: true, kept, notice: "cnv-1:9", desktop: { status: "shown" },
     });
+
+    // What the backend's alerts show, without what looks like a secret.
+    const redacted = { ...told, shown: "the token is [redacted]" };
+    const careful = withBackend({ answer: () => ({ result: redacted }), app: APP });
+    expect(await careful.run(["the token is ghp_0123456789abcdef0123456789abcdef0123"], { DURE_AGENT_ID: "agent-1" }))
+      .toBe(0);
+    expect(careful.appRequests[0].body.message).toBe("the token is [redacted]");
 
     const failing = { ...APP, receipt: () => { throw Object.assign(new Error("refused"), { code: "client_request_failed" }); } };
     const keptAnyway = withBackend({ answer: () => ({ result: told }), app: failing });
