@@ -873,7 +873,9 @@ first.
   that doesn't read back as it was or as a later step says, each table or
   column that held no sample at any version, what a step says it does and
   doesn't, and a step the rows can't pass, such as a column they can't fill
-  or a CHECK they fail.
+  or a CHECK they fail. A step that checks whether a table has a column
+  (`table_column_exists`) also opens a store where the check finds
+  otherwise: one without the column, or with it as the step adds it.
 - The sample rows of a step on main never change either: the stores main made
   hold them. `pnpm store:check` refuses a change to them. New rows, and what a
   new step does to older ones, go under the new step.
