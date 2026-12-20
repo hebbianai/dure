@@ -22,7 +22,10 @@ android {
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         manifestPlaceholders["appLabel"] = if (dureDemo) "Dure Demo" else "@string/app_name"
-        applicationId = if (dureDemo) "dev.hebbian.ide.mobile.demo" else "dev.hebbian.ide.mobile"
+        // The app's permanent ID on Google Play. The namespace above, the Kotlin
+        // package and Tauri's `identifier` stay as they are: Tauri names the
+        // JNI functions after `identifier`, and they must match the namespace.
+        applicationId = if (dureDemo) "dev.hebbian.dure.demo" else "dev.hebbian.dure"
         minSdk = 24
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -57,6 +60,13 @@ android {
     }
 }
 
+androidComponents {
+    // `tauri android dev` installs the debug app and opens it by Tauri's `identifier`.
+    onVariants(selector().withBuildType("debug")) { variant ->
+        if (!dureDemo) variant.applicationId.set("dev.hebbian.ide.mobile")
+    }
+}
+
 rust {
     rootDirRel = "../../../"
 }
@@ -67,6 +77,14 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
+    // The pairing scanner (QrScannerPlugin.kt): the camera through CameraX, and
+    // the QR code read on the device by ZXing, with no Google service (#2869).
+    val camerax = "1.5.1"
+    implementation("androidx.camera:camera-core:$camerax")
+    implementation("androidx.camera:camera-camera2:$camerax")
+    implementation("androidx.camera:camera-lifecycle:$camerax")
+    implementation("androidx.camera:camera-view:$camerax")
+    implementation("com.google.zxing:core:3.6.0")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

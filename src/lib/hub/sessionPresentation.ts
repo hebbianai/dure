@@ -36,12 +36,6 @@ export interface SessionPresentation
 	 * path in mono and a message in its UI font. A word on the wire; absent
 	 * without a detail and from older desktops. */
 	readonly detailSource?: string;
-	readonly git?: {
-		readonly ahead: number;
-		readonly behind: number;
-		readonly committed: number;
-		readonly worktree: number;
-	};
 	/** Present only when the phone may read and switch this session's account. */
 	readonly account?: SessionAccountSummary;
 	/** The approval the agent waits on, while the Host carries what its
@@ -151,12 +145,6 @@ const OFFERED_SETTINGS: {
 
 export function sessionPresentation(
 	row: PresentationRow,
-	git?: {
-		readonly ahead: number;
-		readonly behind: number;
-		readonly committed: { readonly files: number };
-		readonly worktree: { readonly files: number };
-	},
 	account?: SessionAccountSummary,
 	relation?: SessionAgentRelation,
 ): SessionPresentation {
@@ -173,16 +161,6 @@ export function sessionPresentation(
 		provider: row.provider,
 		detail: row.detail,
 		...(row.detail && row.detailSource ? { detailSource: row.detailSource } : {}),
-		...(git
-			? {
-					git: {
-						ahead: git.ahead,
-						behind: git.behind,
-						committed: git.committed.files,
-						worktree: git.worktree.files,
-					},
-				}
-			: {}),
 		...(account ? { account } : {}),
 		...(row.approval ? { approval: row.approval } : {}),
 		...(row.notificationsMuted ? { notificationsMuted: true } : {}),

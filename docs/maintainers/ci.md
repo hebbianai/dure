@@ -58,8 +58,9 @@ workflow on `main` checked, so they also cover the range of any run that was
 replaced; a failed or cancelled run never moves that starting point. From there
 the starting point moves up through the commits the merge queue checked on top
 of their parent. When that covers every pushed commit, the push run repeats no
-code check; a commit that skipped the queue, and everything above it, is checked
-by the push run. The lookup
+code check, except the jobs whose Rust cache on `main` a dependency or toolchain
+change left behind: only `main`'s runs save it. A commit that skipped the queue,
+and everything above it, is checked by the push run. The lookup
 reads the 100 newest successful push, dispatch and merge queue runs each and
 searches the 500 first-parent commits before the run's commit. If the lookup
 fails, the run fails; if it finds no checked commit, the run starts from the
@@ -186,6 +187,15 @@ nor its merge queue has a hosted macOS job waiting for a runner, and when the
 run that had its turn before has its runners. So at most one run's jobs stand in
 front of the merge queue's.
 
+A new version goes out as soon as it is built, so the release comes first. An
+entry of the merge queue starts its hosted macOS jobs at once, unless a hosted
+macOS job of the release waits for a runner, or the release is about to queue its
+builds and none of its jobs holds such a runner. The entry then waits, for at
+most 30 minutes, so that the build finds a free runner. It doesn't wait while
+the release's verification runs on a Mac or its build waits for an approval.
+Entries of the queue don't wait for each other or for anything else. If GitHub
+can't be read, the entry doesn't wait.
+
 The wait can delay checks but never skips or fails them. It ends when neither
 `main` nor the merge queue has moved for 90 minutes and the run before has
 waited for a runner as long, when GitHub can't be read and the run has waited
@@ -265,8 +275,10 @@ dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the
 [merge queue cleanup](../../.github/workflows/merge-queue-cleanup.yml) then cancels the
-old ones, which nothing waits for. It has a [switch](ci-switches.md)
-as well.
+old ones, which nothing waits for. It also removes the copies of `main`'s caches
+that a newer copy of the same cache replaced, so that they don't push the ones in
+use out of GitHub's room for a repository's caches. It has a
+[switch](ci-switches.md) as well.
 
 ## Pushes to `main`
 
@@ -279,7 +291,7 @@ remain in the separate branch-protection ruleset. The existing administrator
 Every push to `main` starts a run of the same checks. A maintainer's direct push
 gets every check its range selects. For commits the merge queue put there, the
 run confirms that the queue checked each of them on top of a checked commit and
-repeats no code check. These runs do not block the push and nobody needs to
+repeats no code check, unless one of `main`'s caches needs a refill. These runs do not block the push and nobody needs to
 wait for them; they record exact-commit evidence, which official releases require
 (see the [release guide](releasing.md)). Contributors with lower
 access remain subject to the required checks and the pull-request workflow in

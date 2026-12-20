@@ -808,6 +808,18 @@ describe("empty home", () => {
     expect(screen.querySelector(".home__empty .dure-loader")).toBeNull();
   });
 
+  /** A saved filter hides nothing where nothing is listed. */
+  it("doesn't blame a filter for a computer that has no sessions", () => {
+    const viewOptions = {
+      ...DEFAULT_SPACES_VIEW_OPTIONS,
+      filters: { ...DEFAULT_SPACES_VIEW_OPTIONS.filters, status: ["working" as const] },
+    };
+    const empty = renderHomeScreen(model({ ...CONNECTED, viewOptions }), noActions).querySelector(".home__empty");
+    expect(empty?.textContent).toContain(t("{hub}에 연결됨.", { hub: "mac-studio.local" }));
+    expect(empty?.textContent).toContain(t("+를 눌러 에이전트를 시작하세요."));
+    expect(empty?.querySelector("button")).toBeNull();
+  });
+
   /**
    * A computer that has not answered is not one without sessions. "+" starts an
    * agent on a computer that answers, so it is offered only beside one.
@@ -843,7 +855,7 @@ describe("empty home", () => {
         .querySelector(".home__empty")?.textContent;
 
     expect(text({})).toContain(t("home.awaiting.one", { computer: "studio" }));
-    expect(text(ONE_DESKTOP)).toContain(t("spaces.empty.noMatches"));
+    expect(text(ONE_DESKTOP)).toContain(t("home.filtered"));
   });
 
   /** A remembered desktop stays selectable without exposing stale row counts. */

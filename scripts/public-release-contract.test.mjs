@@ -11,6 +11,7 @@ import {
   readVerifyReceipt,
   releaseAdmission,
   releaseAssetNames,
+  releaseProvenance,
   releaseReceipt,
   releaseVersion,
   verifiedReleaseAssets,
@@ -34,7 +35,7 @@ const admitted = {
   verification: "full",
 };
 
-test("selects an exact public source and separates emergency beta from full verification", () => {
+test("selects an exact public source and separates the Beta short check from full verification", () => {
   expect(releaseAdmission(admitted)).toMatchObject({
     sourceSha: admitted.source,
     version: "0.2.29",
@@ -42,12 +43,17 @@ test("selects an exact public source and separates emergency beta from full veri
     verification: "full",
   });
   expect(
-    releaseAdmission({ ...admitted, verification: "emergency-0.2" })
+    releaseAdmission({ ...admitted, verification: "beta" })
       .verification,
-  ).toBe("emergency-0.2");
+  ).toBe("beta");
   expect(releaseAdmission({ ...admitted, bumpKind: "minor" })).toMatchObject({
     version: "0.3.0",
     verification: "full",
+  });
+  // For Beta the short check is the rule whatever the number (#2865).
+  expect(releaseAdmission({ ...admitted, bumpKind: "minor", verification: "beta" })).toMatchObject({
+    version: "0.3.0",
+    verification: "beta",
   });
   expect(releaseAdmission({ ...admitted, source: "b".repeat(40) })).toMatchObject({
     sourceSha: "b".repeat(40),
@@ -92,9 +98,43 @@ test.each([
   { verification: "skip" },
   { current: "0.2.26" },
   { current: "0.2.27" },
+  // The short check's former name; new dispatches select `beta`.
+  { verification: "emergency-0.2" },
   { bumpKind: "minor", verification: "emergency-0.2" },
 ])("refuses unauthorized or reserved release input %j", (change) => {
   expect(() => releaseAdmission({ ...admitted, ...change })).toThrow();
+});
+
+describe("a release's recorded verification (#2865)", () => {
+  const notes = (tag, verification) => ({
+    tag_name: tag,
+    body: `Notes.\n\n<!-- dure-release-v2 ${JSON.stringify({
+      runId: "239",
+      sourceRef: "main",
+      sourceSha: "a".repeat(40),
+      tagSha: "b".repeat(40),
+      verification,
+      workflowSha: "c".repeat(40),
+    })} -->`,
+  });
+
+  test.each([
+    ["v0.2.29", "full"],
+    ["v0.2.29", "beta"],
+    ["v0.3.0", "full"],
+    ["v0.3.0", "beta"],
+    // Releases of 0.2.x made before the rename recorded the short check so.
+    ["v0.2.29", "emergency-0.2"],
+  ])("reads %s with %s", (tag, verification) => {
+    expect(releaseProvenance(notes(tag, verification)).verification).toBe(verification);
+  });
+
+  test.each([
+    ["v0.3.0", "emergency-0.2"],
+    ["v0.2.29", "skip"],
+  ])("refuses %s with %s", (tag, verification) => {
+    expect(() => releaseProvenance(notes(tag, verification))).toThrow();
+  });
 });
 
 test.each([

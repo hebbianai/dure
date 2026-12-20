@@ -15,11 +15,11 @@ on:
         type: choice
         options: [patch, minor]
       verification:
-        description: Full regression, or an explicitly authorized 0.2.x emergency beta
+        description: "beta: the short check every Beta version gets; full: the full regression a version needs before Stable"
         required: true
         default: full
         type: choice
-        options: [full, emergency-0.2]
+        options: [full, beta]
 
 concurrency:
   group: official-macos-release
@@ -113,8 +113,8 @@ jobs:
           retention-days: 14
       - name: Disclose the selected verification profile
         run: |
-          if [ "$RELEASE_VERIFICATION" = emergency-0.2 ]; then
-            echo 'Full regression is DEFERRED for this explicitly selected 0.2.x emergency beta. Signing, artifact integrity and packaged acceptance remain required.' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RELEASE_VERIFICATION" = beta ]; then
+            echo 'Beta: the short check every Beta version gets. The full regression comes before a version reaches Stable. Signing, artifact integrity and packaged acceptance remain required.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'Full native release verification is required before version publication.' >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -217,7 +217,7 @@ jobs:
   # certificate does not burn a version. No credentials here.
   host-preflight:
     needs: [source, candidate]
-    if: inputs.verification == 'emergency-0.2'
+    if: inputs.verification == 'beta'
     runs-on: macos-15
     environment: macos-release
     timeout-minutes: 60
@@ -260,7 +260,7 @@ jobs:
     if: >-
       always() && !cancelled() && needs.source.result == 'success' && needs.candidate.result == 'success' &&
       (needs.verification.result == 'success' ||
-       (needs.verification.result == 'skipped' && inputs.verification == 'emergency-0.2' &&
+       (needs.verification.result == 'skipped' && inputs.verification == 'beta' &&
         needs.host-preflight.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10

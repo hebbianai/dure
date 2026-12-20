@@ -224,6 +224,8 @@ test("release admission is manual, canonical-main-only and read-only by default"
   expect(workflow.on.workflow_dispatch.inputs.verification.default).toBe(
     "full",
   );
+  // For Beta the short check is the rule, whatever the number (#2865).
+  expect(workflow.on.workflow_dispatch.inputs.verification.options).toEqual(["full", "beta"]);
   expect(
     workflow.jobs.source.steps.find((step) => step.id === "admission").run,
   ).toBe('node scripts/release-public.mjs preflight "$RUNNER_TEMP/selection.json"');
@@ -374,7 +376,7 @@ test("full verification and owned target cleanup precede the independently valid
     "needs.verification.result == 'success'",
   );
   expect(workflow.jobs.version.if).toContain(
-    "needs.verification.result == 'skipped' && inputs.verification == 'emergency-0.2'",
+    "needs.verification.result == 'skipped' && inputs.verification == 'beta'",
   );
   expect(
     workflow.jobs.version.steps.find((step) => step.id === "version").run,
@@ -384,9 +386,9 @@ test("full verification and owned target cleanup precede the independently valid
   );
 });
 
-test("an emergency release approves signing and checks the Mac before any version ref exists", () => {
+test("a Beta release approves signing and checks the Mac before any version ref exists", () => {
   const preflight = workflow.jobs["host-preflight"];
-  expect(preflight.if).toBe("inputs.verification == 'emergency-0.2'");
+  expect(preflight.if).toBe("inputs.verification == 'beta'");
   expect(preflight.needs).toEqual(["source", "candidate"]);
   expect(preflight["runs-on"]).toEqual(workflow.jobs.build["runs-on"]);
   expect(preflight.environment).toBe(workflow.jobs.build.environment);
@@ -424,9 +426,11 @@ test("an emergency release approves signing and checks the Mac before any versio
       () => true,
       () => false,
     );
-  expect(admitted("emergency-0.2", "skipped", "success")).toBe(true);
+  expect(admitted("beta", "skipped", "success")).toBe(true);
   for (const result of ["failure", "cancelled", "skipped"])
-    expect(admitted("emergency-0.2", "skipped", result)).toBe(false);
+    expect(admitted("beta", "skipped", result)).toBe(false);
+  // The short check's former name no longer admits a version.
+  expect(admitted("emergency-0.2", "skipped", "success")).toBe(false);
   expect(admitted("full", "success", "skipped")).toBe(true);
   expect(admitted("full", "skipped", "success")).toBe(false);
   for (const result of ["failure", "cancelled"])

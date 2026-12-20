@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isReleaseTag, releaseProvenance, releaseSelectionRecord } from "./public-release-contract.mjs";
+import { isRecordedVerification, isReleaseTag, releaseProvenance, releaseSelectionRecord } from "./public-release-contract.mjs";
 import { normalizeFullCommitSha } from "./release-gate.mjs";
 
 // The run that reserved a tag was created before the tag commit, at most as long
@@ -49,8 +49,7 @@ function wellFormed(record, tag, runId) {
     return false;
   }
   if (typeof record.sourceRef !== "string" || !record.sourceRef || /[\r\n]/.test(record.sourceRef)) return false;
-  if (!["full", "emergency-0.2"].includes(record.verification)) return false;
-  if (record.verification === "emergency-0.2" && !/^v0\.2\.\d+$/.test(tag)) return false;
+  if (!isRecordedVerification(record.verification, tag)) return false;
   return isDeepStrictEqual(record, releaseSelectionRecord(record, tag, runId));
 }
 

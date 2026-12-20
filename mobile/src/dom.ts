@@ -229,12 +229,10 @@ export function fadeWhileScrollable(
   if (typeof ResizeObserver !== "undefined") new ResizeObserver(update).observe(strip);
 }
 
-/** 묶음 제목 + 개수. */
-export function groupHeading(label: string, count: number): HTMLElement {
+/** A group's title and how many it holds, if that is to be said. */
+export function groupHeading(label: string, count?: number): HTMLElement {
   const heading = element("div", "group-heading");
-  heading.append(
-    element("span", undefined, label),
-    element("span", "group-heading__count", String(count)),
-  );
+  heading.append(element("span", undefined, label));
+  if (count !== undefined) heading.append(element("span", "group-heading__count", String(count)));
   return heading;
 }

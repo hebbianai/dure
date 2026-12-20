@@ -163,8 +163,9 @@ describe("conversation project move command", () => {
     { details: { code, ...(reasonCode ? { reasonCode } : {}) } });
 
   it("leaves an apply refused for the agent's own login unconfirmed with its exact plan, naming the login (#2662)", async () => {
-    // The backend also checks that login after it admitted the move, which
-    // it then finishes on its own: only the stop is known not to have run.
+    // A retry of an admitted move, or an older backend, prepares that login
+    // after admission, and recovery then finishes the move: only the stop is
+    // known not to have run.
     const { preview, result, text } = await applyAnswered(answered("provider_credential_profile_unavailable"));
     expect(result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed",
       error: { remoteCode: "provider_credential_profile_unavailable" } });

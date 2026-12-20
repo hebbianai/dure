@@ -31,7 +31,6 @@ export const workspaceEnglishTranslations = {
 	"workspace.quickCommands.enterFailed": "Text was inserted, but Enter was not sent. Review the pane before submitting.",
 	"workspace.paneClose.pinnedConfirm": "The '{name}' pane is pinned. Close it?",
 	"workspace.desktopClose.confirm": "Close desktop '{name}'?",
-	"workspace.pane.gitStatusRefreshFailed": "Failed to refresh Git status: {error}",
 	"workspace.runtime.hmuxSession": "Hmux session",
 	"workspace.paneMenu.copyTranscript": "Copy transcript",
 	"workspace.paneMenu.copyTranscriptLastEntries": "Last {count} entries",

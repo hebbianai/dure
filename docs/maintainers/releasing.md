@@ -263,17 +263,24 @@ Release again:
 gh workflow run public-repository.yml --repo hebbianai/dure --ref main
 ```
 
-`verification=full` is the default and requires remote `pnpm verify:release`.
-An explicitly authorized `emergency-0.2` selection is confined to beta versions
-`0.2.x`; its public notes disclose that full regression is deferred. It does not
-waive source CI, normal admission, Apple signing/notarization, updater signature,
-artifact integrity, packaged acceptance or cleanup, and cannot admit `0.3.x`.
-Each emergency run needs fresh maintainer authorization for its selected version;
-the option does not reuse a historical exception for a later release.
+`verification` names what a version passes before publication (#2865):
+
+- `beta` is the short check, the rule for every Beta version, whatever its
+  number. It needs no authorization of its own. It skips only the full
+  regression, and the public notes say so and that the full regression comes
+  before a version reaches Stable. Source CI, normal admission, Apple signing
+  and notarization, the updater signature, artifact integrity, packaged
+  acceptance and cleanup all still apply.
+- `full`, the default, adds the full regression, remote `pnpm verify:release`.
+  A version needs it before it reaches Stable.
+
+Releases of 0.2.x made before this rule recorded the short check as
+`emergency-0.2`. The release tooling still reads those records and notes, and
+a new dispatch can no longer select it.
 
 No version ref is created before the `macos-release` environment has been
 approved. In full mode the verification job waits for that approval on a
-`macos-15` runner. In emergency mode a `host-preflight` job runs there instead:
+`macos-15` runner. With `beta` a `host-preflight` job runs there instead:
 it waits for the approval and checks that the runner is arm64 with a Finder
 session. It receives no publisher credentials or signing secrets. Both jobs
 first check that the certificate secrets are set. A rejected or cancelled

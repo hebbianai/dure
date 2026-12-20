@@ -65,10 +65,7 @@ describe("mobile Show settings", () => {
 	it.each<{ groupBy: SpacesGrouping; hidden: string[] }>([
 		{ groupBy: "space", hidden: ["common.space"] },
 		{ groupBy: "environment", hidden: ["spaces.pane.environment"] },
-		{
-			groupBy: "location",
-			hidden: ["spaces.pane.environment", "spaces.pane.machine"],
-		},
+		{ groupBy: "location", hidden: ["spaces.pane.environment"] },
 	])(
 		"omits Show controls already stated by $groupBy",
 		({ groupBy, hidden }) => {
@@ -86,6 +83,19 @@ describe("mobile Show settings", () => {
 			expect(offered).toContain(t("spaces.pane.branch"));
 		},
 	);
+});
+
+it("shows a chosen repository that is listed no more as unknown, to uncheck", () => {
+	const value = {
+		...DEFAULT_SPACES_VIEW_OPTIONS,
+		filters: { ...DEFAULT_SPACES_VIEW_OPTIONS.filters, repository: ["project:gone"] },
+	};
+	const node = renderHomeViewMenu(value, "repository", spacesFilterChoices([], value.filters), {
+		change: vi.fn(),
+		navigate: vi.fn(),
+	});
+	const items = [...node.querySelectorAll('[data-facet="repository"] [role="menuitemcheckbox"]')];
+	expect(items.map((item) => item.textContent?.trim())).toEqual([t("common.unknown")]);
 });
 
 describe("the filters' reset", () => {

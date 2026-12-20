@@ -155,6 +155,10 @@ pub struct SessionPresentation {
     pub activity_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_state: Option<String>,
+    /// The project the row's repository is listed under on this desktop: the
+    /// first of its copies, which can be on another computer than the row.
+    /// It keys the phone's heading and filter, and never names a place to run
+    /// something: a start names a target of the launch offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,6 +181,11 @@ pub struct SessionPresentation {
     /// from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail_source: Option<String>,
+    /// The Git marks agent rows used to draw (committed and uncommitted
+    /// files, commits ahead and behind). Desktops stopped sending them and
+    /// phones stopped drawing them when the rows lost the marks (#2906); the
+    /// field stays so phones that are out still read an older desktop's
+    /// catalog. It goes in 0.4.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<SessionGitSummary>,
     /// The provider account this session runs on.

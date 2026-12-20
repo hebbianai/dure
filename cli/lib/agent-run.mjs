@@ -54,7 +54,8 @@ export async function resolveAgentRunInteractionPreference(
   requestClient = requestAppControl,
 ) {
   if (!descriptor) return undefined;
-  // The app's background lifecycle adopts only native Runs.
+  // Without a pane a Run starts in a terminal, as it did while the app's
+  // background lifecycle adopted only terminal Runs; it adopts chat Runs too.
   const background = () => appAdoptsBackgroundRuns(descriptor, profile) ? "native_cli" : undefined;
   if (!presenting) return background();
   if (
