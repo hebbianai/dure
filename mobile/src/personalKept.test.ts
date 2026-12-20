@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { keepLists, keepTalk, keptLists, keptTalk } from "./personalKept";
+import { keepDraft, keepLists, keepTalk, keptDraft, keptLists, keptTalk } from "./personalKept";
 
 const page = (...bodies: string[]) => ({
 	answer: "messages",
@@ -50,12 +50,25 @@ describe("personalKept", () => {
 		expect(keptTalk(localStorage, "hub-2", "cnv-2")).toBeDefined();
 	});
 
+	it("keeps what the person left in a field until it is empty, or its computer goes", () => {
+		const draft = { text: "B, please.", answer: { text: "B, please.", clientId: "answer-1" } };
+		keepDraft(localStorage, "hub-1", "cnv-1", draft);
+		keepDraft(localStorage, "hub-2", "cnv-1", { text: "Later." });
+		expect(keptDraft(localStorage, "hub-1", "cnv-1")).toMatchObject(draft);
+		keepDraft(localStorage, "hub-1", "cnv-1", { text: " " });
+		expect(keptDraft(localStorage, "hub-1", "cnv-1")).toBeUndefined();
+		keepLists(localStorage, new Map());
+		expect(JSON.stringify({ ...localStorage })).not.toContain("Later.");
+	});
+
 	it("reads a store it can't use as an empty one", () => {
 		for (const broken of ["{", "7", "[7]", JSON.stringify({ "hub-1": { readAtMs: "soon" } })]) {
 			localStorage.setItem("dure.phone.personal.v1", broken);
 			localStorage.setItem("dure.phone.personal.talks.v1", broken);
+			localStorage.setItem("dure.phone.personal.drafts.v1", broken);
 			expect(keptLists(localStorage).size).toBe(0);
 			expect(keptTalk(localStorage, "hub-1", "cnv-1")).toBeUndefined();
+			expect(keptDraft(localStorage, "hub-1", "cnv-1")).toBeUndefined();
 		}
 	});
 });

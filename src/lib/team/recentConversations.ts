@@ -1,7 +1,7 @@
 // The list of what agents say to the person (#2651, #2824): one row per
 // conversation, of every computer that keeps some. What waits for the person
 // is on top, then the newest message first.
-// The desktop's Work screen and the phone draw it from here.
+// One set of rules for every screen that draws the list; the phone's Home does.
 //
 // A computer that can't be reached keeps the rows it last gave, with when
 // that was, so the person sees how old they are.
@@ -12,7 +12,8 @@ export interface RecentSource {
 	/** Names the computer among those asked. */
 	id: string;
 	label: string;
-	/** The last read went through. */
+	/** False once it couldn't be reached: the rows are as old as `readAtMs`.
+	 * One that wasn't asked yet isn't called unreachable. */
 	reachable: boolean;
 	/** When the rows were read. */
 	readAtMs: number;

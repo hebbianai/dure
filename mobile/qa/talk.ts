@@ -6,7 +6,8 @@
  *   not get;
  * - `long`: two days of them, with a list, code and files;
  * - `unreachable`: the computer can't be reached, and an answer was refused;
- * - `gone`: the agent was removed;
+ * - `gone`: the agent was removed; `gone-away`: and its computer can't be
+ *   reached;
  * - `empty`: nothing was read yet and the computer can't be reached.
  */
 import "../src/styles.css";
@@ -63,7 +64,8 @@ const SCENES: Record<string, () => object[]> = {
 	empty: () => [],
 };
 const messages = (SCENES[scene] ?? (() => question))();
-const away = scene === "unreachable" || scene === "empty";
+const gone = scene.startsWith("gone");
+const away = ["unreachable", "gone-away", "empty"].includes(scene);
 const answer = { answer: "messages", with: { messages, more: scene === "long" } };
 const reached = async (outcome: PersonalOutcome) => {
 	if (away) throw new Error("away");
@@ -74,7 +76,7 @@ const view = createTalkView({
 	row: {
 		conversation: "cnv",
 		kind: "dm",
-		with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: "login-fix", ...(scene === "gone" ? { gone: true as const } : {}) }],
+		with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: "login-fix", ...(gone ? { gone: true as const } : {}) }],
 		newest: { seq, atMs: now, author: "agent", text: "", files: 0 },
 		unread: 1,
 		asking: 0,
@@ -83,14 +85,15 @@ const view = createTalkView({
 	computer: "MacBook Pro",
 	query: () => reached({ result: { answer } }),
 	command: () => reached({ result: { reply: { reply: "done" } } }),
-	...(scene === "unreachable" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
+	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
 	keep: () => {},
+	draft: { read: () => undefined, write: () => {} },
 	copyText: async () => true,
 });
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
 		{ title: "login-fix", machine: "dure · MacBook Pro" },
-		{ back: () => {}, chat: (container) => view.mount(container), ...(scene === "gone" ? {} : { work: () => {} }) },
+		{ back: () => {}, chat: (container) => view.mount(container), ...(gone ? {} : { work: () => {} }) },
 	),
 );
 view.setVisible(true);

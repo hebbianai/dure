@@ -867,7 +867,7 @@ export function startApp(root: HTMLElement): () => void {
   let chatKey: string | undefined;
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
-    agent: (id) => home.agentWay(id, actionsOpenSession) });
+    agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId) });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**

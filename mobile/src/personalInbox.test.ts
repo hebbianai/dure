@@ -63,7 +63,7 @@ describe("personalInbox", () => {
 	});
 
 	async function listen(): Promise<void> {
-		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() });
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
 		await settle();
 		notify("changed");
 		await settle();
@@ -94,18 +94,18 @@ describe("personalInbox", () => {
 
 	it("asks only a computer that serves it, and one watch for each", async () => {
 		const { personal: _personal, ...older } = hub();
-		inbox.observe([LAPTOP], { [LAPTOP.id]: older });
+		inbox.observe([LAPTOP], { [LAPTOP.id]: older }, {});
 		await settle();
 		expect(watch).not.toHaveBeenCalled();
-		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() });
-		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() });
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
 		await settle();
 		expect(watch).toHaveBeenCalledTimes(1);
 	});
 
 	it("keeps showing what a computer said last, with when, while it can't be reached", async () => {
 		await listen();
-		inbox.observe([LAPTOP], { [LAPTOP.id]: hub({ reachable: false }) });
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub({ reachable: false }) }, {});
 		expect(stop).toHaveBeenCalledTimes(1);
 		expect(inbox.sources()).toMatchObject([{ reachable: false, readAtMs: 5_000 }]);
 		expect(texts(inbox)).toEqual(["Tests pass."]);
@@ -113,7 +113,10 @@ describe("personalInbox", () => {
 		// The app starts again, and the computer is still away.
 		inbox.dispose();
 		inbox = open(9_000);
-		inbox.observe([LAPTOP], {});
+		inbox.observe([LAPTOP], {}, {});
+		// Not asked yet: nothing says that it can't be reached.
+		expect(inbox.sources()).toMatchObject([{ reachable: true, readAtMs: 5_000 }]);
+		inbox.observe([LAPTOP], {}, { [LAPTOP.id]: "hub_unreachable" });
 		expect(inbox.sources()).toMatchObject([{ reachable: false, readAtMs: 5_000 }]);
 		expect(texts(inbox)).toEqual(["Tests pass."]);
 	});
@@ -131,9 +134,65 @@ describe("personalInbox", () => {
 		expect(texts(inbox)).toEqual(["Back."]);
 	});
 
+	it("tells that a computer went away, and calls it back only once it was read", async () => {
+		await listen();
+		changed.mockClear();
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub({ reachable: false }) }, {});
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub({ reachable: false }) }, {});
+		await settle();
+		expect(changed.mock.calls).toEqual([[LAPTOP.id]]);
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
+		await settle();
+		expect(inbox.sources()).toMatchObject([{ reachable: false }]);
+		notify("changed");
+		await settle();
+		expect(inbox.sources()).toMatchObject([{ reachable: true }]);
+	});
+
+	it("finds out that a computer went away when its watch ends", async () => {
+		await listen();
+		changed.mockClear();
+		query.mockRejectedValue(new Error("no route"));
+		notify("ended");
+		await settle();
+		expect(inbox.sources()).toMatchObject([{ reachable: false }]);
+		expect(changed.mock.calls).toEqual([[LAPTOP.id]]);
+	});
+
+	it("waits for the computer of an open conversation, though the census rests", async () => {
+		await listen();
+		inbox.dispose();
+		inbox = open();
+		inbox.observe([LAPTOP], {}, { [LAPTOP.id]: "hub_unreachable" });
+		watch.mockClear().mockRejectedValueOnce(new Error("no route"));
+		inbox.show(LAPTOP.id);
+		await settle();
+		expect(watch).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(watch).toHaveBeenCalledTimes(2);
+		notify("changed");
+		await settle();
+		expect(inbox.sources()).toMatchObject([{ reachable: true }]);
+
+		stop.mockClear();
+		inbox.show(undefined);
+		expect(stop).toHaveBeenCalledTimes(1);
+	});
+
+	it("starts afresh with a computer paired again", async () => {
+		await listen();
+		inbox.dispose();
+		inbox = open();
+		inbox.observe([LAPTOP], {}, {});
+		expect(texts(inbox)).toEqual(["Tests pass."]);
+		inbox.observe([], {}, {});
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
+		expect(inbox.sources()).toEqual([]);
+	});
+
 	it("forgets a computer that is no longer paired", async () => {
 		await listen();
-		inbox.observe([], {});
+		inbox.observe([], {}, {});
 		expect(inbox.sources()).toEqual([]);
 		expect(stop).toHaveBeenCalledTimes(1);
 		expect(JSON.stringify({ ...localStorage })).not.toContain("Tests pass.");
@@ -143,7 +202,7 @@ describe("personalInbox", () => {
 		for (const broken of ["{", "7", JSON.stringify({ [LAPTOP.id]: { readAtMs: "soon" } })]) {
 			localStorage.setItem("dure.phone.personal.v1", broken);
 			const started = open();
-			started.observe([LAPTOP], {});
+			started.observe([LAPTOP], {}, {});
 			expect(started.sources()).toEqual([]);
 			started.dispose();
 		}

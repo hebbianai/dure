@@ -17,7 +17,7 @@ import { createEndedChatView } from "./endedChatView";
 import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
-import { keepTalk, keptTalk } from "./personalKept";
+import { keepDraft, keepTalk, keptDraft, keptTalk } from "./personalKept";
 import { type RemoteSession, sessionTitle } from "./sessions";
 import { createTalkView } from "./talkView";
 
@@ -50,6 +50,10 @@ function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyCon
     command: (command) => personalCommands.hubPersonalCommand(source.id, command),
     kept: keptTalk(localStorage, source.id, row.conversation),
     keep: (kept) => keepTalk(localStorage, source.id, row.conversation, kept),
+    draft: {
+      read: () => keptDraft(localStorage, source.id, row.conversation),
+      write: (draft) => keepDraft(localStorage, source.id, row.conversation, draft),
+    },
     copyText: deps.copyText,
   });
 }
@@ -87,6 +91,8 @@ interface ChatOnlyDeps {
   /** The way to the session of the agent a conversation is with, and its
    * project, as home lists it. */
   readonly agent: (agentId: string) => { readonly project?: string; readonly open?: () => void };
+  /** A conversation with an agent of this computer is open, or none. */
+  readonly talking: (hubId: string | undefined) => void;
 }
 
 /**
@@ -101,8 +107,10 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       ? screen.talk.key
       : JSON.stringify([screen.source.id, screen.source.boxId, screen.session.session_id]);
   const letGo = () => {
-    kept?.chat.dispose();
+    if (!kept) return;
+    kept.chat.dispose();
     kept = undefined;
+    deps.talking(undefined);
   };
   return {
     render(screen: ChatOnlyScreen, back: () => void): HTMLElement {
@@ -111,6 +119,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
         letGo();
         const { source } = "talk" in screen ? screen.talk : screen;
         kept = { key, hubId: source.id, chat: chatOf(screen, deps) };
+        if ("talk" in screen) deps.talking(source.id);
       }
       const { chat } = kept;
       const mount = (container: HTMLElement) => chat.mount(container);

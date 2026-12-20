@@ -355,6 +355,7 @@ export const ko: Record<string, string> = {
   "talk.refused.unreachable": "{computer}에 연결할 수 없어 메시지를 보내지 못했습니다.",
   "talk.refused.unsent": "메시지를 보내지 못했습니다.",
   "talk.refused.unconfirmed": "{computer}에서 메시지를 받았는지 확인하지 못했습니다. 다시 보내도 한 번만 전달됩니다.",
+  "talk.refused.arrived": "앞서 보낸 메시지는 전달되었습니다. 확인한 뒤 이 메시지를 보내세요.",
   "talk.refused.tooLong": "메시지가 너무 깁니다.",
   "talk.refused.other": "{computer}에서 메시지를 받지 않았습니다.",
   "home.finished.title": "결과 있음",

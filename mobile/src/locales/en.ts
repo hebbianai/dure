@@ -734,6 +734,7 @@ export const en: Record<string, string> = {
   "talk.refused.unreachable": "Can't reach {computer}. Your message wasn't sent.",
   "talk.refused.unsent": "Your message wasn't sent.",
   "talk.refused.unconfirmed": "{computer} didn't confirm your message. Send it again: it arrives only once.",
+  "talk.refused.arrived": "Your earlier message arrived after all. Check it before you send this one.",
   "talk.refused.tooLong": "Your message is too long.",
   "talk.refused.other": "{computer} didn't take your message.",
   "home.finished.title": "Has a result",

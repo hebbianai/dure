@@ -1,10 +1,11 @@
 /**
  * What this phone keeps of what agents said, so that a computer that can't be
  * reached still shows its last words, with when they were read (#2824): the
- * list of every computer, and the conversations opened last. Both are bounded,
- * and "Forget" clears them with the rest of the store (`phoneForget.ts`).
+ * list of every computer, and the conversations opened last. With them stays
+ * what the person wrote and didn't get sent. All are bounded, and "Forget"
+ * clears them with the rest of the store (`phoneForget.ts`).
  *
- * What is kept is the computer's own answer, read again by whoever shows it.
+ * What is kept of a computer is its own answer, read again by whoever shows it.
  */
 
 /** An answer as the computer gave it, and when. */
@@ -18,8 +19,29 @@ interface KeptTalk extends Kept {
 	readonly conversation: string;
 }
 
+/** An answer under its name: sent again with it, it posts once. */
+export interface Answer {
+	readonly text: string;
+	readonly clientId: string;
+}
+
+/** What the person left in a conversation's field. */
+export interface Draft {
+	readonly text: string;
+	/** The answer in it that a computer never confirmed. */
+	readonly answer?: Answer;
+}
+
+interface KeptDraft extends Draft {
+	readonly hubId: string;
+	readonly conversation: string;
+}
+
 const LISTS_KEY = "dure.phone.personal.v1";
 const TALKS_KEY = "dure.phone.personal.talks.v1";
+const DRAFTS_KEY = "dure.phone.personal.drafts.v1";
+/** How many drafts are kept: those left last. */
+const MOST_DRAFTS = 50;
 /** How many conversations are kept: those opened last. */
 const MOST_TALKS = 10;
 /** How much of one is kept: its newest messages, in characters. */
@@ -54,12 +76,16 @@ export function keptLists(storage: Storage): ReadonlyMap<string, Kept> {
 	);
 }
 
-/** Keeps these lists and no other, and no conversation of another computer. */
+/** Keeps these lists and no other, and nothing of another computer. */
 export function keepLists(storage: Storage, lists: ReadonlyMap<string, Kept>): void {
 	save(storage, LISTS_KEY, Object.fromEntries(lists));
-	const talks = keptTalks(storage);
-	const left = talks.filter((talk) => lists.has(talk.hubId));
-	if (left.length < talks.length) save(storage, TALKS_KEY, left);
+	for (const [key, kept] of [
+		[TALKS_KEY, keptTalks(storage)],
+		[DRAFTS_KEY, keptDrafts(storage)],
+	] as const) {
+		const left = kept.filter((each) => lists.has(each.hubId));
+		if (left.length < kept.length) save(storage, key, left);
+	}
 }
 
 /** Last opened first. */
@@ -78,6 +104,40 @@ export function keepTalk(storage: Storage, hubId: string, conversation: string, 
 	);
 	const talk: KeptTalk = { hubId, conversation, readAtMs: kept.readAtMs, answer: newest(kept.answer) };
 	save(storage, TALKS_KEY, [talk, ...others].slice(0, MOST_TALKS));
+}
+
+/** Left last first. */
+function keptDrafts(storage: Storage): readonly KeptDraft[] {
+	const drafts = load(storage, DRAFTS_KEY);
+	return Array.isArray(drafts) ? drafts.filter(isDraft) : [];
+}
+
+function isDraft(value: unknown): value is KeptDraft {
+	const { text, answer } = (value ?? {}) as Partial<KeptDraft>;
+	return (
+		typeof text === "string" &&
+		(answer === undefined || (typeof answer?.text === "string" && typeof answer.clientId === "string"))
+	);
+}
+
+/** What the person left in this conversation's field. */
+export function keptDraft(storage: Storage, hubId: string, conversation: string): Draft | undefined {
+	return keptDrafts(storage).find((each) => each.hubId === hubId && each.conversation === conversation);
+}
+
+/** Keeps it; an empty one is forgotten. */
+export function keepDraft(storage: Storage, hubId: string, conversation: string, draft: Draft): void {
+	const drafts = keptDrafts(storage);
+	const others = drafts.filter((each) => each.hubId !== hubId || each.conversation !== conversation);
+	const empty = draft.text.trim() === "";
+	if (empty && others.length === drafts.length) return;
+	const kept: KeptDraft = {
+		hubId,
+		conversation,
+		text: draft.text,
+		...(draft.answer ? { answer: draft.answer } : {}),
+	};
+	save(storage, DRAFTS_KEY, empty ? others : [kept, ...others].slice(0, MOST_DRAFTS));
 }
 
 /** The answer with as many of its newest messages as are kept. */

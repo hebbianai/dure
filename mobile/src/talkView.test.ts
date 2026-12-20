@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TeamRecentRow } from "@/lib/team/client/recentAnswer";
 import { t } from "./i18n";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "./personalCommands";
+import type { Draft } from "./personalKept";
 import { createTalkView, type TalkController, type TalkViewOptions } from "./talkView";
 
 const AT = new Date(2026, 11, 20, 14, 5).getTime();
@@ -33,7 +34,7 @@ const page = (messages: object[], more = false): PersonalOutcome => ({
 const DONE: PersonalOutcome = { result: { reply: { reply: "done" } } };
 
 const settle = async () => {
-	for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+	for (let turn = 0; turn < 40; turn += 1) await Promise.resolve();
 };
 
 describe("talkView", () => {
@@ -43,6 +44,8 @@ describe("talkView", () => {
 	let host: HTMLElement;
 	let view: TalkController | undefined;
 	let names = 0;
+	/** What is kept of the field between two openings. */
+	let left: Draft | undefined;
 
 	const open = (options: Partial<TalkViewOptions> = {}) => {
 		view = createTalkView({
@@ -51,6 +54,12 @@ describe("talkView", () => {
 			query,
 			command,
 			keep,
+			draft: {
+				read: () => left,
+				write: (draft) => {
+					left = draft.text.trim() === "" ? undefined : draft;
+				},
+			},
 			copyText: async () => true,
 			now: () => AT + 60_000,
 			answerId: () => {
@@ -76,6 +85,7 @@ describe("talkView", () => {
 
 	beforeEach(() => {
 		names = 0;
+		left = undefined;
 		keep.mockReset();
 		query.mockReset().mockResolvedValue(page([mine(1, "Fix it."), message(2, "A or B?")]));
 		command.mockReset().mockResolvedValue(DONE);
@@ -141,13 +151,18 @@ describe("talkView", () => {
 		expect(host.querySelector(".chat__hint")?.textContent).toContain("Laptop");
 	});
 
-	it("sends an unconfirmed answer again under its own name, and other words under another", async () => {
+	it("sends an unconfirmed answer again under its own name, and other words under another once it isn't there", async () => {
 		open();
 		await settle();
 		command.mockResolvedValue({ failed: "unavailable" });
 		await write("B, please.");
 		expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
 		await write("B, please.");
+		query.mockRejectedValueOnce(new Error("no route"));
+		await write("A, then.");
+		// Not known whether the first one arrived: nothing goes out.
+		expect(sent("post")).toHaveLength(2);
+		expect(input().value).toBe("A, then.");
 		await write("A, then.");
 		expect(sent("post").map((each) => "clientId" in each && each.clientId)).toEqual([
 			"answer-1",
@@ -165,6 +180,86 @@ describe("talkView", () => {
 		expect(input().value).toBe("");
 		expect(note().hidden).toBe(true);
 		expect(words()).toEqual(["A or B?", "B, please."]);
+	});
+
+	it("sends only what was added to an answer that had arrived, so the agent gets it once", async () => {
+		open();
+		await settle();
+		command.mockResolvedValueOnce({ failed: "unavailable" });
+		query.mockRejectedValueOnce(new Error("no route"));
+		await write("B, please.");
+		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
+		await write("B, please.\nAnd a test.");
+		expect(sent("post").map((each) => "body" in each && each.body)).toEqual(["B, please.", "And a test."]);
+	});
+
+	it("doesn't send a changed answer by itself when the first one had arrived", async () => {
+		open();
+		await settle();
+		command.mockResolvedValueOnce({ failed: "unavailable" });
+		query.mockRejectedValueOnce(new Error("no route"));
+		await write("B, please.");
+		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
+		await write("B, but only on main.");
+		expect(sent("post")).toHaveLength(1);
+		expect(input().value).toBe("B, but only on main.");
+		expect(note().textContent).toBe(t("talk.refused.arrived"));
+		// Having seen it, the person decides.
+		await write("B, but only on main.");
+		expect(sent("post")).toHaveLength(2);
+	});
+
+	it("shows an answer the computer took until a read brings it", async () => {
+		open();
+		await settle();
+		query.mockRejectedValue(new Error("no route"));
+		await write("B, please.");
+		const waiting = () => [...host.querySelectorAll(".chat__outgoing .chat__bubble")].map((each) => each.textContent);
+		expect(waiting()).toEqual(["B, please."]);
+		expect(input().value).toBe("");
+		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
+		view?.told();
+		await settle();
+		expect(waiting()).toEqual([]);
+		expect(words()).toEqual(["A or B?", "B, please."]);
+	});
+
+	it("keeps an answer the person left while it was being sent, with its name", async () => {
+		open();
+		await settle();
+		let answer: (outcome: PersonalOutcome) => void = () => {};
+		command.mockImplementation((each) =>
+			each.do === "post" ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(DONE),
+		);
+		await write("B, please.");
+		input().value = "And a test.";
+		view?.dispose();
+		answer({ failed: "unavailable" });
+		await settle();
+
+		host.replaceChildren();
+		command.mockResolvedValue(DONE);
+		open();
+		await settle();
+		expect(input().value).toBe("B, please.\nAnd a test.");
+		expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+		await write("B, please.");
+		expect(sent("post").map((each) => "clientId" in each && each.clientId)).toEqual(["answer-1", "answer-1"]);
+		expect(left).toBeUndefined();
+	});
+
+	it("keeps only what was typed since, when the answer left on its way was taken", async () => {
+		open();
+		await settle();
+		let answer: (outcome: PersonalOutcome) => void = () => {};
+		command.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+		query.mockResolvedValue(page([]));
+		await write("B, please.");
+		input().value = "And a test.";
+		view?.dispose();
+		answer(DONE);
+		await settle();
+		expect(left).toEqual({ text: "And a test." });
 	});
 
 	it("says what became of an answer: it waits, or why the agent didn't get it", async () => {
@@ -223,6 +318,46 @@ describe("talkView", () => {
 		expect(query).toHaveBeenLastCalledWith({ read: "timeline", conversation: "cnv-1", range: { before: 2 }, limit: 50 });
 		expect(words()).toEqual(["Fix it.", "A or B?"]);
 		expect(older.hidden).toBe(true);
+	});
+
+	it("joins no older page to messages that were read anew meanwhile", async () => {
+		query.mockResolvedValue(page([message(2, "A or B?")], true));
+		open();
+		await settle();
+		let older: (outcome: PersonalOutcome) => void = () => {};
+		query.mockImplementation((each) =>
+			each.read === "timeline" && each.range !== "latest"
+				? new Promise((resolve) => (older = resolve))
+				: Promise.resolve(page([message(90, "Much later.")], true)),
+		);
+		host.querySelector<HTMLButtonElement>(".agent-chat__older")!.click();
+		view?.told();
+		await settle();
+		older(page([mine(1, "Fix it.")]));
+		await settle();
+		expect(words()).toEqual(["Much later."]);
+		expect(host.querySelector<HTMLButtonElement>(".agent-chat__older")!.hidden).toBe(false);
+	});
+
+	it("shows a reply to one message in line, as it marks it read", async () => {
+		query.mockResolvedValue(page([mine(1, "Fix it."), message(2, "Done.", { threadRoot: 1 })]));
+		open();
+		await settle();
+		expect(words()).toEqual(["Fix it.", "Done."]);
+		expect(sent("mark_read")).toHaveLength(1);
+	});
+
+	it("says how old the messages of a removed agent are, too", async () => {
+		query.mockRejectedValue(new Error("no route"));
+		open({
+			row: { ...row, with: [{ ...row.with[0], gone: true }] },
+			kept: { readAtMs: AT, answer: { answer: "messages", with: { messages: [message(2, "Bye.")], more: false } } },
+		});
+		await settle();
+		const lines = [...host.querySelectorAll(".chat__closed p")].map((each) => each.textContent);
+		expect(lines).toHaveLength(2);
+		expect(lines[0]).toBe(t("talk.gone", { agent: "login-fix" }));
+		expect(lines[1]).toContain("Laptop");
 	});
 
 	it("names the files of a message, and takes no answer for an agent that is gone", async () => {

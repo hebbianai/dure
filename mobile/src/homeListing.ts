@@ -10,7 +10,7 @@ import { type HubSessions, heldAgentKey, mergeLayouts, type UnifiedSource } from
 import { mergeSessions } from "./census";
 import { homeRows, nextHomeRests } from "./homeProjection";
 import { agentWay } from "./homeTalks";
-import { heldAccounts } from "./hostAccounts";
+import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
 import type { HubLayout, HubRow, ServerRow } from "./ipc";
@@ -25,6 +25,7 @@ interface ListingState {
 	readonly hubs: readonly HubRow[];
 	readonly servers: readonly ServerRow[];
 	readonly hubSessions: Readonly<Record<string, HubSessions>>;
+	readonly hubErrors: Readonly<Record<string, string>>;
 	readonly hubLayouts: Record<string, HubLayout>;
 }
 
@@ -49,14 +50,15 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 	const current = () => {
 		const { reports, serverListings, hubs, servers, hubSessions, hubLayouts } = state();
 		const listings = Object.values(hubSessions);
+		const held = heldAccounts(hubs, servers, listings, hubTitle);
 		return {
 			census: reports ? mergeSessions(reports, serverListings) : [],
 			hubs: listings,
-			held: heldAccounts(hubs, servers, listings, hubTitle),
+			held,
 			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
 			rests,
-			said: inbox.sources(),
+			said: oneOfEachAccount(inbox.sources(), held.hubs),
 		};
 	};
 	return {
@@ -74,9 +76,11 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 		landed(): void {
 			arrangements.keep(arrangementsOf(current()), state().hubs);
 			rests = nextHomeRests(rests, current(), Date.now());
-			const { hubs, hubSessions } = state();
-			inbox.observe(hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) })), hubSessions);
+			const { hubs, hubSessions, hubErrors } = state();
+			inbox.observe(hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) })), hubSessions, hubErrors);
 		},
+		/** A conversation of this computer is open, or none. */
+		showTalk: inbox.show,
 		dispose: () => inbox.dispose(),
 	};
 }

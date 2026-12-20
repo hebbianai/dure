@@ -20,10 +20,15 @@ import type { watchCommands } from "./watchCommands";
 /** How many conversations are asked of one computer, and so kept of it. */
 const LISTED = 50;
 
+/** What the census last heard of a computer: its listing, that it can't be
+ * reached, or nothing yet. */
+type Heard = "nothing" | "listed" | "lost";
+
 interface Entry {
 	label: string;
-	/** The computer listed its sessions last time, so it can be asked. */
-	listed: boolean;
+	heard: Heard;
+	/** It couldn't be reached last time, so what is kept of it may be old. */
+	away: boolean;
 	/** Reads that failed in a row. */
 	failures: number;
 	kept?: Kept;
@@ -36,11 +41,16 @@ interface Entry {
 }
 
 export interface PersonalInbox {
-	/** These computers are paired, and this is what those that listed said. */
+	/** These computers are paired. Those that listed said this, and these
+	 * could not be read, with why. */
 	observe(
 		paired: readonly { readonly id: string; readonly label: string }[],
 		listed: Readonly<Record<string, HubSessions>>,
+		failed: Readonly<Record<string, string>>,
 	): void;
+	/** A conversation of this computer is open, or none. It is watched until it
+	 * comes back, though the census rests while another screen covers home. */
+	show(hubId: string | undefined): void;
 	/** What each computer said last (`recentList` makes one list of it). */
 	sources(): readonly RecentSource[];
 	dispose(): void;
@@ -51,8 +61,8 @@ function readRows(answer: unknown): readonly TeamRecentRow[] | undefined {
 	return "answer" in read && read.answer === "recent" ? read.items : undefined;
 }
 
-/** @param options.changed is told, after a read of a computer, that
- * `sources()` changed, and which one it was. */
+/** @param options.changed is told that what `sources()` says of a computer
+ * changed: what its agents said, or that it can't be reached. */
 export function createPersonalInbox(options: {
 	readonly query: typeof personalCommands.hubPersonalQuery;
 	readonly watch: typeof watchCommands.hubPersonalWatch;
@@ -62,7 +72,9 @@ export function createPersonalInbox(options: {
 }): PersonalInbox {
 	const now = options.now ?? Date.now;
 	const entries = new Map<string, Entry>();
-	const atStart = keptLists(options.storage);
+	/** What was kept when the app started, of computers not seen since. */
+	const atStart = new Map(keptLists(options.storage));
+	let shown: string | undefined;
 
 	function keep(): void {
 		const kept = [...entries].flatMap(([id, entry]): [string, Kept][] => (entry.kept ? [[id, entry.kept]] : []));
@@ -82,6 +94,7 @@ export function createPersonalInbox(options: {
 			const rows = readRows(answer);
 			entry.reading = false;
 			entry.failures = rows ? 0 : entry.failures + 1;
+			entry.away = !rows;
 			if (rows) {
 				entry.kept = { readAtMs: now(), answer };
 				entry.rows = rows;
@@ -91,7 +104,8 @@ export function createPersonalInbox(options: {
 			if (entry.again) {
 				entry.again = false;
 				read(id, entry);
-			} else if (!rows && entry.listed) {
+			} else if (!rows && entry.watch.watched()) {
+				// Without a watch the next one taken reads again.
 				entry.retry = setTimeout(() => read(id, entry), rewatchDelay(entry.failures));
 			}
 		};
@@ -103,22 +117,47 @@ export function createPersonalInbox(options: {
 
 	function enter(id: string, label: string): Entry {
 		const kept = atStart.get(id);
+		atStart.delete(id);
 		const rows = kept && readRows(kept.answer);
 		const entry: Entry = {
 			label,
-			listed: false,
+			heard: "nothing",
+			away: false,
 			failures: 0,
 			...(rows ? { kept } : {}),
 			rows: rows ?? [],
 			watch: createHubWatch({
 				open: (onNotice) => options.watch(id, onNotice),
 				changed: () => read(id, entry),
+				// A read tells a watch that only ended from a computer that went away.
+				ended: () => {
+					if (!entry.away) read(id, entry);
+				},
 			}),
 			reading: false,
 			again: false,
 		};
 		entries.set(id, entry);
 		return entry;
+	}
+
+	/** Watches a computer that can be asked, and the one a conversation is open of. */
+	function hold(id: string, entry: Entry): void {
+		entry.watch.hold(entry.heard === "listed" || shown === id ? id : undefined);
+	}
+
+	function hear(id: string, entry: Entry, heard: Heard): void {
+		if (entry.heard === heard) return;
+		entry.heard = heard;
+		// It answers again: watch now, and not after the wait that grew meanwhile.
+		if (heard === "listed") entry.watch.hold(undefined);
+		hold(id, entry);
+		if (heard !== "lost" || entry.away) return;
+		entry.away = true;
+		// Not within the caller's own update.
+		queueMicrotask(() => {
+			if (entries.get(id) === entry) options.changed(id);
+		});
 	}
 
 	function leave(id: string, entry: Entry): void {
@@ -128,22 +167,33 @@ export function createPersonalInbox(options: {
 	}
 
 	return {
-		observe(paired, listed) {
+		observe(paired, listed, failed) {
 			const serving = new Set<string>();
 			for (const { id, label } of paired) {
 				const hub = listed[id];
+				if (hub && !hub.personal) {
+					atStart.delete(id);
+					continue;
+				}
 				// Not heard from since the start: what is kept of it still shows.
-				if (hub ? !hub.personal : !entries.has(id) && !atStart.has(id)) continue;
+				if (!hub && !entries.has(id) && !atStart.has(id)) continue;
 				serving.add(id);
 				const entry = entries.get(id) ?? enter(id, label);
 				entry.label = label;
-				entry.listed = hub?.reachable === true;
-				entry.watch.hold(entry.listed ? id : undefined);
-				if (!entry.listed) clearTimeout(entry.retry);
+				const lost = hub ? !hub.reachable : Boolean(failed[id]);
+				hear(id, entry, lost ? "lost" : hub ? "listed" : "nothing");
 			}
 			const gone = [...entries].filter(([id]) => !serving.has(id));
 			for (const [id, entry] of gone) leave(id, entry);
 			if (gone.length) keep();
+		},
+		show(hubId) {
+			const before = shown;
+			shown = hubId;
+			for (const id of [before, hubId]) {
+				const entry = id === undefined ? undefined : entries.get(id);
+				if (id !== undefined && entry) hold(id, entry);
+			}
 		},
 		sources: () =>
 			[...entries].flatMap(([id, entry]) =>
@@ -152,7 +202,7 @@ export function createPersonalInbox(options: {
 							{
 								id,
 								label: entry.label,
-								reachable: entry.listed && entry.failures === 0,
+								reachable: !entry.away,
 								readAtMs: entry.kept.readAtMs,
 								rows: entry.rows,
 							},

@@ -9,14 +9,16 @@
  * reached.
  *
  * An answer is taken or refused at once. Nothing is queued on the phone: one
- * the computer did not take goes back into the field. Sent again it keeps its
- * name, so an answer whose confirmation was lost arrives once.
+ * the computer did not take goes back into the field, and what is in the field
+ * stays there when the person leaves. One whose confirmation was lost keeps
+ * its name, so sent again it arrives once; before other words go out in its
+ * place, the conversation is read to see whether it arrived.
  */
 
 import "./talkView.css";
-import { type ConversationPages, withLatest, withOlder } from "@/lib/team/conversationPages";
-import { readHostAnswer, readHostReply, type TeamRange } from "@/lib/team/client/contract";
+import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import type { TeamRecentRow } from "@/lib/team/client/recentAnswer";
+import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { recentAgent } from "@/lib/team/recentConversations";
 import type { TeamMessage } from "@/lib/team/teamModel";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
@@ -28,7 +30,7 @@ import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./launch";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
-import type { Kept } from "./personalKept";
+import type { Answer, Draft, Kept } from "./personalKept";
 
 /** How many messages one read asks for. */
 const PAGE = 50;
@@ -43,6 +45,8 @@ export interface TalkViewOptions {
 	/** What was read of it last, from before. */
 	readonly kept?: Kept;
 	readonly keep: (kept: Kept) => void;
+	/** What the person left in the field, kept while the conversation is closed. */
+	readonly draft: { readonly read: () => Draft | undefined; readonly write: (draft: Draft) => void };
 	/** What a code block's copy button calls. */
 	readonly copyText: CopyText;
 	readonly now?: () => number;
@@ -59,20 +63,17 @@ export interface TalkController {
 	dispose(): void;
 }
 
-/** The last answer the computer has not confirmed. */
-interface Answer {
-	readonly text: string;
-	readonly clientId: string;
-}
-
 const UNREACHABLE = "talk.refused.unreachable";
+const UNCONFIRMED = "talk.refused.unconfirmed";
+
+/** Reasons that leave open whether an answer was taken. */
+const UNSURE: ReadonlySet<string | undefined> = new Set(["computer.unavailable", "computer.unknown"]);
 
 /** Why an answer was not taken, in words. An answer the phone could not send
  * at all has no reason. */
 const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	[undefined, UNREACHABLE],
-	["computer.unavailable", "talk.refused.unconfirmed"],
-	["computer.unknown", "talk.refused.unconfirmed"],
+	...[...UNSURE].map((reason) => [reason, UNCONFIRMED] as const),
 	["invalid_body.too_long", "talk.refused.tooLong"],
 ]);
 
@@ -83,6 +84,13 @@ const UNDELIVERED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	["limit", "talk.undelivered.limit"],
 ]);
 
+/** An answer given back stands before what was typed since. */
+const before = (answer: string, typed: string) => (typed.trim() === "" ? answer : `${answer}\n${typed}`);
+
+/** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
+const after = (answer: string, typed: string) =>
+	typed.trim() === answer ? "" : typed.startsWith(`${answer}\n`) ? typed.slice(answer.length + 1) : undefined;
+
 export function createTalkView(options: TalkViewOptions): TalkController {
 	const { row, computer } = options;
 	const now = options.now ?? Date.now;
@@ -90,22 +98,33 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	const agent = recentAgent(row);
 	const agentName = agent?.name ?? t("talk.agent");
 	const others = new Set(row.with.map((party) => party.principal));
-	const readPage = (answer: unknown): ConversationPages | undefined => {
+	const readPage = (answer: unknown): TeamMessagePage | undefined => {
 		const read = readHostAnswer(answer, (message) => (others.has(message.author) ? "agent" : "local"));
-		return "answer" in read && read.answer === "messages" ? read : undefined;
+		if (!("answer" in read) || read.answer !== "messages") return undefined;
+		// A conversation with one agent has no threads: a reply is one more message.
+		return { ...read, messages: read.messages.map(({ threadRoot: _, ...message }) => message) };
 	};
 
-	let pages = options.kept && readPage(options.kept.answer);
+	const keptPage = options.kept && readPage(options.kept.answer);
+	let pages: MessageWindow | undefined = keptPage && withNewest(undefined, keptPage);
 	let readAtMs = pages && options.kept?.readAtMs;
 	/** The last read did not go through. */
 	let stale = false;
-	let reading = false;
-	let again = false;
+	/** The read under way, and the one asked for meanwhile. */
+	let reading: Promise<void> | undefined;
+	let next: Promise<void> | undefined;
 	let loadingOlder = false;
-	let answer: Answer | undefined;
-	let sending = false;
+	const left = options.draft.read();
+	/** The last answer that isn't known to have arrived. */
+	let answer = left?.answer;
+	/** The answer on its way. */
+	let sending: Answer | undefined;
+	/** Seeing whether `answer` arrived, before other words go out. */
+	let checking = false;
+	/** Answers the computer took, until a read shows them. */
+	let posted: readonly Answer[] = [];
 	/** What the composer's line says, as a locale key. */
-	let problem: string | undefined;
+	let problem = answer && UNCONFIRMED;
 	/** How far the computer knows the person read. */
 	let readThrough = row.lastReadSeq;
 	let marking = false;
@@ -114,19 +133,28 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	const older = element("button", "agent-chat__older", t("agentChat.older"));
 	older.type = "button";
+	/** Stands for the composer where the agent takes no more messages. */
+	const closed = agent?.gone ? element("div", "chat__closed talk__closed") : undefined;
 	const frame = createChatFrame({
 		className: "talk",
 		top: older,
-		...(agent?.gone ? { closed: element("p", "chat__closed", t("talk.gone", { agent: agentName })) } : {}),
+		...(closed ? { closed } : {}),
 		refresh: () => void refresh(),
 	});
 	const { input, send, note, outgoing, status } = frame;
 	input.placeholder = t("chat.composer.placeholder");
 	send.setAttribute("aria-label", t("chat.composer.send"));
+	input.value = left?.text ?? "";
 
-	/** The computer has the answer, whether or not it got to say so. */
-	const arrived = () =>
-		answer !== undefined && pages?.messages.some((message) => message.clientId === answer?.clientId) === true;
+	/** The computer has this answer, whether or not it got to say so. */
+	const arrived = (one: Answer | undefined) =>
+		one !== undefined && pages?.messages.some((message) => message.clientId === one.clientId) === true;
+
+	/** Keeps the field as the person would find it again. */
+	function keepField(): void {
+		const text = sending ? before(sending.text, input.value) : input.value;
+		options.draft.write({ text, ...(answer ? { answer } : {}) });
+	}
 
 	/** What stands under a message: the time after the last of several said
 	 * together, and what became of the person's words. */
@@ -184,7 +212,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	function paint(): void {
 		const messages = pages?.messages ?? [];
-		older.hidden = pages?.more !== true;
+		older.hidden = pages?.older !== true;
 		older.disabled = loadingOlder;
 		const person = messages.find((message) => !others.has(message.author))?.author ?? "";
 		const rows = timelineRows(messages, [], {
@@ -195,15 +223,11 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		frame.keepPlace(() =>
 			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? [])),
 		);
+		const mine = (one: Answer) => messageRow("user", one.text, false, options.copyText);
 		outgoing.replaceChildren(
-			...(sending && answer && !arrived()
-				? [
-						queuedLook(
-							messageRow("user", answer.text, false, options.copyText),
-							loader(12),
-							element("span", undefined, t("chat.queue.sending")),
-						),
-					]
+			...posted.filter((one) => !arrived(one)).map(mine),
+			...(sending && !arrived(sending)
+				? [queuedLook(mine(sending), loader(12), element("span", undefined, t("chat.queue.sending")))]
 				: []),
 		);
 		paintStatus();
@@ -220,45 +244,55 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		}
 		status.replaceChildren(...parts);
 		status.hidden = parts.length === 0;
-		frame.showHint(stale && readAtMs !== undefined ? staleText(computer, readAtMs, now()) : undefined);
+		const old = stale && readAtMs !== undefined ? staleText(computer, readAtMs, now()) : undefined;
+		if (closed) {
+			const said = [t("talk.gone", { agent: agentName }), ...(old ? [old] : [])];
+			closed.replaceChildren(...said.map((line) => element("p", undefined, line)));
+		} else frame.showHint(old);
 	}
 
 	function paintComposer(): void {
 		frame.fitInput();
-		send.disabled = sending || input.value.trim() === "";
+		send.disabled = sending !== undefined || checking || input.value.trim() === "";
 		note.hidden = problem === undefined;
 		// The line under this one says already that the computer can't be reached.
 		const said = problem === UNREACHABLE && stale && pages ? "talk.refused.unsent" : problem;
 		note.textContent = said ? t(said, { computer }) : "";
 	}
 
-	/** One read at a time; one asked meanwhile runs after it. */
-	async function refresh(): Promise<void> {
-		if (disposed) return;
-		if (reading) {
-			again = true;
-			return;
+	/** One read at a time; those asked meanwhile are one more after it. */
+	function refresh(): Promise<void> {
+		if (!reading) {
+			reading = readNewest().finally(() => {
+				reading = undefined;
+			});
+			return reading;
 		}
-		reading = true;
+		next ??= reading.then(() => {
+			next = undefined;
+			return refresh();
+		});
+		return next;
+	}
+
+	async function readNewest(): Promise<void> {
+		if (disposed) return;
+		const taken = posted;
 		const read = await ask("latest");
-		reading = false;
 		if (disposed) return;
 		stale = read === undefined;
 		if (read) {
-			pages = withLatest(pages, read.page);
+			pages = withNewest(pages, read.page);
+			posted = posted.filter((one) => !taken.includes(one));
 			readAtMs = now();
 			options.keep({ readAtMs, answer: read.answer });
-			if (arrived() && !sending) settle();
+			if (!sending && arrived(answer)) settle();
 		}
 		paint();
 		void markRead();
-		if (again) {
-			again = false;
-			void refresh();
-		}
 	}
 
-	async function ask(range: TeamRange): Promise<{ page: ConversationPages; answer: unknown } | undefined> {
+	async function ask(range: TeamRange): Promise<{ page: TeamMessagePage; answer: unknown } | undefined> {
 		try {
 			const outcome = await options.query({
 				read: "timeline",
@@ -276,9 +310,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** The answer that was not confirmed is there after all. */
 	function settle(): void {
-		if (answer && input.value.trim() === answer.text) input.value = "";
+		if (answer) input.value = after(answer.text, input.value) ?? input.value;
 		answer = undefined;
 		problem = undefined;
+		keepField();
 	}
 
 	/** The newest message of the agent, as far as it was read. */
@@ -304,35 +339,66 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		}
 	}
 
+	/** Whether the field may go out under a new name: the answer before it, whose
+	 * confirmation was lost, isn't there. What is left of the field may, too. */
+	async function cleared(unconfirmed: Answer): Promise<boolean> {
+		const typed = input.value;
+		checking = true;
+		problem = undefined;
+		paintComposer();
+		await refresh();
+		checking = false;
+		if (disposed) return false;
+		if (stale) problem = UNREACHABLE;
+		else if (answer) answer = undefined;
+		else if (after(unconfirmed.text, typed) === undefined) problem = "talk.refused.arrived";
+		paintComposer();
+		return problem === undefined;
+	}
+
 	async function sendAnswer(): Promise<void> {
+		if (sending || checking || input.value.trim() === "") return;
+		if (answer && answer.text !== input.value.trim() && !(await cleared(answer))) return;
 		const text = input.value.trim();
-		if (sending || text === "") return;
-		if (answer?.text !== text) answer = { text, clientId: answerId() };
-		const { clientId } = answer;
+		if (text === "") return;
+		const unconfirmed = answer;
+		const sent = unconfirmed ?? { text, clientId: answerId() };
 		const seq = newestSaid();
-		sending = true;
+		sending = sent;
+		answer = sent;
 		problem = undefined;
 		input.value = "";
+		// An app that ends before the computer's word finds the answer here.
+		keepField();
 		frame.pin();
 		paint();
 		const outcome = await told({
 			do: "post",
 			conversation: row.conversation,
 			body: text,
-			clientId,
+			clientId: sent.clientId,
 			...(seq > 0 ? { readThrough: seq } : {}),
 		});
-		sending = false;
-		if (disposed) return;
-		if (outcome === "done") {
-			readThrough = Math.max(readThrough, seq);
-			answer = undefined;
-		} else if (arrived()) {
-			settle();
-		} else {
-			problem = REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other";
-			input.value = input.value.trim() === "" ? text : `${text}\n${input.value}`;
+		sending = undefined;
+		const known = outcome === "done" ? undefined : UNSURE.has(outcome.refused) ? sent : unconfirmed;
+		if (disposed) {
+			// The conversation may be open again: only this answer is changed.
+			const field = options.draft.read();
+			if (field?.answer?.clientId !== sent.clientId) return;
+			const typed = outcome === "done" ? (after(sent.text, field.text) ?? field.text) : field.text;
+			options.draft.write({ text: typed, ...(known ? { answer: known } : {}) });
+			return;
 		}
+		answer = known;
+		if (outcome === "done") {
+			posted = [...posted, sent];
+			readThrough = Math.max(readThrough, seq);
+		} else {
+			input.value = before(sent.text, input.value);
+			problem = REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other";
+			if (arrived(answer)) settle();
+		}
+		keepField();
 		paint();
 		void refresh();
 	}
@@ -345,11 +411,15 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const read = await ask({ before: first });
 		loadingOlder = false;
 		if (disposed) return;
-		if (read && pages) pages = withOlder(pages, read.page);
+		// A read that landed meanwhile may begin elsewhere: the two would leave a gap.
+		if (read && pages?.messages[0]?.seq === first) pages = withPage(pages, { before: first }, read.page);
 		paint();
 	});
 	send.addEventListener("click", () => void sendAnswer());
-	input.addEventListener("input", paintComposer);
+	input.addEventListener("input", () => {
+		if (input.value.trim() === "") problem = undefined;
+		paintComposer();
+	});
 
 	paint();
 
@@ -357,9 +427,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		mount(container) {
 			frame.mount(container);
 		},
-		setVisible(next) {
-			if (visible === next) return;
-			visible = next;
+		setVisible(shown) {
+			if (visible === shown) return;
+			visible = shown;
 			if (visible) void refresh();
 			else frame.release();
 		},
@@ -367,7 +437,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (visible) void refresh();
 		},
 		dispose() {
+			if (disposed) return;
 			disposed = true;
+			keepField();
 		},
 	};
 }
