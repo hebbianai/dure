@@ -409,8 +409,9 @@ pub(super) struct RelaunchingRuntime {
     kept_live: AtomicUsize,
     relaunch_attempts: AtomicUsize,
     credential_unavailable: AtomicBool,
-    /// The conversations it says an older build's host runs (#2553).
-    on_older_hosts: std::sync::Mutex<Vec<AgentInteractionBindingV1>>,
+    /// The conversations it says an older build's host runs (#2553), or
+    /// `None` when it says no such host is left.
+    on_older_hosts: std::sync::Mutex<Option<Vec<AgentInteractionBindingV1>>>,
     /// Each move mark, in order: true when a move begins, false when it ends.
     move_marks: std::sync::Mutex<Vec<bool>>,
     /// Whether the next stop is refused, as the Host refuses a busy Query.
@@ -488,7 +489,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
         &self,
     ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
         '_,
-        Vec<AgentInteractionBindingV1>,
+        Option<Vec<AgentInteractionBindingV1>>,
     > {
         let conversations = self.on_older_hosts.lock().unwrap().clone();
         Box::pin(async move { Ok(conversations) })
@@ -641,7 +642,7 @@ fn use_relaunching_runtime(
         kept_live: AtomicUsize::new(0),
         relaunch_attempts: AtomicUsize::new(0),
         credential_unavailable: AtomicBool::new(credential_unavailable),
-        on_older_hosts: std::sync::Mutex::new(Vec::new()),
+        on_older_hosts: std::sync::Mutex::new(None),
         move_marks: std::sync::Mutex::new(Vec::new()),
         refuse_next_stop: AtomicBool::new(false),
         fail_next_stop: AtomicBool::new(false),
@@ -736,13 +737,13 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
 #[tokio::test]
 async fn a_quiet_chat_on_an_older_host_moves_at_once() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
-    runtime.on_older_hosts.lock().unwrap().push(binding.clone());
+    *runtime.on_older_hosts.lock().unwrap() = Some(vec![binding.clone()]);
     for task in loops {
         task.abort();
     }
     let mut backoff = crate::chat_host_move::Backoff::default();
 
-    crate::chat_host_move::scan(&state, &mut backoff).await;
+    assert!(crate::chat_host_move::scan(&state, &mut backoff).await);
 
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
     assert_eq!(*runtime.move_marks.lock().unwrap(), [true, false]);
@@ -764,12 +765,44 @@ async fn a_quiet_chat_on_an_older_host_moves_at_once() {
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
     ));
     // The older Host still lists the Chat it ran: it is gone from there.
-    crate::chat_host_move::scan(&state, &mut backoff).await;
+    assert!(crate::chat_host_move::scan(&state, &mut backoff).await);
     let again = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &current)
         .await
         .unwrap();
     assert!(!again);
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+}
+
+/// The move's loop ends for good once no older build's Host is left, and
+/// doesn't go on at all when there is none as the backend starts: those
+/// Hosts all started before this backend, so none comes back (#2553).
+#[tokio::test]
+async fn the_move_loop_ends_once_no_older_host_is_left() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    for task in loops {
+        task.abort();
+    }
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        crate::chat_host_move::run_loop(Arc::clone(&state)),
+    )
+    .await
+    .expect("the loop went on with no older Host");
+
+    *runtime.on_older_hosts.lock().unwrap() = Some(vec![binding.clone()]);
+    let mut backoff = crate::chat_host_move::Backoff::default();
+    assert!(crate::chat_host_move::scan(&state, &mut backoff).await);
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    // That Host ran nothing more, and exited.
+    *runtime.on_older_hosts.lock().unwrap() = None;
+    assert!(!crate::chat_host_move::scan(&state, &mut backoff).await);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        crate::chat_host_move::run_loop(Arc::clone(&state)),
+    )
+    .await
+    .expect("the loop went on once the older Host was gone");
 }
 
 /// The conversation's provider session is up, as a Chat's first launch

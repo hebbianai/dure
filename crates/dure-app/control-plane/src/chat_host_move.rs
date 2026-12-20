@@ -14,7 +14,8 @@
 //! as it resumes a conversation: it moves once the wakeup has fired. One the
 //! Host refuses, whose folder is gone, or whose move fails, is asked again
 //! after 30 minutes, 1 hour, 2 hours, then every 4 hours, as the idle
-//! schedule asks again.
+//! schedule asks again. Once no older build's Host is left, the loop ends:
+//! they all started before this backend, so none comes back.
 //!
 //! A Chat that stopped and does not start on this build reads as stopped, as
 //! any Chat that stopped: the row the move withheld is written after all,
@@ -65,19 +66,25 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
         if !settled {
             settled = settle_interrupted_moves(&state).await.is_ok();
         }
-        scan(&state, &mut backoff).await;
+        let hosts_left = scan(&state, &mut backoff).await;
+        if settled && !hosts_left {
+            return;
+        }
     }
 }
 
 /// One look at the Chats an older build's Host runs, moving each that is
 /// quiet. One at a time: each move is done, or has failed, before the next
-/// begins.
-pub(crate) async fn scan(state: &ServiceState, backoff: &mut Backoff) {
-    for binding in state
+/// begins. False once no older build's Host is left.
+pub(crate) async fn scan(state: &ServiceState, backoff: &mut Backoff) -> bool {
+    let Some(conversations) = state
         .structured_runtimes
         .conversations_on_older_hosts()
         .await
-    {
+    else {
+        return false;
+    };
+    for binding in conversations {
         let Some(runtime) = state.structured_runtimes.resolve(&binding.provider_id) else {
             continue;
         };
@@ -100,6 +107,7 @@ pub(crate) async fn scan(state: &ServiceState, backoff: &mut Backoff) {
             }
         }
     }
+    true
 }
 
 /// When each refused or failed Chat is asked again, in memory only.

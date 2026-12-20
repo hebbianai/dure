@@ -255,11 +255,12 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
 
     /// The conversations whose provider still runs where an earlier build of
     /// the backend started it, with that build's code, and that this build
-    /// can move to its own (#2553). Only Claude's runtime has such hosts.
+    /// can move to its own (#2553). `None` once no place an earlier build
+    /// started is left, as for a runtime that has none: only Claude's does.
     fn conversations_on_older_hosts(
         &self,
-    ) -> StructuredProviderRuntimeFuture<'_, Vec<AgentInteractionBindingV1>> {
-        Box::pin(async { Ok(Vec::new()) })
+    ) -> StructuredProviderRuntimeFuture<'_, Option<Vec<AgentInteractionBindingV1>>> {
+        Box::pin(async { Ok(None) })
     }
 
     /// Marks `binding`'s provider as moving to this build, or no longer: its
@@ -465,13 +466,19 @@ impl StructuredProviderRuntimeRegistry {
     }
 
     /// The conversations of every runtime whose provider an earlier build's
-    /// host still runs (#2553). A runtime that can't say lists none; the
-    /// next scan asks it again.
-    pub(crate) async fn conversations_on_older_hosts(&self) -> Vec<AgentInteractionBindingV1> {
-        let mut found = Vec::new();
+    /// host still runs (#2553). A runtime that can't say lists none, and the
+    /// next scan asks it again. `None` once no runtime has such a host left.
+    pub(crate) async fn conversations_on_older_hosts(
+        &self,
+    ) -> Option<Vec<AgentInteractionBindingV1>> {
+        let mut found: Option<Vec<AgentInteractionBindingV1>> = None;
         for runtime in self.runtimes.values() {
-            if let Ok(conversations) = runtime.conversations_on_older_hosts().await {
-                found.extend(conversations);
+            match runtime.conversations_on_older_hosts().await {
+                Ok(None) => {}
+                Ok(Some(conversations)) => found.get_or_insert_default().extend(conversations),
+                Err(_) => {
+                    found.get_or_insert_default();
+                }
             }
         }
         found
@@ -721,7 +728,7 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
 
     fn conversations_on_older_hosts(
         &self,
-    ) -> StructuredProviderRuntimeFuture<'_, Vec<AgentInteractionBindingV1>> {
+    ) -> StructuredProviderRuntimeFuture<'_, Option<Vec<AgentInteractionBindingV1>>> {
         Box::pin(async {
             ClaudeStructuredRuntimeManager::conversations_on_older_hosts(self)
                 .await

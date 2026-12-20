@@ -665,18 +665,21 @@ where
     }
 
     /// The Claude Chats whose Query an earlier build's host still runs, with
-    /// that build's host code (#2553).
+    /// that build's host code (#2553). `None` once no such host is left.
     pub(crate) async fn conversations_on_older_hosts(
         &self,
-    ) -> Result<Vec<AgentInteractionBindingV1>, ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<Option<Vec<AgentInteractionBindingV1>>, ClaudeStructuredRuntimeErrorV1> {
         const PAGE: usize = 128;
-        let older = self
+        let Some(older) = self
             .host
             .queries_on_predecessors()
             .await
-            .map_err(|_| ClaudeStructuredRuntimeErrorV1::HostAttachUncertain)?;
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::HostAttachUncertain)?
+        else {
+            return Ok(None);
+        };
         if older.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         let mut found = Vec::new();
         let mut after = None;
@@ -696,7 +699,7 @@ where
                     .cloned(),
             );
             if page.len() < PAGE {
-                return Ok(found);
+                return Ok(Some(found));
             }
             after = page
                 .last()
