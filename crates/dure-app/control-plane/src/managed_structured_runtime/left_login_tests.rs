@@ -412,59 +412,58 @@ fn turn(status: &str) -> Value {
 }
 
 /// A switch to another login stops the driver of a Chat whose own login
-/// failed, however it failed, and asks that login nothing: no
-/// `account/read` beyond the one that found a signed-out Codex, no
-/// `model/list`, which a ready session asks for. A prompt queued for the
-/// Chat never reaches the old driver: no turn starts there, nothing is
-/// registered that would take it, and it waits for the Chat's next login.
+/// failed as `case` says, and asks that login nothing: no `account/read`
+/// beyond the one that found a signed-out Codex, no `model/list`, which a
+/// ready session asks for. A prompt queued for the Chat never reaches the
+/// old driver: no turn starts there, nothing is registered that would take
+/// it, and it waits for the Chat's next login.
+async fn assert_a_switch_stops_the_driver_without_the_login(case: FailedLogin) {
+    let fixture = fixture(case, "completed").await;
+    fixture.queue_prompt().await;
+    assert_eq!(fixture.queued().await, 1, "{case:?}");
+
+    let stopped = fixture
+        .stop(Some(&AgentExecutionProfileV1::ProviderDefault))
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "{case:?}: {error:?}; hmux: {}; asked: {:?}",
+                fixture.hmux_calls(),
+                fixture.asked.lock().unwrap(),
+            )
+        });
+
+    assert!(stopped.descriptor.is_some(), "{case:?}");
+    assert!(fixture.stopped(), "{case:?}: {}", fixture.hmux_calls());
+    assert_eq!(fixture.asked("thread/resume"), 1, "{case:?}");
+    assert_eq!(
+        fixture.asked("account/read"),
+        usize::from(case == FailedLogin::SignedOut),
+        "{case:?}"
+    );
+    assert_eq!(fixture.asked("model/list"), 0, "{case:?}");
+    assert_eq!(fixture.asked("turn/start"), 0, "{case:?}");
+    assert_eq!(
+        fixture.queued().await,
+        1,
+        "{case:?}: the prompt left the queue"
+    );
+    fixture.assert_unattached(case).await;
+}
+
 #[tokio::test]
-async fn a_switch_stops_the_driver_of_a_login_that_failed_without_that_login() {
-    for case in [
-        FailedLogin::Replaced,
-        FailedLogin::FolderGone,
-        FailedLogin::SignedOut,
-    ] {
-        let fixture = fixture(case, "completed").await;
-        fixture.queue_prompt().await;
-        assert_eq!(fixture.queued().await, 1, "{case:?}");
+async fn a_switch_stops_the_driver_of_a_replaced_login() {
+    assert_a_switch_stops_the_driver_without_the_login(FailedLogin::Replaced).await;
+}
 
-        let stopped = match fixture
-            .stop(Some(&AgentExecutionProfileV1::ProviderDefault))
-            .await
-        {
-            Ok(stopped) => stopped,
-            Err(error) => {
-                let stored = fixture
-                    .manager
-                    .conversation_service
-                    .binding(&fixture.binding.interaction_session_id)
-                    .await;
-                panic!(
-                    "{case:?}: {error:?}; hmux: {}; asked: {:?}; held: {:?}; stored: {stored:?}",
-                    fixture.hmux_calls(),
-                    fixture.asked.lock().unwrap(),
-                    fixture.binding,
-                )
-            }
-        };
+#[tokio::test]
+async fn a_switch_stops_the_driver_of_a_login_whose_folder_is_gone() {
+    assert_a_switch_stops_the_driver_without_the_login(FailedLogin::FolderGone).await;
+}
 
-        assert!(stopped.descriptor.is_some(), "{case:?}");
-        assert!(fixture.stopped(), "{case:?}: {}", fixture.hmux_calls());
-        assert_eq!(fixture.asked("thread/resume"), 1, "{case:?}");
-        assert_eq!(
-            fixture.asked("account/read"),
-            usize::from(case == FailedLogin::SignedOut),
-            "{case:?}"
-        );
-        assert_eq!(fixture.asked("model/list"), 0, "{case:?}");
-        assert_eq!(fixture.asked("turn/start"), 0, "{case:?}");
-        assert_eq!(
-            fixture.queued().await,
-            1,
-            "{case:?}: the prompt left the queue"
-        );
-        fixture.assert_unattached(case).await;
-    }
+#[tokio::test]
+async fn a_switch_stops_the_driver_of_a_signed_out_login() {
+    assert_a_switch_stops_the_driver_without_the_login(FailedLogin::SignedOut).await;
 }
 
 /// A driver of a login left behind that is busy stays as it was: nothing
