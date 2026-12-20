@@ -25,20 +25,20 @@ pub(crate) async fn drive_locked(
                 }
                 match stop_source(state, &transition).await {
                     Ok(stopped) => stopped,
-                    Err(SourceStopFailure::SourceRetained) => {
+                    Err(SourceStopFailure::SourceRetained(reason)) => {
                         advance(
                             state,
                             &transition,
                             AgentRuntimeTransitionAdvanceV1::SourceRetained,
                         )
                         .await?;
-                        return Ok(TransitionDriveOutcome::SourceRetained);
+                        return Ok(TransitionDriveOutcome::SourceRetained(reason));
                     }
                     Err(SourceStopFailure::Failed(error)) => return Err(error),
                 }
             }
             AgentRuntimeTransitionStateV1::SourceRetained => {
-                return Ok(TransitionDriveOutcome::SourceRetained);
+                return Ok(TransitionDriveOutcome::SourceRetained(None));
             }
             AgentRuntimeTransitionStateV1::SourceStopped => {
                 if !transition.permits_target_effects() {

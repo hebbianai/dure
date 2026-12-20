@@ -14,7 +14,7 @@ use super::{
     BackendDispatchError, BackendFailureDispositionV1, ServiceState, now_ms,
     structured_provider_runtime_error,
 };
-use crate::agent_runtime_stop_boundary::{SOURCE_RETAINED_CODE, SourceStopFailure};
+use crate::agent_runtime_stop_boundary::{SourceStopFailure, source_retained};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -103,8 +103,8 @@ pub(super) async fn drive_locked(
             .await
             {
                 Ok(()) => {}
-                Err(SourceStopFailure::SourceRetained) => {
-                    return retain_source(state, close, None).await;
+                Err(SourceStopFailure::SourceRetained(reason)) => {
+                    return retain_source(state, close, reason).await;
                 }
                 Err(SourceStopFailure::Failed(error)) => {
                     return Err(BackendDispatchError::from(error)
@@ -162,17 +162,6 @@ async fn retain_source(
     advance_close(state, close, AgentRuntimeCloseAdvanceV1::SourceRetained).await?;
     unblock_retained_structured_source(state, close)?;
     Ok(CloseDriveOutcome::SourceRetained(reason))
-}
-
-/// The refusal of a stop whose process stays, with why when the stop said
-/// (#2639): "source retained" alone tells a person nothing.
-pub(super) fn source_retained(reason: Option<String>) -> BackendDispatchError {
-    match reason {
-        Some(reason) => terminal(SOURCE_RETAINED_CODE)
-            .with_message(&format!("the Agent's process was not stopped: {reason}"))
-            .with_details(serde_json::json!({ "reasonCode": reason })),
-        None => terminal(SOURCE_RETAINED_CODE),
-    }
 }
 
 async fn advance_close(
@@ -395,38 +384,10 @@ fn retry(code: &'static str) -> BackendDispatchError {
 mod tests {
     use super::*;
 
-    /// A stop whose process stays says why, when the stop said (#2639).
-    #[test]
-    fn a_retained_source_names_its_reason() {
-        let named = source_retained(Some("agent_runtime_workspace_unavailable".into()));
-        assert_eq!(named.code, SOURCE_RETAINED_CODE);
-        assert!(
-            named
-                .message
-                .contains("agent_runtime_workspace_unavailable")
-        );
-        assert_eq!(
-            named.details,
-            Some(serde_json::json!({ "reasonCode": "agent_runtime_workspace_unavailable" }))
-        );
-        assert_eq!(source_retained(None).details, None);
-    }
-
     #[test]
     fn close_identity_is_stable_only_for_the_exact_transport_attempt() {
         let first = close_identity("request-1").unwrap();
         assert_eq!(first, close_identity("request-1").unwrap());
         assert_ne!(first, close_identity("request-2").unwrap());
-    }
-
-    #[test]
-    fn retained_close_attempt_is_terminal_for_transport_replay() {
-        let error = terminal(SOURCE_RETAINED_CODE);
-
-        assert_eq!(error.code, SOURCE_RETAINED_CODE);
-        assert!(matches!(
-            error.disposition,
-            BackendFailureDispositionV1::Terminal
-        ));
     }
 }
