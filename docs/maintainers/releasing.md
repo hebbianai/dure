@@ -10,11 +10,11 @@ not publish, install or restart a user's app.
 
 ## Provision once
 
-The macOS jobs (`host-preflight`, `verification` and `build`) run on
-GitHub-hosted `macos-15` runners: a disposable Apple silicon VM for each job,
-with no other work on it. Releases do not depend on the load of a shared Mac and
-can run beside local work. The self-hosted release host was removed after it
-went unused (last used 2026-11-28).
+The macOS jobs (`verification` and `build`) run on GitHub-hosted `macos-15`
+runners: a disposable Apple silicon VM for each job, with no other work on it.
+Releases do not depend on the load of a shared Mac and can run beside local
+work. The self-hosted release host was removed after it went unused (last used
+2026-11-28).
 
 ### Hosted runner
 
@@ -275,10 +275,12 @@ a new dispatch can no longer select it.
 
 No version ref is created before the `macos-release` environment has been
 approved. In full mode the verification job waits for that approval on a
-`macos-15` runner. With `beta` a `host-preflight` job runs there instead:
-it waits for the approval and checks that the runner is arm64 with a Finder
-session. It receives no publisher credentials or signing secrets. Both jobs
-first check that the certificate secrets are set. A rejected or cancelled
+`macos-15` runner. With `beta` a `host-preflight` job waits for it instead, on
+an `ubuntu-24.04` runner, and checks the keychain entitlement switch. Nothing
+in it needs a Mac, so the first Mac a Beta release waits for is its build's;
+the build checks that its runner is arm64 with a Finder session. The preflight
+receives no publisher credentials or signing secrets. Both jobs first check
+that the certificate secrets are set. A rejected or cancelled
 approval or a missing certificate stops the run before `release/vX.Y.Z` and
 `vX.Y.Z` exist, so the version stays unused; fix the cause, then re-run the
 failed jobs or start a new dispatch. The build job uses the same environment

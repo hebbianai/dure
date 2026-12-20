@@ -214,11 +214,13 @@ jobs:
 
   # Without full verification nothing runs on a macOS runner before the tag.
   # Approve signing first, so a cancelled approval or a missing hosted
-  # certificate does not burn a version. No credentials here.
+  # certificate does not burn a version. No credentials here, and nothing
+  # that needs a Mac: the first Mac the release waits for is its build's,
+  # which checks its own session (#2866).
   host-preflight:
     needs: [source, candidate]
     if: inputs.verification == 'beta'
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     environment: macos-release
     timeout-minutes: 60
     steps:
@@ -250,10 +252,6 @@ jobs:
         env:
           DURE_RELEASE_ENTITLEMENTS: ${{ vars.DURE_RELEASE_ENTITLEMENTS }}
         run: node scripts/check-macos-provisioning.mjs --switch-only
-      - name: Check the signing host session
-        run: |
-          test "$(uname -m)" = arm64
-          osascript -e 'tell application "Finder" to get version'
 
   version:
     needs: [source, candidate, verification, host-preflight]

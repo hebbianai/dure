@@ -15,10 +15,11 @@ const workflow = YAML.parse(
   fs.readFileSync(".github/workflows/release.yml", "utf8"),
 );
 // Every job in the signing environment, on the GitHub-hosted runner it uses.
-// Linux signing needs no macOS.
+// Linux signing needs no macOS, and neither does the Beta approval before the
+// tag (#2866).
 const SIGNING_RUNNER_JOBS = {
   verification: "macos-15",
-  "host-preflight": "macos-15",
+  "host-preflight": "ubuntu-24.04",
   build: "macos-15",
   "linux-sign": "ubuntu-24.04",
 };
@@ -386,11 +387,13 @@ test("full verification and owned target cleanup precede the independently valid
   );
 });
 
-test("a Beta release approves signing and checks the Mac before any version ref exists", () => {
+test("a Beta release approves signing before any version ref exists, and waits for a Mac only for its build", () => {
   const preflight = workflow.jobs["host-preflight"];
   expect(preflight.if).toBe("inputs.verification == 'beta'");
   expect(preflight.needs).toEqual(["source", "candidate"]);
-  expect(preflight["runs-on"]).toEqual(workflow.jobs.build["runs-on"]);
+  // A hosted Mac is a fresh VM for each job, so only the build can vouch for
+  // its own (#2866).
+  expect(preflight["runs-on"]).toBe("ubuntu-24.04");
   expect(preflight.environment).toBe(workflow.jobs.build.environment);
   const runs = preflight.steps.map((step) => step.run ?? "");
   expect(runs.join("\n")).not.toMatch(/tauri|cargo|pnpm|release-public/);
@@ -399,13 +402,11 @@ test("a Beta release approves signing and checks the Mac before any version ref 
   expect(JSON.stringify({ ...preflight, steps: withoutPresence })).not.toMatch(
     /secrets\.|GH_TOKEN|github\.token/,
   );
+  expect(runs.join("\n")).not.toMatch(/osascript|uname|security |codesign/);
   const build = workflow.jobs.build.steps.find(
     (step) => step.name === "Build signed and notarized beta",
   ).run;
-  for (const check of preflight.steps
-    .find((step) => step.name === "Check the signing host session")
-    .run.trim()
-    .split("\n"))
+  for (const check of ['test "$(uname -m)" = arm64', `osascript -e 'tell application "Finder" to get version'`])
     expect(build).toContain(check);
   expect(workflow.jobs.version.needs).toContain("host-preflight");
   const admitted = (verification, verified, prepared) =>
