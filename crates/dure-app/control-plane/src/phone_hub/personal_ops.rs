@@ -69,26 +69,23 @@ pub(crate) async fn dispatch(
             let (workspace, unsaved) = state.phone_hub.switch_personal(request.on).await?;
             Ok(status(&workspace, unsaved).await)
         }
-        _ => {
-            let (workspace, _) = state.phone_hub.personal().await?;
-            serve(state, &workspace, operation, body).await
-        }
+        _ => serve(state, None, operation, body).await,
     }
 }
 
-/// Serves an operation on `workspace`. It waits for nothing the hub does: a
-/// phone's request is served while the hub may be waiting for its phones to be
-/// let go.
+/// Serves an operation on the workspace: on `given`, for a phone's request,
+/// which must not wait for the hub, since the hub may be waiting for its phones
+/// to be let go. Without it, on the one this backend hosts now.
 pub(super) async fn serve(
     state: &ServiceState,
-    workspace: &PersonalWorkspace,
+    given: Option<&Arc<PersonalWorkspace>>,
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     match operation {
         QUERY => {
             let request: QueryRequest = parse(body)?;
-            let (opened, home) = opened(state, workspace).await?;
+            let (workspace, opened, home) = opened(state, given).await?;
             let who = match speaker(state, request.agent.as_ref()).await? {
                 Some(agent) => Who::Agent(agent),
                 None => Who::Person {
@@ -97,7 +94,7 @@ pub(super) async fn serve(
             };
             let asked = match opened.ask(&home, who, request.query).await {
                 Ok(asked) => asked,
-                Err(error) => return Err(failed(workspace, error).await),
+                Err(error) => return Err(failed(&workspace, error).await),
             };
             Ok(decided(
                 asked,
@@ -106,7 +103,7 @@ pub(super) async fn serve(
         }
         COMMAND => {
             let request: CommandRequest = parse(body)?;
-            let (opened, home) = opened(state, workspace).await?;
+            let (workspace, opened, home) = opened(state, given).await?;
             let who = match speaker(state, request.agent.as_ref()).await? {
                 Some(agent) => Who::Agent(agent),
                 None => Who::Person {
@@ -115,7 +112,7 @@ pub(super) async fn serve(
             };
             let ran = match opened.run(&home, who, request.command).await {
                 Ok(ran) => ran,
-                Err(error) => return Err(failed(workspace, error).await),
+                Err(error) => return Err(failed(&workspace, error).await),
             };
             Ok(decided(
                 ran,
@@ -124,7 +121,7 @@ pub(super) async fn serve(
         }
         WATCH => {
             let request: WatchRequest = parse(body)?;
-            let (opened, home) = opened(state, workspace).await?;
+            let (workspace, opened, home) = opened(state, given).await?;
             let watched = opened
                 .watch(&home, request.cursor, request.limit, WATCH_WAIT)
                 .await;
@@ -133,7 +130,7 @@ pub(super) async fn serve(
                     watched,
                     |answer| json!({ "schemaVersion": 1, "answer": answer }),
                 )),
-                Err(error) => Err(failed(workspace, error).await),
+                Err(error) => Err(failed(&workspace, error).await),
             }
         }
         AGENTS => {
@@ -141,7 +138,7 @@ pub(super) async fn serve(
             if request.agents.len() > MOST_ASKED || request.principals.len() > MOST_ASKED {
                 return Err(BackendDispatchError::terminal("team_request_invalid"));
             }
-            let (opened, home) = opened(state, workspace).await?;
+            let (workspace, opened, home) = opened(state, given).await?;
             match opened
                 .agents(&home, request.agents, request.principals)
                 .await
@@ -155,7 +152,7 @@ pub(super) async fn serve(
                         .collect();
                     Ok(json!({ "schemaVersion": 1, "agents": agents }))
                 }
-                Err(error) => Err(failed(workspace, error).await),
+                Err(error) => Err(failed(&workspace, error).await),
             }
         }
         _ => Err(BackendDispatchError::terminal("team_operation_unknown")),
@@ -195,6 +192,12 @@ impl PhoneHubService {
     }
 }
 
+/// What this backend offers of the workspace, to the desktop and to its
+/// phones: all of the core's features there.
+pub(super) fn features() -> Vec<&'static str> {
+    PERSONAL_FEATURES.to_vec()
+}
+
 /// Whether the workspace is on, and, while it is, which organization it is
 /// and who its person is there. On, it is opened, and founded the first
 /// time. Its features are the core's names of what its host offers: a
@@ -213,28 +216,32 @@ async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
             Err(error) => json!({ "on": true, "unavailable": error.to_string() }),
         };
     }
-    personal["features"] = json!(PERSONAL_FEATURES);
+    personal["features"] = json!(features());
     json!({ "schemaVersion": 1, "personal": personal, "unsaved": unsaved })
 }
 
 /// The workspace, open, and this backend as the home of its agents.
 async fn opened(
     state: &ServiceState,
-    workspace: &PersonalWorkspace,
-) -> Result<(Opened, HomeId), BackendDispatchError> {
+    given: Option<&Arc<PersonalWorkspace>>,
+) -> Result<(Arc<PersonalWorkspace>, Opened, HomeId), BackendDispatchError> {
     // The backend's own data scope names it as the home of its agents: it
     // is the one id this backend's data has wherever it runs.
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))?;
+    let workspace = match given {
+        Some(workspace) => Arc::clone(workspace),
+        None => state.phone_hub.personal().await?.0,
+    };
     let opened = workspace.opened().await.map_err(personal_error)?;
-    Ok((opened, home))
+    Ok((workspace, opened, home))
 }
 
 /// The workspace, open: for a test to reach what a request does not.
 #[cfg(test)]
 pub(crate) async fn opened_at_home(state: &ServiceState) -> Opened {
-    let (workspace, _) = state.phone_hub.personal().await.expect("it hosts");
-    workspace.opened().await.expect("the workspace opens")
+    let (_, opened, _) = opened(state, None).await.expect("the workspace opens");
+    opened
 }
 
 /// What failed, as the caller is told. A store that closed under a request

@@ -38,6 +38,7 @@ use super::session_account;
 use super::start_agent;
 use super::terminal_width::TerminalWidths;
 use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::watch::{self, Changes, Ender, WatchPace, WatchSignal};
 use hmux_client::{SessionDescriptor, SessionLifecycle};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -627,6 +628,9 @@ struct LiveConnection {
     watch: bool,
     /// Ends what it has open elsewhere, as a terminal on a server.
     end: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Ends what its watch waits on. A watch with nothing to tell sleeps for
+    /// seconds and reads nothing meanwhile, so its socket doesn't wake it.
+    wake: Option<Arc<Ender>>,
 }
 
 /// One connection in the registry, for as long as this is held.
@@ -680,6 +684,18 @@ impl ConnectionRegistration {
         }
     }
 
+    /// `wake` ends what the connection's watch waits on, once the hub ends the
+    /// connection or closes all of them: at once where it already did.
+    fn wakes_with(&self, wake: Ender) {
+        let wake = Arc::new(wake);
+        let ours = Arc::clone(&wake);
+        self.registry
+            .change(self.id, move |entry| entry.wake = Some(ours));
+        if self.is_ending() || self.registry.closed.load(Ordering::Acquire) {
+            wake();
+        }
+    }
+
     /// The caller proved to be a paired phone. Give it a place of the phones' for as
     /// long as it likes, or say that they have none left.
     pub(super) fn prove_phone(&self, device: &str) -> bool {
@@ -710,6 +726,21 @@ impl ConnectionRegistration {
         self.registry
             .prove(self.id, holder, Some(budget), hosted, true)
     }
+}
+
+/// Serve a phone's watch until what it follows ends, a write finds the phone
+/// gone, or the hub ends its `connection`: whoever stops the hub waits for the
+/// thread that serves it.
+pub(super) fn serve_watch(
+    connection: Option<&ConnectionRegistration>,
+    changes: &dyn Changes,
+    pace: WatchPace,
+    say: impl FnMut(WatchSignal) -> std::io::Result<()>,
+) {
+    if let Some(connection) = connection {
+        connection.wakes_with(changes.ender());
+    }
+    watch::serve(changes, pace, say);
 }
 
 /// One of a fixed number of places, given back however the connection that took
@@ -793,6 +824,7 @@ impl LiveConnections {
             let_go: false,
             watch: false,
             end: None,
+            wake: None,
         });
         self.changed.notify_all();
         Some(ConnectionRegistration {
@@ -952,17 +984,24 @@ impl LiveConnections {
     /// 전부 닫는다. 인증 여부를 보지 않는다 — 끄기는 "지금 붙어 있는 것을
     /// 끊는다" 는 뜻이어야 한다.
     pub(super) fn close_all(&self) {
-        let entries = self
+        let mut entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         // 잠금을 쥔 채로 세운다. 그래야 이 뒤에 도착한 `register` 는 잠금을
         // 기다렸다가 깃발을 보고 물러난다.
         self.closed.store(true, Ordering::Release);
-        for entry in entries.iter() {
+        let mut wakes = Vec::new();
+        for entry in entries.iter_mut() {
             let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+            wakes.extend(entry.wake.take());
         }
         self.changed.notify_all();
+        // As in `forget`, not under the lock.
+        drop(entries);
+        for wake in wakes {
+            wake();
+        }
     }
 
     /// End what this member's device has open, within `grace`, and what it opens with a
@@ -1022,7 +1061,7 @@ impl LiveConnections {
     /// are no member device's.
     pub(super) fn close_device(&self, device_id: &str) {
         let phone = Holder::phone(device_id);
-        let ends: Vec<_> = {
+        let (ends, wakes): (Vec<_>, Vec<_>) = {
             let mut entries = self
                 .entries
                 .lock()
@@ -1031,16 +1070,19 @@ impl LiveConnections {
             entries
                 .iter_mut()
                 .filter(of_phone)
-                .filter_map(|entry| {
+                .map(|entry| {
                     // First, so that nothing it still says is passed on.
                     entry.let_go = true;
                     let _ = entry.handle.shutdown(std::net::Shutdown::Both);
-                    entry.end.take()
+                    (entry.end.take(), entry.wake.take())
                 })
-                .collect()
+                .unzip()
         };
-        for end in ends {
+        for end in ends.into_iter().flatten() {
             end();
+        }
+        for wake in wakes.into_iter().flatten() {
+            wake();
         }
     }
 
@@ -2791,6 +2833,49 @@ mod tests {
         });
         drop(ends);
         assert!(was_answered.recv().unwrap(), "it waited for the list");
+    }
+
+    /// A watch sleeps where its socket can't wake it. It is woken as its phone is
+    /// removed and as the hub closes all connections, also when it begins to
+    /// wait only then. Another phone's goes on.
+    #[test]
+    fn a_watch_is_woken_whenever_the_hub_ends_its_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = |device: &str| {
+            let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let minute = std::time::Duration::from_secs(60);
+            let registration = connections.register(&accepted, minute).unwrap();
+            assert!(registration.prove_phone(device));
+            (peer, registration)
+        };
+        let woken = || {
+            let times = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&times);
+            let wake: Ender = Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            });
+            (times, wake)
+        };
+        let ((_one, removed), (_two, left)) = (dial("device-1"), dial("device-2"));
+        let ((of_removed, wake), (of_left, wake_left)) = (woken(), woken());
+        removed.wakes_with(wake);
+        left.wakes_with(wake_left);
+
+        connections.close_device("device-1");
+        assert_eq!(of_removed.load(Ordering::SeqCst), 1);
+        assert_eq!(of_left.load(Ordering::SeqCst), 0);
+        let (again, wake) = woken();
+        removed.wakes_with(wake);
+        assert_eq!(again.load(Ordering::SeqCst), 1);
+
+        let (_three, late) = dial("device-3");
+        connections.close_all();
+        assert_eq!(of_left.load(Ordering::SeqCst), 1);
+        let (of_late, wake) = woken();
+        late.wakes_with(wake);
+        assert_eq!(of_late.load(Ordering::SeqCst), 1);
     }
 
     /// The connections of a team link, without the link.

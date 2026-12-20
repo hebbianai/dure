@@ -3,12 +3,14 @@
 
 use super::team_personal_tests::{add, command, latest, notes, post, query, switch};
 use super::*;
-use crate::phone_hub::test_support::{held, personal_phones};
+use crate::phone_hub::test_support::{held, offers_personal, personal_phones};
+use dure_hub_protocol::personal::PersonalOutcome;
 use dure_hub_protocol::watch::{Change, Changes as _};
 use dure_phone_hub::agent_chat::BackendFailure;
+use dure_phone_hub::conversation::BoxRoute;
 use dure_phone_hub::permission::{Asks, PhonePermission};
-use dure_phone_hub::personal::PersonalBackend;
-use dure_team::host::Command;
+use dure_phone_hub::personal::{PersonalBackend, answer_command, answer_query};
+use dure_team::host::{Command, Query};
 use dure_team::id::ResourceId;
 
 const AGENT: &str = "agent-login";
@@ -107,8 +109,14 @@ async fn a_phone_reads_and_answers_as_the_person() {
     assert_eq!(said, ["Which one, A or B?", "B, please."], "{read}");
     let status = json!({ "schemaVersion": 1 });
     let status = crate::phone_hub::personal_ops::dispatch(&backend.state, "team.status", &status);
-    let person = status.await.unwrap()["personal"]["person"].clone();
-    assert_eq!(messages[1]["author"], person, "{read}");
+    let personal = status.await.unwrap()["personal"].clone();
+    assert_eq!(messages[1]["author"], personal["person"], "{read}");
+    // A phone is offered the messages where the status says they are kept and listed.
+    let features = personal["features"].as_array().unwrap();
+    let kept = ["kept_notices.v1", "conversations.recent.v1"]
+        .iter()
+        .all(|name| features.contains(&json!(name)));
+    assert_eq!(offers_personal(), kept, "{features:?}");
 }
 
 /// Whoever turns the hub on or off holds it while its phones are let go. A
@@ -151,6 +159,76 @@ async fn a_phones_watch_tells_what_was_said_and_read() {
     command(&backend.state, None, &read).await.unwrap();
     assert_eq!(next(SOON).await, Change::Changed);
 
+    // At once, and not as late as the watch would look again by itself.
     backend.state.phone_hub.shutdown().await;
-    assert_eq!(next(SOON).await, Change::Ended);
+    assert_eq!(next(Duration::from_secs(3)).await, Change::Ended);
+}
+
+/// What `read` leaves out of `document`, or reads as something else.
+fn lost(document: &Value, read: &impl serde::Serialize) -> Vec<String> {
+    let read = serde_json::to_value(read).unwrap();
+    let fields = document.as_object().unwrap().iter();
+    fields
+        .filter(|(name, value)| read.get(*name) != Some(*value))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// Everything the wire lets a phone ask and do is an operation of this
+/// backend's, and nothing a phone says in it is passed over: the core reads a
+/// command without a word about a field it doesn't know.
+#[tokio::test(flavor = "multi_thread")]
+async fn everything_a_phone_may_ask_is_answered_here() {
+    let backend = backend().await;
+    for seq in 1..=9 {
+        let said = post(&backend.conversation, "noted", &format!("c-{seq}"));
+        command(&backend.state, None, &said).await.unwrap();
+    }
+    let vector = include_str!("../../../../dure-hub-protocol/testdata/personal-v1.json")
+        .replace("cnv-0b", backend.conversation.as_str());
+    let vector: Value = serde_json::from_str(&vector).unwrap();
+    // The list, writing to an agent first and reading through an answer come
+    // with #2651. The hub offers a phone none of it before all are here.
+    let awaited = |document: &Value| {
+        !offers_personal()
+            && (document["read"] == "recent"
+                || document["do"] == "open"
+                || document.get("readThrough").is_some())
+    };
+    let now = |name: &str| -> Vec<Value> {
+        let each = vector[name].as_array().unwrap().iter();
+        each.filter(|document| !awaited(document))
+            .cloned()
+            .collect()
+    };
+    let (queries, commands) = (now("queries"), now("commands"));
+    assert!(!queries.is_empty() && !commands.is_empty());
+    for (document, writes) in [(queries, false), (commands, true)]
+        .into_iter()
+        .flat_map(|(documents, writes)| documents.into_iter().map(move |it| (it, writes)))
+    {
+        if writes && document["do"] != "open" {
+            let read: Command = serde_json::from_value(document.clone()).unwrap();
+            assert_eq!(lost(&document, &read), [""; 0], "{document}");
+        } else if !writes {
+            let read: Query = serde_json::from_value(document.clone()).unwrap();
+            assert_eq!(lost(&document, &read), [""; 0], "{document}");
+        }
+        let (phones, asked) = (Arc::clone(&backend.phones), document.clone());
+        let answered = tokio::task::spawn_blocking(move || {
+            let here = BoxRoute::Local;
+            if writes {
+                let command = serde_json::from_value(asked).unwrap();
+                answer_command(&*phones, here, Ok(command), &PhonePermission::always())
+            } else {
+                let query = serde_json::from_value(asked).unwrap();
+                answer_query(&*phones, here, Ok(query))
+            }
+        });
+        let PersonalOutcome::Result(result) = answered.await.unwrap().outcome else {
+            panic!("no answer to {document}");
+        };
+        let refused = ["refused", "refusedAtHome"].map(|name| result.get(name));
+        assert_eq!(refused, [None, None], "{document}");
+    }
 }

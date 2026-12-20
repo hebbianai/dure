@@ -12,11 +12,12 @@
     { "kind": "personal_watch_v1", "box_id": "this-laptop" }
   ],
   "queries": [
-    { "read": "direct", "limit": 50 },
+    { "read": "recent", "kinds": ["dm"], "limit": 50 },
     {
-      "read": "direct",
-      "after": { "atMs": 1797763200000, "conversation": "cnv-0b" },
-      "limit": 50
+      "read": "recent",
+      "kinds": ["dm"],
+      "limit": 50,
+      "after": { "atMs": 1797763200000, "conversation": "cnv-0b" }
     },
     { "read": "timeline", "conversation": "cnv-0b", "range": "latest", "limit": 50 },
     { "read": "timeline", "conversation": "cnv-0b", "range": { "before": 9 }, "limit": 50 },
@@ -27,8 +28,10 @@
     { "read": "members", "after": 0, "limit": 50 },
     { "read": "audit", "after": 0, "limit": 50 },
     { "read": "a_later_question" },
-    { "read": "direct", "limit": 50, "agent": { "agentId": "agent-login" } },
-    { "read": "direct", "limit": -1 },
+    { "read": "recent", "kinds": ["dm"], "limit": 50, "agent": { "agentId": "agent-login" } },
+    { "read": "recent", "kinds": ["dm", "channel"], "limit": 50 },
+    { "read": "recent", "kinds": ["dm"], "limit": -1 },
+    { "read": "recent", "limit": 50 },
     { "read": "timeline", "conversation": "cnv-0b", "range": "everything", "limit": 50 },
     { "read": "timeline", "range": "latest", "limit": 50 },
     { "limit": 50 },
@@ -41,7 +44,7 @@
       "do": "post",
       "conversation": "cnv-0b",
       "body": "B, please.",
-      "clientId": "c-ans-1",
+      "clientId": "c-ans-2",
       "readThrough": 9
     },
     { "do": "mark_read", "conversation": "cnv-0b", "seq": 9 }
@@ -68,30 +71,45 @@
     },
     { "do": "post", "conversation": "cnv-0b", "body": "B, please." },
     { "do": "mark_read", "conversation": "cnv-0b" },
-    { "read": "direct", "limit": 50 }
+    { "read": "recent", "kinds": ["dm"], "limit": 50 }
   ],
   "answers": [
     {
       "hub_personal_version": 1,
       "result": {
         "schemaVersion": 1,
-        "items": [
-          {
-            "conversation": "cnv-0b",
-            "principal": "prn-c3",
-            "agent": { "id": "agent-login", "name": "login-fix", "here": true },
-            "newest": {
-              "seq": 9,
-              "atMs": 1797763200000,
-              "author": "prn-c3",
-              "text": "Two ways to fix the login bug. A keeps…",
-              "files": 1
-            },
-            "unread": 2,
-            "lastReadSeq": 7
+        "answer": {
+          "answer": "recent",
+          "with": {
+            "organizationId": "org-5c",
+            "kinds": ["dm"],
+            "items": [
+              {
+                "conversation": "cnv-0b",
+                "kind": "dm",
+                "with": [
+                  {
+                    "principal": "prn-c3",
+                    "kind": "agent",
+                    "agentId": "agent-login",
+                    "name": "login-fix",
+                    "here": true
+                  }
+                ],
+                "newest": {
+                  "seq": 9,
+                  "atMs": 1797763200000,
+                  "author": "prn-c3",
+                  "text": "Two ways to fix the login bug. A keeps…",
+                  "files": 1
+                },
+                "unread": 2,
+                "lastReadSeq": 7
+              }
+            ],
+            "next": { "atMs": 1797763200000, "conversation": "cnv-0b" }
           }
-        ],
-        "next": { "atMs": 1797763200000, "conversation": "cnv-0b" }
+        }
       }
     },
     {

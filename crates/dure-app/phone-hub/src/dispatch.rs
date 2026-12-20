@@ -474,6 +474,7 @@ pub(super) fn serve(
             session_id,
         } => conversation_watch::serve_watch(
             &mut tls,
+            hub.connection,
             hub.conversations,
             hub.box_route(&box_id),
             conversation::SessionRequest {
@@ -500,6 +501,7 @@ pub(super) fn serve(
         }
         HubRequest::AgentChatWatchV1 { box_id, agent_id } => agent_chat::serve_watch(
             &mut tls,
+            hub.connection,
             hub.agent_chats,
             hub.box_route(&box_id),
             &agent_id,
@@ -532,6 +534,7 @@ pub(super) fn serve(
             if let Some(backend) = hub.personal {
                 personal::serve_watch(
                     &mut tls,
+                    hub.connection,
                     backend,
                     hub.box_route(&box_id),
                     personal::WATCH_PACE,

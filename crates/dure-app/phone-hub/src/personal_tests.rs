@@ -7,18 +7,20 @@ use dure_hub_protocol::catalog;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::{
-    HubPersonal, MAX_PERSONAL_ANSWER_BYTES, PersonalOutcome, read_answer, read_watch_event,
+    HubPersonal, MAX_PERSONAL_ANSWER_BYTES, PersonalKind, PersonalOutcome, read_answer,
+    read_watch_event,
 };
 use dure_hub_protocol::watch::WatchSignal;
-use std::io::{Read as _, Write as _};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::io::{ErrorKind, Read as _};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// The backend: it keeps what it was asked and answers with `says`.
 struct Backend {
     asked: Mutex<Vec<(String, Value, bool)>>,
     says: Result<Value, BackendFailure>,
-    changes: Mutex<Option<Receiver<Value>>>,
+    changes: Mutex<Option<ChatChanges>>,
 }
 
 impl Backend {
@@ -30,12 +32,11 @@ impl Backend {
         })
     }
 
-    /// One whose conversations change as the sender says.
-    fn changing() -> (SyncSender<Value>, Arc<Self>) {
-        let (sender, receiver) = sync_channel(8);
+    /// One whose conversations change as `changes` tell.
+    fn changing(changes: ChatChanges) -> Arc<Self> {
         let backend = Self::saying(Ok(Value::Null));
-        *backend.changes.lock().unwrap() = Some(receiver);
-        (sender, backend)
+        *backend.changes.lock().unwrap() = Some(changes);
+        backend
     }
 
     /// The operation, its body and whether it writes, of each request since
@@ -68,9 +69,7 @@ impl PersonalBackend for Backend {
 
     fn changes(&self, _: Duration) -> Result<ChatChanges, BackendFailure> {
         let changes = self.changes.lock().unwrap().take();
-        changes
-            .map(|changes| ChatChanges::new(changes, ()))
-            .ok_or_else(|| failure("team_not_hosted"))
+        changes.ok_or_else(|| failure("team_not_hosted"))
     }
 }
 
@@ -82,6 +81,12 @@ fn vector() -> Value {
 fn serving(backend: &Arc<Backend>) -> TestHub {
     let backend = Arc::clone(backend);
     TestHub::start(move |services| services.serving_personal(backend))
+}
+
+fn watch() -> HubRequest {
+    HubRequest::PersonalWatchV1 {
+        box_id: BOX_ID.into(),
+    }
 }
 
 /// What the hub answers `document`, sent after the greeting of `request`.
@@ -114,6 +119,7 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
     let backend = Backend::saying(Ok(said.clone()));
     let hub = serving(&backend);
     let after = json!({ "atMs": 5, "conversation": "cnv-1" });
+    let list = json!({ "read": "recent", "kinds": ["dm"], "limit": 50, "after": after });
     let timeline = json!({ "read": "timeline", "conversation": "cnv-1", "range": { "before": 9 }, "limit": 20 });
     let post = json!({
         "do": "post", "conversation": "cnv-1", "body": "B, please.", "clientId": "c-1", "readThrough": 9,
@@ -122,15 +128,9 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
     let cases = [
         (
             query(BOX_ID),
-            json!({ "read": "direct", "limit": 50 }),
-            "team.personal_direct",
-            json!({ "schemaVersion": 1, "limit": 50 }),
-        ),
-        (
-            query(BOX_ID),
-            json!({ "read": "direct", "limit": 50, "after": after }),
-            "team.personal_direct",
-            json!({ "schemaVersion": 1, "limit": 50, "after": after }),
+            list.clone(),
+            "team.personal_query",
+            json!({ "schemaVersion": 1, "query": list }),
         ),
         (
             query(BOX_ID),
@@ -195,9 +195,10 @@ fn what_a_phone_may_not_ask_never_reaches_the_backend() {
 fn a_server_s_agents_are_not_served_yet() {
     let backend = Backend::saying(Ok(Value::Null));
     let refused = HubPersonalAnswer::failed(PersonalFailure::RemoteUnsupported);
-    let list = PersonalQuery::Direct {
-        after: None,
+    let list = PersonalQuery::Recent {
+        kinds: vec![PersonalKind::Dm],
         limit: 50,
+        after: None,
     };
     let read = PersonalCommand::MarkRead {
         conversation: "cnv-1".into(),
@@ -210,7 +211,7 @@ fn a_server_s_agents_are_not_served_yet() {
     assert_eq!(answer, refused);
     assert_eq!(backend.asked(), []);
     let mut told = Vec::new();
-    serve_watch(&mut told, &*backend, remote, WATCH_PACE);
+    serve_watch(&mut told, None, &*backend, remote, WATCH_PACE);
     assert_eq!(
         read_watch_event(&mut told.as_slice()).unwrap(),
         HubPersonalWatchEvent::refused(PersonalFailure::RemoteUnsupported)
@@ -257,8 +258,11 @@ fn a_hub_without_the_messages_answers_as_an_older_one() {
         HubRequest::PersonalWatchV1 { box_id },
     ] {
         let mut rest = Vec::new();
-        let _ = without.ask(request.clone()).read_to_end(&mut rest);
+        let ended = without.ask(request.clone()).read_to_end(&mut rest);
         assert!(rest.is_empty(), "{request:?}");
+        let kind = ended.err().map(|error| error.kind());
+        let open = matches!(kind, Some(ErrorKind::WouldBlock | ErrorKind::TimedOut));
+        assert!(!open, "{request:?}: the hub kept the connection");
     }
 }
 
@@ -266,11 +270,8 @@ fn a_hub_without_the_messages_answers_as_an_older_one() {
 /// can't follow says why.
 #[test]
 fn a_watch_tells_of_each_change_and_never_of_its_words() {
-    let watch = || HubRequest::PersonalWatchV1 {
-        box_id: BOX_ID.into(),
-    };
-    let (says, backend) = Backend::changing();
-    let hub = serving(&backend);
+    let (says, changes) = sync_channel(8);
+    let hub = serving(&Backend::changing(ChatChanges::new(changes, ())));
     let mut phone = hub.ask(watch());
     let mut next = || read_watch_event(&mut phone).map(|event| event.signal);
     assert_eq!(next(), Ok(WatchSignal::Watching));
@@ -285,4 +286,28 @@ fn a_watch_tells_of_each_change_and_never_of_its_words() {
         read_watch_event(&mut hub.ask(watch())),
         Ok(HubPersonalWatchEvent::refused(PersonalFailure::Unavailable))
     );
+}
+
+/// Whoever stops the hub waits for every thread that serves a phone. A watch
+/// with nothing to tell sleeps for seconds, and is let go at once all the same.
+#[test]
+fn a_quiet_watch_is_let_go_as_the_hub_stops() {
+    /// A subscription: the changes end once it is let go.
+    struct Follows {
+        _says: SyncSender<Value>,
+    }
+    let (says, changes) = sync_channel(1);
+    let changes = ChatChanges::new(changes, Follows { _says: says });
+    let hub = serving(&Backend::changing(changes));
+    let mut phone = hub.ask(watch());
+    let first = read_watch_event(&mut phone).unwrap();
+    assert_eq!(first.signal, WatchSignal::Watching);
+
+    let connections = hub.connections();
+    connections.close_all();
+    let until = Instant::now() + WatchPace::QUIET / 2;
+    while connections.len() > 0 {
+        assert!(Instant::now() < until, "its thread sleeps on");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

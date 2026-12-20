@@ -17,6 +17,7 @@ use crate::agent_chat::{BackendFailure, ChatChanges};
 use crate::conversation::BoxRoute;
 use crate::permission::{Asks, PhonePermission};
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
+use crate::server::{self, ConnectionRegistration};
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::personal::{
     HubPersonalAnswer, HubPersonalWatchEvent, PersonalCommand, PersonalFailure, PersonalQuery,
@@ -57,14 +58,7 @@ type Operation = (&'static str, Value);
 
 fn asked(query: &PersonalQuery) -> Operation {
     match query {
-        PersonalQuery::Direct { after, limit } => {
-            let mut body = json!({ "schemaVersion": 1, "limit": limit });
-            if let Some(after) = after {
-                body["after"] = json!(after);
-            }
-            ("team.personal_direct", body)
-        }
-        PersonalQuery::Timeline { .. } => (
+        PersonalQuery::Recent { .. } | PersonalQuery::Timeline { .. } => (
             "team.personal_query",
             json!({ "schemaVersion": 1, "query": query }),
         ),
@@ -133,8 +127,9 @@ fn answer(
 
 /// Serve one watch until the messages can't be followed any more or the phone
 /// goes away.
-pub fn serve_watch(
+pub(crate) fn serve_watch(
     out: &mut impl Write,
+    connection: Option<&ConnectionRegistration>,
     backend: &dyn PersonalBackend,
     route: BoxRoute,
     pace: WatchPace,
@@ -145,7 +140,7 @@ pub fn serve_watch(
             .map_err(|failure| why(&failure))
     });
     match changes {
-        Ok(changes) => watch::serve(&changes, pace, |signal| {
+        Ok(changes) => server::serve_watch(connection, &changes, pace, |signal| {
             let event = HubPersonalWatchEvent::signal(signal);
             watch::tell(out, encode_watch_event(&event))
         }),

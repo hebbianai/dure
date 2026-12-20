@@ -13,16 +13,15 @@ use std::time::Duration;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatChanges};
 use dure_phone_hub::permission::Asks;
 use dure_phone_hub::personal::PersonalBackend;
-use dure_team::host::PERSONAL_FEATURES;
 use serde_json::Value;
 
 use super::chats::{BackendChats, failure};
 use super::personal_ops;
 use crate::team::PersonalWorkspace;
 
-/// The feature of a backend that keeps what its agents say to the person
-/// (#2651), by its name in `team.status`.
-const KEPT: &str = "kept_notices";
+/// What a backend offers that keeps what its agents say to the person, and
+/// lists it (#2651), by the names in `team.status`.
+const NEEDED: [&str; 2] = ["kept_notices.v1", "conversations.recent.v1"];
 
 /// How long one wait for a change lasts. It only bounds how long a thread stays
 /// after its phone has gone.
@@ -30,7 +29,8 @@ const LOOKS_AGAIN: Duration = Duration::from_secs(6);
 
 /// Whether this backend has what a phone asks for.
 pub(super) fn kept() -> bool {
-    PERSONAL_FEATURES.contains(&KEPT)
+    let offered = personal_ops::features();
+    NEEDED.iter().all(|name| offered.contains(name))
 }
 
 pub(crate) struct PersonalPhones {
@@ -55,7 +55,7 @@ impl PersonalBackend for PersonalPhones {
         let (workspace, asked) = (Arc::clone(&self.workspace), operation.to_string());
         self.phones
             .run(operation, within, asks, |state| async move {
-                personal_ops::serve(&state, &workspace, &asked, &body).await
+                personal_ops::serve(&state, Some(&workspace), &asked, &body).await
             })
     }
 

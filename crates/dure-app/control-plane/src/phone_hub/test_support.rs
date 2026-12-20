@@ -36,6 +36,11 @@ pub(crate) async fn personal_phones(
     super::personal_phones::PersonalPhones::new(Arc::new(phones), workspace)
 }
 
+/// Whether the hub offers them to its phones.
+pub(crate) fn offers_personal() -> bool {
+    super::personal_phones::kept()
+}
+
 /// The hub as whoever turns it on or off holds it, until this is dropped.
 pub(crate) async fn held(hub: &PhoneHubService) -> impl Sized + '_ {
     hub.hosting.lock().await

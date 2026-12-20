@@ -26,6 +26,7 @@
 //! Only where the catalog says so ([`HubPersonal`]). An older computer says
 //! nothing, and reads each kind as `Unsupported`.
 
+use crate::conversation::{ConversationError, read_versioned_as};
 use crate::frame::{self, FrameError};
 use crate::team::{MAX_TEAM_PAGE_BYTES, MAX_TEAM_REQUEST_BYTES};
 use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
@@ -69,12 +70,13 @@ impl HubPersonal {
     deny_unknown_fields
 )]
 pub enum PersonalQuery {
-    /// The agents that spoke with the person, the newest message first.
-    Direct {
+    /// The person's conversations of these kinds, the newest message first.
+    Recent {
+        kinds: Vec<PersonalKind>,
+        limit: u32,
         /// The `next` of the page before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        after: Option<DirectAfter>,
-        limit: u32,
+        after: Option<RecentAfter>,
     },
     /// The messages of one conversation.
     Timeline {
@@ -84,10 +86,18 @@ pub enum PersonalQuery {
     },
 }
 
+/// The kinds of conversation a phone lists.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonalKind {
+    /// With one agent.
+    Dm,
+}
+
 /// Where a page of the list ended.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DirectAfter {
+pub struct RecentAfter {
     pub at_ms: i64,
     pub conversation: String,
 }
@@ -256,8 +266,8 @@ pub fn encode_answer(answer: &HubPersonalAnswer) -> Result<Vec<u8>, FrameError> 
 ///
 /// # Errors
 /// When the frame is broken or the version isn't this build's.
-pub fn read_answer<R: Read>(reader: &mut R) -> Result<HubPersonalAnswer, PersonalError> {
-    of_this_version(&frame::read_bytes(reader, MAX_PERSONAL_ANSWER_BYTES)?)
+pub fn read_answer<R: Read>(reader: &mut R) -> Result<HubPersonalAnswer, ConversationError> {
+    read_versioned(reader, MAX_PERSONAL_ANSWER_BYTES)
 }
 
 /// Hub side: one frame of a watch.
@@ -272,53 +282,25 @@ pub fn encode_watch_event(event: &HubPersonalWatchEvent) -> Result<Vec<u8>, Fram
 ///
 /// # Errors
 /// When the frame is broken or the version isn't this build's.
-pub fn read_watch_event<R: Read>(reader: &mut R) -> Result<HubPersonalWatchEvent, PersonalError> {
-    of_this_version(&frame::read_bytes(reader, MAX_WATCH_EVENT_BYTES)?)
+pub fn read_watch_event<R: Read>(
+    reader: &mut R,
+) -> Result<HubPersonalWatchEvent, ConversationError> {
+    read_versioned(reader, MAX_WATCH_EVENT_BYTES)
 }
 
-/// `payload`, once it says it has this build's version: a document of another
-/// one says "update one side" rather than "malformed".
-fn of_this_version<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, PersonalError> {
-    #[derive(Deserialize)]
-    struct VersionProbe {
-        hub_personal_version: u16,
-    }
-    let probe: VersionProbe =
-        serde_json::from_slice(payload).map_err(|_| FrameError::Malformed("Missing version"))?;
-    if probe.hub_personal_version != HUB_PERSONAL_VERSION {
-        return Err(PersonalError::UnsupportedVersion {
-            found: probe.hub_personal_version,
-        });
-    }
-    Ok(serde_json::from_slice(payload)
-        .map_err(|_| FrameError::Malformed("Could not read what the agents said"))?)
+/// One document of this build's version. Another version is refused by name.
+fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
+    reader: &mut R,
+    limit: usize,
+) -> Result<T, ConversationError> {
+    read_versioned_as(
+        reader,
+        limit,
+        "hub_personal_version",
+        HUB_PERSONAL_VERSION,
+        "Could not read what the agents said",
+    )
 }
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum PersonalError {
-    Frame(FrameError),
-    UnsupportedVersion { found: u16 },
-}
-
-impl From<FrameError> for PersonalError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
-impl std::fmt::Display for PersonalError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Frame(error) => write!(formatter, "{error}"),
-            Self::UnsupportedVersion { found } => write!(
-                formatter,
-                "This computer sends agents' messages in version {found}. Update one side"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for PersonalError {}
 
 #[cfg(test)]
 mod tests {
@@ -415,11 +397,14 @@ mod tests {
         }
         for answer in each(&vector, "answers_of_another_version") {
             let found = u16::try_from(answer["hub_personal_version"].as_u64().unwrap()).unwrap();
-            let refused = PersonalError::UnsupportedVersion { found };
+            let refused = ConversationError::UnsupportedVersion { found };
             assert_eq!(read_answer(&mut framed(answer).as_slice()), Err(refused));
         }
         let unread = read_answer(&mut framed(&json!({ "result": {} })).as_slice());
-        assert!(matches!(unread, Err(PersonalError::Frame(_))), "{unread:?}");
+        assert!(
+            matches!(unread, Err(ConversationError::Frame(_))),
+            "{unread:?}"
+        );
     }
 
     /// The longest message the workspace takes fits, also when JSON has to
