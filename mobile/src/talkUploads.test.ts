@@ -1,14 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { base64ToBytes } from "@/lib/platform/base64";
 import type { PersonalCommand, PersonalOutcome } from "./personalCommands";
-import { sendFile } from "./talkUploads";
+import type { ComposerItem } from "./composerPictures";
+import { createTalkUploads } from "./talkUploads";
 
 const MIB = 1024 * 1024;
 const SMALL = 128 * 1024;
 const bytesOf = (length: number) => Uint8Array.from({ length }, (_, at) => (at * 31) % 251);
-const outgoing = (bytes: Uint8Array<ArrayBuffer>) => ({ name: "plan.pdf", mediaType: "application/pdf", bytes, clientId: "c-1-f0" });
+const fileOf = (bytes: Uint8Array<ArrayBuffer>, id = "c-1-f0"): ComposerItem => ({
+	id,
+	name: "plan.pdf",
+	file: new Blob([bytes], { type: "application/pdf" }),
+});
 
-describe("a file the person sends", () => {
+describe("the files the person sends", () => {
 	const command = vi.fn<(command: PersonalCommand) => Promise<PersonalOutcome>>();
 	/** The steps asked for: which, and from where or under which name. */
 	let steps: (readonly [string, (number | string)?])[] = [];
@@ -25,6 +30,7 @@ describe("a file the person sends", () => {
 			return { result: { upload: String(uploads.length - 1) } };
 		}
 		if (asked.do === "upload_end") return { result: { reply: { reply: "uploaded", attachment: "att-7" } } };
+		if (asked.do === "upload_cancel") return { result: { cancelled: true } };
 		if (asked.do !== "upload_part") throw new Error(`no step: ${asked.do}`);
 		const there = uploads[Number(asked.upload)]!;
 		const part = base64ToBytes(asked.data);
@@ -34,7 +40,12 @@ describe("a file the person sends", () => {
 		return { result: { received: asked.offset + part.length } };
 	};
 
+	let shares: number[] = [];
+	const send = (items: readonly ComposerItem[], stop = new AbortController(), to = createTalkUploads(command, "cnv-1")) =>
+		to.send(items, { signal: stop.signal, onProgress: (share) => shares.push(share) });
+
 	beforeEach(() => {
+		shares = [];
 		steps = [];
 		uploads = [];
 		mishap = () => undefined;
@@ -50,9 +61,8 @@ describe("a file the person sends", () => {
 
 	it("goes in few long parts", async () => {
 		const bytes = bytesOf(2 * MIB + 5);
-		const progress: number[] = [];
-		const sent = await sendFile(command, "cnv-1", outgoing(bytes), { onProgress: (there) => progress.push(there) });
-		expect(sent).toMatchObject({ id: "att-7", name: "plan.pdf", bytes: bytes.length });
+		const sent = await send([fileOf(bytes)]);
+		expect(sent).toEqual({ attachments: ["att-7"] });
 		expect(uploads).toEqual([bytes]);
 		expect(steps).toEqual([
 			["upload_begin", "c-1-f0"],
@@ -61,7 +71,8 @@ describe("a file the person sends", () => {
 			["upload_part", 2 * MIB],
 			["upload_end", undefined],
 		]);
-		expect(progress).toEqual([MIB, 2 * MIB, bytes.length]);
+		const whole = bytes.length;
+		expect(shares).toEqual([MIB / whole, (2 * MIB) / whole, 1, 1]);
 	});
 
 	it("goes on after an answer was lost, with the same part once more", async () => {
@@ -72,7 +83,7 @@ describe("a file the person sends", () => {
 			broke = true;
 			return "lost";
 		};
-		expect(await sendFile(command, "cnv-1", outgoing(bytes))).toMatchObject({ id: "att-7" });
+		expect(await send([fileOf(bytes)])).toEqual({ attachments: ["att-7"] });
 		expect(uploads).toEqual([bytes]);
 		expect(steps.map(([, at]) => at)).toEqual(["c-1-f0", 0, MIB, MIB, undefined]);
 	});
@@ -80,9 +91,8 @@ describe("a file the person sends", () => {
 	it("begins again once in short parts where the computer waited too long, and its progress never goes back", async () => {
 		const bytes = bytesOf(MIB + SMALL);
 		mishap = (asked) => (uploads.length === 1 && asked.do === "upload_part" && asked.offset > 0 ? "forgotten" : undefined);
-		const progress: number[] = [];
-		const sent = await sendFile(command, "cnv-1", outgoing(bytes), { onProgress: (there) => progress.push(there) });
-		expect(sent).toMatchObject({ id: "att-7" });
+		const sent = await send([fileOf(bytes)]);
+		expect(sent).toEqual({ attachments: ["att-7"] });
 		expect(uploads[1]).toEqual(bytes);
 		// Under the same name, so that it is one file whatever came of the first.
 		expect(steps.filter(([step]) => step === "upload_begin")).toEqual([
@@ -93,27 +103,64 @@ describe("a file the person sends", () => {
 			["upload_part", 0],
 			["upload_part", SMALL],
 		]);
-		expect(progress).toEqual([MIB, MIB + SMALL]);
+		expect(shares).toEqual([MIB / bytes.length, 1, 1]);
 	});
 
 	it("says why once that fails too", async () => {
-		const bytes = bytesOf(MIB);
+		const file = fileOf(bytesOf(MIB));
 		mishap = (asked) => (asked.do === "upload_part" ? "forgotten" : undefined);
-		expect(await sendFile(command, "cnv-1", outgoing(bytes))).toEqual({ refused: { reason: "computer.upload_unknown" } });
+		expect(await send([file])).toEqual({ problem: "talk.refused.unsent" });
 		expect(uploads.length).toBe(2);
 
 		command.mockReset().mockRejectedValue(new Error("no link"));
-		expect(await sendFile(command, "cnv-1", outgoing(bytes))).toEqual({ refused: { reason: "computer.unavailable" } });
+		expect(await send([file])).toEqual({ problem: "talk.refused.unreachable" });
 		expect(command).toHaveBeenCalledTimes(2);
+
+		// A computer from before files could be sent knows none of the steps.
+		command.mockReset().mockResolvedValue({ failed: "invalid_request" });
+		expect(await send([file])).toEqual({ problem: "talk.refused.update" });
+		expect(command).toHaveBeenCalledTimes(1);
+
+		const gone = Object.assign(new Blob(["x"]), { arrayBuffer: () => Promise.reject(new Error("gone")) });
+		expect(await send([{ id: "c-2", name: "gone.txt", file: gone }])).toEqual({ problem: "talk.refused.unreadable" });
 	});
 
-	it("is sent no further once the person took it out", async () => {
+	it("goes one after another, and sends none twice when the answer is sent again", async () => {
+		const to = createTalkUploads(command, "cnv-1");
+		const picture = { id: "c-2", mediaType: "image/png", dataB64: btoa("picture!!") } as const;
+		const items = [fileOf(bytesOf(9), "c-1"), { id: "c-2", name: "shot.png", picture }, fileOf(bytesOf(18), "c-3")];
+		mishap = (asked) => ("clientId" in asked && asked.clientId === "c-3" ? "lost" : undefined);
+		expect(await send(items, undefined, to)).toEqual({ problem: "talk.refused.unreachable" });
+		expect(shares).toEqual([0.25, 0.25, 0.5, 0.5]);
+		expect(String.fromCharCode(...uploads[1]!)).toBe("picture!!");
+
+		mishap = () => undefined;
+		steps = [];
+		expect(await send(items, undefined, to)).toEqual({ attachments: ["att-7", "att-7", "att-7"] });
+		expect(steps.map(([, at]) => at)).toEqual(["c-3", 0, undefined]);
+
+		// The computer kept them no longer.
+		to.forget();
+		steps = [];
+		await send(items, undefined, to);
+		expect(steps.filter(([step]) => step === "upload_begin")).toHaveLength(3);
+	});
+
+	it("stops at once when the person takes it back, and the computer lets go of it", async () => {
 		const stop = new AbortController();
-		const sending = sendFile(command, "cnv-1", outgoing(bytesOf(3 * MIB)), {
-			signal: stop.signal,
-			onProgress: () => stop.abort(),
+		command.mockImplementation((asked) => {
+			steps.push([asked.do, "upload" in asked ? asked.upload : undefined]);
+			// The part never arrives, as on a link that hangs.
+			return asked.do === "upload_part" ? new Promise(() => {}) : Promise.resolve(done(asked));
 		});
+		const sending = send([fileOf(bytesOf(3 * MIB))], stop);
+		await vi.waitFor(() => expect(steps).toHaveLength(2));
+		stop.abort();
 		await expect(sending).rejects.toThrow();
-		expect(steps.map(([step]) => step)).toEqual(["upload_begin", "upload_part"]);
+		expect(steps).toEqual([
+			["upload_begin", undefined],
+			["upload_part", "0"],
+			["upload_cancel", "0"],
+		]);
 	});
 });

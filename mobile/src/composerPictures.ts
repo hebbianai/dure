@@ -83,6 +83,8 @@ export interface ComposerPictures {
   putBack(pictures: readonly PromptPicture[]): void;
   /** The same for a row that holds other files too. */
   restore(items: readonly ComposerItem[]): void;
+  /** Take these out of the row. */
+  remove(ids: readonly string[]): void;
   /** Empty the row: its pictures went with a message. */
   clear(): void;
 }
@@ -124,6 +126,12 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
   let attach: HTMLElement | undefined;
   let button: HTMLButtonElement | undefined;
 
+  const takeOut = (ids: readonly string[]) => {
+    items = items.filter(({ id }) => !ids.includes(id));
+    draw();
+    options.changed();
+  };
+
   const tileOf = (item: ComposerItem): HTMLElement => {
     const tile = element("div", "chat__picture");
     tile.setAttribute("role", "group");
@@ -141,11 +149,7 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
     const disc = element("span", "chat__picture-remove-disc");
     disc.append(glyph(iconX, 12));
     remove.append(disc);
-    remove.addEventListener("click", () => {
-      items = items.filter((kept) => kept !== item);
-      draw();
-      options.changed();
-    });
+    remove.addEventListener("click", () => takeOut([item.id]));
     tile.append(remove);
     return tile;
   };
@@ -280,6 +284,7 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
     },
     putBack: (taken) => restore(taken.map((picture) => pictureItem(picture))),
     restore,
+    remove: takeOut,
     clear() {
       generation++;
       items = [];

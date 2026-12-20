@@ -341,6 +341,158 @@ describe("talkView", () => {
 		expect(left).toEqual({ text: "And a test." });
 	});
 
+	describe("with files", () => {
+		const attach = async (...names: string[]) => {
+			const picker = host.querySelector<HTMLInputElement>("input[type=file]")!;
+			const files = names.map((name) => new File([`what ${name} says`], name));
+			Object.defineProperty(picker, "files", { configurable: true, value: files });
+			picker.dispatchEvent(new Event("change"));
+			await vi.waitFor(() => expect(attached()).toEqual(expect.arrayContaining(names)));
+		};
+		const attached = () => [...host.querySelectorAll(".chat__picture-name")].map((each) => each.textContent);
+		const press = () => host.querySelector<HTMLButtonElement>(".chat__send")!;
+		const posts = () => sent("post").map((each) => ("attachments" in each ? each.attachments : undefined));
+		/** The computer takes each file, and names it by what it was sent as. */
+		const takes = async (asked: PersonalCommand): Promise<PersonalOutcome> => {
+			if (asked.do === "upload_begin") return { result: { upload: asked.name } };
+			if (asked.do === "upload_part") return { result: { received: asked.offset + atob(asked.data).length } };
+			if (asked.do === "upload_end") return { result: { reply: { reply: "uploaded", attachment: `att-${asked.upload}` } } };
+			return DONE;
+		};
+
+		beforeEach(() => {
+			command.mockImplementation(takes);
+		});
+
+		it("sends them before the answer that carries them, and says how far it is", async () => {
+			open();
+			await settle();
+			expect(press().disabled).toBe(true);
+			await attach("plan.pdf", "notes.md");
+			// Files need no words with them.
+			expect(press().disabled).toBe(false);
+			let go: () => void = () => {};
+			command.mockImplementation(async (asked) => {
+				if (asked.do === "upload_begin" && asked.name === "notes.md") await new Promise<void>((resolve) => (go = resolve));
+				return takes(asked);
+			});
+			press().click();
+			const outgoing = () => host.querySelector(".chat__outgoing")!;
+			await vi.waitFor(() => expect(outgoing().textContent).toContain(t("talk.sending", { percent: 50 })));
+			expect([...outgoing().querySelectorAll(".chat__file-name")].map((each) => each.textContent)).toEqual([
+				"plan.pdf",
+				"notes.md",
+			]);
+			expect(attached()).toEqual([]);
+			expect(sent("post")).toEqual([]);
+			go();
+			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf", "att-notes.md"]]));
+			expect(sent("post")[0]).toMatchObject({ body: "", clientId: "answer-1" });
+			await vi.waitFor(() => expect(left).toBeUndefined());
+		});
+
+		it("gives words and files back when one could not go, and sends nothing without it", async () => {
+			open();
+			await settle();
+			await attach("plan.pdf");
+			command.mockResolvedValue({ failed: "invalid_request" });
+			await write("Here is the plan.");
+			await vi.waitFor(() => expect(note().textContent).toBe(t("talk.refused.update", { computer: "Laptop" })));
+			expect(input().value).toBe("Here is the plan.");
+			expect(attached()).toEqual(["plan.pdf"]);
+			expect(sent("post")).toEqual([]);
+
+			command.mockImplementation(takes);
+			press().click();
+			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf"]]));
+			expect(attached()).toEqual([]);
+		});
+
+		it("stops when the person takes it back, and the field holds it all again", async () => {
+			open();
+			await settle();
+			await attach("plan.pdf");
+			command.mockImplementation((asked) => (asked.do === "upload_part" ? new Promise(() => {}) : takes(asked)));
+			await write("Here is the plan.");
+			const cancel = () => host.querySelector<HTMLButtonElement>(".chat__outgoing .chat__meta-link");
+			await vi.waitFor(() => expect(sent("upload_part")).toHaveLength(1));
+			expect(cancel()?.textContent).toBe(t("chat.queue.cancel"));
+			cancel()!.click();
+			await vi.waitFor(() => expect(attached()).toEqual(["plan.pdf"]));
+			expect(input().value).toBe("Here is the plan.");
+			expect(note().hidden).toBe(true);
+			expect(host.querySelector(".chat__outgoing")?.textContent).toBe("");
+			expect(sent("post")).toEqual([]);
+		});
+
+		it("sends an unconfirmed answer's files no second time, and takes them out once it arrived", async () => {
+			open();
+			await settle();
+			await attach("plan.pdf");
+			const lost = (asked: PersonalCommand) => (asked.do === "post" ? Promise.resolve({ failed: "unavailable" } as const) : takes(asked));
+			command.mockImplementation(lost);
+			await write("Here.");
+			await vi.waitFor(() => expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" })));
+			expect(attached()).toEqual(["plan.pdf"]);
+			press().click();
+			await vi.waitFor(() => expect(posts()).toHaveLength(2));
+			await vi.waitFor(() => expect(attached()).toEqual(["plan.pdf"]));
+			const names = sent("post").map((each) => "clientId" in each && each.clientId);
+			expect(names).toEqual(["answer-1", "answer-1"]);
+			expect(posts()[1]).toEqual(["att-plan.pdf"]);
+			expect(sent("upload_begin")).toHaveLength(1);
+
+			await attach("more.md");
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-1" })]));
+			view?.told();
+			await vi.waitFor(() => expect(attached()).toEqual(["more.md"]));
+			expect(input().value).toBe("");
+			expect(note().hidden).toBe(true);
+		});
+
+		it("sends only the file that was added to an answer that had arrived", async () => {
+			open();
+			await settle();
+			await attach("plan.pdf");
+			command.mockImplementation((asked) => (asked.do === "post" ? Promise.resolve({ failed: "unavailable" }) : takes(asked)));
+			query.mockRejectedValue(new Error("no route"));
+			await write("Here.");
+			await vi.waitFor(() => expect(attached()).toEqual(["plan.pdf"]));
+			await attach("more.md");
+			command.mockImplementation(takes);
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-1" })]));
+			press().click();
+			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf"], ["att-more.md"]]));
+			expect(sent("post")[1]).toMatchObject({ body: "", clientId: "answer-2" });
+		});
+
+		it("finds them in the field again when the conversation is opened again", async () => {
+			open({ draft: { read: () => left, write: (draft) => (left = draft) } });
+			await settle();
+			await attach("plan.pdf");
+			command.mockImplementation((asked) => (asked.do === "upload_part" ? new Promise(() => {}) : takes(asked)));
+			await write("Here.");
+			await vi.waitFor(() => expect(sent("upload_part")).toHaveLength(1));
+			view?.dispose();
+			await vi.waitFor(() => expect(sent("upload_cancel")).toHaveLength(1));
+			host.replaceChildren();
+			open();
+			expect(attached()).toEqual(["plan.pdf"]);
+			expect(input().value).toBe("Here.");
+			expect(sent("post")).toEqual([]);
+		});
+
+		it("says why a file was not attached", async () => {
+			open();
+			await settle();
+			const picker = host.querySelector<HTMLInputElement>("input[type=file]")!;
+			Object.defineProperty(picker, "files", { configurable: true, value: [new File([], "empty.txt")] });
+			picker.dispatchEvent(new Event("change"));
+			await vi.waitFor(() => expect(note().textContent).toBe(t("chat.files.problem.empty")));
+			expect(note().hidden).toBe(false);
+		});
+	});
+
 	it("says what became of an answer: it waits, or why the agent didn't get it", async () => {
 		const deliveries = (state: string, reason?: string) => ({ deliveries: [{ agent: AGENT, state, reason }] });
 		query.mockResolvedValue(

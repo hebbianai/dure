@@ -1,5 +1,6 @@
 import { forgetHeldPictures } from "./chatQueue";
 import { forgetKeptPictures, KEPT_PICTURES_FORGET_KEY } from "./keptPictures";
+import { forgetLeftItems } from "./personalKept";
 import { seenPictures } from "./talkFiles";
 
 /**
@@ -12,13 +13,15 @@ import { seenPictures } from "./talkFiles";
  * - IndexedDB's kept pictures (keptPictures.ts), which go with their database,
  *   and the pictures held for this run. Until the delete is confirmed, a mark
  *   in localStorage has the next start finish it before anything reads them.
- * The pictures agents sent are only in memory, and go from there.
+ * The pictures agents sent, and the files left in a field, are only in memory,
+ * and go from there.
  *
  * `Webview::clear_all_browsing_data()` would do the same from Rust, but it is
  * fire-and-forget on both platforms and unobservable in jsdom.
  */
 export function forgetEverything(): void {
   seenPictures.clear();
+  forgetLeftItems();
   try {
     forgetHeldPictures(localStorage);
     localStorage.clear();
