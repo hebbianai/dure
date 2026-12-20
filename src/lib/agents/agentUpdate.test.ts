@@ -1,18 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+	type AgentHostBuild,
 	afterRestart,
 	agentUpdateCounts,
+	automaticAgentUpdateStage,
 	buildRelease,
-	olderLocalAgents,
+	olderAgents,
 	refusedForNow,
 	restingState,
 	updateOrder,
 } from "@/lib/agents/agentUpdate";
-import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
-import type { HmuxAgentRuntimeState, HmuxSessionSummary } from "@/lib/ipc";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import {
-	hmuxSessionSummaryFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 } from "@/test/agentFixtures";
@@ -33,22 +33,31 @@ function agent(id: string, name: string, patch: Partial<Agent> = {}): Agent {
 	});
 }
 
-function sessions(
-	entries: Record<string, Partial<HmuxSessionSummary>>,
-): Record<string, HmuxSessionSummary> {
-	return Object.fromEntries(
-		Object.entries(entries).map(([id, patch]) => [
-			hmuxSessionMetadataKey("workspace-1", `session-${id}`),
-			hmuxSessionSummaryFixture({
-				sessionId: `session-${id}`,
-				workspaceId: "workspace-1",
-				health: "compatible_old_healthy",
-				hostBuildVersion: "0.2.142+f384a6bb3981",
-				...patch,
-			}),
-		]),
-	);
+/** What this computer's backend last listed of each agent's session. */
+function reads(entries: Record<string, AgentHostBuild>) {
+	return {
+		local: {
+			agents: Object.fromEntries(
+				Object.entries(entries).map(([id, build]) => [
+					id,
+					{
+						agentId: id,
+						sessionId: `session-${id}`,
+						workspaceId: "workspace-1",
+						build,
+					},
+				]),
+			),
+			readAgain: false,
+		},
+	};
 }
+
+const running = (release: string): AgentHostBuild => ({
+	kind: "running",
+	release,
+});
+const releases = { local: "0.2.150" };
 
 function runtime(
 	patch: Partial<HmuxAgentRuntimeState> = {},
@@ -65,7 +74,7 @@ function runtime(
 	};
 }
 
-describe("olderLocalAgents", () => {
+describe("olderAgents", () => {
 	it("lists the terminal agents on this computer whose Host runs an older release, by name", () => {
 		const agents = [
 			agent("b", "Reviewer"),
@@ -93,19 +102,19 @@ describe("olderLocalAgents", () => {
 			agent("newer", "Newer"),
 			agent("sameRelease", "Same release"),
 		];
-		const observed = sessions({
-			a: {},
-			b: { hostBuildVersion: "0.2.136+abc" },
-			current: { health: "current_healthy", hostBuildVersion: "0.2.150+def" },
-			// Hmux calls a newer Host, after a downgrade, old too.
-			newer: { hostBuildVersion: "0.2.151+abc" },
-			sameRelease: { hostBuildVersion: "0.2.150+dev" },
-			chat: {},
-			remote: {},
-			gone: { lifecycle: "exited" },
+		const observed = reads({
+			a: running("0.2.142"),
+			b: running("0.2.136"),
+			current: running("0.2.150"),
+			// A newer Host, after a downgrade, isn't older.
+			newer: running("0.2.151"),
+			sameRelease: running("0.2.150"),
+			chat: running("0.2.142"),
+			remote: running("0.2.142"),
+			gone: { kind: "stopped" },
 		});
 
-		expect(olderLocalAgents(agents, [project], observed, "0.2.150")).toEqual([
+		expect(olderAgents(agents, [project], observed, releases)).toEqual([
 			{
 				agentId: "a",
 				sessionId: "session-a",
@@ -123,11 +132,11 @@ describe("olderLocalAgents", () => {
 		]);
 	});
 
-	it("leaves out an agent whose Host names no build or that has no backend route", () => {
+	it("leaves out an agent whose Host wasn't checked, that has no backend route, or whose backend's release isn't known", () => {
 		const agents = [agent("a", "Builder"), agent("b", "Other")];
-		const observed = sessions({ a: { hostBuildVersion: undefined }, b: {} });
+		const observed = reads({ a: { kind: "unprobed" }, b: running("0.2.142") });
 
-		expect(olderLocalAgents(agents, [project], observed, "0.2.150")).toEqual([
+		expect(olderAgents(agents, [project], observed, releases)).toEqual([
 			{
 				agentId: "b",
 				sessionId: "session-b",
@@ -136,7 +145,8 @@ describe("olderLocalAgents", () => {
 				toVersion: "0.2.150",
 			},
 		]);
-		expect(olderLocalAgents(agents, [], observed, "0.2.150")).toEqual([]);
+		expect(olderAgents(agents, [], observed, releases)).toEqual([]);
+		expect(olderAgents(agents, [project], observed, {})).toEqual([]);
 	});
 });
 
@@ -220,6 +230,38 @@ describe("refusedForNow", () => {
 			refusedForNow("agent_attention_required", "", scheduled),
 		).toMatchObject({ reason: "agent_attention_required" });
 	});
+
+	it("says when only scheduled tasks hold a restart that waits for them", () => {
+		const only = {
+			items: [],
+			counts: {},
+			scheduled: [{ id: "57137911" }],
+			scheduledOnly: true,
+		};
+
+		expect(refusedForNow("agent_background_work", "", only, true)).toEqual({
+			kind: "waiting",
+			reason: "scheduled_tasks",
+			message: "",
+		});
+		// Its Host says so, though the records name none.
+		expect(
+			refusedForNow(
+				"agent_background_work",
+				"",
+				{ ...only, scheduled: [] },
+				true,
+			),
+		).toMatchObject({ reason: "scheduled_tasks" });
+		expect(
+			refusedForNow("agent_attention_required", "", only, true),
+		).toMatchObject({ reason: "agent_attention_required" });
+		// A person's restart carries scheduled tasks over, so they hold
+		// nothing it asked for: it waits as the backend says.
+		expect(refusedForNow("agent_background_work", "", only)).toMatchObject({
+			reason: "agent_background_work",
+		});
+	});
 });
 
 describe("the run's order and count", () => {
@@ -231,16 +273,54 @@ describe("the run's order and count", () => {
 		]);
 	});
 
-	it("counts the updated and the ones waiting until they rest", () => {
+	it("counts the updated, the ones waiting until they rest and the ones waiting for the person", () => {
 		expect(
 			agentUpdateCounts([
 				{ kind: "updated" },
 				{ kind: "updating" },
 				{ kind: "ready", scheduled: false },
 				{ kind: "waiting", reason: "agent_working", message: "" },
+				{ kind: "waiting", reason: "agent_provider_limit", message: "" },
+				{ kind: "waiting", reason: "scheduled_tasks", message: "" },
+				{ kind: "waiting", reason: "controller_input_pending", message: "" },
+				{ kind: "waiting", reason: "agent_attention_required", message: "" },
 				{ kind: "refused", message: "no" },
 			]),
-		).toEqual({ total: 5, updated: 1, waiting: 1 });
+		).toEqual({ total: 9, updated: 1, waiting: 2, waitingForYou: 3 });
+	});
+
+	it("tells where a run started by itself stands: going, left to the person, or done", () => {
+		const forYou = {
+			kind: "waiting",
+			reason: "scheduled_tasks",
+			message: "",
+		} as const;
+		const rests = {
+			kind: "waiting",
+			reason: "agent_working",
+			message: "",
+		} as const;
+		expect(automaticAgentUpdateStage([{ kind: "updated" }, rests])).toBe(
+			"going",
+		);
+		expect(
+			automaticAgentUpdateStage([forYou, { kind: "ready", scheduled: true }]),
+		).toBe("going");
+		expect(automaticAgentUpdateStage([{ kind: "updating" }, forYou])).toBe(
+			"going",
+		);
+		expect(automaticAgentUpdateStage([{ kind: "updated" }, forYou])).toBe(
+			"left",
+		);
+		expect(
+			automaticAgentUpdateStage([
+				{ kind: "updated" },
+				{ kind: "refused", message: "no" },
+			]),
+		).toBe("left");
+		expect(
+			automaticAgentUpdateStage([{ kind: "updated" }, { kind: "updated" }]),
+		).toBe("done");
 	});
 
 	it("names a build by its release", () => {

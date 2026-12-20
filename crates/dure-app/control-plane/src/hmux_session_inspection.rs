@@ -76,6 +76,8 @@ pub(crate) struct HmuxSessionInspection {
     pub(crate) runner_instance: String,
     pub(crate) channel_epoch: String,
     pub(crate) host_instance_id: String,
+    #[serde(default)]
+    pub(crate) host_build_version: String,
     pub(crate) terminal_epoch: String,
     #[serde(default)]
     pub(crate) output_seq: String,
@@ -306,7 +308,7 @@ impl HmuxSessionInspection {
         }
         AgentActivityEvidence {
             attention_required: state.attention != AgentRuntimeAttention::None && !holds_messages,
-            background_work: state.background_work,
+            background_work: Some(state.background_work),
             working: state.activity == AgentRuntimeActivity::Working,
             input_pending,
         }
@@ -418,8 +420,10 @@ pub(crate) enum AgentBusyReason {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct AgentActivityEvidence {
     pub(crate) attention_required: bool,
-    /// The turn ended while work the provider started is still running.
-    pub(crate) background_work: bool,
+    /// Whether the turn ended while work the provider started is still
+    /// running. `None` when the provider doesn't report it, which says
+    /// nothing either way.
+    pub(crate) background_work: Option<bool>,
     pub(crate) working: bool,
     pub(crate) input_pending: bool,
 }
@@ -429,7 +433,7 @@ impl AgentActivityEvidence {
     pub(crate) fn busy_reason(self) -> Option<AgentBusyReason> {
         if self.attention_required {
             Some(AgentBusyReason::AttentionRequired)
-        } else if self.background_work {
+        } else if self.background_work == Some(true) {
             Some(AgentBusyReason::BackgroundWork)
         } else if self.working {
             Some(AgentBusyReason::Working)

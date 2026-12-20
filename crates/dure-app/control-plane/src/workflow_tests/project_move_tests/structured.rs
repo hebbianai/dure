@@ -163,8 +163,8 @@ impl StructuredProviderRuntime for WorkspaceRuntime {
     fn stop_current<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -356,7 +356,7 @@ async fn chat_account_switch_waits_for_background_work_the_host_reports() {
     let (root, _destination, state, runtime) = fixture("claude", false, false).await;
     record_running_background_shell(root.path());
     *runtime.activity.lock().unwrap() = Some(AgentActivityEvidence {
-        background_work: true,
+        background_work: Some(true),
         ..Default::default()
     });
 
@@ -427,7 +427,7 @@ async fn chat_account_switch_names_a_running_turn_and_a_pending_approval() {
             AgentActivityEvidence {
                 working: true,
                 attention_required: true,
-                background_work: false,
+                background_work: Some(false),
                 input_pending: false,
             },
             "agent_attention_required",

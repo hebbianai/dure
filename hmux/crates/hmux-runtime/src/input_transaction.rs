@@ -211,7 +211,15 @@ impl InputAdmission {
                         limit_hold_until_unix_ms: (target.limit_hold_until_unix_ms != 0)
                             .then_some(target.limit_hold_until_unix_ms),
                     },
-                    Duration::ZERO,
+                    // Honoured without negotiation too: the prompt waits only
+                    // through the person's own Enter, which a Host that
+                    // ignores the field refuses it for at once. The Windows
+                    // Host refuses at once, as it does a draft guard's wait.
+                    if cfg!(unix) {
+                        Duration::from_millis(u64::from(target.own_enter_wait_ms))
+                    } else {
+                        Duration::ZERO
+                    },
                 )
             }
             Some(agent_prompt_input_intent::Target::ExistingConversation(_)) => {
@@ -270,6 +278,17 @@ impl InputAdmission {
             #[cfg(all(unix, feature = "terminal-state-stream"))]
             Self::BriefResubmit => SubmitWrite::BriefResubmit,
         }
+    }
+
+    /// Whether this is a prompt to the conversation whose sender may wait
+    /// for the person's own Enter (`own_enter_wait_ms`): such prompts wait in
+    /// line, so they are written in the order they came (`PlaceInLine`).
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    pub(crate) fn waits_in_line(&self) -> bool {
+        matches!(
+            self,
+            Self::AgentPrompt(prompt) if !prompt.target.is_fresh() && !prompt.wait.is_zero()
+        )
     }
 
     #[cfg(feature = "terminal-state-stream")]

@@ -209,6 +209,10 @@ export interface RuntimeHibernateIntent {
   /** Start the same conversation again once the stop is recorded
    * (`agent_runtime.hibernate.wake_after_stop.v1`). */
   readonly wakeAfterStop?: boolean;
+  /** That restart waits for the agent's scheduled tasks, as for running work
+   * (`agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1`). Only
+   * with `wakeAfterStop`. */
+  readonly scheduledWorkHolds?: boolean;
 }
 
 export interface RuntimeWakeIntent {

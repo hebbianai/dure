@@ -1,7 +1,9 @@
 import { agentProgress } from "./agent-progress.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
 import { sessionHostBuild } from "./session-host-build.mjs";
-export const SESSION_QUERY_SCHEMA_VERSION = 1;
+import { SESSION_QUERY_SCHEMA_VERSION } from "./contracts/sessions-list.mjs";
+
+export { SESSION_QUERY_SCHEMA_VERSION };
 const MAX_ID_BYTES = 512;
 const MAX_PATH_BYTES = 4_096;
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/;
@@ -162,6 +164,15 @@ const CHAT_TURN_FAILURES = new Set([
 const CHAT_LIFECYCLE = new Set(["starting", "running", "exited"]);
 const ATTENTION = new Set(["none", "input_required", "approval_required", "error"]);
 
+// Whether work a Chat runtime's provider started still runs after its turn
+// ended, as the backend asked the provider: true only beside working, as a
+// Host reports it, and false when the provider says none does. Absent when
+// the provider can't say, during a turn and from backends that predate it.
+function chatBackgroundWork(value) {
+  if (value.backgroundWork === false) return { backgroundWork: false };
+  return value.backgroundWork === true && value.activity === "working" ? { backgroundWork: true } : {};
+}
+
 // The Chat runtime that runs in a live Session, as the backend that runs it
 // reads the runtime's committed conversation: its Agent and the name the
 // backend records for it, the account it was started on and what it is doing.
@@ -201,6 +212,7 @@ function chatRuntime(value) {
     limitResetsAtMs: failed && Number.isSafeInteger(resetsAtMs) && resetsAtMs > 0 ? resetsAtMs : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,
+    ...chatBackgroundWork(value),
   };
 }
 

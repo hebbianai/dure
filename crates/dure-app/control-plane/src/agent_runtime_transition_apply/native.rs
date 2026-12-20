@@ -11,11 +11,10 @@ use dure_app::{
 };
 #[cfg(test)]
 use dure_app::{AgentExecutionProfileV1, AgentRuntimeReplacementAuthorityUpdateV1};
-use hmux_client::recovery_journal::managed_create_ledger::ManagedSessionRetirementObservation;
 use hmux_client::{
-    LocalSessionCatalog, MANAGED_STOP_OUTCOME_UNKNOWN_CODE, ManagedSessionStopper,
-    ManagedStopConversationFence, ManagedStopOutcome, ManagedStopQuiescenceFence,
-    ManagedStopRequest, PresentationCheckpointPredecessor,
+    MANAGED_STOP_OUTCOME_UNKNOWN_CODE, ManagedSessionStopper, ManagedStopConversationFence,
+    ManagedStopOutcome, ManagedStopQuiescenceFence, ManagedStopRequest,
+    PresentationCheckpointPredecessor,
 };
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, sleep};
@@ -179,7 +178,7 @@ pub(super) async fn stop_source(
         )
         .await
         {
-            Ok(()) => break,
+            Ok(_) => break,
             Err(ExactStopFailure::Refused) if Instant::now() < deadline => {
                 let refreshed =
                     match observe_source(state, &transition.intent.source, authority).await? {
@@ -350,7 +349,7 @@ pub(crate) async fn stop_current(
     source: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
     operation_id: &OperationIdV1,
-) -> Result<(), SourceStopFailure> {
+) -> Result<Option<dure_app_sqlite::RestingTurn>, SourceStopFailure> {
     let current_authority = state
         .store
         .agent_checkpoint_binding_authority(&source.agent_id)
@@ -360,30 +359,36 @@ pub(crate) async fn stop_current(
     if current_authority != *authority {
         return Err(SourceStopFailure::SourceRetained(None));
     }
-    let catalog = LocalSessionCatalog::new(&state.hmux_identity.discovery_root);
-    let session_id = authority.binding.session_id.clone();
-    let workspace_id = authority.runtime_workspace_id.clone();
-    let retirement = tokio::task::spawn_blocking(move || {
-        catalog.read_managed_session_retirement(&session_id, &workspace_id)
-    })
-    .await
-    .map_err(|_| SourceStopFailure::Failed("agent_runtime_stop_outcome_unknown".into()))?
-    .map_err(|_| SourceStopFailure::Failed("agent_runtime_stop_outcome_unknown".into()))?;
-    if let ManagedSessionRetirementObservation::Finalized { receipt } = retirement {
-        if receipt.session_id() != authority.binding.session_id
-            || receipt.workspace_id() != authority.runtime_workspace_id
-            || receipt.runner_principal() != authority.runner_principal
-            || receipt.runner_instance() != authority.runner_instance
-            || Some(receipt.channel_epoch()) != authority.channel_epoch.parse().ok()
-            || receipt.host_instance_id() != authority.host_instance_id
-            || receipt.terminal_epoch() != authority.terminal_epoch
-        {
-            return Err(SourceStopFailure::SourceRetained(None));
-        }
-        // Final retirement survives discovery cleanup and may belong to an
-        // earlier stop ID. This proves only this generation's exit; the removal
+    if stop::retired(state, authority).await? {
+        // A prior retirement proves only this generation's exit. The removal
         // transaction still owns logical-chain closure and checkout release.
-        return Ok(());
+        return Ok(None);
+    }
+    // Only a stop the Host accepts at this exact idle reading proves
+    // which turn it rested after. A definitive refusal (including work
+    // starting meanwhile) leaves the ordinary explicit stop to do.
+    if let Some((fence, turn)) =
+        crate::child_result_delivery::resting_terminal(state, source, authority).await
+    {
+        let id = quiescent_stop_identity(
+            operation_id,
+            fence.runtime_revision(),
+            fence.observed_through_output_seq(),
+        );
+        match stop_exact(
+            state,
+            authority,
+            None,
+            &state.hmux_identity.discovery_root,
+            format!("close-{id}"),
+            Some(fence),
+        )
+        .await
+        {
+            Ok(outcome) => return Ok((outcome == ManagedStopOutcome::Stopped).then_some(turn)),
+            Err(ExactStopFailure::Refused) => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     // Explicit close owns this session generation, not a healthy conversation
     // or checkout. The stop broker resolves and retires it from discovery even
@@ -399,6 +404,7 @@ pub(crate) async fn stop_current(
         None,
     )
     .await
+    .map(|_| None)
     .map_err(Into::into)
 }
 
@@ -426,7 +432,7 @@ async fn stop_managed_request(
     state: &ServiceState,
     workspace: &std::path::Path,
     request: ManagedStopRequest,
-) -> Result<(), ExactStopFailure> {
+) -> Result<ManagedStopOutcome, ExactStopFailure> {
     let stopper =
         ManagedSessionStopper::new(&state.hmux_identity.runtime_executable_path, workspace)
             .with_discovery_root(&state.hmux_identity.discovery_root);
@@ -460,16 +466,7 @@ async fn stop_managed_request(
             }
         }
     };
-    if !matches!(
-        receipt.outcome(),
-        ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited
-    ) {
-        return Err(ExactStopFailure::Failed(stop_failed_detail(&format!(
-            "Hmux reported {:?} instead of a stop",
-            receipt.outcome()
-        ))));
-    }
-    Ok(())
+    Ok(receipt.outcome())
 }
 
 /// Name Hmux's own cause and the way out, so a session Hmux cannot stop never
@@ -585,6 +582,7 @@ pub(super) async fn cleanup_rejected_workspace_target(
         .map_err(|_| "agent_runtime_native_target_cleanup_failed".to_owned())?;
     stop_managed_request(state, &state.hmux_identity.discovery_root, request)
         .await
+        .map(|_| ())
         .map_err(|_| "agent_runtime_native_target_cleanup_failed".to_owned())
 }
 
