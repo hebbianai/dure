@@ -72,7 +72,12 @@ export function workConversationList<A extends ListAgent>(
 		if ((agent.managed || agent.ended) && !direct && !agent.needsPerson) continue;
 		rows.push(row(agentKey(agent.profile, agent.id), agent, direct));
 	}
-	for (const direct of unmatched) rows.push(row<A>(direct.key, undefined, direct));
+	// The same key as when the app lists its agent: a row stays the one
+	// chosen when the agent comes or goes.
+	for (const direct of unmatched) {
+		const agentId = partyAgentId(direct);
+		rows.push(row<A>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
+	}
 	// Stable: those that said nothing yet keep the order they started in.
 	rows.sort(
 		(a, b) =>

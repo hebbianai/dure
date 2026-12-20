@@ -1,7 +1,7 @@
-import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { WorkDetailColumn, WorkDetailEmpty } from "@/components/work/WorkDetail";
-import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
+import { WorkConversationSource, WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkList } from "@/components/work/WorkList";
 import { useSelectedColumnInView } from "@/components/work/useSelectedColumnInView";
 import { useWorkConversations } from "@/components/work/useWorkConversations";
@@ -12,6 +12,7 @@ import {
 	type WorkDetailColumn as WorkDetailColumnPlace,
 	workDetailColumns,
 } from "@/lib/work/workViewState";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkPreview } from "@/lib/work/workPreview";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 
@@ -25,12 +26,22 @@ export function WorkMain() {
  * the conversation of the row the list shows. */
 function WorkConversationsMain() {
 	const { selected } = useWorkConversations();
+	const chosen = useWorkConversationStore((state) => state.selected);
+	const select = useWorkConversationStore((state) => state.select);
+	// What shows stays until the person picks another: read, it drops in the
+	// list and takes nothing else with it.
+	useEffect(() => {
+		if (selected && selected.key !== chosen) select(selected.key);
+	}, [selected, chosen, select]);
+	const profile = selected?.direct?.source.profile;
 	return (
 		<div
 			data-slot="work-main"
 			className="pane-card-surface absolute inset-0 flex overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane"
 		>
-			<WorkDirectConversation key={selected?.key} row={selected} />
+			<WorkConversationSource key={profile ?? ""} profile={profile}>
+				<WorkDirectConversation key={selected?.key} row={selected} />
+			</WorkConversationSource>
 			<WindowContentPainted />
 		</div>
 	);

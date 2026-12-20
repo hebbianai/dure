@@ -3,6 +3,7 @@ import {
 	type ReactNode,
 	useCallback,
 	useEffect,
+	useLayoutEffect,
 	useMemo,
 	useState,
 	useSyncExternalStore,
@@ -10,7 +11,11 @@ import {
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
-import { TeamChannelsProvider, useTeamChannels } from "@/components/team/TeamChannelsContext";
+import {
+	TeamChannelsProvider,
+	useOptionalTeamChannels,
+	useTeamChannels,
+} from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useChannelsSelection";
@@ -51,9 +56,7 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
 				/>
 				{row.direct ? (
-					<WorkConversationSource key={row.direct.source.profile} profile={row.direct.source.profile}>
-						<DirectConversationBody key={row.direct.key} conversation={row.direct.conversation} name={name} />
-					</WorkConversationSource>
+					<DirectConversationBody conversation={row.direct.conversation} name={name} />
 				) : (
 					<PaneEmptyState title={t("work.conversation.nothingYet")} />
 				)}
@@ -103,19 +106,20 @@ function WorkConversationHead({
 	);
 }
 
-/** The team view's source over the workspace of one backend, as the list
- * reached it: what the timeline and the box under it read and change. */
-function WorkConversationSource({ profile, children }: { profile: string; children: ReactNode }) {
+/** The team view's source over the workspace of the backend `profile`, as
+ * the list reached it: what the timeline and the box under it read and
+ * change. One for each backend, kept while its conversations are picked. */
+export function WorkConversationSource({ profile, children }: { profile?: string; children: ReactNode }) {
 	const list = directConversations();
 	// The workspace is known once the list reached that backend.
 	useSyncExternalStore(list.subscribe, list.getState);
-	const there = list.workspaceOf(profile);
-	return there ? (
+	const there = profile === undefined ? undefined : list.workspaceOf(profile);
+	return there && profile !== undefined ? (
 		<ClientSource client={there.client} organization={there.organization} profile={profile}>
 			{children}
 		</ClientSource>
 	) : (
-		<PaneEmptyState title={t("work.conversation.reading")} />
+		<TeamChannelsProvider source={null}>{children}</TeamChannelsProvider>
 	);
 }
 
@@ -136,6 +140,15 @@ function ClientSource({
 		void store.start();
 		return () => store.stop();
 	}, [store]);
+	// What the person reads here waits no longer in the list. Before the
+	// conversation under it reads its first mark, in its own effect.
+	useLayoutEffect(
+		() =>
+			store.observeReadMarks(({ conversation, seq }) =>
+				directConversations().heardReadMark(profile, conversation, seq),
+			),
+		[store, profile],
+	);
 	const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
 	const getState = useCallback(() => store.getState(), [store]);
 	const state = useSyncExternalStore(subscribe, getState);
@@ -150,7 +163,9 @@ function ClientSource({
 
 /** The conversation once its workspace listed it. */
 function DirectConversationBody({ conversation, name }: { conversation: string; name: string }) {
-	const { snapshot } = useTeamChannels();
+	const source = useOptionalTeamChannels();
+	if (!source) return <PaneEmptyState title={t("work.conversation.reading")} />;
+	const { snapshot } = source;
 	const organization = snapshot.organizations[0]?.id;
 	const listed =
 		organization === undefined

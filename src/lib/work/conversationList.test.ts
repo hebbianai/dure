@@ -92,7 +92,7 @@ describe("workConversationList", () => {
 	it("keeps a conversation whose agent this app doesn't list", () => {
 		const list = workConversationList([agent("here")], [direct("gone", 100)]);
 		expect(list.rows.map((row) => [row.key, row.agent?.id, row.direct?.conversation])).toEqual([
-			["local dm-gone", undefined, "dm-gone"],
+			["local\ngone", undefined, "dm-gone"],
 			["local\nhere", "here", undefined],
 		]);
 	});

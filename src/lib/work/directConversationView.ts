@@ -3,12 +3,12 @@
 import type { PrincipalId, TeamChannelsSnapshot, TeamMessage, TeamPrincipal } from "@/lib/team/teamModel";
 import type { Provider } from "@/types";
 
-/** Nobody else is in it to name with @. */
-const MENTIONS: ReadonlySet<string> = new Set(["mention.person", "mention.agent"]);
+/** Nobody else is in it to name with @, and it has no threads (#2853). */
+const NOT_BETWEEN_TWO: ReadonlySet<string> = new Set(["mention.person", "mention.agent", "thread.reply"]);
 
-/** What the person may do in a conversation of two, as the box offers it. */
+/** What the person may do in a conversation of two. */
 export function grantedBetweenTwo(granted: readonly string[]): readonly string[] {
-	return granted.filter((action) => !MENTIONS.has(action));
+	return granted.filter((action) => !NOT_BETWEEN_TWO.has(action));
 }
 
 /** Where the "new" line stays: after what was read when the conversation

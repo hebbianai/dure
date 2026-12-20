@@ -15,8 +15,8 @@ const message = (seq: number, author: string): TeamMessage => ({
 });
 
 describe("a conversation between the person and one agent", () => {
-	it("offers no @ in the box", () => {
-		expect(grantedBetweenTwo(["message.post", "mention.agent", "mention.person", "file.upload"])).toEqual([
+	it("offers no @ and no thread", () => {
+		expect(grantedBetweenTwo(["message.post", "thread.reply", "mention.agent", "mention.person", "file.upload"])).toEqual([
 			"message.post",
 			"file.upload",
 		]);

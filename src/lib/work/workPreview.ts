@@ -23,7 +23,11 @@ function told() {
 }
 
 function subscribe(listener: () => void): () => void {
-	if (listeners.size === 0) globalThis.addEventListener?.("storage", onStorage);
+	if (listeners.size === 0) {
+		globalThis.addEventListener?.("storage", onStorage);
+		// Another window may have turned it while nobody here listened.
+		on = read();
+	}
 	listeners.add(listener);
 	return () => {
 		listeners.delete(listener);
@@ -49,7 +53,7 @@ export function useWorkPreview(): boolean {
  * whether it is on now. */
 export function turnWorkPreview(): boolean {
 	try {
-		if (on) globalThis.localStorage?.removeItem(KEY);
+		if (read()) globalThis.localStorage?.removeItem(KEY);
 		else globalThis.localStorage?.setItem(KEY, "on");
 	} catch {
 		// Kept nowhere: it stays as it was.
