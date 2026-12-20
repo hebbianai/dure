@@ -940,10 +940,13 @@ describe("public CI workflow wiring", () => {
     // The second has each of its programs but the one whose name starts with a d.
     const plane = everyTest.replace("--workspace", "-p dure-control-plane");
     expect(packageScripts["app:verify:control-plane"]).toBe(`${plane} --lib --bins --test '[!d]*' && ${plane} --doc`);
-    const programs = readdirSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests"), { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith(".rs"))
+    // Cargo takes tests/<name>.rs and tests/<name>/main.rs as programs, and what a manifest names.
+    const controlPlane = resolve(repositoryRoot, "crates/dure-app/control-plane");
+    const programs = readdirSync(join(controlPlane, "tests"), { withFileTypes: true })
+      .filter((entry) => (entry.isDirectory() ? existsSync(join(controlPlane, "tests", entry.name, "main.rs")) : entry.name.endsWith(".rs")))
       .map((entry) => entry.name);
     expect(programs.filter((name) => name.startsWith("d"))).toEqual(["default_checkpoint.rs"]);
+    expect(readFileSync(join(controlPlane, "Cargo.toml"), "utf8")).not.toMatch(/^\s*(?:\[\[test\]\]|autotests\b)/m);
     // Of that one, a part skips exactly the names that the other two select.
     const backends = `${plane} --test default_checkpoint --`;
     const selected = ["backend-replacement", "backend-links"].map((part) => packageScripts[`app:verify:${part}`].slice(`${backends} `.length));

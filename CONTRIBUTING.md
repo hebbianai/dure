@@ -950,15 +950,15 @@ frontend tests across three shards.
 suites with the repository's existing project boundaries; CI runs the slowest files
 (`SLOW_SCRIPT_TEST_PATHS`) in a job beside the others, and the files whose project
 requires an invocation of their own in a few more jobs: there each file runs by
-itself, one after the other, in an empty home,
-and the job's summary names the files and tests that failed. `verify:push:hmux-core`
+itself, one after the other, in an empty home, and the job's summary names the
+files and tests that failed. `verify:push:hmux-core`
 formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
 terminal core, and lints the core-free `hmux-host` build that the desktop app
 and the CLI link. It also lints the Windows Hmux runtime for
 `x86_64-pc-windows-msvc`, without the Ghostty core, whose C shim needs the
 Windows SDK. `app:verify` checks the generated extension contracts and formats,
 lints and tests the `crates/dure-app` workspace and its provider driver; CI runs
-the lints and the two halves of the tests side by side.
+the lints and the tests, in five parts, side by side.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
 desktop crate in `src-tauri`. `verify:push:hmux-core` and `verify:push:desktop`
 build the Ghostty core, so they need a Mac with Apple silicon.
