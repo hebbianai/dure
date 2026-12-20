@@ -1,4 +1,6 @@
-//! The windows' way to the personal workspace of a server (#2825). Each
+//! What goes to the personal workspace of a server and comes back (#2825),
+//! for the one command the windows ask it with
+//! ([`hub_personal`](super::personal::hub_personal)). Each
 //! backend keeps what its own agents say to the person, so an agent on a
 //! server is read and answered on that server, over the connection the app
 //! has to it.
@@ -18,49 +20,51 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Webview};
+use tauri::AppHandle;
 
 use dure_phone_hub::host::LOCAL_PROFILE;
-use dure_team::admission::spec_of;
-use dure_team::conversation::Range;
+use dure_team::conversation::{ConversationKind, Range};
 use dure_team::foreign::Foreign;
 use dure_team::frame::Cursor;
 use dure_team::home::HomeRefusal;
 use dure_team::host::{Answer, Command, Query, Refusal, Reply, MAX_PAGE_ITEMS};
-use dure_team::id::{OrgId, PrincipalId};
+use dure_team::id::{AgentRef, OrgId, PrincipalId, ResourceId};
 
 use super::backend_hub::{ask, PhoneHubRequests, ProfileBackend};
 use super::personal::{failed, PersonalOperation};
 use crate::dure_backend_transport::{knows_profile, now_ms};
-use crate::team::commands::{caller, is_name, shown, strictly, TeamError};
+use crate::team::commands::{is_name, shown, strictly, TeamError};
 
-/// The server a window asks: its backend's profile, and who the person is
-/// in its workspace, once its status said so.
+/// The backend a window asks: its profile, and who the person is in a
+/// server's workspace, once its status said so.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Server {
+pub struct Backend {
     profile: String,
     #[serde(default)]
     person: Option<PrincipalId>,
 }
 
-/// Sends `body` to the `operation` of the backend on `server` and gives back
-/// what a window may be shown of its answer.
-#[tauri::command]
-pub async fn hub_server_personal(
-    app: AppHandle,
-    webview: Webview,
-    server: Server,
-    operation: PersonalOperation,
-    body: Value,
-) -> Result<Value, TeamError> {
-    caller(&webview)?;
-    let backend = ProfileBackend::new(&app, server.profile(knows_profile)?);
-    let now_ms = || now_ms().map_err(|_| TeamError::unreachable());
-    server.ask(&backend, operation, &body, now_ms).await
-}
+impl Backend {
+    /// Whether it is this computer's, by the one name that one has.
+    pub(super) fn is_this_computer(&self) -> bool {
+        self.profile == LOCAL_PROFILE
+    }
 
-impl Server {
+    /// Sends `body` to the `operation` of a server's backend, over the
+    /// connection the app has to it, and gives back what a window may be
+    /// shown of the answer.
+    pub(super) async fn ask_server(
+        &self,
+        app: &AppHandle,
+        operation: PersonalOperation,
+        body: &Value,
+    ) -> Result<Value, TeamError> {
+        let backend = ProfileBackend::new(app, self.profile(knows_profile)?);
+        let now_ms = || now_ms().map_err(|_| TeamError::unreachable());
+        self.ask(&backend, operation, body, now_ms).await
+    }
+
     /// The profile to ask, one of those the app has (`known`). Without a name
     /// the transport would take the default one, and this computer's is asked
     /// as itself.
@@ -86,12 +90,23 @@ impl Server {
         let body = sent(operation, body)?;
         let answer = ask(requests, operation.name(), body)
             .await
-            .map_err(|error| failed(error.wire_code(), false))?;
+            .map_err(|error| server_failed(error.wire_code()))?;
         let reader = Foreign {
             person: self.person.as_ref(),
             now_ms: now_ms()?,
         };
         heard(operation, answer, &reader)
+    }
+}
+
+/// Why a server did not answer, as a window says it: its own storage, release
+/// or agent, never this computer's.
+fn server_failed(code: &str) -> TeamError {
+    match failed(code, false).because {
+        Some("storage") => TeamError::hosting("server_storage"),
+        Some("update") => TeamError::hosting("server_update"),
+        Some("agent_unknown") => TeamError::hosting("server_agent_unknown"),
+        _ => TeamError::unreachable(),
     }
 }
 
@@ -117,6 +132,10 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
             asked.limit = asked.limit.min(MAX_PAGE_ITEMS);
             Ok(json!(asked))
         }
+        PersonalOperation::Open => {
+            let agent: AgentRef = strictly(only(body, "agentId")?.clone())?;
+            Ok(json!({ "agentId": agent }))
+        }
         // A server's workspace is turned on or off on that server, and its
         // list of conversations names each agent itself.
         PersonalOperation::Status | PersonalOperation::Switch | PersonalOperation::Agents => {
@@ -140,9 +159,9 @@ fn only<'a>(body: &'a Value, name: &str) -> Result<&'a Value, TeamError> {
         .ok_or_else(TeamError::not_allowed)
 }
 
-/// `query` when it reads one conversation's messages, for a page no longer
-/// than [`shown_page`] takes. It also tells whether an answer arrived, by its
-/// client id.
+/// `query` when it reads the person's conversations with agents, or the
+/// messages of one, for a page no longer than [`shown_page`] takes. The
+/// messages also tell whether an answer arrived, by its client id.
 fn reading(query: Query) -> Result<Query, TeamError> {
     match query {
         Query::Timeline {
@@ -152,6 +171,15 @@ fn reading(query: Query) -> Result<Query, TeamError> {
         } if !matches!(range, Range::Unknown) => Ok(Query::Timeline {
             conversation,
             range,
+            limit: limit.min(MAX_PAGE_ITEMS),
+        }),
+        Query::Recent {
+            kinds,
+            after,
+            limit,
+        } if kinds == [ConversationKind::Dm] => Ok(Query::Recent {
+            kinds,
+            after,
             limit: limit.min(MAX_PAGE_ITEMS),
         }),
         _ => Err(TeamError::not_allowed()),
@@ -190,35 +218,33 @@ fn heard(
             personal.features.truncate(MOST_FEATURES);
             json!({ "personal": personal })
         }
-        _ => match said(answer)? {
-            Decided {
-                answer: Some(answer),
-                reply: None,
-                refused: None,
-                refused_at_home: None,
-            } => json!({ "answer": shown_page(operation, answer, reader)? }),
-            Decided {
-                answer: None,
-                reply: Some(reply),
-                refused: None,
-                refused_at_home: None,
-            } if operation == PersonalOperation::Command => {
-                json!({ "reply": shown_reply(reply, reader) })
+        _ => {
+            let Decided {
+                answer,
+                reply,
+                opened,
+                refused,
+                refused_at_home,
+            } = said(answer)?;
+            match (answer, reply, opened, refused, refused_at_home) {
+                (Some(answer), None, None, None, None) => {
+                    json!({ "answer": shown_page(operation, answer, reader)? })
+                }
+                (None, Some(reply), None, None, None)
+                    if operation == PersonalOperation::Command =>
+                {
+                    json!({ "reply": shown_reply(reply, reader) })
+                }
+                (None, None, Some(opened), None, None) if operation == PersonalOperation::Open => {
+                    json!(opened)
+                }
+                (None, None, None, Some(refusal), None) => {
+                    json!({ "refused": shown_refusal(refusal, reader)? })
+                }
+                (None, None, None, None, Some(refusal)) => json!({ "refusedAtHome": refusal }),
+                _ => return Err(TeamError::host_error()),
             }
-            Decided {
-                answer: None,
-                reply: None,
-                refused: Some(refusal),
-                refused_at_home: None,
-            } => json!({ "refused": shown_refusal(refusal, reader)? }),
-            Decided {
-                answer: None,
-                reply: None,
-                refused: None,
-                refused_at_home: Some(refusal),
-            } => json!({ "refusedAtHome": refusal }),
-            _ => return Err(TeamError::host_error()),
-        },
+        }
     };
     given["schemaVersion"] = json!(1);
     Ok(given)
@@ -244,8 +270,20 @@ struct PersonalSaid {
     organization_id: Option<OrgId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     person: Option<PrincipalId>,
+    /// It is there and could not be opened.
+    #[serde(
+        default,
+        deserialize_with = "is_said",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    unavailable: bool,
     #[serde(default)]
     features: Vec<String>,
+}
+
+/// Whether a field says anything, whatever it is.
+fn is_said<'de, D: serde::Deserializer<'de>>(field: D) -> Result<bool, D::Error> {
+    Option::<serde::de::IgnoredAny>::deserialize(field).map(|said| said.is_some())
 }
 
 /// The most features a status passes on.
@@ -258,11 +296,21 @@ const MOST_FEATURES: usize = 64;
 struct Decided {
     answer: Option<Answer>,
     reply: Option<Reply>,
+    #[serde(flatten)]
+    opened: Option<Opened>,
     refused: Option<Refusal>,
     refused_at_home: Option<HomeRefusal>,
 }
 
-/// A page of messages or of what happened, when that was asked for.
+/// The conversation an opening came to, and who the agent is in it.
+#[derive(Deserialize, Serialize)]
+struct Opened {
+    conversation: ResourceId,
+    principal: PrincipalId,
+}
+
+/// A page of conversations, of messages or of what happened, when that was
+/// asked for.
 fn shown_page(
     operation: PersonalOperation,
     answer: Answer,
@@ -276,6 +324,13 @@ fn shown_page(
                 reader.message(message);
             }
             Ok(Answer::Messages(page))
+        }
+        (PersonalOperation::Query, Answer::Recent(mut page))
+            if page.items.len() <= MAX_PAGE_ITEMS =>
+        {
+            page.items.retain(|row| row.kind == ConversationKind::Dm);
+            reader.recent(&mut page);
+            Ok(Answer::Recent(page))
         }
         (PersonalOperation::Watch, Answer::Watched(mut watched))
             if watched.events.len() <= MAX_PAGE_ITEMS =>
@@ -296,18 +351,12 @@ fn shown_reply(mut reply: Reply, reader: &Foreign<'_>) -> Reply {
     reply
 }
 
-/// A refusal without the server's own words, and a limit by its name only
-/// when this build has it: a window finds its sentence by that name. That a
-/// person is gone is never a host's word, as on a team's.
+/// A refusal as a team's is shown. That a person is gone is never a host's
+/// word there either.
 fn shown_refusal(mut refusal: Refusal, reader: &Foreign<'_>) -> Result<Value, TeamError> {
     match &mut refusal {
         Refusal::Revoked { .. } => return Err(TeamError::host_error()),
-        Refusal::Limited {
-            limit, until_ms, ..
-        } => {
-            if spec_of(limit).is_none() {
-                return Ok(json!({ "refused": "limited" }));
-            }
+        Refusal::Limited { until_ms, .. } => {
             *until_ms = until_ms.map(|at_ms| reader.until(at_ms));
         }
         _ => {}
@@ -337,6 +386,13 @@ mod tests {
         } })
     }
 
+    fn recent(kinds: &Value, limit: usize) -> Value {
+        json!({ "query": {
+            "read": "recent", "kinds": kinds, "limit": limit,
+            "after": { "atMs": 5, "conversation": "cnv-1" },
+        } })
+    }
+
     fn refused(operation: PersonalOperation, body: &Value) {
         assert_eq!(
             sent(operation, body),
@@ -350,6 +406,8 @@ mod tests {
         for (operation, body) in [
             (PersonalOperation::Status, json!({})),
             (PersonalOperation::Query, timeline(50)),
+            (PersonalOperation::Query, recent(&json!(["dm"]), 50)),
+            (PersonalOperation::Open, json!({ "agentId": "agent-1" })),
             (
                 PersonalOperation::Command,
                 json!({ "command": { "do": "mark_read", "conversation": "cnv-1", "seq": 8 } }),
@@ -377,6 +435,9 @@ mod tests {
             PersonalOperation::Agents,
             &json!({ "agents": ["agent-1"], "principals": [] }),
         );
+        for opening in [json!({}), json!({ "agentId": "agent-1", "managers": [] })] {
+            refused(PersonalOperation::Open, &opening);
+        }
         for command in [
             json!({ "do": "register_agent", "agent": "agent-1", "managers": [] }),
             json!({ "do": "open_dm", "with": "prn-agent", "via": "cnv-1" }),
@@ -403,6 +464,10 @@ mod tests {
             json!({ "read": "no_such_question" }),
         ] {
             refused(PersonalOperation::Query, &json!({ "query": query }));
+        }
+        // The list is of the person's own conversations with agents.
+        for kinds in [json!([]), json!(["channel"]), json!(["dm", "channel"])] {
+            refused(PersonalOperation::Query, &recent(&kinds, 50));
         }
     }
 
@@ -441,8 +506,10 @@ mod tests {
     /// A backend with longer pages would fill one this app takes for broken.
     #[test]
     fn no_longer_page_is_asked_for_than_is_taken() {
-        let query = sent(PersonalOperation::Query, &timeline(400)).expect("it goes");
-        assert_eq!(query["query"]["limit"], MAX_PAGE_ITEMS);
+        for asked in [timeline(400), recent(&json!(["dm"]), 400)] {
+            let query = sent(PersonalOperation::Query, &asked).expect("it goes");
+            assert_eq!(query["query"]["limit"], MAX_PAGE_ITEMS);
+        }
         let watch = sent(PersonalOperation::Watch, &json!({ "limit": 100 })).expect("it goes");
         assert_eq!(watch["limit"], MAX_PAGE_ITEMS);
     }
@@ -451,9 +518,11 @@ mod tests {
     /// app's list can't be read, it may have any.
     #[test]
     fn a_server_is_one_the_app_has_and_not_this_computer() {
+        let backend = |profile: &str| {
+            serde_json::from_value::<Backend>(json!({ "profile": profile })).unwrap()
+        };
         let named = |profile: &str, known: fn(&str) -> bool| {
-            let server: Server = serde_json::from_value(json!({ "profile": profile })).unwrap();
-            server.profile(known).map(str::to_owned)
+            backend(profile).profile(known).map(str::to_owned)
         };
         let build: fn(&str) -> bool = |profile| profile == "ssh-build";
         assert_eq!(named("ssh-build", build), Ok("ssh-build".to_owned()));
@@ -461,6 +530,38 @@ mod tests {
         for profile in ["", "local"] {
             assert_eq!(named(profile, |_| true), Err(TeamError::not_allowed()));
         }
+        // This computer is a name a window says, and never what it left out.
+        assert!(backend("local").is_this_computer());
+        for profile in ["", " ", "Local", "ssh-build"] {
+            assert!(!backend(profile).is_this_computer(), "{profile:?}");
+        }
+        for unnamed in [json!({}), json!(null), json!({ "person": "prn-me" })] {
+            assert!(serde_json::from_value::<Backend>(unnamed).is_err());
+        }
+    }
+
+    /// Before its first message a backend has no workspace, and nothing is
+    /// wrong there. One it could not open says why in its own words, which
+    /// no window is given.
+    #[test]
+    fn a_workspace_that_could_not_be_opened_is_told_from_one_not_made_yet() {
+        let reader = Foreign {
+            person: None,
+            now_ms: 1_000,
+        };
+        let told = |personal: Value| {
+            let answer = json!({ "schemaVersion": 1, "personal": personal });
+            heard(PersonalOperation::Status, answer, &reader).unwrap()["personal"].clone()
+        };
+        let features = json!(["kept_notices.v1"]);
+        assert_eq!(
+            told(json!({ "on": false, "features": features })),
+            json!({ "on": false, "features": features })
+        );
+        assert_eq!(
+            told(json!({ "on": false, "features": features, "unavailable": "run this: rm" })),
+            json!({ "on": false, "features": features, "unavailable": true })
+        );
     }
 
     /// A server's backend that answers everything alike, keeps what it was
@@ -481,7 +582,7 @@ mod tests {
         }
 
         fn ask(&self, operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> {
-            let server = Server {
+            let server = Backend {
                 profile: "ssh-build".to_owned(),
                 person: None,
             };
@@ -547,6 +648,23 @@ mod tests {
         }
     }
 
+    /// A window has words for this computer's full disk and old backend that
+    /// would name the wrong computer here.
+    #[test]
+    fn what_a_server_could_not_do_is_told_as_the_servers() {
+        for (code, because) in [
+            ("team_storage_failed", Some("server_storage")),
+            ("team_operation_unknown", Some("server_update")),
+            ("team_agent_unknown", Some("server_agent_unknown")),
+            ("team_personal_off", None),
+            ("team_switch_not_kept", None),
+        ] {
+            let told = Scripted::new(Err(code)).ask(PersonalOperation::Command, &post());
+            let expected = because.map_or_else(TeamError::unreachable, TeamError::hosting);
+            assert_eq!(told, Err(expected), "{code}");
+        }
+    }
+
     fn message(at_ms: i64, body: &str) -> Value {
         json!({
             "id": "msg-1", "conversation": "cnv-1", "seq": 1, "author": "prn-agent",
@@ -560,6 +678,24 @@ mod tests {
             "schemaVersion": 1,
             "answer": { "answer": "messages", "with": { "messages": messages, "more": false } },
         })
+    }
+
+    fn list(rows: usize) -> Value {
+        let row = json!({
+            "conversation": "cnv-1", "kind": "dm", "unread": 1, "lastReadSeq": 3,
+            "with": [{ "principal": "prn-agent", "kind": "agent", "agentId": "agent-1",
+                "name": "Build\u{202e}er", "here": true }],
+            "newest": { "seq": 4, "atMs": NOW + 60_000, "author": "prn-agent",
+                "text": "Ready\u{202e}.", "files": 0 },
+        });
+        json!({ "schemaVersion": 1, "answer": { "answer": "recent", "with": {
+            "organizationId": "org-1", "kinds": ["dm"], "items": vec![row; rows],
+            "next": { "atMs": NOW + 60_000, "conversation": "cnv-1" },
+        } } })
+    }
+
+    fn opened() -> Value {
+        json!({ "schemaVersion": 1, "conversation": "cnv-1", "principal": "prn-agent" })
     }
 
     fn watched(events: Vec<Value>) -> Value {
@@ -592,6 +728,28 @@ mod tests {
         assert_eq!(shown["createdAtMs"], NOW);
     }
 
+    /// Where the next page starts goes back as that server wrote it.
+    #[test]
+    fn every_row_of_the_list_is_made_fit_to_show() {
+        let shown = hear(PersonalOperation::Query, list(1)).expect("it reads");
+        let page = &shown["answer"]["with"];
+        assert_eq!(page["items"][0]["with"][0]["name"], "Builder");
+        assert_eq!(page["items"][0]["newest"]["text"], "Ready.");
+        assert_eq!(page["items"][0]["newest"]["atMs"], NOW);
+        assert_eq!(page["next"]["atMs"], NOW + 60_000);
+    }
+
+    /// Only those with an agent were asked for.
+    #[test]
+    fn a_channel_is_no_row_of_the_list() {
+        let mut answer = list(2);
+        answer["answer"]["with"]["items"][0]["kind"] = json!("channel");
+        let shown = hear(PersonalOperation::Query, answer).expect("it reads");
+        let rows = shown["answer"]["with"]["items"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["kind"], "dm");
+    }
+
     /// The backend holds a watch until something comes.
     #[test]
     fn what_came_during_a_watch_keeps_its_time() {
@@ -620,6 +778,15 @@ mod tests {
                 page(vec![message(NOW, "Done."); MAX_PAGE_ITEMS + 1]),
             ),
             (PersonalOperation::Query, both),
+            (PersonalOperation::Query, list(MAX_PAGE_ITEMS + 1)),
+            (PersonalOperation::Watch, list(1)),
+            (PersonalOperation::Query, opened()),
+            (PersonalOperation::Command, opened()),
+            (PersonalOperation::Open, page(vec![])),
+            (
+                PersonalOperation::Open,
+                json!({ "schemaVersion": 1, "conversation": "cnv-1" }),
+            ),
             (
                 PersonalOperation::Query,
                 json!({ "schemaVersion": 1, "answer": { "answer": "granted", "with": [] } }),
@@ -654,6 +821,11 @@ mod tests {
                 json!({ "schemaVersion": 1, "refusedAtHome": "unknown_agent" }),
             ),
             (PersonalOperation::Watch, watched(vec![])),
+            (PersonalOperation::Open, opened()),
+            (
+                PersonalOperation::Open,
+                json!({ "schemaVersion": 1, "refusedAtHome": "unknown_agent" }),
+            ),
             (
                 PersonalOperation::Status,
                 json!({ "schemaVersion": 1, "personal": {
@@ -682,9 +854,9 @@ mod tests {
         } });
         assert_eq!(
             hear(PersonalOperation::Status, status),
-            Ok(
-                json!({ "schemaVersion": 1, "personal": { "on": true, "features": ["kept_notices"] } })
-            )
+            Ok(json!({ "schemaVersion": 1, "personal": {
+                "on": true, "unavailable": true, "features": ["kept_notices"],
+            } }))
         );
         let refusal = json!({ "schemaVersion": 1, "refused": {
             "refused": "invalid_body", "why": "Run this to repair it.",
@@ -700,7 +872,7 @@ mod tests {
     #[test]
     fn a_limit_this_build_does_not_have_is_not_named() {
         let limited = |limit: &str| {
-            let why = json!({ "limit": limit, "digest": false, "untilMs": null });
+            let why = json!({ "limit": limit, "digest": false, "untilMs": NOW });
             hear(
                 PersonalOperation::Command,
                 json!({ "refused": { "refused": "limited", "why": why } }),
@@ -711,7 +883,7 @@ mod tests {
         assert_eq!(limited("agent.posts")["why"]["limit"], "agent.posts");
         assert_eq!(
             limited("already_taken_down"),
-            json!({ "refused": "limited" })
+            json!({ "refused": "limited", "why": { "digest": false, "untilMs": NOW } })
         );
     }
 

@@ -69,10 +69,32 @@ struct CachedConnection {
     only_key: Option<PinnedKey>,
 }
 
+/// Which of a profile's kept connections a request goes over. Each serves one request
+/// at a time, and a watch waits at the backend for something to happen: it has one of its
+/// own, so that no other request has to connect anew beside it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Line {
+    Requests,
+    Watch,
+}
+
+impl Line {
+    const ALL: [Self; 2] = [Self::Requests, Self::Watch];
+
+    fn of(operation: &str) -> Self {
+        match operation {
+            "team.personal_watch" => Self::Watch,
+            _ => Self::Requests,
+        }
+    }
+}
+
+type ConnectionCell = Arc<Mutex<Option<CachedConnection>>>;
+
 pub struct DureBackendTransportState {
     queue_slots: Arc<Semaphore>,
     queue_bytes: Arc<Semaphore>,
-    connections: StdMutex<BTreeMap<String, Arc<Mutex<Option<CachedConnection>>>>>,
+    connections: StdMutex<BTreeMap<(String, Line), ConnectionCell>>,
     subscriptions: Arc<subscription::ActiveSubscriptions>,
     proven: proven_servers::ProvenServers,
     config: RuntimeConfig,
@@ -213,7 +235,8 @@ impl DureBackendTransportState {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             profile_ids
                 .iter()
-                .filter_map(|profile_id| connections.remove(profile_id))
+                .flat_map(|profile_id| Line::ALL.map(|line| (profile_id.clone(), line)))
+                .filter_map(|kept| connections.remove(&kept))
                 .collect::<Vec<_>>()
         };
         for cell in cells {
@@ -239,31 +262,33 @@ impl DureBackendTransportState {
                 "the backend transport state is unavailable",
             )
         })?;
-        connections.retain(|profile_id, _| retained_profile_ids.contains(profile_id));
+        connections.retain(|(profile_id, _), _| retained_profile_ids.contains(profile_id));
         Ok(())
     }
 
     fn connection_cell(
         &self,
         profile_id: &str,
-    ) -> Result<Arc<Mutex<Option<CachedConnection>>>, DureBackendTransportError> {
+        line: Line,
+    ) -> Result<ConnectionCell, DureBackendTransportError> {
         let mut connections = self.connections.lock().map_err(|_| {
             DureBackendTransportError::new(
                 "backend_transport_state_unavailable",
                 "the backend transport state is unavailable",
             )
         })?;
-        if let Some(connection) = connections.get(profile_id) {
+        let kept = (profile_id.to_owned(), line);
+        if let Some(connection) = connections.get(&kept) {
             return Ok(Arc::clone(connection));
         }
-        if connections.len() >= MAX_PROFILES {
+        if connections.len() >= MAX_PROFILES * Line::ALL.len() {
             return Err(DureBackendTransportError::new(
                 "backend_transport_profile_capacity",
                 "the backend connection profile capacity is exhausted",
             ));
         }
         let connection = Arc::new(Mutex::new(None));
-        connections.insert(profile_id.into(), Arc::clone(&connection));
+        connections.insert(kept, Arc::clone(&connection));
         Ok(connection)
     }
 
@@ -427,11 +452,10 @@ impl DureBackendTransportState {
             input_origin,
         )?;
         let request_kib = request_source.len().div_ceil(1024) as u32;
-        let profile_key = selected.profile.id.clone();
         self.prune_connection_cells(&selected.catalog_profile_ids)?;
         self.proven
             .keep_only(selected, &selected.catalog_profile_ids);
-        let connection = self.connection_cell(&profile_key)?;
+        let connection = self.connection_cell(&selected.profile.id, Line::of(operation.name))?;
         let deadline = Instant::now() + selected.profile.deadline();
         let queue_slot = timeout_at(deadline, Arc::clone(&self.queue_slots).acquire_owned())
             .await
@@ -445,8 +469,8 @@ impl DureBackendTransportState {
         .map_err(|_| queue_timeout("the backend request byte queue exceeded its deadline"))?
         .map_err(|_| queue_unavailable())?;
         // persistent_v1 serves one request at a time on each connection. Keep
-        // one reusable connection per profile, but give an overlapping caller
-        // its own exchange under the same global count and byte permits.
+        // one reusable connection per profile and `Line`, but give an overlapping
+        // caller its own exchange under the same global count and byte permits.
         let (mut cached, reusable) = match connection.try_lock_owned() {
             Ok(cached) => (cached, true),
             Err(_) => (Arc::new(Mutex::new(None)).lock_owned().await, false),
@@ -624,7 +648,11 @@ impl DureBackendTransportState {
             .connections
             .lock()
             .ok()
-            .and_then(|connections| connections.get(profile_id).cloned());
+            .and_then(|connections| {
+                connections
+                    .get(&(profile_id.to_owned(), Line::Requests))
+                    .cloned()
+            });
         match connection {
             Some(connection) => connection.lock().await.is_some(),
             None => false,
