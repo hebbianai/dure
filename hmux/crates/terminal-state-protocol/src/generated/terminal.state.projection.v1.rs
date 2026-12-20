@@ -140,7 +140,7 @@ pub struct ViewportIntent {
     /// consecutive deltas and acknowledges the highest applied value in a frame.
     #[prost(uint64, tag = "2")]
     pub intent_seq: u64,
-    #[prost(oneof = "viewport_intent::Intent", tags = "10, 11, 12, 13, 14, 15")]
+    #[prost(oneof = "viewport_intent::Intent", tags = "10, 11, 12, 13, 15")]
     pub intent: ::core::option::Option<viewport_intent::Intent>,
 }
 /// Nested message and enum types in `ViewportIntent`.

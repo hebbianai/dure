@@ -489,6 +489,42 @@ mod tests {
         );
     }
 
+    /// Field 14 once carried an intent and is reserved now. A peer that still
+    /// writes it gets an error, as for any field this build doesn't know.
+    #[test]
+    fn a_reserved_viewport_intent_field_is_refused() {
+        const FOLLOW_TAIL_FIELD: [u8; 2] = [(11 << 3) | 2, 0];
+        const RESERVED_FIELD: [u8; 2] = [(14 << 3) | 2, 0];
+        let mut bytes = crate::encode_record(
+            1,
+            &crate::TerminalStateRecord {
+                schema_minor: u32::from(crate::PROTOCOL_MINOR),
+                terminal_epoch: "terminal-a".into(),
+                through_output_seq: 3,
+                state_revision: 4,
+                body: Some(crate::terminal_state_record::Body::ViewportIntent(
+                    ViewportIntent {
+                        observed_projection_revision: 2,
+                        intent_seq: 1,
+                        intent: Some(viewport_intent::Intent::FollowTail(FollowTail {})),
+                    },
+                )),
+            },
+        )
+        .unwrap();
+        crate::decode_record(&bytes).unwrap();
+
+        let intent_field = bytes.len() - FOLLOW_TAIL_FIELD.len();
+        assert_eq!(bytes[intent_field..], FOLLOW_TAIL_FIELD);
+        bytes[intent_field..].copy_from_slice(&RESERVED_FIELD);
+        assert!(matches!(
+            crate::decode_record(&bytes),
+            Err(ProtocolError::InvalidRecord(
+                "typed viewport intent is required"
+            ))
+        ));
+    }
+
     fn find_intent(query: &str, step: FindStep) -> ViewportIntent {
         ViewportIntent {
             observed_projection_revision: 2,

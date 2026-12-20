@@ -167,7 +167,6 @@ impl WindowsTerminalSurface {
                 attention_response_input: self.attention_response_input,
                 draft_resolution_input: self.draft_resolution_input,
                 wheel: self.wheel,
-                default_colors: self.default_colors,
                 history_find: self.history_find,
                 base_protocol_minor: self.base_protocol_minor,
                 host_provider_id,
