@@ -3183,6 +3183,15 @@ describe("Chat Agents", () => {
     expect(formatRunsCommand(report)).toContain("The backend finds its provider running, so nothing was restarted.");
   });
 
+  it("waits for recover longer than the backend may take to answer it, whatever the saved profile says", async () => {
+    const f = chatFixture();
+    f.backend.profile = { ...f.backend.profile, deadlineMs: 10_000 };
+    await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    const [profile, request, options] = f.requestBackend.mock.calls[2];
+    expect(request.operation).toBe("agent_conversation.recover");
+    expect(Math.min(profile.deadlineMs, options?.deadlineMs ?? profile.deadlineMs)).toBe(185_000);
+  });
+
   it("recovers a Chat Agent on an SSH backend from here, without Hmux", async () => {
     const f = chatFixture();
     f.backend.profile = { id: "remote", transport: { kind: "ssh" } };
