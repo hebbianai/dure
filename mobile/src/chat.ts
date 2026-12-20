@@ -187,8 +187,7 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
   // The Host admits a prompt with no attention raised and after a failed
   // turn, never over a question, an approval, a gate or a dialog.
   if (!hostPromptTakesMessage(runtime.attention, runtime.programStatus)) return "attention";
-  // Work the ended turn left running is no turn: the agent is at its prompt,
-  // and the prompt starts the next turn.
+  // Work the ended turn left running is no turn: the prompt starts the next.
   return hostTurnRuns(runtime) ? "working" : "idle";
 }
 
@@ -247,9 +246,8 @@ export function promptAdmission(
  * The part of a runtime observation that should make the chat ask again.
  *
  * A completed turn is the issue's trigger; a turn starting is added because it
- * is when the prompt that started it shows. A turn that ends with background
- * work left raises no count, so the mark follows whether the turn runs
- * (`hostTurnRuns`), not the Host's activity. All are cheap: the computer
+ * is when the prompt that started it shows; a turn that leaves work raises no
+ * count, so the mark reads `hostTurnRuns`. All are cheap: the computer
  * answers `unchanged` from its cursor when nothing it reads moved. Progress
  * inside a turn does not count: where the computer can tell the chat that the
  * transcript grew, its watch asks then (`chatView.ts`).

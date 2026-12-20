@@ -41,12 +41,9 @@ export function useNativeAgentTranscriptPage({
 	/** Absent for an ended conversation whose record names no generation. */
 	terminalEpoch: string | undefined;
 	turnCompletedCount: string | undefined;
-	/** The agent's turn runs: the page shows it responding. */
 	working: boolean;
-	/** The Host says the provider works (its `activity`): its turn, or work
-	 * that turn left. The transcript can still grow then without a turn the
-	 * Host sees start: Claude Code runs a queued message as a turn of its own
-	 * with no start report, and that turn may end with work still left. */
+	/** The Host's `activity` is working, also for work a finished turn left:
+	 * a queued message can run as a turn the Host sees no start of. */
 	busy: boolean;
 	/** The surface is the shown one where it lives (a pane's visible tab). */
 	shown?: boolean;

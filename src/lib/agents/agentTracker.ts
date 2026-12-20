@@ -13,9 +13,6 @@ import { useStore } from "@/store";
  * exited (reload, adopting a dead session) and a newer epoch of a session the
  * store already holds as exited (reattach converging to the exit fact) are
  * baselines, the same rule agentAttentionWatch applies to its episodes.
- *
- * The agent works while its turn runs (`hostTurnRuns`), as the state model
- * reads it: a turn that ended with background work left waits.
  */
 export function installAgentTracker(): () => void {
 	return useStore.subscribe((state, previous) => {

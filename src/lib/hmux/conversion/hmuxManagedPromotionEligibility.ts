@@ -22,10 +22,8 @@ export interface HmuxManagedPromotionCandidate {
   readonly workspaceId?: string;
   readonly provider?: Provider | null;
   readonly displayState?: AgentDisplayState;
-  /** The Host says the provider works (its `activity`): a turn runs, or work
-   * a turn left runs or is scheduled (a shell, a subagent, a timed prompt).
-   * The display state reads the latter as waiting, and converting would stop
-   * that work with the provider. */
+  /** The Host's `activity` is working: also for work a finished turn left,
+   * which converting would stop with the provider. */
   readonly busy?: boolean;
   readonly cwd?: string;
 }

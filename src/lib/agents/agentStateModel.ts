@@ -44,17 +44,10 @@ export const PERSON_WAIT_EPISODES: ReadonlySet<AgentDisplayState> = new Set([
   "signedOut",
 ]);
 
-/** Whether the provider's own turn runs: the one rule for whether an agent
- * reads as working, wherever a person sees it (`hostActivityDisplayState`,
- * the composers, the phone's Chat), next to `dure ls`'s ACTIVITY
- * (`cli/lib/session-activity.mjs`). Background work it left running after
- * its turn ended keeps the Host busy, often for hours, but its turn is over:
- * the Host grants that state only from the report that ended the turn, drops
- * it when a turn starts, and admits a prompt over it as at an idle prompt,
- * whatever the program last reported. Checks that protect that work, such as
- * stopping, moving or updating the agent, read the Host's `activity` itself.
- * During a turn the prompt takes a message only by its provider's rule for
- * input while it works. */
+/** Whether the provider's turn runs: the one rule for whether an agent reads
+ * as working wherever a person sees it, as `dure ls` reads it
+ * (`cli/lib/session-activity.mjs`). Work a turn left keeps the Host's
+ * `activity` working, which checks that protect that work read instead. */
 export function hostTurnRuns(
   runtime: Pick<HmuxStateInput, "activity" | "backgroundWork">,
 ): boolean {
@@ -64,9 +57,7 @@ export function hostTurnRuns(
 /** What a Host projection's activity and attention stand for, apart from its
  * lifecycle. The state model and every session surface read it, so they never
  * disagree on what a wait is. A wait for a person outranks activity; the Host
- * raises one only beside `waiting`. The agent works while its turn runs
- * (`hostTurnRuns`): a turn that ended with background work left, which the
- * Host still reports as working, is over and waits, as `dure ls` reads it. */
+ * raises one only beside `waiting`; otherwise it works while `hostTurnRuns`. */
 export function hostActivityDisplayState(
   runtime: Pick<
     HmuxStateInput,
@@ -105,9 +96,8 @@ export interface HmuxStateInput {
   /** host 완료 카운터(u64 → 10진 문자열) — 증가가 곧 턴 완료 에피소드다.
    *  triple(활동/attention/lifecycle)이 그대로여도 완료를 잃지 않는다. */
   turnCompletedCount?: string;
-  /** Beside `working`: the provider's turn ended, and only background work
-   *  it started (child agents, shells, monitors, scheduled wakeups) runs or
-   *  is scheduled. Older Hosts omit it. */
+  /** Beside `working`: the turn ended, and only work it left (a shell, a
+   *  subagent, a scheduled prompt) runs or waits. Older Hosts omit it. */
   backgroundWork?: boolean;
   /** The gate the provider is stopped at, beside `input_required`. */
   startupGate?: AgentStartupGate;

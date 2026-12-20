@@ -112,13 +112,11 @@ pub fn shows(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) -> Shows 
 }
 
 /// Whether a turn started or ended between `before` and `now`: the time a
-/// row is dated by. A turn starts when it runs ([`turn_runs`]) and ends when
-/// the Host counts it or, raising no count, grants the background work it
-/// left: the Host grants that only from a turn's end, so a watch that missed
-/// the turn running still dates it. A first reading, or one of a new Host
-/// generation, is no turn: it began before anyone read it (`hostTurnMoved`).
-/// The caller passes readings in the Host's order, as the desktop keeps only
-/// a newer revision before it asks.
+/// row is dated by; a turn that leaves work raises no count, but only its end
+/// grants `background_work`. A first reading, or one of a new Host generation,
+/// is no turn: it began before anyone read it (`hostTurnMoved`). The caller
+/// passes readings in the Host's order, as the desktop keeps only a newer
+/// revision before it asks.
 #[must_use]
 pub fn turn_moved(before: Option<&Reading>, now: &Reading) -> bool {
     let Some(before) = before.filter(|before| before.terminal_epoch == now.terminal_epoch) else {
@@ -129,10 +127,7 @@ pub fn turn_moved(before: Option<&Reading>, now: &Reading) -> bool {
         || now.turn_completed_count > before.turn_completed_count
 }
 
-/// Whether the provider's own turn runs (`hostTurnRuns`): the Host reports
-/// working and not only for the background work an ended turn left. That
-/// work keeps the Host busy, but the turn is over and the agent waits, as
-/// `dure ls` reads it.
+/// Whether the provider's turn runs, not only work a finished turn left (`hostTurnRuns`).
 #[must_use]
 pub fn turn_runs(reading: &Reading) -> bool {
     reading.activity == AgentRuntimeActivity::Working && !reading.background_work
