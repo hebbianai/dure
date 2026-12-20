@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatComposer } from "@/components/agents/chat/ChatComposer";
+import { PaneChatComposer } from "@/test/paneChatComposer";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { t } from "@/lib/i18n";
@@ -99,7 +99,7 @@ afterEach(() => cleanup());
 describe("ChatComposer slash commands", () => {
 	it("lists Dure's and the provider's commands when the draft starts with /", () => {
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={claudeSession()}
 				disabled={false}
 				launch={launch}
@@ -127,7 +127,7 @@ describe("ChatComposer slash commands", () => {
 
 	it("runs a provider command through the provider as its own input", async () => {
 		const value = claudeSession();
-		render(<ChatComposer session={value} disabled={false} launch={launch} />);
+		render(<PaneChatComposer session={value} disabled={false} launch={launch} />);
 		type("/comp");
 		// A command with arguments completes first, then runs.
 		await press("Enter");
@@ -143,7 +143,7 @@ describe("ChatComposer slash commands", () => {
 
 	it("opens the model picker for /model instead of sending it", async () => {
 		const value = claudeSession();
-		render(<ChatComposer session={value} disabled={false} launch={launch} />);
+		render(<PaneChatComposer session={value} disabled={false} launch={launch} />);
 		const input = composer();
 		type("/model");
 		await press("Enter");
@@ -161,7 +161,7 @@ describe("ChatComposer slash commands", () => {
 		const value = claudeSession();
 		const onNewConversation = vi.fn();
 		render(
-			<ChatComposer
+			<PaneChatComposer
 				session={value}
 				disabled={false}
 				launch={launch}
@@ -176,7 +176,7 @@ describe("ChatComposer slash commands", () => {
 
 	it("keeps an unknown command in the draft with an inline reason", async () => {
 		const value = claudeSession();
-		render(<ChatComposer session={value} disabled={false} launch={launch} />);
+		render(<PaneChatComposer session={value} disabled={false} launch={launch} />);
 		type("/nope");
 		await press("Enter");
 		expect(value.send).not.toHaveBeenCalled();
@@ -200,7 +200,7 @@ describe("ChatComposer slash commands", () => {
 			clientMessageId: "message-1",
 			startedAtMs: 1,
 		} as AgentChatSessionView["activeTurn"];
-		render(<ChatComposer session={value} disabled={false} launch={launch} />);
+		render(<PaneChatComposer session={value} disabled={false} launch={launch} />);
 		type("/review");
 		await press("Escape");
 		expect(screen.queryByRole("listbox", { name: t("agents.chat.commandsLabel") })).toBeNull();

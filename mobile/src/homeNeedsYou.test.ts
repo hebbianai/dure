@@ -663,7 +663,7 @@ describe("the Needs you section on home", () => {
 			for (const hidden of ["\u0000", "\u00a0", "\u2060", "\u200b"])
 				expect(ask("server-signed-out")).not.toContain(hidden);
 			const kept = (id: string) =>
-				[...document.querySelectorAll(`[data-needs-you="${id}"] .needs-you__whole`)].map(
+				[...document.querySelectorAll(`[data-needs-you="${id}"] .text-whole`)].map(
 					(node) => node.textContent,
 				);
 			expect(kept("server-signed-out")).toEqual([whole]);

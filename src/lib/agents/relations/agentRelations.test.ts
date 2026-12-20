@@ -103,6 +103,38 @@ describe("buildAgentRelations", () => {
 		expect(relations.managersOf("self")).toEqual([]);
 		expect(relations.managersOf("orphan")).toEqual([]);
 		expect(relations.managedBy("plain")).toEqual([]);
+		expect(relations.unlistedManagers).toEqual(["gone"]);
+	});
+
+	it("names each manager outside the nodes that a node would stand under", () => {
+		const relations = buildAgentRelations(
+			["lead", "w1", "w2", "w3", "w4", "w5", "w6"],
+			[
+				edge("w1", "area-lead", "run_parent_agent"),
+				edge("w2", "area-lead", "run_parent_recorded"),
+				// A person's choice that is a node is shown above it.
+				edge("w3", "lead", "person_chosen"),
+				edge("w3", "old-lead", "run_parent_agent"),
+				// A shell that is gone can't be listed.
+				edge("w4", "shell-gone", "run_parent_shell"),
+				// A person put it at the top level.
+				edge("w5", "other-lead", "run_parent_agent"),
+				// The fact it is shown by ranks below the one outside.
+				edge("w6", "lead", "run_parent_session"),
+				edge("w6", "chat-lead", "run_parent_agent"),
+				// Nothing outside the nodes is climbed.
+				edge("area-lead", "top-lead", "run_parent_agent"),
+			],
+			["w5"],
+		);
+		expect(relations.unlistedManagers).toEqual(["area-lead", "chat-lead"]);
+		expect(relations.roots).toEqual(["lead", "w1", "w2", "w4", "w5"]);
+		expect(relations.managedBy("lead")).toEqual(["w3", "w6"]);
+	});
+
+	it("names no manager when every fact is usable", () => {
+		const relations = buildAgentRelations(["lead", "worker"], [edge("worker", "lead")]);
+		expect(relations.unlistedManagers).toEqual([]);
 	});
 
 	it("shows the highest-priority fact and keeps every other manager", () => {

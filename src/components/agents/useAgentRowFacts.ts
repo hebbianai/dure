@@ -36,6 +36,7 @@ import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
 import { agentRowPrompt } from "@/lib/spaces/unopenedAgentPresentation";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
 /** What the list knows about the row's place in it. */
 export type AgentRowPlacement = Pick<
@@ -109,12 +110,35 @@ export function useAgentAccountName(
 	);
 }
 
+/** The server `agent` runs on, by its SSH Host's name, as in Spaces, or by its
+ * backend profile's. */
+function serverName(
+	state: ReturnType<typeof useStore.getState>,
+	agent: Agent,
+): string {
+	const project = projectIndexFor(state.projects).byId.get(agent.projectId);
+	const profileId = agentManagerBackendProfileId(agent);
+	return (
+		state.sshHosts.find((host) => host.id === project?.sshHostId)?.name ??
+		(profileId === "local" ? undefined : profileId) ??
+		t("common.remote")
+	);
+}
+
+/** The name of the server `agentId` runs on, for a list of that server's
+ * agents. */
+export function useAgentServerName(agentId: string): string | undefined {
+	return useStore((state) => {
+		const agent = agentIndexOf(state.agents).get(agentId);
+		return agent && serverName(state, agent);
+	});
+}
+
 /** Where `agentId` runs, in words: "on build-box", and that its backend can't
  * be reached while its status says so. An agent listed under another says it
  * when it runs on a remote backend other than that one's (#1799), and one
  * listed by itself when its repository has copies on several computers and it
- * is not on this one (#2823). The server goes by its SSH Host's name, as in
- * Spaces, or by its backend profile's. */
+ * is not on this one (#2823). */
 function useRunsElsewhere(
 	agentId: string,
 	below: string | undefined,
@@ -147,10 +171,7 @@ function useRunsElsewhere(
 			}
 			return {
 				profileId,
-				location:
-					state.sshHosts.find((host) => host.id === hostId)?.name ??
-					profileId ??
-					t("common.remote"),
+				location: serverName(state, agent),
 			};
 		}),
 	);

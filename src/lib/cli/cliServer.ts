@@ -90,7 +90,6 @@ import { dispatchCliExternalWorkspaceRequest } from "@/lib/cli/cliExternalWorksp
 import { openExternalWorkspaceForPane } from "@/lib/workspace/externalWorkspace";
 import { dispatchCliWorktreePresentation } from "@/lib/cli/cliWorktreePresentation";
 import { dispatchCliUnopenedAgentVisibility } from "@/lib/cli/cliUnopenedAgentVisibility";
-import { dispatchCliAgentManagerChoice } from "@/lib/cli/cliAgentManagerChoice";
 import { openLocalFilePane } from "@/lib/files/localFilePane";
 import { presentLocalFile } from "@/lib/files/localFilePresentation";
 import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
@@ -159,12 +158,6 @@ export async function startCliServer(
         isMainWindow: () => getCurrentWebviewWindow().label === "main",
       })) return;
       if (await dispatchCliWorktreePresentation(e.payload, {
-        claim: claimCliRequest,
-        complete: completeCliRequest,
-        isMainWindow: () => getCurrentWebviewWindow().label === "main",
-        flush: () => durableAppStorage.flush(),
-      })) return;
-      if (await dispatchCliAgentManagerChoice(e.payload, {
         claim: claimCliRequest,
         complete: completeCliRequest,
         isMainWindow: () => getCurrentWebviewWindow().label === "main",

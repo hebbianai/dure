@@ -17,7 +17,6 @@ export async function runSpacesPaneMoveAction(
       source: source.panels.map(({ id }) => id).sort(),
       target: target.panels.map(({ id }) => id).sort(),
       sessionId,
-      gitStatus: state.gitStatuses[panelId.slice("agent:".length)],
     };
   }, action);
   const source = page.locator(`[data-space-key="${panelId}"]`);
@@ -62,7 +61,6 @@ export async function runSpacesPaneMoveAction(
         equal(target?.panels.map(({ id }) => id).sort(), expectedTarget) &&
         equal(ids(state.layouts[fromDesktopId]), expectedSource) &&
         equal(ids(state.layouts[toDesktopId]), expectedTarget) &&
-        equal(state.gitStatuses[panelId.slice("agent:".length)], before.gitStatus) &&
         state.agents.find(({ id }) => `agent:${id}` === panelId)?.sessionId === before.sessionId
       );
     }, { panelId, fromDesktopId, toDesktopId, before }, { timeout: 5_000 });

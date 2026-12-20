@@ -5,6 +5,9 @@
 // the client's rule. It announces each choice to every client, so a choice
 // made while the app was closed, or from the CLI while it is open, reaches the
 // Work view.
+//
+// Which of this computer's agents a server's agent is under, only this
+// computer's backend knows (#2823), so it is asked with the server's profile.
 import { parseAgentRunParentV1 } from "@/lib/agents/agentRunParent";
 import {
 	type AgentManagerChoiceV1,
@@ -16,10 +19,10 @@ import {
 	type DureAgentChangeEventV1,
 	subscribeDureAgentChanges,
 } from "@/lib/ipc/dureAgentChanges";
-import { readAgentRunParents } from "@/lib/ipc/dureAgentRunParents";
 import {
 	createDureBackendRequester,
 	type DureBackendInvoke,
+	type DureBackendOperation,
 	DureBackendRequestError,
 	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
@@ -30,23 +33,61 @@ import type {
 import { asRecord, hasOnlyKeys } from "@/lib/payloadGuards";
 
 const CAPABILITY = "agent_manager.v1";
+/** Naming the server whose Agents a request is about. */
+const SERVERS_CAPABILITY = "agent_manager.servers.v1";
+/** The older read, of Run parents alone. */
+const RUN_PARENTS_CAPABILITY = "agent_spawn.parents.v1";
+/** The profile of this computer's backend. */
+const LOCAL = "local";
 /** The most Agents one request names; the backend refuses more. */
 export const AGENT_MANAGER_BATCH = 128;
 
-/** The backend predates manager links: it records no choice, and moving an
- * agent there needs an update. */
+/** The backend predates what it was asked: manager links, links across
+ * computers, or even Run parents. Asking it again until it is replaced only
+ * fails the same way, and moving an agent there needs an update. */
 export function agentManagerUnsupported(error: unknown): boolean {
-	return dureBackendCapabilityMissing(error, CAPABILITY);
+	return [CAPABILITY, SERVERS_CAPABILITY, RUN_PARENTS_CAPABILITY].some(
+		(capability) => dureBackendCapabilityMissing(error, capability),
+	);
 }
 
 /** One answer: each Agent's facts keyed by Agent id, and the Agents whose
- * facts the backend could not read now. An Agent in neither has none.
- * `choices` is false for a backend that predates manager links, which
- * reports only Run parents. */
+ * facts the backend could not read now. It says nothing of one in neither. */
 export interface AgentManagerLinksReadV1 {
 	readonly links: ReadonlyMap<string, AgentManagerLinkV1>;
 	readonly unread: ReadonlySet<string>;
-	readonly choices: boolean;
+}
+
+/** Whom to ask about Agents: the backend that runs them, or this computer's
+ * about those of the server `serverProfileId` reaches. */
+export interface AgentManagerSource {
+	readonly profileId: string;
+	readonly serverProfileId?: string;
+}
+
+/** What this computer's backend knows of the Agents that server runs. */
+export function agentManagerSourceHere(
+	serverProfileId: string,
+): AgentManagerSource {
+	return { profileId: LOCAL, serverProfileId };
+}
+
+/** Every backend that holds facts of the Agents `profileId` runs. */
+export function agentManagerSources(profileId: string): AgentManagerSource[] {
+	return profileId === LOCAL
+		? [{ profileId }]
+		: [{ profileId }, agentManagerSourceHere(profileId)];
+}
+
+function requestBody(
+	{ serverProfileId }: AgentManagerSource,
+	agentIds: readonly string[],
+) {
+	return {
+		schemaVersion: 1,
+		...(serverProfileId ? { profileId: serverProfileId } : {}),
+		agentIds: [...agentIds],
+	};
 }
 
 function requester(profileId: string, invokeCommand?: DureBackendInvoke) {
@@ -73,54 +114,51 @@ function invalidResponse(): DureBackendRequestError {
 /** Each of these Agents' manager facts, as this backend reads them now. A
  * backend that predates manager links answers with its Run parents. */
 export async function readAgentManagerLinks(
-	profileId: string,
+	source: AgentManagerSource,
 	agentIds: readonly string[],
 	invokeCommand?: DureBackendInvoke,
 ): Promise<AgentManagerLinksReadV1> {
-	let result: unknown;
+	const read = async (operation: DureBackendOperation, entries: string) => {
+		const { result } = await requester(source.profileId, invokeCommand)(
+			operation,
+			requestBody(source, agentIds),
+			{ kind: "complete_selected_snapshot" },
+		);
+		const links = parseLinks(result, entries, new Set(agentIds));
+		if (!links) throw invalidResponse();
+		return links;
+	};
 	try {
-		result = (
-			await requester(profileId, invokeCommand)(
-				"agent_manager.links",
-				{ schemaVersion: 1, agentIds: [...agentIds] },
-				{ kind: "complete_selected_snapshot" },
-			)
-		).result;
+		const { links, unread } = await read("agent_manager.links", "links");
+		// It keeps the choices, so that an Agent has none is an answer too.
+		const facts = agentIds
+			.filter((agentId) => !unread.has(agentId))
+			.map((id) => [id, { managerChoice: null, ...links.get(id) }] as const);
+		return { links: new Map(facts), unread };
 	} catch (error) {
-		if (!agentManagerUnsupported(error)) throw error;
-		const read = await readAgentRunParents(profileId, agentIds, invokeCommand);
-		return {
-			links: new Map(
-				[...read.parents].map(([agentId, runParent]) => [
-					agentId,
-					{ runParent },
-				]),
-			),
-			unread: read.unread,
-			choices: false,
-		};
+		if (source.serverProfileId || !agentManagerUnsupported(error)) throw error;
+		return read("agent_spawn.parents", "runParents");
 	}
-	const read = parseLinks(result, new Set(agentIds));
-	if (!read) throw invalidResponse();
-	return read;
 }
 
 /** Exactly one answer per requested Agent at most, each with a fact; anything
  * else is not this read's answer. */
 function parseLinks(
 	value: unknown,
+	entries: string,
 	requested: ReadonlySet<string>,
 ): AgentManagerLinksReadV1 | undefined {
 	const result = asRecord(value);
+	const answers = result?.[entries];
 	if (
 		result?.schemaVersion !== 1 ||
-		!Array.isArray(result.links) ||
+		!Array.isArray(answers) ||
 		!Array.isArray(result.unread)
 	) {
 		return undefined;
 	}
 	const links = new Map<string, AgentManagerLinkV1>();
-	for (const entry of result.links) {
+	for (const entry of answers) {
 		const item = asRecord(entry);
 		const agentId = item?.agentId;
 		if (
@@ -164,21 +202,55 @@ function parseLinks(
 		}
 		unread.add(agentId);
 	}
-	return { links, unread, choices: true };
+	return { links, unread };
 }
 
-/** Records where a person put these Agents, all on this backend, in one
- * change. Resolves once the backend confirmed every one of them; a refused
- * choice rejects with the backend's code and changes nothing. */
+/** Back where an Agent was before a person moved it. */
+const LET_GO: AgentManagerChoiceV1 = { runParent: true };
+
+/** Records where a person put these Agents, which `profileId` runs: with
+ * `managerHere`, under an agent of this computer that a server they run on
+ * knows nothing of, so this computer's backend keeps it; otherwise on the
+ * backend that runs them, and then no agent of this computer has them. Under
+ * another of its agents, the server is asked first, as it can refuse. Out from
+ * under any, this computer lets go first, so that a server that is away or too
+ * old doesn't keep an Agent here. Resolves once every Agent is confirmed; a
+ * refused choice rejects with the backend's code. */
 export async function chooseAgentManager(
 	profileId: string,
 	agentIds: readonly string[],
 	managerChoice: AgentManagerChoiceV1,
+	managerHere = false,
 	invokeCommand?: DureBackendInvoke,
 ): Promise<void> {
-	const { result } = await requester(profileId, invokeCommand)(
+	const own = { source: { profileId }, choice: managerChoice };
+	const here = {
+		source: agentManagerSourceHere(profileId),
+		choice: managerHere ? managerChoice : LET_GO,
+	};
+	const both = "agentId" in managerChoice ? [own, here] : [here, own];
+	const steps = managerHere ? [here] : profileId === LOCAL ? [own] : both;
+	for (const { source, choice } of steps) {
+		try {
+			await recordChoice(source, agentIds, choice, invokeCommand);
+		} catch (error) {
+			// A backend that predates the record has none to let go of.
+			if (!("runParent" in choice && agentManagerUnsupported(error))) {
+				throw error;
+			}
+		}
+	}
+}
+
+async function recordChoice(
+	source: AgentManagerSource,
+	agentIds: readonly string[],
+	managerChoice: AgentManagerChoiceV1,
+	invokeCommand?: DureBackendInvoke,
+): Promise<void> {
+	const { result } = await requester(source.profileId, invokeCommand)(
 		"agent_manager.choose",
-		{ schemaVersion: 1, agentIds: [...agentIds], managerChoice },
+		{ ...requestBody(source, agentIds), managerChoice },
 	);
 	const receipt = asRecord(result);
 	const agents = receipt?.agents;
