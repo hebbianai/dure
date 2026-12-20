@@ -132,6 +132,7 @@
     "test:hmux-managed-claude-hook": "sh scripts/qa/managed-claude-hook-smoke.sh",
     "test:hmux-claude-hook-identity": "python3 scripts/qa/managed-claude-hook-identity-test.py",
     "test:codex-permission-settings": "node scripts/qa/codex-permission-settings.mjs",
+    "test:codex-turn-settings": "node scripts/qa/codex-turn-settings.mjs",
     "test:hmux-claude-approval-dialogs": "python3 scripts/qa/claude-approval-dialogs.py",
     "test:hmux-claude-account-move": "node scripts/run-hmux-tests.mjs -- node scripts/qa/claude-account-move-smoke.mjs",
     "test:account-switch-acceptance": "node scripts/qa/account-switch-acceptance.mjs",
