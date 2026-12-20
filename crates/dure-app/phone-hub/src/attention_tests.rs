@@ -71,6 +71,7 @@ fn waiting(id: Option<&str>) -> Reading {
         attention_id: id.map(str::to_string),
         startup_gate: None,
         turn_completed_count: 0,
+        background_work: false,
         input_reason: None,
         held_prompts: None,
     }

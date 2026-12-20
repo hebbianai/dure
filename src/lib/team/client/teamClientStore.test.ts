@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
-import type { TeamAnswer, TeamChecked, TeamQuery, TeamRefused, TeamWatched } from "@/lib/team/client/contract";
+import type { TeamAnswer, TeamChecked, TeamQuery, TeamRefused, TeamUnsentChange, TeamWatched } from "@/lib/team/client/contract";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { PageVisibility } from "@/lib/team/client/readMarks";
@@ -263,6 +263,22 @@ describe("the team client store over a fake host", () => {
 		expect(told).toEqual([{ organization: "org-studio", conversation: "cnv-design", seq: 4 }]);
 		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 0, mentions: 0 });
 		stop();
+	});
+
+	it("keeps a place another store read over news and a list read that come after it (#2970)", async () => {
+		const { host, store, held } = await started({ readMarkMs: 0 });
+		await store.show("org-studio", "cnv-design");
+		const command = vi.spyOn(host.client, "command");
+		// The other store had the message first: this one hears the place
+		// before the message itself.
+		store.heardReadMark({ organization: "org-studio", conversation: "cnv-design", seq: 3 });
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "one", mentions: [], clientId: "o" });
+		await vi.waitFor(() => expect(held()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3));
+		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 0, lastReadSeq: 3 });
+		// The host was not told yet when the list is read again.
+		await store.refresh("org-studio");
+		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 0, lastReadSeq: 3 });
+		expect(marksSent(command)).toEqual([]);
 	});
 
 	it("reads who is in a workspace again when asked, once for asks that come together", async () => {
@@ -1190,6 +1206,35 @@ describe("a store that comes after another", () => {
 		expect(held().map(({ workspace }) => workspace.name)).toEqual(names);
 		expect(words()).toEqual([long]);
 		next.stop();
+	});
+});
+
+describe("the changes a client still keeps", () => {
+	it("are followed while the workspace is watched", async () => {
+		const host = createFakeTeamHost(seed());
+		const change = { conversation: "cnv-design", change: "post" as const, message: "c-kept", body: "B, please." };
+		let kept: readonly TeamUnsentChange[] = [change];
+		const listeners = new Set<() => void>();
+		const client: TeamClient = {
+			...host.client,
+			unsent: async () => kept,
+			onUnsent: (organization, listener) => {
+				if (organization !== "org-studio") return () => {};
+				listeners.add(listener);
+				return () => listeners.delete(listener);
+			},
+		};
+		const store = createTeamClientStore(client, { visibility: windowShown().visibility });
+		await store.start();
+		const held = () => store.getState().workspaces.get("org-studio");
+		await vi.waitFor(() => expect(held()?.unsent).toEqual([change]));
+		kept = [{ ...change, notSent: { reason: "not_confirmed" } }];
+		for (const listener of listeners) listener();
+		await vi.waitFor(() => expect(held()?.refused).toMatchObject([{ message: "c-kept", notice: { reason: "not_confirmed" } }]));
+		expect(held()?.unsent).toEqual([]);
+		expect(listeners.size).toBe(1);
+		store.stop();
+		expect(listeners.size).toBe(0);
 	});
 });
 

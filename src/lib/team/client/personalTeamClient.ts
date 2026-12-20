@@ -109,12 +109,13 @@ export async function reached<T>(
 }
 
 /** The core's command, without what only the view uses: the message it
- * shows by its author, and the thread it shows it in. */
+ * shows by its author, the thread it shows it in, and what a file is beyond
+ * its id. */
 function hostCommand(command: TeamCommand): unknown {
 	switch (command.do) {
 		case "post": {
-			const { target: _target, ...document } = command;
-			return document;
+			const { target: _target, attachments, ...document } = command;
+			return attachments?.length ? { ...document, attachments: attachments.map(({ id }) => id) } : document;
 		}
 		case "edit":
 		case "delete": {
@@ -342,6 +343,10 @@ export function createPersonalTeamClient(
 		unsent: async (asked) => (here(asked) ? (posts?.unsent() ?? []) : ELSEWHERE),
 		tryAgain: async (asked, message) => (here(asked) ? (posts?.tryAgain(message) ?? null) : ELSEWHERE),
 		tryAllAgain: async (asked, except) => (here(asked) && posts ? posts.tryAllAgain(except) : NOT_HERE),
+		letGo: async (asked, message) => {
+			if (here(asked)) posts?.letGo(message);
+		},
+		onUnsent: (asked, listener) => (here(asked) && options.kept?.onChange(listener)) || (() => {}),
 		takeDown: async () => NOT_HERE,
 	};
 }

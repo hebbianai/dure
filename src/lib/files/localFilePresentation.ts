@@ -6,6 +6,7 @@ import {
 	presenterAgentIdForSession,
 	storeFilePresentation,
 } from "@/lib/files/filePresentation";
+import type { FileRevealPosition } from "@/lib/files/fileReveal";
 import { emitWhenReady } from "@/lib/platform/tauriBridge";
 import {
 	FILE_PRESENTATION_WINDOW_LABEL,
@@ -24,16 +25,16 @@ let presenting: Promise<unknown> = Promise.resolve();
  * The receipt confirms the window, not that the file could be read; read
  * errors show in the viewer as they do in a pane.
  */
-export function presentLocalFile(path: string, presenterSessionId?: string) {
+export function presentLocalFile(path: string, presenterSessionId?: string, reveal?: FileRevealPosition) {
 	const run = presenting.then(
-		() => present(path, presenterSessionId),
-		() => present(path, presenterSessionId),
+		() => present(path, presenterSessionId, reveal),
+		() => present(path, presenterSessionId, reveal),
 	);
 	presenting = run.catch(() => undefined);
 	return run;
 }
 
-async function present(path: string, presenterSessionId: string | undefined) {
+async function present(path: string, presenterSessionId?: string, reveal?: FileRevealPosition) {
 	const { agents } = useStore.getState();
 	const presenterAgentId = presenterAgentIdForSession(
 		agents,
@@ -44,6 +45,7 @@ async function present(path: string, presenterSessionId: string | undefined) {
 		id: crypto.randomUUID(),
 		file: { source: "local", path: localFilePanePath(path, { absolute: true }) },
 		...(presenter ? { presenterAgentId: presenter.id } : {}),
+		...(reveal ? { reveal } : {}),
 	};
 	storeFilePresentation(presentation);
 	// The stored record covers a window that misses this announcement.
