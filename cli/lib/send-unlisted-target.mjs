@@ -4,7 +4,7 @@ import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { sendChatInput } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
-import { toClientCommand } from "./client-outbox-send.mjs";
+import { toClientRoutes } from "./client-outbox-send.mjs";
 import { listedChatConversation, qualifiedAgentName } from "./client-registry.mjs";
 import {
   agentRuntimeChatBinding, agentRuntimeSourceUnavailableReason, agentRuntimeTerminalSession, agentRuntimeWakeTarget,
@@ -82,12 +82,13 @@ async function namedAgent(target, scope, environment, retry) {
     observation };
 }
 
-/** What `notFound` says of `target`, and the send that reaches it when it is
- * an agent on a computer that uses this backend, which the backend cannot
- * know. A Session bound to an Agent here (`agentId`) is on no computer. */
+/** What `notFound` says of `target`, and the sends that reach it when it is
+ * an agent on a computer that uses this backend or on another backend that
+ * computer uses, which this backend cannot know. A Session bound to an Agent
+ * here (`agentId`) is on neither. */
 function notAgent({ message, agentId }, target, scope) {
-  const command = agentId === target ? toClientCommand(target, scope) : null;
-  return command ? `${message} If it runs on a computer that uses this backend, use ${command} instead.` : message;
+  const routes = agentId === target ? toClientRoutes(target, scope) : null;
+  return routes ? `${message} ${routes}` : message;
 }
 
 /** The Agent whose Chat runtime runs in Session `target`, or null. A Session
