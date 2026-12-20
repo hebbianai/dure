@@ -600,6 +600,20 @@ async fn advance_locked(
         let after_failed_target = matches!(current, AgentRuntimeObservedV1::Transitioning { .. });
         let owns_runtime = match current {
             AgentRuntimeObservedV1::Stable { selection, .. } => {
+                // A pick the Chat took from its next turn kept the runtime a
+                // wait for the reset holds (#2718).
+                let selection = if record.target().is_none() {
+                    state
+                        .store
+                        .agent_runtime_selection_before_in_place(
+                            &selection,
+                            record.source_selection_revision(),
+                        )
+                        .await
+                        .map_err(|_| "agent_recovery_store_failed")?
+                } else {
+                    *selection
+                };
                 (selection.revision == record.source_selection_revision()
                     && selection.interaction_profile == record.source_interaction_profile()
                     && &selection.execution_profile == record.source_execution_profile())

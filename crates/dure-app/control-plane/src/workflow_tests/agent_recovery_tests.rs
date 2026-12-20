@@ -61,6 +61,9 @@ struct RecoveryRuntime {
     fail: bool,
     /// Accounts whose target start is refused, with the refusal.
     refusals: StdMutex<Vec<(String, StructuredProviderRuntimeErrorV1)>>,
+    /// Every pick of model and effort the live runtime took from its next
+    /// turn, as a Codex Chat takes one (#2718).
+    taken: StdMutex<Vec<crate::provider_turn_settings::ProviderTurnSettings>>,
 }
 
 impl RecoveryRuntime {
@@ -163,6 +166,20 @@ impl StructuredProviderRuntime for RecoveryRuntime {
         _: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, ()> {
         Box::pin(async { Ok(()) })
+    }
+    fn takes_turn_settings<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async { Ok(true) })
+    }
+    fn take_turn_settings<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+        settings: &'a crate::provider_turn_settings::ProviderTurnSettings,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        self.taken.lock().unwrap().push(settings.clone());
+        Box::pin(async { Ok(true) })
     }
 }
 
@@ -319,6 +336,7 @@ async fn recovery_pool_fixture_on(
         opens: AtomicUsize::new(0),
         fail,
         refusals: StdMutex::default(),
+        taken: StdMutex::default(),
     });
     for account in credential_unavailable {
         runtime.refuse(
@@ -1865,6 +1883,123 @@ async fn the_continuation_worker_resends_once_on_the_same_account_after_the_rese
     assert_eq!(inputs[0].runtime, source.runtime, "no account switch");
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+}
+
+/// A Chat waiting for its limit's reset that takes a pick of its model and
+/// effort from its next turn keeps waiting, and at the reset goes on, on the
+/// same runtime, with the pick (#2718). The stored attempt still names the
+/// selection it failed at: the in-place change leads from it to the pick.
+#[tokio::test]
+async fn a_pick_taken_in_place_keeps_the_wait_for_the_reset_and_goes_on_with_it() {
+    let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset_at_ms)).await;
+    let source = state
+        .store
+        .agent_interaction_for_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let hold = crate::agent_recovery::advance(&state, &agent_id).await;
+    let Ok(crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(resume_at_ms)) = hold else {
+        panic!("expected a wait for the reset: {hold:?}");
+    };
+
+    let picked = agent_runtime_transition_apply::apply(
+        &state,
+        "pick-during-the-wait",
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            expected_source_revision: Some(1),
+            expected_operation_id: None,
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: false,
+            share_conversations: false,
+            target_execution_profile: None,
+            target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5.4").unwrap()),
+                effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse("high").unwrap()),
+                permission_mode: None,
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    let picked = serde_json::to_value(picked).unwrap();
+    assert_eq!(picked["selectionRevision"], 2, "{picked}");
+    {
+        let taken = runtime.taken.lock().unwrap();
+        assert_eq!(taken.len(), 1, "the runtime took the pick in place");
+        assert_eq!(
+            taken[0].model.as_ref().map(|model| model.as_str()),
+            Some("gpt-5.4")
+        );
+        assert_eq!(
+            taken[0].effort.as_ref().map(|effort| effort.as_str()),
+            Some("high")
+        );
+    }
+
+    assert_eq!(
+        crate::agent_recovery::advance(&state, &agent_id).await,
+        Ok(crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(
+            resume_at_ms
+        )),
+        "the pick leaves the wait alone"
+    );
+    let record = recovery_record(&state, &agent_id).await;
+    assert_eq!(record.stopped, None);
+    assert_eq!(
+        record.source_selection_revision, 1,
+        "the stored attempt is not rewritten"
+    );
+    assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+
+    // The reset comes: the wait's end moves behind the clock, as time would.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE agent_recoveries SET record_json = \
+         json_set(record_json, '$.resumeAtMs', ?1) WHERE attempt_id = ?2",
+    )
+    .bind(now_ms().unwrap() - 1_000)
+    .bind(&record.attempt_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    assert_eq!(
+        crate::agent_recovery::advance(&state, &agent_id).await,
+        Ok(crate::agent_recovery::AgentRecoveryHoldV1::Owned)
+    );
+    let inputs = runtime.commands.inputs.lock().unwrap().clone();
+    assert_eq!(inputs.len(), 1, "the agent goes on once");
+    assert_eq!(inputs[0].input, "Create the requested marketing draft");
+    assert_eq!(
+        inputs[0].runtime, source.runtime,
+        "on the runtime that took the pick"
+    );
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+    let selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            selection.revision,
+            selection.model.as_ref().map(|model| model.as_str()),
+            selection.effort.as_ref().map(|effort| effort.as_str()),
+        ),
+        (2, Some("gpt-5.4"), Some("high"))
+    );
 }
 
 /// The switch that sets every login aside before any apply waits for the

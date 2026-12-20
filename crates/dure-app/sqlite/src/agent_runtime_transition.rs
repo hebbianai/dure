@@ -878,6 +878,45 @@ pub(crate) async fn transition_on(
     row.map(transition_from_row).transpose()
 }
 
+/// The selection `selection` was reached from by changes of turn settings
+/// alone: back from it, each revision above `floor` that a change committed
+/// in place selected (#2718). Such a change keeps the runtime, its account
+/// and its conversation, so what held the earlier selection holds this one.
+/// Any other change, or a revision at `floor`, ends the walk. Each step goes
+/// one revision back, so it ends.
+pub(crate) async fn selection_before_in_place_on(
+    connection: &mut SqliteConnection,
+    mut selection: AgentRuntimeSelectionV1,
+    floor: i64,
+) -> Result<AgentRuntimeSelectionV1, DomainStoreErrorV1> {
+    while selection.revision > floor
+        && let Some(operation_id) = &selection.selected_by_operation_id
+        && let Some(transition) = transition_on(connection, operation_id).await?
+        && transition.is_committed_in_place()
+        && transition.intent.source.agent_id == selection.agent_id
+        && transition.intent.source.revision.checked_add(1) == Some(selection.revision)
+    {
+        selection = transition.intent.source;
+    }
+    Ok(selection)
+}
+
+impl SqliteDomainStore {
+    /// [`selection_before_in_place_on`], read on its own.
+    pub async fn agent_runtime_selection_before_in_place(
+        &self,
+        selection: &AgentRuntimeSelectionV1,
+        floor: i64,
+    ) -> Result<AgentRuntimeSelectionV1, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_runtime_selection", error))?;
+        selection_before_in_place_on(&mut connection, selection.clone(), floor).await
+    }
+}
+
 async fn transition_by_key_on(
     connection: &mut SqliteConnection,
     idempotency_key: &str,

@@ -3093,6 +3093,111 @@ async fn a_reported_reset_resends_once_on_the_same_account_and_never_waits_twice
     assert_eq!(again.stopped, Some(AgentRecoveryStopV1::Exhausted));
 }
 
+/// A Chat's pick of `effort`, committed in place on the runtime the
+/// record's wait holds (#2718).
+async fn pick_in_place(
+    store: &SqliteDomainStore,
+    record: &AgentRecoveryRecordV1,
+    key: &str,
+    effort: &str,
+    at_ms: i64,
+) {
+    let (operation_id, idempotency_key) = agent_runtime_transition_identity(key).unwrap();
+    let source = store
+        .agent_runtime_selection(&record.source.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let pick = AgentRuntimeTransitionIntentV1 {
+        schema_version: 1,
+        operation_id,
+        idempotency_key,
+        source,
+        source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+            binding: record.source.clone(),
+        },
+        source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+        provider_conversation_ref: AgentProviderConversationPlanV1::from_option(
+            record.source.provider_conversation_ref.clone(),
+        )
+        .unwrap(),
+        target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+        target_execution_profile: record.source.execution_profile.clone(),
+        target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5.4").unwrap()),
+            effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse(effort).unwrap()),
+            permission_mode: None,
+        }),
+        workspace_move: None,
+        requested_at_ms: at_ms,
+        pending_scheduled_prompts: None,
+    };
+    let committed = store
+        .commit_agent_runtime_transition_in_place(&pick)
+        .await
+        .unwrap();
+    assert!(committed.is_committed_in_place());
+}
+
+/// Picks a Chat took from its next turn while it waited for its reset leave
+/// the wait to go on at the reset, on the runtime that took them (#2718),
+/// and the stored attempt as it was. A change that replaced the runtime
+/// after them still ends the wait, as any replacement did.
+#[tokio::test]
+async fn picks_taken_in_place_keep_the_wait_and_a_replacement_still_ends_it() {
+    for replaced in [false, true] {
+        let root = TempDir::new().unwrap();
+        let input = start_turn().client_message_id;
+        let store = initialized_with(
+            &root.path().join("pick.sqlite"),
+            continue_policy(),
+            vec![
+                reset_evidence(1, input.as_str(), 10_000),
+                limit_failure(2, input.as_str()),
+            ],
+        )
+        .await;
+        let record = prepare(&store).await;
+        assert_eq!(
+            (record.target.as_ref(), record.stopped.as_ref()),
+            (None, None)
+        );
+        let resume_at_ms = record.resume_at_ms.unwrap();
+        pick_in_place(&store, &record, "pick-high", "high", 301).await;
+        pick_in_place(&store, &record, "pick-low", "low", 302).await;
+        if replaced {
+            let mut moved = record.clone();
+            moved.target = Some(policy().accounts[1].clone());
+            switch(&store, &moved, "a-person-moves-it").await;
+        }
+
+        let sent = store
+            .prepare_agent_recovery_turn(&record.attempt_id, resume_at_ms)
+            .await
+            .unwrap();
+        let stored = store
+            .agent_recovery(&record.attempt_id)
+            .await
+            .unwrap()
+            .and_then(AgentRecoveryAttemptV1::into_conversation)
+            .unwrap();
+        assert_eq!(stored.source_selection_revision, 1, "replaced: {replaced}");
+        if replaced {
+            assert!(sent.is_none());
+            assert_eq!(stored.stopped, Some(AgentRecoveryStopV1::Superseded));
+            continue;
+        }
+        let sent = sent.expect("the wait goes on at the reset");
+        assert_eq!(sent.intent.input, start_turn().input);
+        assert_eq!(
+            sent.intent.runtime,
+            runtime(1),
+            "on the runtime that took the picks"
+        );
+        assert_eq!(stored.stopped, None);
+    }
+}
+
 #[tokio::test]
 async fn a_limit_without_a_reported_reset_or_the_switch_off_stops_as_exhausted() {
     for (policy, with_reset) in [
