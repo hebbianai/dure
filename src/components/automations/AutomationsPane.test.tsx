@@ -124,14 +124,28 @@ const local = {
 	backend: { id: "backend-local", generation: "g1" },
 	target: { source: "local", hostId: "local" },
 };
+const notice =
+	"In the next version, automations with steps no longer open or run. Schedules stay.";
 
-/** One backend whose schedule list is empty and whose graph list holds
- * `workflows`. */
-function backendWith(workflows: object[]) {
+/** One backend with `schedules` whose graph list holds `workflows`, or that
+ * has no graph engine and answers as the backend does for any method it
+ * doesn't have. */
+function backendWith({
+	schedules = [],
+	workflows,
+}: {
+	schedules?: object[];
+	workflows: object[] | "unsupported";
+}) {
 	invoke.mockImplementation(async (_command, args) => {
+		if (args.operation !== "schedule.list" && workflows === "unsupported")
+			throw {
+				code: "orchestration_method_unsupported",
+				message: "orchestration_method_unsupported",
+			};
 		const result =
 			args.operation === "schedule.list"
-				? { schedules: [], complete: true }
+				? { schedules, complete: true }
 				: {
 						apiVersion: "dure.orchestration/v1",
 						method: args.body.method,
@@ -148,40 +162,62 @@ function backendWith(workflows: object[]) {
 }
 
 it("offers no way to make an automation on a backend without a graph", async () => {
-	backendWith([]);
+	backendWith({ workflows: [] });
 	render(<AutomationsPane />);
 	await screen.findByText("No automations yet");
 	expect(screen.getByRole("status").textContent).toContain(
 		"Schedules start an agent at set times. Ask an agent to make one, or run dure schedule create.",
 	);
 	expect(screen.queryByRole("button", { name: "New automation" })).toBeNull();
-	expect(screen.queryByTitle("New automation")).toBeNull();
-	expect(
-		screen.queryByText(
-			"In the next version, automations with steps no longer open or run. Schedules stay.",
-		),
-	).toBeNull();
+});
+
+it("shows only the schedules of a backend without the graph engine", async () => {
+	backendWith({
+		schedules: [
+			{
+				schemaVersion: 1,
+				scheduleId: "daily",
+				revision: 1,
+				name: "Daily review",
+				enabled: true,
+				expression: "0 9 * * 1-5",
+				timezone: "UTC",
+				createdAtMs: 1,
+				updatedAtMs: 1,
+				runTemplate: {
+					projectId: "dure",
+					providerId: "claude",
+					prompt: "Review",
+					permissionMode: "default",
+				},
+			},
+		],
+		workflows: "unsupported",
+	});
+	render(<AutomationsPane />);
+	await screen.findByRole("button", { name: /Daily review/ });
+	expect(screen.queryByRole("alert")).toBeNull();
+	expect(screen.queryByText(notice)).toBeNull();
+	expect(screen.queryByRole("button", { name: "New automation" })).toBeNull();
 });
 
 it("says a stored graph goes in the next version and still opens it", async () => {
-	backendWith([
-		{
-			schemaVersion: 1,
-			workflowId: "nightly",
-			revision: 1,
-			name: "Nightly checks",
-			enabled: true,
-			nodeCount: 2,
-		},
-	]);
+	backendWith({
+		workflows: [
+			{
+				schemaVersion: 1,
+				workflowId: "nightly",
+				revision: 1,
+				name: "Nightly checks",
+				enabled: true,
+				nodeCount: 2,
+			},
+		],
+	});
 	render(<AutomationsPane />);
 	const row = await screen.findByRole("button", { name: /Nightly checks/ });
-	expect(
-		screen.getByText(
-			"In the next version, automations with steps no longer open or run. Schedules stay.",
-		),
-	).toBeTruthy();
-	expect(screen.queryByTitle("New automation")).toBeNull();
+	expect(screen.getByText(notice)).toBeTruthy();
+	expect(screen.queryByRole("button", { name: "New automation" })).toBeNull();
 	expect(row.hasAttribute("disabled")).toBe(false);
 	fireEvent.click(row);
 	await screen.findByRole("dialog", { name: "Graph nightly" });
