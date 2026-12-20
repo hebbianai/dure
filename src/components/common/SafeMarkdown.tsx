@@ -1,4 +1,4 @@
-import { ExternalLink, File, type LucideIcon } from "lucide-react";
+import { ExternalLink, type LucideIcon } from "lucide-react";
 import {
 	type CSSProperties,
 	memo,
@@ -40,23 +40,21 @@ function containsImageNode(value: unknown): boolean {
 const writtenLinkTarget: UrlTransform = (url, key) =>
 	key === "href" ? url : defaultUrlTransform(url);
 
-/** Where a surface opens files, the paths its words name are links too. */
-const WORDS = [remarkGfm];
-const WORDS_AND_PATHS = [remarkGfm, remarkFilePathLinks];
-
 /** The pointer's travel, in pixels, that makes a press a text selection. */
 const SELECTING = 3;
 
 /** A link in the text. Its words are plain inline text: a long path breaks
  * like the rest of its sentence, and a person can select it to copy it, which
- * browsers don't allow from inside a control. The icon after the last word is
- * the control, named by the words, so the keyboard opens the link too. */
+ * browsers don't allow from inside a control. The control after the last word
+ * (a web link's icon; nothing for a file), named by the words, lets the
+ * keyboard open the link too. */
 function MarkdownLink({
 	icon: Icon,
 	onOpen,
 	children,
 }: {
-	icon: LucideIcon;
+	/** Marks a link that leaves the app; a file link is its words alone. */
+	icon?: LucideIcon;
 	onOpen: () => void;
 	children: ReactNode;
 }) {
@@ -83,9 +81,9 @@ function MarkdownLink({
 				<button
 					type="button"
 					aria-labelledby={words}
-					className="ml-1 inline outline-none"
+					className={Icon ? "ml-1 inline outline-none" : "outline-none"}
 				>
-					<Icon className="inline size-3 align-[-0.2em]" />
+					{Icon && <Icon className="inline size-3 align-[-0.2em]" />}
 				</button>
 			</span>
 		</span>
@@ -95,8 +93,7 @@ function MarkdownLink({
 /** Synchronous, inert GFM rendering for service/provider-owned Markdown.
  * Raw HTML and implicit remote media are disabled. HTTP(S) navigation and
  * opening a file only exist when the owning product surface supplies their
- * openers; any other link is its text. With a file opener, a path in the
- * words or a code span is a link as well (remarkFilePathLinks). */
+ * openers; any other link is its text. With a file opener, paths link too. */
 export const SafeMarkdown = memo(function SafeMarkdown({
 	markdown,
 	onOpenExternal,
@@ -136,9 +133,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 				}
 				const openFile = fileLinks?.(href);
 				return openFile ? (
-					<MarkdownLink icon={File} onOpen={openFile}>
-						{children}
-					</MarkdownLink>
+					<MarkdownLink onOpen={openFile}>{children}</MarkdownLink>
 				) : (
 					<span>{children}</span>
 				);
@@ -167,7 +162,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 		>
 			<Markdown
 				skipHtml
-				remarkPlugins={fileLinks ? WORDS_AND_PATHS : WORDS}
+				remarkPlugins={fileLinks ? [remarkGfm, remarkFilePathLinks] : [remarkGfm]}
 				components={components}
 				urlTransform={writtenLinkTarget}
 			>

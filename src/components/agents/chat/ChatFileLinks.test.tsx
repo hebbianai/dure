@@ -185,20 +185,23 @@ describe("files an agent links in Chat", () => {
 			sessionId: "session-1",
 		} as Agent;
 		render(
-			transcript(agent, "Done: `docs/report.md` and [notes](~/notes.md)."),
+			transcript(agent, "Done: `docs/report.md:12` and [notes](~/notes.md)."),
 		);
-		fireEvent.click(screen.getByRole("button", { name: "docs/report.md" }));
+		// At its line, as in a Space.
+		fireEvent.click(screen.getByRole("button", { name: "docs/report.md:12" }));
 		fireEvent.click(screen.getByRole("button", { name: "notes" }));
 		await waitFor(() => expect(presentLocalFile).toHaveBeenCalledTimes(2));
 		expect(presentLocalFile).toHaveBeenNthCalledWith(
 			1,
 			"/repo/docs/report.md",
 			"session-1",
+			{ line: 12 },
 		);
 		expect(presentLocalFile).toHaveBeenNthCalledWith(
 			2,
 			"/Users/me/notes.md",
 			"session-1",
+			undefined,
 		);
 		expect(openFileViewer).not.toHaveBeenCalled();
 	});

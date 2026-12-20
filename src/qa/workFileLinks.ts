@@ -52,8 +52,9 @@ function linkFacts(key: string) {
 	const links = Array.from(
 		root?.querySelectorAll<HTMLButtonElement>("button[aria-labelledby]") ?? [],
 	);
-	const opensFile = (button: Element) =>
-		Boolean(button.querySelector("svg.lucide-file"));
+	// A web link carries the icon of a link that leaves the app; a file
+	// link is its words alone.
+	const opensFile = (button: Element) => !button.querySelector("svg");
 	return {
 		webLinks: links.filter((button) => !opensFile(button)).length,
 		links: links.filter(opensFile).map((button) => {
