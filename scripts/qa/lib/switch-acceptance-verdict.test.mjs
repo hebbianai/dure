@@ -33,6 +33,14 @@ describe("the switch acceptance verdict", () => {
     expect(verdict({ ...refused, switch: { ...refused.switch, said: "agent_runtime_source_busy" } }).outcome).toBe("failed");
     expect(verdict({ ...refused, switch: { ...refused.switch, seconds: SAY_WHY_WITHIN_SECONDS + 1 } }).detail).toContain("the reason came too late");
     expect(verdict({ ...refused, done: null }).outcome).toBe("failed");
+    const generic = { ...refused.switch, said: "the backend request exceeded its deadline [backend_transport_timeout]", bare: true };
+    expect(verdict({ ...refused, switch: generic }).detail).toMatch(/^not switched \(refused after 30 s\) without a reason a person can act on\./u);
+  });
+
+  test("fails a switch that gave up waiting, since the job ends long before its timeout", () => {
+    const gaveUp = with_({ switch: { state: "timed_out", seconds: 300, said: REASON }, finalAccount: "ada", done: { account: "ada" } });
+    expect(verdict(gaveUp)).toEqual({ outcome: "failed",
+      detail: `the switch gave up after its own 300 s; the agent finished on ada. Dure said: "${REASON}"` });
   });
 
   test("asks the lead when the task finished on the old account because the switch waited for it", () => {
@@ -55,6 +63,7 @@ describe("the switch acceptance verdict", () => {
     expect(saysWhy(REASON)).toBe(true);
     expect(saysWhy("agent_runtime_source_busy: agent_working")).toBe(false);
     expect(saysWhy("")).toBe(false);
+    expect(saysWhy("the backend request exceeded its deadline", { bare: true })).toBe(false);
   });
 
   test("prints one aligned line per case", () => {

@@ -26,6 +26,8 @@ import path from "node:path";
 import readline from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { BackendTransportError } from "../../cli/lib/backend-transport-error.mjs";
+import { stopDisposableRoot } from "./lib/disposable-root-processes.mjs";
 import { jobCommands, messageText, taskMarks, taskPrompt } from "./lib/switch-acceptance-agent.mjs";
 import { ScriptedAgent, startClaudeModel, startCodexModel } from "./lib/switch-acceptance-models.mjs";
 import { verdict, verdictLine } from "./lib/switch-acceptance-verdict.mjs";
@@ -39,6 +41,11 @@ const JOB_SECONDS = 60;
 const SWITCH_TIMEOUT_SECONDS = 300;
 /** How long a case watches after it asks for the switch, then ends by itself. */
 const CASE_SECONDS = 420;
+/** How long the agent's first turn waits for the switch to meet it. */
+const FIRST_WAIT_SECONDS = 60;
+/** How long a case still watches once the switch and the task have ended,
+ * for anything delivered twice. */
+const SETTLE_SECONDS = 45;
 const FROM = "ada";
 const TO = "bea";
 
@@ -81,8 +88,7 @@ async function which(name, variable) {
 async function unpackedBundle(bundle, out) {
   let folder = path.resolve(bundle);
   if (fs.statSync(folder).isFile()) {
-    folder = path.join(out, "bundle");
-    fs.mkdirSync(folder);
+    folder = fs.mkdtempSync(path.join(out, "bundle-"));
     await execute("tar", ["-xzf", path.resolve(bundle), "-C", folder]);
   }
   const install = path.join(folder, "dure-cli");
@@ -266,15 +272,25 @@ async function recorded(context, agent) {
   const reference = json?.runtime?.receipt?.executionProfile?.reference_id ?? null;
   return {
     account: reference?.replace(/^[a-z]+-/u, "") ?? null,
-    manager: json?.manager?.agentId ?? json?.managerLink?.parentAgentId ?? json?.managerLink?.agentId ?? null,
+    manager: json?.manager?.agentId ?? null,
   };
 }
 
+/** Whether `error` says no more than the CLI's own words for its code: the
+ * cause stays unnamed, and no next step follows. */
+function bareError(error) {
+  const generic = new BackendTransportError(error.code).message;
+  return typeof error.message === "string" && error.message.startsWith(generic) &&
+    !error.message.slice(generic.length).includes(". ");
+}
+
 /** `dure runs switch-account --when-idle`, watched: what it printed last and
- * how it ended, while it runs. */
+ * how it ended, while it runs. `waited` resolves when it first says it waits. */
 function startSwitch(context, agent, account) {
   const started = Date.now();
-  const watch = { state: "waiting", said: "", exit: null, seconds: 0 };
+  const watch = { state: "waiting", said: "", bare: false, exit: null, seconds: 0 };
+  let waits;
+  watch.waited = new Promise((resolve) => { waits = resolve; });
   const child = spawn(path.join(context.home, ".local/bin/dure"), ["runs", "switch-account", agent, "--account", account,
     "--confirm-restart", "--when-idle", "--timeout", String(SWITCH_TIMEOUT_SECONDS), "--json"],
   { env: context.environment, cwd: context.project, stdio: ["ignore", "pipe", "pipe"] });
@@ -288,6 +304,7 @@ function startSwitch(context, agent, account) {
   child.stderr.on("data", (bytes) => {
     for (const line of String(bytes).split("\n").filter((text) => text.trim())) {
       watch.said = said(line);
+      if (jsonOf(line)?.kind === "dure.runs.switch_account.waiting") waits();
       context.log({ switching: line.slice(0, 1000) });
     }
   });
@@ -298,8 +315,12 @@ function startSwitch(context, agent, account) {
     // Stopped by the case at its time limit: still waiting, whatever it exits with.
     if (!watch.interrupted) watch.state = code === 0 && result?.ok !== false ? "switched" : code === 124 ? "timed_out" : "refused";
     const error = result?.error;
-    if (error) watch.said = `${error.message} [${error.remoteCode ?? error.code}]`;
-    else if (stdout.trim()) watch.said = stdout.trim().slice(0, 600);
+    if (error) {
+      watch.said = `${error.message} [${error.remoteCode ?? error.code}]`;
+      watch.bare = bareError(error);
+    } else if (stdout.trim()) {
+      watch.said = stdout.trim().slice(0, 600);
+    }
     context.log({ switched: watch.state, exit: code, stdout: stdout.slice(0, 4000) });
     resolve();
   }));
@@ -355,12 +376,16 @@ async function runCase(spec, setup) {
     stage = "switch";
     move = startSwitch(context, worker, `${spec.provider}-${TO}`);
     // The switch's first try meets the running turn; then the turn ends.
-    await delay(5000);
+    const met = await Promise.race([move.waited.then(() => "it waited"), move.ended.then(() => "it ended"),
+      delay(FIRST_WAIT_SECONDS * 1000, `${FIRST_WAIT_SECONDS} s without a wait`, { ref: false })]);
+    context.log({ turnReleased: met });
     context.agent.release();
     const deadline = Date.now() + CASE_SECONDS * 1000;
     await Promise.race([move.ended, delay(CASE_SECONDS * 1000, undefined, { ref: false })]);
     await context.agent.step((step) => step.kind === "finish", Math.max(0, deadline - Date.now()));
     await move.stop();
+    // Anything delivered twice arrives now, with the agent idle on its account.
+    await delay(SETTLE_SECONDS * 1000);
     const after = { worker: await recorded(context, worker), child: await recorded(context, child) };
     context.log({ after });
     observation.finalAccount = after.worker.account;
@@ -373,7 +398,7 @@ async function runCase(spec, setup) {
     observation.stopped = { stage, said: error.said ?? String(error?.message ?? error) };
   } finally {
     await move?.stop();
-    if (move) observation.switch = { state: move.state, seconds: move.seconds, said: move.said };
+    if (move) observation.switch = { state: move.state, seconds: move.seconds, said: move.said, bare: move.bare };
     // What the agent did by now; stopping its agents below may wake it again.
     observation.steps = [...context.agent.steps];
     const done = observation.steps.find((step) => step.kind === "finish");
@@ -383,10 +408,8 @@ async function runCase(spec, setup) {
       observation.reads.task = Math.max(observation.reads.task, step.reads.task);
     }
     for (const agent of agents.reverse()) await context.dure?.(["stop", agent, "--yes"], { allowFailure: true, timeout: 60_000 });
-    try {
-      const { processId } = JSON.parse(fs.readFileSync(path.join(context.home, ".dure/backend/control-plane.json"), "utf8"));
-      process.kill(processId, "SIGTERM");
-    } catch {}
+    await stopDisposableRoot({ root, dureHome: path.join(context.home, ".dure"),
+      marks: [`HOME=${context.home}`, `HMUX_DISCOVERY_ROOT=${context.discovery}`] });
     for (const close of context.closers) close();
   }
   const result = verdict(observation);

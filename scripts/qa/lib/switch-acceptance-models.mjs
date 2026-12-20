@@ -8,6 +8,7 @@ import { once } from "node:events";
 import http from "node:http";
 import { startClaudeLoginStandin } from "./claude-login-standin.mjs";
 import { replyClaudeMessage } from "./claude-messages-reply.mjs";
+import { replyCodexResponse } from "./codex-responses-reply.mjs";
 import { INBOX_READ_TOOL, nextStep } from "./switch-acceptance-agent.mjs";
 
 /** The longest the first turn's end waits for the driver. */
@@ -251,24 +252,12 @@ export async function startClaudeModel({ root, agent }) {
 }
 
 function replyCodex(response, reply) {
-  const id = `resp_${randomUUID()}`;
   const item = reply.call
     ? { type: "function_call", id: `fc_${randomUUID()}`, call_id: `call_${randomUUID()}`, name: reply.call.name,
       ...(reply.call.namespace ? { namespace: reply.call.namespace } : {}), arguments: JSON.stringify(reply.call.input), status: "completed" }
     : { type: "message", id: `msg_${randomUUID()}`, role: "assistant", status: "completed",
       content: [{ type: "output_text", text: reply.text, annotations: [] }] };
-  const done = { id, object: "response", created_at: Math.floor(Date.now() / 1000), status: "completed",
-    output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } };
-  response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-  const send = (event) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-  send({ type: "response.created", response: { ...done, status: "in_progress", output: [] } });
-  send({ type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress" } });
-  if (!reply.call) {
-    send({ type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta: reply.text });
-  }
-  send({ type: "response.output_item.done", output_index: 0, item });
-  send({ type: "response.completed", response: done });
-  response.end();
+  replyCodexResponse(response, item, `resp_${randomUUID()}`);
 }
 
 /** Codex's Responses API at one address for all accounts; each account

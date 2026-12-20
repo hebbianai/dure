@@ -12,9 +12,12 @@ const oneLine = (text, limit = 280) => {
   return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
 };
 
-/** Whether `said` is a sentence a person can act on, not a bare code: words
- * that start with a letter, several of them, and not one snake_case token. */
-export function saysWhy(said) {
+/** Whether `said` can be a sentence a person acts on, not a bare code:
+ * words that start with a letter, several of them, and not one snake_case
+ * token. The CLI's own words for a code without a next step (`bare`) never
+ * are: they name the code, not the cause. */
+export function saysWhy(said, { bare = false } = {}) {
+  if (bare) return false;
   const line = oneLine(said, Infinity);
   const words = line.split(" ").filter((word) => /^[A-Za-z]/u.test(word) && !/^[a-z0-9]+(?:_[a-z0-9]+)+[:.]?$/u.test(word));
   return words.length >= 6;
@@ -42,18 +45,21 @@ const lastStep = (steps) => {
  * - `accounts`: `{ from, to }`, the logins the agent starts on and moves to.
  * - `stopped`: `{ stage, said }` when the case stopped before the switch could
  *   be judged (setup, start, task or message), else null.
- * - `switch`: `{ state, seconds, said }`; state is switched, refused,
+ * - `switch`: `{ state, seconds, said, bare }`; state is switched, refused,
  *   timed_out (the command's own --timeout) or waiting (still waiting when
- *   the case's time ran out). `said` is the last thing the command printed.
+ *   the case's time ran out). `said` is the last thing the command printed;
+ *   `bare` when that is only the CLI's generic words for an error code.
  * - `finalAccount`: the login the agent's runtime has at the end.
  * - `done`: `{ account }` of the model request that finished the task, or null.
  * - `steps`: the agent's model requests, `{ kind, account }`, oldest first.
  * - `reads`: `{ message, task }`, how often each reached the agent.
  * - `links`: `{ managerKept, childKept, manager, childManager }`.
  *
- * Returns `{ outcome, detail }`; outcome is passed, not_switched (Dure said
- * why in time and the agent finished where it was), question (it finished,
- * but on the old account, because the switch waited for its work) or failed.
+ * Returns `{ outcome, detail }`; outcome is passed, not_switched (Dure
+ * refused, said why in time, and the agent finished where it was), question
+ * (it finished, but on the old account, because the switch waited for its
+ * work) or failed. The agent's job ends long before the switch's own
+ * timeout, so a switch that timed out waited for nothing: failed.
  */
 export function verdict(observation) {
   const { accounts, stopped, done, steps } = observation;
@@ -64,9 +70,12 @@ export function verdict(observation) {
   if (move.state === "waiting") {
     return { outcome: "failed", detail: `the switch was still waiting after ${move.seconds} s; the agent ${finished}.${quote(move.said)}` };
   }
+  if (move.state === "timed_out") {
+    return { outcome: "failed", detail: `the switch gave up after its own ${move.seconds} s; the agent ${finished}.${quote(move.said)}` };
+  }
   if (move.state !== "switched") {
-    const why = `not switched (${move.state.replace("_", " ")} after ${move.seconds} s)`;
-    if (!saysWhy(move.said)) return { outcome: "failed", detail: `${why} without a reason a person can act on.${quote(move.said)}` };
+    const why = `not switched (${move.state} after ${move.seconds} s)`;
+    if (!saysWhy(move.said, move)) return { outcome: "failed", detail: `${why} without a reason a person can act on.${quote(move.said)}` };
     if (move.seconds > SAY_WHY_WITHIN_SECONDS) return { outcome: "failed", detail: `${why}: the reason came too late.${quote(move.said)}` };
     if (done?.account !== accounts.from || found.length > 0) {
       return { outcome: "failed", detail: `${why}; the agent ${finished}${found.length ? `; ${found.join("; ")}` : ""}.${quote(move.said)}` };
