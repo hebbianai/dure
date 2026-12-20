@@ -32,6 +32,9 @@ const ASKED_AGAIN_MS = 120_000;
  *  most every `ASKED_AGAIN_MS`. */
 const WATCHED_SERVERS = 3;
 
+/** A computer's servers are read one at a time, each read on its own
+ *  connection, the one asked longest ago first. */
+
 /** What the census last heard of a computer: its listing, that it can't be
  * reached, or nothing yet. */
 type Heard = "nothing" | "listed" | "lost";
@@ -56,6 +59,8 @@ interface Entry {
 	askedAt?: number;
 	/** Something was said while a read was out. */
 	again: boolean;
+	/** A read waits for another server of its computer (`read`). */
+	queued?: boolean;
 	retry?: ReturnType<typeof setTimeout>;
 	/** Told once the read under way, and one asked for meanwhile, landed. */
 	landed?: () => void;
@@ -119,16 +124,37 @@ export function createPersonalInbox(options: {
 		keepLists(options.storage, kept, new Set([...placesNow, ...kept.keys()]));
 	}
 
+	/** The servers of this computer, with their entries. */
+	const serversOf = (hubId: string) =>
+		[...entries].filter(([id]) => isServer(id) && placeOf(id).hubId === hubId);
+
+	/** Starts the server read that waited longest, once none of its computer is out. */
+	function next(hubId: string): void {
+		const servers = serversOf(hubId);
+		if (servers.some(([, entry]) => entry.reading)) return;
+		const [first] = servers
+			.filter(([, entry]) => entry.queued)
+			.sort(([, a], [, b]) => (a.askedAt ?? 0) - (b.askedAt ?? 0));
+		if (first) read(...first);
+	}
+
 	function read(id: string, entry: Entry): void {
 		if (entry.reading) {
 			entry.again = true;
 			return;
 		}
+		const server = isServer(id) ? placeOf(id).hubId : undefined;
+		entry.queued = server !== undefined && serversOf(server).some(([, other]) => other.reading);
+		if (entry.queued) return;
 		clearTimeout(entry.retry);
 		entry.reading = true;
 		entry.askedAt = now();
 		const current = () => entries.get(id) === entry;
 		const landed = (answer: unknown, none = false) => {
+			settle(answer, none);
+			if (server !== undefined) next(server);
+		};
+		const settle = (answer: unknown, none: boolean) => {
 			if (!current()) return;
 			entry.reading = false;
 			if (none) return setAside(id, entry);
@@ -210,12 +236,13 @@ export function createPersonalInbox(options: {
 		entry.watch.hold(asked ? id : undefined);
 	}
 
-	/** The servers of each computer with the newest messages, as many as are watched. */
+	/** The servers of each computer with the newest messages, as many as are
+	 *  watched; one that can't be reached comes after those that answer. */
 	function newestServers(): ReadonlySet<string> {
 		const newest = (entry: Entry) => Math.max(0, ...entry.rows.map((row) => row.newest.atMs));
 		const servers = [...entries]
 			.filter(([id, entry]) => isServer(id) && entry.none === undefined)
-			.sort(([, a], [, b]) => newest(b) - newest(a));
+			.sort(([, a], [, b]) => Number(a.away) - Number(b.away) || newest(b) - newest(a));
 		const taken = new Map<string, number>();
 		return new Set(
 			servers.flatMap(([id]) => {
@@ -227,12 +254,12 @@ export function createPersonalInbox(options: {
 		);
 	}
 
+	/** What a computer says of a place; `observe` holds its watch after. */
 	function hear(id: string, entry: Entry, heard: Heard): void {
 		if (entry.heard === heard) return;
 		entry.heard = heard;
 		// It answers again: watch now, and not after the wait that grew meanwhile.
 		if (heard === "listed") entry.watch.hold(undefined);
-		hold(id, entry);
 		if (heard !== "lost" || entry.away) return;
 		entry.away = true;
 		// Not within the caller's own update.

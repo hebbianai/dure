@@ -4,7 +4,7 @@ import type { HubSessions } from "./allSessions";
 import type { WatchNotice } from "./ipc";
 import { createPersonalInbox, type PersonalInbox } from "./personalInbox";
 import { keepDraft, keptDraft, putBack } from "./personalKept";
-import { placeId } from "./personalPlaces";
+import { isServer, placeId, placeOf } from "./personalPlaces";
 
 const LAPTOP = { id: "hub-1", hubId: "hub-1", label: "Laptop" };
 /** A server the laptop asks for this phone. */
@@ -40,6 +40,23 @@ const said = (...texts: string[]) => ({
 
 /** Lets the answers that are ready land. */
 const settle = () => vi.advanceTimersByTimeAsync(0);
+
+/** Lets the answers that are ready land, and those asked for as they do. */
+const drain = async () => {
+	for (let round = 0; round < 12; round += 1) await settle();
+};
+
+/** A watch stand-in that keeps, for each place watched now, what tells it. */
+function watches() {
+	const held = new Map<string, (notice: WatchNotice) => void>();
+	const watch = vi.fn(async (place: string, onNotice: (notice: WatchNotice) => void) => {
+		held.set(place, onNotice);
+		return () => {
+			held.delete(place);
+		};
+	});
+	return { held, watch };
+}
 
 describe("personalInbox", () => {
 	const query = vi.fn();
@@ -384,5 +401,78 @@ describe("personalInbox", () => {
 		now += 120_000;
 		await observe();
 		expect(reads()).toEqual([2, 2, 1, 2, 2]);
+	});
+
+	it("reads one server of a computer at a time, the one waiting longest first, and watches three of each", async () => {
+		const DESK = { id: "hub-2", hubId: "hub-2", label: "Desk" };
+		const servers = [LAPTOP, DESK].flatMap(({ hubId }) =>
+			["a", "b", "c", "d"].map((box) => ({ id: placeId(hubId, box), hubId, label: box })),
+		);
+		const { held, watch: watching } = watches();
+		const answers = new Map<string, () => void>();
+		query.mockImplementation(
+			(place: string) =>
+				new Promise((resolve) =>
+					answers.set(place, () => {
+						answers.delete(place);
+						resolve(said(`From ${place}.`));
+					}),
+				),
+		);
+		inbox.dispose();
+		inbox = createPersonalInbox({ query, watch: watching, storage: localStorage, changed, now: () => 5_000 });
+		inbox.observe([LAPTOP, DESK, ...servers], { [LAPTOP.id]: hub(), [DESK.id]: hub({ hubId: DESK.id }) }, {});
+		await drain();
+		const heldServers = () => [...held.keys()].filter(isServer);
+		expect(heldServers().map((place) => placeOf(place).hubId).sort()).toEqual(["hub-1", "hub-1", "hub-1", "hub-2", "hub-2", "hub-2"]);
+		for (const onNotice of [...held.values()]) onNotice("changed");
+		await drain();
+		const order = new Map<string, string[]>();
+		const outNow = () => [...answers.keys()].filter((place) => servers.some((server) => server.id === place));
+		expect(outNow().map((place) => placeOf(place).hubId).sort()).toEqual(["hub-1", "hub-2"]);
+		while (outNow().length) {
+			const out = outNow();
+			expect(new Set(out.map((place) => placeOf(place).hubId)).size).toBe(out.length);
+			for (const place of out) {
+				order.set(placeOf(place).hubId, [...(order.get(placeOf(place).hubId) ?? []), placeOf(place).boxId]);
+				answers.get(place)?.();
+			}
+			await drain();
+		}
+		// The unwatched one was asked at once; the watched ones as they were told, in turn.
+		expect(Object.fromEntries(order)).toEqual({ "hub-1": ["d", "a", "b", "c"], "hub-2": ["d", "a", "b", "c"] });
+		for (const server of servers) expect(query.mock.calls.filter(([place]) => place === server.id)).toHaveLength(1);
+	});
+
+	it("watches a server out of reach after those that answer, and the one whose conversation is open", async () => {
+		const [a, b, c, d] = ["a", "b", "c", "d"].map((box) => ({ id: placeId("hub-1", box), hubId: "hub-1", label: box }));
+		const { held, watch: watching } = watches();
+		let reachable = true;
+		query.mockImplementation(async (place: string) => {
+			if (place !== a.id) return said(`From ${place}.`);
+			if (!reachable) throw new Error("out of reach");
+			const answer = said("Newest.");
+			answer.result.answer.with.items[0].newest.atMs = 2_000;
+			return answer;
+		});
+		inbox.dispose();
+		inbox = createPersonalInbox({ query, watch: watching, storage: localStorage, changed, now: () => 5_000 });
+		const observe = async () => {
+			inbox.observe([LAPTOP, d, c, b, a], { [LAPTOP.id]: hub() }, {});
+			await drain();
+		};
+		const watched = () => [a, b, c, d].filter((server) => held.has(server.id)).map((server) => server.label);
+		await observe();
+		for (const onNotice of [...held.values()]) onNotice("changed");
+		await drain();
+		await observe();
+		expect(watched()).toEqual(["a", "c", "d"]);
+		reachable = false;
+		held.get(a.id)?.("changed");
+		await drain();
+		await observe();
+		expect(watched()).toEqual(["b", "c", "d"]);
+		inbox.show(a.id);
+		expect(watched()).toEqual(["a", "b", "c", "d"]);
 	});
 });
