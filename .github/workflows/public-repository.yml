@@ -36,7 +36,26 @@ jobs:
   plan:
     name: Select public checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Up to 15 minutes of giving way on a pull request, then the plan.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 25 || 5 }}
+    # Pull request runs plan in three lanes, by the last digit of their number,
+    # one at a time in each and in the order they came: up to 100 per lane wait
+    # for their turn here without a machine. The one at the front of a lane gives
+    # way while main or release work waits for a hosted machine (the step below),
+    # so the runs behind it put nothing in front of that work in GitHub's line
+    # (#2866). Every other run plans in a group of its own, at once, and so does
+    # every run while the repository variable PULL_REQUESTS_GIVE_WAY is "off"
+    # (docs/maintainers/ci-switches.md).
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off' &&
+        format('pull-request-turn-{0}',
+        (endsWith(github.event.number, '0') || endsWith(github.event.number, '3') ||
+        endsWith(github.event.number, '6') || endsWith(github.event.number, '9')) && 'a' ||
+        (endsWith(github.event.number, '1') || endsWith(github.event.number, '4') ||
+        endsWith(github.event.number, '7')) && 'b' || 'c') ||
+        format('public-plan-{0}', github.run_id) }}
+      queue: max
     permissions:
       contents: read
       # Only the push base step reads earlier runs. It stays a step: a separate
@@ -72,6 +91,17 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # Waits while a job of main's merge queue, main or a release has waited a
+      # minute or more for a hosted Linux or Windows machine, until 15 minutes
+      # after the run started. It never fails the run, and goes on at once when
+      # GitHub can't be read (scripts/pull-request-turn.mjs).
+      - name: Give way to merges and releases
+        if: github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off'
+        continue-on-error: true
+        timeout-minutes: 19
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/pull-request-turn.mjs
       # Pushes and dispatches, also on a tag or another branch, check from the
       # newest earlier main commit that a successful run checked. Any lookup
       # error fails this job, and with it the run, so the base never moves past
