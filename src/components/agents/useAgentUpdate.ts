@@ -117,7 +117,7 @@ export function useOlderAgents(): AgentUpdateCandidate[] {
 /** The update `agentId`'s pane offers: while the agent runs an older Dure
  * than the installed one, as Update agents counts it. Reads only the agent,
  * its project and its session, so a pane wakes for nothing else. */
-export function useAgentUpdateOffer(
+function useAgentUpdateOffer(
 	agentId: string | undefined,
 ): AgentUpdateCandidate | undefined {
 	const version = useInstalledDureVersion();
