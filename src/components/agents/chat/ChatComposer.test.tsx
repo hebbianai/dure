@@ -11,6 +11,7 @@ import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
 import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
+import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
 import type { AgentChatSubmission } from "@/lib/agents/chat/agentChatSubmission";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -48,7 +49,9 @@ const mocks = vi.hoisted(() => ({
 		permissionMode: "default" as "default" | "skip_permissions",
 		switching: false,
 		error: null as string | null,
-		switchSelection: vi.fn(),
+		switchSelection: vi.fn<AgentRuntimeLaunchSelectionView["switchSelection"]>(
+			async () => ({ outcome: "applied" }),
+		),
 		retryHydration: vi.fn(),
 		dismissError: vi.fn(),
 	},
