@@ -986,7 +986,8 @@ pub(super) fn run_chat_provider(
 /// A chat child that finished a turn while background work its provider
 /// started still runs is working, as a terminal child whose Host shows such
 /// work is: its parent hears of the turn once that work ends, though nothing
-/// in the conversation changes then, and only once (#2723).
+/// in the conversation changes then, and only once. A provider that doesn't
+/// answer in time tells nothing, and is asked again after a while (#2723).
 #[tokio::test]
 async fn a_chat_childs_parent_hears_its_turn_once_its_background_work_ends() {
     let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -1028,12 +1029,18 @@ async fn a_chat_childs_parent_hears_its_turn_once_its_background_work_ends() {
             .unwrap();
     }
     assert!(prompt_deliverer.requests().is_empty());
+    run_chat_provider(&mut state, &binding, ProviderActivity::Hangs);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert!(prompt_deliverer.requests().is_empty());
 
     run_chat_provider(
         &mut state,
         &binding,
         ProviderActivity::background_work(Some(false)),
     );
+    deliveries.minutes_later(1);
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();

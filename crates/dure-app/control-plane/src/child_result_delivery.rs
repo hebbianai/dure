@@ -26,10 +26,11 @@
 //! A child is observed on whichever runtime it runs on now: a terminal child
 //! through its Host, a chat child through its committed conversation. A chat
 //! conversation is read again only after it changed, so an idle chat child
-//! costs no reads. Background work its provider reports still running after
-//! the turn keeps a chat child working, as such work on a Host keeps a
-//! terminal child (#2723); nothing in the conversation announces its end, so
-//! such a child is read again each pass until it ends. A terminal child's Host is inspected again only after the
+//! costs no reads. A turn a chat child finished while work its provider
+//! started still runs is no outcome yet, as background work on a Host keeps a
+//! terminal child's turn from being one (#2723). Nothing in the conversation
+//! announces when that work ends, so such a child is read again each pass
+//! until it does. A terminal child's Host is inspected again only after the
 //! Host pass read it showing another outcome or could not read it
 //! ([`host_reads`]), so a child costs no Hmux process of its own while the
 //! pass reads the same outcome.
@@ -86,6 +87,7 @@ use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
+use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 mod host_reads;
@@ -110,14 +112,6 @@ const GITHUB: &str = "https://github.com/";
 /// How long one child's settlement may take, so a parent's page of children
 /// answers within its request deadline when one Host does not.
 const SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
-/// How long reading a chat child waits on what its provider reports about
-/// its background work. A provider that hasn't answered by then leaves the
-/// child to its conversation alone.
-const PROVIDER_READ: Duration = if cfg!(test) {
-    Duration::from_millis(200)
-} else {
-    Duration::from_secs(1)
-};
 
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut interval = tokio::time::interval(TICK);
@@ -306,7 +300,7 @@ struct LinkedChild {
     /// The child ended and its parent heard: nothing more will be sent.
     finished: bool,
     /// The last reading of the child's chat conversation, kept until the
-    /// conversation changes.
+    /// conversation changes, unless background work held back its turn.
     conversation: Option<ConversationReading>,
     /// The last exact inspection of the child's terminal Host, kept until the
     /// Host pass reads that Host showing another outcome or cannot read it.
@@ -939,7 +933,9 @@ async fn observe_child(
     let held = child.terminal.take();
     let (selection, authority) = match child_runtime(state, &child.agent_id).await? {
         ChildRuntime::Terminal(selection, authority) => (selection, authority),
-        ChildRuntime::Chat(binding) => return observe_chat_child(state, child, &binding).await,
+        ChildRuntime::Chat(binding) => {
+            return observe_chat_child(state, child, &binding, turns_reported).await;
+        }
         ChildRuntime::Stopped {
             operation_id,
             interface,
@@ -1004,18 +1000,22 @@ async fn observe_child(
 }
 
 /// A chat child's newest outcome. Its conversation is read only when it
-/// changed since the last reading.
+/// changed since the last reading, or while background work holds back the
+/// turn it finished.
 async fn observe_chat_child(
     state: &ServiceState,
     child: &mut LinkedChild,
     binding: &AgentInteractionBindingV1,
+    turns_reported: bool,
 ) -> Result<Observation, BackendDispatchError> {
     if let Some(reading) = &child.conversation
         && reading.interaction_session_id == binding.interaction_session_id
     {
         return Ok(reading.observation.clone());
     }
-    let Some(ChatReading { outcome, held, .. }) = read_chat(state, binding).await? else {
+    // A turn its parent doesn't hear of needs no word on background work.
+    let Some(ChatReading { outcome, held, .. }) = read_chat(state, binding, turns_reported).await?
+    else {
         // The conversation moved to another runtime; observe it later.
         return Ok(Observation::Unknown);
     };
@@ -1038,10 +1038,15 @@ struct ChatReading {
 }
 
 /// A chat child's conversation tail and the outcome it reports, or `None`
-/// once the conversation moved to another runtime.
+/// once the conversation moved to another runtime. With `hold_turns`, a
+/// finished turn is no outcome while its provider reports work it started
+/// still running; a provider that hasn't answered in time fails the reading,
+/// since it may still say so. One that can't say leaves the turn as the
+/// conversation gives it.
 async fn read_chat(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
+    hold_turns: bool,
 ) -> Result<Option<ChatReading>, BackendDispatchError> {
     let Some(page) = read_tail(&state.store, binding, OUTCOME_TAIL_ROWS)
         .await
@@ -1050,10 +1055,6 @@ async fn read_chat(
         return Ok(None);
     };
     let mut reading = ConversationOutcome::from_page(&page);
-    let deadline = Instant::now() + PROVIDER_READ;
-    let held = reading
-        .hold_for_background_work(&state.structured_runtimes, binding, deadline)
-        .await;
     // An idle child settles on its newest finished turn, and an ended one
     // carries its answer, however far behind the tail that turn is.
     let settles_on_turn = reading.provider_exit.is_some()
@@ -1064,7 +1065,21 @@ async fn read_chat(
             .await
             .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
     }
-    let outcome = chat_outcome(&binding.interaction_session_id, &reading);
+    let mut outcome = chat_outcome(&binding.interaction_session_id, &reading);
+    let finished_turn = outcome
+        .as_ref()
+        .is_some_and(|observed| observed.outcome == ChildOutcomeV1::TurnCompleted);
+    let held = hold_turns
+        && finished_turn
+        && state
+            .structured_runtimes
+            .source_background_work(binding, Instant::now() + BACKGROUND_WORK_READ)
+            .await
+            .map_err(|_| BackendDispatchError::from("child_result_background_work_unanswered"))?
+            == Some(true);
+    if held {
+        outcome = None;
+    }
     Ok(Some(ChatReading {
         page,
         outcome,
@@ -1137,7 +1152,8 @@ async fn read_settlement(
             )
         }
         ChildRuntime::Chat(binding) => {
-            let Some(ChatReading { page, outcome, .. }) = read_chat(state, &binding).await? else {
+            let Some(ChatReading { page, outcome, .. }) = read_chat(state, &binding, true).await?
+            else {
                 return Ok(working);
             };
             let latest = latest_turn_completed(&state.store, &page.binding)

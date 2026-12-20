@@ -240,8 +240,9 @@ async fn a_parent_reads_a_chat_child_through_its_conversation() {
 /// A chat child whose turn ended while background work its provider started
 /// still runs reads working, as a terminal child whose Host shows such work
 /// does, and settles on that turn once the work ends, though its
-/// conversation never changed. A provider that can't say, or doesn't answer
-/// in time, leaves the child to its conversation (#2723).
+/// conversation never changed. A provider that hasn't answered in time may
+/// still say so, so the reading is unavailable; one that can't say leaves
+/// the child to its conversation (#2723).
 #[tokio::test]
 async fn a_chat_child_settles_on_its_turn_only_once_its_background_work_ends() {
     let (_root, mut state, _launcher, _prompt_deliverer) =
@@ -270,17 +271,23 @@ async fn a_chat_child_settles_on_its_turn_only_once_its_background_work_ends() {
     assert_eq!(settlement(&state).await["state"], "working");
     assert_eq!(outcome_id(&state).await, None);
 
+    run_chat_provider(&mut state, &binding, ProviderActivity::Hangs);
+    assert_eq!(
+        settlement(&state).await,
+        json!({
+            "state": "unavailable",
+            "errorCode": "child_result_background_work_unanswered",
+        })
+    );
+    assert_eq!(outcome_id(&state).await, None);
+
     for provider in [
         ProviderActivity::background_work(Some(false)),
         ProviderActivity::background_work(None),
         ProviderActivity::Reports(None),
-        ProviderActivity::Hangs,
     ] {
         run_chat_provider(&mut state, &binding, provider);
-        let settled = tokio::time::timeout(Duration::from_secs(5), settlement(&state))
-            .await
-            .expect("a settlement doesn't wait on a provider past its deadline");
-        assert_eq!(settled["state"], "turn_completed");
+        assert_eq!(settlement(&state).await["state"], "turn_completed");
         assert!(outcome_id(&state).await.is_some());
     }
 }
