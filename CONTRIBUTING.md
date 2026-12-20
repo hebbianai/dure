@@ -227,9 +227,11 @@ that maintainers would like a contributor to take. Other labels:
 | `source:feedback`, `feedback:bug`, `feedback:idea`, `feedback:crash` | Sent from inside the app. |
 
 To take an issue, comment that you are working on it and, for a larger change,
-how you plan to do it. A claim lasts two weeks: when an issue has had no pull
-request, draft or update from its claimant for that long, someone else may take
-it. If you stop, say so in the issue.
+how you plan to do it. An open pull request that names the issue is a claim too,
+and maintainers don't start on an issue that someone else has claimed. A claim
+lasts two weeks: when an issue has had no pull request, draft or update from its
+claimant for that long, someone else may take it. If you stop, say so in the
+issue.
 
 ## Issues and proposals
 
