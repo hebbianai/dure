@@ -1,5 +1,8 @@
-//! A store's sample rows, `store-rows.sql` beside its crate (#2774): a row
-//! in every table, written right after the step that makes the table. Each
+//! A store's sample rows, `store-rows.sql` beside its crate (#2774): under
+//! each step of the store's `store-steps.sql`, the rows written right after
+//! it, so that every table holds a row and every column a value other than
+//! its default. A step that rewrites rows from before it says what they hold
+//! after it, and one that takes a table or a column away says so. Each
 //! store's test builds the store every older version held from its steps and
 //! these rows, opens it with this build and reads every row back. Both
 //! stores' tests include this file, so their rows have one form.
@@ -10,14 +13,24 @@ const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/store-rows.sql");
 const SETS: &str = "-- sets ";
 const DROPS: &str = "-- drops ";
 
+/// What a step writes into one column of the rows from before it:
+/// `-- sets table.column = value`, or only into the rows that held a value
+/// in a column of the same table before it,
+/// `-- sets table.column = value where table.column = value`.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Set {
+    pub(crate) column: String,
+    /// As SQLite quotes it.
+    pub(crate) value: String,
+    pub(crate) when: Option<(String, String)>,
+}
+
 /// What the step to one version adds to the sample: the SQL that writes rows
-/// in the tables it made, and what it changes in rows from before it.
+/// after it, and what it changes in rows from before it.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Section {
     pub(crate) sql: String,
-    /// `table.column` to the value, as SQLite quotes it, that every row from
-    /// before the step holds there after it.
-    pub(crate) sets: BTreeMap<String, String>,
+    pub(crate) sets: Vec<Set>,
     /// Each `table` or `table.column` the step takes away.
     pub(crate) drops: BTreeSet<String>,
 }
@@ -47,15 +60,16 @@ impl Rows {
                 continue;
             }
             let Some((_, section)) = &mut section else {
+                assert!(
+                    line.trim().is_empty() || line.starts_with("--"),
+                    "`{line}` comes before the first section of store-rows.sql"
+                );
                 continue;
             };
             if let Some(change) = line.strip_prefix(SETS) {
-                let (column, value) = change.split_once(" = ").unwrap_or_else(|| {
-                    panic!("`{line}` names no value: `-- sets table.column = value`")
-                });
-                section.sets.insert(column.into(), value.into());
+                section.sets.push(set(line, change));
             } else if let Some(taken) = line.strip_prefix(DROPS) {
-                section.drops.insert(taken.into());
+                section.drops.insert(taken.trim().into());
             } else if !line.starts_with("--") {
                 section.sql.push_str(line);
                 section.sql.push('\n');
@@ -65,12 +79,19 @@ impl Rows {
         Self { sections }
     }
 
-    /// The SQL that writes the rows of the tables the step to `version` made.
+    /// The SQL that writes the rows of `version`.
     pub(crate) fn sql(&self, version: u32) -> Option<&str> {
         self.sections
             .get(&version)
             .map(|section| section.sql.as_str())
             .filter(|sql| !sql.trim().is_empty())
+    }
+
+    /// Whether the step to `version` says what it does to older rows.
+    pub(crate) fn declares(&self, version: u32) -> bool {
+        self.sections
+            .get(&version)
+            .is_some_and(|section| !section.sets.is_empty() || !section.drops.is_empty())
     }
 
     /// The newest version a section is for.
@@ -79,19 +100,40 @@ impl Rows {
     }
 }
 
-/// The version a section header brings the store to: `-- version N` or
-/// `-- step A -> B`.
+/// The version a section header brings the store to: the whole line is
+/// `-- version N` or `-- step A -> B`. Any other comment is one.
 fn header(line: &str) -> Option<u32> {
+    let number = |text: &str| {
+        let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        digits.then(|| text.parse::<u32>().expect("a version number"))
+    };
     if let Some(version) = line.strip_prefix("-- version ") {
-        return Some(version.trim().parse().expect("a version number"));
+        return number(version);
     }
     let (from, to) = line.strip_prefix("-- step ")?.split_once(" -> ")?;
-    let (from, to): (u32, u32) = (
-        from.trim().parse().expect("a version number"),
-        to.trim().parse().expect("a version number"),
-    );
+    let (from, to) = (number(from)?, number(to)?);
     assert_eq!(to, from + 1, "`{line}`: a step goes to the next version");
     Some(to)
+}
+
+/// `table.column = value`, maybe with `where table.column = value`.
+fn set(line: &str, change: &str) -> Set {
+    let pair = |text: &str| {
+        let (column, value) = text.split_once(" = ").unwrap_or_else(|| {
+            panic!("`{line}`: `-- sets table.column = value [where table.column = value]`")
+        });
+        (column.trim().to_string(), value.trim().to_string())
+    };
+    let (change, when) = match change.split_once(" where ") {
+        Some((change, when)) => (change, Some(pair(when))),
+        None => (change, None),
+    };
+    let (column, value) = pair(change);
+    Set {
+        column,
+        value,
+        when,
+    }
 }
 
 /// A table as it reads: its columns, what each defaults to and its rows,
@@ -129,36 +171,100 @@ pub(crate) fn rows_of(table: &str, columns: &[String]) -> String {
     format!("SELECT {} FROM {}", values.join(", "), quoted(table))
 }
 
-/// The tables that hold no row.
-pub(crate) fn empty(tables: &Tables) -> Vec<&str> {
-    tables
+/// What the step to `version` says it did that the store right `after` it
+/// doesn't show: a table or column it drops that is still there, or a
+/// column it sets that isn't.
+pub(crate) fn undone(rows: &Rows, version: u32, after: &Tables) -> Vec<String> {
+    let Some(section) = rows.sections.get(&version) else {
+        return Vec::new();
+    };
+    let has = |name: &str| match name.split_once('.') {
+        Some((table, column)) => after
+            .get(table)
+            .is_some_and(|table| table.columns.iter().any(|held| held == column)),
+        None => after.contains_key(name),
+    };
+    let dropped = section.drops.iter().filter(|name| has(name));
+    let set = section
+        .sets
         .iter()
-        .filter(|(_, table)| table.rows.is_empty())
-        .map(|(name, _)| name.as_str())
+        .map(|set| &set.column)
+        .filter(|name| !has(name));
+    dropped
+        .map(|name| format!("it says it drops {name}, which is still there"))
+        .chain(set.map(|name| format!("it says it sets {name}, which the store doesn't have")))
         .collect()
+}
+
+/// What holds no sample: each table without a row, and each column whose
+/// every row holds its default, but for the tables and `table.column`s that
+/// `exempt` names.
+pub(crate) fn unsampled(tables: &Tables, exempt: &[&str]) -> Vec<String> {
+    let mut unsampled = Vec::new();
+    for (name, table) in tables
+        .iter()
+        .filter(|(name, _)| !exempt.contains(&name.as_str()))
+    {
+        if table.rows.is_empty() {
+            unsampled.push(format!("table {name}"));
+            continue;
+        }
+        for (at, (column, default)) in table.columns.iter().zip(&table.defaults).enumerate() {
+            let qualified = format!("{name}.{column}");
+            if !exempt.contains(&qualified.as_str())
+                && table.rows.iter().all(|row| row[at] == *default)
+            {
+                unsampled.push(format!("column {qualified}"));
+            }
+        }
+    }
+    unsampled
+}
+
+/// Fails unless every table and column of the store at the newest version,
+/// `tables`, holds a sample, but for those `exempt` names.
+pub(crate) fn assert_sampled(rows: &Rows, newest: u32, tables: &Tables, exempt: &[&str]) {
+    assert!(
+        rows.newest().is_none_or(|last| last <= newest),
+        "store-rows.sql has rows for a version past {newest}"
+    );
+    let unsampled = unsampled(tables, exempt);
+    assert!(
+        unsampled.is_empty(),
+        "These hold no sample: {}. In store-rows.sql, under the step that makes the table or \
+         adds the column, write a row of the table, or a value of the column other than its \
+         default.",
+        unsampled.join(", ")
+    );
+}
+
+/// Fails with what was found wrong from each older version.
+pub(crate) fn assert_none_wrong(found: Vec<(u32, Vec<String>)>) {
+    let wrong = said_once(found);
+    assert!(
+        wrong.is_empty(),
+        "This build doesn't open every older store with its rows as they were. The rows are in \
+         store-rows.sql; a step that rewrites or drops them on purpose says so there, under it.\n\n{}",
+        wrong.join("\n")
+    );
 }
 
 /// How the rows a store at `version` held, `before`, read once this build
 /// opened it, `after`, where that is not as they should: each value as it
-/// was, a column added since at its default, and what a later step says it
-/// sets or drops.
+/// was or as a later step says it sets it, and a column added since, or
+/// dropped and added again, at its default.
 pub(crate) fn differences(
     rows: &Rows,
     version: u32,
     before: &Tables,
     after: &Tables,
 ) -> Vec<String> {
-    let later = || {
-        rows.sections
-            .range(version + 1..)
-            .map(|(_, section)| section)
-    };
-    let drops = |name: &str| later().any(|section| section.drops.contains(name));
-    let set = |column: &str| {
-        later()
-            .filter_map(|section| section.sets.get(column))
-            .next_back()
-    };
+    let later: Vec<&Section> = rows
+        .sections
+        .range(version + 1..)
+        .map(|(_, section)| section)
+        .collect();
+    let drops = |name: &str| later.iter().any(|section| section.drops.contains(name));
     let mut differences = Vec::new();
     for (name, old) in before {
         if drops(name) {
@@ -180,23 +286,8 @@ pub(crate) fn differences(
         }
         let mut held: Vec<&Vec<String>> = new.rows.iter().collect();
         for row in &old.rows {
-            let expected: Vec<&str> = new
-                .columns
-                .iter()
-                .zip(&new.defaults)
-                .map(|(column, default)| {
-                    if let Some(value) = set(&format!("{name}.{column}")) {
-                        return value.as_str();
-                    }
-                    match old.columns.iter().position(|old| old == column) {
-                        Some(at) => row[at].as_str(),
-                        None => default.as_str(),
-                    }
-                })
-                .collect();
-            let same =
-                |held: &&Vec<String>| held.iter().map(String::as_str).eq(expected.iter().copied());
-            if let Some(at) = held.iter().position(same) {
+            let expected = expected(name, old, row, new, &later);
+            if let Some(at) = held.iter().position(|held| **held == expected) {
                 held.remove(at);
                 continue;
             }
@@ -206,12 +297,67 @@ pub(crate) fn differences(
     differences
 }
 
+/// What `row` of `table`, as it was in `old`, reads as in `new` after the
+/// steps of `later`: a value stays unless a step drops its column or sets
+/// it, each step's sets going by the row as it was before that step, and a
+/// column the row doesn't hold reads its default.
+fn expected(
+    table: &str,
+    old: &Table,
+    row: &[String],
+    new: &Table,
+    later: &[&Section],
+) -> Vec<String> {
+    let mut values: BTreeMap<String, String> = old
+        .columns
+        .iter()
+        .cloned()
+        .zip(row.iter().cloned())
+        .collect();
+    let default = |column: &str| {
+        let at = new.columns.iter().position(|held| held == column)?;
+        Some(new.defaults[at].clone())
+    };
+    let in_table = |name: &str| {
+        name.strip_prefix(table)?
+            .strip_prefix('.')
+            .map(str::to_string)
+    };
+    for section in later {
+        values.retain(|column, _| !section.drops.contains(&format!("{table}.{column}")));
+        let holds = |column: &str, value: &str| {
+            values
+                .get(column)
+                .cloned()
+                .or_else(|| default(column))
+                .as_deref()
+                == Some(value)
+        };
+        let writes: Vec<(String, String)> = section
+            .sets
+            .iter()
+            .filter(|set| {
+                set.when.as_ref().is_none_or(|(column, value)| {
+                    in_table(column).is_some_and(|column| holds(&column, value))
+                })
+            })
+            .filter_map(|set| Some((in_table(&set.column)?, set.value.clone())))
+            .collect();
+        values.extend(writes);
+    }
+    new.columns
+        .iter()
+        .zip(&new.defaults)
+        .map(|(column, default)| values.get(column).unwrap_or(default).clone())
+        .collect()
+}
+
 /// A row that should read `expected` and doesn't: what each column that
 /// differs holds in the row of the table most like it, first by its first
 /// column, which is most often its key.
-fn unread(table: &str, columns: &[String], expected: &[&str], held: &[&Vec<String>]) -> String {
+fn unread(table: &str, columns: &[String], expected: &[String], held: &[&Vec<String>]) -> String {
     let alike = |row: &&&Vec<String>| {
-        let equal = |(held, expected): (&String, &&str)| held.as_str() == *expected;
+        let equal = |(held, expected): (&String, &String)| held == expected;
         let first = row.iter().zip(expected).take(1).all(equal);
         (
             first,
@@ -224,7 +370,7 @@ fn unread(table: &str, columns: &[String], expected: &[&str], held: &[&Vec<Strin
     let differing: Vec<String> = columns
         .iter()
         .zip(expected.iter().zip(closest.iter()))
-        .filter(|(_, (expected, held))| **expected != held.as_str())
+        .filter(|(_, (expected, held))| expected != held)
         .map(|(column, (expected, held))| format!("{column} should be {expected} and is {held}"))
         .collect();
     format!("table {table}: {}", differing.join("; "))
@@ -232,7 +378,7 @@ fn unread(table: &str, columns: &[String], expected: &[&str], held: &[&Vec<Strin
 
 /// What was found wrong from each version, each difference said once with
 /// the versions it was found from.
-pub(crate) fn said_once(found: Vec<(u32, Vec<String>)>) -> Vec<String> {
+fn said_once(found: Vec<(u32, Vec<String>)>) -> Vec<String> {
     let mut found = found;
     found.sort_by_key(|(version, _)| *version);
     let mut said: Vec<(String, Vec<u32>)> = Vec::new();
@@ -289,7 +435,10 @@ mod tests {
             .collect()
     }
 
-    const ROWS: &str = "-- header\n\n-- version 1\nINSERT INTO runs (id) VALUES ('a');\n\n-- step 1 -> 2\n-- sets runs.state = 'moved'\n-- drops notes\n\n-- step 2 -> 3\n-- drops runs.kind\nINSERT INTO marks (id) VALUES (1);\n";
+    const ROWS: &str = "-- header\n\n-- version 1\nINSERT INTO runs (id) VALUES ('a');\n\n\
+        -- step 1 -> 2\n-- sets runs.state = 'moved'\n-- drops notes\n\n\
+        -- step 2 -> 3\n-- step 3 -> 4 is a comment\n-- drops  runs.kind \n\
+        INSERT INTO marks (id) VALUES (1);\n";
 
     #[test]
     fn a_difference_is_said_once_with_the_versions_it_came_from() {
@@ -310,10 +459,37 @@ mod tests {
         let rows = Rows::parse(ROWS);
         assert_eq!(rows.sql(1), Some("INSERT INTO runs (id) VALUES ('a');\n\n"));
         assert_eq!(rows.sql(2), None);
+        assert_eq!(
+            rows.sql(3),
+            Some("INSERT INTO marks (id) VALUES (1);\n"),
+            "a line that only starts like a header is a comment"
+        );
         assert_eq!(rows.newest(), Some(3));
-        assert_eq!(rows.sections[&2].sets["runs.state"], "'moved'");
+        assert!(rows.declares(2) && rows.declares(3) && !rows.declares(1));
+        assert_eq!(
+            rows.sections[&2].sets,
+            [Set {
+                column: "runs.state".into(),
+                value: "'moved'".into(),
+                when: None,
+            }]
+        );
+        assert_eq!(
+            Rows::parse("-- step 0 -> 1\n-- sets t.c  =  'b' where t.d = 1\n").sections[&1].sets,
+            [Set {
+                column: "t.c".into(),
+                value: "'b'".into(),
+                when: Some(("t.d".into(), "1".into())),
+            }]
+        );
         assert!(rows.sections[&2].drops.contains("notes"));
         assert!(rows.sections[&3].drops.contains("runs.kind"));
+    }
+
+    #[test]
+    #[should_panic(expected = "comes before the first section of store-rows.sql")]
+    fn rows_before_the_first_section_are_refused() {
+        Rows::parse("INSERT INTO runs (id) VALUES ('a');\n-- version 1\n");
     }
 
     #[test]
@@ -344,6 +520,49 @@ mod tests {
     }
 
     #[test]
+    fn a_step_sets_by_the_row_before_it_and_a_column_dropped_comes_back_at_its_default() {
+        let rows = Rows::parse(
+            "-- version 1\n\n-- step 1 -> 2\n\
+             -- sets runs.state = 'pending' where runs.state = 'running'\n\
+             -- sets runs.state = 'running' where runs.state = 'waiting'\n\
+             -- drops runs.note\n\n\
+             -- step 2 -> 3\n",
+        );
+        let before = tables(&[(
+            "runs",
+            table(
+                &["id", "state", "note"],
+                &["NULL", "NULL", "NULL"],
+                &[
+                    &["'a'", "'running'", "'kept'"],
+                    &["'b'", "'waiting'", "'kept'"],
+                    &["'c'", "'failed'", "'kept'"],
+                ],
+            ),
+        )]);
+        let after = |b_state: &str| {
+            tables(&[(
+                "runs",
+                table(
+                    &["id", "state", "note"],
+                    &["NULL", "NULL", "'none'"],
+                    &[
+                        &["'a'", "'pending'", "'none'"],
+                        &["'b'", b_state, "'none'"],
+                        &["'c'", "'failed'", "'none'"],
+                    ],
+                ),
+            )])
+        };
+        assert!(differences(&rows, 1, &before, &after("'running'")).is_empty());
+        assert_eq!(
+            differences(&rows, 1, &before, &after("'pending'")),
+            ["table runs: state should be 'running' and is 'pending'"],
+            "each set goes by the row as it was before the step, not after another set"
+        );
+    }
+
+    #[test]
     fn what_no_step_says_is_a_difference() {
         let rows = Rows::parse("-- version 1\n");
         let before = tables(&[
@@ -362,6 +581,52 @@ mod tests {
                 "table runs lost a row: 'a'",
             ],
         );
-        assert_eq!(empty(&after), ["runs"]);
+    }
+
+    #[test]
+    fn what_a_step_says_it_did_must_show_in_the_store_after_it() {
+        let rows = Rows::parse(ROWS);
+        let after = tables(&[
+            ("runs", table(&["id", "kind"], &["NULL", "NULL"], &[])),
+            ("notes", table(&["id"], &["NULL"], &[])),
+        ]);
+        assert_eq!(
+            undone(&rows, 2, &after),
+            [
+                "it says it drops notes, which is still there",
+                "it says it sets runs.state, which the store doesn't have",
+            ],
+        );
+        assert_eq!(
+            undone(&rows, 3, &after),
+            ["it says it drops runs.kind, which is still there"]
+        );
+        let done = tables(&[("runs", table(&["id", "state"], &["NULL", "NULL"], &[]))]);
+        assert!(undone(&rows, 2, &done).is_empty());
+        assert!(undone(&rows, 1, &after).is_empty());
+    }
+
+    #[test]
+    fn every_table_needs_a_row_and_every_column_a_value_other_than_its_default() {
+        let stored = tables(&[
+            (
+                "runs",
+                table(
+                    &["id", "state", "size"],
+                    &["NULL", "'new'", "1"],
+                    &[&["'a'", "'new'", "1"], &["'b'", "'new'", "2"]],
+                ),
+            ),
+            ("notes", table(&["id"], &["NULL"], &[])),
+            ("marks", table(&["id"], &["NULL"], &[])),
+        ]);
+        assert_eq!(
+            unsampled(&stored, &["marks"]),
+            ["table notes", "column runs.state"]
+        );
+        assert_eq!(
+            unsampled(&stored, &["marks", "notes", "runs.state"]),
+            [] as [String; 0]
+        );
     }
 }

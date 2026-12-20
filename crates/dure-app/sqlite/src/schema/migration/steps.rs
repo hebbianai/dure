@@ -56,17 +56,18 @@ pub(super) async fn record() -> Vec<Ran> {
     RAN.set(Some(Vec::new()));
     let store = SqliteDomainStore::open(&path).await.unwrap();
     store.close().await;
-    RAN.take().unwrap()
+    let ran = RAN.take().unwrap();
+    assert_eq!(
+        ran.last().map(|step| step.to),
+        Some(CURRENT_STORE_SCHEMA_VERSION),
+        "the migration ran on this thread, from version 1 to the newest"
+    );
+    ran
 }
 
 #[tokio::test]
 async fn store_steps_lists_what_every_step_runs() {
     let ran = record().await;
-    assert_eq!(
-        ran.last().map(|step| step.to),
-        Some(CURRENT_STORE_SCHEMA_VERSION)
-    );
-
     let mut steps = store_steps::StoreSteps::new(Some((1, V1_SCHEMA_STATEMENTS)));
     for step in &ran {
         let oldest = (step.after.min_reader_version, step.after.min_writer_version);

@@ -103,8 +103,10 @@ export function parseStoreRows(text) {
   for (const { match, line, lines } of sections(text)) {
     const version = Number(match[1] ?? match[3]);
     const name = match[1] === undefined ? `step ${match[2]} -> ${match[3]}` : `version ${version}`;
+    if (match[4] !== undefined) throw new Error(`line ${line}: a section of sample rows names its step without its oldest reader and writer`);
     if (rows.has(version)) throw new Error(`line ${line}: version ${version} has rows above already`);
-    const said = lines.filter((each) => DECLARATION.test(each)).map((each) => each.trim().replaceAll(/\s+/g, " "));
+    // As the store's tests read them; a change to one is a change.
+    const said = lines.filter((each) => DECLARATION.test(each)).map((each) => each.trimEnd());
     rows.set(version, { name, line, contents: [...said, ...splitStatements(lines.join("\n"))] });
   }
   return rows;

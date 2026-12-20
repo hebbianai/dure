@@ -2,24 +2,34 @@
 //! as it was (#2774). The store at each version is built from the steps as
 //! the migration runs them on the oldest store, with the rows that
 //! `store-rows.sql` writes after each step.
+//!
+//! A store a new install of an older build made came from that build's
+//! `CURRENT_SCHEMA_STATEMENTS` instead. Since `shape.rs` that is what the
+//! steps make, and the stores of 83, 84 and 86 were found the same, but older
+//! ones may order columns otherwise (see `completion_result` in the
+//! migration tests). This builds none of those.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use dure_app::CURRENT_STORE_SCHEMA_VERSION;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteSynchronous};
 use sqlx::{AssertSqlSafe, Connection, Row, SqliteConnection};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use super::steps::{self, Ran};
 use crate::SqliteDomainStore;
-use crate::schema::V1_SCHEMA_STATEMENTS;
+use crate::schema::execute_statements;
 
 #[path = "../../../tests/support/store_rows.rs"]
 mod store_rows;
 
 use store_rows::{Rows, Table, Tables};
+
+/// What holds no sample and needs none: the builder writes the store's
+/// version, and a CHECK keeps `plan_sequence` at its default.
+const UNSAMPLED: &[&str] = &["store_metadata", "workflow_action_effects.plan_sequence"];
 
 fn options(path: &Path) -> SqliteConnectOptions {
     SqliteConnectOptions::new()
@@ -38,29 +48,33 @@ struct Builder {
 impl Builder {
     /// The store at version 1, made in `directory`.
     async fn new(directory: &Path, rows: &Rows) -> Result<Self, String> {
+        let path = directory.join("built.sqlite");
+        crate::tests::create_v1_fixture(&path, false).await;
         // What is built here is copied before it is read: it is never synced.
-        let options = options(&directory.join("built.sqlite"))
-            .journal_mode(SqliteJournalMode::Memory)
-            .synchronous(SqliteSynchronous::Off);
+        let options = options(&path).synchronous(SqliteSynchronous::Off);
         let connection = SqliteConnection::connect_with(&options)
             .await
             .map_err(|error| error.to_string())?;
         let mut builder = Self {
             connection,
-            version: 0,
+            version: 1,
         };
-        run(&mut builder.connection, V1_SCHEMA_STATEMENTS, false)
-            .await
-            .map_err(|error| format!("version 1: {error}"))?;
         builder.reach(rows, 1, (1, 1)).await?;
         Ok(builder)
     }
 
-    /// The store one `step` on.
+    /// The store one `step` on, if it does what its section says it does.
     async fn take(&mut self, rows: &Rows, step: &Ran) -> Result<(), String> {
+        let failed = |error: String| format!("step {} -> {}: {error}", step.from, step.to);
         run(&mut self.connection, &step.statements, step.rebuilds)
             .await
-            .map_err(|error| format!("step {} -> {}: {error}", step.from, step.to))?;
+            .map_err(failed)?;
+        if rows.declares(step.to) {
+            let undone = store_rows::undone(rows, step.to, &tables(&mut self.connection).await);
+            if !undone.is_empty() {
+                return Err(failed(undone.join("; ")));
+            }
+        }
         let oldest = (step.after.min_reader_version, step.after.min_writer_version);
         self.reach(rows, step.to, oldest).await
     }
@@ -75,10 +89,8 @@ impl Builder {
                 .map_err(|error| format!("the sample rows of version {version}: {error}"))?;
         }
         sqlx::query(
-            "INSERT INTO store_metadata \
-             (singleton, schema_version, min_reader_version, min_writer_version) \
-             VALUES (1, ?1, ?2, ?3) ON CONFLICT (singleton) DO UPDATE SET \
-             schema_version = ?1, min_reader_version = ?2, min_writer_version = ?3",
+            "UPDATE store_metadata SET schema_version = ?1, min_reader_version = ?2, \
+             min_writer_version = ?3",
         )
         .bind(i64::from(version))
         .bind(i64::from(oldest.0))
@@ -100,9 +112,9 @@ impl Builder {
     }
 }
 
-/// Runs a step's statements in one transaction, as the migration does: with
-/// references unchecked until the end when it `rebuilds` tables they point
-/// into.
+/// Runs a step's statements in one transaction, as `migrate_change` does:
+/// with references unchecked until the end when it `rebuilds` tables they
+/// point into.
 async fn run(
     connection: &mut SqliteConnection,
     statements: &[&'static str],
@@ -116,25 +128,26 @@ async fn run(
             .map_err(text)?;
     }
     let mut transaction = connection.begin().await.map_err(text)?;
-    for statement in statements {
-        sqlx::raw_sql(AssertSqlSafe(*statement))
-            .execute(&mut *transaction)
-            .await
-            .map_err(text)?;
-    }
-    let broken: Option<String> =
-        sqlx::query_scalar("SELECT \"table\" FROM pragma_foreign_key_check")
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(text)?;
-    if let Some(table) = broken {
-        return Err(format!("rows of {table} refer to nothing"));
+    execute_statements(&mut transaction, statements, "build_older_store")
+        .await
+        .map_err(|error| error.to_string())?;
+    if rebuilds {
+        let broken: Option<String> =
+            sqlx::query_scalar("SELECT \"table\" FROM pragma_foreign_key_check")
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(text)?;
+        if let Some(table) = broken {
+            return Err(format!("rows of {table} refer to nothing"));
+        }
     }
     transaction.commit().await.map_err(text)?;
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&mut *connection)
-        .await
-        .map_err(text)?;
+    if rebuilds {
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&mut *connection)
+            .await
+            .map_err(text)?;
+    }
     Ok(())
 }
 
@@ -239,10 +252,7 @@ async fn every_older_store_opens_with_its_rows_as_they_were() {
     let turns = Arc::new(Semaphore::new(4));
     let mut opens = JoinSet::new();
     let mut found = Vec::new();
-    for step in steps
-        .iter()
-        .take_while(|step| step.from < CURRENT_STORE_SCHEMA_VERSION)
-    {
+    for step in &steps {
         let version = builder.version;
         // The copy, and the backup that opening it makes, go with this.
         let copied = tempfile::tempdir().unwrap();
@@ -259,36 +269,21 @@ async fn every_older_store_opens_with_its_rows_as_they_were() {
         }
     }
     found.extend(opens.join_all().await);
-    let wrong = store_rows::said_once(found);
-    assert!(
-        wrong.is_empty(),
-        "This build doesn't open every older store with its rows as they were. The rows are in \
-         store-rows.sql; a step that rewrites or drops them on purpose says so there, under it.\n\n{}",
-        wrong.join("\n")
-    );
+    let opened = found.len();
+    store_rows::assert_none_wrong(found);
+    assert_eq!(opened, steps.len(), "a store at every older version opened");
 }
 
 #[tokio::test]
-async fn every_table_has_a_sample_row() {
+async fn every_table_and_column_has_a_sample() {
     let rows = Rows::read();
-    assert!(
-        rows.newest()
-            .is_none_or(|newest| newest <= CURRENT_STORE_SCHEMA_VERSION),
-        "store-rows.sql has rows for a version past {CURRENT_STORE_SCHEMA_VERSION}"
-    );
     let directory = tempfile::tempdir().unwrap();
     let mut builder = match newest(directory.path(), &rows, &steps::record().await).await {
         Ok(builder) => builder,
         Err(error) => panic!("The store can't be made with its sample rows: {error}"),
     };
     let tables = tables(&mut builder.connection).await;
-    let empty = store_rows::empty(&tables);
-    assert!(
-        empty.is_empty(),
-        "These tables have no sample row: {}. Add one to store-rows.sql, in the section of the \
-         step that makes the table.",
-        empty.join(", ")
-    );
+    store_rows::assert_sampled(&rows, CURRENT_STORE_SCHEMA_VERSION, &tables, UNSAMPLED);
 }
 
 /// A step that rows of an older store can't pass, such as one that adds a
