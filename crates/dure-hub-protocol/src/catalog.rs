@@ -181,6 +181,11 @@ pub struct SessionPresentation {
     /// from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail_source: Option<String>,
+    /// The Git marks agent rows used to draw (committed and uncommitted
+    /// files, commits ahead and behind). Desktops stopped sending them and
+    /// phones stopped drawing them when the rows lost the marks (#2906); the
+    /// field stays so phones that are out still read an older desktop's
+    /// catalog. It goes in 0.4.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<SessionGitSummary>,
     /// The provider account this session runs on.

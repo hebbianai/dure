@@ -160,7 +160,7 @@ describe("Spaces facet projection", () => {
 		).toEqual(new Set(["environment", "details"]));
 		// A remote agent with activity and a branch lights everything.
 		expect(spacesFieldsPresent([{ ...rows[1], detail: "Fix" }])).toEqual(
-			new Set(["environment", "updated", "branch", "machine", "details", "gitStatus"]),
+			new Set(["environment", "updated", "branch", "machine", "details"]),
 		);
 		expect(spacesFieldsPresent([])).toEqual(new Set());
 	});

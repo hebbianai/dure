@@ -47,7 +47,6 @@ import { scheduleIdlePrefetch } from "@/lib/editor/editorChunkPrefetch";
 import { installPaneShortcuts } from "@/lib/workspace/pane/paneShortcuts";
 import { startFocusCtxBroadcast } from "@/lib/scm/focusCtxBroadcast";
 import { startSelectedAccountPublication } from "@/lib/agents/selectedAccountPublication";
-import { startGitStatusPoller } from "@/lib/scm/status/gitStatusPoller";
 import { returnPopoutPanels } from "@/lib/workspace/window/popout";
 import { installHmuxControlPlaneCensusRuntime } from "@/lib/hmux/identity/hmuxControlPlaneCensusRuntime";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
@@ -131,11 +130,6 @@ function useSelectedAccountPublication() {
   useEffect(() => (isMainWindow() ? startSelectedAccountPublication() : undefined), []);
 }
 
-/** Source-control hints run one worktree at a time, outside presentation work. */
-function useGitPoller() {
-  useEffect(() => (isMainWindow() ? startGitStatusPoller() : undefined), []);
-}
-
 /** Cmd/Ctrl+, → 설정 열기 (macOS 표준 관례). Sidebar가 settingsBus 요청을
  *  받아 다이얼로그를 연다. 캡처 단계 — 터미널이 키를 삼키기 전에 가로챈다. */
 function useOpenSettingsShortcut() {
@@ -192,7 +186,6 @@ export default function App() {
   useFleetHmuxCurrency();
   useHubResume();
   useHmuxControlPlaneCensus();
-  useGitPoller();
   useTerminalFontShortcut();
   useClosePaneShortcut();
   useDesignModeShortcut();

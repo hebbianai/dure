@@ -109,6 +109,19 @@ describe("managed Run presentation request", () => {
 				permissionMode: "auto_edit",
 			}).permissionMode,
 		).toBe("auto_edit");
+		// An agent a person put in Plan mode opens in it (#2905).
+		expect(
+			parseCliManagedRunPresentationRequest({
+				...request,
+				permissionMode: "plan",
+			}).permissionMode,
+		).toBe("plan");
+		expect(() =>
+			parseCliManagedRunPresentationRequest({
+				...request,
+				permissionMode: "yolo",
+			}),
+		).toThrow();
 		const remote = {
 			...request,
 			source: "ssh" as const,

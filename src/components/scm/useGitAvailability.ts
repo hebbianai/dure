@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { t } from "@/lib/i18n";
 import { gitAvailability, type GitAvailability } from "@/lib/ipc/git";
+import { serverGitAnswered } from "@/lib/spaces/remoteRepositoryKeys";
 import { useStore } from "@/store";
 
 export type GitAvailabilityState = GitAvailability | { status: "checking" };
@@ -33,6 +34,9 @@ export function useGitAvailability(hostId: string | null, enabled = true) {
 				}),
 			)
 			.then((value) => {
+				// A server git answered on answers, whatever the view does next.
+				if (check.host && value.status === "available")
+					serverGitAnswered(check.host.id);
 				if (!disposed) setObservation({ check, value });
 			});
 		return () => {

@@ -758,6 +758,81 @@ describe("dure send to an Agent its backend found", () => {
       expect(c.f.writes()).toEqual([]);
     });
 
+  describe("when the answer to its wake or its message is lost", () => {
+    const INSPECT = "agent_runtime.projection.inspect";
+    const lostWake = () => new BackendTransportError("backend_transport_timeout");
+    const awake = runtimeOf("agent-chat", { interactionProfile: "structured_protocol" });
+    const count = (f, operation) => f.operations().filter((op) => op === operation).length;
+
+    it.each([["untracked", []], ["tracked", ["--track"]]])(
+      "%s: sends nothing and says how to check the wake, which the JSON report names as its cause", async (_case, track) => {
+        const environment = scratchHome();
+        const c = await command(["chatty", ...track, "--json", "hello"], { environment, f: wakeLeaves(lostWake(), asleep) });
+        const { error } = JSON.parse(c.printed);
+        expect(error).toEqual({ code: "dure_send_target_unavailable", deliveryState: "not_sent",
+          message: "Dure could not confirm whether the backend woke chatty (backend_transport_timeout). Nothing was " +
+            "sent. Check it with dure runtime get agent-chat --backend local, then send again.",
+          cause: { code: "backend_transport_timeout", message: "the backend request exceeded its deadline" } });
+        expect(count(c.f, WAKE)).toBe(1);
+        // One read to find it, one after the wake failed.
+        expect(count(c.f, INSPECT)).toBe(2);
+        expect(c.f.writes()).toEqual([]);
+        expect(fs.existsSync(path.join(environment.DURE_HOME, "message-receipts"))).toBe(false);
+      });
+
+    it.each([["untracked", []], ["tracked", ["--track"]]])(
+      "%s: sends once, after one wake, when the read after it shows the same chat ready", async (_case, track) => {
+        const c = await command(["chatty", ...track, "--json", "hello"],
+          { environment: scratchHome(), f: wakeLeaves(lostWake(), awake) });
+        expect(c.failures).toEqual([]);
+        expect(JSON.parse(c.printed).receipt).toMatchObject({ kind: "structured_chat", delivery: "sent" });
+        expect(JSON.parse(c.printed).receipt.woke).toBeUndefined();
+        expect(count(c.f, WAKE)).toBe(1);
+        expect(c.f.writes()).toHaveLength(1);
+      });
+
+    it("does not send to another Agent's chat that the read after the wake shows", async () => {
+      const c = await command(["chatty", "--json", "hello"],
+        { f: wakeLeaves(lostWake(), runtimeOf("agent-other", { interactionProfile: "structured_protocol" })) });
+      expect(JSON.parse(c.printed).error).toMatchObject({ code: "dure_send_target_unavailable", deliveryState: "not_sent" });
+      expect(count(c.f, WAKE)).toBe(1);
+      expect(c.f.writes()).toEqual([]);
+    });
+
+    it("tells a lost wake from an Agent its backend reads as not running, which has no cause", async () => {
+      const c = await command(["chatty", "--json", "hello"], { f: headless({ agents: { "agent-chat": { state: "closed" } } }) });
+      const { error } = JSON.parse(c.printed);
+      expect(error).toEqual({ code: "dure_send_target_unavailable", deliveryState: "not_sent",
+        message: "chatty has no running chat or terminal on this backend (closed:stopped). Nothing was sent. " +
+          "See it with dure runs show agent-chat." });
+      expect(c.f.operations()).not.toContain(WAKE);
+      expect(c.f.writes()).toEqual([]);
+    });
+
+    it("writes once after one wake when the message's answer is lost, and a repeat with its key only reads it", async () => {
+      const f = headless({ agents: { "agent-chat": dormantChat() } });
+      const request = f.requestBackend;
+      let lose = true;
+      f.requestBackend = async (...args) => {
+        const response = await request(...args);
+        if (lose && args[1].operation === "agent_conversation.start_turn") throw new BackendTransportError("backend_transport_timeout");
+        return response;
+      };
+      const send = async () => {
+        vi.restoreAllMocks();
+        return JSON.parse((await command(["chatty", "--json", "--idempotency-key", "lost", "hello"], { f })).printed);
+      };
+      const first = await send();
+      expect(first.error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown" });
+      expect(first.error.message).toContain("Read it with dure transcript agent-chat before sending again with " +
+        "--idempotency-key lost.");
+      lose = false;
+      expect((await send()).receipt.delivery).toBe("sent");
+      expect(count(f, WAKE)).toBe(1);
+      expect(f.writes()).toHaveLength(1);
+    });
+  });
+
   it("keeps no tracking file for a tracked message the backend refused", async () => {
     const environment = scratchHome();
     const c = await command(["chatty", "--track", "hello"], { environment,

@@ -19,7 +19,7 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { ambiguousSelectionText, listRunRecords, listedAgentsAmbiguity, selectRunRecord } from "./run-agent-selection.mjs";
 import { callerParent, registryParent } from "./run-parent.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
-import { childrenObserver } from "./run-children.mjs";
+import { childrenObserver, unfinishedLaunch } from "./run-children.mjs";
 import { parseChildrenCursor } from "./children-cursor.mjs";
 import { CHILDREN_WAIT_MODES, childrenCondition } from "./children-wait.mjs";
 
@@ -443,9 +443,10 @@ export async function collectWait(options, {
         if (BigInt(receipt.lastSequence) >= latestRevision) {
           latestRevision = BigInt(receipt.lastSequence);
           observation = receipt;
-          if (receipt.state === "succeeded") return result("completed", 0);
-          if (["failed", "manual_intervention_required"].includes(receipt.state)) return result("failed", 1, receipt.terminalCode, "The execution request reported failure or requires intervention.");
-          if (["retry_required", "inspect_before_retry", "prompt_delivery_uncertain"].includes(receipt.state)) return result("unknown", 2, "wait_operation_action_required", "Inspect the existing request's recovery receipt. Waiting never retries execution or prompt delivery.");
+          const launch = unfinishedLaunch({ launchState: receipt.state });
+          if (!launch) return result("completed", 0);
+          if (launch.state === "launch_failed") return result("failed", 1, receipt.terminalCode, "The execution request reported failure or requires intervention.");
+          if (launch.state === "launch_incomplete") return result("unknown", 2, "wait_operation_action_required", "Inspect the existing request's recovery receipt. Waiting never retries execution or prompt delivery.");
         }
       } else if (subject === "task") {
         observation = report.receipt;

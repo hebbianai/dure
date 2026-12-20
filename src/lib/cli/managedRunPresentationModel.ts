@@ -36,6 +36,8 @@ import {
 	isDureDomainIdV1,
 	isDureProviderConversationRefV1,
 } from "@/lib/ipc/dureProtocolIdentity";
+import { isProviderPermissionMode } from "@/lib/ipc/dureAgentRuntime";
+import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import { isRecord } from "@/lib/payloadGuards";
 import {
 	type HmuxManagedPaneBindingV1,
@@ -164,7 +166,7 @@ interface CliManagedRunPresentationRequestFields {
 	providerConversationRef?: string | null;
 	worktree: AgentRunReceiptWorktree;
 	generation: HmuxManagedStopFenceV1;
-	permissionMode: "default" | "auto_edit" | "skip_permissions";
+	permissionMode: DureProviderPermissionModeV1;
 	spaceId: string;
 	windowLabel: string;
 	referencePanelId?: string;
@@ -270,9 +272,7 @@ function parseManagedRunProjectionCommon(
 		value.schemaVersion !== 1 ||
 		value.runtime !== "hmux_managed_v1" ||
 		(value.source !== "local" && value.source !== "ssh") ||
-		(value.permissionMode !== "default" &&
-			value.permissionMode !== "auto_edit" &&
-			value.permissionMode !== "skip_permissions") ||
+		!isProviderPermissionMode(value.permissionMode) ||
 		!isHmuxManagedGenerationV1(value.generation)
 	) {
 		failCliManagedRunPresentation(

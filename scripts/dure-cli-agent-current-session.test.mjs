@@ -3,6 +3,7 @@ import {
   agentScreenReader,
   currentAgentSessionSuccessor,
 } from "../cli/lib/agent-current-session.mjs";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { SessionCaptureError } from "../cli/lib/local-session-read.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
@@ -40,15 +41,23 @@ describe("an Agent's current Session after a restart or account switch", () => {
   it("names the backend's current Session when the registry still lists the predecessor", async () => {
     const f = movedAgent();
     await expect(currentAgentSessionSuccessor(f)).resolves.toEqual({
-      sessionId: "runtime-native-successor", workspaceId: f.workspaceId,
+      current: { sessionId: "runtime-native-successor", workspaceId: f.workspaceId },
     });
     expect(f.requestBackend).toHaveBeenCalledTimes(1);
   });
 
-  it("reports no successor when the registry already lists the current Session", async () => {
+  it("reports no successor, with the backend's view of the Agent, when the registry already lists the current Session", async () => {
     const f = movedAgent();
     await expect(currentAgentSessionSuccessor({ ...f, agent: { ...f.agent,
-      runtimeBinding: { ...f.agent.runtimeBinding, sessionId: "runtime-native-successor" } } })).resolves.toBeNull();
+      runtimeBinding: { ...f.agent.runtimeBinding, sessionId: "runtime-native-successor" } } }))
+      .resolves.toEqual({ observation: f.runtime, backendProfileId: "local" });
+  });
+
+  it("reports a backend it could not read apart from one that names no successor", async () => {
+    const f = movedAgent();
+    const offline = async () => { throw new BackendTransportError("backend_transport_unavailable"); };
+    await expect(currentAgentSessionSuccessor({ ...f, requestBackend: offline })).resolves.toEqual({
+      error: expect.objectContaining({ code: "backend_transport_unavailable" }) });
   });
 
   it.each([

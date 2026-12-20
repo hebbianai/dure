@@ -1,14 +1,13 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "pairing-camera",
-  "description": "The camera, for one purpose: reading a pairing QR code. Restricted to Android and iOS because the plugin exists nowhere else, and narrower than the plugin's own default set — nothing here vibrates the device or drives the barcode formats this app does not read.",
+  "description": "The camera, for one purpose: reading a pairing QR code. Restricted to Android and iOS because the scanner exists nowhere else, and narrower than the plugin's own default set — nothing here vibrates the device or drives the barcode formats this app does not read. On Android the app answers these commands itself (QrScannerPlugin.kt, #2869).",
   "platforms": ["android", "iOS"],
   "windows": ["main"],
   "permissions": [
     "barcode-scanner:allow-check-permissions",
     "barcode-scanner:allow-request-permissions",
     "barcode-scanner:allow-scan",
-    "barcode-scanner:allow-cancel",
-    "barcode-scanner:allow-open-app-settings"
+    "barcode-scanner:allow-cancel"
   ]
 }

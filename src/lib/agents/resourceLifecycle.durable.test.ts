@@ -241,8 +241,6 @@ async function installBaseline(
 		agentActivity: {},
 		agentRuntimeLaunchPresentation: {},
 		diffComments: {},
-		gitStatuses: {},
-		gitStatusErrors: {},
 		sessionActivity: {},
 		sessionAgent: {},
 		sessionAgentRuntimeState: {},

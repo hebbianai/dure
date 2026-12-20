@@ -7,9 +7,12 @@ vi.mock("@/lib/ipc", async (original) => ({
 }));
 
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { installRemoteRepositoryKeys } from "@/lib/spaces/remoteRepositoryKeys";
+import {
+	installRemoteRepositoryKeys,
+	serverGitAnswered,
+} from "@/lib/spaces/remoteRepositoryKeys";
 import { useStore } from "@/store";
-import type { Agent, GitStatus, Project, SshHostConfig } from "@/types";
+import type { Project, SshHostConfig } from "@/types";
 
 const host = (id: string): SshHostConfig => ({
 	id,
@@ -27,12 +30,24 @@ const project = (id: string, sshHostId?: string): Project => ({
 	...(sshHostId ? { sshHostId } : {}),
 	isRepo: true,
 });
-const agentOf = (projectId: string) =>
-	({ id: `agent-${projectId}`, projectId }) as Agent;
-const answers = (projectId: string) =>
-	useStore
-		.getState()
-		.setGitStatus(`agent-${projectId}`, { isRepo: true } as GitStatus);
+/** These servers' backends reported their release. */
+const reported = new Set<string>();
+const reports = (hostId: string) => {
+	reported.add(hostId);
+	const ids = [...reported];
+	useBackendCompatibilityStore.setState({
+		profiles: ids.map((id) => ({
+			id: `box-${id}`,
+			target: { source: "ssh", remote: host(id), appHostId: id },
+		})) as never,
+		backends: ids.map((id) => ({
+			profileId: `box-${id}`,
+			remote: null,
+			kind: "current",
+			version: "1.0.0",
+		})) as never,
+	});
+};
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const readPaths = () =>
 	remoteProjectDirectory.mock.calls.map(([, path]) => path);
@@ -44,11 +59,7 @@ const keys = () =>
 describe("installRemoteRepositoryKeys", () => {
 	let stop = () => {};
 	function start(projects: Project[]) {
-		useStore.setState({
-			projects,
-			sshHosts: [host("one"), host("two")],
-			agents: projects.map(({ id }) => agentOf(id)),
-		});
+		useStore.setState({ projects, sshHosts: [host("one"), host("two")] });
 		stop = installRemoteRepositoryKeys();
 	}
 	beforeEach(() => {
@@ -60,27 +71,40 @@ describe("installRemoteRepositoryKeys", () => {
 	});
 	afterEach(() => {
 		stop();
-		useStore.setState({
-			projects: [],
-			sshHosts: [],
-			agents: [],
-			gitStatuses: {},
-			gitStatusErrors: {},
-		});
+		useStore.setState({ projects: [], sshHosts: [] });
 		useBackendCompatibilityStore.setState({ backends: [], profiles: [] });
+		reported.clear();
 	});
 
-	it("reads a server only after its git status came back, and keeps only the key", async () => {
+	it("reads a server only after its backend reported, and keeps only the key", async () => {
 		start([project("a", "one"), project("b", "two")]);
-		useStore.getState().setGitStatusError("agent-b", "timed out");
 		await settle();
 		expect(readPaths()).toEqual([]);
-		answers("a");
+		reports("one");
 		await settle();
 		expect(keys()).toEqual({ a: "git.example.com/o/app", b: undefined });
 		expect(JSON.stringify(useStore.getState().projects)).not.toContain(
 			"secret",
 		);
+	});
+
+	it("reads a server with no backend once git answered there, as a view opened", async () => {
+		start([project("a", "one"), project("b", "two")]);
+		await settle();
+		expect(readPaths()).toEqual([]);
+		serverGitAnswered("one");
+		serverGitAnswered("one");
+		await settle();
+		expect(readPaths()).toEqual(["/srv/a"]);
+		expect(keys()).toEqual({ a: "git.example.com/o/app", b: undefined });
+	});
+
+	it("hears no answer once it stopped", async () => {
+		start([project("a", "one")]);
+		stop();
+		serverGitAnswered("one");
+		await settle();
+		expect(readPaths()).toEqual([]);
 	});
 
 	it("takes a backend's report as its server's answer, not its silence", async () => {
@@ -120,7 +144,7 @@ describe("installRemoteRepositoryKeys", () => {
 			};
 		});
 		start(["moved", "removed", "folder", "silent"].map(keyed));
-		answers("moved");
+		reports("one");
 		await settle();
 		expect(keys()).toEqual({
 			moved: "git.example.com/o/app",
@@ -141,9 +165,9 @@ describe("installRemoteRepositoryKeys", () => {
 			project("no-origin", "one"),
 			project("old", "one"),
 		]);
-		answers("old");
+		reports("one");
 		await settle();
-		answers("gone");
+		reports("one");
 		await settle();
 		expect(readPaths()).toEqual(["/srv/gone", "/srv/no-origin", "/srv/old"]);
 		expect(keys()).toEqual({

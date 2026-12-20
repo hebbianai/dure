@@ -148,7 +148,6 @@ export function SpacesViewOptionsMenu({
 							{ value: "branch", label: t("spaces.pane.branch") },
 							{ value: "machine", label: t("spaces.pane.machine") },
 							{ value: "details", label: t("spaces.pane.details") },
-							{ value: "gitStatus", label: t("spaces.pane.gitStatus") },
 						] as const
 					)
 						.filter((option) => !stated.has(option.value))

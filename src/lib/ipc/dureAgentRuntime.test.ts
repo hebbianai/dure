@@ -1462,6 +1462,33 @@ describe("Dure Agent runtime client", () => {
 	});
 });
 
+it.each([
+	["usage_limit", "usage_limit"],
+	["a_reason_from_a_newer_backend", undefined],
+] as const)(
+	"says when a change continues the turn its source's account stopped (%s)",
+	async (sent, read) => {
+		const source = envelope();
+		const invokeCommand = vi.fn().mockResolvedValue({
+			...source,
+			result: {
+				...source.result,
+				receipt: { ...source.result.receipt, continuesTurnStoppedBy: sent },
+			},
+		});
+		const result = await createDureAgentRuntimeClient({
+			invokeCommand,
+		}).transition({
+			agentId: "agent-1",
+			targetInteractionProfile: "structured_protocol",
+			expectedSourceRevision: 1,
+			routeAuthority: source.routeAuthority,
+		});
+		expect(result.continuesTurnStoppedBy).toBe(read);
+		expect("continuesTurnStoppedBy" in result).toBe(read !== undefined);
+	},
+);
+
 it("carries the exact predecessor fence and committed repair lineage across IPC", async () => {
 	const source = envelope();
 	const transitionLineage = {

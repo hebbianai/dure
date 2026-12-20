@@ -1,6 +1,7 @@
 // The new Work screen's one list (#2651): one row per conversation with an
 // agent, in the order the person works through them.
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { waitsForPerson } from "@/lib/team/recentConversations";
 
 /** What the list needs of one of the app's agents. */
 export interface ListAgent {
@@ -94,8 +95,7 @@ function row<A extends ListAgent>(
 	agent: A | undefined,
 	direct: DirectConversation | undefined,
 ): WorkConversationRow<A> {
-	const waits =
-		agent?.needsPerson === true || (direct !== undefined && (direct.unread > 0 || (direct.asking ?? 0) > 0));
+	const waits = agent?.needsPerson === true || (direct !== undefined && waitsForPerson(direct));
 	const atMs = direct?.newest.atMs;
 	return {
 		key,
