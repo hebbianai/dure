@@ -7,7 +7,7 @@ import {
 	render,
 	screen,
 } from "@testing-library/react";
-import { useSyncExternalStore } from "react";
+import { type ComponentProps, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
 import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
@@ -1537,6 +1537,24 @@ describe("ChatComposer launch-selection controls", () => {
 		expect(screen.queryByText(t("agents.chat.switching"))).toBeNull();
 		expect(screen.getByRole("combobox", waitingEffort).hasAttribute("disabled")).toBe(true);
 
+		// Between turns, the draft stays and nothing sends until the backend answers.
+		const idle = (launch: ComponentProps<typeof ChatComposer>["launch"]) => (
+			<ChatComposer
+				session={{ ...running([...page.rows, reported]), activeTurn: undefined }}
+				disabled={false}
+				launch={launch}
+			/>
+		);
+		rerender(idle({ ...mocks.launch, switching: true, switchingInPlace: true }));
+		const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+		expect(input.disabled).toBe(false);
+		fireEvent.change(input, { target: { value: "next" } });
+		const send = () =>
+			(screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement).disabled;
+		expect(send()).toBe(true);
+		rerender(idle(mocks.launch));
+		expect(send()).toBe(false);
+
 		// A pick that restarts the runtime says so.
 		rerender(
 			<ChatComposer
@@ -1546,6 +1564,30 @@ describe("ChatComposer launch-selection controls", () => {
 			/>,
 		);
 		expect(screen.getByText(t("agents.chat.switching"))).toBeTruthy();
+
+		// A session that began after the report: what it runs is unknown, so
+		// its pills wait for the turn.
+		const ready = {
+			...reported,
+			cursor: { epoch: "timeline-1", sequence: 3 },
+			item: {
+				...reported.item,
+				itemId: "session-ready-2",
+				body: { type: "lifecycle" as const, state: "session_ready" as const, detail: null },
+			},
+		};
+		rerender(
+			<ChatComposer
+				session={running([...page.rows, reported, ready])}
+				disabled={false}
+				launch={mocks.launch}
+			/>,
+		);
+		expect(
+			screen
+				.getByRole("combobox", { name: t("agents.chat.effortLabel") })
+				.hasAttribute("disabled"),
+		).toBe(true);
 
 		// Another runtime has said nothing: its pills wait for the turn.
 		rerender(

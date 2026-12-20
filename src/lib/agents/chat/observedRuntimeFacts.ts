@@ -116,19 +116,26 @@ export interface ObservedTurnSettings {
 }
 
 /** What a Chat's runtime says it runs: a Codex thread's model and effort, as
- * its thread started or resumed, as Codex says they changed, and as its
- * rollout records a turn. Only a runtime that takes a pick of its model and
- * effort from its next turn, without a restart, reports them: null for any
- * other, and until one is on the page. Newest evidence wins. */
+ * its thread started or resumed and as its rollout recorded each turn. Only a
+ * runtime that takes a pick of its model and effort from its next turn,
+ * without a restart, reports them. Newest evidence wins, of the session the
+ * page shows last: null when that session began or ended after it, or for a
+ * runtime that reports none; undefined when the page holds neither evidence
+ * nor a session's start or end, which a turn longer than the page pushes out. */
 export function observedTurnSettings(
 	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
-): ObservedTurnSettings | null {
-	if (!page) return null;
+): ObservedTurnSettings | null | undefined {
+	if (!page) return undefined;
 	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
 		const body = page.rows[index]?.item.body;
 		if (
-			!body ||
-			body.type !== "provider_evidence" ||
+			body?.type === "lifecycle" &&
+			(body.state === "session_ready" || body.state === "session_exited")
+		) {
+			return null;
+		}
+		if (
+			body?.type !== "provider_evidence" ||
 			body.kind !== "turn_settings" ||
 			typeof body.value !== "object" ||
 			body.value === null
@@ -141,7 +148,7 @@ export function observedTurnSettings(
 			effort: typeof effort === "string" && effort ? effort : null,
 		};
 	}
-	return null;
+	return undefined;
 }
 
 /** The provider-reported conversation title (codex thread name; a Claude

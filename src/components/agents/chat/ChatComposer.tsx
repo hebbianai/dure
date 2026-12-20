@@ -182,8 +182,10 @@ export function ChatComposer({
 	// reconnected to the replacement, the whole composer treats it as one
 	// in-flight operation. One the runtime takes from its next turn replaces
 	// nothing (#2718).
-	const replacementInFlight =
-		launch?.switching === true && launch.switchingInPlace !== true;
+	// A pick its runtime takes in place keeps the pills and the draft; until
+	// the backend answers, which may be by a restart after all, nothing sends.
+	const switchInFlight = launch?.switching === true;
+	const replacementInFlight = switchInFlight && launch.switchingInPlace !== true;
 	const turnSettings = useObservedTurnSettings(
 		rows,
 		binding
@@ -292,7 +294,7 @@ export function ChatComposer({
 		if (
 			disabled ||
 			!mayEditDraft() ||
-			replacementInFlight ||
+			switchInFlight ||
 			submissionInFlight ||
 			session.retryTurnAvailable ||
 			(!text.trim() && attachments.length === 0)
@@ -786,7 +788,7 @@ export function ChatComposer({
 						disabled={
 							disabled ||
 							draftMoving ||
-							replacementInFlight ||
+							switchInFlight ||
 							submissionInFlight ||
 							(!draft.trim() && attachments.length === 0) ||
 							session.sending ||
