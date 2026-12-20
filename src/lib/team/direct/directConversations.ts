@@ -37,8 +37,10 @@ const PACE_MS = 1_000;
  * again. A held watch asks more often than that. */
 const FIRST_MESSAGE_MS = 10_000;
 /** How long a backend is watched until it counts as one that is there: the
- * next time it breaks off, the pauses begin anew. */
-const STEADY_MS = 30_000;
+ * next time it breaks off, the pauses begin anew. Longer than it holds a
+ * watch, and shorter than a request may take: one that only answers too late
+ * is there. */
+const STEADY_MS = 8_000;
 
 /** A backend whose conversations are in the list. */
 export interface DirectSource {

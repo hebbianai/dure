@@ -610,6 +610,22 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("are asked for again soon from a server whose watches last until their deadline", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { watch } = build.calls;
+		build.calls.watch = (cursor, limit) =>
+			cursor === undefined
+				? watch(cursor, limit)
+				: new Promise((_, reject) => setTimeout(() => reject(UNREACHED), 10_000));
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		// Ten seconds of watching, and one until the next try.
+		expect(build.status.mock.calls.length).toBeGreaterThan(300);
+		stop();
+	});
+
 	it("go with their server once its connection is removed", async () => {
 		const here = backend("local", [{ conversation: "a", atMs: 10 }]);
 		const build = backend("build", [{ conversation: "c", atMs: 20, unread: 4 }]);

@@ -10,6 +10,7 @@ import {
 	reached,
 	UNREADABLE,
 } from "@/lib/team/client/personalTeamClient";
+import { record } from "@/lib/team/client/wireReaders";
 import type { ConversationId, PrincipalId } from "@/lib/team/teamModel";
 
 /** What a backend lists once it keeps what its agents say to the person and
@@ -29,11 +30,6 @@ export type WorkspaceStatus =
 	| { says: "empty" }
 	| { says: "old" }
 	| { says: "unreachable" };
-
-const record = (value: unknown): Record<string, unknown> | undefined =>
-	typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: undefined;
 
 export async function backendWorkspace(profile: string): Promise<WorkspaceStatus> {
 	let answered: unknown;
