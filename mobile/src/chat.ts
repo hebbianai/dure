@@ -101,6 +101,9 @@ export function hubChatOffers(
 }
 
 /**
+ * A computer says which of its sessions it serves. A server is asked
+ * directly when its Host can serve the agent (#384).
+ *
  * Whether a session on a server this phone reaches over SSH opens on Chat: a
  * managed Claude Code or Codex agent whose Host can serve it. Whether the
  * server's own Dure CLI can read the transcript is learned by asking; one that
@@ -190,12 +193,13 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
  * What the chat says above its composer about what the agent raised: a turn
  * that ended on an error, which is still news though the composer sends
  * (`error`); unsent text in its terminal holding the messages sent to it,
- * which the person sends or clears there (`held_prompts`); or a question or a
- * dialog it asks in the terminal, which holds the message on the phone
+ * which the person sends or clears there (`held_prompts`); a dialog open in
+ * its terminal, which the person may have opened themselves (`dialog`); or
+ * something else it asks there, which holds the message on the phone
  * (`asking`).
  */
 export type AttentionNotice =
-  | { readonly kind: "asking" | "error" }
+  | { readonly kind: "asking" | "dialog" | "error" }
   | { readonly kind: "held_prompts"; readonly count: number };
 
 export function attentionNotice(runtime: AgentRuntimeState | undefined): AttentionNotice | undefined {
@@ -203,7 +207,14 @@ export function attentionNotice(runtime: AgentRuntimeState | undefined): Attenti
   if (runtime.attention === "error") return { kind: "error" };
   if (agentReadiness(runtime) !== "attention") return undefined;
   const wait = hostWaitOf(runtime);
-  return wait?.reason === "held_prompts" ? { kind: "held_prompts", count: wait.count } : { kind: "asking" };
+  switch (wait?.reason) {
+    case "held_prompts":
+      return { kind: "held_prompts", count: wait.count };
+    case "terminal_dialog":
+      return { kind: "dialog" };
+    default:
+      return { kind: "asking" };
+  }
 }
 
 /**

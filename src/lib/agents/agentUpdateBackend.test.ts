@@ -1,0 +1,278 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
+import { t } from "@/lib/i18n";
+import {
+	DureAgentRuntimeSourceActiveError,
+	type DureAgentRuntimeProjectionInspectResultV1,
+} from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { useStore } from "@/store";
+import { managedAgentFixture } from "@/test/agentFixtures";
+
+const mocks = vi.hoisted(() => ({
+	inspect: vi.fn(),
+	hibernate: vi.fn(),
+	wake: vi.fn(),
+	route: vi.fn(),
+	follow: vi.fn(),
+	resume: vi.fn(),
+}));
+vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
+	...(await original<object>()),
+	createDureAgentRuntimeClient: () => ({
+		inspect: mocks.inspect,
+		hibernate: mocks.hibernate,
+		wake: mocks.wake,
+	}),
+}));
+vi.mock("@/lib/agents/agentRuntimeProfileSwitch", async (original) => ({
+	...(await original<object>()),
+	agentRuntimeTransitionRoute: mocks.route,
+}));
+vi.mock("@/lib/agents/agentRuntimeStoreProjector", () => ({
+	projectAgentRuntimeTransition: mocks.follow,
+}));
+vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
+	resumeAgentRuntimeRepair: mocks.resume,
+}));
+
+const AGENT = "agent-1";
+const candidate = {
+	agentId: AGENT,
+	sessionId: "session-1",
+	name: "docs",
+	fromVersion: "0.2.142",
+	toVersion: "0.2.150",
+};
+const routeAuthority = { profileId: "local" };
+
+const observed = (patch: Record<string, unknown>) =>
+	({
+		agentId: AGENT,
+		routeAuthority,
+		...patch,
+	}) as unknown as DureAgentRuntimeProjectionInspectResultV1;
+const stable = (selectionRevision: number, interactionProfile = "native_cli") =>
+	observed({ state: "stable", selectionRevision, interactionProfile });
+const parked = (failureKind: string) =>
+	observed({
+		state: "repair_required",
+		operationId: "operation-1",
+		failureKind,
+		providerCode: "exit_1",
+	});
+const busy = (reasonCode: string) =>
+	new DureAgentRuntimeSourceActiveError(
+		new DureBackendRequestError(
+			"agent_runtime_source_busy",
+			"The agent is busy.",
+			{ kind: "operation", disposition: "retry_same" },
+			{ reasonCode },
+		),
+	);
+
+const { update, startAgain } = agentUpdateBackend;
+
+beforeEach(() => {
+	vi.resetAllMocks();
+	mocks.route.mockReturnValue({ backendProfileId: "local" });
+	useStore.setState({
+		agents: [managedAgentFixture({ id: AGENT, sessionId: "session-1" })],
+	});
+});
+
+describe("an agent's restart", () => {
+	it("follows the committed runtime when the restart answers that it runs", async () => {
+		mocks.inspect.mockResolvedValueOnce(stable(4));
+		mocks.hibernate.mockResolvedValueOnce(stable(5));
+
+		await expect(update(candidate)).resolves.toEqual({ kind: "updated" });
+		expect(mocks.hibernate).toHaveBeenCalledWith({
+			agentId: AGENT,
+			expectedSourceRevision: 4,
+			routeAuthority,
+			wakeAfterStop: true,
+		});
+		expect(mocks.follow).toHaveBeenCalledWith(AGENT, stable(5));
+	});
+
+	it("waits on an agent the backend reads as busy, with its reason, and asks nothing more", async () => {
+		mocks.inspect.mockResolvedValueOnce(stable(4));
+		mocks.hibernate.mockRejectedValueOnce(busy("agent_provider_limit"));
+
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "waiting",
+			reason: "agent_provider_limit",
+			message: "",
+		});
+		expect(mocks.inspect).toHaveBeenCalledTimes(1);
+	});
+
+	it("reads an agent the restart stopped without starting as not running", async () => {
+		mocks.inspect
+			.mockResolvedValueOnce(stable(4))
+			.mockResolvedValueOnce(observed({ state: "dormant" }));
+		mocks.hibernate.mockResolvedValueOnce(observed({ state: "dormant" }));
+
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "start_failed",
+			cause: null,
+		});
+		expect(mocks.follow).not.toHaveBeenCalled();
+	});
+
+	describe("after an error that isn't a busy refusal, what the agent reads as decides", () => {
+		beforeEach(() => {
+			mocks.inspect.mockResolvedValueOnce(stable(4));
+			mocks.hibernate.mockRejectedValueOnce(new Error("request timed out"));
+		});
+
+		it("still on the runtime it was asked to leave: not updated", async () => {
+			mocks.inspect.mockResolvedValueOnce(stable(4));
+
+			await expect(update(candidate)).resolves.toEqual({
+				kind: "refused",
+				message: "request timed out",
+			});
+			expect(mocks.follow).not.toHaveBeenCalled();
+		});
+
+		it("on a new runtime: updated, and followed", async () => {
+			mocks.inspect.mockResolvedValueOnce(stable(5));
+
+			await expect(update(candidate)).resolves.toEqual({ kind: "updated" });
+			expect(mocks.follow).toHaveBeenCalledWith(AGENT, stable(5));
+		});
+
+		it("parked: not running, with the cause its pane shows", async () => {
+			mocks.inspect.mockResolvedValueOnce(parked("credential_stale"));
+
+			await expect(update(candidate)).resolves.toEqual({
+				kind: "start_failed",
+				cause: "sign_in",
+			});
+		});
+
+		it("still changing, or not readable: not known yet", async () => {
+			mocks.inspect.mockResolvedValueOnce(observed({ state: "transitioning" }));
+			await expect(update(candidate)).resolves.toEqual({
+				kind: "checking",
+				sourceRevision: 4,
+				message: "request timed out",
+			});
+
+			mocks.inspect
+				.mockResolvedValueOnce(stable(4))
+				.mockRejectedValueOnce(new Error("backend_unreachable"));
+			mocks.hibernate.mockRejectedValueOnce(new Error("request timed out"));
+			await expect(update(candidate)).resolves.toEqual({
+				kind: "checking",
+				sourceRevision: 4,
+				message: "request timed out",
+			});
+		});
+	});
+
+	it("waits for an account switch or a move to Chat the person queued", async () => {
+		useStore.setState({
+			agents: [
+				managedAgentFixture({
+					id: AGENT,
+					sessionId: "session-1",
+					pendingCredentialSwitch: {} as never,
+				}),
+			],
+		});
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "waiting",
+			reason: "account_switch_pending",
+			message: "",
+		});
+		expect(agentUpdateBackend.host(AGENT).resting).toMatchObject({
+			reason: "account_switch_pending",
+		});
+
+		useStore.setState({
+			agents: [
+				managedAgentFixture({
+					id: AGENT,
+					sessionId: "session-1",
+					pendingChatHandover: {} as never,
+				}),
+			],
+		});
+		await expect(update(candidate)).resolves.toMatchObject({
+			reason: "chat_move_pending",
+		});
+		expect(mocks.inspect).not.toHaveBeenCalled();
+	});
+
+	it("doesn't restart an agent that moved to a new session since it was counted", async () => {
+		useStore.setState({
+			agents: [managedAgentFixture({ id: AGENT, sessionId: "session-2" })],
+		});
+
+		await expect(update(candidate)).resolves.toEqual({ kind: "updated" });
+		expect(mocks.inspect).not.toHaveBeenCalled();
+	});
+
+	it("asks nothing of an agent that is changing, parked or can't be restarted", async () => {
+		mocks.inspect.mockResolvedValueOnce(observed({ state: "transitioning" }));
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "waiting",
+			reason: null,
+			message: t("agents.update.changing"),
+		});
+
+		mocks.inspect.mockResolvedValueOnce(parked("launch_failed"));
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "start_failed",
+			cause: "start",
+		});
+
+		mocks.inspect.mockResolvedValueOnce(stable(4, "structured_protocol"));
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "refused",
+			message: t("agents.update.cannotRestart"),
+		});
+
+		mocks.route.mockReturnValueOnce(undefined);
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "start_failed",
+			cause: "cannot_restart",
+		});
+		expect(mocks.hibernate).not.toHaveBeenCalled();
+	});
+});
+
+describe("Start again", () => {
+	it("wakes a stopped agent and reads it as updated once it runs", async () => {
+		const dormant = observed({ state: "dormant" });
+		mocks.inspect
+			.mockResolvedValueOnce(dormant)
+			.mockResolvedValueOnce(stable(5));
+		mocks.wake.mockResolvedValueOnce(stable(5));
+
+		await expect(startAgain(AGENT)).resolves.toEqual({ kind: "updated" });
+		expect(mocks.wake).toHaveBeenCalledWith(dormant);
+		expect(mocks.follow).toHaveBeenCalledWith(AGENT, stable(5));
+	});
+
+	it("resumes a parked agent as its pane does, and keeps the cause while it still doesn't run", async () => {
+		mocks.inspect
+			.mockResolvedValueOnce(parked("launch_failed"))
+			.mockResolvedValueOnce(parked("launch_failed"));
+		mocks.resume.mockRejectedValueOnce(new Error("launch failed"));
+
+		await expect(startAgain(AGENT)).resolves.toEqual({
+			kind: "start_failed",
+			cause: "start",
+		});
+		expect(mocks.resume).toHaveBeenCalledWith(AGENT, {
+			operationId: "operation-1",
+			failureKind: "launch_failed",
+			providerCode: "exit_1",
+			routeAuthority,
+		});
+	});
+});

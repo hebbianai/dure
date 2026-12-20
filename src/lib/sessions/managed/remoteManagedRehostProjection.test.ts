@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RemoteHmuxCatalogReceiptV1 } from "@/lib/hmux/remote/remoteHmuxBroker";
 import type { HmuxSessionSummary } from "@/lib/ipc";
-import { projectRemoteAutomaticManagedRehostSession } from "@/lib/sessions/managed/remoteAutomaticManagedRehost";
+import { projectRemoteManagedRehostSession } from "@/lib/sessions/managed/remoteManagedRehostProjection";
 import { stopFenceFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 
@@ -88,14 +88,14 @@ function catalog(
 	};
 }
 
-describe("remote automatic managed rehost projection", () => {
+describe("remote managed rehost projection", () => {
 	it("marks only an exact live old Host as an upgrade candidate", () => {
 		expect(
-			projectRemoteAutomaticManagedRehostSession(agent(), attached(), catalog())
+			projectRemoteManagedRehostSession(agent(), attached(), catalog())
 				?.health,
 		).toBe("compatible_old_healthy");
 		expect(
-			projectRemoteAutomaticManagedRehostSession(
+			projectRemoteManagedRehostSession(
 				agent(),
 				attached({ hostBuildVersion: "build-current" }),
 				catalog(),
@@ -112,7 +112,7 @@ describe("remote automatic managed rehost projection", () => {
 	])("defers %s without mutating the attached summary", (_name, patch) => {
 		const source = attached();
 		expect(
-			projectRemoteAutomaticManagedRehostSession(
+			projectRemoteManagedRehostSession(
 				agent(),
 				source,
 				catalog(patch),

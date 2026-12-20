@@ -2,6 +2,7 @@
 export const en: Record<string, string> = {
   "terminal.enableInput": "Enable input",
   "terminal.reconnectNow": "Reconnect now",
+  "terminal.inputUnconfirmed": "Your last input may not have arrived. Check the terminal before sending it again.",
   "terminal.connectionLost": "The connection to this session was lost.",
   "session.status.running": "Running",
   "session.status.attention": "Needs attention",
@@ -667,6 +668,7 @@ export const en: Record<string, string> = {
   "chat.status.working": "The agent is working.",
   "chat.status.exited": "The agent has exited. Prompts cannot be delivered.",
   "chat.attention.asking": "The agent is asking something in the terminal.",
+  "chat.attention.dialog": "A dialog is open in the terminal.",
   "chat.attention.error": "The agent reported a problem in the terminal.",
   "chat.attention.heldPrompts.one": "Unsent text in the terminal is holding 1 message.",
   "chat.attention.heldPrompts.other": "Unsent text in the terminal is holding {n} messages.",

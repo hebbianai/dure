@@ -8,7 +8,6 @@ import {
 	planRemoteHmuxCatalogTarget,
 	type RemoteHmuxCatalogTargetV1,
 } from "@/lib/hmux/remote/remoteHmuxBroker";
-import type { HmuxManagedIdleReplacementGuardV1 } from "@/lib/ipc";
 import {
 	remoteHmuxKnownHostTrust,
 	remoteHmuxManagedRehost,
@@ -70,16 +69,13 @@ function operationId(
 	conversationId: string | undefined,
 	targetCredentialId: string | null,
 	purpose: RemoteManagedRehostPurpose,
-	idleReplacementGuard?: HmuxManagedIdleReplacementGuardV1,
 	expectedTargetBuildId?: string,
 ): string {
 	const fence = binding.stopFence;
 	const seed = [
 		purpose === "credential_switch"
 			? "remote-managed-credential-switch-v1"
-			: idleReplacementGuard
-				? "remote-managed-build-rehost-idle-guard-v1"
-				: "remote-managed-build-rehost-v1",
+			: "remote-managed-build-rehost-v1",
 		agentId,
 		binding.hostId,
 		binding.workspaceId,
@@ -91,10 +87,12 @@ function operationId(
 		fence?.terminalEpoch ?? "",
 		conversationId,
 		targetCredentialId ?? "runtime-default",
-		idleReplacementGuard?.runtimeRevision ?? "",
-		idleReplacementGuard?.outputSequence ?? "",
-		idleReplacementGuard?.providerId ?? "",
-		idleReplacementGuard?.conversationId ?? "",
+		// Four slots a retired idle guard filled; empty keeps every operation
+		// ID that a remote journal already holds the same.
+		"",
+		"",
+		"",
+		"",
 		expectedTargetBuildId ?? "",
 	].join("\0");
 	const prefix =
@@ -195,7 +193,6 @@ async function requestRemoteManagedRehost(
 	targetCredentialId: string | null,
 	requestedPanelId: string | undefined,
 	action: RemoteManagedRehostAction,
-	idleReplacementGuard?: HmuxManagedIdleReplacementGuardV1,
 	expectedTargetBuildId?: string,
 	expectedCatalogTarget?: RemoteHmuxCatalogTargetV1,
 ): Promise<{ conversationId: string | null }> {
@@ -268,7 +265,6 @@ async function requestRemoteManagedRehost(
 		conversationId,
 		targetCredentialId,
 		purpose,
-		idleReplacementGuard,
 		expectedTargetBuildId,
 	);
 	let reconcileRequest = {
@@ -417,7 +413,6 @@ async function requestRemoteManagedRehost(
 				initialRows: REMOTE_REHOST_ROWS,
 				initialColumns: REMOTE_REHOST_COLUMNS,
 				terminalEnvironment: currentAgent.terminalEnv ?? {},
-				...(idleReplacementGuard ? { idleReplacementGuard } : {}),
 				...(expectedTargetBuildId ? { expectedTargetBuildId } : {}),
 				...(sourceOwnerId ? { sourceOwnerId } : {}),
 				...(targetCredentialId && targetCredentialProfileDirectory
@@ -589,7 +584,6 @@ export async function requestRemoteManagedBuildRehost(
 	agentId: string,
 	requestedPanelId?: string,
 	options?: {
-		idleReplacementGuard?: HmuxManagedIdleReplacementGuardV1;
 		expectedTargetBuildId?: string;
 		expectedCatalogTarget?: RemoteHmuxCatalogTargetV1;
 	},
@@ -613,7 +607,6 @@ export async function requestRemoteManagedBuildRehost(
 		binding.credentialId ?? null,
 		requestedPanelId,
 		{ kind: "build_rehost" },
-		options?.idleReplacementGuard,
 		options?.expectedTargetBuildId,
 		options?.expectedCatalogTarget,
 	);

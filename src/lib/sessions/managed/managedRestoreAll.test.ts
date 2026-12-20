@@ -19,7 +19,7 @@ import {
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
-vi.mock("@/lib/sessions/managed/automaticManagedRehostService", () => ({
+vi.mock("@/lib/sessions/managed/automaticManagedRebootRecoveryService", () => ({
 	observeManagedRebootRecovery: vi.fn(),
 	recoverRebootStaleManagedAgent: vi.fn(),
 }));

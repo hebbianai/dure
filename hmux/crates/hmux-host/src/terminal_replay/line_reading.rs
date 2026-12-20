@@ -52,10 +52,12 @@ pub(super) const LINE_SETTLE: Duration = Duration::from_secs(1);
 pub(super) const COUNTED_TEXT_GONE: Duration = Duration::from_secs(5);
 
 /// How long the program's empty prompt must have shown after an Enter, with
-/// the program resting throughout, before that Enter counts as one that
-/// started no turn (`turnless_submit`). A program that takes up a prompt
-/// reports it within milliseconds, so this is time for a program slow to
-/// read its input; the Enter may have drawn nothing at all.
+/// the program resting throughout or the agent beside its background work,
+/// before that Enter counts as one that started no turn (`turnless_submit`).
+/// A program that takes up a prompt reports it within milliseconds, so this
+/// is time for a program slow to read its input; the Enter may have drawn
+/// nothing at all. Beside background work it is also the time the provider
+/// has to report a turn the Enter began (`REPORT_DELAY`).
 pub(super) const TURNLESS_SUBMIT_SETTLE: Duration = Duration::from_secs(3);
 
 /// One cell of a screen row, as the person sees it.
@@ -482,25 +484,31 @@ impl LineView {
         screen.line_from(&frame.anchor_on(screen)?)
     }
 
-    /// The line `screen` shows at the program's prompt after an Enter whose
-    /// line started at `pressed_at`: at the prompt a rule closes, or else
-    /// wherever what surrounded that start stands now. `None` too until the
-    /// screen shows all the text typed or submitted so far, as it may still be
-    /// from before it.
+    /// Where a line starts at the program's prompt on `screen` after an Enter
+    /// whose own line started at `pressed_at`: at the prompt a rule closes, or
+    /// else wherever what surrounded that start stands now, which
+    /// `CursorRow::line_from` checks. `None` too until the screen shows all
+    /// the text typed or submitted so far, as it may still be from before it.
     #[must_use]
-    pub(super) fn line_after_enter(
+    pub(super) fn line_start_after_enter(
         &self,
         screen: &CursorRow,
         pressed_at: Option<&LineAnchor>,
-    ) -> Option<DraftText> {
+    ) -> Option<LineAnchor> {
         if self.text_undrawn {
             return None;
         }
         let closed = pressed_at.and_then(PromptFrame::around);
-        if closed.is_some() || self.prompt.frame.is_some() {
-            return self.prompt_line_on(screen, closed.as_ref());
+        match self.prompt.frame.as_ref().or(closed.as_ref()) {
+            Some(frame) => frame.anchor_on(screen),
+            None => Some(pressed_at?.on_row_of(screen)),
         }
-        screen.line_from(&pressed_at?.on_row_of(screen))
+    }
+
+    /// The person's line stands at `start`: the keys since it was last empty
+    /// began in what their Enter had opened, where no line starts.
+    pub(super) fn line_starts_at(&mut self, start: LineAnchor) {
+        self.anchor = Some(start);
     }
 
     /// Looks at the line at `now` for text the Host counted there, or a key

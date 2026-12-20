@@ -4,6 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::thread;
 
+use dure_team::home::HomeChange;
 use dure_team::host::{
     Answer, Caller, Change, Command, Cursors, Effect, Host, IdSource, Query, Refusal, Reply, Route,
     Served, serve_command, serve_query,
@@ -20,6 +21,7 @@ use crate::disk::Floors;
 use crate::error::StoreError;
 use crate::facts::Facts;
 use crate::file;
+use crate::home::{self, HomeRecords};
 use crate::id::RandomIds;
 
 /// How many requests wait for the thread before whoever sends another has
@@ -245,6 +247,31 @@ impl TeamStore {
         self.receive(answer).await
     }
 
+    /// Serves what this backend decides as the home of the agents in the
+    /// organization it hosts (#2651) together with what the host's rules
+    /// decide: the home's records and the host's are stored in one
+    /// transaction, or neither is. A delivery held at the home is so on disk
+    /// before the host hears that it is.
+    ///
+    /// What the home decided goes with an answer the host gave, never with
+    /// a refusal: the home holds nothing its host did not hear of.
+    pub async fn serve_home<T, D>(&self, decide: D) -> Result<Result<T, Refusal>, StoreError>
+    where
+        T: Send + 'static,
+        D: FnOnce(&Host<'_>, &HomeRecords<'_>, &mut dyn IdSource) -> (Served<T>, Vec<HomeChange>)
+            + Send
+            + 'static,
+    {
+        let (answered, answer) = oneshot::channel();
+        let serve = move |organization: &mut Organization| {
+            if !answered.is_closed() {
+                let _ = answered.send(organization.serve_home(decide));
+            }
+        };
+        self.send(Work::Serve(Box::new(serve))).await?;
+        self.receive(answer).await
+    }
+
     /// Finishes what was asked before, and lets go of the file. Every other
     /// handle finds the store closed.
     pub async fn close(self) -> Result<(), StoreError> {
@@ -335,8 +362,20 @@ impl Organization {
         &mut self,
         decide: impl FnOnce(&Host<'_>, &mut dyn IdSource) -> Served<T>,
     ) -> Result<Result<T, Refusal>, StoreError> {
+        self.serve_home(|host, _, ids| (decide(host, ids), Vec::new()))
+    }
+
+    fn serve_home<T>(
+        &mut self,
+        decide: impl FnOnce(
+            &Host<'_>,
+            &HomeRecords<'_>,
+            &mut dyn IdSource,
+        ) -> (Served<T>, Vec<HomeChange>),
+    ) -> Result<Result<T, Refusal>, StoreError> {
         let transaction = self.connection.transaction()?;
         let facts = Facts::new(&transaction, &self.id, &self.directory, self.floors);
+        let records = HomeRecords::new(&transaction);
         let host = Host {
             policy: &self.policy,
             facts: &facts,
@@ -346,15 +385,23 @@ impl Organization {
             route: &self.ports.route,
             features: self.ports.features,
         };
-        let Served {
-            answer,
-            changes,
-            effects,
-        } = decide(&host, self.ids.as_mut());
+        let (
+            Served {
+                answer,
+                changes,
+                effects,
+            },
+            at_home,
+        ) = decide(&host, &records, self.ids.as_mut());
         facts.finish()?;
+        records.finish()?;
         apply(&transaction, &self.id, &changes)?;
+        let at_home = if answer.is_ok() { at_home } else { Vec::new() };
+        for change in &at_home {
+            home::write(&transaction, change)?;
+        }
         transaction.commit()?;
-        if changes.iter().any(takes_text_away) {
+        if changes.iter().any(takes_text_away) || at_home.iter().any(home::takes_text_away) {
             // It is deleted whether or not this works. If it does not, the
             // text goes with the next request that takes some away, or when
             // the file is next opened or closed.
@@ -378,6 +425,9 @@ impl Organization {
 fn takes_text_away(change: &Change) -> bool {
     matches!(
         change,
-        Change::DeleteMessage { .. } | Change::EditMessage { .. } | Change::Purge { .. }
+        Change::DeleteMessage { .. }
+            | Change::EditMessage { .. }
+            | Change::Purge { .. }
+            | Change::SettleDelivery { .. }
     )
 }

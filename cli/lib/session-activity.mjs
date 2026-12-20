@@ -18,7 +18,7 @@ export function activityColumn(session) {
   return state.backgroundWork ? "waiting+background" : state.activity;
 }
 
-// Messages unsent input holds back, and for how long, measured against the
+// Messages the person's input holds back, and for how long, measured against the
 // same observation as IDLE. An agent with held messages is not idle.
 export function heldColumn(session) {
   const held = session.heldPrompts;

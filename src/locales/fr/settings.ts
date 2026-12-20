@@ -380,6 +380,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.removals.code.stopText": "Il reste inutilisable sur cet ordinateur. {servers} : peuvent encore l’accepter, et Dure n’essaiera plus de l’en retirer.",
 	"settings.mobile.removals.code.stopTextMore": "Il reste inutilisable sur cet ordinateur. {servers} et d’autres serveurs peuvent encore l’accepter, et Dure n’essaiera plus de l’en retirer.",
 	"settings.mobile.removals.code.stopTextUnsure": "Il reste inutilisable sur cet ordinateur. Un serveur peut encore l’accepter, et Dure n’essaiera plus de l’en retirer.",
+	"settings.mobile.removals.connections": "Une connexion à {servers} est peut-être encore ouverte. Pour vous assurer de sa fermeture, redémarrez le serveur ou fermez la connexion SSH sur celui-ci.",
 	"settings.mobile.removals.gone": "Peuvent encore l’accepter, mais ne peuvent plus être interrogés car leur backend a été retiré de Dure : {servers}.",
 	"settings.mobile.removals.unsureToo": "Dure n’a pas encore pu vérifier les autres serveurs.",
 	"settings.mobile.removals.unsaved": "Dure n’a pas pu l’enregistrer. Si vous quittez avant, il cessera d’essayer et l’accès à cet ordinateur pourrait être rétabli.",

@@ -114,29 +114,3 @@ export async function registerDureProviderCredentialProfile(
 		credential_generation: profile.credentialGeneration,
 	};
 }
-
-/** The capability of a backend that keeps a name for each registered login
- * (#2659). One without it keeps none, and an account's name stays the app's
- * own. */
-export const ACCOUNT_NAME_CAPABILITY = "provider_credential_profile.rename.v1";
-
-/** Names the login registered under `referenceId`, any of its IDs, on this
- * computer's backend, for the app, the CLI and the phone. Returns the name
- * the backend keeps. Fails with `provider_credential_profile_name_taken`
- * when another login of the provider has it in any case,
- * `provider_credential_profile_unregistered` when no login has the ID, and
- * with `ACCOUNT_NAME_CAPABILITY` on a backend that keeps no names. */
-export async function renameDureProviderCredentialProfile(
-	request: { providerId: Provider; referenceId: string; name: string },
-	options?: { profileId?: string; invokeCommand?: DureBackendInvoke },
-): Promise<string> {
-	const response = await createCredentialProfileRequester(options)(
-		"provider_credential_profile.rename",
-		{ schemaVersion: 1, ...request },
-	);
-	const name = record(response.result.name)?.name;
-	if (response.result.schemaVersion !== 1 || typeof name !== "string" || !name) {
-		throw contractError();
-	}
-	return name;
-}

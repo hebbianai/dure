@@ -129,6 +129,7 @@ export function parseOpts(args) {
     else if (a === "--permission-mode") opts.permissionMode = args[++i] ?? "";
     else if (a === "--plan-token") opts.planToken = args[++i];
     else if (a === "--confirm-restart") opts.confirmRestart = true;
+    else if (a === "--share-conversations") opts.shareConversations = true;
     else if (a === "--yes" || a === "-y") opts.yes = true;
     else if (a === "--window-label") opts.windowLabel = args[++i];
     else if (a === "--idempotency-key") opts.idempotencyKey = args[++i];

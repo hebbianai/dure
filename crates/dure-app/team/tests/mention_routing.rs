@@ -811,7 +811,7 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
     world.run("prn-theo", edit).expect("changed");
     // What was deleted is no longer anyone's to read, the agent included:
     // its delivery is closed and nothing of it is sent. What was changed
-    // goes as it was made: a delivery is the record of what was sent on.
+    // goes as it was made: a delivery sends on the text it was made with.
     let inbox = world.link("prn-mina").deliver(NOW);
     let texts: Vec<&str> = inbox.iter().map(|item| item.body.as_str()).collect();
     assert_eq!(texts, ["lead, look at ths"]);
@@ -827,13 +827,14 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
             (changed, DeliveryState::Taken)
         ]
     );
-    // The host keeps no copy of the deleted text either.
+    // The host keeps no copy of the deleted text either, nor of the text it
+    // sent on: once settled, a delivery is sent no more.
     let kept: Vec<(u64, &str)> = world
         .host
         .deliveries()
         .map(|delivery| (delivery.seq, delivery.body.as_str()))
         .collect();
-    assert_eq!(kept, [(gone, ""), (changed, "lead, look at ths")]);
+    assert_eq!(kept, [(gone, ""), (changed, "")]);
 }
 
 /// Taking an agent out takes everything it has there, also a seat that ran
@@ -1203,6 +1204,40 @@ fn a_delivery_that_waits_for_a_turn_to_end_is_held_then_taken() {
     }
     assert_eq!(world.host.written(), written);
     assert_eq!(state_of(&world, seq), DeliveryState::Taken);
+}
+
+/// A message deleted while its delivery waits for the agent's turn to end
+/// is not given to the agent: what waited is let go unread, and the host
+/// hears that it was dropped.
+#[test]
+fn a_delivery_whose_message_is_deleted_while_it_waits_is_dropped() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    world.turn_starts("prn-mina", "lead", TurnCause::Owner);
+    let seq = world.post("prn-theo", "design", None, "lead, a question", &[&lead]);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    assert_eq!(state_of(&world, seq), DeliveryState::Held);
+    let delete = Command::Delete {
+        conversation: conversation("design"),
+        seq,
+        signed: None,
+    };
+    world.run("prn-theo", delete).expect("deleted");
+    // The home learns it: a home on the host's own backend from the host's
+    // record.
+    let id = world
+        .host
+        .deliveries()
+        .find(|delivery| delivery.seq == seq)
+        .expect("made")
+        .id
+        .clone();
+    world.mina_home.withdraw(id);
+
+    let moved = world.turn_ends("prn-mina", "lead");
+    assert!(moved.inbox.is_empty(), "{moved:?}");
+    assert_eq!(state_of(&world, seq), DeliveryState::Dropped);
 }
 
 #[test]

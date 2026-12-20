@@ -935,9 +935,9 @@ fn host_exit_after_release_marker_cannot_exec_the_provider() {
 fn terminate_exact_process(process: &ProcessDescriptor, label: &str) {
     if probe_local_process_generation(process).unwrap() == LocalProcessGenerationStatus::Live {
         let process_id = libc::pid_t::try_from(process.process_id).unwrap();
-        // SAFETY: the caller supplies an exact generation owned by its isolated
+        // The caller supplies an exact generation owned by its isolated
         // fixture; the positive id signals only that process.
-        assert_eq!(unsafe { libc::kill(process_id, libc::SIGKILL) }, 0);
+        kill_unless_gone(process_id);
     }
     wait_for_exact_process_absence(process, label);
 }
@@ -945,11 +945,29 @@ fn terminate_exact_process(process: &ProcessDescriptor, label: &str) {
 fn terminate_exact_provider_session(process: &ProcessDescriptor, label: &str) {
     if probe_local_process_generation(process).unwrap() == LocalProcessGenerationStatus::Live {
         let session_id = -libc::pid_t::try_from(process.process_id).unwrap();
-        // SAFETY: checkpoint publication proves this exact provider owns the
-        // numeric POSIX session, and the fixture owns that complete session.
-        assert_eq!(unsafe { libc::kill(session_id, libc::SIGKILL) }, 0);
+        // Checkpoint publication proves this exact provider owns the numeric
+        // POSIX session, and the fixture owns that complete session.
+        kill_unless_gone(session_id);
     }
     wait_for_exact_process_absence(process, label);
+}
+
+/// Kills `target`, a process or, negative, its group. A process can exit by
+/// itself after it was seen alive, as a provider does when its Host dies, and
+/// then nothing is left to signal: `ESRCH`, or on Darwin `EPERM` while the
+/// group's last members are not reaped yet. Darwin also answers `EPERM` when a
+/// live member refuses the signal; the callers' wait for the exact process to
+/// be gone tells the two apart.
+fn kill_unless_gone(target: libc::pid_t) {
+    // SAFETY: the callers own the exact process or session `target` names.
+    if unsafe { libc::kill(target, libc::SIGKILL) } == 0 {
+        return;
+    }
+    let error = std::io::Error::last_os_error();
+    let code = error.raw_os_error();
+    let nothing_to_signal =
+        code == Some(libc::ESRCH) || (cfg!(target_os = "macos") && code == Some(libc::EPERM));
+    assert!(nothing_to_signal, "could not kill {target}: {error}");
 }
 
 fn wait_for_exact_process_absence(process: &ProcessDescriptor, label: &str) {

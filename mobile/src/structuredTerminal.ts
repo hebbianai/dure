@@ -59,6 +59,8 @@ import {
   acknowledgeTerminalIntentReceipt,
   createTerminalIntentReceiptSequence,
   issueTerminalIntentReceipt,
+  issueTerminalUserInputReceipt,
+  terminalIntentReceiptPendingKinds,
 } from "@/lib/terminal/state/terminalIntentReceiptSequence";
 
 type TerminalReceipt = AttachedSession["terminal"];
@@ -164,7 +166,7 @@ export function mountStructuredTerminal(
      * connection went away and a fresh attach may resume, not a reading of
      * the detail.
      */
-    onUnavailable?: (detail: string, connectionLost: boolean) => void;
+    onUnavailable?: (detail: string, connectionLost: boolean, unconfirmed: boolean) => void;
     /**
      * Sits on the one funnel every input leaves through — keys, typed text,
      * paste, the trackpad's arrows, the tray — and decides when `send` runs.
@@ -261,7 +263,7 @@ export function mountStructuredTerminal(
     // The caller owns the persistent banner when it projects this failure.
     notice.textContent = options.onUnavailable ? "" : detail;
     notice.hidden = options.onUnavailable !== undefined;
-    options.onUnavailable?.(detail, connectionLost);
+    options.onUnavailable?.(detail, connectionLost, terminalIntentReceiptPendingKinds(receipts).input);
   };
 
   /**
@@ -420,7 +422,10 @@ export function mountStructuredTerminal(
   const admit = options.guardInput ?? ((send: () => void) => send());
   const sendGuarded = (build: Parameters<typeof sendInput>[0]) => {
     if (!writable || disposed || unavailable !== undefined) return;
-    admit(() => sendInput(build));
+    admit(() => sendInput((recordId, fence) => {
+      issueTerminalUserInputReceipt(receipts, recordId);
+      return build(recordId, fence);
+    }));
   };
   const paint = () => {
     // Keep complete pixels during DEC synchronized redraws; the replica still
@@ -488,6 +493,12 @@ export function mountStructuredTerminal(
     if (reduced.status === "applied") {
       replica = reduced.replica;
       paint();
+    } else if (reduced.status === "receipt" && reduced.receipt.kind === "input") {
+      if (reduced.terminalEpoch !== replica.terminalEpoch) return true;
+      const { inReplyToRecordId, outcome } = reduced.receipt.value;
+      if (inReplyToRecordId !== receipts.latestUserInputRecordId) return true;
+      if (terminalIntentReceiptFailure("input", outcome)) writeNotice(t("terminal.inputUnconfirmed"));
+      else acknowledgeTerminalIntentReceipt(receipts, "input", inReplyToRecordId);
     } else if (reduced.status === "receipt" && reduced.receipt.kind === "resize") {
       if (reduced.terminalEpoch !== replica.terminalEpoch) return true;
       const { inReplyToRecordId, outcome } = reduced.receipt.value;

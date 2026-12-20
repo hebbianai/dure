@@ -1,7 +1,10 @@
-// What `dure run` says when the backend refused to start an agent because of
-// its account, and what to do: the login of a provider that keeps it in the
-// account's folder, settings files that can't be written, or a mistake in the
-// provider's own. The backend names no folder.
+// What `dure run` says when an agent didn't start because of its account, and
+// what to do.
+import { hostSignInCommand } from "./accounts-by-hand.mjs";
+
+// The backend refused the request: the login of a provider that keeps it in
+// the account's folder, settings files that can't be written, or a mistake in
+// the provider's own. The backend names no folder.
 const BLOCKED_LINK = "The account folder has its own files, folders or links where Dure shares provider state. " +
   "Registering the same folder again won't clear the conflict. Leave it intact if a session uses it. " +
   "Sign in separately with dure accounts add PROVIDER --name NEW_NAME on the same backend. " +
@@ -37,4 +40,32 @@ export function spawnUnavailableText(error) {
   const code = error.remoteCode ?? error.code;
   const said = accountRefusal(code)?.message ?? error.message;
   return `Dure agent spawn unavailable: ${code}${said ? `\n${said}` : ""}`;
+}
+
+/** Codex's answer at a chat launch that it has no login it can use: none is
+ * stored, or Codex can no longer renew the stored one. */
+export const CODEX_LOGIN_UNAVAILABLE = "codex_app_server_credential_unavailable";
+
+/** The text for a `dure run` whose launch stopped at a Codex login that can't
+ * be used, from its report: which login, how to start on another and how to
+ * keep the Run. Null for any other Run. A key keeps the account it was used
+ * with, and the Run's branch stays, so another account takes new ones. */
+export function runLoginGuidance({ receipt, source }) {
+  if (receipt?.recovery?.error_code !== CODEX_LOGIN_UNAVAILABLE) return null;
+  const { providerId, executionProfile, idempotencyKey, worktree } = receipt.plan.request;
+  const registered = executionProfile?.kind === "credential_reference";
+  const [login, signIn] = registered
+    ? [`${providerId} account ${executionProfile.reference_id}`, "sign that account in again (see dure accounts help)"]
+    : [`${providerId}'s default login`, `sign in on that host with ${hostSignInCommand(providerId)}`];
+  return [
+    `${login} isn't signed in on backend ${source.profileId}, or its sign-in expired.` +
+      (registered ? "" : " A Run uses that login unless --account or the app selects another one."),
+    "To start on another account, run the command again with --account ACCOUNT" +
+      (worktree.kind === "dedicated"
+        ? `, a new --idempotency-key and, because this Run made the branch ${worktree.branch}, another --worktree name ` +
+          "(or --branch, if you named the branch). "
+        : " and a new --idempotency-key. ") +
+      `dure accounts list ${providerId} --backend ${source.profileId} shows the accounts.`,
+    `To keep this Run, ${signIn}, then run the same command with --idempotency-key ${idempotencyKey}.`,
+  ].join("\n");
 }

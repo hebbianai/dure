@@ -116,10 +116,13 @@ export function ChatComposerShell({
 						{/* Wrap instead of truncating: in a narrow pane three pills
 						    squeezed onto one line all cut mid-word ("Reasoning
 						    effo…"), which read as broken UI (user report
-						    2026-08-31). */}
-						<div className="flex min-w-0 flex-wrap items-center gap-0.5">
-							{controls}
-							<div className="ml-auto shrink-0 pl-2">{action}</div>
+						    2026-08-31). Only the controls wrap: the action stays
+						    beside their last line instead of on a line alone. */}
+						<div className="flex min-w-0 items-center">
+							<div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
+								{controls}
+							</div>
+							<div className="shrink-0 self-end pl-2">{action}</div>
 						</div>
 					</div>
 				</form>

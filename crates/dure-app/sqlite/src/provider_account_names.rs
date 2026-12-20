@@ -136,6 +136,37 @@ impl SqliteDomainStore {
             name: name.as_str().to_owned(),
         }))
     }
+
+    /// Forgets the name of the login registered under `reference_id`, any
+    /// of its IDs, as when the app no longer lists that account: the name
+    /// no longer selects the login and another login may take it. The login
+    /// stays registered. False when no login has the ID.
+    pub async fn clear_provider_account_name(
+        &self,
+        provider_id: &ProviderIdV1,
+        reference_id: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        const OPERATION: &str = "clear_provider_account_name";
+        let mut transaction = self.begin_immediate_with_retry(OPERATION).await?;
+        let Some(registration) = profile_on(&mut transaction, provider_id, reference_id).await?
+        else {
+            return Ok(false);
+        };
+        sqlx::query(
+            "DELETE FROM provider_credential_profile_names \
+            WHERE provider_id = ?1 AND profile_directory_name = ?2",
+        )
+        .bind(provider_id.as_str())
+        .bind(registration.profile_directory_name.as_str())
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| map_sqlx(OPERATION, error))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| map_sqlx(OPERATION, error))?;
+        Ok(true)
+    }
 }
 
 #[cfg(test)]
