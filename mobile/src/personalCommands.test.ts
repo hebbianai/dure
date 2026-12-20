@@ -40,7 +40,6 @@ describe("personalCommands", () => {
 		const page = { answer: "recent", with: { organizationId: "org-1", items: [] } };
 		expect(readPersonal({ result: { schemaVersion: 1, answer: page } }, answer)).toEqual({
 			answer: "recent",
-			organization: "org-1",
 			items: [],
 		});
 		expect(readPersonal({ result: "later" }, answer)).toEqual({ refused: { reason: "unreadable" } });
