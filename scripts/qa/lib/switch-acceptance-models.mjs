@@ -248,9 +248,10 @@ export async function startClaudeModel({ root, agent }) {
     features: { tengu_serene_hammock: true },
     async answer(body, login, response) {
       const tools = body.tools ?? [];
-      // A login at its limit refuses every request, the agent's and the others'.
+      // A login at its limit refuses every request, the agent's and the
+      // others'; only a turn's own request, the one with tools, is a step.
       if (agent.limited(login)) {
-        agent.refused(claudeConversation(body), login);
+        if (tools.length > 0) agent.refused(claudeConversation(body), login);
         return replyClaudeLimit(response);
       }
       const reply = tools.length > 0

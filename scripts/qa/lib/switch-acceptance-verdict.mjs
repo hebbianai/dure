@@ -9,6 +9,8 @@
 
 /** How long Dure may take to say why it does not switch. */
 export const SAY_WHY_WITHIN_SECONDS = 300;
+/** The waits for the agent's own work, which a switch must not cut into. */
+const OWN_WORK = new Set(["agent_working", "agent_background_work"]);
 
 const oneLine = (text, limit = 280) => {
   const line = String(text ?? "").replace(/\s+/gu, " ").trim();
@@ -48,11 +50,12 @@ const lastStep = (steps) => {
  * - `accounts`: `{ from, to }`, the logins the agent starts on and moves to.
  * - `stopped`: `{ stage, said }` when the case stopped before the switch could
  *   be judged (setup, start, task or message), else null.
- * - `switch`: `{ state, seconds, said, bare, waitedSaying }`; state is
- *   switched, refused, timed_out (the command's own --timeout) or waiting
- *   (still waiting when the case's time ran out). `said` is the last thing
- *   the command printed; `bare` when that is only the CLI's generic words for
- *   an error code; `waitedSaying`, what it last said while it waited.
+ * - `switch`: `{ state, seconds, said, bare, waitedFor, waitedSaying }`;
+ *   state is switched, refused, timed_out (the command's own --timeout) or
+ *   waiting (still waiting when the case's time ran out). `said` is the last
+ *   thing the command printed; `bare` when that is only the CLI's generic
+ *   words for an error code; `waitedFor`, the reason code of its last wait,
+ *   and `waitedSaying`, what it said then.
  * - `limit`: null, or `{ hits }` when the old account reaches its usage limit
  *   as the job ends: how many of the agent's requests it refused.
  * - `finalAccount`: the login the agent's runtime has at the end.
@@ -70,9 +73,6 @@ const lastStep = (steps) => {
 export function verdict(observation) {
   const { accounts, stopped, done, steps } = observation;
   if (stopped) return { outcome: "failed", detail: `stopped at ${stopped.stage}.${quote(stopped.said)}` };
-  if (observation.limit?.hits === 0) {
-    return { outcome: "failed", detail: `${accounts.from} never reached its limit, so the case tested nothing (last step: ${lastStep(steps)}).` };
-  }
   const move = observation.switch;
   const found = defects(observation);
   const finished = done ? `finished on ${done.account}` : `never finished (last step: ${lastStep(steps)})`;
@@ -95,15 +95,22 @@ export function verdict(observation) {
     return { outcome: "failed", detail: `the switch reported done after ${move.seconds} s, but the agent runs on ${observation.finalAccount ?? "no account"}.${quote(move.said)}` };
   }
   if (!done) {
-    const left = observation.limit ? `; the job's result stayed behind at ${accounts.from}'s limit` : "";
+    const atLimit = steps.at(-1)?.kind === "limit" && steps.at(-1).account === accounts.from;
+    const left = atLimit ? `; the job's result stayed behind at ${accounts.from}'s limit` : "";
     return { outcome: "failed", detail: `switched in ${move.seconds} s, then the agent ${finished}${left}.` };
   }
   if (found.length > 0) return { outcome: "failed", detail: `switched in ${move.seconds} s and ${finished}, but ${found.join("; ")}.` };
+  const waitedForWork = OWN_WORK.has(move.waitedFor) && saysWhy(move.waitedSaying);
+  if (done.account !== accounts.to && !waitedForWork) {
+    const how = move.waitedFor ? `the switch's wait (${move.waitedFor}) did not say it was for the agent's work`
+      : "the switch never said it waited for the agent's work";
+    return { outcome: "failed", detail: `finished on ${done.account}, but ${how}; then switched to ${accounts.to} after ${move.seconds} s.${move.waitedFor ? quote(move.waitedSaying) : ""}` };
+  }
+  if (observation.limit?.hits === 0) {
+    return { outcome: "failed", detail: `${accounts.from} never reached its limit, so the case tested nothing.` };
+  }
   const kept = "the job's result used, the message read once, manager and child kept";
   if (done.account !== accounts.to) {
-    if (!saysWhy(move.waitedSaying)) {
-      return { outcome: "failed", detail: `finished on ${done.account} while the switch waited ${move.seconds} s without saying why.${quote(move.waitedSaying)}` };
-    }
     return { outcome: "passed", detail: `finished on ${done.account} while the switch waited ${move.seconds} s for its work, saying why; then switched to ${accounts.to}: ${kept}.` };
   }
   const rested = observation.limit ? ` after ${accounts.from}'s limit` : "";

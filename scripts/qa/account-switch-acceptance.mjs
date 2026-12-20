@@ -266,7 +266,8 @@ async function prepareCase(spec, context, setup) {
 
 /** Starts an agent of the case's provider and runtime on the first account;
  * with `parent`, as that agent's own `dure run` does. A request that failed
- * before a receipt (exit 2) is tried again with its key, as `dure run` says. */
+ * before a receipt (exit 2) is tried again with its key, as `dure run` says;
+ * exit 3 is a Run that started without a pane, which a headless case has. */
 async function startAgent(spec, context, name, parent, prompt) {
   const args = ["run", "--project", "qa", "--provider", spec.provider, "--runtime", spec.runtime, "--name", name,
     "--account", `${spec.provider}-${FROM}`, "--permission-override", PROVIDERS[spec.provider].permission,
@@ -278,9 +279,9 @@ async function startAgent(spec, context, name, parent, prompt) {
     if (result.code !== 2 || attempt === RUN_ATTEMPTS) break;
     await delay(2000);
   }
-  if (result.code !== 0) throw failure(args, result);
+  if (result.code !== 0 && result.code !== 3) throw failure(args, result);
   const agentId = result.json?.summary?.agentId;
-  if (!agentId) throw new Stop(`dure run ${name} named no agent`);
+  if (!agentId) throw new Stop(result.json?.summary?.error?.detail ?? `dure run ${name} named no agent`);
   return agentId;
 }
 
@@ -307,7 +308,7 @@ function bareError(error) {
  * how it ended, while it runs. `waited` resolves when it first says it waits. */
 function startSwitch(context, agent, account) {
   const started = Date.now();
-  const watch = { state: "waiting", said: "", bare: false, waitedSaying: "", exit: null, seconds: 0 };
+  const watch = { state: "waiting", said: "", bare: false, waitedFor: null, waitedSaying: "", exit: null, seconds: 0 };
   let waits;
   watch.waited = new Promise((resolve) => { waits = resolve; });
   const child = spawn(path.join(context.home, ".local/bin/dure"), ["runs", "switch-account", agent, "--account", account,
@@ -323,8 +324,9 @@ function startSwitch(context, agent, account) {
   child.stderr.on("data", (bytes) => {
     for (const line of String(bytes).split("\n").filter((text) => text.trim())) {
       watch.said = said(line);
-      if (jsonOf(line)?.kind === "dure.runs.switch_account.waiting") {
-        watch.waitedSaying = watch.said;
+      const event = jsonOf(line);
+      if (event?.kind === "dure.runs.switch_account.waiting") {
+        Object.assign(watch, { waitedFor: event.error?.reasonCode ?? null, waitedSaying: watch.said });
         waits();
       }
       context.log({ switching: line.slice(0, 1000) });
@@ -423,7 +425,8 @@ async function runCase(spec, setup) {
   } finally {
     await move?.stop();
     if (move) {
-      observation.switch = { state: move.state, seconds: move.seconds, said: move.said, bare: move.bare, waitedSaying: move.waitedSaying };
+      const { state, seconds, said, bare, waitedFor, waitedSaying } = move;
+      observation.switch = { state, seconds, said, bare, waitedFor, waitedSaying };
     }
     // What the agent did by now; stopping its agents below may wake it again.
     observation.steps = [...context.agent.steps];
