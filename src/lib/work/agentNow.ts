@@ -2,7 +2,7 @@
 // last message in the new Work screen (#2967). Read from the app's one
 // display state and the runtime it already holds; nothing of its own.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { NEEDS_PERSON_DISPLAY_STATES } from "@/lib/agents/needsPerson";
+import { waitsForPerson } from "@/lib/agents/needsPerson";
 import {
 	readableProgramMessage,
 	waitingProgramStatusNotice,
@@ -61,7 +61,7 @@ export function agentNow(
 			...(askedAtMs !== undefined ? { sinceMs: askedAtMs } : {}),
 		};
 	}
-	if (NEEDS_PERSON_DISPLAY_STATES.has(display)) {
+	if (waitsForPerson(display)) {
 		const message = waitingProgramStatusNotice(runtime, observed)?.message;
 		return {
 			kind: "waits",
