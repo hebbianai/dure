@@ -76,6 +76,9 @@ pub const MANAGED_ATTACH_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-attach
 pub const MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND: &str =
     "internal-hmux-managed-agent-state-report";
 pub const MANAGED_STOP_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-stop";
+/// A broker with this build capability distinguishes an accepted managed
+/// stop from an exit observed without the Host's acknowledgement.
+pub const MANAGED_STOP_ACCEPTANCE_CAPABILITY: &str = "managed_stop_acceptance_v1";
 pub const MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-stop-reconcile";
 pub const MANAGED_REHOST_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-rehost";
 pub const MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND: &str =

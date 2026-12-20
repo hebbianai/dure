@@ -75,7 +75,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for DeterministicCod
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 }
@@ -524,7 +524,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 }

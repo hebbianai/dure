@@ -90,6 +90,7 @@ mod workflow_graph;
 mod workspace_catalog;
 
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
+pub use agent_runtime_close::RestingTurn;
 pub use agent_spawn::AgentSpawnListing;
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
 pub use session_checkout::SessionCheckoutAdmission;

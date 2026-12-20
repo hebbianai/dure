@@ -10,10 +10,6 @@
 //! whose target waits for a wake (a hibernation) hands nothing over. Hmux keeps a handoff only when its runtime lists the handoff
 //! capability; otherwise the switch goes on as before.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
-
 use dure_app::{
     AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
@@ -28,12 +24,8 @@ use hmux_client::{
     MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY, ManagedCreateReconcileRequest,
     PresentationCheckpointPredecessor, ProviderStateEnvironment,
 };
-use tokio::io::AsyncReadExt;
 
 use super::{ServiceState, store_error, target_attempt_operation_id, target_identity};
-
-const BUILD_INFO_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_BUILD_INFO_BYTES: u64 = 64 * 1024;
 
 /// Whether this switch hands its conversation over at all: a native source
 /// and target on a recorded conversation, a target that starts now rather
@@ -52,7 +44,9 @@ pub(super) async fn applies(
             .as_option()
             .is_some()
         && !transition.target_is_deferred()
-        && runtime_hands_off(state).await
+        && crate::hmux_build_info::pinned(state)
+            .await
+            .is_some_and(|info| info.lists(MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY))
 }
 
 /// Hand the switch's source conversation to the exact create `launch` sends.
@@ -182,64 +176,4 @@ fn still_needs(
     ) && !transition.target_is_deferred()
         && identity.session_id == target.session_id()
         && identity.launch_idempotency_key == target.idempotency_key()
-}
-
-/// Whether the pinned Hmux runtime keeps a writer handoff. Its answer is kept
-/// per runtime build. A runtime whose file changed since the backend pinned it,
-/// an older one, or one that doesn't answer keeps today's path.
-async fn runtime_hands_off(state: &ServiceState) -> bool {
-    static ANSWERS: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
-    let identity = &state.hmux_identity;
-    if !crate::hmux_toolchain_metadata_matches(identity).unwrap_or(false) {
-        return false;
-    }
-    let answers = ANSWERS.get_or_init(Mutex::default);
-    if let Some(known) = answers
-        .lock()
-        .ok()
-        .and_then(|answers| answers.get(&identity.runtime_executable_sha256).copied())
-    {
-        return known;
-    }
-    let listed = runtime_lists_handoff(&identity.runtime_executable_path).await;
-    if let Some(listed) = listed
-        && let Ok(mut answers) = answers.lock()
-    {
-        answers.insert(identity.runtime_executable_sha256.clone(), listed);
-    }
-    listed.unwrap_or(false)
-}
-
-/// What the runtime's build info says, or `None` when it didn't answer.
-async fn runtime_lists_handoff(runtime: &std::path::Path) -> Option<bool> {
-    let mut command = tokio::process::Command::new(runtime);
-    command
-        .kill_on_drop(true)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .arg("hmux-build-info");
-    let mut child = command.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    let bytes = tokio::time::timeout(BUILD_INFO_TIMEOUT, async {
-        let mut bytes = Vec::new();
-        (&mut stdout)
-            .take(MAX_BUILD_INFO_BYTES)
-            .read_to_end(&mut bytes)
-            .await
-            .ok()?;
-        child.wait().await.ok()?.success().then_some(bytes)
-    })
-    .await
-    .ok()??;
-    let info = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
-    Some(
-        info.get("capabilities")
-            .and_then(|capabilities| capabilities.as_array())
-            .is_some_and(|capabilities| {
-                capabilities
-                    .iter()
-                    .any(|capability| capability == MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY)
-            }),
-    )
 }

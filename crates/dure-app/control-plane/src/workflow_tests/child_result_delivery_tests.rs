@@ -1,3 +1,5 @@
+mod stops;
+
 use super::*;
 use crate::agent_conversation::{AgentProviderCommandFuture, AgentProviderCommands};
 use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
@@ -145,6 +147,7 @@ fn report_child_at(
         "runner_instance": authority.runner_instance,
         "channel_epoch": authority.channel_epoch,
         "host_instance_id": authority.host_instance_id,
+        "host_build_version": "fixture-host",
         "terminal_epoch": authority.terminal_epoch,
         "output_seq": "9",
         "health": if lifecycle == "exited" { "exited" } else { "healthy" },
@@ -3190,24 +3193,11 @@ async fn a_notice_claude_dropped_when_the_person_stopped_the_turn_on_the_phone_w
     a_dropped_notice_waits_again(StopFrom::Phone).await;
 }
 
-async fn a_dropped_notice_waits_again(stop: StopFrom) {
-    let (_root, state, _launcher, _) =
-        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
-    let lead = BusyLead::start(&state, &["work-5"]).await;
-    lead.provider.drop_steers_on_stop();
-    let binding = lead.lead.binding.clone();
-    let mut deliveries = ChildResultDeliveries::new(&state);
-    lead.report(&state, 0, "waiting", ("none", None), "1");
-    child_result_delivery::tick(&state, &mut deliveries)
-        .await
-        .unwrap();
-    assert_eq!(lead.provider.steered().len(), 1);
-    assert!(lead.queue(&state).await.is_empty());
-
-    // The person stops the turn before Claude read the steered notice.
-    let mut state = state;
-    make_fixture_mutation_authority(&mut state);
-    let state = Arc::new(state);
+async fn interrupt_lead(
+    state: &Arc<ServiceState>,
+    binding: &AgentInteractionBindingV1,
+    stop: StopFrom,
+) {
     let interrupt = json!({
         "schemaVersion": 1,
         "interactionSessionId": binding.interaction_session_id,
@@ -3220,7 +3210,7 @@ async fn a_dropped_notice_waits_again(stop: StopFrom) {
     match stop {
         StopFrom::Connection => {
             let stopped = request_over_test_connection(
-                Arc::clone(&state),
+                Arc::clone(state),
                 "agent_conversation.interrupt_turn",
                 "agent_conversation.interrupt_turn",
                 interrupt,
@@ -3230,7 +3220,7 @@ async fn a_dropped_notice_waits_again(stop: StopFrom) {
         }
         StopFrom::Phone => {
             use dure_phone_hub::agent_chat::ChatBackend as _;
-            let chats = crate::phone_hub::test_support::chat_backend(Arc::downgrade(&state));
+            let chats = crate::phone_hub::test_support::chat_backend(Arc::downgrade(state));
             let stopped = tokio::task::spawn_blocking(move || {
                 chats.request(
                     "local",
@@ -3250,6 +3240,27 @@ async fn a_dropped_notice_waits_again(stop: StopFrom) {
             );
         }
     }
+}
+
+async fn a_dropped_notice_waits_again(stop: StopFrom) {
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["work-5"]).await;
+    lead.provider.drop_steers_on_stop();
+    let binding = lead.lead.binding.clone();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(lead.provider.steered().len(), 1);
+    assert!(lead.queue(&state).await.is_empty());
+
+    // The person stops the turn before Claude read the steered notice.
+    let mut state = state;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    interrupt_lead(&state, &binding, stop).await;
     let queue = lead.queue(&state).await;
     assert_eq!(queue.len(), 1, "{queue:#?}");
     assert!(
