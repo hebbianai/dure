@@ -33,12 +33,14 @@ const quoted = "[\"'\x60]" + literal + "[\"'\x60]";
 // Recognize producers, including stable constants, error conversions and
 // enum-to-code arms. A consumer comparing a code or translating it adds none.
 const producers = [
-  /\b(?:Err|ok_or|fail|failure|failed|conflict|invalid|refusal|refuse|reject|error|new \w*(?:Error|Failure))\s*\([^(){};]*$/,
+  /\b(?:Err|ok_or|fail|failure|failed|conflict|invalid|refusal|refuse|reject|error|errorReport|typed_error|new \w*(?:Error|Failure))\s*\([^(){};]*$/,
+  /\b(?:Err\(|(?:map_err|ok_or_else)\(\|[^|]*\|\s*)\w+\(\s*$/,
   /\b\w*(?:Error|Failure)(?:V\d+)?::\w+\([^(){};]*$/,
   /\b(?:ok_or_else|map_err)\(\|[^|]*\|\s*$/,
   /\b(?:error|code|error_code|reason|errorCode)"?\s*:\s*(?:Some\()?\s*$/,
+  /(?:\.code|\b(?:let|const) (?:code|reason))\s*=\s*$/,
   /\bconst [A-Z][A-Z0-9_]*_(?:CODE|ERROR|FAILURE|REFUSAL|UNAVAILABLE|INVALID|MISMATCH|CONFLICT|UNCONFIRMED|UNCERTAIN|UNTRUSTED|UNSAFE|AMBIGUOUS)(?:: [^=]+)?\s*=\s*$/,
-  /(?:[A-Z]\w*(?:::\w+)?(?: \{[^;=]*\})?|\}|_)\s*=>\s*\{?\s*$/,
+  /(?:[A-Z]\w*(?:::\w+)?(?: \{[^;=]*\}|\([^)]*\))?|\}|_)\s*=>\s*\{?\s*$/,
   /\breturn\s+$/,
 ];
 const note = /^\s*\/\/ Refusal harm \((data|access|repeat|capacity)\): (\S[^\n]*)$/m;
@@ -58,7 +60,9 @@ function* origins(path, text) {
       const prefix = line.slice(0, match.index);
       const before = [...lines.slice(Math.max(0, i - 3), i), prefix].join("\n");
       const expression = before.split(/[;}]\s*\n/).at(-1);
-      if (prefix.includes("//") || !producers.some((test) => test.test(expression))) continue;
+      // A match on an existing wire code can just give it a local name.
+      if (prefix.includes("//") || /"\w+"\)?\s*=>[^,;]*$/.test(expression)) continue;
+      if (!producers.some((test) => test.test(expression))) continue;
       const harm = note.exec(expression)?.[0].trim();
       const kind = /::after\(\s*$/.test(expression)
         ? "outcome"

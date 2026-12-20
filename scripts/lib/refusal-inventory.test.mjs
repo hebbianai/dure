@@ -78,6 +78,25 @@ test("reports each reason once with its producers, leaving consumers and tests o
   expect(rows[1].sites).toHaveLength(2);
 });
 
+test("a display alias for a wire code leaves the ceiling alone", () => {
+  const file = "src-tauri/src/message.rs";
+  const source = [
+    'Err(storage("request_invalid", "expected a number"))',
+    'Self::Missing(_) => "account_unavailable",',
+    'f().ok_or_else(|| retry("lookup_unavailable"))?',
+  ].join("\n");
+  const { root, base } = repository({
+    [file]: source,
+    "cli/lib/report.mjs": 'error.code = "report_invalid";',
+  });
+  writeFileSync(join(root, file), source +
+    '\nSome("account_unavailable") => UiError::show("remote_account_unavailable"),');
+  expect(refusalInventory(root).map(({ code }) => code)).toEqual([
+    "account_unavailable", "lookup_unavailable", "report_invalid", "request_invalid",
+  ]);
+  expect(refusalGrowthViolations(root, base)).toEqual([]);
+});
+
 test("local ranking changes only the order, ignoring codes outside the product", () => {
   // Exercise a report larger than a pipe buffer.
   const many = Array.from({ length: 1200 }, (_, i) => 'fail("item_' + i + '_stale");').join("\n");
