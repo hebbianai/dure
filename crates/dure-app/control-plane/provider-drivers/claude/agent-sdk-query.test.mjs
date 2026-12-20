@@ -529,6 +529,9 @@ function observations(prepared) {
 		interactionAbortControllers: [],
 		interactionResults: [],
 		interruptCalls: 0,
+		// Each turn Claude began by itself, as the host heard of it, with
+		// how it ended once it did.
+		ownTurns: [],
 		queryOptions: [],
 		relayConfigurations: [],
 		spawnOptions: [],
@@ -543,6 +546,27 @@ async function waitForCondition(predicate) {
 		await new Promise((resolve) => setTimeout(resolve, 1));
 	}
 	throw new Error("agent_sdk_query_condition_timeout");
+}
+
+// The host's side of a turn Claude begins by itself: it records the turn
+// and lets Claude's stream go on.
+// The host's side of `ownTurn`: it notes each turn Claude began by itself,
+// what had streamed before it heard, and how the turn ended. A test that
+// sets `observed.ownTurnHeard` holds Claude's stream until it settles.
+function ownTurnRecorder(observed) {
+	return ({ clientMessageId, completion }) => {
+		const turn = { clientMessageId, eventsBefore: observed.events.length, outcome: undefined };
+		observed.ownTurns.push(turn);
+		completion.then(
+			(result) => {
+				turn.outcome = { result };
+			},
+			(error) => {
+				turn.outcome = { error };
+			},
+		);
+		return observed.ownTurnHeard?.promise ?? Promise.resolve();
+	};
 }
 
 function interactiveQuery(observed) {
@@ -856,6 +880,7 @@ async function createController(prepared, observed, query, factoryOptions = {}) 
 	return factory({
 		binding: prepared,
 		emit: (kind, payload) => observed.events.push({ kind, payload }),
+		ownTurn: ownTurnRecorder(observed),
 		signal: new AbortController().signal,
 		terminal: (value) => observed.terminals.push(value),
 	});
@@ -1097,37 +1122,141 @@ test("the provider's background task level outlives the turn and replaces itself
 	await controller.close();
 });
 
-test("a turn Claude runs on its own after a background task leaves the Query open", async () => {
+// hebbianai/dure#2836: a background task that ends after the turn reports
+// back, and Claude begins a turn by itself to work on it. That turn runs as
+// one the host started, so the agent reads working and the turn's answer is
+// the conversation's latest. Its order is the one the pinned CLI streams:
+// the turn ends, the task reports, Claude's own turn starts and then ends.
+test("a turn Claude runs on its own after a background task is a turn of its own", async () => {
 	const prepared = binding();
 	const observed = observations(prepared);
 	const controller = await createController(prepared, observed, interactiveQuery(observed));
 
-	await controller.startTurn({ clientMessageId: "provider-turn-message-1", input: "provider turn after" });
+	const first = await controller.startTurn({
+		clientMessageId: "provider-turn-message-1",
+		input: "provider turn after",
+	});
 	await waitForCondition(
-		() =>
-			observed.terminals.length > 0 ||
-			observed.events.some(
-				({ kind, payload }) => kind === "provider_event" && payload.type === "result",
-			),
+		() => observed.terminals.length > 0 || observed.ownTurns[0]?.outcome !== undefined,
 	);
 	assert.deepEqual(observed.terminals, [], "Claude's own turn is not a stream failure");
 	assert.equal(observed.closeCalls, 0);
 	assert.equal(observed.children[0].killed, false);
+	const [own] = observed.ownTurns;
+	assert.equal(observed.ownTurns.length, 1);
+	assert.match(own.clientMessageId, /^provider-turn-[0-9a-f-]{36}$/u);
+	const kinds = observed.events.map(({ kind }) => kind);
+	assert.ok(
+		kinds.indexOf("provider_turn_result") < own.eventsBefore &&
+			kinds.lastIndexOf("provider_session_initialized") >= own.eventsBefore,
+		"the host hears of Claude's turn after the turn before it ended and before Claude's turn streams",
+	);
+	assert.equal(first.durationMs, 11, "the host's turn ends on its own result");
+	assert.deepEqual(
+		own.outcome,
+		{ result: { ...first, durationMs: 99, sdkUserMessageId: null } },
+		"Claude's turn ends on its own result",
+	);
 	assert.ok(
 		observed.events.some(
 			({ kind, payload }) =>
 				kind === "assistant_delta" && payload.text === "background task finished",
 		),
-		"what Claude said in its own turn still reaches the timeline",
-	);
-	assert.equal(
-		observed.events.filter(({ kind }) => kind === "provider_turn_result").length,
-		1,
-		"only the host's turn has a turn result",
+		"what Claude said in its own turn reaches the timeline",
 	);
 
 	const next = await controller.startTurn({ clientMessageId: "provider-turn-message-2", input: "hello" });
 	assert.equal(next.sdkUserMessageId, observed.inputs[1].uuid);
+	assert.equal(observed.ownTurns.length, 1, "a prompt's turn is the host's");
+	await controller.close();
+});
+
+test("Claude's stream waits until the host has heard of a turn Claude began by itself", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	observed.ownTurnHeard = Promise.withResolvers();
+	const controller = await createController(prepared, observed, interactiveQuery(observed));
+
+	await controller.startTurn({ clientMessageId: "own-turn-heard-message-1", input: "provider turn after" });
+	await waitForCondition(() => observed.ownTurns.length > 0);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	const initialized = () =>
+		observed.events.filter(({ kind }) => kind === "provider_session_initialized").length;
+	assert.equal(initialized(), 1, "Claude's turn streams nothing before the host heard of it");
+	observed.ownTurnHeard.resolve();
+	await waitForCondition(() => observed.ownTurns[0].outcome !== undefined);
+	assert.equal(initialized(), 2);
+	assert.equal(observed.ownTurns[0].outcome.result?.durationMs, 99);
+	assert.deepEqual(observed.terminals, []);
+	await controller.close();
+});
+
+// The CLI's level signal: every live background task after a change.
+function backgroundLevel(count) {
+	return {
+		session_id: SESSION_ID,
+		subtype: "background_tasks_changed",
+		tasks: Array.from({ length: count }, (_, index) => ({
+			description: `Background task ${index}`,
+			task_id: `task-${index}`,
+			task_type: "local_bash",
+		})),
+		type: "system",
+		uuid: "dddddddd-eeee-4fff-8000-222222222222",
+	};
+}
+
+// A background task ended and reports back: the pinned CLI streams this,
+// then the level without it, then begins a turn on the report.
+function taskReport() {
+	return {
+		output_file: "/tmp/task-0.output",
+		session_id: SESSION_ID,
+		status: "completed",
+		subtype: "task_notification",
+		summary: "Background task 0 completed",
+		task_id: "task-0",
+		type: "system",
+		uuid: "dddddddd-eeee-4fff-8000-333333333333",
+	};
+}
+
+test("a task's report at rest counts as work until Claude's turn on it begins", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	let output;
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (stream, inputs) => {
+			output = stream;
+			answerPrompt(stream, inputs.at(-1).uuid, "started the build", "message-1");
+			stream.push(backgroundLevel(1));
+		}),
+		{ reportedTaskGraceMs: 50 },
+	);
+	const reported = () =>
+		observed.events.filter(({ payload }) => payload?.subtype === "task_notification").length;
+	await controller.startTurn({ clientMessageId: "reported-task-message-1", input: "build" });
+	await waitForCondition(() => controller.backgroundTaskCount() === 1);
+	output.push(taskReport());
+	output.push(backgroundLevel(0));
+	await waitForCondition(() => reported() === 1);
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.equal(controller.backgroundTaskCount(), 1, "the agent reads working until Claude's turn begins");
+	pushOwnTurn(output, prepared, "the build passed");
+	await waitForCondition(() => observed.ownTurns[0]?.outcome !== undefined);
+	assert.equal(controller.backgroundTaskCount(), 0);
+
+	// A report Claude takes up in no turn counts for the grace at most.
+	output.push(backgroundLevel(1));
+	output.push(taskReport());
+	output.push(backgroundLevel(0));
+	await waitForCondition(() => reported() === 2);
+	assert.equal(controller.backgroundTaskCount(), 1);
+	await waitForCondition(() => controller.backgroundTaskCount() === 0);
+	assert.equal(observed.ownTurns.length, 1);
+	assert.deepEqual(observed.terminals, []);
 	await controller.close();
 });
 
@@ -1360,6 +1489,11 @@ test("one persistent SDK Query receives turns through immutable relay-backed opt
 	assert.equal(
 		observed.events.find(({ kind }) => kind === "assistant_delta").payload.text,
 		"hello from Claude",
+	);
+	assert.deepEqual(
+		observed.ownTurns,
+		[],
+		"an init before the first prompt begins no turn of Claude's own",
 	);
 
 	await controller.close();
@@ -2165,6 +2299,7 @@ test("parallel Query bindings retain distinct credential environments without sh
 			factory({
 				binding: value,
 				emit: (kind, payload) => observed[index].events.push({ kind, payload }),
+				ownTurn: ownTurnRecorder(observed[index]),
 				signal: new AbortController().signal,
 				terminal: (terminalValue) => observed[index].terminals.push(terminalValue),
 			}),
@@ -2192,6 +2327,7 @@ test("host abort reaches the SDK controller and invalidation closes exactly once
 	const controller = await factory({
 		binding: prepared,
 		emit: (kind, payload) => observed.events.push({ kind, payload }),
+		ownTurn: ownTurnRecorder(observed),
 		signal: hostAbort.signal,
 		terminal: (value) => observed.terminals.push(value),
 	});
@@ -2267,6 +2403,8 @@ for (const [name, autoMemoryDirectory] of [
 		controller = await factory({
 			binding: prepared,
 			emit: (kind, payload) => observed.events.push({ kind, payload }),
+			ownTurn: ownTurnRecorder(observed),
+		ownTurn: ownTurnRecorder(observed),
 			signal: new AbortController().signal,
 			terminal: (value) => observed.terminals.push(value),
 		});
@@ -2325,6 +2463,7 @@ test("through the pinned SDK, a message the driver cannot follow ends the sessio
 	const controller = await factory({
 		binding: prepared,
 		emit: (kind, payload) => observed.events.push({ kind, payload }),
+		ownTurn: ownTurnRecorder(observed),
 		signal: new AbortController().signal,
 		terminal: (value) => observed.terminals.push(value),
 	});
@@ -2916,7 +3055,7 @@ function limitedOwnTurnResult(ownTurn) {
 }
 
 for (const ownTurn of OWN_TURNS) {
-	test(`${ownTurn.name} between host turns stays provider evidence`, { timeout: 5_000 }, async () => {
+	test(`${ownTurn.name} between host turns runs as a turn of Claude's own`, { timeout: 5_000 }, async () => {
 		const prepared = binding();
 		const observed = observations(prepared);
 		const controller = await createController(
@@ -2934,28 +3073,30 @@ for (const ownTurn of OWN_TURNS) {
 
 		await controller.startTurn({ clientMessageId: "own-between-message-1", input: "go" });
 		await waitForCondition(
-			() =>
-				observed.terminals.length > 0 ||
-				observed.events.some(
-					({ kind, payload }) => kind === "provider_event" && payload.type === "result",
-				),
+			() => observed.terminals.length > 0 || observed.ownTurns[0]?.outcome !== undefined,
 		);
 		assert.deepEqual(observed.terminals, [], "Claude's own result is not a stream failure");
 		assert.deepEqual(observed.children[0].hostFailures, []);
+		assert.equal(observed.ownTurns[0].outcome.result?.durationMs, 99);
 		assert.ok(
 			observed.events.some(
 				({ kind, payload }) => kind === "assistant_delta" && payload.text === "Claude's own answer",
 			),
-			"what Claude said in its own turn still reaches the timeline",
+			"what Claude said in its own turn reaches the timeline",
 		);
 
 		const next = await controller.startTurn({ clientMessageId: "own-between-message-2", input: "hello" });
 		assert.equal(next.sdkUserMessageId, observed.inputs[1].uuid);
 		assert.deepEqual(
 			turnResults(observed),
-			observed.inputs.map(({ uuid }) => [uuid, 11]),
-			"only the host's turns have turn results",
+			[
+				[observed.inputs[0].uuid, 11],
+				[null, 99],
+				[observed.inputs[1].uuid, 11],
+			],
+			"Claude's own turn has its result between the host's",
 		);
+		assert.equal(observed.ownTurns.length, 1);
 		assert.deepEqual(observed.terminals, []);
 		await controller.close();
 	});
@@ -2999,6 +3140,8 @@ for (const ownTurn of OWN_TURNS) {
 
 		await controller.startTurn({ clientMessageId: "own-tool-message-1", input: "go" });
 		await ownTurnOpened(observed, "message-own");
+		// The backend had not recorded Claude's turn yet, so it started one for
+		// the prompt; the running turn goes on as the prompt's.
 		const turn = controller.startTurn({ clientMessageId: "own-tool-message-2", input: "a prompt" });
 		await waitForCondition(() => observed.inputs.length === 2);
 		controller.steerTurn({ clientMessageId: "own-tool-message-3", input: "and a steer" });
@@ -3006,18 +3149,80 @@ for (const ownTurn of OWN_TURNS) {
 		assert.equal(result.durationMs, 99, "Claude's own turn answered the prompt and the steer");
 		assert.equal(result.sdkUserMessageId, observed.inputs[1].uuid);
 		assert.deepEqual(observed.terminals, [], "the call's result is not a stream failure");
+		assert.equal(observed.ownTurns.length, 1);
+		assert.deepEqual(
+			observed.ownTurns[0].outcome,
+			{ result },
+			"the prompt's turn is the one Claude began",
+		);
 		assert.deepEqual(
 			observed.events
 				.filter(({ kind }) => kind === "tool_started" || kind === "tool_result")
-				.map(({ payload }) => payload.toolCallId),
-			[],
-			"the call was Claude's own, not the host turn's",
+				.map(({ kind, payload }) => [kind, payload.toolCallId]),
+			[
+				["tool_started", "tool-use-1"],
+				["tool_result", "tool-use-1"],
+			],
+			"the call belongs to the turn that runs it",
 		);
 
 		const next = await controller.startTurn({ clientMessageId: "own-tool-message-4", input: "hello" });
 		assert.equal(next.sdkUserMessageId, observed.inputs[3].uuid);
 		assert.deepEqual(observed.terminals, []);
 		assert.equal(observed.closeCalls, 0);
+		await controller.close();
+	});
+
+	test(`a message the person sends while ${ownTurn.name} runs steers that turn`, { timeout: 5_000 }, async () => {
+		const prepared = binding();
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			steeredQuery(observed, (output, inputs) => {
+				const latest = inputs.at(-1).uuid;
+				if (inputs.length === 1) {
+					answerPrompt(output, latest, "first answer", "message-1");
+					pushOwnTurnOpening(output, observed.bindings.at(-1), { ownTurn });
+					pushAssistantMessage(output, {
+						delta: "checking on its own",
+						providerMessageId: "message-own",
+						toolUse: true,
+					});
+					return;
+				}
+				if (inputs.length > 2) {
+					answerPrompt(output, latest, "next answer", "message-next");
+					return;
+				}
+				// Claude takes the steer up at the call's boundary and answers it
+				// in its own turn, whose result names it.
+				output.push(commandLifecycle(latest, "queued"));
+				output.push(toolResultMessage("tool-use-1"));
+				output.push(commandLifecycle(latest, "started"));
+				pushAssistantMessage(output, { delta: "answered the steer", providerMessageId: "message-2" });
+				output.push(ownTurnResultMessage(ownTurn, "answered the steer", latest));
+			}),
+		);
+
+		await controller.startTurn({ clientMessageId: "own-steer-message-1", input: "go" });
+		await ownTurnOpened(observed, "message-own");
+		controller.steerTurn({ clientMessageId: "own-steer-message-2", input: "a steer" });
+		await waitForCondition(
+			() => observed.terminals.length > 0 || observed.ownTurns[0]?.outcome !== undefined,
+		);
+		assert.deepEqual(observed.terminals, []);
+		assert.equal(observed.inputs.length, 2, "the steer rode into the running turn");
+		const { result } = observed.ownTurns[0].outcome;
+		assert.equal(result?.durationMs, 99, "the steer's answer ends Claude's turn");
+		assert.equal(result.isError, false);
+		assert.ok(
+			observed.events.some(
+				({ kind, payload }) => kind === "assistant_delta" && payload.text === "answered the steer",
+			),
+		);
+		const next = await controller.startTurn({ clientMessageId: "own-steer-message-3", input: "hello" });
+		assert.equal(next.sdkUserMessageId, observed.inputs[2].uuid);
 		await controller.close();
 	});
 
@@ -3066,7 +3271,7 @@ for (const ownTurn of OWN_TURNS) {
 		await controller.close();
 	});
 
-	test(`${ownTurn.name} that its limit refuses with no host turn open stops the conversation there`, { timeout: 5_000 }, async () => {
+	test(`${ownTurn.name} that its limit refuses fails as a turn of Claude's own`, { timeout: 5_000 }, async () => {
 		const soon = Math.floor(Date.now() / 1000) + 3600;
 		const prepared = binding();
 		const observed = observations(prepared);
@@ -3086,30 +3291,23 @@ for (const ownTurn of OWN_TURNS) {
 
 		await controller.startTurn({ clientMessageId: "own-limit-message-1", input: "go" });
 		await waitForCondition(
-			() =>
-				observed.terminals.length > 0 ||
-				observed.events.some(({ kind }) => kind === "provider_turn_failed"),
+			() => observed.terminals.length > 0 || observed.ownTurns[0]?.outcome !== undefined,
 		);
 		assert.deepEqual(observed.terminals, [], "Claude's own stop is not a stream failure");
-		assert.deepEqual(
-			observed.events.filter(({ kind }) => kind === "provider_turn_failed").map(({ payload }) => payload),
-			[
-				{
-					turnId: `provider-turn-${OWN_RESULT_UUID}`,
-					reason: "rate_limit",
-					resetsAtMs: soon * 1000,
-					cause: { error: "rate_limit", message: WEEKLY_LIMIT, requiredRuntimeVersion: null, status: 429 },
-				},
-			],
-		);
+		const { error } = observed.ownTurns[0].outcome;
+		assert.equal(error?.message, "dure_claude_agent_sdk_turn_failed");
+		assert.equal(error.reason, "rate_limit");
+		assert.equal(error.resetsAtMs, soon * 1000);
+		assert.deepEqual(error.providerCause, {
+			error: "rate_limit",
+			message: WEEKLY_LIMIT,
+			requiredRuntimeVersion: null,
+			status: 429,
+		});
 		// The next prompt starts a turn of the host's, which Claude answers.
 		const next = await controller.startTurn({ clientMessageId: "own-limit-message-2", input: "hello" });
 		assert.equal(next.sdkUserMessageId, observed.inputs[1].uuid);
-		assert.equal(
-			observed.events.filter(({ kind }) => kind === "provider_turn_failed").length,
-			1,
-			"a turn that succeeds reports no stop",
-		);
+		assert.equal(observed.ownTurns.length, 1);
 		await controller.close();
 	});
 

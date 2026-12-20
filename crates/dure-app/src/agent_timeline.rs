@@ -944,6 +944,14 @@ pub enum AgentTimelineMutationV1 {
     StartSession {
         item: AgentTimelineItemDraftV1,
     },
+    /// A turn its provider began by itself, such as Claude's on what a
+    /// background task returned. The store appends `item`, a `TurnStarted`
+    /// lifecycle row naming the turn and its client message, unless a turn
+    /// is active: a prompt's turn that began a moment earlier then holds the
+    /// provider's, and that turn's end is the one recorded.
+    StartTurn {
+        item: AgentTimelineItemDraftV1,
+    },
     /// Something that stays true until the provider says otherwise. The store
     /// appends `item`, provider evidence, unless the newest evidence of its
     /// namespace and kind on the timeline says the same; a timeline without
@@ -1002,6 +1010,19 @@ impl AgentTimelineMutationV1 {
                         ..
                     } => Ok(()),
                     _ => invalid("startSession.item", "must be a session_ready lifecycle row"),
+                }
+            }
+            Self::StartTurn { item } => {
+                item.validate()?;
+                match item.body {
+                    AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnStarted,
+                        ..
+                    } if item.turn_id.is_some() && item.client_message_id.is_some() => Ok(()),
+                    _ => invalid(
+                        "startTurn.item",
+                        "must be a turn_started lifecycle row naming its turn and client message",
+                    ),
                 }
             }
             Self::RecordChange { item, .. } => {

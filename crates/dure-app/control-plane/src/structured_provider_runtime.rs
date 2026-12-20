@@ -505,7 +505,9 @@ impl StructuredProviderRuntimeRegistry {
     /// when its provider doesn't report it or can't say, and [`Unanswered`]
     /// when it hasn't answered by `deadline`. The read goes on past the
     /// deadline rather than being cut short, so a host it was asking keeps
-    /// its bookkeeping whole.
+    /// its bookkeeping whole. A provider that reads working then runs a
+    /// turn it began by itself, which the conversation records a moment
+    /// later (#2836).
     pub(crate) async fn source_background_work(
         self: &Arc<Self>,
         binding: &AgentInteractionBindingV1,
@@ -520,10 +522,11 @@ impl StructuredProviderRuntimeRegistry {
         let (runtimes, binding) = (Arc::clone(self), binding.clone());
         let read = tokio::spawn(async move { runtimes.source_activity(&binding).await });
         match tokio::time::timeout_at(deadline, read).await {
-            Ok(read) => Ok(read
-                .ok()
-                .flatten()
-                .and_then(|activity| activity.background_work)),
+            Ok(read) => Ok(read.ok().flatten().and_then(|activity| {
+                activity
+                    .background_work
+                    .map(|background| background || activity.working)
+            })),
             Err(_) => Err(Unanswered),
         }
     }
