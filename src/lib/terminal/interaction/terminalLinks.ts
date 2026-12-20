@@ -7,7 +7,7 @@ import type {
 	TerminalRow,
 	TerminalTables,
 } from "@/contracts/terminalStateProtocol";
-import { isMachineLocalUrl, isWebAddress } from "@/lib/browser/browserAddress";
+import { isWebAddress, sshHostOfLocalAddress } from "@/lib/browser/browserAddress";
 import {
 	type FileLocationContext,
 	hasFileExtension,
@@ -181,14 +181,11 @@ export function terminalLinkDestination(
 	if (link.kind === "url") {
 		if (!isWebAddress(link.url)) return null;
 		// `localhost` printed on an SSH Host names that Host, not this computer.
-		return context.backend.source === "ssh" &&
-			!options.external &&
-			isMachineLocalUrl(link.url)
-			? {
-					kind: "host_browser",
-					url: link.url,
-					hostId: context.backend.hostId,
-				}
+		const hostId = options.external
+			? undefined
+			: sshHostOfLocalAddress(link.url, context.backend);
+		return hostId
+			? { kind: "host_browser", url: link.url, hostId }
 			: { kind: "external_url", url: link.url };
 	}
 	const file = locatedFile(link, context);

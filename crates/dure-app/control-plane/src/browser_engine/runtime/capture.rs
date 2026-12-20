@@ -59,8 +59,12 @@ struct MediaObservation {
 }
 
 impl MediaObservation {
-    /// A malformed reading shows no notice; it never fails the frame.
+    /// A malformed reading shows no notice; it never fails the frame. Only an
+    /// object is a reading: serde would also fill the fields from an array.
     fn read(value: &Value) -> Self {
+        if !value.is_object() {
+            return Self::default();
+        }
         Self::deserialize(value).unwrap_or_default()
     }
 }

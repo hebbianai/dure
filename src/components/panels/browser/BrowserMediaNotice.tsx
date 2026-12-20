@@ -9,11 +9,14 @@ import { openExternalUrl } from "@/lib/platform/externalOpen";
 export function BrowserMediaNotice({
 	media,
 	url,
+	backend,
 }: {
 	media?: BrowserMediaObservation;
 	url?: string;
+	/** Where the browser runs, which decides what its localhost names. */
+	backend?: Parameters<typeof browserMediaNotice>[2];
 }) {
-	const notice = browserMediaNotice(media, url);
+	const notice = browserMediaNotice(media, url, backend);
 	if (!notice) return null;
 	const { url: address } = notice;
 	return (

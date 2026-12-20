@@ -405,6 +405,7 @@ export function ProBrowserPanel(
 			<BrowserMediaNotice
 				media={pane.view.frame?.capture.media}
 				url={current?.url}
+				backend={pane.binding?.authority.target}
 			/>
 			{pane.session ? (
 				<BrowserPageSurface

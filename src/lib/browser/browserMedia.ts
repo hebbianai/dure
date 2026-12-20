@@ -1,4 +1,7 @@
-import { isWebAddress } from "@/lib/browser/browserAddress";
+import {
+	isWebAddress,
+	sshHostOfLocalAddress,
+} from "@/lib/browser/browserAddress";
 import { asRecord } from "@/lib/payloadGuards";
 
 /** What a live frame says about its page's media. Hosts older than this
@@ -21,10 +24,12 @@ export function parseBrowserMedia(
 
 /** One quiet line at most. A video that can't play comes first: sound can't
  * help it. The page opens in the person's own browser only from a web
- * address; any other page has nothing to hand over. */
+ * address that names the same page there: not another page, and not a
+ * Host's own localhost when the browser runs on an SSH Host. */
 export function browserMediaNotice(
 	media: BrowserMediaObservation | undefined,
 	url: string | undefined,
+	backend: Parameters<typeof sshHostOfLocalAddress>[1] | undefined,
 ) {
 	const message = media?.unplayable
 		? "panels.browser.mediaUnplayable"
@@ -32,5 +37,7 @@ export function browserMediaNotice(
 			? "panels.browser.mediaNoSound"
 			: undefined;
 	if (!message) return undefined;
-	return { message, url: url && isWebAddress(url) ? url : undefined };
+	const handOver =
+		url && backend && isWebAddress(url) && !sshHostOfLocalAddress(url, backend);
+	return { message, url: handOver ? url : undefined };
 }
