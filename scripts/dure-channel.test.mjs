@@ -74,7 +74,13 @@ describe("dure channel", () => {
     [["post", "notes", "hi", "--request-id", "-bad"], /--request-id takes/u],
     [["post", "notes", "hi", "--json", "--json"], /--json was given twice/u],
     [["list", "--reply-to", "1"], /Unknown option --reply-to/u],
-    [["read"], /Unknown dure channel command: read/u],
+    [["mark"], /Unknown dure channel command: mark/u],
+    [["read"], /Name the channel to read in/u],
+    [["read", "notes"], /needs the number of one message/u],
+    [["read", "notes", "0"], /needs the number of one message/u],
+    [["read", "notes", "1", "2"], /needs the number of one message/u],
+    [["read", "notes", "1", "--reply-to", "1"], /Unknown option --reply-to/u],
+    [["post", "notes", "hi", "--mention", " "], /--mention needs an agent's name/u],
   ])("refuses %j before reaching a backend", (args, message) => {
     expect(() => parseChannelCommand(args)).toThrow(message);
   });
@@ -261,5 +267,132 @@ describe("dure channel", () => {
     expect(await runChannelCommand(args, { ...answers, environment: {} })).toBe(2);
     expect(answers.requestBackend).not.toHaveBeenCalled();
     expect(JSON.parse(answers.output.mock.calls[0][0]).error.code).toBe("backend_profiles_selection_not_found");
+  });
+
+  describe("mentions and reading", () => {
+    const registry = {
+      agents: [
+        { id: "agent-rev", name: "claude-1", displayName: "reviewer", project: "dure" },
+        { id: "agent-docs", name: "claude-2", displayName: "docs", project: "dure" },
+        { id: "agent-docs-web", name: "claude-3", displayName: "docs", project: "web" },
+        { id: "agent-away", name: "claude-4", displayName: "away", project: "dure" },
+      ],
+    };
+    const loadRegistry = () => registry;
+    const agents = (...found) => ({
+      schemaVersion: 1,
+      agents: found.map(([agentId, principal]) => ({ agentId, principal })),
+    });
+    const messages = (...found) => ({
+      schemaVersion: 1,
+      answer: { answer: "messages", with: { messages: found, more: false } },
+    });
+    const message = (seq, author, body, more = {}) => ({
+      id: `msg-${seq}`,
+      conversation: "conv-notes",
+      seq,
+      author,
+      onBehalfOf: [],
+      body,
+      mentions: [],
+      clientId: `c-${seq}`,
+      createdAtMs: 1_000 + seq,
+      replies: 0,
+      ...more,
+    });
+    const done = { schemaVersion: 1, reply: { reply: "done" } };
+
+    it("names agents by the names every dure command knows them by", async () => {
+      const posted = { schemaVersion: 1, reply: { reply: "posted", seq: 7 } };
+      const answers = backend(page([[notes, 0]]), agents(["agent-rev", "prn-rev"], ["agent-docs", "prn-docs"]), posted);
+      const args = ["post", "notes", "please", "look", "--mention", "reviewer", "--mention", "dure/docs", "--mention", "agent-rev"];
+      const environment = { DURE_AGENT_ID: "agent-lead" };
+      expect(await runChannelCommand(args, { ...answers, environment, loadRegistry })).toBe(0);
+      // Which agents are in is the person's own question: it names no speaker.
+      expect(sent(answers.requestBackend, 1)).toEqual({
+        operation: "team.personal_agents",
+        body: { schemaVersion: 1, agents: ["agent-rev", "agent-docs"], principals: [] },
+        requiredCapabilities: ["team.v1"],
+      });
+      const post = sent(answers.requestBackend, 2).body;
+      expect(post.agent).toEqual({ agentId: "agent-lead" });
+      expect(post.command).toMatchObject({ do: "post", body: "please look", mentions: ["prn-rev", "prn-docs"] });
+    });
+
+    it.each([
+      [["--mention", "nobody"], /^No agent nobody\. dure ls lists them\./u, 1],
+      [["--mention", "docs"], /^docs names 2 agents\. Name one as project\/name, or by its ID\./u, 1],
+      [["--mention", "away"], /^away is not in your personal workspace\. Add it/u, 2],
+    ])("posts nothing when %j finds no one agent that is in", async (mention, message, calls) => {
+      const answers = backend(page([[notes, 0]]), agents());
+      const args = ["post", "notes", "hi", ...mention];
+      expect(await runChannelCommand(args, { ...answers, environment: {}, loadRegistry })).toBe(2);
+      expect(answers.requestBackend).toHaveBeenCalledTimes(calls);
+      expect(answers.errorOutput.mock.calls[0][0]).toMatch(message);
+    });
+
+    it("reads a mention with its thread, cut short, and marks it read for the speaker", async () => {
+      const long = "x".repeat(600);
+      const answers = backend(
+        page([[notes, 0]]),
+        messages(message(17, "prn-person", "@reviewer which commit?", { threadRoot: 12 })),
+        messages(message(12, "prn-rev", "status: build is green", { replies: 5 })),
+        messages(
+          message(15, "prn-docs", long, { threadRoot: 12 }),
+          message(16, "prn-rev", "one\ntwo", { threadRoot: 12 }),
+          message(17, "prn-person", "@reviewer which commit?", { threadRoot: 12 }),
+        ),
+        agents(["agent-rev", "prn-rev"], ["agent-docs", "prn-docs"]),
+        done,
+      );
+      const environment = { DURE_AGENT_ID: "agent-rev" };
+      expect(await runChannelCommand(["read", "#notes", "17"], { ...answers, environment, loadRegistry })).toBe(0);
+      const asked = answers.requestBackend.mock.calls.map(([, request]) => request.body.query ?? request.body);
+      expect(asked.slice(1, 4)).toEqual([
+        { read: "messages", conversation: "conv-notes", range: { after: 16 }, limit: 1 },
+        { read: "messages", conversation: "conv-notes", range: { after: 11 }, limit: 1 },
+        { read: "thread", conversation: "conv-notes", root: 12, range: "latest", limit: 3 },
+      ]);
+      expect(asked[4]).toEqual({ schemaVersion: 1, agents: [], principals: ["prn-rev", "prn-docs", "prn-person"] });
+      expect(sent(answers.requestBackend, 5).body).toEqual({
+        schemaVersion: 1,
+        command: { do: "mark_read", conversation: "conv-notes", seq: 17 },
+        agent: { agentId: "agent-rev" },
+      });
+      const text = answers.output.mock.calls[0][0];
+      expect(text.split("\n")).toEqual([
+        "#notes, message 17, in the thread of message 12 (2 earlier replies not shown):",
+        "  12  reviewer: status: build is green",
+        `  15  docs: ${"x".repeat(477)}…`,
+        "  16  reviewer: one",
+        "      two",
+        "→ 17  the user: @reviewer which commit?",
+      ]);
+    });
+
+    it("reads a first message as itself, as JSON with every text whole", async () => {
+      const answers = backend(
+        page([[notes, 0]]),
+        messages(message(3, "prn-person", "anyone?")),
+        agents(),
+        done,
+      );
+      expect(await runChannelCommand(["read", "notes", "3", "--json"], { ...answers, environment: {}, loadRegistry })).toBe(0);
+      expect(JSON.parse(answers.output.mock.calls[0][0])).toEqual({
+        channel: { id: "conv-notes", name: "notes", visibility: "open", lastSeq: 2 },
+        seq: 3,
+        thread: 3,
+        earlier: 0,
+        messages: [{ seq: 3, author: { principal: "prn-person", name: "you" }, body: "anyone?", createdAtMs: 1_003 }],
+      });
+      expect(sent(answers.requestBackend, 3).body.command).toEqual({ do: "mark_read", conversation: "conv-notes", seq: 3 });
+    });
+
+    it("says there is no such message, and marks nothing", async () => {
+      const answers = backend(page([[notes, 0]]), messages(message(10, "prn-person", "later")));
+      expect(await runChannelCommand(["read", "notes", "9"], { ...answers, environment: {}, loadRegistry })).toBe(2);
+      expect(answers.requestBackend).toHaveBeenCalledTimes(2);
+      expect(answers.errorOutput.mock.calls[0][0]).toBe("There is no message 9 in #notes.");
+    });
   });
 });

@@ -10,7 +10,7 @@ use crate::json_rpc_socket_client::{
     JsonRpcSocketClient, JsonRpcSocketClientError, MAX_MESSAGE_BYTES,
 };
 use crate::managed_provider_connection::{
-    ActivityFuture, AttachedProviderConnection, ManagedProviderConnection,
+    ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
 };
 use crate::managed_structured_runtime::{conflict, error, launch_failed, safe_token, unavailable};
 use crate::provider_credential_profile::provider_state_directory;
@@ -68,7 +68,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     binding: &AgentInteractionBindingV1,
     endpoint: &Path,
     cwd: &Path,
-    expected_codex_home: Option<&Path>,
+    login: AttachLogin<'_>,
     settings: &ProviderTurnSettings,
     conversation_service: Arc<AgentConversationService<S>>,
 ) -> Result<AttachedProviderConnection, Error> {
@@ -87,27 +87,8 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .await
             .map_err(failed_at("initialize"))?;
         let driver_thread_attach = supports_thread_attach(&initialized);
-        if expected_codex_home.as_ref().is_some_and(|expected| {
-            initialized
-                .get("codexHome")
-                .and_then(serde_json::Value::as_str)
-                .map(Path::new)
-                != Some(*expected)
-        }) {
-            return Err(error(
-                ErrorKind::CredentialStale,
-                "codex_app_server_credential_stale",
-            ));
-        }
-        let account = client
-            .request("account/read", serde_json::json!({ "refreshToken": false }))
-            .await
-            .map_err(failed_at("account/read"))?;
-        if !dure_provider_adapter::codex_account_confirmed(&account) {
-            return Err(error(
-                ErrorKind::CredentialUnavailable,
-                "codex_app_server_credential_unavailable",
-            ));
+        if let AttachLogin::Serves { home } = login {
+            confirm_login(&client, &initialized, home).await?;
         }
         let configuration = client
             .request(
@@ -176,10 +157,15 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             return Err(conflict());
         }
         // The backend pages this thread's older history from the same home: the
-        // credential profile's, or the provider's default.
-        let provider_home = expected_codex_home
-            .map(Path::to_path_buf)
-            .or_else(|| provider_state_directory(&binding.provider_id, None));
+        // credential profile's, or the provider's default. A stop of a login
+        // left behind reads its own folder only: the default home is another
+        // login's.
+        let provider_home = match login {
+            AttachLogin::Serves { home } => home
+                .map(Path::to_path_buf)
+                .or_else(|| provider_state_directory(&binding.provider_id, None)),
+            AttachLogin::StopsOnly { home } => Some(home.to_path_buf()),
+        };
         let bridge = Arc::new(
             CodexTimelineBridge::new(
                 binding.clone(),
@@ -202,10 +188,12 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .hydrate_active_turn(history.newest_turn())
             .await
             .map_err(|_| unavailable())?;
-        bridge
-            .record_session_ready(thread_settings)
-            .await
-            .map_err(|_| unavailable())?;
+        if let AttachLogin::Serves { .. } = login {
+            bridge
+                .record_session_ready(thread_settings)
+                .await
+                .map_err(|_| unavailable())?;
+        }
         let binding = conversation_service
             .binding(&binding.interaction_session_id)
             .await
@@ -229,6 +217,38 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         commands: bridge.clone(),
         handler: bridge.spawn(incoming),
     })
+}
+
+/// Whether the app-server runs on the login a Chat that it serves names: in
+/// `home`, when the login has its own, and signed in.
+async fn confirm_login(
+    client: &JsonRpcSocketClient,
+    initialized: &serde_json::Value,
+    home: Option<&Path>,
+) -> Result<(), Error> {
+    if home.is_some_and(|expected| {
+        initialized
+            .get("codexHome")
+            .and_then(serde_json::Value::as_str)
+            .map(Path::new)
+            != Some(expected)
+    }) {
+        return Err(error(
+            ErrorKind::CredentialStale,
+            "codex_app_server_credential_stale",
+        ));
+    }
+    let account = client
+        .request("account/read", serde_json::json!({ "refreshToken": false }))
+        .await
+        .map_err(failed_at("account/read"))?;
+    if !dure_provider_adapter::codex_account_confirmed(&account) {
+        return Err(error(
+            ErrorKind::CredentialUnavailable,
+            "codex_app_server_credential_unavailable",
+        ));
+    }
+    Ok(())
 }
 
 /// An attach whose app-server sent more before its replies than it holds
@@ -517,7 +537,7 @@ mod tests {
                 &binding,
                 &socket_path,
                 temporary.path(),
-                None,
+                AttachLogin::Serves { home: None },
                 &settings,
                 Arc::clone(&service),
             ),
@@ -575,7 +595,7 @@ mod tests {
             &binding,
             &socket_path,
             temporary.path(),
-            None,
+            AttachLogin::Serves { home: None },
             &ProviderTurnSettings::new(ProviderPermissionModeV1::AutoEdit, None, None),
             service,
         )
@@ -664,7 +684,7 @@ mod tests {
                 &binding,
                 &socket_path,
                 temporary.path(),
-                None,
+                AttachLogin::Serves { home: None },
                 &settings,
                 Arc::clone(&service),
             ),
@@ -876,7 +896,7 @@ mod tests {
             &binding,
             &socket_path,
             temporary.path(),
-            None,
+            AttachLogin::Serves { home: None },
             &settings,
             Arc::clone(&service),
         )
