@@ -1,0 +1,245 @@
+//! A new store and a store that every step brought up from version 1 are
+//! the same (#2774): the same tables, columns, indexes and versions. A new
+//! store is made by `CURRENT_SCHEMA_STATEMENTS`, an old one by the steps,
+//! and nothing else keeps the two alike.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use sqlx::Row;
+
+use super::super::read_pool_metadata;
+use crate::SqliteDomainStore;
+
+/// What a store is besides its rows: its versions, and each table, index,
+/// view and trigger by kind and name with the tokens of the SQL that makes it.
+struct Shape {
+    versions: String,
+    objects: BTreeMap<(String, String), Vec<String>>,
+}
+
+async fn shape(path: &Path) -> Shape {
+    let store = SqliteDomainStore::open(path).await.unwrap();
+    let info = read_pool_metadata(&store.pool).await.unwrap().schema_info;
+    // SQLite's own tables and indexes follow from the SQL of the others.
+    let rows = sqlx::query(
+        "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    store.close().await;
+    Shape {
+        versions: format!(
+            "version {}, oldest reader {}, oldest writer {}",
+            info.schema_version, info.min_reader_version, info.min_writer_version
+        ),
+        objects: rows
+            .iter()
+            .map(|row| {
+                let sql: Option<String> = row.get("sql");
+                (
+                    (row.get("type"), row.get("name")),
+                    tokens(sql.as_deref().unwrap_or_default()),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// The SQL as SQLite reads it, one token after another. What changes
+/// nothing is left out: spacing, comments, the case of words and quotes
+/// around a name. A step that renames a table leaves its name quoted.
+fn tokens(sql: &str) -> Vec<String> {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while let Some(&first) = chars.get(at) {
+        let next = chars.get(at + 1).copied();
+        let end = match (first, next) {
+            (space, _) if space.is_whitespace() => {
+                at += 1;
+                continue;
+            }
+            ('-', Some('-')) => {
+                at = until(&chars, at + 2, "\n");
+                continue;
+            }
+            ('/', Some('*')) => {
+                at = until(&chars, at + 2, "*/");
+                continue;
+            }
+            ('\'', _) => {
+                let end = (closing(&chars, at, '\'') + 1).min(chars.len());
+                tokens.push(chars[at..end].iter().collect());
+                end
+            }
+            ('"' | '`' | '[', _) => {
+                let close = if first == '[' { ']' } else { first };
+                let closed_at = closing(&chars, at, close);
+                let name: String = chars[at + 1..closed_at].iter().collect();
+                let doubled = format!("{close}{close}");
+                tokens.push(name.replace(&doubled, &close.to_string()).to_lowercase());
+                (closed_at + 1).min(chars.len())
+            }
+            (letter, _) if is_word(letter) => {
+                let end = (at..chars.len())
+                    .find(|&index| !is_word(chars[index]))
+                    .unwrap_or(chars.len());
+                tokens.push(chars[at..end].iter().collect::<String>().to_lowercase());
+                end
+            }
+            (sign, _) => {
+                tokens.push(sign.to_string());
+                at + 1
+            }
+        };
+        at = end;
+    }
+    tokens
+}
+
+fn is_word(letter: char) -> bool {
+    letter.is_alphanumeric() || letter == '_' || letter == '$'
+}
+
+/// Where the text from `start` past the first `close` goes on, or its end.
+fn until(chars: &[char], start: usize, close: &str) -> usize {
+    let close: Vec<char> = close.chars().collect();
+    (start..chars.len())
+        .find(|&index| chars[index..].starts_with(&close))
+        .map_or(chars.len(), |index| index + close.len())
+}
+
+/// Where the quote that a token opened at `open` closes, or the end. A
+/// quote written twice inside it is part of it.
+fn closing(chars: &[char], open: usize, close: char) -> usize {
+    let mut index = open + 1;
+    while index < chars.len() {
+        if chars[index] == close {
+            if close != ']' && chars.get(index + 1) == Some(&close) {
+                index += 2;
+                continue;
+            }
+            return index;
+        }
+        index += 1;
+    }
+    chars.len()
+}
+
+/// How the new store differs from the migrated one, one paragraph for each
+/// version or object that does.
+fn differences(new: &Shape, migrated: &Shape) -> Vec<String> {
+    let mut differences = Vec::new();
+    if new.versions != migrated.versions {
+        differences.push(format!(
+            "A new store is at {}.\nA migrated store is at {}.",
+            new.versions, migrated.versions
+        ));
+    }
+    let mut keys: Vec<_> = new.objects.keys().chain(migrated.objects.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    for key in keys {
+        let (kind, name) = key;
+        match (new.objects.get(key), migrated.objects.get(key)) {
+            (Some(_), None) => differences.push(format!("Only a new store has {kind} {name}.")),
+            (None, Some(_)) => {
+                differences.push(format!("Only a migrated store has {kind} {name}."))
+            }
+            (Some(made), Some(stepped)) if made != stepped => {
+                let at = made
+                    .iter()
+                    .zip(stepped)
+                    .position(|(made, stepped)| made != stepped)
+                    .unwrap_or(made.len().min(stepped.len()));
+                let from = at.saturating_sub(8);
+                let around = |tokens: &[String]| tokens[from..tokens.len().min(at + 12)].join(" ");
+                differences.push(format!(
+                    "{kind} {name} differs from token {at}:\n  new store:      … {}\n  migrated store: … {}",
+                    around(made),
+                    around(stepped)
+                ));
+            }
+            _ => {}
+        }
+    }
+    differences
+}
+
+#[tokio::test]
+async fn a_new_store_is_what_every_step_makes_of_the_oldest() {
+    let directory = tempfile::tempdir().unwrap();
+    let new = directory.path().join("new.sqlite");
+    let migrated = directory.path().join("migrated.sqlite");
+    crate::tests::create_v1_fixture(&migrated, false).await;
+    let differences = differences(&shape(&new).await, &shape(&migrated).await);
+    assert!(
+        differences.is_empty(),
+        "A new store and a store migrated from version 1 differ. CURRENT_SCHEMA_STATEMENTS \
+         makes a new store and the steps make an old one the newest: change both alike.\n\n{}",
+        differences.join("\n\n")
+    );
+}
+
+#[test]
+fn tokens_leave_out_what_changes_nothing() {
+    assert_eq!(
+        tokens("CREATE TABLE \"runs\" (\n  id TEXT -- the run\n, /* old */ Kind text)"),
+        tokens("create table runs ( ID text, kind TEXT )"),
+    );
+    assert_eq!(tokens("`a``b` [c d]"), ["a`b", "c d"]);
+}
+
+#[test]
+fn tokens_keep_what_changes_a_table() {
+    assert_ne!(
+        tokens("CHECK (state = 'Done')"),
+        tokens("CHECK (state = 'done')")
+    );
+    assert_ne!(tokens("(a TEXT, b TEXT)"), tokens("(b TEXT, a TEXT)"));
+    assert_eq!(tokens("x = 'it''s'"), ["x", "=", "'it''s'"]);
+}
+
+#[test]
+fn differences_name_each_object_and_where_it_differs() {
+    let shape = |versions: &str, objects: &[(&str, &str, &str)]| Shape {
+        versions: versions.into(),
+        objects: objects
+            .iter()
+            .map(|(kind, name, sql)| ((kind.to_string(), name.to_string()), tokens(sql)))
+            .collect(),
+    };
+    let new = shape(
+        "version 2",
+        &[
+            ("table", "runs", "CREATE TABLE runs (id TEXT, kind TEXT)"),
+            (
+                "index",
+                "runs_kind",
+                "CREATE INDEX runs_kind ON runs (kind)",
+            ),
+        ],
+    );
+    let migrated = shape(
+        "version 2",
+        &[
+            ("table", "runs", "CREATE TABLE \"runs\" (id TEXT)"),
+            ("table", "notes", "CREATE TABLE notes (id TEXT)"),
+        ],
+    );
+    assert_eq!(
+        differences(&new, &migrated),
+        [
+            "Only a new store has index runs_kind.",
+            "Only a migrated store has table notes.",
+            "table runs differs from token 6:\n  new store:      … create table runs ( id text , kind text )\n  migrated store: … create table runs ( id text )",
+        ]
+    );
+    assert!(differences(&new, &new).is_empty());
+    assert_eq!(
+        differences(&shape("version 3", &[]), &shape("version 2", &[])),
+        ["A new store is at version 3.\nA migrated store is at version 2."]
+    );
+}
