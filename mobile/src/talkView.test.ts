@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64 } from "@/lib/platform/base64";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
@@ -149,6 +151,22 @@ describe("talkView", () => {
 		await settle();
 		expect(picture()?.alt).toBe("shot.png");
 		expect(asked()).toEqual(["att-1", "att-2"]);
+	});
+
+	it("gives each file a row of its own, however short its name is", async () => {
+		const styles = document.head.appendChild(document.createElement("style"));
+		styles.textContent = ["chatView.css", "talkView.css"]
+			.map((name) => readFileSync(join(import.meta.dirname, name), "utf8"))
+			.join("\n");
+		const attachments = ["a.md", "b.md"].map((name) => ({ id: name, name, mediaType: "text/plain", bytes: 2, sha256: "00" }));
+		query.mockResolvedValue(page([message(2, "Here.", { attachments })]));
+		open();
+		await settle();
+		const files = host.querySelector(".chat__messages .chat__files")!;
+		expect(files.children).toHaveLength(2);
+		const { display, flexDirection, alignItems } = getComputedStyle(files);
+		expect({ display, flexDirection, alignItems }).toEqual({ display: "flex", flexDirection: "column", alignItems: "flex-start" });
+		styles.remove();
 	});
 
 	it("shows the messages, where the new ones begin, and marks them read", async () => {
