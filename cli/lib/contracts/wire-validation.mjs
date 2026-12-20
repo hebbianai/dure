@@ -37,6 +37,17 @@ function rejectedCharacter(character, multiline, rejectC1) {
   return codePoint === DEL || (rejectC1 && codePoint > DEL && codePoint <= C1_LAST);
 }
 
+/** Where in `value` the first control character is that boundedText refuses
+ * under the same options, or -1. */
+export function controlCharacterIndex(value, { multiline = false, rejectC1 = false } = {}) {
+  let index = 0;
+  for (const character of value) {
+    if (rejectedCharacter(character, multiline, rejectC1)) return index;
+    index += character.length;
+  }
+  return -1;
+}
+
 /**
  * A non-empty string of at most `maximum` units with no C0 control or DEL.
  * `unit` counts UTF-8 bytes or UTF-16 code units (`String#length`);
@@ -49,8 +60,5 @@ export function boundedText(
 ) {
   if (typeof value !== "string" || value.length === 0) return false;
   if (TEXT_SIZE[unit](value) > maximum) return false;
-  for (const character of value) {
-    if (rejectedCharacter(character, multiline, rejectC1)) return false;
-  }
-  return true;
+  return controlCharacterIndex(value, { multiline, rejectC1 }) === -1;
 }
