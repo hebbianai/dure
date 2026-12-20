@@ -4,28 +4,29 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
 import YAML from "yaml";
-import { isReleaseRunJob, RELEASE_RUN_JOBS } from "./lib/public-release-contract.mjs";
 import {
-  RELEASE_HOST_MAX_LOAD_PER_CORE,
-  RELEASE_HOST_WAIT_MINUTES,
-} from "./lib/release-host-admission.mjs";
+  isReleaseRunJob,
+  RELEASE_RUN_JOBS,
+  RETIRED_RELEASE_RUN_JOBS,
+} from "./lib/public-release-contract.mjs";
 import { parseForegroundPriorityCommand } from "./run-with-foreground-priority.mjs";
 
 const workflow = YAML.parse(
   fs.readFileSync(".github/workflows/release.yml", "utf8"),
 );
-// Every job that runs on the selected signing runner.
-const SIGNING_RUNNER_JOBS = ["verification", "host-preflight", "build", "linux-sign"];
-const SELF_HOSTED_RUNNER = {
-  group: "dure-release",
-  labels: ["self-hosted", "macOS", "ARM64", "dure-release"],
+// Every job in the signing environment, on the GitHub-hosted runner it uses.
+// Linux signing needs no macOS.
+const SIGNING_RUNNER_JOBS = {
+  verification: "macos-15",
+  "host-preflight": "macos-15",
+  build: "macos-15",
+  "linux-sign": "ubuntu-24.04",
 };
-const HOSTED_ONLY = "runner.environment == 'github-hosted'";
 const CERTIFICATE_PRESENCE =
   "${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}";
 const isCertificatePresenceCheck = (step) =>
   step.name === "Require the hosted signing certificate" &&
-  step.if === HOSTED_ONLY &&
+  step.if === undefined &&
   JSON.stringify(step.env) === JSON.stringify({ CERTIFICATE_CONFIGURED: CERTIFICATE_PRESENCE });
 const isCertificateImport = (step) =>
   step.name === "Import the signing certificate into a job keychain";
@@ -33,7 +34,6 @@ const isCertificateImport = (step) =>
 const RELEASE_OF_MAIN =
   "${{ contains(fromJSON('[\"main\", \"refs/heads/main\"]'), needs.source.outputs.source_ref) }}";
 const RUST_CACHE = "Swatinem/rust-cache@";
-const STORAGE_ADMISSION = `node scripts/run-with-build-storage.mjs --wait-minutes ${RELEASE_HOST_WAIT_MINUTES} full -- true`;
 
 function runStep(run, env = {}) {
   return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", run], {
@@ -167,7 +167,7 @@ test("release admission is manual, canonical-main-only and read-only by default"
   expect(selection.with.overwrite).not.toBe(true);
 });
 
-test("self-hosted toolchain installs keep rustup away from the runner user's profiles", () => {
+test("toolchain installs keep rustup away from the runner user's profiles", () => {
   for (const name of ["verification", "build"]) {
     const steps = workflow.jobs[name].steps;
     const isolate = steps.find((step) => step.name === "Isolate Cargo home");
@@ -192,62 +192,21 @@ test("public PR checks remain on hosted runners with no signing secrets", () => 
     expect(JSON.stringify(job["runs-on"])).not.toContain("self-hosted");
     expect(JSON.stringify(job)).not.toContain("secrets.");
   }
-  for (const name of SIGNING_RUNNER_JOBS) {
-    // Linux signing needs no macOS; the source job picks its runner too.
-    const output = name === "linux-sign" ? "linux_signing_runner" : "macos_runner";
-    expect(workflow.jobs[name]["runs-on"]).toBe(
-      `\${{ fromJSON(needs.source.outputs.${output}) }}`,
-    );
+  for (const [name, runner] of Object.entries(SIGNING_RUNNER_JOBS)) {
+    expect(workflow.jobs[name]["runs-on"], name).toBe(runner);
     expect(workflow.jobs[name].needs).toContain("source");
     expect(workflow.jobs[name].environment).toBe("macos-release");
   }
 });
 
-test("a dispatch keeps the restricted self-hosted group unless it opts into the hosted runner", () => {
-  expect(workflow.on.workflow_dispatch.inputs.macos_runner).toMatchObject({
-    type: "choice",
-    required: false,
-    default: "self-hosted",
-    options: ["self-hosted", "github-hosted"],
-  });
-  expect(workflow.jobs.source.outputs.macos_runner).toBe(
-    "${{ steps.runner.outputs.labels }}",
-  );
-  expect(workflow.jobs.source.outputs.linux_signing_runner).toBe(
-    "${{ steps.runner.outputs.linux_signing_labels }}",
-  );
-  const selection = workflow.jobs.source.steps.find((step) => step.id === "runner");
-  expect(selection.env).toEqual({ MACOS_RUNNER: "${{ inputs.macos_runner }}" });
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-runner-"));
-  try {
-    const select = (runner) => {
-      const output = path.join(root, `output-${runner}`);
-      const summary = path.join(root, `summary-${runner}`);
-      const result = runStep(selection.run, {
-        MACOS_RUNNER: runner,
-        GITHUB_OUTPUT: output,
-        GITHUB_STEP_SUMMARY: summary,
-      });
-      const outputs = fs.existsSync(output)
-        ? Object.fromEntries(
-            fs.readFileSync(output, "utf8").trim().split("\n").map((line) => {
-              const [name, ...value] = line.split("=");
-              return [name, JSON.parse(value.join("="))];
-            }),
-          )
-        : null;
-      return { status: result.status, labels: outputs?.labels ?? null, linuxSigning: outputs?.linux_signing_labels ?? null };
-    };
-    // A hosted release signs its Linux packages on a hosted Linux VM instead of
-    // queueing for another hosted macOS runner; the self-hosted group keeps the
-    // updater key on its signing host.
-    expect(select("github-hosted")).toEqual({ status: 0, labels: "macos-15", linuxSigning: "ubuntu-24.04" });
-    expect(select("self-hosted")).toEqual({ status: 0, labels: SELF_HOSTED_RUNNER, linuxSigning: SELF_HOSTED_RUNNER });
-    // A dispatch that predates the input, or omits it, selects the same group.
-    expect(select("")).toEqual({ status: 0, labels: SELF_HOSTED_RUNNER, linuxSigning: SELF_HOSTED_RUNNER });
-    expect(select("ubuntu-24.04")).toMatchObject({ status: 1, labels: null, linuxSigning: null });
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+test("every release job runs on a GitHub-hosted runner, and no input picks another", () => {
+  // The self-hosted release host was removed after it went unused (last used 2026-11-28).
+  expect(workflow.on.workflow_dispatch.inputs).not.toHaveProperty("macos_runner");
+  expect(JSON.stringify(workflow)).not.toContain("self-hosted");
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    // A called workflow's jobs are checked with that workflow.
+    if (job.uses) continue;
+    expect(job["runs-on"], name).toMatch(/^(?:ubuntu|macos)-\d+(?:\.\d+)?$/);
   }
 });
 
@@ -260,20 +219,22 @@ test("a missing hosted certificate is refused before any version ref exists, fro
     expect(runStep(presence.run, { CERTIFICATE_CONFIGURED: "true" }).status).toBe(0);
     const refused = runStep(presence.run, { CERTIFICATE_CONFIGURED: "false" });
     expect(refused.status).toBe(1);
-    expect(refused.stdout).toContain("APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD are not configured");
+    expect(refused.stdout).toContain(
+      "APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD must be configured in the macos-release environment",
+    );
   }
   expect(workflow.jobs.version.needs).toEqual(
     expect.arrayContaining(["verification", "host-preflight"]),
   );
 });
 
-test("only a hosted build imports the certificate, from the protected helper, and removes it after the DMG", () => {
+test("the build imports the certificate from the protected helper, and removes it after the DMG", () => {
   const steps = workflow.jobs.build.steps;
   const imports = steps.filter(isCertificateImport);
   expect(imports).toHaveLength(1);
   const [certificate] = imports;
+  expect(certificate.if).toBeUndefined();
   expect(certificate).toMatchObject({
-    if: HOSTED_ONLY,
     env: {
       APPLE_CERTIFICATE: "${{ secrets.APPLE_CERTIFICATE }}",
       APPLE_CERTIFICATE_PASSWORD: "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}",
@@ -289,7 +250,7 @@ test("only a hosted build imports the certificate, from the protected helper, an
   expect(index("Check the provisioning profile")).toBe(index("Build signed and notarized beta") - 1);
   const removal = steps[index("Remove the job keychain")];
   expect(removal).toMatchObject({
-    if: `always() && ${HOSTED_ONLY}`,
+    if: "always()",
     "continue-on-error": true,
     run: "sh ../scripts/manage-hosted-signing-keychain.sh remove",
   });
@@ -300,14 +261,14 @@ test("only a hosted build imports the certificate, from the protected helper, an
       (step) => step.name === "Install the Ghostty VT proof toolchain",
     );
     expect(toolchain, name).toMatchObject({
-      if: HOSTED_ONLY,
       run: "rustup toolchain install 1.85.0 --profile minimal",
     });
+    expect(toolchain.if, name).toBeUndefined();
     // Tauri's beforeBuildCommand and the push gates call a bare `pnpm`.
     const jobSteps = workflow.jobs[name].steps;
     const corepack = jobSteps.find((step) => step.name === "Enable the pinned package manager");
+    expect(corepack.if, name).toBeUndefined();
     expect(corepack, name).toMatchObject({
-      if: HOSTED_ONLY,
       // The build has the workflow's own commit beside the release's source.
       run: name === "build"
         ? "node ../scripts/ci-prepare-pnpm.mjs"
@@ -356,14 +317,13 @@ test("full verification and owned target cleanup precede the independently valid
   );
 });
 
-test("an emergency release approves and admits the signing host before any version ref exists", () => {
+test("an emergency release approves signing and checks the Mac before any version ref exists", () => {
   const preflight = workflow.jobs["host-preflight"];
   expect(preflight.if).toBe("inputs.verification == 'emergency-0.2'");
   expect(preflight.needs).toEqual(["source", "candidate"]);
   expect(preflight["runs-on"]).toEqual(workflow.jobs.build["runs-on"]);
   expect(preflight.environment).toBe(workflow.jobs.build.environment);
   const runs = preflight.steps.map((step) => step.run ?? "");
-  expect(runs).toContain(STORAGE_ADMISSION);
   expect(runs.join("\n")).not.toMatch(/tauri|cargo|pnpm|release-public/);
   const withoutPresence = preflight.steps.filter((step) => !isCertificatePresenceCheck(step));
   expect(withoutPresence).toHaveLength(preflight.steps.length - 1);
@@ -415,73 +375,6 @@ test("keeps the selection and signed assets for the promotion and recovery windo
     );
   expect(upload("source", "release-selection").with["retention-days"]).toBe(90);
   expect(upload("build", "release-assets-").with["retention-days"]).toBe(90);
-});
-
-test("the build removes only its own release checkout outputs after uploading", () => {
-  const steps = workflow.jobs.build.steps;
-  const cleanup = steps.at(-1);
-  // On a hosted VM nothing is left behind, and the compiled dependencies are
-  // saved from its Cargo targets after this step.
-  expect(cleanup).toMatchObject({
-    if: "always() && runner.environment != 'github-hosted'",
-    "continue-on-error": true,
-    "working-directory": "${{ github.workspace }}",
-    env: { RELEASE_SHA: "${{ needs.version.outputs.release_sha }}" },
-  });
-  expect(steps.indexOf(cleanup)).toBeGreaterThan(
-    steps.findIndex((step) => step.uses?.startsWith("actions/upload-artifact@")),
-  );
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-cleanup-"));
-  try {
-    const workspace = path.join(root, "work", "dure", "dure");
-    const source = path.join(workspace, "source");
-    const lease = path.join(root, "work", "_hebbian-ci-targets-v1", "verify");
-    const write = (file, body = "output") => {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, body);
-    };
-    const env = { PATH: "/usr/bin:/bin", HOME: root };
-    const git = (...args) =>
-      execFileSync(
-        "git",
-        ["-C", source, "-c", "core.hooksPath=/dev/null", ...args],
-        { env, encoding: "utf8" },
-      ).trim();
-    write(path.join(source, "package.json"), "{}\n");
-    write(path.join(source, ".gitignore"), "target/\nnode_modules/\n");
-    git("init", "-q");
-    git("add", ".");
-    git(
-      "-c", "user.name=Release fixture", "-c", "user.email=release@example.test",
-      "-c", "commit.gpgsign=false", "commit", "-qm", "release",
-    );
-    const outputs = [
-      path.join(source, "src-tauri", "target", "release", "dure"),
-      path.join(source, "hmux", "target", "release", "hmux"),
-      path.join(source, "node_modules", ".modules.yaml"),
-      path.join(source, "latest.json"),
-    ];
-    const outside = [
-      path.join(workspace, "workflow-helper.mjs"),
-      path.join(lease, "0123456789abcdef", "target", "release", "dure"),
-    ];
-    for (const file of [...outputs, ...outside]) write(file);
-    const clean = (releaseSha) =>
-      execFileSync(
-        "bash",
-        ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", cleanup.run],
-        { cwd: workspace, env: { ...env, RELEASE_SHA: releaseSha }, encoding: "utf8" },
-      );
-    expect(clean("0".repeat(40))).toContain("No release checkout from this job");
-    expect(outputs.every((file) => fs.existsSync(file))).toBe(true);
-    clean(git("rev-parse", "HEAD"));
-    expect(outputs.filter((file) => fs.existsSync(file))).toEqual([]);
-    expect(outside.filter((file) => !fs.existsSync(file))).toEqual([]);
-    expect(fs.readFileSync(path.join(source, "package.json"), "utf8")).toBe("{}\n");
-    expect(git("status", "--porcelain", "--ignored")).toBe("");
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
 });
 
 test("only the protected build step receives signing credentials and offers the Beta interface", () => {
@@ -592,6 +485,11 @@ test("draft recovery knows every job a release run lists, and no other", () => {
     listed.filter((name) => !Object.keys(called).some((key) => name.startsWith(`${key} / `))).sort(),
   );
   expect(isReleaseRunJob("unreviewed")).toBe(false);
+  // Runs from before a job's removal still list it, and their drafts stay recoverable.
+  for (const name of RETIRED_RELEASE_RUN_JOBS) {
+    expect(workflow.jobs, name).not.toHaveProperty(name);
+    expect(isReleaseRunJob(name), name).toBe(true);
+  }
 });
 
 test("the workflow stops at immutable draft staging and never changes the client feed", () => {
@@ -685,88 +583,6 @@ test("the DMG is packaged from the signed app with layout retries, a plain fallb
   expect(workflow.jobs.build["timeout-minutes"]).toBeGreaterThanOrEqual(120);
 });
 
-test("an overloaded signing host is refused before any version ref exists, never after", () => {
-  const check = `node scripts/check-release-host.mjs --max-load-per-core ${RELEASE_HOST_MAX_LOAD_PER_CORE} --wait-minutes ${RELEASE_HOST_WAIT_MINUTES}`;
-  for (const name of ["verification", "host-preflight"]) {
-    const steps = workflow.jobs[name].steps;
-    const refusal = steps.findIndex((step) => step.run === check);
-    expect(refusal, name).toBeGreaterThan(
-      steps.findIndex((step) => step.uses?.startsWith("actions/setup-node@")),
-    );
-    const heavy = steps.findIndex((step) =>
-      /cargo|pnpm|tauri|run-with-build-storage/.test(step.run ?? "") || step.uses?.startsWith("dtolnay/"),
-    );
-    expect(refusal, name).toBeLessThan(heavy);
-  }
-  const preflight = workflow.jobs["host-preflight"].steps;
-  expect(preflight.findIndex((step) => step.run === check)).toBeGreaterThan(
-    preflight.findIndex((step) => step.name === "Check the signing host session"),
-  );
-  // A disposable hosted VM is never shared and its boot alone exceeds the
-  // load limit; an unknown runner environment still gets both refusals.
-  const selfHostedOnly = "runner.environment != 'github-hosted'";
-  for (const name of ["verification", "host-preflight"])
-    expect(workflow.jobs[name].steps.find((step) => step.run === check).if, name).toBe(selfHostedOnly);
-  expect(
-    preflight.find((step) => step.run === STORAGE_ADMISSION).if,
-  ).toBe(selfHostedOnly);
-  expect(preflight.find((step) => step.name === "Check the signing host session").if).toBeUndefined();
-  // Each wait ends inside its own step deadline, and the job leaves room for
-  // both waits next to the verification or the checks around them (#836).
-  for (const [name, run] of [["verification", check], ["host-preflight", check], ["host-preflight", STORAGE_ADMISSION]]) {
-    const step = workflow.jobs[name].steps.find((entry) => entry.run === run);
-    expect(step["timeout-minutes"], `${name}: ${run}`).toBeGreaterThan(RELEASE_HOST_WAIT_MINUTES);
-  }
-  expect(workflow.jobs["host-preflight"]["timeout-minutes"]).toBeGreaterThanOrEqual(2 * RELEASE_HOST_WAIT_MINUTES + 5);
-  expect(workflow.jobs.verification["timeout-minutes"]).toBeGreaterThanOrEqual(180 + RELEASE_HOST_WAIT_MINUTES);
-  // After the tag exists a refusal would only burn the version; the DMG
-  // packager waits for the load to drop instead.
-  expect(workflow.jobs.build.steps.some((step) => /check-release-host/.test(step.run ?? ""))).toBe(false);
-});
-
-test("the release leases its signing host from pre-tag admission until a final job hands it back", () => {
-  const selfHostedOnly = "runner.environment != 'github-hosted'";
-  const holds = (name) => workflow.jobs[name].steps.filter((step) => /release-host-lease\.mjs hold /.test(step.run ?? ""));
-  const ttl = (step) => Number(step.run.match(/--ttl-minutes (\d+)$/)[1]);
-  for (const name of SIGNING_RUNNER_JOBS) {
-    const steps = workflow.jobs[name].steps;
-    const [hold, ...extra] = holds(name);
-    expect(extra, name).toEqual([]);
-    expect(hold.if, name).toBe(selfHostedOnly);
-    // Protected helpers run from ../scripts wherever a job has both checkouts.
-    expect(hold.run, name).toMatch(["build", "linux-sign"].includes(name)
-      ? /^node \.\.\/scripts\/release-host-lease\.mjs hold --ttl-minutes \d+$/
-      : /^node scripts\/release-host-lease\.mjs hold --ttl-minutes \d+$/);
-    // The lease outlives its job, so it never lapses while the job still runs.
-    expect(ttl(hold), name).toBeGreaterThanOrEqual(workflow.jobs[name]["timeout-minutes"] + 15);
-    expect(steps.indexOf(hold), name).toBeGreaterThan(steps.findIndex((step) => step.uses?.startsWith("actions/setup-node@")));
-    // Held before the job waits for the host, builds or downloads anything.
-    const heavy = steps.findIndex((step) =>
-      /check-release-host|run-with-build-storage|tauri build|pnpm/.test(step.run ?? "") ||
-      step.uses?.startsWith("dtolnay/") || step.uses?.startsWith("actions/download-artifact@"));
-    expect(steps.indexOf(hold), name).toBeLessThan(heavy);
-  }
-  const job = workflow.jobs["release-host"];
-  expect(job.needs).toEqual(["source", ...SIGNING_RUNNER_JOBS]);
-  expect(job["runs-on"]).toEqual(workflow.jobs.build["runs-on"]);
-  expect(job.environment).toBeUndefined();
-  expect(JSON.stringify(job)).not.toMatch(/secrets\.|GH_TOKEN|github\.token/);
-  expect(job.steps.filter((step) => step.uses?.startsWith("actions/checkout@")).map((step) => step.with.ref)).toEqual(["${{ github.sha }}"]);
-  expect(job.steps.at(-1).run).toBe("node scripts/release-host-lease.mjs release");
-  const runs = (sourceResult, results, macosRunner = "self-hosted") => new Function(
-    "needs", "inputs", "always", "cancelled",
-    `return (${job.if.replaceAll(/needs\.([a-z]+(?:-[a-z]+)+)/g, 'needs["$1"]')});`,
-  )(
-    { source: { result: sourceResult }, ...Object.fromEntries(SIGNING_RUNNER_JOBS.map((name) => [name, { result: results }])) },
-    { macos_runner: macosRunner },
-    () => true,
-    () => results === "cancelled",
-  );
-  for (const results of ["success", "failure", "cancelled", "skipped"]) expect(runs("success", results), results).toBe(true);
-  expect(runs("failure", "skipped")).toBe(false);
-  expect(runs("success", "success", "github-hosted")).toBe(false);
-});
-
 const linuxWorkflow = YAML.parse(
   fs.readFileSync(".github/workflows/linux-desktop-build.yml", "utf8"),
 );
@@ -806,7 +622,8 @@ test("Linux packages stay off until the repository variable switches them on", (
 test("compiled dependencies come from a cache that only a release of main saves", () => {
   const steps = workflow.jobs.build.steps;
   const cache = steps.find((step) => step.uses?.startsWith(RUST_CACHE));
-  expect(cache).toMatchObject({ name: "Restore the compiled dependencies", if: HOSTED_ONLY });
+  expect(cache.name).toBe("Restore the compiled dependencies");
+  expect(cache.if).toBeUndefined();
   expect(cache.with).toEqual({
     "prefix-key": "v0-release",
     "shared-key": "macos-app",
@@ -823,6 +640,9 @@ test("compiled dependencies come from a cache that only a release of main saves"
   expect(index).toBeLessThan(steps.findIndex((step) => step.name === "Build signed and notarized beta"));
   expect(steps.filter((step) => /cache/i.test(step.uses ?? ""))).toEqual([cache]);
   expect(JSON.stringify(cache)).not.toContain("secrets.");
+  // The copy is saved from the Cargo targets when the job ends, so no step
+  // cleans the release checkout; the VM is discarded with it.
+  for (const step of steps) expect(step.run ?? "", step.name).not.toMatch(/\bgit\b[^\n]*\bclean\b|rm -rf[^\n]*target/);
   // The Linux builds keep theirs the same way, under keys of their own.
   expect(linuxWorkflow.on.workflow_call.inputs["save-cache"]).toMatchObject({ default: false, type: "boolean" });
   const sharedKeys = [cache.with["shared-key"]];
@@ -879,7 +699,7 @@ test("Linux packages build on hosted runners that receive no credentials", () =>
 test("only the protected Linux signing step receives the updater key, and nothing else", () => {
   const job = workflow.jobs["linux-sign"];
   expect(job.needs).toEqual(["source", "version", "linux-packages"]);
-  expect(job["runs-on"]).toBe("${{ fromJSON(needs.source.outputs.linux_signing_runner) }}");
+  expect(job["runs-on"]).toBe("ubuntu-24.04");
   expect(job.environment).toBe("macos-release");
   const signing = job.steps.find((step) => step.name === "Sign the Linux packages");
   expect(signing.env).toEqual({
