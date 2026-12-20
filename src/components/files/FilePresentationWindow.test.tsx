@@ -78,6 +78,7 @@ vi.mock("@/lib/i18n", () => ({
 }));
 
 import { FilePresentationWindowRoot } from "@/components/files/FilePresentationWindow";
+import { readFileReveal } from "@/lib/files/fileReveal";
 
 beforeEach(() => {
 	localStorage.clear();
@@ -157,6 +158,14 @@ describe("FilePresentationWindowRoot", () => {
 		await announce({ id: "p-3", file: { source: "local", path: "/work/b.mp4" } });
 		expect(mocks.reopens).toEqual(["/work/b.mp4"]);
 		expect(mocks.mounts).toEqual(["/work/a.png", "/work/b.mp4"]);
+	});
+
+	it("shows a presented file at the line it was opened at", async () => {
+		render(<FilePresentationWindowRoot />);
+		await act(async () => {});
+		const file = { source: "local" as const, path: "/work/invoice.ts" };
+		await announce({ id: "p-1", file, reveal: { line: 42 } });
+		expect(readFileReveal(file)).toMatchObject({ line: 42 });
 	});
 
 	it("ignores an announcement that is not a local file", async () => {

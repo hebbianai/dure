@@ -6,6 +6,7 @@ import {
 	presenterAgentIdForSession,
 	storeFilePresentation,
 } from "@/lib/files/filePresentation";
+import type { FileRevealPosition } from "@/lib/files/fileReveal";
 import { emitWhenReady } from "@/lib/platform/tauriBridge";
 import {
 	FILE_PRESENTATION_WINDOW_LABEL,
@@ -28,11 +29,11 @@ let presenting: Promise<unknown> = Promise.resolve();
 export function presentLocalFile(
 	path: string,
 	presenterSessionId?: string,
-	{ readOnly = false }: { readOnly?: boolean } = {},
+	options: { reveal?: FileRevealPosition; readOnly?: boolean } = {},
 ) {
 	const run = presenting.then(
-		() => present(path, presenterSessionId, readOnly),
-		() => present(path, presenterSessionId, readOnly),
+		() => present(path, presenterSessionId, options),
+		() => present(path, presenterSessionId, options),
 	);
 	presenting = run.catch(() => undefined);
 	return run;
@@ -41,7 +42,7 @@ export function presentLocalFile(
 async function present(
 	path: string,
 	presenterSessionId: string | undefined,
-	readOnly: boolean,
+	{ reveal, readOnly = false }: { reveal?: FileRevealPosition; readOnly?: boolean },
 ) {
 	const { agents } = useStore.getState();
 	const presenterAgentId = presenterAgentIdForSession(
@@ -53,6 +54,7 @@ async function present(
 		id: crypto.randomUUID(),
 		file: { source: "local", path: localFilePanePath(path, { absolute: true }) },
 		...(presenter ? { presenterAgentId: presenter.id } : {}),
+		...(reveal ? { reveal } : {}),
 		...(readOnly ? { readOnly: true } : {}),
 	};
 	storeFilePresentation(presentation);

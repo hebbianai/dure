@@ -1,6 +1,7 @@
 // The one file an agent has put in front of the person. The main window's
 // presenter writes the record; the presentation window only reads it.
 import { containsCliControlCharacter } from "@/lib/cli/cliTextBoundary";
+import type { FileRevealPosition } from "@/lib/files/fileReveal";
 import type { FileTarget } from "@/lib/files/fileTarget";
 import { localFilePanePath } from "../../../cli/lib/contracts/local-file-pane.mjs";
 
@@ -15,10 +16,14 @@ export interface FilePresentation {
 	readonly file: FileTarget & { readonly source: "local" };
 	/** The registered Agent whose Session presented the file, when known. */
 	readonly presenterAgentId?: string;
+	/** The line to show, when the file was opened at one. */
+	readonly reveal?: FileRevealPosition;
 	/** Shown only, never edited: a copy of a file that came with a message,
 	 *  whose sender would never see a change made to it. */
 	readonly readOnly?: true;
 }
+
+const place = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
 
 function identifier(value: unknown): value is string {
 	return (
@@ -35,10 +40,8 @@ export function parseFilePresentation(
 ): FilePresentation | undefined {
 	if (!value || typeof value !== "object" || Array.isArray(value))
 		return undefined;
-	const { id, file, presenterAgentId, readOnly } = value as Record<
-		string,
-		unknown
-	>;
+	const { id, file, presenterAgentId, reveal, readOnly } = value as Record<string, unknown>;
+	const { line, column } = (reveal ?? {}) as Record<string, number>;
 	if (!identifier(id) || !file || typeof file !== "object") return undefined;
 	const { source, path } = file as Record<string, unknown>;
 	if (source !== "local") return undefined;
@@ -47,6 +50,7 @@ export function parseFilePresentation(
 			id,
 			file: { source, path: localFilePanePath(path, { absolute: true }) },
 			...(identifier(presenterAgentId) ? { presenterAgentId } : {}),
+			...(place(line) ? { reveal: place(column) ? { line, column } : { line } } : {}),
 			...(readOnly === true ? { readOnly } : {}),
 		};
 	} catch {

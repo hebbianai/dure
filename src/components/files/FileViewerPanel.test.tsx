@@ -191,6 +191,14 @@ it("changes the document when path props change and retains each path's own draf
   expect(useStore.getState().fileDrafts["local::/two.txt"]).toBe("draft two");
 });
 
+it("says in one sentence, in place, that a file opened from a path is gone", async () => {
+  vi.mocked(readFile).mockRejectedValue(new Error("No such file or directory (os error 2)"));
+  render(<FileViewerPanel {...panelProps({ path: "/repo/briefs/review.md", source: "local" })} />);
+  expect(await screen.findByText(t("panels.fileViewer.fileGone"))).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
 it.each(["read", "candidates"])("ignores an old %s response after the execution target changes", async (kind) => {
   const pending = deferred<FileContent>();
   const candidates = deferred<string[]>();
