@@ -14,12 +14,11 @@ import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
-import { OWN_BOX } from "./hostListing";
 import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
-import { placeOf } from "./personalPlaces";
+import { isServer } from "./personalPlaces";
 import { type RemoteSession, sessionTitle } from "./sessions";
 import { seenPictures } from "./talkFiles";
 import { createTalkView } from "./talkView";
@@ -51,7 +50,7 @@ function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyCon
   return createTalkView({
     row,
     computer: source.label,
-    files: placeOf(source.id).boxId === OWN_BOX,
+    files: !isServer(source.id),
     query: (query) => personalCommands.hubPersonalQuery(source.id, query),
     command: (command) => personalCommands.hubPersonalCommand(source.id, command),
     kept: keptTalk(localStorage, source.id, row.conversation),

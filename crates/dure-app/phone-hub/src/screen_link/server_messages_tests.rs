@@ -14,8 +14,8 @@ use dure_hub_protocol::catalog;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::{
-    HubPersonal, HubPersonalAnswer, HubPersonalWatchEvent, MAX_PERSONAL_ANSWER_BYTES,
-    PersonalFailure, read_answer, read_watch_event,
+    HubPersonal, HubPersonalAnswer, MAX_PERSONAL_ANSWER_BYTES, PersonalFailure, read_answer,
+    read_watch_event,
 };
 use dure_hub_protocol::watch::WatchSignal;
 
@@ -361,22 +361,22 @@ fn no_more_servers_are_followed_at_once_than_the_link_can_spare() {
     let server = Arc::new(Server::default());
     *server.gate.shut.lock().unwrap() = true;
     let (_screen, _) = hub.attach(Arc::new(Desktop(Arc::clone(&server), true)));
-    let phones = phones(&hub);
-    let watch = |box_id: String| phones.ask(HubRequest::PersonalWatchV1 { box_id });
-    let mut waiting: Vec<_> = (0..8).map(|n| watch(format!("server-{n}"))).collect();
+    let servers = Arc::new(server_messages::ServerLink::new(Arc::clone(&hub.link)));
+    let follow = |n: usize| {
+        let messages =
+            server_messages::ScreenMessages::new(Arc::clone(&servers), &format!("s-{n}"));
+        move || messages.changes(Duration::from_secs(10)).map(drop)
+    };
+    let waiting: Vec<_> = (0..8).map(|n| std::thread::spawn(follow(n))).collect();
     let until = Instant::now() + Duration::from_secs(10);
     while server.gate.waiting.load(Ordering::SeqCst) < 8 {
         assert!(Instant::now() < until, "eight watches are being opened");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let mut ninth = watch("server-8".to_string());
-    assert_eq!(
-        read_watch_event(&mut ninth),
-        Ok(HubPersonalWatchEvent::refused(PersonalFailure::Unavailable))
-    );
+    let refused = follow(8)().expect_err("a ninth server is not followed");
+    assert_eq!(refused.code, BackendFailure::screen_unreachable().code);
     server.gate.open();
-    for phone in &mut waiting {
-        let heard = read_watch_event(phone).map(|event| event.signal);
-        assert_eq!(heard, Ok(WatchSignal::Watching));
+    for each in waiting {
+        assert!(each.join().unwrap().is_ok());
     }
 }

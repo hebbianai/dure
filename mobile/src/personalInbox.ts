@@ -16,7 +16,7 @@ import type { HubSessions } from "./allSessions";
 import { createHubWatch, type HubWatch, rewatchDelay } from "./hubWatch";
 import { type personalCommands, readPersonal } from "./personalCommands";
 import { type Kept, keepLists, keptLists } from "./personalKept";
-import { type Place, placeOf } from "./personalPlaces";
+import { isServer, type Place, placeOf } from "./personalPlaces";
 import type { watchCommands } from "./watchCommands";
 
 /** How many conversations are asked of one computer, and so kept of it. */
@@ -25,6 +25,12 @@ const LISTED = 50;
 /** How long a place that keeps no messages is left before it is asked again:
  *  its agents' first one shows within this. */
 const ASKED_AGAIN_MS = 120_000;
+
+/** How many servers of one computer are watched at once, those with the newest
+ *  messages: a phone holds at most eight connections to a computer, and its
+ *  reads and chats need some. Any other is read again when the list lands, at
+ *  most every `ASKED_AGAIN_MS`. */
+const WATCHED_SERVERS = 3;
 
 /** What the census last heard of a computer: its listing, that it can't be
  * reached, or nothing yet. */
@@ -46,6 +52,8 @@ interface Entry {
 	rows: readonly TeamRecentConversation[];
 	readonly watch: HubWatch;
 	reading: boolean;
+	/** When it was last read, or a read of it started. */
+	askedAt?: number;
 	/** Something was said while a read was out. */
 	again: boolean;
 	retry?: ReturnType<typeof setTimeout>;
@@ -95,6 +103,9 @@ export function createPersonalInbox(options: {
 	/** Those places, listed or not yet: an answer put back from an alert may wait
 	 *  under one this phone holds no list of. */
 	let placesNow: ReadonlySet<string> = new Set();
+	/** The servers watched now (`WATCHED_SERVERS`). */
+	let watchedNow: ReadonlySet<string> = new Set();
+	const watched = (id: string) => !isServer(id) || watchedNow.has(id);
 
 	/** Keeps what was read of each place. One its computer no longer lists, as a
 	 * server only the closed app knows, waits with what was typed to it until
@@ -115,6 +126,7 @@ export function createPersonalInbox(options: {
 		}
 		clearTimeout(entry.retry);
 		entry.reading = true;
+		entry.askedAt = now();
 		const current = () => entries.get(id) === entry;
 		const landed = (answer: unknown, none = false) => {
 			if (!current()) return;
@@ -194,8 +206,25 @@ export function createPersonalInbox(options: {
 
 	/** Watches a place that can be asked, and the one a conversation is open of. */
 	function hold(id: string, entry: Entry): void {
-		const asked = entry.none === undefined && (entry.heard === "listed" || shown === id);
+		const asked = entry.none === undefined && (shown === id || (entry.heard === "listed" && watched(id)));
 		entry.watch.hold(asked ? id : undefined);
+	}
+
+	/** The servers of each computer with the newest messages, as many as are watched. */
+	function newestServers(): ReadonlySet<string> {
+		const newest = (entry: Entry) => Math.max(0, ...entry.rows.map((row) => row.newest.atMs));
+		const servers = [...entries]
+			.filter(([id, entry]) => isServer(id) && entry.none === undefined)
+			.sort(([, a], [, b]) => newest(b) - newest(a));
+		const taken = new Map<string, number>();
+		return new Set(
+			servers.flatMap(([id]) => {
+				const { hubId } = placeOf(id);
+				const count = taken.get(hubId) ?? 0;
+				taken.set(hubId, count + 1);
+				return count < WATCHED_SERVERS ? [id] : [];
+			}),
+		);
 	}
 
 	function hear(id: string, entry: Entry, heard: Heard): void {
@@ -245,6 +274,13 @@ export function createPersonalInbox(options: {
 			}
 			const gone = [...entries].filter(([id]) => !serving.has(id));
 			for (const [id, entry] of gone) leave(id, entry);
+			watchedNow = newestServers();
+			for (const [id, entry] of entries) {
+				hold(id, entry);
+				const due = now() - (entry.askedAt ?? Number.NEGATIVE_INFINITY) >= ASKED_AGAIN_MS;
+				if (!watched(id) && shown !== id && entry.none === undefined && entry.heard === "listed" && due)
+					read(id, entry);
+			}
 			if (gone.length || [...pairedBefore].some((id) => !pairedNow.has(id))) keep();
 		},
 		show(hubId) {

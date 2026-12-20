@@ -36,6 +36,9 @@ export function placeOf(id: string): { readonly hubId: string; readonly boxId: s
 	return { hubId: id, boxId: OWN_BOX };
 }
 
+/** Whether the place is a server's, not its computer's own. */
+export const isServer = (id: string): boolean => placeOf(id).boxId !== OWN_BOX;
+
 /**
  * The places of these paired computers: each computer's own, then each server
  * it lists. A full Host's own hub lists no other's, and a server that a paired
