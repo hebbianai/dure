@@ -56,11 +56,18 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("local")).toEqual({ says: "old" });
 	});
 
-	it("can't be reached otherwise, and when the workspace there is not open yet", async () => {
+	it("has nothing in it before its first message, which is when a backend makes one", async () => {
+		says({ on: false, features: KEEPS });
+		expect(await backendWorkspace("ssh-build")).toEqual({ says: "empty" });
+	});
+
+	it("can't be reached otherwise, and when the workspace there could not be opened", async () => {
 		mocks.invoke.mockRejectedValue({ code: "team_unreachable" });
 		expect(await backendWorkspace("ssh-build")).toEqual({ says: "unreachable" });
-		says({ on: true, features: KEEPS });
-		expect(await backendWorkspace("ssh-build")).toEqual({ says: "unreachable" });
+		for (const unavailable of [true, "the disk is full"]) {
+			says({ on: false, features: KEEPS, unavailable });
+			expect(await backendWorkspace("ssh-build")).toEqual({ says: "unreachable" });
+		}
 	});
 
 	it("asks for no longer a page than a server may be asked for", async () => {

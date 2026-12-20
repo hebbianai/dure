@@ -15,10 +15,12 @@ const FROM_BEFORE: ReadonlySet<string> = new Set(["hosting.update", "hosting.ser
 /** The longest page a server may be asked for. */
 const MOST_ITEMS = 50;
 
-/** A backend's word on its workspace: open, from before it kept what its
- * agents say, or no word for now. */
+/** A backend's word on its workspace: open, not made yet because no agent
+ * there said anything, from before it kept what its agents say, or no word
+ * for now. */
 export type WorkspaceStatus =
 	| { says: "open"; workspace: PersonalWorkspaceFacts }
+	| { says: "empty" }
 	| { says: "old" }
 	| { says: "unreachable" };
 
@@ -38,10 +40,9 @@ export async function backendWorkspace(profile: string): Promise<WorkspaceStatus
 	const offered = Array.isArray(personal?.features) ? personal.features : [];
 	if (!KEEPS_WHAT_AGENTS_SAY.every((feature) => offered.includes(feature))) return { says: "old" };
 	const { organizationId, person } = personal ?? {};
-	// Offered and not open: its backend is still coming up.
-	return typeof organizationId === "string" && typeof person === "string"
-		? { says: "open", workspace: { organization: organizationId, person } }
-		: { says: "unreachable" };
+	if (typeof organizationId === "string" && typeof person === "string")
+		return { says: "open", workspace: { organization: organizationId, person } };
+	return { says: personal?.unavailable ? "unreachable" : "empty" };
 }
 
 /** The requests of `PersonalCalls` to the backend behind `profile`, where the

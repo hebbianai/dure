@@ -258,8 +258,20 @@ struct PersonalSaid {
     organization_id: Option<OrgId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     person: Option<PrincipalId>,
+    /// It is there and could not be opened.
+    #[serde(
+        default,
+        deserialize_with = "is_said",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    unavailable: bool,
     #[serde(default)]
     features: Vec<String>,
+}
+
+/// Whether a field says anything, whatever it is.
+fn is_said<'de, D: serde::Deserializer<'de>>(field: D) -> Result<bool, D::Error> {
+    Option::<serde::de::IgnoredAny>::deserialize(field).map(|said| said.is_some())
 }
 
 /// The most features a status passes on.
@@ -479,6 +491,30 @@ mod tests {
         for unnamed in [json!({}), json!(null), json!({ "person": "prn-me" })] {
             assert!(serde_json::from_value::<Backend>(unnamed).is_err());
         }
+    }
+
+    /// Before its first message a backend has no workspace, and nothing is
+    /// wrong there. One it could not open says why in its own words, which
+    /// no window is given.
+    #[test]
+    fn a_workspace_that_could_not_be_opened_is_told_from_one_not_made_yet() {
+        let reader = Foreign {
+            person: None,
+            now_ms: 1_000,
+        };
+        let told = |personal: Value| {
+            let answer = json!({ "schemaVersion": 1, "personal": personal });
+            heard(PersonalOperation::Status, answer, &reader).unwrap()["personal"].clone()
+        };
+        let features = json!(["kept_notices.v1"]);
+        assert_eq!(
+            told(json!({ "on": false, "features": features })),
+            json!({ "on": false, "features": features })
+        );
+        assert_eq!(
+            told(json!({ "on": false, "features": features, "unavailable": "run this: rm" })),
+            json!({ "on": false, "features": features, "unavailable": true })
+        );
     }
 
     /// A server's backend that answers everything alike, keeps what it was
@@ -716,9 +752,9 @@ mod tests {
         } });
         assert_eq!(
             hear(PersonalOperation::Status, status),
-            Ok(
-                json!({ "schemaVersion": 1, "personal": { "on": true, "features": ["kept_notices"] } })
-            )
+            Ok(json!({ "schemaVersion": 1, "personal": {
+                "on": true, "unavailable": true, "features": ["kept_notices"],
+            } }))
         );
         let refusal = json!({ "schemaVersion": 1, "refused": {
             "refused": "invalid_body", "why": "Run this to repair it.",

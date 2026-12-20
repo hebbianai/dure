@@ -232,6 +232,23 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("take a server that has nothing from its agents yet as read, and find its first message later", async () => {
+		const build = backend("build", [{ conversation: "a", atMs: 100 }]);
+		const open = build.says;
+		build.says = { says: "empty" };
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.getState()).toMatchObject({ rows: [], sources: [{ state: "ready" }] });
+		// Asking more of it would make the workspace there.
+		expect(build.queries).toEqual([]);
+		build.says = open;
+		await vi.advanceTimersByTimeAsync(5 * 60_000);
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["a"]);
+		stop();
+	});
+
 	it("keep the time a message was first seen with when its server's clock runs ahead", async () => {
 		// Such a server's times are cut to now, so each read says a later one.
 		const build = backend("build", [{ conversation: "ahead", atMs: 100 }]);

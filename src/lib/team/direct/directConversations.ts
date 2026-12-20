@@ -34,7 +34,8 @@ export interface DirectSource {
 	server?: string;
 }
 
-/** `old`: from before it kept what its agents say, until it is updated.
+/** `ready`: read, also when it has nothing from its agents yet.
+ * `old`: from before it kept what its agents say, until it is updated.
  * `unreachable`: what was read of it before stays in the list. */
 type DirectSourceState = "reading" | "ready" | "unreachable" | "old";
 
@@ -112,6 +113,12 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		const mine = run;
 		const word = await options.status(profile);
 		if (!mine || mine !== run) return;
+		if (word.says === "empty") {
+			workspace = undefined;
+			rows = [];
+			next = undefined;
+			return retry("ready");
+		}
 		if (word.says !== "open") return retry(word.says);
 		const { organization, person } = word.workspace;
 		if (workspace?.organization !== organization || workspace.person !== person) {
