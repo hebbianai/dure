@@ -8,14 +8,17 @@
 // cache is stale while main has no copy whose key ends in that hash: a revert,
 // or a change that leaves the hash as it was, needs no refill.
 //
-// The Rust caches of the shared protocol, the phone crate and the Windows
-// compile check compute their keys themselves, also from the toolchain, which
-// rust-toolchain.toml pins. A push refills one when the commits since main's
-// last checked run change its key's files or its step's settings, or when main
-// has no copy for one of its systems. A copy's age alone is no reason: a refill
-// that finds its exact key restores it and saves nothing. A key change from
-// outside those inputs, such as a variable the runner image sets, goes unseen
-// until one of them changes; until then runs restore the older copy.
+// The Rust caches of the shared protocol, the phone crate, the Windows compile
+// check, the app core and the desktop app compute their keys themselves, also
+// from the toolchain, which rust-toolchain.toml pins. A push refills one when the
+// commits since main's last checked run change its key's files or its step's
+// settings, or when main has no copy for one of its matrix jobs. A run whose key
+// differs from the copy it restores first deletes the builds in it that are over
+// a week old, so a copy that no push refills ends up saving nothing (#2866). A
+// copy's age alone is no reason: a refill that finds its exact key restores it
+// and saves nothing. A key change from outside those inputs, such as a variable
+// the runner image sets, goes unseen until one of them changes; until then runs
+// restore the older copy.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -72,6 +75,8 @@ export const MAIN_CACHES = Object.freeze([
   { name: "hub-protocol", job: "runSharedProtocolChecks", rustCache: "hub-protocol" },
   { name: "mobile-rust", job: "runMobileRustChecks", rustCache: "mobile-rust" },
   { name: "windows-check", job: "runWindowsChecks", rustCache: "windows-check" },
+  { name: "app-core", job: "runAppChecks", rustCache: "app-core" },
+  { name: "desktop", job: "runDesktopChecks", rustCache: "desktop" },
 ]);
 
 /** The hash each hashed cache's key ends in, for the commit `rev`. */
@@ -88,18 +93,25 @@ export function hashedCacheStale({ caches, prefix, hash }) {
   });
 }
 
-/** The key prefixes of the Rust cache step whose shared key is
- * `<family>-${{ matrix.os }}`, one per matrix OS; the files its key reads (the
- * manifests and lockfiles of its workspaces, the toolchain and the Cargo
- * configuration); and the step's own lines, whose settings name the key. */
+// `<family>`, or `<family>-${{ matrix.<axis> }}`: one cache for each of the job's
+// matrix jobs.
+const SHARED_KEY = /^\s*shared-key: ([\w-]+?)(?:-\$\{\{ matrix\.(\w+) \}\})?$/;
+
+/** The key prefixes of the Rust cache step whose shared key is `<family>`, or
+ * `<family>-${{ matrix.<axis> }}` with one prefix per value of that axis; the
+ * files its key reads (the manifests and lockfiles of its workspaces, the
+ * toolchain and the Cargo configuration); and the step's own lines, whose
+ * settings name the key. */
 export function rustCacheKey(workflowText, family) {
   const lines = workflowText.split("\n");
-  const at = lines.findIndex((line) => line.trim() === `shared-key: ${family}-\${{ matrix.os }}`);
+  const at = lines.findIndex((line) => SHARED_KEY.exec(line)?.[1] === family);
   if (at === -1) throw new Error(`main_cache_key_missing: ${family}`);
   const job = lines.slice(0, at).findLastIndex((line) => /^ {2}[\w-]+:$/.test(line));
-  const os = lines.slice(job, at).map((line) => /^\s*os: \[(.+)\]$/.exec(line)).find(Boolean);
+  const axis = SHARED_KEY.exec(lines[at])[2];
+  const listed = new RegExp(`^\\s*${axis}: \\[(.+)\\]$`);
+  const values = axis ? lines.slice(job, at).map((line) => listed.exec(line)).find(Boolean)?.[1].split(",") : [];
   const workspaces = lines.slice(job, at).findLastIndex((line) => line.trim() === "workspaces: |");
-  if (!os || workspaces === -1) throw new Error(`main_cache_key_missing: ${family}`);
+  if (!values || workspaces === -1) throw new Error(`main_cache_key_missing: ${family}`);
   const indent = (line) => line.length - line.trimStart().length;
   // The block's lines are the ones indented under its key.
   const block = lines.slice(job + workspaces + 1, at);
@@ -110,7 +122,7 @@ export function rustCacheKey(workflowText, family) {
   const start = lines.slice(0, at).findLastIndex((line) => /^\s*- /.test(line));
   const end = lines.findIndex((line, index) => index > at && line.trim() !== "" && indent(line) <= indent(lines[start]));
   return {
-    prefixes: os[1].split(",").map((name) => `v0-rust-${family}-${name.trim()}-`),
+    prefixes: axis ? values.map((value) => `v0-rust-${family}-${value.trim()}-`) : [`v0-rust-${family}-`],
     inputs: [
       ...folders.flatMap((folder) => [`${folder}/Cargo.toml`, `${folder}/Cargo.lock`]),
       "rust-toolchain.toml",
