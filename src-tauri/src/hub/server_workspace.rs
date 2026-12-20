@@ -293,17 +293,23 @@ fn heard(
     answer: &Value,
     reader: &Foreign<'_>,
 ) -> Result<Value, TeamError> {
+    // A status is never refused: one that says so is none.
     let Refused {
         refused,
         refused_at_home,
-    } = said(answer)?;
-    let own = came_to(operation, answer, reader);
+    } = match operation {
+        PersonalOperation::Status => Refused::default(),
+        _ => said(answer)?,
+    };
+    let is_done = COME_TO
+        .iter()
+        .any(|field| answer.get(field).is_some_and(|said| !said.is_null()));
     let mut given = match (refused, refused_at_home) {
-        (None, None) => own?,
-        (Some(refusal), None) if own.is_err() => {
+        (None, None) => came_to(operation, answer, reader)?,
+        (Some(refusal), None) if !is_done => {
             json!({ "refused": shown_refusal(refusal, reader)? })
         }
-        (None, Some(refusal)) if own.is_err() => json!({ "refusedAtHome": refusal }),
+        (None, Some(refusal)) if !is_done => json!({ "refusedAtHome": refusal }),
         _ => return Err(TeamError::host_error()),
     };
     given["schemaVersion"] = json!(1);
@@ -333,12 +339,15 @@ fn came_to(
             json!({ "reply": shown_reply(reply, reader) })
         }
         PersonalOperation::Open => json!(said::<Opened>(answer)?),
-        PersonalOperation::Upload => match said(answer)? {
-            UploadSaid::Ended { reply } if !matches!(reply, Reply::Uploaded { .. }) => {
+        PersonalOperation::Upload => {
+            let step: UploadSaid = said(answer)?;
+            let is_kept = |reply: &Reply| matches!(reply, Reply::Uploaded { .. });
+            let says_any = step.upload.is_some() || step.received.is_some() || step.reply.is_some();
+            if !says_any || !step.reply.as_ref().is_none_or(is_kept) {
                 return Err(TeamError::host_error());
             }
-            step => json!(step),
-        },
+            json!(step)
+        }
         PersonalOperation::File => {
             let part: FilePart = said(answer)?;
             if !is_file(&part.file) || !is_part(&part.data) {
@@ -392,8 +401,18 @@ fn is_said<'de, D: serde::Deserializer<'de>>(field: D) -> Result<bool, D::Error>
 /// The most features a status passes on.
 const MOST_FEATURES: usize = 64;
 
+/// What stands in an answer once something came of what was asked.
+const COME_TO: [&str; 6] = [
+    "answer",
+    "reply",
+    "conversation",
+    "upload",
+    "received",
+    "file",
+];
+
 /// Why nothing came of it: the workspace's rules, or the agents' own backend.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Refused {
     refused: Option<Refusal>,
@@ -417,16 +436,18 @@ struct Opened {
     principal: PrincipalId,
 }
 
-/// What a step of an upload came to.
+/// What a step of an upload came to. The window knows which it sent.
 #[derive(Deserialize, Serialize)]
-#[serde(untagged)]
-enum UploadSaid {
-    /// The id of the file, for a post to carry.
-    Ended { reply: Reply },
+struct UploadSaid {
+    /// What the next steps name it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upload: Option<ResourceId>,
     /// How many of its bytes came so far.
-    Received { received: u64 },
-    /// What its next steps name it by.
-    Begun { upload: ResourceId },
+    #[serde(skip_serializing_if = "Option::is_none")]
+    received: Option<u64>,
+    /// The id of the file, for a post to carry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply: Option<Reply>,
 }
 
 /// A part of a file, and whether more follow.
@@ -783,7 +804,7 @@ mod tests {
         };
         let told = |personal: Value| {
             let answer = json!({ "schemaVersion": 1, "personal": personal });
-            heard(PersonalOperation::Status, answer, &reader).unwrap()["personal"].clone()
+            heard(PersonalOperation::Status, &answer, &reader).unwrap()["personal"].clone()
         };
         let features = json!(["kept_notices.v1"]);
         assert_eq!(
@@ -1052,6 +1073,19 @@ mod tests {
             (PersonalOperation::Command, json!({ "schemaVersion": 1 })),
             (PersonalOperation::Watch, page(vec![])),
             (PersonalOperation::Status, json!({ "schemaVersion": 1 })),
+            // A window would take a status that is none for an old backend's.
+            (
+                PersonalOperation::Status,
+                json!({ "schemaVersion": 1, "refused": { "refused": "unsupported" } }),
+            ),
+            // It may have been posted, so it is not told as refused.
+            (
+                PersonalOperation::Command,
+                json!({
+                    "schemaVersion": 1, "reply": { "reply": "posted", "seq": "9" },
+                    "refused": { "refused": "unsupported" },
+                }),
+            ),
             // A file is one this app would keep, by its name and its size.
             (PersonalOperation::File, file_given("../plan.md", PLAN)),
             (PersonalOperation::File, file_given("plan\u{202e}.md", PLAN)),
@@ -1143,12 +1177,18 @@ mod tests {
         answer["servedInMs"] = json!(4);
         assert_eq!(hear(PersonalOperation::Query, answer), Ok(page(vec![])));
 
-        let kept = json!({
-            "schemaVersion": 1, "reply": { "reply": "uploaded", "attachment": "att-1" },
-        });
-        let mut answer = kept.clone();
-        answer["received"] = json!(9);
-        assert_eq!(hear(PersonalOperation::Upload, answer), Ok(kept));
+        // A window reads of an upload's answer what the step it sent asks for.
+        for answer in [
+            json!({ "schemaVersion": 1, "upload": "0f1e", "received": 0 }),
+            json!({
+                "schemaVersion": 1, "received": 9,
+                "reply": { "reply": "uploaded", "attachment": "att-1" },
+            }),
+        ] {
+            let mut more = answer.clone();
+            more["servedInMs"] = json!(4);
+            assert_eq!(hear(PersonalOperation::Upload, more), Ok(answer));
+        }
     }
 
     /// A server's own sentence is never shown as this app's.
