@@ -392,6 +392,7 @@ fn claude_plan_request() -> AgentApprovalRequest {
         }),
         dialog_name: None,
         always: None,
+        reason: None,
     }
 }
 

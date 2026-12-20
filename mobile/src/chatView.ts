@@ -231,6 +231,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
   approval.setAttribute("aria-live", "polite");
   const approvalTitle = element("h3", "chat__approval-title");
   const approvalSummary = element("pre", "chat__approval-summary");
+  // Why the agent asks, as its terminal says under the request.
+  const approvalReason = element("p", "chat__approval-reason");
   const approvalProblem = element("p", "chat__approval-problem");
   approvalProblem.setAttribute("role", "alert");
   const approvalElsewhere = element("p", "chat__approval-elsewhere", t("chat.approval.inTerminal"));
@@ -243,7 +245,15 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const approvalPresses = createRequestPresses();
   /** The approval the card shows (`approvalKey`). */
   let approvalDrawn: string | undefined;
-  approval.append(approvalTitle, approvalSummary, approvalProblem, approvalElsewhere, approvalAlways, approvalActions);
+  approval.append(
+    approvalTitle,
+    approvalSummary,
+    approvalReason,
+    approvalProblem,
+    approvalElsewhere,
+    approvalAlways,
+    approvalActions,
+  );
   approval.hidden = true;
 
   // The agent's subagents, workflows, shells and monitors: one line,
@@ -489,6 +499,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
     const requestSummary = pending.request.summary ?? "";
     withMessageLang(approvalSummary, requestSummary).textContent = requestSummary;
     approvalSummary.hidden = !requestSummary;
+    const reason = pending.request.reason ?? "";
+    withMessageLang(approvalReason, reason).textContent = reason;
+    approvalReason.hidden = !reason;
     approvalProblem.textContent = answer?.problem ? t(answer.problem) : "";
     approvalProblem.hidden = !answer?.problem;
     const choices = offered;

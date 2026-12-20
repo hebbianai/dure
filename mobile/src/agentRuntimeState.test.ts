@@ -78,6 +78,12 @@ describe("parseAgentRuntimeRecord", () => {
           ?.approvalRequest,
       ).not.toHaveProperty("alwaysRule");
     }
+    // Why the agent asks, as the Host read it from the dialog (#2704).
+    const reason = "Dangerous rm operation on '*'";
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...FULL_PAYLOAD, approval_request: { ...request, reason } }))
+        ?.approvalRequest?.reason,
+    ).toBe(reason);
     // A Host that names no dialog leaves the answer to the terminal.
     const { dialog_name: _name, ...older } = request;
     expect(

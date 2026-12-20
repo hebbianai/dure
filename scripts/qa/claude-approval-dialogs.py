@@ -14,7 +14,9 @@ Host's terminal and the adapter (hmux-runtime, tests/claude_approval_dialogs.rs)
 
 Claude runs in a disposable HOME against a local stand-in for the Messages API,
 so no credential is used. --record-only DIR writes the recordings and runs no
-test. Update them on Linux, where the disposable paths are short.
+test. Update them on Linux, where the disposable paths are short, or on macOS
+with TMPDIR=/tmp: a Bash dialog shows no path, so only the header and the
+event's `cwd` show the longer /private/tmp.
 """
 import argparse
 import base64
@@ -51,6 +53,9 @@ LONG = 'git log --oneline  # ' + ' '.join(f'word{n}' for n in range(12)) + ' 가
 # tell what `rm -f *` removes after a `cd`. Nothing approves them here.
 SAFETY = 'cd build && rm -f *'
 SAFETY_LONG = f'{SAFETY} && scp -q release-host:/srv/releases/latest/artifacts.tar.gz . && tar -xzf artifacts.tar.gz && ls -la'
+# Bypass mode with no `ask` rule, as it has none. Like any case without one,
+# its second option is pressed to see what it saves: in a safety check that is
+# No, which saves nothing.
 BYPASS = {'mode': 'bypassPermissions', 'ask': []}
 
 

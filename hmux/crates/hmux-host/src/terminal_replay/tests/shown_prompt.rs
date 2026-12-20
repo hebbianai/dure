@@ -168,6 +168,7 @@ fn approval_event(sequence: u64, command: u64) -> AgentStateReportObservation {
         }),
         dialog_name: None,
         always: None,
+        reason: None,
     });
     event(sequence, asks)
 }

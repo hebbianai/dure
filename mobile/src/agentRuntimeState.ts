@@ -191,7 +191,7 @@ function parseProgramStatus(value: unknown): ProgramStatusState | undefined {
  * The approval's content, or none. The relayed record spells it snake_case;
  * the shared reader leaves anything malformed out, so a newer computer can
  * never make the state itself unreadable. What "Always allow" saves is the
- * Host's `always.rule` (#2078).
+ * Host's `always.rule` (#2078), and why the agent asks its `reason` (#2704).
  */
 function parseApprovalRequest(value: unknown): AgentApprovalRequest | undefined {
   if (!isRecord(value)) return undefined;
@@ -202,6 +202,7 @@ function parseApprovalRequest(value: unknown): AgentApprovalRequest | undefined 
     dialogName: value.dialog_name,
     whole: value.whole,
     alwaysRule: isRecord(value.always) ? value.always.rule : undefined,
+    reason: value.reason,
   });
 }
 

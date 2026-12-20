@@ -86,7 +86,8 @@ impl PromptRequest {
     /// that dialog when its adapter says how it is drawn, which it keeps only
     /// while the dialog takes an answer (`TerminalReplay::answerable`).
     /// Neither carries the dialog or its drawing, and the Host reads what
-    /// "Always allow" saves from the dialog itself.
+    /// "Always allow" saves, and why the program asks, from the dialog
+    /// itself.
     fn shown(&self) -> Self {
         match self {
             Self::Approval(request) => Self::Approval(AgentApprovalRequest {
@@ -97,6 +98,7 @@ impl PromptRequest {
                     .map(|dialog| dialog.name.clone()),
                 dialog: None,
                 always: None,
+                reason: None,
                 ..request.clone()
             }),
             Self::Question(request) => Self::Question(AgentQuestionRequest {
@@ -137,6 +139,7 @@ impl PromptRequest {
                 dialog: None,
                 dialog_name: None,
                 always: None,
+                reason: None,
                 ..request
             }),
             Self::Question(request) => Self::Question(AgentQuestionRequest {
@@ -264,6 +267,7 @@ mod tests {
                 }),
                 dialog_name: None,
                 always: None,
+                reason: None,
             })),
         }
     }
@@ -402,6 +406,20 @@ mod tests {
             panic!("an approval shows as an approval");
         };
         assert_eq!((shown.dialog, shown.dialog_name), (None, None));
+        // Why the program asks comes from its dialog, never from a reporter.
+        let mut said = approval(Some("approve Bash: cargo test"));
+        if let Some(PromptRequest::Approval(request)) = &mut said.request {
+            request.reason = Some("Reported".into());
+        }
+        let Some(PromptRequest::Approval(shown)) = said.shown_request() else {
+            panic!("an approval shows as an approval");
+        };
+        assert_eq!(shown.reason, None);
+        let Some(PromptRequest::Approval(unshown)) = said.request.and_then(PromptRequest::unshown)
+        else {
+            panic!("an approval shows as an approval");
+        };
+        assert_eq!(unshown.reason, None);
     }
 
     #[test]

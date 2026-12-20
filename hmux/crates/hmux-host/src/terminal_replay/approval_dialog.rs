@@ -34,6 +34,9 @@
 //! the rule the program chose, which nothing else says, so the Host reads it
 //! from that option's row. Only an option on one row says all of its rule.
 //!
+//! The program may say why it asks, also only on the screen: the first text
+//! under the request, such as Claude Code's safety check (`reason_of`).
+//!
 //! A question's dialog is read the same way (`question`).
 use super::line_reading::RowCell;
 use crate::local_protocol::{AgentApprovalDialogAlways, AgentApprovalDialogDrawing};
@@ -58,6 +61,8 @@ pub(super) struct ShownDialog {
     /// The rule its option that saves one shows, when that stands whole on
     /// one row.
     pub(super) always: Option<String>,
+    /// Why the program asks, as it says under the request, when it does.
+    pub(super) reason: Option<String>,
 }
 
 /// What `rows`, the live screen with its cursor at `cursor` (row, column),
@@ -104,10 +109,9 @@ fn find(
     let first = asks.iter().position(|row| row.is_pointed_at(INDENT))?;
     let pointer = (rows.len() - asks.len() + first, INDENT);
     let (before, options) = asks.split_at(first);
-    let question = before
-        .iter()
-        .rposition(Row::is_blank)
-        .map_or(before, |blank| &before[blank + 1..]);
+    let blank = before.iter().rposition(Row::is_blank);
+    let question = blank.map_or(before, |blank| &before[blank + 1..]);
+    let notes = blank.map_or(&before[..0], |blank| &before[..blank]);
     let question = unspaced(question, INDENT)?;
     let is_asked = dialog
         .questions
@@ -126,6 +130,7 @@ fn find(
             .always
             .as_ref()
             .and_then(|always| rule_of(always, others)),
+        reason: reason_of(notes),
     };
     (is_asked && is_untouched && is_hinted && pointer == cursor).then_some((waiting, shown))
 }
@@ -149,6 +154,49 @@ fn rule_of(always: &AgentApprovalDialogAlways, options: &[Row]) -> Option<String
     let text = options[row].text_after(at)?;
     let rule = text.strip_prefix(&number)?.strip_prefix(&always.before)?;
     (fits && !continues && !rule.trim().is_empty() && !rule.ends_with('…')).then(|| rule.to_owned())
+}
+
+/// Why the program asks, from `notes`, the rows between the request and the
+/// question: the first text there, such as Claude Code's safety check
+/// (`Dangerous rm operation on '*': …`), or the rule that says to ask. The
+/// program wraps a text where its next word does not fit, dropping the blank
+/// there, and stands one of more than one row behind a gutter, though not
+/// always. So a row whose next word would have fitted on the row above starts
+/// another text: a hint to change the rules, or how long the program waits
+/// before it refuses on its own, which are no part of the reason. A row that
+/// reaches the end of the screen may be cut, so it says none.
+fn reason_of(notes: &[Row]) -> Option<String> {
+    // A row of the text, which starts with a word and is not cut.
+    fn text<'a>(row: &Row<'a>, gutter: bool) -> Option<&'a [RowCell]> {
+        row.block(gutter, INDENT)
+            .filter(|cells| !matches!(cells.first(), None | Some(RowCell::Blank)))
+            .filter(|_| row.end + MARGIN <= row.columns())
+    }
+    let notes = &notes[notes.iter().position(|row| !row.is_blank())?..];
+    let gutter = notes[0].has_gutter(INDENT);
+    let start = INDENT + if gutter { GUTTER_COLUMNS } else { 0 };
+    let mut rows = vec![text(&notes[0], gutter)?];
+    for next in &notes[1..] {
+        let Some(next) = text(next, gutter).filter(|_| next.has_gutter(INDENT) == gutter) else {
+            break;
+        };
+        let width = notes[0].columns().saturating_sub(start + MARGIN);
+        let room = width.saturating_sub(rows[rows.len() - 1].len());
+        let word = next
+            .iter()
+            .take_while(|cell| **cell != RowCell::Blank)
+            .count();
+        if word < room {
+            break;
+        }
+        rows.push(next);
+    }
+    Some(
+        rows.iter()
+            .map(|row| text_of(row))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 /// `title` without the count of the dialogs that wait (`1 of 2`), which stands

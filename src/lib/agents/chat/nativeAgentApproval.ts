@@ -63,18 +63,20 @@ export function nativeAgentApprovalChoice(
 }
 
 /** The approval as the shared pending-request card renders it: the tool as
- * its title and the command, path or address it acts on as its detail. */
+ * its title, the command, path or address it acts on as its detail, and why
+ * the agent asks under it. */
 export function nativeAgentApprovalCardRequest(
 	approval: PendingApproval,
 	place: NativeAgentRequestPlace,
 ): AgentPendingRequestV1 {
-	const { toolName, summary } = approval.request;
+	const { toolName, summary, reason } = approval.request;
 	return nativeAgentPendingRequest(place, approval.attentionId, "permission", {
 		toolName,
 		...(summary ? { input: { summary } } : {}),
 		presentation: {
 			title: t("agents.nativeChat.approval.title", { tool: toolName }),
 			...(summary ? { description: summary } : {}),
+			...(reason ? { decisionReason: reason } : {}),
 		},
 	});
 }

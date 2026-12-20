@@ -1311,6 +1311,7 @@ mod tests {
                 }),
                 dialog_name: None,
                 always: None,
+                reason: None,
             }),
             ..failed_turn_report()
         }

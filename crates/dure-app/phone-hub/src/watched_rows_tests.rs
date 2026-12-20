@@ -1039,6 +1039,7 @@ fn the_approval_is_what_the_desktop_publishes() {
         dialog_name: Some("approve Bash: x".into()),
         whole: true,
         always: None,
+        reason: None,
     };
     let request = |summary: &str| asks("Ba\u{200B}sh", summary);
     let shown = approval("attention-1", &request("rm -rf\u{202E}gpj.exe\n\tbuild"));

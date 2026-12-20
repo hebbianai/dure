@@ -48,6 +48,12 @@
   overflow-wrap: anywhere;
 }
 
+.needs-you__reason {
+  margin: 6px 0 0;
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
 .needs-you__problem,
 .needs-you__elsewhere {
   margin: 6px 0 0;
