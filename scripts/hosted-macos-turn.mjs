@@ -38,8 +38,8 @@ const TURN_WORKFLOW = ".github/workflows/hosted-macos-turn.yml";
 // main, on what its merge queue is about to put there (#1598), and on the
 // release's exact tag. Everything else waits its turn:
 // pull requests, dispatches on other branches (such as the checks the
-// Dependabot jobs start), manual installer builds and measurements such as the
-// release build rehearsal, also when they run on main.
+// Dependabot jobs start) and manual builds such as the installer's or a QA
+// control plane, also when they run on main.
 const MAIN_AND_RELEASE_WORK = Object.freeze({
   [RELEASE_WORKFLOW]: (refName) => refName === "main",
   [PUBLIC_WORKFLOW]: (refName) =>
