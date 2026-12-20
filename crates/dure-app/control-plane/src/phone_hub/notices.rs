@@ -48,6 +48,7 @@ use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
+use super::held_pushes::{DesktopReads, PHONE_WAIT, unread_after};
 use super::personal_direct::{Keeping, KeptAt, keep_notice};
 use super::{Alerting, PhoneHubService};
 use crate::agent_conversation_api::{serve_subscription, write_subscription_event};
@@ -110,10 +111,14 @@ pub(crate) struct Notices {
     pub(super) store: Arc<NoticeStore>,
     /// The relayed notices answered lately, by their server and its id.
     relayed: Mutex<VecDeque<Relayed>>,
+    desktop_reads: Arc<DesktopReads>,
     /// Tests that charge relays without hosting a phone say one would take
     /// them.
     #[cfg(test)]
     phone_takes_relays: std::sync::atomic::AtomicBool,
+    /// Tests hold a push for less than [`PHONE_WAIT`].
+    #[cfg(test)]
+    phone_wait: Mutex<Option<Duration>>,
 }
 
 struct Admission {
@@ -370,8 +375,11 @@ impl Notices {
             feed: Mutex::new(Feed::default()),
             store: Arc::new(NoticeStore::default()),
             relayed: Mutex::new(VecDeque::new()),
+            desktop_reads: Arc::default(),
             #[cfg(test)]
             phone_takes_relays: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            phone_wait: Mutex::new(None),
         }
     }
 
@@ -384,6 +392,41 @@ impl Notices {
     pub(crate) fn let_a_phone_take_relays(&self) {
         self.phone_takes_relays
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_phones_for(&self, wait: Duration) {
+        *self
+            .phone_wait
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(wait);
+    }
+
+    /// Holds a push of message `seq` of `conversation` as one of an agent's
+    /// message a desktop was told of: whether it is unread once the wait is
+    /// over.
+    #[cfg(test)]
+    pub(crate) async fn hold_a_push(
+        &self,
+        conversation: &dure_team::id::ResourceId,
+        seq: u64,
+    ) -> bool {
+        let reads = Arc::clone(&self.desktop_reads);
+        unread_after(reads, conversation.clone(), seq, self.phone_wait()).await
+    }
+
+    fn phone_wait(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(wait) = *self.phone_wait.lock().unwrap_or_else(PoisonError::into_inner) {
+            return wait;
+        }
+        PHONE_WAIT
+    }
+
+    /// The person read `conversation` through `seq` on a desktop: a push of
+    /// it held back up to there is not sent.
+    pub(super) fn read_on_desktop(&self, conversation: &dure_team::id::ResourceId, seq: u64) {
+        self.desktop_reads.read(conversation, seq);
     }
 
     fn feed(&self) -> MutexGuard<'_, Feed> {
@@ -1087,6 +1130,7 @@ async fn alert(
         },
         sender,
         told_by_host: relayed.map_or(&[], |origin| &origin.told_by_host),
+        unless_read: event.kept.as_ref().filter(|_| told.is_some()),
     });
     let desktop = match relayed {
         Some(_) => DesktopReceipt::not_sent("relayed"),
@@ -1138,23 +1182,41 @@ pub(crate) struct PhoneNotice<'a> {
     pub(crate) sender: Option<&'a Sender>,
     /// The phones that have it from the sender's own Host.
     pub(crate) told_by_host: &'a [String],
+    /// Where an agent's message a desktop was told of is kept: its push
+    /// waits for a desktop to read it ([`super::held_pushes`]).
+    pub(crate) unless_read: Option<&'a KeptAt>,
 }
 
 impl PhoneHubService {
     /// Hand the notice to the phones that can be sent it, from its own task,
     /// and say so without waiting for the push service: `queued` only when a
     /// push service is configured and a phone that takes messages is
-    /// registered with it.
+    /// registered with it. One that waits for a desktop to read it is
+    /// `queued` too: unless the person reads it there, it goes.
     pub(crate) fn notice_to_phones(&self, notice: PhoneNotice<'_>) -> PhonePart {
         let agent_id = notice.sender.map(|sender| sender.agent_id.as_str());
         let route = self.notice_route(notice.key, agent_id, notice.told_by_host);
-        let (alerting, subject, phones) = match route {
+        let NoticeRoute {
+            alerting,
+            subject,
+            phones,
+            registered,
+        } = match route {
             Ok(route) => route,
             Err(not_sent) => return not_sent,
         };
         let Ok(notice_id) = PushId::try_from(notice.id.to_string()) else {
             return PhonePart::NotSent("no_agent");
         };
+        let event_id = format!("notify:{}", notice.id);
+        // A computer asks which phones have it from here before it relays the
+        // notice itself, and waits seconds, not the hold: it leaves out
+        // those this hub sends it to unless the person reads it.
+        let held = notice.unless_read.map(|at| {
+            alerting.owner.note_held(&event_id, &registered);
+            let reads = Arc::clone(&self.notices.desktop_reads);
+            unread_after(reads, at.conversation.clone(), at.seq, self.notices.phone_wait())
+        });
         // A command's notice reaches the phones as the push service's own
         // sentence, with nothing for them to read: only an agent's is kept,
         // and only for the phones it is pushed to.
@@ -1169,14 +1231,22 @@ impl PhoneHubService {
             );
         }
         let alert = Alert {
-            event_id: format!("notify:{}", notice.id),
+            event_id,
             about: subject.map(|key| Subject {
                 key,
                 provider: notice.sender.and_then(|sender| sender.provider.clone()),
             }),
             occasion: Occasion::Notice(notice_id),
         };
-        tokio::spawn(raise(alerting, alert, notice.told_by_host.to_vec()));
+        let told_by_host = notice.told_by_host.to_vec();
+        tokio::spawn(async move {
+            if let Some(unread) = held
+                && !unread.await
+            {
+                return;
+            }
+            raise(alerting, alert, told_by_host).await;
+        });
         PhonePart::Queued
     }
 
@@ -1209,7 +1279,7 @@ impl PhoneHubService {
         key: Option<&str>,
         agent_id: Option<&str>,
         told_by_host: &[String],
-    ) -> Result<(Alerting, Option<PushId>, Vec<String>), PhonePart> {
+    ) -> Result<NoticeRoute, PhonePart> {
         let Some(alerting) = self.alerting() else {
             return Err(PhonePart::NotSent("no_phone"));
         };
@@ -1252,9 +1322,30 @@ impl PhoneHubService {
             Some(Err(_)) => return Err(PhonePart::NotSent("no_agent")),
             None => None,
         };
+        let registered = (takers.iter())
+            .filter(|device| device.alerted().is_some())
+            .map(|device| device.device_id.clone())
+            .collect();
         let phones = takers.into_iter().map(|device| device.device_id).collect();
-        Ok((alerting, subject, phones))
+        Ok(NoticeRoute {
+            alerting,
+            subject,
+            phones,
+            registered,
+        })
     }
+}
+
+/// Where a notice goes now ([`PhoneHubService::notice_route`]).
+struct NoticeRoute {
+    alerting: Alerting,
+    /// The key the phones list the sender under; none for a command.
+    subject: Option<PushId>,
+    /// Every phone that takes it, by device id.
+    phones: Vec<String>,
+    /// Those of them this hub can send it to now, registered with the push
+    /// service.
+    registered: Vec<String>,
 }
 
 async fn raise(alerting: Alerting, alert: Alert, told_by_host: Vec<String>) {

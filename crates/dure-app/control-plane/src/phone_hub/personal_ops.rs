@@ -129,10 +129,21 @@ pub(super) async fn serve(
                     present: present(state, &opened, &home, &request.command).await?,
                 },
             };
+            // The person's own read, from a desktop: a phone's comes with
+            // its workspace given (#2968).
+            let read_on_desktop = match (&who, given, &request.command) {
+                (Who::Person { .. }, None, Command::MarkRead { conversation, seq }) => {
+                    Some((conversation.clone(), *seq))
+                }
+                _ => None,
+            };
             let ran = match opened.run(&home, who, request.command).await {
                 Ok(ran) => ran,
                 Err(error) => return Err(personal_error(error)),
             };
+            if let (Some((conversation, seq)), Decided::Done(_)) = (read_on_desktop, &ran) {
+                state.phone_hub.notices.read_on_desktop(&conversation, seq);
+            }
             Ok(decided(
                 ran,
                 |reply| json!({ "schemaVersion": 1, "reply": reply }),
