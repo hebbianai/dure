@@ -201,7 +201,8 @@ pub(super) async fn stop_source(
 /// no longer matches the fresh plan. Either way the source keeps running.
 /// A fresh restart's source that has exited, as its own stop leaves it when
 /// a backend quit before recording that stop, is stopped as long as its Host
-/// still shows nothing said there.
+/// names no conversation for it: an exited session keeps no turn count, so
+/// the looks before, which showed nothing said, stand for it.
 fn admit_stop(
     transition: &AgentRuntimeTransitionRecordV1,
     inspection: &HmuxSessionInspection,
@@ -210,7 +211,7 @@ fn admit_stop(
     if fresh
         && inspection.is_exited_exact()
         && inspection.provider_id == transition.intent.source.provider_id.as_str()
-        && inspection.before_first_turn()
+        && inspection.provider_conversation_identity.is_none()
     {
         return Ok(());
     }

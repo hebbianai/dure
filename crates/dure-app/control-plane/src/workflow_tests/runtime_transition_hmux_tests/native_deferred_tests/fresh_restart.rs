@@ -64,9 +64,10 @@ fn assert_same_launch(before: &AgentRuntimeSelectionV1, after: &AgentRuntimeSele
 }
 
 /// The launch names no conversation to resume, in its plan or its arguments.
+/// (Its resume plan is only the template Hmux fills in once a conversation
+/// exists.)
 fn assert_starts_fresh(launch: &WorkflowSessionLaunchRequestV1) {
     assert_eq!(launch.provider_conversation_ref, None);
-    assert!(launch.provider_resume.is_none(), "{launch:?}");
     assert!(
         !launch
             .provider_arguments
@@ -427,10 +428,19 @@ async fn runtime_restart_cut_off_during_its_stop_starts_fresh_on_recovery_uses_r
     let stable = eventually(async || inspect(&state, &agent_id).await["state"] == "stable").await;
     recovery.abort();
     let _ = recovery.await;
-    stable.expect("recovery starts the Agent whose stop it never recorded");
+    let record = state
+        .store
+        .agent_runtime_transition(&intent.operation_id)
+        .await
+        .unwrap();
+    stable.unwrap_or_else(|_| panic!("recovery starts the Agent: {record:?}"));
 
     let requests = hmux.requests();
-    assert_eq!(requests.len(), 2, "the source and the fresh one");
+    assert_eq!(
+        requests.len(),
+        2,
+        "the source and the fresh one: {record:?}"
+    );
     assert_starts_fresh(&requests[1]);
     let after = inspect(&state, &agent_id).await;
     assert!(without_conversation(&after["receipt"]), "{after}");
