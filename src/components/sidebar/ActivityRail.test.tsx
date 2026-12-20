@@ -9,7 +9,7 @@ import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection"
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { workPreviewOn } from "@/lib/work/workPreview";
+import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import {
@@ -252,6 +252,17 @@ describe("ActivityRail", () => {
 				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 1 })}` })
 					.textContent,
 			).toBe("1");
+			// The old Work screen does not read them.
+			act(() => {
+				turnWorkPreview();
+			});
+			expect(screen.getByRole("button", { name: t("work.title") }).textContent).toBe("");
+			expect(
+				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 3 })}` }),
+			).toBeTruthy();
+			act(() => {
+				turnWorkPreview();
+			});
 			cleanup();
 			windows.isMainWindow.mockReturnValue(false);
 			render(<ActivityRail onOpenSettings={vi.fn()} />);

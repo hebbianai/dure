@@ -188,8 +188,8 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
 	const [latest, setLatest] = useState(true);
-	const seen = useTellChatView({ ...conversationOf(key), latest });
-	const readMark = useReadingMark(listed, seen);
+	const told = useTellChatView({ ...conversationOf(key), latest });
+	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
 	const milestones = snapshot.milestones.get(key);

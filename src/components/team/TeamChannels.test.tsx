@@ -299,6 +299,21 @@ describe("what is new in an open conversation (#2970)", () => {
 		act(() => vi.advanceTimersByTime(LINE_STAYS_MS));
 		expect(newLine()).toBeNull();
 	});
+
+	it("reads a reply that arrives at the end of the thread the person reads, also where the thread hides the conversation", () => {
+		layout.conversationShown = false;
+		try {
+			const { live, given, show } = opened();
+			act(() => useChannelsView.getState().openPanel({ kind: "thread", conversation: C, root: 1 }));
+			expect(given.markRead).not.toHaveBeenCalled();
+			const reply = arrived(live, 3);
+			const [, , last] = reply.messages.get(C) ?? [];
+			show({ ...reply, messages: new Map([[C, [...(live.messages.get(C) ?? []), { ...last, threadRoot: 1 }]]]) });
+			expect(given.markRead).toHaveBeenLastCalledWith(C, 3);
+		} finally {
+			layout.conversationShown = true;
+		}
+	});
 });
 
 describe("TeamMessageContent", () => {

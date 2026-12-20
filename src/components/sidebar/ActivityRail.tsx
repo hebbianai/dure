@@ -44,7 +44,7 @@ import {
 } from "@/lib/updates/updateNotice";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { showToast } from "@/lib/toast";
-import { turnWorkPreview } from "@/lib/work/workPreview";
+import { turnWorkPreview, useWorkPreview } from "@/lib/work/workPreview";
 import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -171,9 +171,11 @@ export function ActivityRail({
 		: "spaces";
 	// Unread direct messages and mentions: what alerts the person in
 	// Channels, counted where they are elsewhere. What their agents told them
-	// counts on Work, where it is read (#2970); without Work, on Channels.
+	// counts on Work, where the new screen reads it (#2970); without it, on
+	// Channels.
 	const teamUnread = useTeamUnread();
-	const agentsOnWork = attentionTab === "work";
+	const workPreview = useWorkPreview();
+	const agentsOnWork = attentionTab === "work" && workPreview;
 	const workUnread = agentsOnWork ? teamUnread.agents : 0;
 	const channelsUnread = teamUnread.channels + (agentsOnWork ? 0 : teamUnread.agents);
 	// What each tab counts for the person, in its badge and its name.

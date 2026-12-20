@@ -134,12 +134,12 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 	const section = useRef<HTMLElement>(null);
 	const conversationShown = useElementShown(section);
 	const thread = panel?.kind === "thread" ? panel.root : undefined;
-	const seen = useTellChatView({
+	const told = useTellChatView({
 		...conversationOf(key),
 		latest: latest && conversationShown,
 		...(thread === undefined ? {} : { thread: { root: thread, latest: threadLatest } }),
 	});
-	const readMark = useReadingMark(listed, seen);
+	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
 	const milestones = snapshot.milestones.get(key);

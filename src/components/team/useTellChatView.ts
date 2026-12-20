@@ -8,10 +8,9 @@ import {
 
 /** Tells every window what this window's Channels view shows the person:
  * `view` while the window has their focus and its page shows, and nothing
- * otherwise or once the view is gone. Returns whether the person sees the
- * newest message of its conversation now: what is read then, and what the
- * app's alerts leave out (#2970). */
-export function useTellChatView(view: ChatView | null): boolean {
+ * otherwise or once the view is gone. Returns what it told: what the person
+ * sees now, which the app's alerts leave out and which is read (#2970). */
+export function useTellChatView(view: ChatView | null): ChatView | null {
 	const [focused, setFocused] = useState(currentWindowIsFocused);
 	const visible = useDocumentVisible();
 	useEffect(() => subscribeCurrentWindowFocus(setFocused), []);
@@ -29,5 +28,5 @@ export function useTellChatView(view: ChatView | null): boolean {
 			gone();
 		};
 	}, []);
-	return focused && visible && view?.latest === true;
+	return focused && visible ? view : null;
 }
