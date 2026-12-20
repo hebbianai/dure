@@ -7,12 +7,13 @@ use std::thread;
 use dure_team::home::HomeChange;
 use dure_team::host::{
     Answer, Caller, Change, Command, Cursors, Effect, Host, IdSource, Query, Refusal, Reply, Route,
-    Served, serve_command, serve_query,
+    Served, serve_command, serve_query, swept,
 };
-use dure_team::id::{KeystoreClass, OrgId};
+use dure_team::id::{AttachmentId, KeystoreClass, OrgId, ResourceId};
 use dure_team::identity::IdentityKeys;
 use dure_team::policy::Policy;
 use dure_team::principal::OrganizationFacts;
+use dure_team::retention::MAX_FILES_DROPPED_AT_ONCE;
 use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
@@ -23,6 +24,9 @@ use crate::facts::Facts;
 use crate::file;
 use crate::home::{self, HomeRecords};
 use crate::id::RandomIds;
+use crate::row;
+use crate::statement as sql;
+use crate::upload::{self, Incoming, Staged};
 
 /// How many requests wait for the thread before whoever sends another has
 /// to wait to send it.
@@ -82,6 +86,8 @@ pub struct Stored {
 #[derive(Clone, Debug)]
 pub struct TeamStore {
     work: mpsc::Sender<Work>,
+    /// Its folder, where the bytes of its files come in.
+    directory: PathBuf,
 }
 
 enum Work {
@@ -99,7 +105,7 @@ impl TeamStore {
         ports: Ports,
     ) -> Result<Self, StoreError> {
         let directory = directory.to_path_buf();
-        let made = Self::start(move || {
+        let made = Self::start(directory.clone(), move || {
             let first = file::organization(&organization, &facts);
             let made = file::create(&directory, first)?;
             Ok(made.map(|(connection, ())| {
@@ -129,7 +135,7 @@ impl TeamStore {
         D: FnOnce(&Host<'_>, &mut dyn IdSource) -> Served<T> + Send + 'static,
     {
         let directory = directory.to_path_buf();
-        Self::start(move || {
+        Self::start(directory.clone(), move || {
             let policy = ports.policy();
             let first = |connection: &Connection| {
                 let facts = Facts::new(connection, &organization, &directory, Floors::default());
@@ -150,7 +156,9 @@ impl TeamStore {
                 facts.finish()?;
                 Ok(match answer {
                     Ok(made) => {
+                        // A new organization has no file whose bytes could go.
                         apply(connection, &organization, &changes)?;
+                        upload::place(&directory, &changes, None)?;
                         Ok((made, Stored { changes, effects }))
                     }
                     Err(refusal) => Err(refusal),
@@ -174,8 +182,9 @@ impl TeamStore {
         ports: Ports,
     ) -> Result<Self, StoreError> {
         let directory = directory.to_path_buf();
-        let opened = Self::start(move || {
+        let opened = Self::start(directory.clone(), move || {
             let connection = file::open(&directory, &organization)?;
+            upload::tidy(&connection, &directory)?;
             let organization = Organization::new(connection, organization, directory, ports);
             Ok(Ok::<_, std::convert::Infallible>((organization, ())))
         })
@@ -188,6 +197,7 @@ impl TeamStore {
     /// it gives none: then the thread ends, and what was said instead is
     /// answered.
     async fn start<T: Send + 'static, No: Send + 'static>(
+        directory: PathBuf,
         open: impl FnOnce() -> Result<Result<(Organization, T), No>, StoreError> + Send + 'static,
     ) -> Result<Result<(Self, T), No>, StoreError> {
         let (work, waiting) = mpsc::channel(WAITING);
@@ -207,7 +217,7 @@ impl TeamStore {
                 }
             })?;
         let started = start.await.map_err(|_| StoreError::Failed)??;
-        Ok(started.map(|made| (Self { work }, made)))
+        Ok(started.map(|made| (Self { work, directory }, made)))
     }
 
     /// Carries out one command, or says why not.
@@ -265,10 +275,81 @@ impl TeamStore {
         let (answered, answer) = oneshot::channel();
         let serve = move |organization: &mut Organization| {
             if !answered.is_closed() {
-                let _ = answered.send(organization.serve_home(decide));
+                let _ = answered.send(organization.serve_home(decide, None));
             }
         };
         self.send(Work::Serve(Box::new(serve))).await?;
+        self.receive(answer).await
+    }
+
+    /// Bytes coming in for a file someone uploads (#2651). They are kept
+    /// only by the request they are given to ([`Self::serve_home_keeping`]),
+    /// and removed otherwise.
+    pub fn incoming(&self) -> Result<Incoming, StoreError> {
+        Incoming::begin(&self.directory)
+    }
+
+    /// [`Self::serve_home`] for a request that brings a file's bytes: the
+    /// core's upload of `file`, as [`Staged::received`] tells it. When the
+    /// rules keep the file, its bytes are in their place before its row is
+    /// committed. Otherwise they are removed: refused, or the same file sent
+    /// again and kept once.
+    pub async fn serve_home_keeping<T, D>(
+        &self,
+        file: Staged,
+        decide: D,
+    ) -> Result<Result<T, Refusal>, StoreError>
+    where
+        T: Send + 'static,
+        D: FnOnce(&Host<'_>, &HomeRecords<'_>, &mut dyn IdSource) -> (Served<T>, Vec<HomeChange>)
+            + Send
+            + 'static,
+    {
+        let (answered, answer) = oneshot::channel();
+        let serve = move |organization: &mut Organization| {
+            if !answered.is_closed() {
+                let _ = answered.send(organization.serve_home(decide, Some(file)));
+            }
+        };
+        self.send(Work::Serve(Box::new(serve))).await?;
+        self.receive(answer).await
+    }
+
+    /// Up to `limit` bytes from `offset` of a file the rules said may be
+    /// fetched ([`Query::Attachment`]): fewer only at its end. It is read
+    /// off the store's thread, as it is now; a file whose message was
+    /// deleted meanwhile is not there any more.
+    pub fn read_file(
+        &self,
+        file: &AttachmentId,
+        offset: u64,
+        limit: usize,
+    ) -> Result<Vec<u8>, StoreError> {
+        upload::read(&self.directory, file, offset, limit)
+    }
+
+    /// Copies a file the rules said may be fetched to `to`, whole or not at
+    /// all: for an agent to open it where it runs.
+    pub fn copy_file(&self, file: &AttachmentId, to: &Path) -> Result<(), StoreError> {
+        upload::copy(&self.directory, file, to)
+    }
+
+    /// Whether the bytes of `file` are kept here: once the file goes, they
+    /// do too.
+    pub fn keeps_file(&self, file: &AttachmentId) -> bool {
+        upload::kept(&self.directory, file).is_ok_and(|path| path.is_file())
+    }
+
+    /// Drops the files that waited a day for a message to carry them, as
+    /// the core's sweep of each conversation that holds some decides
+    /// ([`swept`]), and says how many went. Whoever runs the organization
+    /// calls this now and then.
+    pub async fn sweep_files(&self, now_ms: i64) -> Result<usize, StoreError> {
+        let (swept, answer) = oneshot::channel();
+        let sweep = move |organization: &mut Organization| {
+            let _ = swept.send(organization.sweep_files(now_ms));
+        };
+        self.send(Work::Serve(Box::new(sweep))).await?;
         self.receive(answer).await
     }
 
@@ -362,7 +443,7 @@ impl Organization {
         &mut self,
         decide: impl FnOnce(&Host<'_>, &mut dyn IdSource) -> Served<T>,
     ) -> Result<Result<T, Refusal>, StoreError> {
-        self.serve_home(|host, _, ids| (decide(host, ids), Vec::new()))
+        self.serve_home(|host, _, ids| (decide(host, ids), Vec::new()), None)
     }
 
     fn serve_home<T>(
@@ -372,6 +453,7 @@ impl Organization {
             &HomeRecords<'_>,
             &mut dyn IdSource,
         ) -> (Served<T>, Vec<HomeChange>),
+        file: Option<Staged>,
     ) -> Result<Result<T, Refusal>, StoreError> {
         let transaction = self.connection.transaction()?;
         let facts = Facts::new(&transaction, &self.id, &self.directory, self.floors);
@@ -395,12 +477,14 @@ impl Organization {
         ) = decide(&host, &records, self.ids.as_mut());
         facts.finish()?;
         records.finish()?;
-        apply(&transaction, &self.id, &changes)?;
+        let gone = apply(&transaction, &self.id, &changes)?;
+        upload::place(&self.directory, &changes, file)?;
         let at_home = if answer.is_ok() { at_home } else { Vec::new() };
         for change in &at_home {
             home::write(&transaction, change)?;
         }
         transaction.commit()?;
+        upload::remove(&self.directory, &gone);
         if changes.iter().any(takes_text_away) || at_home.iter().any(home::takes_text_away) {
             // It is deleted whether or not this works. If it does not, the
             // text goes with the next request that takes some away, or when
@@ -409,6 +493,39 @@ impl Organization {
         }
         self.tell(Stored { changes, effects });
         Ok(answer)
+    }
+
+    /// Sweeps each conversation that holds a file no message carries, one
+    /// after another, and each again while a sweep drops as many as one
+    /// drops at most.
+    fn sweep_files(&mut self, now_ms: i64) -> Result<usize, StoreError> {
+        let mut after = String::new();
+        let mut dropped = 0;
+        loop {
+            let next = sql::UNATTACHED_AFTER.one(&self.connection, [after.as_str()], row::id);
+            let Some(conversation) = next? else {
+                return Ok(dropped);
+            };
+            let conversation: ResourceId = conversation;
+            loop {
+                let at = conversation.clone();
+                let sweep = move |host: &Host<'_>, _: &mut dyn IdSource| {
+                    let changes = swept(host, &at, now_ms);
+                    let drops = |change: &&Change| matches!(change, Change::DropUpload { .. });
+                    Served {
+                        answer: Ok(changes.iter().filter(drops).count()),
+                        changes,
+                        effects: Vec::new(),
+                    }
+                };
+                let made = self.serve(sweep)?.unwrap_or(0);
+                dropped += made;
+                if made < MAX_FILES_DROPPED_AT_ONCE {
+                    break;
+                }
+            }
+            after = conversation.into();
+        }
     }
 
     /// Tells whoever runs the organization what a request stored, once it
