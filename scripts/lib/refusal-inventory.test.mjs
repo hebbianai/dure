@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
 import { fixtureGitArguments } from "./git-test-fixture.mjs";
 import { refusalGrowthViolations, refusalInventory } from "./refusal-inventory.mjs";
@@ -32,6 +32,19 @@ function repository(files) {
   }
   return { root, git, commit, base: commit() };
 }
+
+test("an empty search with diagnostic output is valid, a failed Git command still fails", () => {
+  const { root, base } = repository({ "src/event.ts": "export {};" });
+  // Like a warning about an unreadable global attributes file, tracing
+  // writes to stderr even when git grep simply found no matches.
+  vi.stubEnv("GIT_TRACE", "1");
+  try {
+    expect(refusalGrowthViolations(root, base)).toEqual([]);
+    expect(() => refusalInventory(root, "a".repeat(40))).toThrow();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 test("reports each reason once with its producers, leaving consumers and tests out", () => {
   const { root, base } = repository({

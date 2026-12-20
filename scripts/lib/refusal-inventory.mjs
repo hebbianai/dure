@@ -76,7 +76,8 @@ function git(root, args, input) {
   const result = spawnSync("git", args, {
     cwd: root, input, env: withoutLocalGitOverrides(), maxBuffer: 64 * 1024 * 1024,
   });
-  if (result.status === 1 && args[0] === "grep" && !result.stderr.length) return Buffer.alloc(0);
+  // git grep exits 1 for no matches, even when Git also wrote a warning.
+  if (args[0] === "grep" && result.status === 1 && !result.stdout.length) return result.stdout;
   if (result.status !== 0) throw result.error ?? new Error(result.stderr.toString());
   return result.stdout;
 }
