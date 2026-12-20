@@ -1,8 +1,8 @@
 use crate::shell_words;
 use base64::Engine;
 use dure_private_files::{
-    check_file_names, create_unique_directory, PrivateFiles, MAX_BYTES as MAX_DROPPED_BYTES,
-    MAX_FILE_NAME_BYTES, MAX_FILES as MAX_DROPPED_FILES,
+    check_file_names, create_unique_directory, names::numbered_name, paste_root, PrivateFiles,
+    MAX_BYTES as MAX_DROPPED_BYTES, MAX_FILE_NAME_BYTES, MAX_FILES as MAX_DROPPED_FILES,
 };
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -423,6 +423,90 @@ pub(crate) fn save_files_to_directory(
     files: Vec<DroppedFilePayload>,
 ) -> Result<Vec<String>, String> {
     save_files_to_existing_directory(Path::new(&directory), decode_payloads(files)?)
+}
+
+/// How the folder of a file from a conversation is named in the system's
+/// temporary folder, where the app's file window reads it.
+const RECEIVED_FOLDER_PREFIX: &str = "dure-received-";
+/// How many names a file saved to Downloads tries: its own, then `name-2`...
+const MOST_DOWNLOAD_NAMES: usize = 100;
+
+/// Where a file from a conversation was put, and how the app's file window
+/// shows that kind (`files::classify`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReceivedFile {
+    path: String,
+    kind: &'static str,
+}
+
+/// Puts a file a conversation carries (#2651) where the person sees it, and
+/// never where it runs. A kind the app's file window shows goes in a new
+/// folder of its own in the system's temporary folder, under its own name,
+/// readable only by this account (`0600`). Any other kind is saved to
+/// Downloads under its name or the next free one, never over another file
+/// and never executable (`0644`); the caller shows it in its folder rather
+/// than open it.
+#[tauri::command(async)]
+pub(crate) fn save_received_file(file: DroppedFilePayload) -> Result<ReceivedFile, String> {
+    let file = decode_payloads(vec![file])?
+        .pop()
+        .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())?;
+    let (kind, _) = crate::files::classify(&file.file_name);
+    let path = if kind == "binary" {
+        let downloads = dirs::download_dir().ok_or_else(|| {
+            "dropped_files_destination_invalid: this account has no Downloads folder".to_string()
+        })?;
+        save_under_a_free_name(&downloads, file)?
+    } else {
+        save_for_viewing(&paste_root(), &file)?
+    };
+    Ok(ReceivedFile { path, kind })
+}
+
+/// `file` alone in a new private folder under `root`, under its own name.
+fn save_for_viewing(root: &Path, file: &DecodedDroppedFile) -> Result<String, String> {
+    let folder = create_unique_directory(root, RECEIVED_FOLDER_PREFIX)?;
+    let written = PrivateFiles::in_folder(&folder)
+        .and_then(|files| files.write_all([(file.file_name.as_str(), file.data.as_slice())]));
+    match written {
+        Ok(mut paths) => paths
+            .pop()
+            .map(|path| path.to_string_lossy().into_owned())
+            .ok_or_else(|| "dropped_files_empty_result: no path was created".to_string()),
+        Err(error) => {
+            // Made for this file alone, and empty.
+            let _ = fs::remove_dir(&folder);
+            Err(error)
+        }
+    }
+}
+
+/// `file` in `folder` under its name or the next free one (`plan-2.zip`),
+/// never over another file.
+fn save_under_a_free_name(folder: &Path, file: DecodedDroppedFile) -> Result<String, String> {
+    let DecodedDroppedFile { data, file_name } = file;
+    for n in 1..=MOST_DOWNLOAD_NAMES {
+        let name = if n == 1 {
+            file_name.clone()
+        } else {
+            numbered_name(&file_name, n)
+        };
+        let one = DecodedDroppedFile {
+            data: data.clone(),
+            file_name: name,
+        };
+        match save_files_to_existing_directory(folder, vec![one]) {
+            Ok(mut paths) => {
+                return paths
+                    .pop()
+                    .ok_or_else(|| "dropped_files_empty_result: no path was created".to_string())
+            }
+            Err(error) if error.starts_with("dropped_file_destination_exists") => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(format!("dropped_file_destination_exists: {file_name}"))
 }
 
 #[tauri::command(async)]
@@ -863,6 +947,64 @@ mod tests {
             DecodedDroppedFile { data: vec![], file_name: "same".to_string() },
         ];
         assert!(validate_publish_file_names(&duplicates).is_err());
+    }
+
+    #[test]
+    fn a_received_file_to_view_is_alone_in_a_private_folder_under_its_own_name() {
+        let root = tempfile::tempdir().unwrap();
+        let file = |data: &[u8]| DecodedDroppedFile {
+            data: data.to_vec(),
+            file_name: "report.md".to_string(),
+        };
+        let first = PathBuf::from(save_for_viewing(root.path(), &file(b"# one")).unwrap());
+        let second = PathBuf::from(save_for_viewing(root.path(), &file(b"# two")).unwrap());
+        assert_eq!(first.file_name().unwrap(), "report.md");
+        assert_ne!(first.parent(), second.parent());
+        assert_eq!(fs::read(&first).unwrap(), b"# one");
+        assert_eq!(fs::read(&second).unwrap(), b"# two");
+        assert!(first
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(RECEIVED_FOLDER_PREFIX));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&first), 0o600);
+            assert_eq!(mode(first.parent().unwrap()), 0o700);
+        }
+        // A name the rules refuse leaves no folder behind.
+        let refused = DecodedDroppedFile {
+            data: b"x".to_vec(),
+            file_name: "../x".to_string(),
+        };
+        assert!(save_for_viewing(root.path(), &refused).is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_received_file_to_keep_takes_the_next_free_name_and_never_runs() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("tool.zip"), b"mine").unwrap();
+        let file = |data: &[u8]| DecodedDroppedFile {
+            data: data.to_vec(),
+            file_name: "tool.zip".to_string(),
+        };
+        let second = save_under_a_free_name(root.path(), file(b"theirs")).unwrap();
+        let third = save_under_a_free_name(root.path(), file(b"again")).unwrap();
+        assert!(second.ends_with("tool-2.zip"), "{second}");
+        assert!(third.ends_with("tool-3.zip"), "{third}");
+        assert_eq!(fs::read(root.path().join("tool.zip")).unwrap(), b"mine");
+        assert_eq!(fs::read(&second).unwrap(), b"theirs");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&second).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0, "{mode:o}");
+        }
     }
 
     #[test]

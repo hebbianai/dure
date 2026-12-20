@@ -325,6 +325,8 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notice.serverAgentUnknown": "That agent isn't on the server anymore.",
 	"team.notice.uploadBusy": "Too many files are on their way there. Try again in a few minutes.",
 	"team.notice.uploadLost": "The file didn't arrive whole. Send it again.",
+	"team.attachment.opening": "Opening…",
+	"team.attachment.notOpened": "Couldn't open it",
 	"team.notice.fileGone": "A file of this message isn't there anymore.",
 	"team.notice.noRoom": "There isn't enough room left there.",
 	"team.notice.tooManyFiles": "A message can carry up to 10 files.",

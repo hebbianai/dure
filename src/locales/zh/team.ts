@@ -324,6 +324,8 @@ export const team: Record<string, string> = {
 	"team.notice.serverAgentUnknown": "这个代理已不在服务器上。",
 	"team.notice.uploadBusy": "正在发送的文件太多。请过几分钟再试。",
 	"team.notice.uploadLost": "文件没有完整送达。请重新发送。",
+	"team.attachment.opening": "正在打开…",
+	"team.attachment.notOpened": "无法打开",
 	"team.notice.fileGone": "这条消息的一个文件已经不在了。",
 	"team.notice.noRoom": "那里的存储空间不足。",
 	"team.notice.tooManyFiles": "一条消息最多可带 10 个文件。",

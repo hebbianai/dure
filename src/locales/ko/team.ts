@@ -324,6 +324,8 @@ export const team: Record<string, string> = {
 	"team.notice.serverAgentUnknown": "그 에이전트는 이제 서버에 없습니다.",
 	"team.notice.uploadBusy": "지금 보내는 중인 파일이 너무 많습니다. 몇 분 후 다시 시도하세요.",
 	"team.notice.uploadLost": "파일이 온전히 도착하지 않았습니다. 다시 보내세요.",
+	"team.attachment.opening": "여는 중…",
+	"team.attachment.notOpened": "열지 못했습니다",
 	"team.notice.fileGone": "이 메시지의 파일이 이제 없습니다.",
 	"team.notice.noRoom": "저장할 공간이 부족합니다.",
 	"team.notice.tooManyFiles": "메시지 하나에 파일을 10개까지 보낼 수 있습니다.",
