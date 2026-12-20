@@ -1,6 +1,7 @@
 // Opens a local terminal in the installed Windows app, runs a command in it and
 // reads what it printed (#2515). Nothing else opens one on Windows: a compile
-// check and a cold launch both pass while no terminal opens.
+// check and a cold launch both pass while no terminal opens. A file dropped
+// into it is then typed as its path, which cmd.exe opens (#2521).
 //
 // It drives the running app's own window through WebView2's debugging port,
 // given as the first argument. The Windows desktop workflow shows how to start
@@ -60,6 +61,26 @@ try {
   await eventually("the command's output shows", async () =>
     (await screen()).includes("ran-on-Windows_NT"),
   );
+
+  // The drop is the window's own drag event, as a drop from Explorer gives
+  // it: no mouse drag reaches a hosted runner's desktop. cmd.exe prints the
+  // file by the path the drop typed, so a path it can't open, or one quoted
+  // the way it doesn't read, does not pass.
+  await page.keyboard.type("type ");
+  const dropped = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["dropped-file-opened"], "dropped.txt", { type: "text/plain" }));
+    return transfer;
+  });
+  await terminal.dispatchEvent("drop", { dataTransfer: dropped });
+  // A long path wraps onto the next row.
+  await eventually("the dropped file's path is typed", async () =>
+    (await screen()).replaceAll("\n", "").includes("0-dropped.txt"),
+  );
+  await page.keyboard.press("Enter");
+  await eventually("cmd.exe prints the dropped file", async () =>
+    (await screen()).includes("dropped-file-opened"),
+  );
   // A Host left running would keep the installed files in use. The pane of an
   // ended shell stays, so its Host process tells.
   await page.keyboard.type("exit");
@@ -71,6 +92,7 @@ try {
 } catch (error) {
   console.error(`The window's errors:\n${errors.join("\n")}`);
   console.error(`The terminal's screen: ${JSON.stringify(await screen())}`);
+  console.error(`The window's error notices: ${JSON.stringify(await page.getByRole("alert").allInnerTexts())}`);
   console.error(`Host processes: ${hostProcesses().trim()}`);
   throw error;
 } finally {
