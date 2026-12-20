@@ -1,8 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tokio::time::{Duration, Instant};
-
 use crate::agent_conversation::AgentConversationService;
 use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, supports_thread_attach, thread_attach_params,
@@ -25,16 +23,6 @@ use dure_app::{AgentIdV1, AgentInteractionBindingV1, AgentTimelineStore};
 /// The most an attach holds of what arrives before its replies: four of the
 /// largest messages a connection accepts.
 const MAX_ATTACH_INCOMING_BYTES: usize = 4 * MAX_MESSAGE_BYTES;
-
-/// How long an app-server that was already running has to answer an attach
-/// that serves its Chat. One that is busy with a turn can take longer than a
-/// request usually waits, and a recovery that gives up on it stops it, turn
-/// and all (#2512). The attach waits on rather than trying again: its
-/// connection has taken the messages the connection driver kept, and the next
-/// one would miss them. One that says nothing for this long counts as hung. A
-/// client that asked for the recovery is answered for up to twice as long,
-/// which leaves time to replace it.
-const RUNNING_APP_SERVER_PATIENCE: Duration = Duration::from_secs(90);
 
 #[derive(serde::Deserialize)]
 struct InstructionConfiguration {
@@ -87,12 +75,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     let (client, incoming) = JsonRpcSocketClient::connect(endpoint)
         .await
         .map_err(failed_at("connect"))?;
-    let client = match login {
-        AttachLogin::Serves { running: true, .. } => {
-            client.patient_until(Instant::now() + RUNNING_APP_SERVER_PATIENCE)
-        }
-        AttachLogin::Serves { running: false, .. } | AttachLogin::StopsOnly { .. } => client,
-    };
+    let client = client.with_patience(login.patience());
     // What arrives before the replies, as a busy turn's notifications and
     // those the connection driver kept while no backend was attached, is
     // taken out while the attach waits: a full incoming channel stops the
@@ -657,7 +640,7 @@ mod tests {
                 let mut socket = accept_async(stream).await.unwrap();
                 while let Some(Ok(_)) = socket.next().await {}
             });
-            let asked = Instant::now();
+            let asked = tokio::time::Instant::now();
 
             let failed = attach(
                 &binding,

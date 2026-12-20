@@ -72,7 +72,19 @@ describe("parseFilePresentation", () => {
 				id: "w",
 				file: { source: "local", path: "C:\\work\\report.pdf" },
 			}),
-		).toEqual({ id: "w", file: { source: "local", path: "C:\\work\\report.pdf" } });
+		).toEqual({
+			id: "w",
+			file: { source: "local", path: "C:\\work\\report.pdf" },
+		});
+	});
+
+	it("keeps the line to show, when it is one", () => {
+		const at = (reveal: unknown) =>
+			parseFilePresentation({ ...first, reveal })?.reveal;
+		expect(at({ line: 42, column: 3 })).toEqual({ line: 42, column: 3 });
+		expect(at({ line: 42, column: 0 })).toEqual({ line: 42 });
+		for (const reveal of [{ line: 0 }, { line: 1.5 }, { line: "42" }, 42, null])
+			expect(at(reveal)).toBeUndefined();
 	});
 
 	it.each([
