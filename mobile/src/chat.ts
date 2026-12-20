@@ -19,7 +19,8 @@ import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import type { ProviderToolCall } from "@/lib/agents/chat/transcriptToolCalls";
-import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
+import { hostTurnRuns } from "@/lib/agents/agentStateModel";
+import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { agentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import type { AgentRuntimeState } from "./agentRuntimeState";
@@ -186,7 +187,8 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
   // The Host admits a prompt with no attention raised and after a failed
   // turn, never over a question, an approval, a gate or a dialog.
   if (!hostPromptTakesMessage(runtime.attention, runtime.programStatus)) return "attention";
-  return runtime.activity === "working" ? "working" : "idle";
+  // Work the ended turn left running is no turn: the prompt starts the next.
+  return hostTurnRuns(runtime) ? "working" : "idle";
 }
 
 /**
@@ -237,8 +239,6 @@ export function promptAdmission(
   const readiness = agentReadiness(runtime);
   if (readiness === "idle") return "idle";
   if (readiness !== "working" || !runtime) return "later";
-  // Work the ended turn left running is no turn: the prompt starts the next.
-  if (!hostTurnRuns(runtime)) return "idle";
   return whileWorking && !unseen && runtime.programStatus === "working" ? "while_working" : "later";
 }
 
@@ -246,13 +246,14 @@ export function promptAdmission(
  * The part of a runtime observation that should make the chat ask again.
  *
  * A completed turn is the issue's trigger; a turn starting is added because it
- * is when the prompt that started it shows. Both are cheap: the computer
+ * is when the prompt that started it shows; a turn that leaves work raises no
+ * count, so the mark reads `hostTurnRuns`. All are cheap: the computer
  * answers `unchanged` from its cursor when nothing it reads moved. Progress
  * inside a turn does not count: where the computer can tell the chat that the
  * transcript grew, its watch asks then (`chatView.ts`).
  */
 export function refreshMark(runtime: AgentRuntimeState | undefined): string | undefined {
-  return runtime ? `${runtime.turnCompletedCount}|${runtime.activity}` : undefined;
+  return runtime ? `${runtime.turnCompletedCount}|${hostTurnRuns(runtime)}` : undefined;
 }
 
 /** What the chat currently shows. */
