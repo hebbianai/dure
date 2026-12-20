@@ -133,11 +133,22 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 	},
 ];
 
-/** The provider's words, led by the HTTP status when they don't give it. */
-function causeDetail(cause: TurnFailureCause | undefined): string | null {
+/** The provider's words, led by the HTTP status when they don't give it. A
+ * usage limit's sentence already says why the turn was refused, so its
+ * status says nothing more. */
+function causeDetail(
+	reason: TurnFailureReason,
+	cause: TurnFailureCause | undefined,
+): string | null {
 	if (!cause) return null;
 	const { status, words } = cause;
-	if (status === null || words?.includes(String(status))) return words;
+	if (
+		status === null ||
+		reason === "usage_limit" ||
+		words?.includes(String(status))
+	) {
+		return words;
+	}
 	return words ? `HTTP ${status} · ${words}` : `HTTP ${status}`;
 }
 
@@ -150,7 +161,7 @@ export function presentTurnFailure(
 			? PROVIDER_ERROR_CAUSES.find((rule) => rule.matches(cause))
 			: undefined;
 	const { copy, recoveries } = refined ?? REASON_COPY[reason];
-	return { copy, detail: causeDetail(cause), recoveries };
+	return { copy, detail: causeDetail(reason, cause), recoveries };
 }
 
 /** Store-derived current failure, independent of the displayed row window. */
