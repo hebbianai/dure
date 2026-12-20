@@ -52,7 +52,7 @@ export function agentManagerUnsupported(error: unknown): boolean {
 }
 
 /** One answer: each Agent's facts keyed by Agent id, and the Agents whose
- * facts the backend could not read now. An Agent in neither has none. */
+ * facts the backend could not read now. It says nothing of one in neither. */
 export interface AgentManagerLinksReadV1 {
 	readonly links: ReadonlyMap<string, AgentManagerLinkV1>;
 	readonly unread: ReadonlySet<string>;
@@ -129,7 +129,12 @@ export async function readAgentManagerLinks(
 		return links;
 	};
 	try {
-		return await read("agent_manager.links", "links");
+		const { links, unread } = await read("agent_manager.links", "links");
+		// It keeps the choices, so that an Agent has none is an answer too.
+		const facts = agentIds
+			.filter((agentId) => !unread.has(agentId))
+			.map((id) => [id, { managerChoice: null, ...links.get(id) }] as const);
+		return { links: new Map(facts), unread };
 	} catch (error) {
 		if (source.serverProfileId || !agentManagerUnsupported(error)) throw error;
 		return read("agent_spawn.parents", "runParents");
@@ -200,12 +205,17 @@ function parseLinks(
 	return { links, unread };
 }
 
-/** Records where a person put these Agents, which `profileId` runs, in one
- * change: with `managerHere`, under an agent of this computer that a server
- * they run on knows nothing of, so this computer's backend keeps it; otherwise
- * on the backend that runs them, and then no agent of this computer has them.
- * Resolves once every Agent is confirmed; a refused choice rejects with the
- * backend's code. */
+/** Back where an Agent was before a person moved it. */
+const LET_GO: AgentManagerChoiceV1 = { runParent: true };
+
+/** Records where a person put these Agents, which `profileId` runs: with
+ * `managerHere`, under an agent of this computer that a server they run on
+ * knows nothing of, so this computer's backend keeps it; otherwise on the
+ * backend that runs them, and then no agent of this computer has them. Under
+ * another of its agents, the server is asked first, as it can refuse. Out from
+ * under any, this computer lets go first, so that a server that is away or too
+ * old doesn't keep an Agent here. Resolves once every Agent is confirmed; a
+ * refused choice rejects with the backend's code. */
 export async function chooseAgentManager(
 	profileId: string,
 	agentIds: readonly string[],
@@ -213,16 +223,22 @@ export async function chooseAgentManager(
 	managerHere = false,
 	invokeCommand?: DureBackendInvoke,
 ): Promise<void> {
-	const here = agentManagerSourceHere(profileId);
-	if (managerHere)
-		return recordChoice(here, agentIds, managerChoice, invokeCommand);
-	await recordChoice({ profileId }, agentIds, managerChoice, invokeCommand);
-	if (profileId === LOCAL) return;
-	try {
-		await recordChoice(here, agentIds, { runParent: true }, invokeCommand);
-	} catch (error) {
-		// A backend that predates the record has none to let go of.
-		if (!agentManagerUnsupported(error)) throw error;
+	const own = { source: { profileId }, choice: managerChoice };
+	const here = {
+		source: agentManagerSourceHere(profileId),
+		choice: managerHere ? managerChoice : LET_GO,
+	};
+	const both = "agentId" in managerChoice ? [own, here] : [here, own];
+	const steps = managerHere ? [here] : profileId === LOCAL ? [own] : both;
+	for (const { source, choice } of steps) {
+		try {
+			await recordChoice(source, agentIds, choice, invokeCommand);
+		} catch (error) {
+			// A backend that predates the record has none to let go of.
+			if (!("runParent" in choice && agentManagerUnsupported(error))) {
+				throw error;
+			}
+		}
 	}
 }
 

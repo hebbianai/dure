@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import {
-	agentManagerUnsupported,
 	agentManagerSourceHere,
+	agentManagerUnsupported,
 	chooseAgentManager,
 	readAgentManagerLinks,
 } from "@/lib/ipc/dureAgentManager";
@@ -48,7 +49,7 @@ describe("readAgentManagerLinks", () => {
 		});
 		expect(read).toEqual({
 			links: new Map([
-				["worker-1", { runParent: lead }],
+				["worker-1", { runParent: lead, managerChoice: null }],
 				["worker-2", { managerChoice: { topLevel: true } }],
 				[
 					"worker-3",
@@ -57,6 +58,8 @@ describe("readAgentManagerLinks", () => {
 						managerChoice: { agentId: "other" },
 					},
 				],
+				// None is an answer too, and no answer is none.
+				["worker-5", { managerChoice: null }],
 			]),
 			unread: new Set(["worker-4"]),
 		});
@@ -228,28 +231,52 @@ describe("chooseAgentManager", () => {
 	});
 
 	it("has this computer let go of a server's Agent that goes anywhere else", async () => {
-		const top = { topLevel: true } as const;
-		const onServer = [
+		const move = async (
+			managerChoice: AgentManagerChoiceV1,
+			fails: Parameters<typeof backends>[0] = () => undefined,
+		) => {
+			const f = backends(fails);
+			const error = await chooseAgentManager(
+				"build-box",
+				["worker"],
+				managerChoice,
+				false,
+				f.invokeCommand,
+			).catch((reason: unknown) => reason);
+			return { asked: f.asked, failed: error !== undefined };
+		};
+		const onServer = (managerChoice: AgentManagerChoiceV1) => [
 			"build-box",
-			{ schemaVersion: 1, agentIds: ["worker"], managerChoice: top },
+			{ schemaVersion: 1, agentIds: ["worker"], managerChoice },
 		];
-		const move = (f: ReturnType<typeof backends>) =>
-			chooseAgentManager("build-box", ["worker"], top, false, f.invokeCommand);
-		const recorded = backends(() => undefined);
-		await move(recorded);
-		expect(recorded.asked).toEqual([onServer, ["local", letGo]]);
-		// What the server refuses, this computer keeps as it was.
-		const refused = backends((body) => !body.profileId && missing("x"));
-		await expect(move(refused)).rejects.toThrow();
-		expect(refused.asked).toEqual([onServer]);
-		// An older backend here has no record to let go of; a failing one may.
-		const older = backends(
-			(body) => body.profileId && missing("agent_manager.servers.v1"),
-		);
-		await move(older);
-		expect(older.asked).toHaveLength(2);
-		const failing = backends((body) => body.profileId && missing("x"));
-		await expect(move(failing)).rejects.toThrow();
+		const here = ["local", letGo];
+		const top = { topLevel: true } as const;
+		const there = { agentId: "lead-there" };
+		const back = { runParent: true } as const;
+		// Out from under any, it doesn't wait for a server that is away.
+		const away = (body: Record<string, unknown>) =>
+			!body.profileId && missing("x");
+		for (const choice of [top, back]) {
+			const asked = [here, onServer(choice)];
+			expect(await move(choice)).toEqual({ asked, failed: false });
+			expect(await move(choice, away)).toEqual({ asked, failed: true });
+		}
+		// Under another there, what the server refuses changes nothing here.
+		const asked = [onServer(there), here];
+		expect(await move(there)).toEqual({ asked, failed: false });
+		expect(await move(there, away)).toEqual({
+			asked: [onServer(there)],
+			failed: true,
+		});
+		// An older backend has no record to let go of; a failing one may.
+		const older = (body: Record<string, unknown>) =>
+			missing(body.profileId ? "agent_manager.servers.v1" : "agent_manager.v1");
+		expect((await move(back, older)).failed).toBe(false);
+		expect((await move(top, older)).failed).toBe(true);
+		expect(await move(top, (body) => body.profileId && missing("x"))).toEqual({
+			asked: [here],
+			failed: true,
+		});
 	});
 });
 

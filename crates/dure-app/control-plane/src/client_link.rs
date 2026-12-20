@@ -1361,9 +1361,9 @@ async fn settle_removals(
 
 /// Forgets who was introduced to the backends of profiles this computer no
 /// longer has, the Runs started there and their servers' IDs: what was left
-/// before removing a profile forgot it, and what a catalog edited by hand leaves. The last
-/// profile removed takes the catalog with it. One that can't be read says
-/// nothing of what is gone.
+/// before removing a profile forgot it, and what a catalog edited by hand
+/// leaves. The last profile removed takes the catalog with it. One that can't
+/// be read says nothing of what is gone.
 pub(crate) async fn forget_missing_profiles(state: &ServiceState) {
     let catalog = match read_catalog(&state.home) {
         Ok(catalog) => Some(catalog),

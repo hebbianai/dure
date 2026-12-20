@@ -100,13 +100,41 @@ impl SqliteDomainStore {
         .collect()
     }
 
-    /// Takes the server ID from `profile_id`, which reaches another place
-    /// now; what was kept under the ID goes with its last profile.
-    pub async fn forget_remote_server(&self, profile_id: &str) -> Result<(), DomainStoreErrorV1> {
+    /// Records the server a profile reaches, unless it has one already.
+    pub async fn put_remote_server(
+        &self,
+        server: &RemoteServerV1,
+    ) -> Result<(), DomainStoreErrorV1> {
+        server.at.validate()?;
+        let destination = serde_json::to_string(&server.at.destination)
+            .map_err(|error| serialization("remote server destination", error))?;
+        sqlx::query(
+            "INSERT INTO remote_servers \
+             (profile_id, server_id, destination_json, host_key_pin, recorded_at_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (profile_id) DO NOTHING",
+        )
+        .bind(&server.at.profile_id)
+        .bind(&server.server_id)
+        .bind(destination)
+        .bind(&server.at.host_key_pin)
+        .bind(server.recorded_at_ms)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("write_remote_server", error))?;
+        Ok(())
+    }
+
+    /// Takes `server`'s ID from its profile, which reaches another place now;
+    /// what was kept under the ID goes with its last profile.
+    pub async fn forget_remote_server(
+        &self,
+        server: &RemoteServerV1,
+    ) -> Result<(), DomainStoreErrorV1> {
         let failed = |error| map_sqlx("forget_remote_server", error);
         let mut transaction = self.pool.begin().await.map_err(failed)?;
-        sqlx::query("DELETE FROM remote_servers WHERE profile_id = ?1")
-            .bind(profile_id)
+        sqlx::query("DELETE FROM remote_servers WHERE profile_id = ?1 AND server_id = ?2")
+            .bind(&server.at.profile_id)
+            .bind(&server.server_id)
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
@@ -133,42 +161,25 @@ impl SqliteDomainStore {
         agent_pairs(rows)
     }
 
-    /// Puts `agent_ids`, agents of `server`, under this computer's agent
-    /// `manager`, or under none of its agents: all of them, and the profile's
-    /// server ID with them, or nothing. Past the bound, the server's oldest
-    /// choice is forgotten.
+    /// Puts `agent_ids`, agents of the server `server_id`, under this
+    /// computer's agent `manager`, or under none of its agents: all of them or
+    /// nothing. Past the bound, the server's oldest choice is forgotten.
     pub async fn put_remote_manager_choices(
         &self,
-        server: &RemoteServerV1,
+        server_id: &str,
         agent_ids: &[AgentIdV1],
         manager: Option<&AgentIdV1>,
         chosen_at_ms: i64,
     ) -> Result<(), DomainStoreErrorV1> {
-        server.at.validate()?;
-        let destination = serde_json::to_string(&server.at.destination)
-            .map_err(|error| serialization("remote server destination", error))?;
         let failed = |error| map_sqlx("write_remote_manager_choices", error);
         let mut transaction = self
             .begin_immediate_with_retry("write_remote_manager_choices")
             .await?;
         sqlx::query(
-            "INSERT INTO remote_servers \
-             (profile_id, server_id, destination_json, host_key_pin, recorded_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (profile_id) DO NOTHING",
-        )
-        .bind(&server.at.profile_id)
-        .bind(&server.server_id)
-        .bind(destination)
-        .bind(&server.at.host_key_pin)
-        .bind(server.recorded_at_ms)
-        .execute(&mut *transaction)
-        .await
-        .map_err(failed)?;
-        sqlx::query(
             "DELETE FROM remote_manager_choices \
              WHERE server_id = ?1 AND agent_id IN (SELECT value FROM json_each(?2))",
         )
-        .bind(&server.server_id)
+        .bind(server_id)
         .bind(agent_ids_json(agent_ids)?)
         .execute(&mut *transaction)
         .await
@@ -179,7 +190,7 @@ impl SqliteDomainStore {
                  (server_id, agent_id, manager_agent_id, chosen_at_ms) \
                  SELECT ?1, value, ?3, ?4 FROM json_each(?2)",
             )
-            .bind(&server.server_id)
+            .bind(server_id)
             .bind(agent_ids_json(agent_ids)?)
             .bind(manager.as_str())
             .bind(chosen_at_ms)
@@ -191,7 +202,7 @@ impl SqliteDomainStore {
                    SELECT rowid FROM remote_manager_choices WHERE server_id = ?1 \
                    ORDER BY chosen_at_ms DESC, agent_id LIMIT ?2)",
             )
-            .bind(&server.server_id)
+            .bind(server_id)
             .bind(i64::from(REMOTE_MANAGER_CHOICES_PER_SERVER_V1))
             .execute(&mut *transaction)
             .await
@@ -203,6 +214,8 @@ impl SqliteDomainStore {
 
 #[cfg(test)]
 mod tests {
+    use std::slice::from_ref;
+
     use dure_app::ClientLinkDestinationV1;
 
     use super::*;
@@ -247,14 +260,15 @@ mod tests {
         let (_root, store) = store().await;
         let (child, lead) = (agent("child"), agent("lead"));
         let put = async |server: &RemoteServerV1| {
+            store.put_remote_server(server).await.unwrap();
             store
-                .put_remote_manager_choices(server, &[child.clone()], Some(&lead), 1)
+                .put_remote_manager_choices(&server.server_id, from_ref(&child), Some(&lead), 1)
                 .await
                 .unwrap();
         };
         let kept = async |server_id: &str| {
-            let children = [child.clone()];
-            let choices = store.remote_manager_choices(server_id, &children).await;
+            let choices = store.remote_manager_choices(server_id, from_ref(&child));
+            let choices = choices.await;
             !choices.unwrap().is_empty()
         };
         for end in ["forgotten", "removed", "gone from the catalog"] {
@@ -262,14 +276,17 @@ mod tests {
             put(&server("by-address", ONE, 10)).await;
             put(&by_name).await;
             put(&server("other-box", TWO, 10)).await;
-            store.forget_remote_server("by-address").await.unwrap();
+            for ended in [server("by-address", ONE, 10), server("by-name", TWO, 10)] {
+                store.forget_remote_server(&ended).await.unwrap();
+            }
+            // The profile has another ID by now than the second of them.
             assert_eq!(
                 store.remote_servers().await.unwrap(),
-                [by_name, server("other-box", TWO, 10)]
+                [by_name.clone(), server("other-box", TWO, 10)]
             );
             assert!(kept(ONE).await, "{end}");
             match end {
-                "forgotten" => store.forget_remote_server("by-name").await,
+                "forgotten" => store.forget_remote_server(&by_name).await,
                 "removed" => {
                     // Recorded again since it was removed, it is another's.
                     store
@@ -290,7 +307,6 @@ mod tests {
     #[tokio::test]
     async fn a_choice_replaces_the_agents_earlier_one_and_the_oldest_past_the_bound_goes() {
         let (_root, store) = store().await;
-        let server = server("by-name", ONE, 10);
         let agents: Vec<AgentIdV1> = (0..=REMOTE_MANAGER_CHOICES_PER_SERVER_V1)
             .map(|n| agent(&format!("child-{n}")))
             .collect();
@@ -301,7 +317,7 @@ mod tests {
         ] {
             let manager = manager.map(agent);
             store
-                .put_remote_manager_choices(&server, agent_ids, manager.as_ref(), at)
+                .put_remote_manager_choices(ONE, agent_ids, manager.as_ref(), at)
                 .await
                 .unwrap();
         }
@@ -313,7 +329,7 @@ mod tests {
         for (at, child) in agents.iter().enumerate() {
             let at = 10 + i64::try_from(at).unwrap();
             store
-                .put_remote_manager_choices(&server, &[child.clone()], Some(&agent("lead")), at)
+                .put_remote_manager_choices(ONE, from_ref(child), Some(&agent("lead")), at)
                 .await
                 .unwrap();
         }

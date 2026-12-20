@@ -182,6 +182,7 @@ describe("dure runs parent for an agent of a server", () => {
     ({ ...entry, interactionProfile: { kind: "structured_protocol", backendProfileId } });
   const registry = { state: "available", agents: [
     placed(agent("agent-here", "lead-here", "dure"), "local"),
+    placed(agent("agent-two", "lead-two", "dure"), "local"),
     placed(agent("agent-there", "lead-there", "dure-server"), "build-box"),
     placed(agent("agent-w1", "worker", "dure-server"), "build-box"),
   ] };
@@ -192,11 +193,13 @@ describe("dure runs parent for an agent of a server", () => {
    * `capabilities`, or missing when there is none. */
   async function move(args, { capabilities = [AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY],
     here = { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } } }, on = server,
-    unchanged } = {}) {
-    const requestBackend = vi.fn(async (profile, { body }) => ({ result: { schemaVersion: 1,
-      managerChoice: body.managerChoice,
-      agents: body.agentIds.map((agentId) => ({ agentId, changed: profile.id !== unchanged })) } }));
-    const opts = parseRunsOptions(["parent", "worker", ...args]);
+    unchanged, away, moved = "worker" } = {}) {
+    const requestBackend = vi.fn(async (profile, { body }) => {
+      if (profile.id === away) throw new BackendTransportError("backend_transport_unreachable");
+      return { result: { schemaVersion: 1, managerChoice: body.managerChoice,
+        agents: body.agentIds.map((agentId) => ({ agentId, changed: profile.id !== unchanged })) } };
+    });
+    const opts = parseRunsOptions(["parent", moved, ...args]);
     const report = await collectRunsCommand({ opts, resolveBackend: async () => on,
       resolveAppBackend: async () => here, requestBackend, loadRegistry: () => registry });
     return { report, asked: requestBackend.mock.calls.map(([profile, { body, requiredCapabilities }]) =>
@@ -215,24 +218,46 @@ describe("dure runs parent for an agent of a server", () => {
   });
 
   it("is let go of here when it goes anywhere on its server", async () => {
-    for (const [args, choice] of [
-      [["--parent", "lead-there"], { agentId: "agent-there" }],
-      [["--no-parent"], { topLevel: true }],
-      [["--run-parent"], { runParent: true }],
+    const onServer = (choice) => ["build-box", [AGENT_MANAGER_CAPABILITY], undefined, choice];
+    const old = { profile: { ...server.profile, expected: { capabilities: [] } } };
+    for (const [args, choice, ok] of [
+      [["--no-parent"], { topLevel: true }, false],
+      [["--run-parent"], { runParent: true }, true],
     ]) {
       const { report, asked } = await move(args, { unchanged: "build-box" });
-      expect(asked).toEqual([["build-box", [AGENT_MANAGER_CAPABILITY], undefined, choice], letGo]);
+      expect(asked).toEqual([letGo, onServer(choice)]);
       // The server already had it there, but it was shown under one here.
       expect(report.agents[0].changed).toBe(true);
+      // A server that is away or too old doesn't keep it under one here. One
+      // too old has no choice of its own to let go of.
+      const away = await move(args, { away: "build-box" });
+      expect(away).toMatchObject({ asked: [letGo, onServer(choice)], report: { ok: false } });
+      expect(await move(args, { on: old })).toMatchObject({ asked: [letGo], report: { ok } });
     }
+    // Under another there, a server that doesn't record it changes nothing here.
+    const there = onServer({ agentId: "agent-there" });
+    expect((await move(["--parent", "lead-there"])).asked).toEqual([there, letGo]);
+    expect((await move(["--parent", "lead-there"], { away: "build-box" })).asked).toEqual([there]);
+  });
+
+  it("says which backend could not be asked, and doesn't call a move done that may not show", async () => {
+    const report = { ok: false, error: { code: "backend_transport_unreachable",
+      message: expect.stringMatching(/^This computer's backend: /) } };
+    expect(await move(["--parent", "lead-there"], { away: "local" })).toMatchObject({ report });
+    const here = { error: new BackendTransportError("backend_transport_unreachable") };
+    expect(await move(["--parent", "lead-there"], { here })).toMatchObject({ asked: [], report });
+  });
+
+  it("is no agent of this computer", async () => {
+    const { report, asked } = await move(["--parent", "lead-here"], { moved: "lead-two" });
+    expect(asked).toEqual([]);
+    expect(report).toMatchObject({ ok: false, error: { code: "agent_manager_agent_not_found" } });
   });
 
   it("moves on its server as before where this computer has no such record", async () => {
-    for (const older of [{ capabilities: [AGENT_MANAGER_CAPABILITY] }, { here: { error: new Error("no backend") } }]) {
-      const { report, asked } = await move(["--no-parent"], older);
-      expect(report.ok).toBe(true);
-      expect(asked.map(([backend]) => backend)).toEqual(["build-box"]);
-    }
+    const older = await move(["--no-parent"], { capabilities: [AGENT_MANAGER_CAPABILITY] });
+    expect(older.report.ok).toBe(true);
+    expect(older.asked.map(([backend]) => backend)).toEqual(["build-box"]);
     const { report, asked } = await move(["--parent", "lead-here"], { capabilities: [AGENT_MANAGER_CAPABILITY] });
     expect(asked).toEqual([]);
     expect(report).toMatchObject({ ok: false, error: { code: "backend_capability_missing",

@@ -104,9 +104,9 @@ pub(crate) async fn forget_client_link_runs(
 }
 
 /// Forget what is kept for a profile beside its consent: who was introduced to
-/// its backend, the Runs started there and the ID of its server. For each `[profile, until]` in
-/// `?1`: what was kept until then, or after `?2`, which is now: by a clock
-/// that was ahead, and no telling when.
+/// its backend, the Runs started there and the ID of its server. For each
+/// `[profile, until]` in `?1`: what was kept until then, or after `?2`, which
+/// is now: by a clock that was ahead, and no telling when.
 const FORGET_REMOVED: [&str; 3] = [
     "DELETE FROM client_link_introductions WHERE EXISTS ( \
        SELECT 1 FROM json_each(?1) WHERE json_extract(value, '$[0]') = profile_id \

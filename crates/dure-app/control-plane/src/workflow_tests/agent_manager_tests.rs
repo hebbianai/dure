@@ -185,6 +185,14 @@ async fn a_choice_that_cannot_hold_is_refused_whole() {
             "agent_manager_request_invalid"
         );
     }
+    for count in [0, 129] {
+        let agent_ids: Vec<String> = (0..count).map(|n| format!("agent-{n}")).collect();
+        let body = json!({ "schemaVersion": 1, "agentIds": agent_ids });
+        assert_eq!(
+            refused(manager_request(&state, "agent_manager.links", body).await),
+            "agent_manager_request_invalid"
+        );
+    }
 
     let links = manager_request(
         &state,
@@ -583,11 +591,11 @@ async fn profiles_of_one_server_share_its_moves() {
         pin_servers(&state, HOME, [&generations[0][..], &generations[1][..]]);
         nest(&state, "remote-a").await;
         assert_eq!(nested(&state, "remote-b").await, shared);
-        // A move by the second profile joins the ID or makes another, and the
-        // first's is left as it was.
-        move_on_server(&state, "remote-b", "other", json!({ "agentId": "lead" }))
-            .await
-            .unwrap();
+        // Showing the move was enough to join the ID. Where they are two
+        // servers, a move there gets its own, and the first's stays as it was.
+        if !shared {
+            nest(&state, "remote-b").await;
+        }
         let servers = state.store.remote_servers().await.unwrap();
         assert_eq!(servers[0].server_id == servers[1].server_id, shared);
         assert!(nested(&state, "remote-a").await);

@@ -72,9 +72,14 @@ export async function chooseAgentManagers(
 	const failures: AgentManagerMoveFailure[] = [];
 	await Promise.all(
 		[...byBackend].map(async ([profileId, ids]) => {
-			const release = releases.get(profileId);
 			try {
-				await choose(profileId, ids, managerChoice, managerHere(profileId));
+				// Released first: the sync would record a refused move again.
+				await choose(
+					profileId,
+					ids,
+					managerChoice,
+					managerHere(profileId),
+				).finally(releases.get(profileId));
 			} catch (error) {
 				const refused = new Set(ids);
 				useStore.setState((state) => ({
@@ -85,7 +90,6 @@ export async function chooseAgentManagers(
 							: agent,
 					),
 				}));
-				release?.(false);
 				failures.push(
 					agentManagerUnsupported(error)
 						? { reason: "backend_outdated", agentIds: ids }
@@ -98,9 +102,7 @@ export async function chooseAgentManagers(
 										: "agent_manager_choice_failed",
 							},
 				);
-				return;
 			}
-			release?.(true);
 		}),
 	);
 	return failures;

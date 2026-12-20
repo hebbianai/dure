@@ -19,7 +19,7 @@ use crate::client_link::{AskPresence, ConsentAsking, PROMPT_WAIT};
 
 /// `remote-b`, another server than `remote-a`'s: the same host name on
 /// another port.
-pub(super) fn second_server() -> Value {
+fn second_server() -> Value {
     let mut profile = remote_profile("remote-b", false);
     profile["transport"]["port"] = json!(2222);
     profile

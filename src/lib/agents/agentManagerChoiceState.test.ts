@@ -235,6 +235,13 @@ describe("chooseAgentManagers", () => {
 		useStore.setState((state) => ({ agents: [...state.agents] }));
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(choiceOf("worker-1")).toEqual({ topLevel: true });
+
+		// So does one of an agent nobody had moved, which no answer undoes.
+		await chooseAgentManagers(["other"], { agentId: "lead" }, async () => {
+			throw new Error("refused");
+		});
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(choiceOf("other")).toBeUndefined();
 		stop();
 	});
 

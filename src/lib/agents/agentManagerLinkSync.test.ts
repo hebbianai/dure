@@ -126,11 +126,15 @@ function answers(
 	f: ReturnType<typeof fixture>,
 	by: Record<string, Record<string, AgentManagerLinkV1> | Error>,
 ) {
-	f.read.mockImplementation(async ({ profileId, serverProfileId }) => {
+	f.read.mockImplementation(async ({ profileId, serverProfileId }, ids) => {
 		const links =
 			by[serverProfileId ? `here: ${serverProfileId}` : profileId] ?? {};
 		if (links instanceof Error) throw links;
-		return { links: new Map(Object.entries(links)), unread: new Set() };
+		const said = new Map<string, AgentManagerLinkV1>(Object.entries(links));
+		for (const id of ids) {
+			said.set(id, { managerChoice: null, ...said.get(id) });
+		}
+		return { links: said, unread: new Set() };
 	});
 }
 
@@ -218,6 +222,36 @@ describe("an Agent of a server under one of this computer's", () => {
 		stop();
 	});
 
+	it("leaves a place this computer's record has no more, also while its server can't be reached", async () => {
+		const [here, there] = agents();
+		const f = fixture([here, { ...there, ...chosen }]);
+		answers(f, {
+			"here: build-box": unreachable(),
+			"build-box": unreachable(),
+		});
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		expect(worker(f)).toEqual(chosen);
+		// This computer's record can be read again, and says nothing of it.
+		answers(f, { "build-box": unreachable() });
+		await f.tick();
+		expect(worker(f)).toEqual({});
+		stop();
+	});
+
+	it("stays where its server has it when its manager is listed by another profile of that server", async () => {
+		const f = fixture([
+			...agents(),
+			chatAgent("lead-there", "build-box-by-address"),
+		]);
+		const there = { managerChoice: { agentId: "lead-there" } };
+		answers(f, { "build-box": { "worker-there": there } });
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		expect(worker(f)).toEqual(there);
+		stop();
+	});
+
 	it("goes where this computer's backend announces it went, and out again", async () => {
 		const f = fixture(agents());
 		answers(f, {});
@@ -277,6 +311,7 @@ describe("an Agent of a server under one of this computer's", () => {
 			[top, false, chosen],
 			[top, true, top],
 		] as const) {
+			const before = f.agent("worker-there")?.managerChoice;
 			const release = holdAgentManagerChoices(
 				["worker-there"],
 				link.managerChoice,
@@ -291,8 +326,18 @@ describe("an Agent of a server under one of this computer's", () => {
 						"here: build-box": { "worker-there": chosen },
 					}),
 				});
-			release(recorded);
-			f.setAgents([...f.deps.readAgents()]);
+			release();
+			if (!recorded) {
+				f.setAgents(
+					f.deps
+						.readAgents()
+						.map((agent) =>
+							agent.id === "worker-there"
+								? { ...agent, managerChoice: before }
+								: agent,
+						),
+				);
+			}
 			await settle();
 			expect(worker(f)).toEqual(then);
 		}
@@ -315,6 +360,7 @@ describe("installAgentManagerLinkSync", () => {
 			["remote-a", ["chat-worker"]],
 			["here: remote-a", ["chat-worker"]],
 		]);
+		expect(f.recorded).toHaveLength(2);
 		expect(f.recorded[0]?.get("worker-1")).toEqual({ runParent: lead });
 
 		// A list change asks only about an Agent it has not answered.
@@ -407,12 +453,37 @@ describe("installAgentManagerLinkSync", () => {
 		await f.announce("local", ["worker-1"]);
 		expect(f.agent("worker-1")?.managerChoice).toEqual({ topLevel: true });
 
-		release(false);
-		await f.announce("local", ["worker-1"]);
+		release();
+		await settle();
 		expect(f.agent("worker-1")?.managerChoice).toEqual({ agentId: "lead" });
 		stop();
 		// A stopped sync holds nothing.
-		holdAgentManagerChoices(["worker-1"], { topLevel: true })(true);
+		holdAgentManagerChoices(["worker-1"], { topLevel: true })();
+	});
+
+	it("drops an answer from before the change that was announced meanwhile, and asks again", async () => {
+		const f = fixture([managedAgentFixture({ id: "worker-1" })]);
+		const said = (managerChoice: AgentManagerLinkV1["managerChoice"]) => ({
+			links: new Map([["worker-1", { managerChoice }]]),
+			unread: new Set<string>(),
+		});
+		let answer: (read: ReturnType<typeof said>) => void = () => undefined;
+		f.read
+			.mockReturnValueOnce(
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+			)
+			.mockResolvedValueOnce(said({ agentId: "lead" }));
+		const stop = installAgentManagerLinkSync(f.deps);
+		await f.announce("local", ["worker-1"]);
+		answer(said({ topLevel: true }));
+		await settle();
+		expect(f.recorded.map((links) => links.get("worker-1"))).toEqual([
+			{ managerChoice: { agentId: "lead" } },
+		]);
+		expect(f.read).toHaveBeenCalledTimes(2);
+		stop();
 	});
 
 	it("retries a failed read on the backstop only, with backoff", async () => {

@@ -4,8 +4,7 @@
 // forest reads the copy. The main window asks each backend once per app
 // session about the Agents it runs, and again about the Agents the backend
 // announces a new choice for, so a choice made from the CLI or while the app
-// was closed reaches the Work view. Nothing here reads names or messages,
-// and an Agent its backend records nothing for stays as it is.
+// was closed reaches the Work view. Nothing here reads names or messages.
 //
 // Which agent of this computer an Agent on a server is under, by a Run it
 // started there (#1799) or a person's choice (#2823), only this computer's
@@ -82,13 +81,12 @@ const defaultDependencies: AgentManagerLinkSyncDependencies = {
 	clearInterval: (timer) => clearInterval(timer),
 };
 
-/** Releases a hold once the backend recorded the move, or refused it. */
-export type AgentManagerChoiceRelease = (recorded: boolean) => void;
-
+/** Holds a move over every answer about these Agents. Its release, once the
+ * backends recorded or refused the move, has them asked what they keep now. */
 type HoldAgentManagerChoices = (
 	agentIds: readonly string[],
 	choice: AgentManagerChoiceV1,
-) => AgentManagerChoiceRelease;
+) => () => void;
 
 /** The installed sync's hold on moves in flight; none in a window that runs
  * no sync. */
@@ -129,7 +127,7 @@ export function installAgentManagerLinkSync(
 	let again = false;
 	let retryAgain = false;
 	/** Each answered Agent's link by answer key, undefined when that backend
-	 * records none. */
+	 * says nothing of it. */
 	const answered = new Map<string, AgentManagerLinkV1 | undefined>();
 	const failed = new Map<string, Failure>();
 	/** The sources a backend predates, until it is another one. */
@@ -137,6 +135,9 @@ export function installAgentManagerLinkSync(
 	/** Each Agent's choice a move from this window waits for, over every
 	 * answer about it until then. */
 	const held = new Map<string, AgentManagerChoiceV1>();
+	/** The answer keys to ask again whose read may still be on its way: what
+	 * that one answers is from before. */
+	const overtaken = new Set<string>();
 
 	const fail = (key: string) => {
 		const attempts = (failed.get(key)?.attempts ?? 0) + 1;
@@ -185,19 +186,16 @@ export function installAgentManagerLinkSync(
 		for (const agent of agents) {
 			const profileId = profiles.get(agent.id);
 			if (!profileId) continue;
-			const own = answerKey({ profileId }, agent.id);
-			const here = answerKey(agentManagerSourceHere(profileId), agent.id);
-			const answer = answered.get(own);
+			const answerOf = (source: AgentManagerSource) =>
+				answered.get(answerKey(source, agent.id));
 			const link =
 				profileId === "local"
-					? answer
+					? answerOf({ profileId })
 					: serverAgentManagerLink(
 							agent,
-							answer,
-							answered.has(here) ? answered.get(here) : "unanswered",
-							(managerId) =>
-								profiles.has(managerId) &&
-								profiles.get(managerId) !== profileId,
+							answerOf({ profileId }),
+							answerOf(agentManagerSourceHere(profileId)),
+							(managerId) => profiles.get(managerId) === "local",
 						);
 			const choice = held.get(agent.id);
 			const current = choice ? withManagerChoice(link ?? {}, choice) : link;
@@ -218,6 +216,7 @@ export function installAgentManagerLinkSync(
 			offset += AGENT_MANAGER_BATCH
 		) {
 			const batch = agentIds.slice(offset, offset + AGENT_MANAGER_BATCH);
+			for (const agentId of batch) overtaken.delete(answerKey(source, agentId));
 			let read: AgentManagerLinksReadV1;
 			try {
 				read = await deps.read(source, batch);
@@ -229,12 +228,12 @@ export function installAgentManagerLinkSync(
 					unsupported.add(sourceKey(source));
 					return;
 				}
-				for (const agentId of batch) fail(answerKey(source, agentId));
-				continue;
+				read = { links: new Map(), unread: new Set(batch) };
 			}
 			if (disposed) return;
 			for (const agentId of batch) {
 				const key = answerKey(source, agentId);
+				if (overtaken.has(key)) continue;
 				if (read.unread.has(agentId)) {
 					fail(key);
 					continue;
@@ -279,8 +278,10 @@ export function installAgentManagerLinkSync(
 			if (!runsOn || (named && !named.has(agent.id))) continue;
 			for (const source of agentManagerSources(runsOn)) {
 				if (by && source.profileId !== by) continue;
-				answered.delete(answerKey(source, agent.id));
-				failed.delete(answerKey(source, agent.id));
+				const key = answerKey(source, agent.id);
+				answered.delete(key);
+				failed.delete(key);
+				overtaken.add(key);
 				if (!named) unsupported.delete(sourceKey(source));
 			}
 		}
@@ -289,10 +290,10 @@ export function installAgentManagerLinkSync(
 
 	const ownHold: HoldAgentManagerChoices = (agentIds, choice) => {
 		for (const agentId of agentIds) held.set(agentId, choice);
-		return (recorded) => {
+		return () => {
 			const ended = agentIds.filter((id) => held.get(id) === choice);
 			for (const agentId of ended) held.delete(agentId);
-			if (recorded) askAgain(ended);
+			askAgain(ended);
 		};
 	};
 	holdChoices = ownHold;
