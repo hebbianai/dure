@@ -36,9 +36,13 @@ SSH 백엔드도 함께 쓴다면 `dure ls --all-backends`로 설정된 모든 �
 에이전트가 자기 Dure 터미널 패널에서 `dure run`을 실행하면 새 Run은 그 에이전트를 부모로 기록합니다. 호출한 에이전트는 자식을 하나씩 폴링하지 않고 한 번에 기다릴 수 있습니다.
 
 ```sh
+dure wait --children next --json                # 새 결과를 기다립니다
+dure wait --children next --after CURSOR --json
+dure wait --children any --json                 # 자식 하나만 정리돼도 됩니다
 dure wait --children all --timeout 900 --json   # 모든 자식이 정리될 때까지
-dure wait --children any --json                 # 첫 자식이 정리될 때까지
 ```
+
+반복해서 기다릴 때는 `next`를 사용하세요. 처음에는 첫 관찰 이후의 새 결과를 기다립니다. 다음부터는 `CURSOR`에 직전 결과의 `observation.cursor`를 넣으면 호출 사이에 나온 결과도 감지합니다. 기록이 크면 로컬 캐시를 사용하므로 같은 Dure 홈에서 이어가세요. 한 번만 기다릴 때는 `any`를 사용하세요. 이미 정리된 자식이 있으면 즉시 반환합니다.
 
 자식은 턴을 마치고 유휴 상태가 되었거나, 입력이나 승인을 기다리거나, 종료되었거나, 시작에 실패하면 정리된 것으로 봅니다. JSON에는 각 자식과 상태가 담기며, 종료 코드 1은 정리된 자식 중 조치가 필요한 것이 있다는 뜻입니다. `dure runs show <agent>`는 Run의 부모를 보여 줍니다. `--no-parent`로 연결 없이 시작하거나, `--parent <agent>`로 같은 백엔드의 다른 에이전트에 연결하세요. 채팅 런타임의 자식은 대화를 통해 추적합니다. 어느 런타임에서든 에이전트 하나가 다음 턴을 마칠 때까지 기다리려면 `dure wait <agent-id>`를 실행하세요.
 

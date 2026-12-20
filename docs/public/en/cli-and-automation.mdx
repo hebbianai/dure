@@ -36,9 +36,13 @@ If you also work on SSH backends, `dure ls --all-backends` lists the sessions on
 When an agent runs `dure run` from its Dure terminal pane, the new Run records that agent as its parent. The calling agent can then wait for all of its children at once instead of polling each one:
 
 ```sh
+dure wait --children next --json                # wait for a new outcome
+dure wait --children next --after CURSOR --json
+dure wait --children any --json                 # one settled child is enough
 dure wait --children all --timeout 900 --json   # every child settles
-dure wait --children any --json                 # the first child settles
 ```
+
+Use `next` in a loop. The first call waits for a new outcome after its initial observation. On each later call, replace `CURSOR` with the previous result’s `observation.cursor` to catch outcomes between calls. Large histories use the local cache, so resume in the same Dure home. Use `any` for a one-time wait. It returns immediately if a child is already settled.
 
 A child settles when it has finished a turn and is idle, needs input or approval, exited, or its launch failed. The JSON lists each child with its state; exit 1 means a settled child needs action. `dure runs show <agent>` shows a Run's parent. Pass `--no-parent` to start an unlinked Run, or `--parent <agent>` to link a Run to another agent on the same backend. Children on the chat runtime are followed through their conversation. To wait for one agent's next finished turn, on either runtime, run `dure wait <agent-id>`.
 
