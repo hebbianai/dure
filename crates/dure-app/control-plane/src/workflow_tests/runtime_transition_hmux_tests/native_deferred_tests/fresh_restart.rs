@@ -405,6 +405,7 @@ async fn runtime_restart_cut_off_during_its_stop_starts_fresh_on_recovery_uses_r
         workspace_move: None,
         requested_at_ms: stable.updated_at_ms + 1,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     crate::agent_runtime_checkout::ensure(&state, &intent.source, &intent.source_authority)
         .await
