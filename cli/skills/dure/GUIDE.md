@@ -579,9 +579,10 @@ The backend protects busy turns and unsubmitted input. A switch does not resend
 failed work or enable automatic switching. When the Agent stopped on a failure, for
 example at a usage limit, the preview and the result say so and print the `dure send`
 that continues its work (`accountSwitch.lastTurnFailure`: `reason` and `continueWith`).
-A Terminal Agent whose account's limit or sign-in stopped its turn is told by its new
-session's first prompt to continue, and the result says so (`continued: true`); send
-the command only if it does not go on. Any other Agent stays idle until you send it.
+An Agent whose account's limit or sign-in stopped its turn is told to continue by its
+new session's first prompt, or in Chat by Dure's next message, and the result says so
+(`continued: true`); send the command only if it does not go on. Any other Agent stays
+idle until you send it.
 Codex in a terminal reports
 only a stop at its sign-in, so after any other failure read it with `dure read`. A busy refusal is `refused`: nothing
 changed, and `error.reasonCode` says why (`agent_working`, `agent_background_work`,

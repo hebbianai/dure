@@ -73,6 +73,15 @@ function turnFailureCause(error) {
 		? {}
 		: { cause: { error: errorClass, message, requiredRuntimeVersion, status } };
 }
+
+/** What a failed turn reports, from the driver's classification of it
+ * (`reason`, `resetsAtMs`, `providerCause`), each bounded: the host's turn
+ * that failed and a turn Claude ran on its own carry the same. */
+export function turnFailurePayload(failure) {
+	const reason = turnFailureReasonToken(failure);
+	return { reason, ...turnFailureReset(failure, reason), ...turnFailureCause(failure) };
+}
+
 const MAX_HISTORY_ITEM_BYTES = 128 * 1024;
 const MAX_HISTORY_PAGE_ITEMS = 64;
 const MAX_HISTORY_PAGE_BYTES = 192 * 1024;
@@ -1379,12 +1388,9 @@ class SharedClaudeSdkHost {
 					record.activeClientMessageId = undefined;
 					// The driver's bounded classification, and Claude's own
 					// cause bounded, so the failure names what went wrong.
-					const reason = turnFailureReasonToken(error);
 					receipt.finalEventSequence = this.#append(record, "turn_failed", {
 						clientMessageId,
-						reason,
-						...turnFailureReset(error, reason),
-						...turnFailureCause(error),
+						...turnFailurePayload(error),
 					}).sequence;
 				}
 			})

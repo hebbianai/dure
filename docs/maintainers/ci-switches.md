@@ -77,4 +77,5 @@ gh workflow enable merge-queue-cleanup.yml --repo hebbianai/dure
 ```
 
 Nothing else depends on it. While it is off, old runs keep their runners until
-they finish; `gh run cancel <run>` ends one by hand.
+they finish; `gh run cancel <run>` ends one by hand. The replaced copies of
+`main`'s caches stay too, until GitHub needs the room.
