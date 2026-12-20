@@ -88,9 +88,11 @@ export function agentRuntimeSettingActions({
 		: undefined;
 	// Where the others are taken from the next turn, a model whose pick
 	// restarts the runtime says so, as one that takes the effort back to Auto.
+	// The selected one is no pick, whatever its catalog now offers.
 	const modelOptions = takesNextTurn
 		? catalogModels.map((option) =>
 				option.unavailableReason !== undefined ||
+				option.value === launch.model ||
 				inPlace(option.value, keptEffort(option.value, launch.effort))
 					? option
 					: restartsAfterTurn

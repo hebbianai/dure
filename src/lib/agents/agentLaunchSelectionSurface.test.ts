@@ -285,6 +285,17 @@ describe("launch selection presentation", () => {
 		).toBe(false);
 	});
 
+	it("says a restart keeps the conversation only where the pane records it, and refuses a malformed flag (#2718)", () => {
+		const recorded = presentationOf(launchView({ conversationId: "thread-1" }));
+		expect(recorded.keepsConversation).toBe(true);
+		const sent = JSON.parse(JSON.stringify(recorded));
+		expect(parseAgentLaunchSelectionPresentation(sent)).toEqual(recorded);
+		expect(
+			parseAgentLaunchSelectionPresentation({ ...sent, keepsConversation: false }),
+		).toBeUndefined();
+		expect(presentationOf(launchView())).not.toHaveProperty("keepsConversation");
+	});
+
 	it("says the owner refuses picks only while it is busy, and refuses a malformed busy state (#2718)", () => {
 		const launch = launchView();
 		const settings = agentRuntimeSettingActions({

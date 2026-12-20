@@ -168,6 +168,7 @@ function useLaunch(): AgentRuntimeLaunchSelectionView {
 		...selection,
 		ownerKey: "fixture-chat",
 		paneId: "agent:fixture-chat",
+		conversationId: "fixture-thread",
 		loaded: true,
 		hydrationError: false,
 		switching: false,

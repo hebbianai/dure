@@ -83,6 +83,10 @@ export interface AgentLaunchSelectionPresentationV1 {
 	/** A turn runs on such a runtime: why Auto and a permission mode, which
 	 * restart it, wait for the turn to end. */
 	readonly restartsAfterTurn?: string;
+	/** The pane records the conversation a restart resumes, so a pick that
+	 * restarts the agent keeps it (#2718). Without it the menus say only that
+	 * the agent restarts. A window that predates it ignores it. */
+	readonly keepsConversation?: true;
 }
 
 /** Where a pick the runtime has not said it runs stands (#2718). */
@@ -224,6 +228,7 @@ export function agentLaunchSelectionPresentation({
 		...(settings.restartsAfterTurn !== undefined
 			? { restartsAfterTurn: settings.restartsAfterTurn }
 			: {}),
+		...(launch.conversationId !== undefined ? { keepsConversation: true } : {}),
 	};
 }
 
@@ -398,7 +403,8 @@ export function parseAgentLaunchSelectionPresentation(
 		!effortOptions ||
 		!permissionOptions ||
 		nextTurn === null ||
-		(value.restartsAfterTurn !== undefined && !text(value.restartsAfterTurn))
+		(value.restartsAfterTurn !== undefined && !text(value.restartsAfterTurn)) ||
+		(value.keepsConversation !== undefined && value.keepsConversation !== true)
 	)
 		return undefined;
 	return {
@@ -425,6 +431,7 @@ export function parseAgentLaunchSelectionPresentation(
 		...(value.restartsAfterTurn !== undefined
 			? { restartsAfterTurn: value.restartsAfterTurn }
 			: {}),
+		...(value.keepsConversation === true ? { keepsConversation: true } : {}),
 	};
 }
 

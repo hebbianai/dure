@@ -222,6 +222,17 @@ describe("shared runtime setting actions", () => {
 			["gpt-5.6-sol", undefined, undefined],
 			["gpt-5.6-luna", undefined, undefined],
 		]);
+		// The selected model is no pick, even where its catalog no longer
+		// offers the effort it runs at.
+		const selected = agentRuntimeSettingActions({
+			provider: "codex",
+			launch: { ...launch, model: "gpt-5.6-luna" },
+			models: codexModelCatalog,
+			observedModel: null,
+			busy: false,
+			takesTurnSettings: true,
+		}).modelOptions.find((option) => option.value === "gpt-5.6-luna");
+		expect(selected).not.toHaveProperty("restarts");
 	});
 
 	it("refuses every pick during a turn of a runtime that takes none in place", async () => {

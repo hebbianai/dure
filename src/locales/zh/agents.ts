@@ -325,6 +325,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.restartsAfterTurn": "会重启代理；请在本回合结束后选择",
 	"agents.runtime.pickAppliesNextTurn": "从下一回合起生效",
 	"agents.runtime.pickRestarts": "会重启代理；对话会继续",
+	"agents.runtime.pickRestartsAgent": "会重启代理",
 	"agents.runtime.optionRestarts": "重启",
 	"agents.runtime.applySettingsNow": "中断并立即应用",
 	"agents.runtime.cancelPendingSettings": "取消待应用的更改",

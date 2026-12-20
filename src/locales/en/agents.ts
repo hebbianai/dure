@@ -324,6 +324,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.runtime.restartsAfterTurn": "Restarts the agent; choose it after this turn",
 	"agents.runtime.pickAppliesNextTurn": "Applies from the next turn",
 	"agents.runtime.pickRestarts": "Restarts the agent; the conversation continues",
+	"agents.runtime.pickRestartsAgent": "Restarts the agent",
 	"agents.runtime.optionRestarts": "Restarts",
 	"agents.runtime.applySettingsNow": "Interrupt and apply now",
 	"agents.runtime.cancelPendingSettings": "Cancel pending changes",

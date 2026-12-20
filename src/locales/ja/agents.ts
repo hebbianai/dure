@@ -325,6 +325,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.restartsAfterTurn": "エージェントを再起動します。このターンが終わってから選んでください",
 	"agents.runtime.pickAppliesNextTurn": "次のターンから適用されます",
 	"agents.runtime.pickRestarts": "エージェントを再起動します。会話はそのまま続きます",
+	"agents.runtime.pickRestartsAgent": "エージェントを再起動します",
 	"agents.runtime.optionRestarts": "再起動",
 	"agents.runtime.applySettingsNow": "中断して今すぐ適用",
 	"agents.runtime.cancelPendingSettings": "保留中の変更をキャンセル",

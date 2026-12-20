@@ -397,11 +397,17 @@ export function AgentLaunchSelectionSurfaceControls({
 		auto(t("agents.quickDispatch.autoEffort"), selection.effort),
 		...effortOptions,
 	];
-	// What a pick does, said in its menu before it is made (#2718).
-	const restarts = t("agents.runtime.pickRestarts");
+	// What a pick does, said in its menu before it is made (#2718): the
+	// conversation continues only where the pane records the one it resumes.
+	const restarts = launch.keepsConversation
+		? t("agents.runtime.pickRestarts")
+		: t("agents.runtime.pickRestartsAgent");
 	const turnSettingEffect = nextTurn
 		? t("agents.runtime.pickAppliesNextTurn")
 		: restarts;
+	// A pick waiting, running or refused says where it stands instead.
+	const effectBeside = (unconfirmed: boolean | undefined) =>
+		unconfirmed ? undefined : turnSettingEffect;
 	// A pick the runtime hasn't said it runs: when it runs, or that it
 	// didn't take, which the pill marks as a selection that doesn't run.
 	const pickNote = nextTurn
@@ -549,7 +555,7 @@ export function AgentLaunchSelectionSurfaceControls({
 								? t("agents.runtime.settingsPending")
 								: catalogStatus
 						}
-						effect={turnSettingEffect}
+						effect={effectBeside(nextTurn?.modelWaiting)}
 						warning={modelQuotaNote ?? pickRefused(nextTurn?.modelWaiting)}
 						waiting={pickWaiting(nextTurn?.modelWaiting)}
 						footer={
@@ -597,7 +603,7 @@ export function AgentLaunchSelectionSurfaceControls({
 								? t("agents.runtime.settingsPending")
 								: catalogStatus
 						}
-						effect={turnSettingEffect}
+						effect={effectBeside(nextTurn?.effortWaiting)}
 						disabled={busy}
 						onSelect={(value) => {
 							void run({ kind: "select", field: "effort", value });

@@ -324,6 +324,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.restartsAfterTurn": "Reinicia el agente; elígelo cuando termine este turno",
 	"agents.runtime.pickAppliesNextTurn": "Se aplica desde el siguiente turno",
 	"agents.runtime.pickRestarts": "Reinicia el agente; la conversación continúa",
+	"agents.runtime.pickRestartsAgent": "Reinicia el agente",
 	"agents.runtime.optionRestarts": "Reinicia",
 	"agents.runtime.applySettingsNow": "Interrumpir y aplicar ahora",
 	"agents.runtime.cancelPendingSettings": "Cancelar cambios pendientes",
