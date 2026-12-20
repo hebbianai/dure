@@ -351,7 +351,7 @@ async fn dropped_announcements_are_answered_with_a_fresh_snapshot() {
 }
 
 /// The Hmux Session generation `binding`'s Chat runtime relays in.
-fn relay_of(binding: &AgentInteractionBindingV1) -> WorkflowSessionGenerationV1 {
+pub(super) fn relay_of(binding: &AgentInteractionBindingV1) -> WorkflowSessionGenerationV1 {
     WorkflowSessionGenerationV1 {
         session_id: "chat-relay".into(),
         workspace_id: "workspace-relay".into(),
@@ -397,7 +397,7 @@ fn chat_runtime_row(binding: &AgentInteractionBindingV1, activity: &str) -> Valu
 }
 
 /// Registers `runtime` as the one Chat runtime of its binding's provider.
-fn host_chat_runtime(state: &mut ServiceState, runtime: HostingChatRuntime) {
+pub(super) fn host_chat_runtime(state: &mut ServiceState, runtime: HostingChatRuntime) {
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
         .register(runtime.binding.provider_id.clone(), Arc::new(runtime))
@@ -501,14 +501,7 @@ async fn a_chat_row_carries_the_background_work_its_provider_reports() {
         recorded_relay: None,
         activity,
     };
-    let reports = |background_work| {
-        ProviderActivity::Reports(Some(
-            crate::hmux_session_inspection::AgentActivityEvidence {
-                background_work,
-                ..Default::default()
-            },
-        ))
-    };
+    let reports = ProviderActivity::background_work;
     for (provider, activity, shown) in [
         (reports(Some(true)), "working", Some(true)),
         (reports(Some(false)), "waiting", Some(false)),

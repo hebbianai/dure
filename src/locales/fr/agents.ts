@@ -701,6 +701,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.confirm": "Redémarrer et déplacer",
 	"agents.projectMove.partial": "La liste des projets est partielle.",
 	"agents.projectMove.failed": "Le déplacement n’a pas pu être préparé.",
+	"agents.projectMove.loginRefused": "{reason} Rien n’a été déplacé.",
 	"agents.projectMove.sourceBusy":
 		"Cette conversation est encore en cours. Déplacez-la une fois terminée ou arrêtée.",
 	"agents.projectMove.unconfirmed":

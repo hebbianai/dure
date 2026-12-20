@@ -9,6 +9,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { t } from "@/lib/i18n";
+import {
+	AgentSessionWindowCommandError,
+	agentSessionWindowCommandRefusal,
+} from "@/lib/workspace/window/agentSessionWindowCommandRefusal";
 
 const f = vi.hoisted(() => ({
 	prepare: vi.fn(),
@@ -160,6 +164,86 @@ it("says a working conversation must finish before it can move", async () => {
 	fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
 	await waitFor(() => expect(f.prepare).toHaveBeenCalledTimes(2));
 	expect(screen.queryByText(t("agents.projectMove.sourceBusy"))).toBeNull();
+	expect(f.apply).not.toHaveBeenCalled();
+});
+
+const kept = (reasonCode: string) =>
+	Object.assign(new Error("agent_runtime_source_retained"), {
+		code: "agent_runtime_source_retained",
+		details: { reasonCode },
+	});
+it.each([
+	[
+		"its own login",
+		kept("managed_provider_credential_stale"),
+		() =>
+			t("agents.projectMove.loginRefused", {
+				reason: t("agents.runtime.keptLogin.stale"),
+			}),
+	],
+	[
+		"its own login, from the Agent's large window",
+		// What the large window rejects with once the refusal crossed.
+		new AgentSessionWindowCommandError(
+			"agent_runtime_source_retained",
+			agentSessionWindowCommandRefusal(
+				kept("codex_app_server_credential_unavailable"),
+			),
+		),
+		() =>
+			t("agents.projectMove.loginRefused", {
+				reason: t("agents.runtime.keptLogin.signedOut"),
+			}),
+	],
+	[
+		"a stop that found it busy",
+		kept("agent_working"),
+		() => t("agents.projectMove.sourceBusy"),
+	],
+])(
+	"says why a move kept the conversation where it was: %s (#2662)",
+	async (_case, refusal, message) => {
+		f.apply.mockRejectedValueOnce(refusal);
+		await preview();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
+		);
+		expect((await screen.findByRole("alert")).textContent).toBe(message());
+		// Nothing moved, so the dialog starts over instead of offering a repair.
+		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+		expect(
+			screen.getByRole("button", { name: t("common.retry") }),
+		).toBeTruthy();
+		expect(f.apply).toHaveBeenCalledOnce();
+	},
+);
+
+it("names the agent's own login when the move is refused before anything stops (#2662)", async () => {
+	f.preview.mockRejectedValueOnce(
+		Object.assign(new Error("provider_credential_profile_unavailable"), {
+			code: "provider_credential_profile_unavailable",
+		}),
+	);
+	render(<AgentProjectMove port={port} />);
+	fireEvent.click(
+		screen.getByRole("button", { name: t("agents.projectMove.title") }),
+	);
+	await screen.findByRole("option", { name: "New" });
+	fireEvent.change(screen.getByRole("combobox"), { target: { value: "new" } });
+	fireEvent.click(
+		screen.getByRole("button", { name: t("agents.projectMove.preview") }),
+	);
+	expect((await screen.findByRole("alert")).textContent).toBe(
+		t("agents.projectMove.loginRefused", {
+			reason: t("agents.runtime.keptLogin.unavailable"),
+		}),
+	);
+	// Once the folder is back, the same preview runs again.
+	fireEvent.click(
+		screen.getByRole("button", { name: t("agents.projectMove.preview") }),
+	);
+	await screen.findByText("/new");
+	expect(f.prepare).toHaveBeenCalledOnce();
 	expect(f.apply).not.toHaveBeenCalled();
 });
 

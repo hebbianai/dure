@@ -1,5 +1,6 @@
 mod stops;
 
+use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
 use super::*;
 use crate::agent_conversation::{AgentProviderCommandFuture, AgentProviderCommands};
 use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
@@ -965,6 +966,104 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 6);
+}
+
+/// Runs `binding`'s provider as a test Chat runtime that answers what it is
+/// doing as `activity` says.
+pub(super) fn run_chat_provider(
+    state: &mut ServiceState,
+    binding: &AgentInteractionBindingV1,
+    activity: ProviderActivity,
+) {
+    host_chat_runtime(
+        state,
+        HostingChatRuntime {
+            session: relay_of(binding),
+            binding: binding.clone(),
+            recorded_relay: None,
+            activity,
+        },
+    );
+}
+
+/// A chat child that finished a turn while background work its provider
+/// started still runs is working, as a terminal child whose Host shows such
+/// work is: its parent hears of the turn once that work ends, though nothing
+/// in the conversation changes then, and only once. A provider that doesn't
+/// answer in time tells nothing, and is asked again after a while (#2723).
+#[tokio::test]
+async fn a_chat_childs_parent_hears_its_turn_once_its_background_work_ends() {
+    let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 1],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let binding = move_child_to_chat(&state, &child.plan.agent_id).await;
+    let session = binding.interaction_session_id.as_str().to_owned();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    run_chat_provider(
+        &mut state,
+        &binding,
+        ProviderActivity::background_work(Some(true)),
+    );
+    let mut chat = ChatConversation {
+        binding: binding.clone(),
+        sequence: 0,
+    };
+    chat.commit(
+        &state,
+        vec![
+            chat.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+            chat.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.message(
+                "answer-1",
+                AgentTimelineMessageRoleV1::Assistant,
+                "Tests run in the background.",
+            ),
+            chat.lifecycle("completed-1", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+    }
+    assert!(prompt_deliverer.requests().is_empty());
+    run_chat_provider(&mut state, &binding, ProviderActivity::Hangs);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert!(prompt_deliverer.requests().is_empty());
+
+    run_chat_provider(
+        &mut state,
+        &binding,
+        ProviderActivity::background_work(Some(false)),
+    );
+    deliveries.minutes_later(1);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let parent = ChildParent::Session(AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    });
+    let id = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &parent,
+        &format!("turn_completed:{session}:completed-1"),
+    );
+    assert_eq!(
+        parent_message(&state, &context, &id).await["common"]["title"],
+        "fix-12 finished a turn"
+    );
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
 /// A chat child whose provider session ended outside a stop is not resting:
