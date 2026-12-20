@@ -97,7 +97,7 @@ export async function appServer(executable, home, port, answerMs, settings = [])
     for (const timer of late) clearTimeout(timer);
   };
   try {
-    await call("initialize", { clientInfo: { name: "dure-check", title: "Dure", version: "1" }, capabilities: { experimentalApi: true } });
+    await call("initialize", { clientInfo: { name: "dure-check", title: "Dure", version: "1" }, capabilities: { experimentalApi: false, requestAttestation: false } });
   } catch (error) {
     await close();
     throw error;
