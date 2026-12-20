@@ -18,6 +18,11 @@ function httpHostname(address: string): string | undefined {
 	}
 }
 
+/** An http(s) address: one a person's own browser can open. */
+export function isWebAddress(address: string): boolean {
+	return httpHostname(address) !== undefined;
+}
+
 /** An http(s) address on the loopback interface of the machine that opens
  * it. The same hosts the native design mode injects its picker into. */
 export function isLoopbackUrl(address: string): boolean {

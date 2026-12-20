@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BrowserElementPicker } from "@/components/panels/browser/BrowserElementPicker";
+import { BrowserMediaNotice } from "@/components/panels/browser/BrowserMediaNotice";
 import { BrowserPageSurface } from "@/components/panels/browser/BrowserPageSurface";
 import { BrowserProfileDialog } from "@/components/panels/browser/BrowserProfileDialog";
 import { useProBrowserPane } from "@/components/panels/browser/useProBrowserPane";
@@ -401,6 +402,10 @@ export function ProBrowserPanel(
 					</ConfirmationButton>
 				</div>
 			)}
+			<BrowserMediaNotice
+				media={pane.view.frame?.capture.media}
+				url={current?.url}
+			/>
 			{pane.session ? (
 				<BrowserPageSurface
 					session={pane.session}
