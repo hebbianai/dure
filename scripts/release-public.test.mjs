@@ -891,6 +891,99 @@ describe("preflight for a commit that landed through the merge queue", () => {
   });
 });
 
+describe("a Beta's source CI is the merge queue's check of each change (#2866)", () => {
+  const queue = (overrides = {}) => ({
+    event: "merge_group",
+    headBranch: `gh-readonly-queue/main/pr-2866-${"b".repeat(40)}`,
+    ...overrides,
+  });
+  const red = { conclusion: "failure" };
+  const [older, oldest] = ["1", "2"].map((digit) => digit.repeat(40));
+  // The commits since v0.2.28, oldest first, as GitHub compares them.
+  const beta = (runsOf, { listed, total } = {}) => {
+    const value = fixture({ remoteVersion: false });
+    value.env.RELEASE_VERIFICATION = "beta";
+    const commits = listed ?? [oldest, older, value.sourceSha];
+    value.change({
+      ciRuns: runsOf(value),
+      routes: {
+        [`repos/hebbianai/dure/compare/v0.2.28...${value.sourceSha}?per_page=100`]: {
+          total_commits: total ?? commits.length,
+          commits: commits.map((sha) => ({ sha })),
+        },
+      },
+    });
+    return { value, result: value.run(script, "preflight") };
+  };
+
+  test("starts while main's own runs are red, once the queue checked every change", () => {
+    const { value, result } = beta((value) => ({
+      [value.sourceSha]: [queue()],
+      [older]: [red, queue()],
+      [oldest]: [red, queue({ jobs: skippedCodeJobs })],
+    }));
+    success(result);
+    expect(writes(value)).toEqual([]);
+  });
+
+  test("refuses a change put on main outside the queue until main's run on it or above it succeeds", () => {
+    const { value, result } = beta((value) => ({ [value.sourceSha]: [queue()], [older]: [red], [oldest]: [queue()] }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      `release_beta_ci_required: ${value.sourceSha} since v0.2.28 (${older.slice(0, 10)}: no successful queue run, no successful run)`,
+    );
+    expect(writes(value)).toEqual([]);
+    // Main's run on that commit, or on one above it, checked everything below.
+    value.change({ ciRuns: { [value.sourceSha]: [queue()], [older]: [{}], [oldest]: [red] } });
+    success(value.run(script, "preflight"));
+    value.change({ ciRuns: { [value.sourceSha]: [{}], [older]: [red], [oldest]: [red] } });
+    success(value.run(script, "preflight"));
+  });
+
+  test("refuses a queue run whose required result failed", () => {
+    const { value, result } = beta((value) => ({
+      [value.sourceSha]: [queue({ jobs: { "Public repository checks": "failure" } })],
+      [older]: [queue()],
+      [oldest]: [queue()],
+    }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`${value.sourceSha.slice(0, 10)}: queue run 1000: Public repository checks failure`);
+  });
+
+  test("needs main's full run when one comparison can't list every commit", () => {
+    const { value, result } = beta((value) => ({ [value.sourceSha]: [red, queue()] }), { total: 101 });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`release_exact_ci_required: ${value.sourceSha}`);
+  });
+
+  test("publishes without waiting for its tag's run; a full version waits for it", () => {
+    const value = fixture();
+    // The release run that selected it, and skipped the full regression.
+    value.change({
+      actualVerification: "skipped",
+      selection: {
+        schemaVersion: 1,
+        runId: "239",
+        sourceRef: "main",
+        workflowSha: value.sourceSha,
+        sourceSha: value.sourceSha,
+        tag: "v0.2.29",
+        verification: "beta",
+      },
+    });
+    success(value.run(script, "stage", "v0.2.29", value.original, value.sourceSha, "beta"));
+    value.change({ ciRuns: { [value.sourceSha]: [red, queue()], [value.tagSha]: [red] } });
+    success(value.run(script, "verify", "v0.2.29"));
+    value.change({ ciRuns: { [value.sourceSha]: [red] } });
+    expect(value.run(script, "verify", "v0.2.29").stderr).toContain(`release_beta_ci_required: ${value.sourceSha}`);
+
+    const full = fixture();
+    success(stage(full));
+    full.change({ ciConclusions: { [full.tagSha]: "failure" } });
+    expect(full.run(script, "verify", "v0.2.29").stderr).toContain(`release_exact_ci_required: ${full.tagSha}`);
+  });
+});
+
 test("freezes default main without a manually copied source SHA", () => {
   const value = fixture({ remoteVersion: false });
   delete value.env.REQUESTED_SOURCE_SHA;

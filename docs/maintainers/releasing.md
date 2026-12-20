@@ -258,14 +258,28 @@ Release again:
 gh workflow run public-repository.yml --repo hebbianai/dure --ref main
 ```
 
+A Beta doesn't wait for main's run of every suite (#2866). It needs the merge
+queue's successful check of each change since the version it follows: the
+queue's run of the commit it put on main, whose plan chose the checks of that
+change, with the long tests of sensitive ground among them, and whose `Public
+repository checks` succeeded. A commit with the evidence above covers itself and
+everything below it, so a change put on main outside the queue needs main's run
+on it or on a later commit. When more than 100 commits separate the two versions,
+the source needs that evidence as a `full` version does. Otherwise the source job
+refuses with `release_beta_ci_required` and names each change it found
+unchecked. A Beta's tag commit differs from its source only in the version
+files, which the release proves byte for byte, so its publication doesn't wait
+for the tag's own run. Main's runs and the tag's run still decide whether a
+version reaches Stable.
+
 `verification` names what a version passes before publication (#2865):
 
 - `beta` is the short check, the rule for every Beta version, whatever its
-  number. It needs no authorization of its own. It skips only the full
-  regression, and the public notes say so and that the full regression comes
-  before a version reaches Stable. Source CI, normal admission, Apple signing
-  and notarization, the updater signature, artifact integrity, packaged
-  acceptance and cleanup all still apply.
+  number. It needs no authorization of its own. It skips the full regression and
+  takes its source CI from the merge queue, as above, and the public notes say
+  that the full regression comes before a version reaches Stable. Source CI,
+  normal admission, Apple signing and notarization, the updater signature,
+  artifact integrity, packaged acceptance and cleanup all still apply.
 - `full`, the default, adds the full regression, remote `pnpm verify:release`.
   A version needs it before it reaches Stable.
 
