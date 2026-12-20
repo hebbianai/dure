@@ -9,6 +9,10 @@ import {
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import type { HmuxAgentRuntimeState, HmuxSessionSummary } from "@/lib/ipc";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
+import type {
+	AgentHostAsk,
+	BackendHostReads,
+} from "@/lib/agents/agentHostBuildRead";
 import { isNewerVersion } from "@/lib/updates/version";
 import type { Agent } from "@/types";
 
@@ -172,6 +176,88 @@ export function olderLocalAgent(
 		fromVersion,
 		toVersion: installedVersion,
 	};
+}
+
+/** The session Update agents asks `agent`'s backend about, with that
+ * backend's profile: a terminal agent on this computer that the backend can
+ * restart. */
+export function agentHostAsk(
+	agent: Agent,
+	project: AgentRuntimeProjectionProjectV1 | undefined,
+): { profileId: string; ask: AgentHostAsk } | undefined {
+	const binding = agent.runtimeBinding;
+	if (
+		binding?.runtime !== "hmux_managed_v1" ||
+		binding.source !== "local" ||
+		binding.sessionId !== agent.sessionId ||
+		agent.interactionProfile !== undefined
+	) {
+		return undefined;
+	}
+	const route = agentRuntimeTransitionRoute(agent, project);
+	return route
+		? {
+				profileId: route.backendProfileId,
+				ask: {
+					agentId: agent.id,
+					sessionId: binding.sessionId,
+					workspaceId: binding.workspaceId,
+				},
+			}
+		: undefined;
+}
+
+/** `agent`'s update, when the backend that owns it last listed its session
+ * (`reads`) with a live Host on an older release than the one that backend
+ * starts Hosts on (`releases`, by backend profile). A read about another
+ * session than the agent's now says nothing of it. */
+export function olderAgent(
+	agent: Agent,
+	project: AgentRuntimeProjectionProjectV1 | undefined,
+	reads: Readonly<Record<string, BackendHostReads>>,
+	releases: Readonly<Record<string, string>>,
+): AgentUpdateCandidate | undefined {
+	const owner = agentHostAsk(agent, project);
+	if (!owner) return undefined;
+	const toVersion = releases[owner.profileId];
+	const read = reads[owner.profileId]?.agents[agent.id];
+	if (
+		toVersion === undefined ||
+		read === undefined ||
+		read.sessionId !== owner.ask.sessionId ||
+		read.workspaceId !== owner.ask.workspaceId ||
+		read.build.kind !== "running" ||
+		!isNewerVersion(toVersion, read.build.release)
+	) {
+		return undefined;
+	}
+	return {
+		agentId: agent.id,
+		sessionId: owner.ask.sessionId,
+		name: agent.name.trim() || agent.id,
+		fromVersion: read.build.release,
+		toVersion,
+	};
+}
+
+/** The agents `olderAgent` counts, by name. */
+export function olderAgents(
+	agents: readonly Agent[],
+	projects: readonly AgentRuntimeProjectionProjectV1[],
+	reads: Readonly<Record<string, BackendHostReads>>,
+	releases: Readonly<Record<string, string>>,
+): AgentUpdateCandidate[] {
+	return agents
+		.flatMap((agent) => {
+			const candidate = olderAgent(
+				agent,
+				projects.find((project) => project.id === agent.projectId),
+				reads,
+				releases,
+			);
+			return candidate ? [candidate] : [];
+		})
+		.sort((left, right) => left.name.localeCompare(right.name));
 }
 
 function waiting(reason: AgentUpdateWaitReason): AgentUpdateRowState {
