@@ -4,31 +4,25 @@ import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
 
 /** A backend's code for a home without room for Claude's chat runtime. */
 const RUNTIME_NO_ROOM = "claude_conversation_runtime_no_room";
-const ROOM_NUMBERS = /needs (\d{1,6}) MB in this host's home, and (\d{1,6}) MB is free/;
-const CHANGED_FOLDER = /Delete the folder (\/.+) on this host and start the chat again/;
 
-/** What a person reads for a backend's code whose detail is one English line,
- *  written by claude-runtime-provision.mjs: its sentence with the facts from
- *  that line, or null where the line says it in other words. */
-const RUNTIME_SENTENCES: ReadonlyMap<string, (detail: string, host: string | null) => string | null> = new Map([
+/** The sentences for a backend's codes whose detail is one English line,
+ *  written by claude-runtime-provision.mjs, and the facts to take from it. */
+const RUNTIME_SENTENCES: ReadonlyMap<string, { facts: RegExp; here: string; there: string }> = new Map([
 	[
 		RUNTIME_NO_ROOM,
-		(detail, host) => {
-			const [, needed, free] = ROOM_NUMBERS.exec(detail) ?? [];
-			if (needed === undefined || free === undefined) return null;
-			return host === null
-				? t("agents.quickDispatch.claudeRoomHere", { needed, free })
-				: t("agents.quickDispatch.claudeRoom", { needed, free, host });
+		{
+			facts: /needs (?<needed>\d{1,6}) MB in this host's home, and (?<free>\d{1,6}) MB is free/,
+			here: "agents.quickDispatch.claudeRoomHere",
+			there: "agents.quickDispatch.claudeRoom",
 		},
 	],
 	[
 		"claude_conversation_runtime_changed",
-		(detail, host) => {
-			const folder = CHANGED_FOLDER.exec(detail)?.[1];
-			if (folder === undefined) return null;
-			return host === null
-				? t("agents.quickDispatch.claudeChangedHere", { folder })
-				: t("agents.quickDispatch.claudeChanged", { folder, host });
+		{
+			// Always a path with slashes: a backend runs only on Unix.
+			facts: /Delete the folder (?<folder>\/.+) on this host and start the chat again/,
+			here: "agents.quickDispatch.claudeChangedHere",
+			there: "agents.quickDispatch.claudeChanged",
 		},
 	],
 ]);
@@ -103,5 +97,7 @@ export function quickDispatchFailureMessage(cause: unknown, hostName: string | n
 	const sentence = RUNTIME_SENTENCES.get(code);
 	const detail = (cause as { details?: { detail?: unknown } }).details?.detail;
 	if (sentence === undefined || typeof detail !== "string") return message;
-	return sentence(detail, hostName) ?? detail;
+	const facts = sentence.facts.exec(detail)?.groups;
+	if (facts === undefined) return detail;
+	return hostName === null ? t(sentence.here, facts) : t(sentence.there, { ...facts, host: hostName });
 }
