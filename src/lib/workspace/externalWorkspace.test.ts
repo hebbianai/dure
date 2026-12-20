@@ -45,7 +45,6 @@ function fixture(overrides: Partial<ExternalWorkspaceDependencies> = {}) {
 		state: () => ({
 			agents: [localAgent],
 			projects: [localProject],
-			detected: {},
 			spaces: [{ id: "space-1" }],
 			sessionCwd: {},
 			uiPrefs: preferences,
@@ -224,45 +223,6 @@ describe("external workspace action", () => {
 		expect(base.open).toHaveBeenCalledWith("/repo", "finder");
 		expect(base.openFile).not.toHaveBeenCalled();
 		expect(receipt.kind).toBe("project");
-	});
-
-	it("opens the exact detected Git worktree containing a local file pane", async () => {
-		const base = fixture();
-		const path = "/repo/.worktrees/review/src/main.ts";
-		const panel = {
-			id: `file:local::${path}`,
-			api: { component: "fileviewer", getParameters: () => ({}) },
-			params: { path, source: "local" },
-		};
-		const dockview = { getPanel: () => panel };
-		const dependencies: ExternalWorkspaceDependencies = {
-			...base.dependencies,
-			dockview: () => dockview,
-			state: () => ({
-				...base.dependencies.state(),
-				detected: {
-					[localProject.id]: [
-						{
-							path: "/repo/.worktrees/review",
-							branch: "agent/review",
-							isMain: false,
-							claudeSessions: 0,
-							codexSessions: 0,
-						},
-					],
-				},
-			}),
-		};
-
-		await openExternalWorkspaceForPane(
-			{ spaceId: "space-1", panelId: panel.id, targetId: "cursor" },
-			dependencies,
-		);
-
-		expect(base.open).toHaveBeenCalledWith(
-			"/repo/.worktrees/review",
-			"cursor",
-		);
 	});
 
 	it("opens a standalone local file itself instead of guessing a workspace", async () => {

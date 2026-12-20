@@ -87,8 +87,6 @@ export const sessions: Record<string, string> = {
 	"sessions.launch.recoveryRefused": "安全な復旧が拒否されたため、新しいペインは作成されませんでした。元のセッションは変更されていません。最近のセッションを更新して再試行するか、セッション復旧で診断情報を確認してください。理由: {reason}",
 	"sessions.list.searchEmpty": "作業セッションの検索結果はありません",
 	"sessions.list.searchPlaceholder": "セッション名・ID・フォルダを検索",
-	"sessions.list.showAll": "すべて表示",
-	"sessions.list.truncated": "上位 {shown} 件を表示 ・検索で絞り込んでください（全 {total} 件）",
 	"sessions.placement.desktopNewPane": "{desktop} · 新しいペイン",
 	"sessions.placement.opensIn": "開く場所",
 	"sessions.placement.thisDesktop": "このデスクトップ",

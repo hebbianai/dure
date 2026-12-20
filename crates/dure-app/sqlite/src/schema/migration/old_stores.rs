@@ -3,12 +3,20 @@
 //! the migration runs them on the oldest store, with the rows that
 //! `store-rows.sql` writes after each step.
 //!
+//! A step that checks whether a table has a column runs one way or the
+//! other, and stores reach it both ways: one that took the step under
+//! another number, such as a development store, already has the column.
+//! So for each such check this also opens a store the check finds
+//! otherwise, without the column it found or with the one it didn't, added
+//! as the step adds it, and fails when some check never found it both ways.
+//!
 //! A store a new install of an older build made came from that build's
 //! `CURRENT_SCHEMA_STATEMENTS` instead. Since `shape.rs` that is what the
 //! steps make, and the stores of 83, 84 and 86 were found the same, but older
 //! ones may order columns otherwise (see `completion_result` in the
 //! migration tests). This builds none of those.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -18,7 +26,7 @@ use sqlx::{AssertSqlSafe, Connection, Row, SqliteConnection};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use super::steps::{self, Ran};
+use super::steps::{self, Check, Ran};
 use crate::SqliteDomainStore;
 use crate::schema::execute_statements;
 
@@ -201,13 +209,23 @@ async fn tables_at(path: &Path) -> Tables {
     tables
 }
 
-/// What is wrong with the store at `path`, which the builder left at
-/// `version`, once this build opened it.
-async fn opened(rows: &Rows, path: &Path, version: u32) -> Vec<String> {
+/// What a store said when this build opened it: what is wrong with it, and
+/// what each check for a column found, by the version its step starts from.
+type Said = (Vec<String>, Vec<(u32, Check)>);
+
+/// What the store at `path`, which the builder left at `version`, says when
+/// this build opens it.
+async fn opened(rows: &Rows, path: &Path, version: u32) -> Said {
     let mut before = tables_at(path).await;
-    let store = match SqliteDomainStore::open(path).await {
+    let (store, heard) = steps::listen(SqliteDomainStore::open(path)).await;
+    let checks = heard
+        .steps
+        .into_iter()
+        .flat_map(|step| step.checks.into_iter().map(move |check| (step.from, check)))
+        .collect();
+    let store = match store {
         Ok(store) => store,
-        Err(error) => return vec![format!("this build doesn't open it: {error}")],
+        Err(error) => return (vec![format!("this build doesn't open it: {error}")], checks),
     };
     let mut connection = store.pool.acquire().await.unwrap();
     let mut after = tables(&mut connection).await;
@@ -233,7 +251,104 @@ async fn opened(rows: &Rows, path: &Path, version: u32) -> Vec<String> {
     }
     drop(connection);
     store.close().await;
-    wrong
+    (wrong, checks)
+}
+
+/// A store before a step that the step's check for a column finds otherwise.
+struct Otherwise {
+    /// How to name it: `with` or `without` the column.
+    name: String,
+    /// What makes it: SQL that takes away the column the check found, or
+    /// adds the one it didn't as the step adds it.
+    sql: String,
+}
+
+fn otherwise(step: &Ran, check: &Check) -> Result<Otherwise, String> {
+    let column = format!("{}.{}", check.table, check.column);
+    if check.present {
+        return Ok(Otherwise {
+            name: format!("without {column}"),
+            sql: format!("ALTER TABLE {} DROP COLUMN {}", check.table, check.column),
+        });
+    }
+    let name = format!("with {column}");
+    let adds = step
+        .statements
+        .iter()
+        .find(|statement| adds_column(statement, &check.table, &check.column))
+        .ok_or_else(|| format!("the store {name} can't be made: the step adds no such column"))?;
+    let sql = adds.to_string();
+    Ok(Otherwise { name, sql })
+}
+
+/// Whether `statement` is `ALTER TABLE table ADD [COLUMN] column …`.
+fn adds_column(statement: &str, table: &str, column: &str) -> bool {
+    let words: Vec<String> = statement
+        .split_whitespace()
+        .map(|word| word.trim_matches('"').to_lowercase())
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let (table, column) = (table.to_lowercase(), column.to_lowercase());
+    match words.as_slice() {
+        ["alter", "table", named, "add", "column", added, ..]
+        | ["alter", "table", named, "add", added, ..] => *named == table && *added == column,
+        _ => false,
+    }
+}
+
+/// What `opened` says of the store at `path`, made first to be `otherwise`.
+async fn opened_otherwise(rows: &Rows, path: &Path, version: u32, otherwise: Otherwise) -> Said {
+    let Otherwise { name, sql } = otherwise;
+    if let Err(error) = alter(path, &sql).await {
+        return (
+            vec![format!("the store {name} can't be made: {error}")],
+            Vec::new(),
+        );
+    }
+    let (wrong, checks) = opened(rows, path, version).await;
+    let wrong = wrong
+        .into_iter()
+        .map(|wrong| format!("{wrong}, in the store {name}"));
+    (wrong.collect(), checks)
+}
+
+/// Each check for a column that the stores opened heard one way only, by
+/// the version its step starts from: a branch no store took.
+fn untaken(heard: &BTreeSet<(u32, Check)>) -> Vec<(u32, Vec<String>)> {
+    let one_way = |(from, check): &&(u32, Check)| {
+        let other = Check {
+            present: !check.present,
+            ..check.clone()
+        };
+        !heard.contains(&(*from, other))
+    };
+    let said = |(from, check): &(u32, Check)| {
+        let (missing, there) = match check.present {
+            true => ("missing", "there"),
+            false => ("there", "missing"),
+        };
+        let wrong = format!(
+            "step {from} -> {} checks for {}.{} and never found it {missing}, only {there}",
+            from + 1,
+            check.table,
+            check.column
+        );
+        (*from, vec![wrong])
+    };
+    heard.iter().filter(one_way).map(said).collect()
+}
+
+/// Runs `sql` on the store at `path`.
+async fn alter(path: &Path, sql: &str) -> Result<(), String> {
+    let text = |error: sqlx::Error| error.to_string();
+    let mut connection = SqliteConnection::connect_with(&options(path))
+        .await
+        .map_err(text)?;
+    sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
+        .execute(&mut connection)
+        .await
+        .map_err(text)?;
+    connection.close().await.map_err(text)
 }
 
 /// The store at the newest version, as `steps` make it with `rows`.
@@ -254,27 +369,53 @@ async fn every_older_store_opens_with_its_rows_as_they_were() {
     // Each store opens alone, so a few open at once.
     let turns = Arc::new(Semaphore::new(4));
     let mut opens = JoinSet::new();
-    let mut found = Vec::new();
+    let mut wrong = Vec::new();
     for step in &steps {
         let version = builder.version;
-        // The copy, and the backup that opening it makes, go with this.
-        let copied = tempfile::tempdir().unwrap();
-        builder.copy(&copied.path().join("domain.sqlite")).await;
-        let (sample, turn) = (rows.clone(), turns.clone().acquire_owned().await.unwrap());
-        opens.spawn(async move {
-            let wrong = opened(&sample, &copied.path().join("domain.sqlite"), version).await;
-            drop((turn, copied));
-            (version, wrong)
-        });
+        // The store as built, and for each check the step makes for a
+        // column, one the check finds otherwise.
+        let mut stores = vec![None];
+        for check in &step.checks {
+            match otherwise(step, check) {
+                Ok(other) => stores.push(Some(other)),
+                Err(error) => wrong.push((version, vec![error])),
+            }
+        }
+        for other in stores {
+            // The copy, and the backup that opening it makes, go with this.
+            let copied = tempfile::tempdir().unwrap();
+            builder.copy(&copied.path().join("domain.sqlite")).await;
+            let (sample, turn) = (rows.clone(), turns.clone().acquire_owned().await.unwrap());
+            opens.spawn(async move {
+                let path = copied.path().join("domain.sqlite");
+                let said = match other {
+                    None => opened(&sample, &path, version).await,
+                    Some(other) => opened_otherwise(&sample, &path, version, other).await,
+                };
+                drop((turn, copied));
+                (version, said)
+            });
+        }
         if let Err(error) = builder.take(&rows, step).await {
-            found.push((step.to, vec![format!("the store can't be made: {error}")]));
+            wrong.push((step.to, vec![format!("the store can't be made: {error}")]));
             break;
         }
     }
-    found.extend(opens.join_all().await);
-    let opened = found.len();
-    store_rows::assert_none_wrong(found);
-    assert_eq!(opened, steps.len(), "a store at every older version opened");
+    let mut heard = BTreeSet::new();
+    let mut opened = 0;
+    for (version, (said, checks)) in opens.join_all().await {
+        wrong.push((version, said));
+        heard.extend(checks);
+        opened += 1;
+    }
+    // Each check for a column chose between two ways for its step to go.
+    wrong.extend(untaken(&heard));
+    store_rows::assert_none_wrong(wrong);
+    let stores = steps
+        .iter()
+        .map(|step| 1 + step.checks.len())
+        .sum::<usize>();
+    assert_eq!(opened, stores, "a store at every older version opened");
 }
 
 #[tokio::test]
@@ -306,6 +447,7 @@ async fn a_step_the_rows_cant_pass_is_refused_for_that_reason() {
         statements: vec![statement],
         rebuilds: false,
         after: last.after.clone(),
+        checks: Vec::new(),
     };
     let (sampled, unsampled) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let rows = Rows::read();
@@ -335,6 +477,42 @@ async fn a_step_the_rows_cant_pass_is_refused_for_that_reason() {
             .await
             .unwrap();
     }
+}
+
+#[test]
+fn a_step_adds_a_column_by_its_whole_name() {
+    let adds = |statement| adds_column(statement, "runs", "state");
+    assert!(adds("ALTER TABLE runs ADD COLUMN state TEXT"));
+    assert!(adds(
+        "alter table \"runs\"\n  add \"state\" TEXT NOT NULL DEFAULT 'new'"
+    ));
+    assert!(!adds("ALTER TABLE runs ADD COLUMN state_at INTEGER"));
+    assert!(!adds("ALTER TABLE runs_old ADD COLUMN state TEXT"));
+    assert!(!adds("CREATE TABLE runs (state TEXT)"));
+}
+
+#[test]
+fn a_check_heard_one_way_only_is_a_branch_no_store_took() {
+    let check = |column: &str, present| Check {
+        table: "runs".into(),
+        column: column.into(),
+        present,
+    };
+    let heard = BTreeSet::from([
+        (20, check("state", true)),
+        (20, check("state", false)),
+        (31, check("kind", false)),
+    ]);
+    assert_eq!(
+        untaken(&heard),
+        [(
+            31,
+            vec![
+                "step 31 -> 32 checks for runs.kind and never found it there, only missing"
+                    .to_string()
+            ]
+        )]
+    );
 }
 
 #[tokio::test]

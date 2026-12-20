@@ -279,7 +279,6 @@ export async function inspectHmuxSessionConversion(
 				preferredName: requestedAgentName || sourceSessionName,
 				terminalEnvironment: { ...(agent?.terminalEnv ?? {}) },
 				projects: state.projects,
-				detected: state.detected,
 				agents: state.agents,
 			});
 			if (resolved.panelId !== panelId) {

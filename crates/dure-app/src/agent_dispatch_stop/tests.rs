@@ -420,6 +420,7 @@ fn preview_rejects_a_plan_older_than_its_runtime_fence() {
         workspace_move: None,
         requested_at_ms: 21,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     })
     .unwrap();
 

@@ -241,6 +241,7 @@ async fn start_native_runtime_transition(
             workspace_move: None,
             requested_at_ms,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -576,6 +577,7 @@ async fn native_rehost_rejects_unmanaged_structured_transitioning_and_closed_sta
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -688,6 +690,7 @@ async fn native_resume_publishes_a_ready_target_without_retiring_repair_authorit
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -2111,6 +2114,7 @@ async fn native_rehost_adopts_a_verified_orphan_only_after_exact_source_stop() {
             workspace_move: None,
             requested_at_ms: 40,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -2664,6 +2668,7 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -2950,6 +2955,7 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
             workspace_move: None,
             requested_at_ms: repair_requested_at.saturating_add(1),
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -3723,6 +3729,7 @@ async fn native_resume_supersedes_an_admitted_native_transition() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -3917,6 +3924,7 @@ async fn admitted_native_stop_retains_source_when_hmux_already_replaced_it() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4061,6 +4069,7 @@ async fn account_switch_self_heals_repair_required_writer_conflict_from_managed_
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4273,6 +4282,7 @@ async fn admitted_native_transition_handles_old_host_without_managed_replacement
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4505,6 +4515,7 @@ async fn admitted_native_transition_fails_closed_on_mismatched_managed_replaceme
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4686,6 +4697,7 @@ async fn admitted_native_transition_refuses_empty_observed_environment_for_crede
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4879,6 +4891,7 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -5356,6 +5369,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
             workspace_move: None,
             requested_at_ms: 40,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -5583,6 +5597,7 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -5828,6 +5843,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -5973,6 +5989,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
             workspace_move: None,
             requested_at_ms: 30,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();

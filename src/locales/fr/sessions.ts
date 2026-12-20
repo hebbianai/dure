@@ -87,8 +87,6 @@ export const sessions: Record<string, string> = {
 	"sessions.launch.recoveryRefused": "La récupération sûre a été refusée ; aucun nouveau volet n’a donc été créé. La session d’origine reste inchangée. Actualisez les sessions récentes et réessayez, ou consultez les diagnostics dans Récupération de session. Motif : {reason}",
 	"sessions.list.searchEmpty": "Aucune session de travail ne correspond à la recherche",
 	"sessions.list.searchPlaceholder": "Rechercher par nom, ID ou dossier de session",
-	"sessions.list.showAll": "Tout afficher",
-	"sessions.list.truncated": "Affichage des {shown} premières · affinez avec la recherche ({total} au total).",
 	"sessions.placement.desktopNewPane": "{desktop} · nouveau volet",
 	"sessions.placement.opensIn": "S’ouvre dans",
 	"sessions.placement.thisDesktop": "Ce bureau",

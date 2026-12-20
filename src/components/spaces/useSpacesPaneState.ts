@@ -1,7 +1,7 @@
 // SpacesPane store wiring: subscriptions project the existing authorities;
 // stable accessors read current state when a handler runs.
 import { useCallback, useMemo } from "react";
-import { adoptAgent } from "@/lib/agents/agentRegistration";
+import { withListedRepositories } from "@/lib/spaces/spaceRepositoryGroups";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { selectUnopenedAgents } from "@/lib/workspace/layout/agentPaneLocations";
@@ -22,14 +22,20 @@ export function useIsActiveDesktop(desktopId: string): boolean {
   return useStore((state) => state.activeDesktopId === desktopId);
 }
 
-/** A repository heading's pin: whether its project is pinned, and the toggle.
- *  A boolean subscription per heading, so pinning re-renders that heading
- *  and the pinned band, not every heading. */
-export function useProjectPin(projectId: string | undefined) {
+/** A repository heading's pin: whether a copy of it is pinned, and the toggle,
+ *  which takes every copy along, so removing one leaves the rest pinned. A
+ *  boolean subscription per heading, so pinning re-renders that heading and
+ *  the pinned band, not every heading. */
+export function useRepositoryPin(copies: readonly { readonly id: string }[]) {
   const pinned = useStore((state) =>
-    projectId ? state.pinnedProjects.includes(projectId) : false,
+    copies.some(({ id }) => state.pinnedProjects.includes(id)),
   );
-  const togglePin = useStore((state) => state.toggleProjectPin);
+  const togglePin = () => {
+    const { pinnedProjects, toggleProjectPin } = useStore.getState();
+    for (const { id } of copies) {
+      if (pinnedProjects.includes(id) === pinned) toggleProjectPin(id);
+    }
+  };
   return { pinned, togglePin };
 }
 
@@ -83,7 +89,6 @@ export function useSpacesPaneState() {
   const desktops = useStore((state) => state.desktops);
   const projects = useStore((state) => state.projects);
   const pinnedPanes = useStore((state) => state.pinnedPanes);
-  const detected = useStore((state) => state.detected);
   const activeDesktopId = useStore((state) => state.activeDesktopId);
   // The focused pane's row key — a folded repository still shows that row,
   // so the selection order (useSpacesGroups) must know it.
@@ -94,9 +99,13 @@ export function useSpacesPaneState() {
   // One projection contract owns every Spaces view choice. Later grouping,
   // ordering, field, and filter facets extend this object rather than adding
   // parallel top-level preferences.
-  const spacesViewOptions = useStore(
+  const saved = useStore(
     (state) =>
       state.uiPrefs?.spacesViewOptions ?? DEFAULT_UI_PREFS.spacesViewOptions,
+  );
+  const spacesViewOptions = useMemo(
+    () => withListedRepositories(saved, projects),
+    [saved, projects],
   );
   const setUiPrefs = useStore((state) => state.setUiPrefs);
   const setSpacesViewOptions = useCallback(
@@ -110,14 +119,12 @@ export function useSpacesPaneState() {
     desktops,
     projects,
     pinnedPanes,
-    detected,
     activeDesktopId,
     focusedRowKey,
     setActiveDesktop,
     sshHosts,
     readActiveDesktopId,
     readAgents,
-    adoptAgent,
   };
 }
 

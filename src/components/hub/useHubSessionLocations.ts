@@ -31,7 +31,9 @@ import type { SessionLocation } from "@/lib/hub/gitStatusBridge";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { useStore } from "@/store";
 
-export function useHubSessionLocations(): RefObject<Map<string, SessionLocation>> {
+export type HubSessionLocations = RefObject<ReadonlyMap<string, SessionLocation>>;
+
+export function useHubSessionLocations(): HubSessionLocations {
 	const agents = useStore((state) => state.agents);
 	const spaces = useSpaces();
 

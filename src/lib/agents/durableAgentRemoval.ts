@@ -3,6 +3,7 @@ import {
 	persistedSlice,
 } from "@/lib/persistence/persistedAppState";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
+import { withListedRepositories } from "@/lib/spaces/spaceRepositoryGroups";
 import { sshHostCredentialClaim } from "@/lib/ssh/sshCredentialClaim";
 import { withSshCredentialLifecycle } from "@/lib/ssh/sshCredentialLifecycleCoordinator";
 import { retireSshCredentialClaims } from "@/lib/ssh/sshCredentialRegistry";
@@ -109,7 +110,6 @@ interface DurableProjectionRemovalResult {
 	readonly applied: boolean;
 	readonly affectedSpaceIds: readonly string[];
 	readonly agentIds: readonly string[];
-	readonly projectIds: readonly string[];
 	readonly sessionIds: readonly string[];
 	readonly retiredCredentialClaims: readonly SshCredentialClaimV1[];
 }
@@ -195,7 +195,6 @@ async function projectDurableRemovalResult(
 			: {};
 	const additionalDepartures = {
 		agentIds: new Set(result.agentIds),
-		projectIds: new Set(result.projectIds),
 		sessionIds: new Set(result.sessionIds),
 	};
 	await recoverCurrentDurableStoreProjection(options, additionalDepartures);
@@ -234,7 +233,6 @@ async function removeAgentProjectionDurablyUnlocked(
 				applied: false,
 				affectedSpaceIds,
 				agentIds: [],
-				projectIds: [],
 				sessionIds: [],
 				retiredCredentialClaims: [],
 			});
@@ -301,6 +299,9 @@ async function removeAgentProjectionDurablyUnlocked(
 			const removedProjectIds = new Set(
 				removedProjects.map((project) => project.id),
 			);
+			const projects = state.projects.filter(
+				(project) => !removedProjectIds.has(project.id),
+			);
 			const preservedProjectIds = new Set(
 				state.projects
 					.filter(
@@ -330,9 +331,6 @@ async function removeAgentProjectionDurablyUnlocked(
 			const removedOrAbsentAgentIds = request.agents
 				.filter((target) => !preservedAgentIds.has(target.agentId))
 				.map((target) => target.agentId);
-			const removedOrAbsentProjectIds = (request.projects ?? [])
-				.filter((target) => !preservedProjectIds.has(target.projectId))
-				.map((target) => target.projectId);
 			const panes: RemovablePane[] = (request.panes ?? []).flatMap((pane) =>
 					pane.ownerHostId && preservedHostIds.has(pane.ownerHostId)
 						? []
@@ -378,9 +376,15 @@ async function removeAgentProjectionDurablyUnlocked(
 						agents: state.agents.filter(
 							(agent) => !removedAgentIds.has(agent.id),
 						),
-						projects: state.projects.filter(
-							(project) => !removedProjectIds.has(project.id),
-						),
+						projects,
+						uiPrefs: {
+							...state.uiPrefs,
+							spacesViewOptions: withListedRepositories(
+								state.uiPrefs.spacesViewOptions,
+								state.projects,
+								projects,
+							),
+						},
 						pinnedProjects: state.pinnedProjects.filter(
 							(projectId) => !removedProjectIds.has(projectId),
 						),
@@ -413,7 +417,6 @@ async function removeAgentProjectionDurablyUnlocked(
 					applied: true,
 					affectedSpaceIds,
 					agentIds: removedOrAbsentAgentIds,
-					projectIds: removedOrAbsentProjectIds,
 					sessionIds,
 					retiredCredentialClaims,
 				},

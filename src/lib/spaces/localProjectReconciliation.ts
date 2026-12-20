@@ -2,15 +2,15 @@ import { normalizeSlashPath } from "@/lib/files/paths";
 import {
 	inspectLocalProjectIdentity,
 	type LocalProjectIdentity,
+	withRepositoryKey,
 } from "@/lib/spaces/projectAdd";
 import { useStore } from "@/store";
-import type { Agent, DetectedWorktree, Project } from "@/types";
+import type { Agent, Project } from "@/types";
 
 interface LocalProjectState {
 	projects: readonly Project[];
 	agents: readonly Agent[];
 	pinnedProjects: readonly string[];
-	detected: Readonly<Record<string, DetectedWorktree[]>>;
 }
 
 export interface LocalProjectReconciliation extends LocalProjectState {
@@ -18,9 +18,9 @@ export interface LocalProjectReconciliation extends LocalProjectState {
 }
 
 /** Merge persisted checkout-shaped Projects by Git's canonical primary
- * worktree and refresh their origin-backed display name. Runtime Hmux
- * workspace identity and per-Agent worktree paths are intentionally left
- * untouched. */
+ * worktree and refresh their origin-backed display name and repository key.
+ * Runtime Hmux workspace identity and per-Agent worktree paths are
+ * intentionally left untouched. */
 export function reconcileLocalProjectState(
 	state: LocalProjectState,
 	identityByProjectId: ReadonlyMap<string, LocalProjectIdentity>,
@@ -43,10 +43,7 @@ export function reconcileLocalProjectState(
 			entries.find(
 				(entry) => normalizeSlashPath(entry.project.path) === path,
 			) ?? entries[0];
-		canonicalIdentity.set(keeper.project.id, {
-			path,
-			name: keeper.identity.name,
-		});
+		canonicalIdentity.set(keeper.project.id, { ...keeper.identity, path });
 		for (const { project } of entries) {
 			replacementId.set(project.id, keeper.project.id);
 		}
@@ -63,9 +60,12 @@ export function reconcileLocalProjectState(
 		const identity = canonicalIdentity.get(project.id);
 		const path = identity?.path ?? project.path;
 		const name = identity?.name ?? project.name;
-		if (project.path === path && project.name === name) return [project];
+		const keyed = withRepositoryKey(project, identity?.repositoryKey);
+		if (keyed === project && project.path === path && project.name === name) {
+			return [project];
+		}
 		changed = true;
-		return [{ ...project, path, name }];
+		return [{ ...keyed, path, name }];
 	});
 
 	const agents = state.agents.map((agent) => {
@@ -82,16 +82,7 @@ export function reconcileLocalProjectState(
 		if (!pinnedProjects.includes(nextId)) pinnedProjects.push(nextId);
 	}
 
-	const detected: Record<string, DetectedWorktree[]> = {};
-	for (const [projectId, worktrees] of Object.entries(state.detected)) {
-		const nextId = replacementId.get(projectId) ?? projectId;
-		if (nextId !== projectId) changed = true;
-		if (!(nextId in detected) || nextId === projectId) {
-			detected[nextId] = worktrees;
-		}
-	}
-
-	return { projects, agents, pinnedProjects, detected, changed };
+	return { projects, agents, pinnedProjects, changed };
 }
 
 /** One startup reconciliation for pre-canonical persisted Projects. */
@@ -127,7 +118,6 @@ export async function reconcilePersistedLocalProjects(): Promise<void> {
 					projects: [...next.projects],
 					agents: [...next.agents],
 					pinnedProjects: [...next.pinnedProjects],
-					detected: { ...next.detected },
 				}
 			: {};
 	});

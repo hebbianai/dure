@@ -16,7 +16,7 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
-import { useHubSessionLocations } from "@/components/hub/useHubSessionLocations";
+import type { HubSessionLocations } from "@/components/hub/useHubSessionLocations";
 import type { ForgeReviewAnswer as BridgeForgeAnswer } from "@/lib/hub/gitStatusBridge";
 import type { ForgeReviewAnswer } from "@/lib/ipc/diffReview";
 import {
@@ -59,9 +59,7 @@ function onTheWire(answer: ForgeReviewAnswer): BridgeForgeAnswer {
 	};
 }
 
-export function useHubGitStatus(): void {
-	const current = useHubSessionLocations();
-
+export function useHubGitStatus(current: HubSessionLocations): void {
 	useEffect(() => {
 		if (!isMainWindow()) return;
 		let disposed = false;
@@ -113,5 +111,5 @@ export function useHubGitStatus(): void {
 			disposed = true;
 			void pending.then((unlisten) => unlisten());
 		};
-	}, []);
+	}, [current]);
 }

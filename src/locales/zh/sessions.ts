@@ -87,8 +87,6 @@ export const sessions: Record<string, string> = {
 	"sessions.launch.recoveryRefused": "恢复被拒绝，因此未创建新窗格。原会话保持不变。请刷新“最近会话”后重试，或在“会话恢复”中查看诊断信息。原因：{reason}",
 	"sessions.list.searchEmpty": "未找到匹配的工作会话",
 	"sessions.list.searchPlaceholder": "搜索会话名称、ID 或文件夹",
-	"sessions.list.showAll": "显示全部",
-	"sessions.list.truncated": "显示前 {shown} 个 · 请用搜索缩小范围（共 {total} 个）。",
 	"sessions.placement.desktopNewPane": "{desktop} · 新窗格",
 	"sessions.placement.opensIn": "打开位置",
 	"sessions.placement.thisDesktop": "此桌面",
