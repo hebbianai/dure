@@ -79,8 +79,12 @@ where
                 Standing::SteerRefused => InputState::SteerRefused,
             };
             let queued = self.queue_unsteered(&intent, state, origin).await;
-            if let Standing::Kept(kept) = self.standing(&intent).await? {
-                return self.answer(&intent, &kept).await;
+            match self.standing(&intent).await? {
+                Standing::Kept(kept) => return self.answer(&intent, &kept).await,
+                // Another attempt recorded its refused steer meanwhile: one
+                // more pass queues its copy. That happens once per input.
+                Standing::SteerRefused if state == InputState::Undelivered => passes += 1,
+                _ => {}
             }
             if passes == 0 {
                 // Nothing reached the agent: no record, or a steer its

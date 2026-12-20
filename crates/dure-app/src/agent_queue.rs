@@ -114,7 +114,8 @@ impl AgentInputReceiptV1 {
 pub struct AgentDeliverInputV1 {
     pub schema_version: u16,
     pub interaction_session_id: AgentInteractionSessionIdV1,
-    /// The turn it starts, when it starts one.
+    /// The turn it starts, when it starts one. Sent again with its message
+    /// ID: a refused start is told from a refused steer by it.
     pub turn_id: AgentTurnIdV1,
     pub client_message_id: AgentClientMessageIdV1,
     pub input: String,

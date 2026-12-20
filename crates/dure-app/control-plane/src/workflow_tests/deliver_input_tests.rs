@@ -444,10 +444,12 @@ async fn an_input_sent_again_before_its_provider_confirmed_it_is_looked_up() {
 /// press again: however they interleave, the agent has the input once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_same_input_sent_many_times_at_once_is_delivered_once() {
-    for (working, refusal) in [
-        (false, None),
-        (true, None),
-        (true, Some("turn_not_running")),
+    // A refused start reaches nobody; anything else reaches the agent once.
+    for (working, refusal, held) in [
+        (false, None, 1),
+        (false, Some("usage_limit"), 0),
+        (true, None, 1),
+        (true, Some("turn_not_running"), 1),
     ] {
         for _ in 0..10 {
             let chat = match working {
@@ -463,11 +465,23 @@ async fn the_same_input_sent_many_times_at_once_is_delivered_once() {
                     async move { state.agent_conversations.dispatch(DELIVER, &body).await },
                 )
             });
+            let mut answers = Vec::new();
             for attempt in attempts.collect::<Vec<_>>() {
-                attempt.await.unwrap().expect("an operation").unwrap();
+                let answer = attempt.await.unwrap().expect("an operation").unwrap();
+                answers.push(answer["delivery"].as_str().unwrap().to_owned());
             }
-            let held = chat.provider.heard().len() + chat.queue().await.len();
-            assert_eq!(held, 1, "working {working}, refusal {refusal:?}");
+            let case = format!("working {working}, refusal {refusal:?}");
+            let reached = chat.provider.heard().len() + chat.queue().await.len();
+            assert_eq!(reached, held, "{case}");
+            // Each attempt says where it went, or that the provider had not
+            // confirmed it yet.
+            let (went, _) = chat.delivered("m-1").await;
+            for answer in answers {
+                assert!(
+                    answer == went || answer == "unconfirmed",
+                    "{case}: {answer}, then {went}"
+                );
+            }
         }
     }
 }
