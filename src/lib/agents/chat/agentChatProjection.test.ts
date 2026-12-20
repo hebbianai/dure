@@ -1222,7 +1222,10 @@ describe("turn failure reason projection", () => {
 	it("shows a turn Claude ran on its own that its limit stopped as a failed turn", () => {
 		// The rows a turn with no prompt writes when its limit refuses it, all
 		// under the ID the driver named it by (#2790).
-		const own = (sequence: number, body: AgentTimelinePageV1["rows"][number]["item"]["body"]) => {
+		const own = (
+			sequence: number,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		) => {
 			const next = row(sequence);
 			next.item.clientMessageId = "provider-turn-result-1";
 			next.item.body = body;
@@ -1236,7 +1239,11 @@ describe("turn failure reason projection", () => {
 				kind: "turn_failure_cause",
 				value: { error: "rate_limit", status: 429 },
 			}),
-			own(2, { type: "error", code: "provider_assistant_error", message: words }),
+			own(2, {
+				type: "error",
+				code: "provider_assistant_error",
+				message: words,
+			}),
 			own(3, { type: "lifecycle", state: "turn_failed", detail: "rate_limit" }),
 		]);
 		expect(rest).toEqual([]);
