@@ -1,13 +1,14 @@
 -- Sample rows for the steps in store-steps.sql (#2774), written right after
 -- each step: a row in every table and, in some row, a value other than its
--- default in every column. The store's tests build the store each older
--- version held from the steps and these rows, open it with this build and
--- read every row back as it was. Under a step, `-- sets table.column = value`
--- is what the step writes into rows from before it, or with
--- `where table.column = value` into those that held that value before it;
--- `-- drops table` or `-- drops table.column` is what it takes away. A
--- section that is on main never changes: `pnpm store:check` refuses an edit.
--- A new step adds its own section.
+-- default in every column, at some version. The store's tests build the store
+-- each older version held from the steps and these rows, open it with this
+-- build and read every row back as it was. Under a step,
+-- `-- sets table.column = value` is what the step writes into rows from
+-- before it, or with `where table.column = value` into those that held that
+-- value before it; a `where` on another table holds when a row of that table
+-- held the value. `-- drops table` or `-- drops table.column` is what it
+-- takes away. A section that is on main never changes: `pnpm store:check`
+-- refuses an edit. A new step adds its own section.
 
 -- step 0 -> 1
 INSERT INTO audit (seq, form, previous_hash, hash, at_ms, principal, caller, for_whom, action, resource_kind, resource_id, device, home, denied)

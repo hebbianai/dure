@@ -25,7 +25,7 @@ use crate::schema::execute_statements;
 #[path = "../../../tests/support/store_rows.rs"]
 mod store_rows;
 
-use store_rows::{Rows, Table, Tables};
+use store_rows::{Rows, Samples, Table, Tables};
 
 /// What holds no sample and needs none: the builder writes the store's
 /// version, and a CHECK keeps `plan_sequence` at its default.
@@ -278,12 +278,16 @@ async fn every_older_store_opens_with_its_rows_as_they_were() {
 async fn every_table_and_column_has_a_sample() {
     let rows = Rows::read();
     let directory = tempfile::tempdir().unwrap();
-    let mut builder = match newest(directory.path(), &rows, &steps::record().await).await {
-        Ok(builder) => builder,
-        Err(error) => panic!("The store can't be made with its sample rows: {error}"),
-    };
-    let tables = tables(&mut builder.connection).await;
-    store_rows::assert_sampled(&rows, CURRENT_STORE_SCHEMA_VERSION, &tables, UNSAMPLED);
+    let mut builder = Builder::new(directory.path(), &rows).await.unwrap();
+    let mut samples = Samples::default();
+    samples.add(&tables(&mut builder.connection).await);
+    for step in steps::record().await {
+        if let Err(error) = builder.take(&rows, &step).await {
+            panic!("The store can't be made with its sample rows: {error}");
+        }
+        samples.add(&tables(&mut builder.connection).await);
+    }
+    store_rows::assert_sampled(&rows, CURRENT_STORE_SCHEMA_VERSION, &samples, UNSAMPLED);
 }
 
 /// A step that rows of an older store can't pass, such as one that adds a

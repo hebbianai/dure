@@ -871,8 +871,9 @@ first.
   `-- drops table.column`). The `old_stores` tests build the store at every
   older version from the steps and these rows, open it and name each value
   that doesn't read back as it was or as a later step says, each table or
-  column without a sample, what a step says it does and doesn't, and a step
-  the rows can't pass, such as a column they can't fill or a CHECK they fail.
+  column that held no sample at any version, what a step says it does and
+  doesn't, and a step the rows can't pass, such as a column they can't fill
+  or a CHECK they fail.
 - The sample rows of a step on main never change either: the stores main made
   hold them. `pnpm store:check` refuses a change to them. New rows, and what a
   new step does to older ones, go under the new step.

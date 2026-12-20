@@ -14,9 +14,10 @@ const SETS: &str = "-- sets ";
 const DROPS: &str = "-- drops ";
 
 /// What a step writes into one column of the rows from before it:
-/// `-- sets table.column = value`, or only into the rows that held a value
-/// in a column of the same table before it,
-/// `-- sets table.column = value where table.column = value`.
+/// `-- sets table.column = value`, or only where
+/// `where table.column = value` held before it. A condition on a column of
+/// the same table goes by each row; one on another table's holds when, in
+/// the store as it was opened, some row of that table held the value.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Set {
     pub(crate) column: String,
@@ -196,45 +197,67 @@ pub(crate) fn undone(rows: &Rows, version: u32, after: &Tables) -> Vec<String> {
         .collect()
 }
 
-/// What holds no sample: each table without a row, and each column whose
-/// every row holds its default, but for the tables and `table.column`s that
-/// `exempt` names.
-pub(crate) fn unsampled(tables: &Tables, exempt: &[&str]) -> Vec<String> {
-    let mut unsampled = Vec::new();
-    for (name, table) in tables
-        .iter()
-        .filter(|(name, _)| !exempt.contains(&name.as_str()))
-    {
-        if table.rows.is_empty() {
-            unsampled.push(format!("table {name}"));
-            continue;
-        }
-        for (at, (column, default)) in table.columns.iter().zip(&table.defaults).enumerate() {
-            let qualified = format!("{name}.{column}");
-            if !exempt.contains(&qualified.as_str())
-                && table.rows.iter().all(|row| row[at] == *default)
-            {
-                unsampled.push(format!("column {qualified}"));
+/// What the sample rows held over the versions a store went through: each
+/// table and `table.column` the store had, and those that held a row or a
+/// value other than the column's default at some version.
+#[derive(Default)]
+pub(crate) struct Samples {
+    had: BTreeSet<String>,
+    held: BTreeSet<String>,
+}
+
+impl Samples {
+    /// Adds what the store holds at one version.
+    pub(crate) fn add(&mut self, tables: &Tables) {
+        for (name, table) in tables {
+            if !table.rows.is_empty() {
+                self.held.insert(name.clone());
+            }
+            self.had.insert(name.clone());
+            for (at, (column, default)) in table.columns.iter().zip(&table.defaults).enumerate() {
+                let qualified = format!("{name}.{column}");
+                if table.rows.iter().any(|row| row[at] != *default) {
+                    self.held.insert(qualified.clone());
+                }
+                self.had.insert(qualified);
             }
         }
     }
-    unsampled
+
+    /// What never held a sample: each table that never held a row, and each
+    /// column of one that did whose every row always held its default; but
+    /// for the tables, with their columns, and the `table.column`s that
+    /// `exempt` names.
+    pub(crate) fn missing(&self, exempt: &[&str]) -> Vec<String> {
+        fn table(name: &str) -> &str {
+            name.split_once('.').map_or(name, |(table, _)| table)
+        }
+        self.had
+            .difference(&self.held)
+            .filter(|name| !exempt.contains(&name.as_str()) && !exempt.contains(&table(name)))
+            .filter(|name| !name.contains('.') || self.held.contains(table(name)))
+            .map(|name| match name.contains('.') {
+                true => format!("column {name}"),
+                false => format!("table {name}"),
+            })
+            .collect()
+    }
 }
 
-/// Fails unless every table and column of the store at the newest version,
-/// `tables`, holds a sample, but for those `exempt` names.
-pub(crate) fn assert_sampled(rows: &Rows, newest: u32, tables: &Tables, exempt: &[&str]) {
+/// Fails unless every table and column the store had at some version, but
+/// for those `exempt` names, held a sample, and no section is past `newest`.
+pub(crate) fn assert_sampled(rows: &Rows, newest: u32, samples: &Samples, exempt: &[&str]) {
     assert!(
         rows.newest().is_none_or(|last| last <= newest),
         "store-rows.sql has rows for a version past {newest}"
     );
-    let unsampled = unsampled(tables, exempt);
+    let missing = samples.missing(exempt);
     assert!(
-        unsampled.is_empty(),
-        "These hold no sample: {}. In store-rows.sql, under the step that makes the table or \
-         adds the column, write a row of the table, or a value of the column other than its \
+        missing.is_empty(),
+        "These never hold a sample: {}. In store-rows.sql, under the step that makes the table \
+         or adds the column, write a row of the table, or a value of the column other than its \
          default.",
-        unsampled.join(", ")
+        missing.join(", ")
     );
 }
 
@@ -286,7 +309,7 @@ pub(crate) fn differences(
         }
         let mut held: Vec<&Vec<String>> = new.rows.iter().collect();
         for row in &old.rows {
-            let expected = expected(name, old, row, new, &later);
+            let expected = expected(name, (old, row), new, before, &later);
             if let Some(at) = held.iter().position(|held| **held == expected) {
                 held.remove(at);
                 continue;
@@ -300,12 +323,12 @@ pub(crate) fn differences(
 /// What `row` of `table`, as it was in `old`, reads as in `new` after the
 /// steps of `later`: a value stays unless a step drops its column or sets
 /// it, each step's sets going by the row as it was before that step, and a
-/// column the row doesn't hold reads its default.
+/// column the row doesn't hold reads its default. The store held `before`.
 fn expected(
     table: &str,
-    old: &Table,
-    row: &[String],
+    (old, row): (&Table, &[String]),
     new: &Table,
+    before: &Tables,
     later: &[&Section],
 ) -> Vec<String> {
     let mut values: BTreeMap<String, String> = old
@@ -333,13 +356,29 @@ fn expected(
                 .as_deref()
                 == Some(value)
         };
+        // Another table's column holds the value in a row the store held.
+        let held = |name: &str, value: &str| {
+            let Some((other, column)) = name.split_once('.') else {
+                return false;
+            };
+            let Some(other) = before.get(other) else {
+                return false;
+            };
+            let Some(at) = other.columns.iter().position(|held| held == column) else {
+                return false;
+            };
+            other.rows.iter().any(|row| row[at] == value)
+        };
         let writes: Vec<(String, String)> = section
             .sets
             .iter()
             .filter(|set| {
-                set.when.as_ref().is_none_or(|(column, value)| {
-                    in_table(column).is_some_and(|column| holds(&column, value))
-                })
+                set.when
+                    .as_ref()
+                    .is_none_or(|(column, value)| match in_table(column) {
+                        Some(column) => holds(&column, value),
+                        None => held(column, value),
+                    })
             })
             .filter_map(|set| Some((in_table(&set.column)?, set.value.clone())))
             .collect();
@@ -563,6 +602,25 @@ mod tests {
     }
 
     #[test]
+    fn a_condition_on_another_table_holds_when_the_store_held_the_value_there() {
+        let rows = Rows::parse(
+            "-- version 1\n\n-- step 1 -> 2\n\
+             -- sets agents.owner = 'o' where selections.owner = 'o'\n",
+        );
+        let store = |agent: &str, selection: &str| {
+            let row = |owner| table(&["id", "owner"], &["NULL", "NULL"], &[&["'a'", owner]]);
+            tables(&[("agents", row(agent)), ("selections", row(selection))])
+        };
+        let (held, unheld) = (store("NULL", "'o'"), store("NULL", "NULL"));
+        assert!(differences(&rows, 1, &held, &store("'o'", "'o'")).is_empty());
+        assert!(differences(&rows, 1, &unheld, &unheld).is_empty());
+        assert_eq!(
+            differences(&rows, 1, &unheld, &store("'o'", "NULL")),
+            ["table agents: owner should be NULL and is 'o'"]
+        );
+    }
+
+    #[test]
     fn what_no_step_says_is_a_difference() {
         let rows = Rows::parse("-- version 1\n");
         let before = tables(&[
@@ -608,7 +666,8 @@ mod tests {
 
     #[test]
     fn every_table_needs_a_row_and_every_column_a_value_other_than_its_default() {
-        let stored = tables(&[
+        let mut samples = Samples::default();
+        samples.add(&tables(&[
             (
                 "runs",
                 table(
@@ -619,14 +678,17 @@ mod tests {
             ),
             ("notes", table(&["id"], &["NULL"], &[])),
             ("marks", table(&["id"], &["NULL"], &[])),
-        ]);
+        ]));
         assert_eq!(
-            unsampled(&stored, &["marks"]),
+            samples.missing(&["marks"]),
             ["table notes", "column runs.state"]
         );
-        assert_eq!(
-            unsampled(&stored, &["marks", "notes", "runs.state"]),
-            [] as [String; 0]
-        );
+        // A value at any version is a sample, as is a table dropped since.
+        samples.add(&tables(&[(
+            "runs",
+            table(&["id", "state"], &["NULL", "'new'"], &[&["'a'", "'done'"]]),
+        )]));
+        assert_eq!(samples.missing(&["marks"]), ["table notes"]);
+        assert_eq!(samples.missing(&["marks", "notes"]), [] as [String; 0]);
     }
 }

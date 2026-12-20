@@ -1,13 +1,14 @@
 -- Sample rows for the steps in store-steps.sql (#2774), written right after
 -- each step: a row in every table and, in some row, a value other than its
--- default in every column. The store's tests build the store each older
--- version held from the steps and these rows, open it with this build and
--- read every row back as it was. Under a step, `-- sets table.column = value`
--- is what the step writes into rows from before it, or with
--- `where table.column = value` into those that held that value before it;
--- `-- drops table` or `-- drops table.column` is what it takes away. A
--- section that is on main never changes: `pnpm store:check` refuses an edit.
--- A new step adds its own section.
+-- default in every column, at some version. The store's tests build the store
+-- each older version held from the steps and these rows, open it with this
+-- build and read every row back as it was. Under a step,
+-- `-- sets table.column = value` is what the step writes into rows from
+-- before it, or with `where table.column = value` into those that held that
+-- value before it; a `where` on another table holds when a row of that table
+-- held the value. `-- drops table` or `-- drops table.column` is what it
+-- takes away. A section that is on main never changes: `pnpm store:check`
+-- refuses an edit. A new step adds its own section.
 
 -- version 1
 INSERT INTO operation_events (event_id, operation_id, sequence, body_json, created_at_ms)
@@ -253,9 +254,12 @@ VALUES ('session_checkout_bindings.owner_id', 'registration-1', '{}', 'open', '{
 -- step 43 -> 44
 UPDATE workflow_dispatch_launches SET prepared_launch_json = '{"sample":"workflow_dispatch_launches.prepared_launch_json"}';
 
+-- step 44 -> 45
+UPDATE agent_runtime_selections SET checkout_owner_id = 'session_checkout_bindings.owner_id';
+
 -- step 45 -> 46
 -- drops agent_runtime_selections.checkout_owner_id
-UPDATE agents SET checkout_owner_id = 'session_checkout_bindings.owner_id';
+-- sets agents.checkout_owner_id = 'session_checkout_bindings.owner_id' where agent_runtime_selections.checkout_owner_id = 'session_checkout_bindings.owner_id'
 
 -- step 46 -> 47
 INSERT INTO agent_checkout_roots (origin_id, origin_json, registration_id)

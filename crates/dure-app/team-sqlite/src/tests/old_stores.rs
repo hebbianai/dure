@@ -13,7 +13,7 @@ use crate::file;
 #[path = "../../../sqlite/tests/support/store_rows.rs"]
 mod store_rows;
 
-use store_rows::{Rows, Table, Tables};
+use store_rows::{Rows, Samples, Table, Tables};
 
 const FILE: &str = "team.sqlite3";
 
@@ -196,11 +196,13 @@ fn every_table_and_column_has_a_sample() {
     let rows = Rows::read();
     let directory = tempfile::tempdir().unwrap();
     let mut builder = Builder::new(directory.path());
+    let mut samples = Samples::default();
     while builder.version < file::MIGRATIONS.len() {
         if let Err(error) = builder.take(&rows) {
             panic!("The file can't be made with its sample rows: {error}");
         }
+        samples.add(&tables(&builder.connection));
     }
     let newest = u32::try_from(file::MIGRATIONS.len()).unwrap();
-    store_rows::assert_sampled(&rows, newest, &tables(&builder.connection), &[]);
+    store_rows::assert_sampled(&rows, newest, &samples, &[]);
 }
