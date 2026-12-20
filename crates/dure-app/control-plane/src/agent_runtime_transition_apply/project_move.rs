@@ -273,6 +273,7 @@ async fn plan(
         }),
         requested_at_ms,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     intent.validate().map_err(store_error)?;
     preflight(state, &intent).await?;

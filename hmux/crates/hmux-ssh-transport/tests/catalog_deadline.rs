@@ -17,6 +17,12 @@ use std::time::{Duration, Instant};
 
 const CATALOG_BUDGET: Duration = Duration::from_millis(100);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+/// A caller has this long to start and connect before its deadline passes. A
+/// busy runner can stall it for longer than a catalog budget.
+const SHORTER_CALLER_BUDGET: Duration = Duration::from_secs(1);
+/// How long the test waits for a connection, and the waiter's own budget. A
+/// passing run never waits this long: each wait ends when the caller connects.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 struct SilentPeer {
     listener: TcpListener,
@@ -113,14 +119,17 @@ fn shorter_catalog_deadline_does_not_wait_for_another_callers_handshake() {
 #[test]
 fn longer_deadline_is_not_failed_by_another_callers_shorter_one() {
     let peer = SilentPeer::bind();
-    let config = peer.config("longer-deadline-fixture");
-    let short = config.clone();
-    let other = thread::spawn(move || list_sessions_over_ssh(short, CATALOG_BUDGET * 3));
+    let short = peer.config("longer-deadline-fixture");
+    // The same connection slot: a connect timeout is the channel's own.
+    let mut config = short.clone();
+    config.connect_timeout = PATIENCE;
+    let other = thread::spawn(move || list_sessions_over_ssh(short, SHORTER_CALLER_BUDGET));
     // Once its connection is here, the shorter caller's handshake is under way.
-    let _first = peer.accept_within(HANDSHAKE_TIMEOUT);
-    let waiter = thread::spawn(move || list_sessions_over_ssh(config, HANDSHAKE_TIMEOUT));
+    let _first = peer.accept_within(PATIENCE);
+    let waiter = thread::spawn(move || list_sessions_over_ssh(config, PATIENCE));
     // The waiter's own connection, after the shorter handshake gave up.
-    let second = peer.accept_within(HANDSHAKE_TIMEOUT);
+    // Dropping it ends the waiter's handshake at once.
+    let second = peer.accept_within(PATIENCE);
     drop(second);
     assert_eq!(
         other.join().unwrap().unwrap_err().code(),

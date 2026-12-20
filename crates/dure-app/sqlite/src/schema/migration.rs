@@ -2,6 +2,8 @@ use super::*;
 use sqlx::Connection;
 
 #[cfg(test)]
+mod old_stores;
+#[cfg(test)]
 mod shape;
 #[cfg(test)]
 mod steps;
@@ -214,6 +216,7 @@ async fn migrate_change(
             from_version,
             to_version,
             change.statements,
+            change.rebuild_referenced_tables,
             read_metadata(&mut connection).await?.schema_info,
         );
         Ok(())

@@ -4,7 +4,7 @@ import { isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/a
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
-import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { refusalLabel, withOwnLoginGuidance, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** The backend previews and journals the move. This adapter carries the exact
  * reviewed plan on retry; neither run provenance nor pane state is rewritten. */
@@ -49,9 +49,13 @@ export async function collectAgentProjectMove({ agentId, projectId, movePlan, co
     }
     return { ...prepared, state: "completed", execution: "completed", result };
   } catch (error) {
-    return { ...(prepared ?? base), ok: false, state: prepared && confirmRestart ? "unconfirmed" : "refused",
-      execution: prepared && confirmRestart ? "unconfirmed" : "not_requested",
-      error: withSourceBusyGuidance(backendRequestFailure(error, backend.profile)) };
+    const applied = Boolean(prepared && confirmRestart);
+    const failure = withSourceBusyGuidance(backendRequestFailure(error, backend.profile));
+    return { ...(prepared ?? base), ok: false, state: applied ? "unconfirmed" : "refused",
+      execution: applied ? "unconfirmed" : "not_requested",
+      // Only a refused preview is known to have changed nothing: an apply may
+      // already have admitted the move before its login check (#2662).
+      error: applied ? failure : withOwnLoginGuidance(failure) };
   }
 }
 

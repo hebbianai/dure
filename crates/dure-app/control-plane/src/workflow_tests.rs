@@ -353,6 +353,19 @@ enum ProviderActivity {
     Hangs,
 }
 
+impl ProviderActivity {
+    /// It reports background work, and answers whether such work runs;
+    /// `None` can't say now.
+    fn background_work(runs: Option<bool>) -> Self {
+        Self::Reports(Some(
+            crate::hmux_session_inspection::AgentActivityEvidence {
+                background_work: runs,
+                ..Default::default()
+            },
+        ))
+    }
+}
+
 impl HostingChatRuntime {
     /// Runs an Agent no test reads in `session`.
     fn new(session: WorkflowSessionGenerationV1) -> Self {
@@ -3835,6 +3848,7 @@ async fn admit_structured_to_native_transition(state: &ServiceState) -> (AgentId
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -3908,6 +3922,7 @@ async fn admit_structured_credential_transition(
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4346,6 +4361,7 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4559,6 +4575,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4657,6 +4674,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             workspace_move: None,
             requested_at_ms: 21,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -4888,6 +4906,7 @@ async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup(
         workspace_move: None,
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     // As in production, the Agent's lock keeps recovery, which rescans on its
     // own interval, off the journal until the target is recorded.

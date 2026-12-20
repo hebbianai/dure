@@ -705,6 +705,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.confirm": "다시 시작하고 이동",
 	"agents.projectMove.partial": "프로젝트 목록의 일부만 표시됩니다.",
 	"agents.projectMove.failed": "이동을 준비할 수 없습니다.",
+	"agents.projectMove.loginRefused": "{reason} 아무것도 이동되지 않았습니다.",
 	"agents.projectMove.sourceBusy":
 		"이 대화는 아직 작업 중입니다. 작업이 끝나거나 멈춘 뒤에 옮기세요.",
 	"agents.projectMove.unconfirmed":
