@@ -371,21 +371,33 @@ async fn a_chat_with_its_own_cron_job_is_left_running_and_says_why() {
 
 /// An update's restart that waits for scheduled tasks reads a Chat's records
 /// too, as its host reports none (#2694): it leaves this Chat running and
-/// names the job, from earlier processes too.
+/// names the job, from earlier processes too. Without the field the records
+/// hold nothing, and this runtime, which can't start again, refuses for its
+/// own reason.
 #[tokio::test]
 async fn a_restart_that_waits_for_scheduled_tasks_leaves_a_chat_with_its_own_cron_job() {
     let (_root, state, agent, stops) = claude_chat_with_its_own_cron_job().await;
-    let refused = agent_runtime_transition_apply::deferred::hibernate(
-        &state,
-        "update-scheduled-chat",
-        agent_runtime_transition_apply::deferred::HibernateBodyV1 {
+    let restart =
+        |scheduled_work_holds| agent_runtime_transition_apply::deferred::HibernateBodyV1 {
             schema_version: 1,
             agent_id: agent.clone(),
             expected_source_revision: 1,
             expected_idle: None,
             wake_after_stop: true,
-            scheduled_work_holds: true,
-        },
+            scheduled_work_holds,
+        };
+    let unheld = agent_runtime_transition_apply::deferred::hibernate(
+        &state,
+        "update-chat-unheld",
+        restart(false),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unheld.code, "counting_structured_runtime_unavailable");
+    let refused = agent_runtime_transition_apply::deferred::hibernate(
+        &state,
+        "update-scheduled-chat",
+        restart(true),
     )
     .await
     .unwrap_err();

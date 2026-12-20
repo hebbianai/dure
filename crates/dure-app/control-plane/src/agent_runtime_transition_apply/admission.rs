@@ -369,7 +369,7 @@ pub(super) async fn load_or_admit_with_activation(
                 // error, which it would also clear before anyone saw it, and
                 // where the records still name some.
                 if activation.scheduled_work_holds() && !inspection.is_exited_exact() {
-                    if !inspection.is_agent_quiescent() {
+                    if inspection.is_settled_on_error() {
                         return Err(source_busy(AgentBusyReason::AttentionRequired, None));
                     }
                     refuse_pending_scheduled_prompts(

@@ -383,10 +383,10 @@ fn record_cron_job(root: &std::path::Path, job: &str) {
 
 /// The automatic update's restart waits for an agent's scheduled tasks
 /// (#2694). The Host reports them only after a turn that ended normally, so
-/// the restart also waits at a turn that settled on an error, and where only
-/// the records name a task, as after a resume with no turn since. Each is
-/// refused and nothing stops; a limit keeps its own reason. Without the
-/// field, each answers as before.
+/// the restart also waits at a turn that settled on an error, whether or not
+/// the records name a task, and where only the records name one, as after a
+/// resume with no turn since. Each is refused and nothing stops; a limit
+/// keeps its own reason. Without the field, each answers as before.
 #[tokio::test]
 async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_them() {
     let provider_error = json!({"attention": "error", "attention_id": "attention-3", "turn_failure": "provider_error"});
@@ -396,31 +396,42 @@ async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_t
         (
             "scheduled-only",
             only_scheduled(),
+            true,
             "agent_background_work",
             None,
         ),
         (
             "provider-error",
             provider_error,
+            false,
             "agent_attention_required",
             None,
         ),
-        // The Host reports plain waiting, as after a resume.
-        ("resumed", json!({}), "agent_background_work", None),
+        // The Host reports plain waiting and no turn, as after a resume.
+        (
+            "resumed",
+            json!({"turn_completed_count": "0"}),
+            true,
+            "agent_background_work",
+            None,
+        ),
         (
             "usage-limit",
             usage_limit,
+            false,
             "agent_provider_limit",
             Some("agent_provider_limit"),
         ),
     ];
-    for (case, runtime, held, without) in cases {
+    for (case, runtime, recorded, held, without) in cases {
         for scheduled_work_holds in [true, false] {
             let (root, _destination, mut state, launcher) =
                 setup_provider(Vec::new(), "claude").await;
             make_fixture_mutation_authority(&mut state);
             write_restart_inspection(&mut state, "claude", runtime.clone(), false, None);
-            record_cron_job(root.path(), "job-1");
+            if recorded {
+                record_cron_job(root.path(), "job-1");
+            }
             let answer =
                 dispatch(&state, &update_request(&state, case, scheduled_work_holds)).await;
             let expected = if scheduled_work_holds {
@@ -462,7 +473,9 @@ async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_t
 
 /// Waiting for scheduled tasks is part of a restart's identity: the same
 /// attempt asked the other way is a conflict, never a replay of what it did
-/// not ask for. Only a restart may wait for them.
+/// not ask for, and asked the same way again it replays. A restart admitted
+/// that way records no scheduled prompts, so its stop ends none. Only a
+/// restart may wait for them.
 #[tokio::test]
 async fn a_restart_asked_both_ways_under_one_attempt_is_a_conflict() {
     for first in [false, true] {
@@ -473,6 +486,21 @@ async fn a_restart_asked_both_ways_under_one_attempt_is_a_conflict() {
         let admitted = active_switch(&state)
             .await
             .expect("the first way is admitted");
+        assert_eq!(
+            admitted.intent.pending_scheduled_prompts, None,
+            "first {first}"
+        );
+        let replayed = dispatch(&state, &update_request(&state, "update-both-ways", first)).await;
+        assert!(
+            replayed.as_ref().err().map(|error| error.code.as_str())
+                != Some("agent_runtime_transition_idempotency_conflict"),
+            "first {first}: {replayed:?}"
+        );
+        assert_eq!(
+            active_switch(&state).await.as_ref(),
+            Some(&admitted),
+            "first {first}"
+        );
         let conflict = dispatch(&state, &update_request(&state, "update-both-ways", !first))
             .await
             .unwrap_err();

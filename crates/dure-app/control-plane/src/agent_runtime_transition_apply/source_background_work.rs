@@ -134,6 +134,16 @@ pub(super) async fn refuse_pending_scheduled_prompts(
     })
     .await
     .unwrap_or_default();
+    // Only what `pending_scheduled_prompts` names holds it, as for a Chat's
+    // idle hibernation.
+    scheduled.retain(|prompt| {
+        AgentRuntimeScheduledPromptV1::new(
+            prompt.id.clone(),
+            prompt.schedule.clone(),
+            prompt.recurring,
+        )
+        .is_ok()
+    });
     if scheduled.is_empty() {
         return Ok(());
     }
