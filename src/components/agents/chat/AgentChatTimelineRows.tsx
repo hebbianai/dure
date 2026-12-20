@@ -165,48 +165,54 @@ function UserBubble({
 	const { shape, fill, quietFill } = USER_BUBBLE_FRAME[frame];
 	const quiet = dimmed && !queued;
 	const words = quiet ? QUIET_WORDS : "";
+	// The bubble is a flex item so that a selection stays inside it. WebKit
+	// paints the space beside selected lines out to the nearest box that
+	// bounds a selection: a flex item does, a block set off by its margin
+	// does not, and a flex container paints none of that space (#2858).
 	return (
-		<article
-			data-selectable
-			data-frame={frame}
-			className={`group/bubble ml-auto w-fit max-w-[85%] break-words whitespace-pre-wrap transition-colors duration-150 ${shape} ${quiet ? quietFill : fill}`}
-		>
-			{queued && (
-				<span
-					className={
-						followsQueued
-							? "sr-only"
-							: "mb-1 block text-[0.85em] text-muted-foreground"
-					}
-				>
-					{t("agents.chat.queuedInput")}
-				</span>
-			)}
-			{sent && <DureSendCaption header={sent} className={words} />}
-			{message.images.length > 0 || message.files.length > 0 || message.imagesOnHost ? (
-				<span className="flex flex-col gap-1.5">
-					{message.images.length > 0 && (
-						<ChatMessageImages
-							images={message.images}
-							read={readAgentMessageImage}
-							align={frame === "pictures" ? "end" : "start"}
-						/>
-					)}
-					{(message.files.length > 0 || message.imagesOnHost) && (
-						<ChatMessageFiles files={message.files} imagesOnHost={message.imagesOnHost} align="start" />
-					)}
-					{message.text && (
-						<span lang={messageLang(message.text)} className={words}>
-							{message.text}
-						</span>
-					)}
-				</span>
-			) : (
-				<span lang={messageLang(message.text)} className={words}>
-					{message.text}
-				</span>
-			)}
-		</article>
+		<div className="flex justify-end">
+			<article
+				data-selectable
+				data-frame={frame}
+				className={`group/bubble w-fit max-w-[85%] break-words whitespace-pre-wrap transition-colors duration-150 ${shape} ${quiet ? quietFill : fill}`}
+			>
+				{queued && (
+					<span
+						className={
+							followsQueued
+								? "sr-only"
+								: "mb-1 block text-[0.85em] text-muted-foreground"
+						}
+					>
+						{t("agents.chat.queuedInput")}
+					</span>
+				)}
+				{sent && <DureSendCaption header={sent} className={words} />}
+				{message.images.length > 0 || message.files.length > 0 || message.imagesOnHost ? (
+					<span className="flex flex-col gap-1.5">
+						{message.images.length > 0 && (
+							<ChatMessageImages
+								images={message.images}
+								read={readAgentMessageImage}
+								align={frame === "pictures" ? "end" : "start"}
+							/>
+						)}
+						{(message.files.length > 0 || message.imagesOnHost) && (
+							<ChatMessageFiles files={message.files} imagesOnHost={message.imagesOnHost} align="start" />
+						)}
+						{message.text && (
+							<span lang={messageLang(message.text)} className={words}>
+								{message.text}
+							</span>
+						)}
+					</span>
+				) : (
+					<span lang={messageLang(message.text)} className={words}>
+						{message.text}
+					</span>
+				)}
+			</article>
+		</div>
 	);
 }
 
