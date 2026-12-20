@@ -88,10 +88,12 @@ export function ciEvidenceGaps(listing) {
 /**
  * The public CI a release's commits need, read through `gh` (the CLI) and
  * `api` (a REST route reader). `checksReach(sha)` says whether main's checks
- * reached a commit, as public-ci.mjs's mainChecksReach does. Each check throws
- * a `release_…_required` error that says what is missing.
+ * reached a commit, as public-ci.mjs's mainChecksReach does, and
+ * `checkFilesChanged(since, sha)` which files that decide the checks changed
+ * between a release tag and a commit (null when it can't tell). Each check
+ * throws a `release_…_required` error that says what is missing.
  */
-export function releaseCiEvidence({ gh, api, repository, checksReach }) {
+export function releaseCiEvidence({ gh, api, repository, checksReach, checkFilesChanged }) {
   function exactCi(sha) {
     const runs = JSON.parse(gh(
       "run", "list", "--repo", repository, "--commit", sha,
@@ -122,27 +124,46 @@ export function releaseCiEvidence({ gh, api, repository, checksReach }) {
   // A Beta waits for the checks of what each change touched, the long tests of
   // sensitive ground among them, as main's runs and the merge queue ran them,
   // not for a run of every suite on its own commit: that decides Stable (#2865,
-  // #2866).
-  function betaCi(sha) {
+  // #2866). A change to the checks themselves since the version the Beta
+  // follows (`since`, its tag) is judged by a run of every suite on the Beta's
+  // commit, as a full version's is, not by its own queue run.
+  function betaCi(sha, { since } = {}) {
+    if (since) {
+      const changed = checkFilesChanged(since, sha);
+      if (changed === null || changed.length > 0) {
+        try {
+          return exactCi(sha);
+        } catch (error) {
+          const why = changed === null ? `what changed since ${since} is unreadable` : `the checks changed since ${since}: ${changed.join(", ")}`;
+          throw new Error(`release_beta_ci_required: ${sha} (${why}); ${error.message}`);
+        }
+      }
+    }
     const { reached, base, checked } = checksReach(sha);
     if (reached) return;
-    throw new Error(
-      `release_beta_ci_required: ${sha} (${checked ? `main's checks reach ${base}` : "no successful run of main within reach"}); ` +
-        "a Beta needs main's successful run on its commit, or the merge queue's successful check of every commit " +
-        "above main's newest successful run; for a commit put on main outside the queue, wait for main's run on it " +
-        "or on a later commit to succeed",
-    );
+    // A commit main's checks don't reach, as on another branch, can still
+    // have the evidence a full version needs.
+    try {
+      return exactCi(sha);
+    } catch (error) {
+      throw new Error(
+        `release_beta_ci_required: ${sha} (${checked ? `main's checks reach ${base}` : "no successful run of main within reach"}); ` +
+          "a Beta needs main's successful run on its commit, or the merge queue's successful check of every commit " +
+          "above main's newest successful run; for a commit put on main outside the queue, wait for main's run on it " +
+          `or on a later commit to succeed; ${error.message}`,
+      );
+    }
   }
 
-  // The CI a staged or published version's commits need. A Beta's tag commit
-  // differs from its source only in the version files, which checkVersionCommit
-  // has just proved, so its own run is not waited for: it decides Stable.
+  // The CI a staged or published version's commits need. A Beta's source and
+  // workflow commits passed betaCi in the release run's source job, which
+  // publication requires to have succeeded; the lists of recent runs it read
+  // reach back about a day, so it is not repeated. Its tag commit differs from
+  // its source only in the version files, which checkVersionCommit has just
+  // proved, so its own run is not waited for: it decides Stable.
   function releaseCommitsCi({ sourceSha, workflowSha, tagSha, verification }) {
-    if (verification !== "beta") {
-      for (const sha of new Set([sourceSha, workflowSha, tagSha])) exactCi(sha);
-      return;
-    }
-    for (const sha of new Set([sourceSha, workflowSha])) betaCi(sha);
+    if (verification === "beta") return;
+    for (const sha of new Set([sourceSha, workflowSha, tagSha])) exactCi(sha);
   }
 
   return { exactCi, betaCi, releaseCommitsCi };

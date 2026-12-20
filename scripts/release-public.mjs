@@ -22,6 +22,7 @@ import {
 import { releasePushRemote } from "./lib/release-push.mjs";
 import { normalizeFullCommitSha, releaseCiEvidence } from "./lib/release-gate.mjs";
 import { mainChecksReach, readCheckedMain } from "./public-ci.mjs";
+import { decidesChecks, parseNullDelimitedGitPaths } from "./lib/push-gate-scope.mjs";
 import {
   COMPATIBILITY_REPOSITORY,
   LINUX_SIGNING_JOB,
@@ -214,6 +215,16 @@ const { exactCi, betaCi, releaseCommitsCi } = releaseCiEvidence({
   repository: RELEASE_REPOSITORY,
   checksReach: (head) =>
     mainChecksReach({ head, ...(checkedMain ??= readCheckedMain({ repository: RELEASE_REPOSITORY, environment })) }),
+  // The tag as this checkout has it, never a branch of the same name.
+  checkFilesChanged: (since, head) => {
+    let tag;
+    try {
+      tag = git("rev-parse", "--verify", "--quiet", `refs/tags/${since}^{commit}`);
+    } catch {
+      return null;
+    }
+    return parseNullDelimitedGitPaths(run("git", ["diff", "--name-only", "-z", `${tag}...${head}`])).filter(decidesChecks);
+  },
 });
 
 function checkVersionCommit(tagSha, sourceSha, tag) {
@@ -283,7 +294,7 @@ function preflight() {
     "release_clean_source_required",
   );
   for (const sha of new Set([sourceSha, workflowSha])) {
-    if (selected.verification === "beta") betaCi(sha);
+    if (selected.verification === "beta") betaCi(sha, { since: `v${selected.published ?? versions[0]}` });
     else exactCi(sha);
   }
   for (const repository of [RELEASE_REPOSITORY, COMPATIBILITY_REPOSITORY]) {

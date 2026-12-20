@@ -905,9 +905,9 @@ describe("a Beta starts once main's checks reached its commit, not on a run of e
       workflow_runs: queue.map(([sha, base]) => done(sha, `gh-readonly-queue/main/pr-2866-${base}`, "merge_group")),
     },
   });
-  // main: green, first, head; main's runs on the last two failed, as every
-  // other run of the fixture does.
-  const beta = () => {
+  // main: green (v0.2.28's source, tagged here as its tag), first, head; main's
+  // runs on the last two failed, as every other run of the fixture does.
+  const beta = ({ changing } = {}) => {
     const value = fixture({ remoteVersion: false });
     value.env.RELEASE_VERIFICATION = "beta";
     const commit = (message) => {
@@ -915,6 +915,12 @@ describe("a Beta starts once main's checks reached its commit, not on a run of e
       return value.git("rev-parse", "HEAD");
     };
     const green = value.sourceSha;
+    value.git("tag", "v0.2.28", green);
+    if (changing) {
+      fs.mkdirSync(path.dirname(path.join(value.repo, changing)), { recursive: true });
+      fs.writeFileSync(path.join(value.repo, changing), "// changed\n");
+      value.git("add", changing);
+    }
     const first = commit("first");
     const head = commit("head");
     value.env.GITHUB_SHA = head;
@@ -941,6 +947,26 @@ describe("a Beta starts once main's checks reached its commit, not on a run of e
     success(value.run(script, "preflight"));
     value.change({ routes: checks({ main: [head] }) });
     success(value.run(script, "preflight"));
+    // A commit main's checks don't reach, as on another branch, passes on a run of every suite.
+    value.change({ routes: checks({ main: [green] }), ciConclusions: { [head]: "success" } });
+    success(value.run(script, "preflight"));
+  });
+
+  test("waits for main's run of every suite when the checks themselves changed since the version it follows", () => {
+    const { value, green, first, head } = beta({ changing: "scripts/public-ci.mjs" });
+    value.change({ routes: checks({ main: [green], queue: [[first, green], [head, first]] }) });
+    const result = value.run(script, "preflight");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      `release_beta_ci_required: ${head} (the checks changed since v0.2.28: scripts/public-ci.mjs); release_exact_ci_required: ${head}`,
+    );
+    expect(writes(value)).toEqual([]);
+    value.change({ ciConclusions: { [head]: "success" } });
+    success(value.run(script, "preflight"));
+    // Without the tag it can't tell, so it waits for that run too.
+    value.git("tag", "-d", "v0.2.28");
+    value.change({ ciConclusions: {} });
+    expect(value.run(script, "preflight").stderr).toContain(`(what changed since v0.2.28 is unreadable)`);
   });
 
   test("refuses without a green run of main within reach, and when GitHub can't be read", () => {
@@ -970,10 +996,11 @@ describe("a Beta starts once main's checks reached its commit, not on a run of e
       },
     });
     success(value.run(script, "stage", "v0.2.29", value.original, value.sourceSha, "beta"));
-    value.change({ ciConclusion: "failure", routes: checks({ main: [value.sourceSha] }) });
+    // Its source job checked the source and workflow commits; lists of recent runs aren't read again.
+    value.change({ ciConclusion: "failure" });
     success(value.run(script, "verify", "v0.2.29"));
-    value.change({ routes: checks() });
-    expect(value.run(script, "verify", "v0.2.29").stderr).toContain(`release_beta_ci_required: ${value.sourceSha}`);
+    expect(value.calls().some((args) => args[0] === "api" && args[1].includes("/actions/workflows/"))).toBe(false);
+    expect(value.calls().some((args) => args[0] === "run" && args[1] === "list")).toBe(false);
 
     const full = fixture();
     success(stage(full));

@@ -238,7 +238,8 @@ export function lastCheckedMainRun({
  * every commit on top of its parent. A Beta starts on this; main's other runs
  * decide Stable.
  */
-export function mainChecksReach({ head, checkedCommits, queueEntries, cwd, environment }) {
+export function mainChecksReach({ head: given, checkedCommits, queueEntries, cwd, environment }) {
+  const head = String(given ?? "").toLowerCase();
   if (checkedCommits.has(head)) return { reached: true, base: head, checked: true };
   const { base, checked } = findPushBase({ head, checkedCommits, queueEntries, cwd, environment });
   return { reached: checked && base === head, base, checked };
