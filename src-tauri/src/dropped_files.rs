@@ -550,6 +550,11 @@ fn save_for_viewing(root: &Path, file: &DecodedDroppedFile) -> Result<String, St
 /// names are that file, not another copy.
 fn save_under_a_free_name(folder: &Path, file: DecodedDroppedFile) -> Result<String, String> {
     let DecodedDroppedFile { data, file_name } = file;
+    // Links resolved, as a save resolves them, so a file saved before is
+    // named by the same path a new save gives back.
+    let folder = fs::canonicalize(folder)
+        .map_err(|error| format!("dropped_files_destination_invalid: {error}"))?;
+    let folder = folder.as_path();
     for n in 1..=MOST_DOWNLOAD_NAMES {
         let name = if n == 1 {
             file_name.clone()
@@ -1099,6 +1104,25 @@ mod tests {
             let mode = fs::metadata(&second).unwrap().permissions().mode();
             assert_eq!(mode & 0o111, 0, "{mode:o}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_received_file_saved_before_has_the_path_a_save_gives_through_a_link() {
+        // macOS reaches its temporary folder, and a person may reach Downloads,
+        // through a link.
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let file = || DecodedDroppedFile {
+            data: b"theirs".to_vec(),
+            file_name: "tool.zip".to_string(),
+        };
+        let saved = save_under_a_free_name(&link, file()).unwrap();
+        assert_eq!(saved, save_under_a_free_name(&link, file()).unwrap());
+        assert_eq!(fs::read_dir(&real).unwrap().count(), 1);
     }
 
     #[test]
