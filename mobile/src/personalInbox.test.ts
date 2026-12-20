@@ -3,7 +3,7 @@ import { recentList } from "@/lib/team/recentConversations";
 import type { HubSessions } from "./allSessions";
 import type { WatchNotice } from "./ipc";
 import { createPersonalInbox, type PersonalInbox } from "./personalInbox";
-import { keepDraft, keptDraft } from "./personalKept";
+import { keepDraft, keptDraft, putBack } from "./personalKept";
 import { placeId } from "./personalPlaces";
 
 const LAPTOP = { id: "hub-1", hubId: "hub-1", label: "Laptop" };
@@ -330,5 +330,15 @@ describe("personalInbox", () => {
 		inbox.observe([], {}, {});
 		expect(keptDraft(localStorage, SERVER.id, "cnv-0")).toBeUndefined();
 		expect(JSON.stringify({ ...localStorage })).not.toContain("Ready on the server.");
+	});
+
+	it("keeps an answer put back for a paired computer it holds no list of yet", async () => {
+		const other = { id: "hub-2", hubId: "hub-2", label: "Studio" };
+		putBack(localStorage, other.id, "cnv-1", { text: "B, please.", clientId: "alert-1" });
+		// The other computer hasn't listed yet; the laptop's first read is kept.
+		inbox.observe([LAPTOP, other], { [LAPTOP.id]: hub() }, {});
+		await taken();
+		expect(texts(inbox)).toEqual(["Tests pass."]);
+		expect(keptDraft(localStorage, other.id, "cnv-1")?.text).toBe("B, please.");
 	});
 });
