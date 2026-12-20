@@ -288,6 +288,11 @@ fn text_typed_between_two_dialogs_waits_for_its_own_report() {
     Answer::Enter.press(&mut replay);
     let left = Instant::now();
     replay.ingest_output_at(WORKING, left).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&while_working_prompt_target()),
+        AgentPromptAdmission::Refused,
+        "leaving the dialog settles no text the Host counted"
+    );
     replay
         .expire_agent_runtime_state(left + 3 * REPORT_DELAY)
         .unwrap();

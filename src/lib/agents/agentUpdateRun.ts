@@ -15,6 +15,10 @@ import {
 // reports and every few seconds, and goes on once it runs, or when the
 // person goes on without it. One it went on without is still looked at when
 // its Host reports a change, so it reads as updated once started elsewhere.
+// With "Update agents after each update" on, the run takes each agent on an
+// older Dure once per app session by itself, and its restart waits for the
+// agent's scheduled tasks; "Update now" restarts one that has them as a
+// person's click does.
 
 export interface AgentUpdateRow extends AgentUpdateCandidate {
 	state: AgentUpdateRowState;
@@ -28,6 +32,9 @@ export interface AgentUpdateRunState {
 	dialogOpen: boolean;
 	/** The card was answered in this app session. */
 	cardAnswered: boolean;
+	/** The release the run updates agents to by itself, once it took one in
+	 * this app session. */
+	automaticVersion: string | null;
 }
 
 export interface AgentUpdateDependencies {
@@ -66,6 +73,7 @@ const IDLE: AgentUpdateRunState = {
 	stoppedAt: null,
 	dialogOpen: false,
 	cardAnswered: false,
+	automaticVersion: null,
 };
 
 let state: AgentUpdateRunState = IDLE;
@@ -80,6 +88,9 @@ const lastLook = new Map<string, { at: number; revision?: string }>();
 const wentOn = new Set<string>();
 /** "Start again" asked for these; the run takes them before anything else. */
 const startAgainRequests = new Set<string>();
+/** Agents the run took by itself in this app session, by agent and release:
+ * one that ended there is not taken again. */
+const takenByItself = new Set<string>();
 let driving = false;
 let stopWatching: (() => void) | undefined;
 let stopTicking: (() => void) | undefined;
@@ -140,9 +151,11 @@ function nextAgent(deps: AgentUpdateDependencies): AgentUpdateRow | undefined {
 			const held = heldBack.get(row.agentId);
 			if (!held) return true;
 			// A limit holds until the agent's next turn, which moves its Host
-			// on; a minute alone changes nothing there.
+			// on, and scheduled tasks until it rests again: a minute alone
+			// changes nothing there.
 			if (
 				row.state.reason !== "agent_provider_limit" &&
+				row.state.reason !== "scheduled_tasks" &&
 				now - held.at >= AGENT_UPDATE_RETRY_MS
 			)
 				return true;
@@ -299,6 +312,51 @@ export function startAgentUpdate(
 	take(candidates, deps);
 }
 
+/** "Update agents after each update": the run takes the agents of
+ * `candidates` it hasn't taken by itself in this app session, each restart
+ * waiting for the agent's scheduled tasks. The card says how far it is. */
+export function startAutomaticAgentUpdate(
+	candidates: readonly AgentUpdateCandidate[],
+	deps: AgentUpdateDependencies,
+): void {
+	const key = (candidate: AgentUpdateCandidate) =>
+		`${candidate.agentId}\0${candidate.toVersion}`;
+	const fresh = candidates.filter(
+		(candidate) =>
+			!takenByItself.has(key(candidate)) &&
+			!agentUpdateRowInHand(candidate.agentId),
+	);
+	if (fresh.length === 0) return;
+	for (const candidate of fresh) takenByItself.add(key(candidate));
+	setState({ ...state, automaticVersion: fresh[0]?.toVersion ?? null });
+	take(
+		fresh.map((candidate) => ({ ...candidate, scheduledWorkHolds: true })),
+		deps,
+	);
+}
+
+/** "Update now" on an agent whose scheduled tasks hold its restart: the run
+ * restarts it as a person's click does, carrying them over. */
+export function updateAgentNow(agentId: string): void {
+	const row = state.rows.find((candidate) => candidate.agentId === agentId);
+	if (row?.state.kind !== "waiting" || row.state.reason !== "scheduled_tasks")
+		return;
+	heldBack.delete(agentId);
+	setState({
+		...state,
+		rows: state.rows.map((one) =>
+			one === row
+				? {
+						...one,
+						scheduledWorkHolds: false,
+						state: { kind: "ready", scheduled: true },
+					}
+				: one,
+		),
+	});
+	void drive();
+}
+
 /** Hands one agent to the run, as its pane's "Update to <release>" does: the
  * run asks for its restart in its turn, one agent at a time, and waits for
  * it to rest as for its own rows. Returns its row's state. */
@@ -397,6 +455,7 @@ export function resetAgentUpdateRunForTest(): void {
 	dependencies = undefined;
 	heldBack.clear();
 	startAgainRequests.clear();
+	takenByItself.clear();
 	lastLook.clear();
 	wentOn.clear();
 	driving = false;

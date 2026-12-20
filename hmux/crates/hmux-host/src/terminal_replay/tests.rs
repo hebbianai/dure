@@ -1510,6 +1510,17 @@ fn existing_conversation_prompt_target() -> AgentPromptTarget {
     }
 }
 
+/// `existing_conversation_prompt_target`, to a provider that takes input
+/// while it works, as Claude Code's does.
+fn while_working_prompt_target() -> AgentPromptTarget {
+    AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "codex".into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: true,
+        limit_hold_until_unix_ms: None,
+    }
+}
+
 #[test]
 fn fresh_agent_prompt_uses_provider_readiness_before_a_conversation_exists() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());

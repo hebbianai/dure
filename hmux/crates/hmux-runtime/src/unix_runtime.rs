@@ -5464,6 +5464,7 @@ fn client_read_loop(
                             record_id,
                             &record,
                             admission,
+                            &mut || reader.peer_closed(),
                         )?;
                         let release_resize_frame = matches!(
                             receipt.body.as_ref(),
@@ -5570,6 +5571,7 @@ fn client_read_loop(
                     permissions
                         .owns_control
                         .then_some(input.controller_generation),
+                    None,
                     None,
                 )?;
                 let (receipt_state, reason) =

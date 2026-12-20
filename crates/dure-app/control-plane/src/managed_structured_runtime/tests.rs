@@ -59,6 +59,9 @@ mod slack_conversation_smoke;
 #[path = "goal_conversation_smoke.rs"]
 mod goal_conversation_smoke;
 
+#[path = "left_login_tests.rs"]
+mod left_login_tests;
+
 use process_metrics::{
     HardwareContext, RoleMeasurement, descendant_pids, duration_millis, hardware_context,
     measure_roles, percentile, process_memory_method, process_rows, role_processes,

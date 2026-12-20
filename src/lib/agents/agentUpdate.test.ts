@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	afterRestart,
 	agentUpdateCounts,
+	automaticAgentUpdateStage,
 	buildRelease,
 	olderLocalAgents,
 	refusedForNow,
@@ -220,6 +221,38 @@ describe("refusedForNow", () => {
 			refusedForNow("agent_attention_required", "", scheduled),
 		).toMatchObject({ reason: "agent_attention_required" });
 	});
+
+	it("says when only scheduled tasks hold a restart that waits for them", () => {
+		const only = {
+			items: [],
+			counts: {},
+			scheduled: [{ id: "57137911" }],
+			scheduledOnly: true,
+		};
+
+		expect(refusedForNow("agent_background_work", "", only, true)).toEqual({
+			kind: "waiting",
+			reason: "scheduled_tasks",
+			message: "",
+		});
+		// Its Host says so, though the records name none.
+		expect(
+			refusedForNow(
+				"agent_background_work",
+				"",
+				{ ...only, scheduled: [] },
+				true,
+			),
+		).toMatchObject({ reason: "scheduled_tasks" });
+		expect(
+			refusedForNow("agent_attention_required", "", only, true),
+		).toMatchObject({ reason: "agent_attention_required" });
+		// A person's restart carries scheduled tasks over, so they hold
+		// nothing it asked for: it waits as the backend says.
+		expect(refusedForNow("agent_background_work", "", only)).toMatchObject({
+			reason: "agent_background_work",
+		});
+	});
 });
 
 describe("the run's order and count", () => {
@@ -231,16 +264,57 @@ describe("the run's order and count", () => {
 		]);
 	});
 
-	it("counts the updated and the ones waiting until they rest", () => {
+	it("counts the updated, the ones waiting until they rest and the ones waiting for the person", () => {
 		expect(
 			agentUpdateCounts([
 				{ kind: "updated" },
 				{ kind: "updating" },
 				{ kind: "ready", scheduled: false },
 				{ kind: "waiting", reason: "agent_working", message: "" },
+				{ kind: "waiting", reason: "agent_provider_limit", message: "" },
+				{ kind: "waiting", reason: "scheduled_tasks", message: "" },
+				{ kind: "waiting", reason: "controller_input_pending", message: "" },
+				{ kind: "waiting", reason: "agent_attention_required", message: "" },
 				{ kind: "refused", message: "no" },
 			]),
-		).toEqual({ total: 5, updated: 1, waiting: 1 });
+		).toEqual({ total: 9, updated: 1, waiting: 2, waitingForYou: 3 });
+	});
+
+	it("tells where a run started by itself stands: going, left to the person, or done", () => {
+		const forYou = {
+			kind: "waiting",
+			reason: "scheduled_tasks",
+			message: "",
+		} as const;
+		const rests = {
+			kind: "waiting",
+			reason: "agent_working",
+			message: "",
+		} as const;
+		expect(automaticAgentUpdateStage([{ kind: "updated" }, rests])).toBe(
+			"going",
+		);
+		expect(
+			automaticAgentUpdateStage([
+				forYou,
+				{ kind: "ready", scheduled: true },
+			]),
+		).toBe("going");
+		expect(automaticAgentUpdateStage([{ kind: "updating" }, forYou])).toBe(
+			"going",
+		);
+		expect(automaticAgentUpdateStage([{ kind: "updated" }, forYou])).toBe(
+			"left",
+		);
+		expect(
+			automaticAgentUpdateStage([
+				{ kind: "updated" },
+				{ kind: "refused", message: "no" },
+			]),
+		).toBe("left");
+		expect(
+			automaticAgentUpdateStage([{ kind: "updated" }, { kind: "updated" }]),
+		).toBe("done");
 	});
 
 	it("names a build by its release", () => {

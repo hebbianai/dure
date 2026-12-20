@@ -85,7 +85,9 @@ describe("the notice for live sessions off the installed build", () => {
     expect(notices).toEqual([
       "2 live sessions run a Host other than the installed Dure 0.2.149 (HOST). " +
         "A Host keeps the build it started with, and its bugs, until its session moves to a new Host. " +
-        "Preview moving an agent: dure hmux rehost --name <project/agent>",
+        "Preview moving an agent, between its turns where its backend can, " +
+          "and add --confirm-restart to do what the preview says: " +
+          "dure hmux rehost --name <project/agent>",
     ]);
   });
 
@@ -94,14 +96,14 @@ describe("the notice for live sessions off the installed build", () => {
       row("0.2.136+f384a6bb3981", { agents: [{ id: "agent-1", name: "worker", displayName: "Worker", project: "dure" }] }),
     ]);
     expect(notice).toMatch(/^1 live session runs a Host other than the installed Dure 0\.2\.149 /);
-    expect(notice).toMatch(/Preview moving an agent: dure hmux rehost --name dure\/Worker$/);
+    expect(notice).toMatch(/what the preview says: dure hmux rehost --name dure\/Worker$/);
   });
 
   it("quotes a name a shell would split", () => {
     const [notice] = hostBuildNotices([
       row("0.2.136+f384a6bb3981", { agents: [{ id: "agent-1", displayName: "Weekly review", project: "dure" }] }),
     ]);
-    expect(notice).toMatch(/Preview moving an agent: dure hmux rehost --name 'dure\/Weekly review'$/);
+    expect(notice).toMatch(/what the preview says: dure hmux rehost --name 'dure\/Weekly review'$/);
   });
 
   it("names the Agent as a selector resolves it, trimmed", () => {
