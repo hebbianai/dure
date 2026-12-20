@@ -4,8 +4,8 @@ import {
   agentSpawnErrorReport,
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
-  formatRunReceipt,
 } from "./agent-spawn-query.mjs";
+import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { resolveAppSelectedAccount } from "./app-selected-account.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";

@@ -1748,11 +1748,8 @@ async function cmdAgentSpawn(sub, opts) {
         "        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]",
     );
   }
-  const {
-    agentSpawnQueryExitCode,
-    collectAgentSpawnQuery,
-    formatAgentSpawnQuery,
-  } = await import("./lib/agent-spawn-query.mjs");
+  const { agentSpawnQueryExitCode, collectAgentSpawnQuery } = await import("./lib/agent-spawn-query.mjs");
+  const { formatAgentSpawnQuery } = await import("./lib/spawn-receipt-text.mjs");
   const backend = await backendProfileQueryContext(opts);
   // A preview records the same parent `dure run` would.
   let runParent = { parent: undefined };

@@ -6,12 +6,10 @@ import { hostBuildNotices } from "./session-host-build.mjs";
 import { namingProjection } from "./session-naming.mjs";
 import {
   SESSION_QUERY_SCHEMA_VERSION,
-  SESSION_TABLE_HEADER,
   sessionIdentity,
   sessionPageNotice,
-  sessionTableIds,
-  sessionTableRow,
 } from "./session-query.mjs";
+import { SESSION_TABLE_HEADER, sessionTableIds, sessionTableRow } from "./session-table.mjs";
 
 const LIST_KIND = "dure.sessions.list";
 const NO_CATALOG_BACKEND_ID = "local";

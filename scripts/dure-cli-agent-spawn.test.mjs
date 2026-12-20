@@ -41,9 +41,9 @@ import {
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
   DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS,
-  formatAgentSpawnQuery,
   MAX_AGENT_SPAWN_APPLY_DEADLINE_MS,
 } from "../cli/lib/agent-spawn-query.mjs";
+import { formatAgentSpawnQuery } from "../cli/lib/spawn-receipt-text.mjs";
 import {
   presentAgentRunRuntime,
   resolveRunPresentationTarget,

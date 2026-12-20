@@ -8,16 +8,13 @@ import {
   MAX_SESSIONS_LIST_ITEMS,
   parseSessionsListResult,
 } from "./contracts/sessions-list.mjs";
-import { formatDuration } from "./hub-run-records.mjs";
 import { findAgentPane, parseClientPresentation } from "./client-presentation-state.mjs";
 import { folderQuestionNotices } from "./run-startup-gate.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
-import { activityColumn, heldColumn } from "./session-activity.mjs";
 import { sessionFailureDetail } from "./session-failure-detail.mjs";
-import { continuesColumn } from "./recovery-waits.mjs";
-import { hostBuildColumn, hostBuildNotices } from "./session-host-build.mjs";
-import { bindingProjection, namingProjection } from "./session-naming.mjs";
-import { nameOrShortId, shortIds } from "./short-id.mjs";
+import { hostBuildNotices } from "./session-host-build.mjs";
+import { bindingProjection } from "./session-naming.mjs";
+import { SESSION_TABLE_HEADER, sessionTableIds, sessionTableRow } from "./session-table.mjs";
 import {
   HMUX_SESSION_PAGINATION_CAPABILITY, SESSION_PAGINATION_CAPABILITY,
   compareSessionIdentities, parseSessionCursor, sessionCursor,
@@ -917,51 +914,6 @@ export function sessionQueryExitCode(report) {
   if (report.kind === "dure.sessions.error") return 2;
   // A listing across backends still succeeds when only some of them answered.
   return report.backends?.every((backend) => backend.status === "error") ? 2 : 0;
-}
-
-// One ID a row: the Session's (short-id.mjs). --json keeps each whole, and the
-// workspace too.
-export const SESSION_TABLE_HEADER =
-  "SESSION\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tHOST\tCONTINUES";
-
-/** How the table of `sessions` shows its IDs (shortIds): the Session IDs and
- * the IDs of Agents it names by ID, for want of a name. */
-export const sessionTableIds = (sessions) => shortIds(sessions.flatMap((session) =>
-  [session.sessionId, ...namingProjection(session).agents.map((agent) => agent.id)]));
-
-/** A Session as its row shows it: short where its beginning selects it again,
- * because an Agent of the app's list runs in it (matchingAgents); whole
- * otherwise, such as a shell's. */
-const sessionCell = (session, show) =>
-  (session.clientProjection.agents.length > 0 ? show(session.sessionId) : session.sessionId);
-
-/** An Agent as a row names it: by its name, short when it is the Agent's ID. */
-const agentCell = (agent, show) => nameOrShortId(agent.displayName ?? agent.name ?? agent.id, agent.id, show) ?? "?";
-
-export function sessionTableRow(session, show = sessionTableIds([session])) {
-  const named = namingProjection(session);
-  return [
-    sessionCell(session, show),
-    session.provider.id,
-    session.provider.pid,
-    session.liveness.state,
-    // Percent of one CPU, like top: a Session keeping two cores busy reads 200%.
-    session.processLoad ? `${session.processLoad.cpuPercent}%` : "-",
-    session.processLoad?.processCount ?? "-",
-    session.cwd ?? "-",
-    activityColumn(session),
-    // The age the Host measured, so the column does not grow while it is read.
-    session.runtime?.semanticIdleMs ? formatDuration(Number(session.runtime.semanticIdleMs)) : "-",
-    heldColumn(session),
-    named.agents.map((agent) => agentCell(agent, show)).join(",") || "-",
-    named.state === "current" ? named.agents.map((agent) => agent.accountReference ?? "unknown").join(",") : "unknown",
-    session.failure
-      ? `${session.failure.code} (${session.failure.correlationId})`
-      : "-",
-    session.runtime?.agentRuntimeState?.progress?.progress_unconfirmed ? "progress_unconfirmed" : session.runtime?.agentRuntimeState?.progress?.report.phase ?? "unknown",
-    hostBuildColumn(session),
-    continuesColumn(session),
-  ].join("\t");
 }
 
 /** How to reach the rows a page left out, or null when none remain. A listing
