@@ -303,6 +303,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.launchSelectionUnavailable": "No se pudo leer la configuración de inicio.",
 	"agents.runtime.sourceActive": "La sesión actual está activa.",
 	"agents.runtime.sourceRetained": "La configuración no cambió. No se pudo pausar la sesión actual de forma segura.",
+	"agents.runtime.loginKeptRefused": "Sin cambio: falló la sesión",
 	"agents.runtime.keptLogin.unavailable": "La cuenta actual del agente no se puede usar donde se ejecuta el agente: falta su carpeta o la cuenta no está agregada allí. Vuelve a poner la carpeta o agrega la cuenta de nuevo y vuelve a intentarlo.",
 	"agents.runtime.keptLogin.stale": "La cuenta actual del agente se volvió a agregar después de que el agente se iniciara, y el agente sigue usando su inicio de sesión anterior.",
 	"agents.runtime.keptLogin.signedOut": "La cuenta actual del agente tiene la sesión cerrada. Vuelve a iniciar sesión en ella y vuelve a intentarlo.",

@@ -303,6 +303,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.launchSelectionUnavailable": "Impossible de lire les réglages de lancement.",
 	"agents.runtime.sourceActive": "La session actuelle est active.",
 	"agents.runtime.sourceRetained": "Les paramètres restent inchangés. La session actuelle n’a pas pu être suspendue en toute sécurité.",
+	"agents.runtime.loginKeptRefused": "Inchangé : échec de connexion",
 	"agents.runtime.keptLogin.unavailable": "Le compte actuel de l’agent est inutilisable là où l’agent s’exécute : son dossier est introuvable, ou le compte n’y a pas été ajouté. Remettez le dossier en place ou ajoutez à nouveau le compte, puis réessayez.",
 	"agents.runtime.keptLogin.stale": "Le compte actuel de l’agent a été ajouté à nouveau depuis le démarrage de l’agent, qui utilise encore son ancienne connexion.",
 	"agents.runtime.keptLogin.signedOut": "Le compte actuel de l’agent est déconnecté. Reconnectez-vous à ce compte, puis réessayez.",

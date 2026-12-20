@@ -194,11 +194,15 @@ describe("AgentRuntimeProfileSwitch", () => {
 
 		switchVia(rendered, t("agents.runtime.chatTarget"));
 
-		expect((await rendered.findByRole("alert")).textContent).toBe(
-			t("agents.runtime.sourceKeptLogin", {
-				reason: t("agents.runtime.keptLogin.signedOut"),
-			}),
-		);
+		// The line says the outcome whole; the sentence says why.
+		const why = t("agents.runtime.sourceKeptLogin", {
+			reason: t("agents.runtime.keptLogin.signedOut"),
+		});
+		const line = await rendered.findByRole("alert");
+		expect(line.textContent).toBe(t("agents.runtime.loginKeptRefused"));
+		expect(line.getAttribute("title")).toBe(why);
+		const described = line.getAttribute("aria-describedby");
+		expect(described && document.getElementById(described)?.textContent).toBe(why);
 		expect(rendered.queryByRole("dialog")).toBeNull();
 		expect(onSwitch).toHaveBeenCalledTimes(1);
 	});

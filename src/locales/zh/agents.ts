@@ -304,6 +304,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.launchSelectionUnavailable": "无法读取启动设置。",
 	"agents.runtime.sourceActive": "当前会话处于活动状态。",
 	"agents.runtime.sourceRetained": "设置未更改。无法安全暂停当前会话。",
+	"agents.runtime.loginKeptRefused": "登录失败，未切换",
 	"agents.runtime.keptLogin.unavailable": "代理当前使用的账户在代理运行的位置无法使用：账户文件夹不存在，或该账户未添加到那里。请放回该文件夹或重新添加该账户，然后重试。",
 	"agents.runtime.keptLogin.stale": "代理启动后，代理当前使用的账户被重新添加了，而代理仍在使用旧的登录。",
 	"agents.runtime.keptLogin.signedOut": "代理当前使用的账户已退出登录。请重新登录，然后重试。",

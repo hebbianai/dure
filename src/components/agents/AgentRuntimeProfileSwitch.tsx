@@ -1,6 +1,6 @@
 import { MessageSquareText, SquareTerminal } from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import {
 	Dialog,
@@ -38,6 +38,7 @@ export function AgentRuntimeProfileSwitch({
 	target?: "chat" | "terminal";
 }) {
 	const [switching, setSwitching] = useState(false);
+	const keptDetail = useId();
 	const [failure, setFailure] =
 		useState<DureAgentRuntimeTransitionFailureV1 | null>(null);
 	const [discardSource, setDiscardSource] = useState<{
@@ -147,9 +148,24 @@ export function AgentRuntimeProfileSwitch({
 					<SelectOption value="terminal">{t("common.terminal")}</SelectOption>
 				</SelectField>
 				{discardSource === null && (
-					<ErrorText className="max-w-40 truncate text-[10px]" title={failed}>
-						{failure ? failed : undefined}
+					// A session kept on its own login says so whole in the line,
+					// and why in its tooltip and description (#2662).
+					<ErrorText
+						className="max-w-40 truncate text-[10px]"
+						title={failed}
+						aria-describedby={failure?.sentence ? keptDetail : undefined}
+					>
+						{failure?.sentence
+							? t("agents.runtime.loginKeptRefused")
+							: failure
+								? failed
+								: undefined}
 					</ErrorText>
+				)}
+				{discardSource === null && failure?.sentence && (
+					<span id={keptDetail} className="sr-only">
+						{failure.sentence}
+					</span>
 				)}
 			</div>
 			<Dialog

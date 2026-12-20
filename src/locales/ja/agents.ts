@@ -304,6 +304,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.launchSelectionUnavailable": "起動設定を読み取れませんでした。",
 	"agents.runtime.sourceActive": "現在のセッションはアクティブです。",
 	"agents.runtime.sourceRetained": "設定は変更されていません。現在のセッションを安全に一時停止できませんでした。",
+	"agents.runtime.loginKeptRefused": "ログイン失敗のため未切り替え",
 	"agents.runtime.keptLogin.unavailable": "エージェントが今使っているアカウントを、エージェントが動いている場所で使えません。アカウントのフォルダーがないか、そこに追加されていないアカウントです。フォルダーを元に戻すかアカウントを追加し直してから、もう一度お試しください。",
 	"agents.runtime.keptLogin.stale": "エージェントの起動後に、エージェントが今使っているアカウントが追加し直されたため、エージェントはまだ以前のサインインを使っています。",
 	"agents.runtime.keptLogin.signedOut": "エージェントが今使っているアカウントはサインアウトしています。もう一度サインインしてから、もう一度お試しください。",
