@@ -492,11 +492,12 @@ fn serve_hub_control(stream: TcpStream, server_id: &str, relay: &Arc<Relay>, dea
 /// The hub never sends on control, so this wakes up for the interval, for the
 /// end of the connection, or for bytes the protocol doesn't have, which end it
 /// as well. Silence after the registration is normal: the deadline before it is
-/// for proving who it is.
+/// for proving who it is, as the desktop hub decides at its own authentication
+/// boundary.
 ///
-/// A signal is none of these. A read that waits with a timeout is never
-/// restarted after one, and on Linux not after the process was stopped and
-/// continued either, so it reads again for what is left of the interval.
+/// A signal is none of these. On Linux a read that waits with a timeout is
+/// never restarted after one, nor after the process was stopped and continued,
+/// so it reads again for what is left of the interval.
 fn is_quiet(control: &TcpStream, interval: Duration) -> bool {
     let mut waiting = ReadUntil {
         stream: control,
@@ -669,9 +670,9 @@ fn pipe(client: TcpStream, hub: TcpStream, idle: Duration) {
 /// 차지한다. 터미널 연결은 한 방향이 끝나면 반대도 쓸모가 없다.
 ///
 /// It ends at the end of `from`, an error or the idle timeout, never at a signal:
-/// `io::copy` reads again after one. A read that waits with a timeout is never
-/// restarted after a signal, and ending there cut a pair off before the hub's
-/// answer had come through (#2948).
+/// `io::copy` reads again after one. On Linux a read that waits with a timeout is
+/// never restarted after a signal, and ending there cut a pair off before the
+/// hub's answer had come through (#2948).
 fn copy_until_done(mut from: TcpStream, mut to: TcpStream) {
     let _ = std::io::copy(&mut from, &mut to);
     let _ = from.shutdown(Shutdown::Both);
