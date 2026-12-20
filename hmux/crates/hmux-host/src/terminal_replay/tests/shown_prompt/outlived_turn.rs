@@ -231,8 +231,10 @@ fn a_second_agents_dialog_that_follows_the_first_at_once() {
 }
 
 /// A prompt the person types at the program's prompt once the dialog closed
-/// waits for its own report, however late, while the answer before it would
-/// have been settled.
+/// is no answer, and leaving the dialog does not settle it. It waits for its
+/// own report or its own look at the prompt, as any Enter beside background
+/// work does: while the program never draws it sent, it stands past the time
+/// the answer before it would have been settled.
 #[test]
 fn a_prompt_typed_after_the_answer_waits_for_its_report() {
     let mut replay = asked_by_an_agent_that_outlives_the_turn(TurnEnd::InOrder);
@@ -249,11 +251,13 @@ fn a_prompt_typed_after_the_answer_waits_for_its_report() {
     replay
         .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
-    replay
-        .expire_agent_runtime_state(left + 3 * REPORT_DELAY)
-        .unwrap();
+    let later = left + 3 * REPORT_DELAY;
+    replay.expire_agent_runtime_state(later).unwrap();
     assert!(replay.has_pending_controller_input());
-    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    assert_eq!(
+        replay.agent_prompt_admission_at(&existing_conversation_prompt_target(), later),
+        AgentPromptAdmission::Refused
+    );
     replay
         .apply_agent_state_report(event(7, working()))
         .unwrap();

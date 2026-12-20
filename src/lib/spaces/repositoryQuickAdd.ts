@@ -8,6 +8,7 @@
 // next session on the wrong host — the same failure the SSH badge already
 // fixed by reading the project record.
 
+import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import type { SpaceRepositoryGroup } from "@/lib/spaces/spaceRepositoryGroups";
 import type { Project, Provider } from "@/types";
 
@@ -35,39 +36,34 @@ export interface RepositoryQuickAddTarget {
 }
 
 /**
- * The quick-add target for a repository group, or null when no pane in it
- * knows a folder (a group built entirely from location-less rows — nothing
- * to start).
+ * Where a repository group's next session can start: each registered copy, so
+ * one on several computers asks which. None when no pane in it knows a folder
+ * (a group built entirely from location-less rows — nothing to start).
  */
-export function repositoryQuickAddTarget<Row extends QuickAddSpaceRow>(
+export function repositoryQuickAddTargets<Row extends QuickAddSpaceRow>(
 	group: SpaceRepositoryGroup<Row>,
 	projects: readonly Project[],
-): RepositoryQuickAddTarget | null {
+): readonly RepositoryQuickAddTarget[] {
 	const projectId =
 		group.projectId ?? group.spaces.find((space) => space.projectId)?.projectId;
-	const project = projectId
-		? projects.find((candidate) => candidate.id === projectId)
-		: undefined;
-	if (project) {
-		return {
+	const copies = projectIndexFor(projects).copiesOf(projectId ?? "");
+	if (copies.length > 0) {
+		return copies.map((project) => ({
 			label: group.label,
 			path: project.path,
 			projectId: project.id,
 			...(project.kind === "ssh" && project.sshHostId
 				? { hostId: project.sshHostId }
 				: {}),
-		};
+		}));
 	}
 	// Unregistered location: the panes are all there is. Quick-add registers
 	// the folder on demand, the same way the add-agent dialog does for a
 	// hand-picked one.
 	const row = group.spaces.find((space) => space.cwd);
-	if (!row?.cwd) return null;
-	return {
-		label: group.label,
-		path: row.cwd,
-		...(row.hostId ? { hostId: row.hostId } : {}),
-	};
+	if (!row?.cwd) return [];
+	const host = row.hostId ? { hostId: row.hostId } : {};
+	return [{ label: group.label, path: row.cwd, ...host }];
 }
 
 /**

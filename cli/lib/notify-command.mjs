@@ -13,9 +13,10 @@ const PHONE_HUB_CAPABILITY = "phone_hub.v1";
 /** What a backend answers while it does not take notices, or is busy: the
  * app's path is then the one that reaches the person. */
 const BACKEND_STEPS_ASIDE = new Set(["backend_operation_unsupported", ...BACKEND_ADMISSION_REFUSALS]);
-/** How long this host's backend may take: it waits up to 3 s for the apps it
- * told, and a backend that does not answer by then is not waited for. */
-const BACKEND_DEADLINE_MS = 6_000;
+/** How long this host's backend may take: it waits up to 2 s for the
+ * person's workspace to be hosted and up to 3 s for the apps it told, and a
+ * backend that does not answer by then is not waited for. */
+const BACKEND_DEADLINE_MS = 10_000;
 /** Transport failures after the request reached the backend: it may have
  * shown the message through an app's notice feed already, so the app is not
  * asked again. */
@@ -26,6 +27,9 @@ const BACKEND_MAY_HAVE_ACTED = new Set([
   "backend_transport_malformed_response",
 ]);
 const MAX_CODE_POINTS = 280;
+/** The most an agent's message may be: one message of the person's
+ *  conversation with it, where this host's backend keeps it (#2651). */
+const MAX_KEPT_BYTES = 16 * 1024;
 const MAX_SESSION_ID_LENGTH = 512;
 const NOTIFY_HELP = `dure notify <message...> [--json]
 
@@ -38,26 +42,37 @@ server or SSH host it reaches the person while the Dure app on their computer
 runs an agent through that host's Dure backend, and an agent's message reaches
 their phones through that computer (the receipt there says phone not_sent).
 
-Words are joined with spaces. The message is 1 to 280 characters; line breaks
-are kept, and other control characters, invisible characters and characters that
-reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
+An agent's message is kept: it stays in the agent's conversation with the
+person in Dure until they read it, and they can answer there. It may be up to
+16 KiB; the notification shows its beginning. Over this computer's limits, or
+with notifications off, it is kept without a notification. A message from
+anywhere else is shown and not kept.
+
+Words are joined with spaces. A message that is not kept is 1 to 280
+characters; line breaks are kept, and other control characters, invisible
+characters and characters that reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour; a computer at most 6 at once, then 1 a minute, and 100 a
 day. While 256 senders have each sent within the hour, a new sender waits. A
 phone takes about 100 messages a day, and 10 at once from one computer, then 1
 a minute. Settings > Notifications > Messages from agents turns them off, on the
 desktop and the phones.
 
-Exit 0 when the message was shown or queued for a phone, 1 when it reached
-neither (notifications off, rate limited, failed, or nothing to show it), 2 for
-a usage error.
+Exit 0 when the message was kept for the person, shown, or queued for a phone;
+1 when none of those (notifications off, rate limited, failed, or nothing to
+show it); 2 for a usage error.
 --json prints the receipt; put -- before a message that starts with -.`;
 
 /** The app's admission rules, checked first so a mistake is reported at
- *  once. The app applies them again and its answer is the one that counts. */
-function noticeTextProblem(text) {
+ *  once: an agent's message, which this host's backend keeps, may be longer.
+ *  The backend or the app applies them again and its answer is the one that
+ *  counts. */
+function noticeTextProblem(text, { kept = false } = {}) {
   const characters = [...text];
   if (trimWhiteSpace(text) === "") return { reason: "empty", message: "The message is empty." };
-  if (characters.length > MAX_CODE_POINTS) {
+  if (kept && Buffer.byteLength(text, "utf8") > MAX_KEPT_BYTES) {
+    return { reason: "too_long", message: "The message is longer than 16 KiB." };
+  }
+  if (!kept && characters.length > MAX_CODE_POINTS) {
     return { reason: "too_long", message: `The message is longer than ${MAX_CODE_POINTS} characters.` };
   }
   if (characters.some((character) => character !== "\n" && /\p{Cc}/u.test(character))) {
@@ -103,17 +118,58 @@ function surface({ status, reason }) {
   return reason ? `${label} (${reason})` : label;
 }
 
+/** Why an agent's message was not kept, as `notKept` says it. */
+const NOT_KEPT = {
+  store_unavailable: "Dure could not keep it just now",
+  refused: "Dure refused to keep it",
+};
+
 /** One line for a person reading the terminal. */
 function describeNotifyReceipt(receipt) {
+  const notKept = NOT_KEPT[receipt.notKept];
   if (receipt.status === "rate_limited") {
     const seconds = Math.max(1, Math.ceil((receipt.retryAfterMs ?? 0) / 1000));
-    return `Rate limited; nothing was shown. Try again in ${seconds} s.`;
+    const what = receipt.notKept === "rate_limited" ? "nothing was kept or shown" : "nothing was shown";
+    return `Rate limited; ${what}. Try again in ${seconds} s.`;
   }
   const sender = receipt.agent
     ? [receipt.agent.name, receipt.agent.project].filter(Boolean).join(" · ")
     : "a command";
+  const surfaces = `desktop ${surface(receipt.desktop)}, phone ${surface(receipt.phone)}`;
+  if (receipt.kept) {
+    return receipt.status === "delivered"
+      ? `Kept for the person and delivered from ${sender}: ${surfaces}.`
+      : `Kept for the person from ${sender}, with no notification: ${surfaces}.`;
+  }
   const outcome = receipt.status === "delivered" ? "Delivered" : "Not delivered";
-  return `${outcome} from ${sender}: desktop ${surface(receipt.desktop)}, phone ${surface(receipt.phone)}.`;
+  const line = `${outcome} from ${sender}: ${surfaces}.`;
+  return notKept ? `Not kept: ${notKept}. ${line}` : line;
+}
+
+/** Whether the person has the message: kept for them, shown or queued for
+ *  a phone. */
+function reached(receipt) {
+  return receipt.status === "delivered" || receipt.status === "kept";
+}
+
+/** The beginning of `text` as the backend's alerts carry it
+ *  (`beginning` in crates/dure-app/team/src/conversation.rs): at most
+ *  `most` characters, cut at a word in the second half where there is one. */
+function beginning(text, most) {
+  const characters = [...text];
+  if (characters.length <= most) return text;
+  const fits = characters.slice(0, Math.max(0, most - 1));
+  let end = fits.length;
+  // What fits ends where a word does, or is cut at the last space in its
+  // second half.
+  const atWordEnd = /\p{White_Space}/u.test(characters[fits.length]);
+  for (let at = fits.length - 1; !atWordEnd && at >= Math.floor(fits.length / 2); at -= 1) {
+    if (/\p{White_Space}/u.test(fits[at])) {
+      end = at;
+      break;
+    }
+  }
+  return `${fits.slice(0, end).join("").replace(/\p{White_Space}+$/u, "")}…`;
 }
 
 /**
@@ -140,27 +196,36 @@ async function noticeFromBackend({ loadBackend, message, environment, requestBac
     const code = backendRefusalCode(error);
     if (code === undefined && error instanceof BackendTransportError && BACKEND_MAY_HAVE_ACTED.has(error.code)) {
       throw Object.assign(new Error(
-        "This host's backend took the message but did not say what became of it; it may have been shown. It was not sent again."),
+        "This host's backend took the message but did not say what became of it; it may have been kept or shown. It was not sent again."),
       { code: error.code });
     }
     if (code === undefined) return { aside: { why: "unreachable", code: error?.code } };
     if (code === "backend_operation_unsupported") return { aside: { why: "unsupported", code } };
     if (BACKEND_STEPS_ASIDE.has(code)) return { aside: { why: "busy", code } };
-    throw Object.assign(new Error(code === "phone_hub_notice_invalid"
-      ? "This host's backend refused the message. Nothing was shown."
-      : `This host's backend could not take the message (${code}). Nothing was shown.`), { code });
+    // A backend from before keeps nothing and takes 280 characters.
+    const tooLongBefore = code === "phone_hub_notice_invalid" && [...message].length > MAX_CODE_POINTS;
+    throw Object.assign(new Error(code !== "phone_hub_notice_invalid"
+      ? `This host's backend could not take the message (${code}). Nothing was shown.`
+      : tooLongBefore
+        ? `This host's backend refused the message: one from before Dure kept messages takes at most ${MAX_CODE_POINTS} characters. Nothing was shown.`
+        : "This host's backend refused the message. Nothing was shown."), { code });
   }
 }
 
-/** Why nothing could show the message: no running app here, and why this
- * host's backend did not take it. */
-function noAppMessage({ why, code }) {
-  const backend = {
+/** Why this host's backend did not take the message. */
+function backendAside({ why, code }) {
+  return {
     none: "this host has no Dure backend that takes messages",
     unsupported: "this host's Dure backend does not take messages",
     unreachable: `this host's Dure backend did not answer (${code ?? "unreachable"})`,
     busy: `this host's Dure backend is busy (${code})`,
   }[why];
+}
+
+/** Why nothing could show the message: no running app here, and why this
+ * host's backend did not take it. */
+function noAppMessage({ why, code }) {
+  const backend = backendAside({ why, code });
   const next = why === "busy"
     ? "Try again in a moment."
     : why === "unreachable"
@@ -170,7 +235,8 @@ function noAppMessage({ why, code }) {
 }
 
 /** The app's desktop part beside the backend's phone part, for a backend
- * that told no app: an app from before the notice feed shows it itself. */
+ * that told no app: an app from before the notice feed shows it itself.
+ * What the backend kept stays kept. */
 function withAppDesktop(backend, app) {
   const shown = app.desktop?.status === "shown";
   const queued = backend.phone?.status === "queued";
@@ -179,9 +245,13 @@ function withAppDesktop(backend, app) {
     notice: backend.notice ?? app.notice,
     agent: app.agent ?? backend.agent,
     phone: backend.phone,
-    status: shown || queued ? "delivered" : app.status,
+    status: shown || queued ? "delivered" : backend.kept ? "kept" : app.status,
   };
-  if (merged.status === "delivered") delete merged.retryAfterMs;
+  for (const field of ["kept", "notKept", "refusal"]) {
+    if (field in backend) merged[field] = backend[field];
+  }
+  if ("kept" in backend) merged.alerted = shown || queued;
+  if (merged.status === "delivered" || merged.status === "kept") delete merged.retryAfterMs;
   return merged;
 }
 
@@ -223,7 +293,7 @@ export async function runNotifyCommand(args, {
     return 2;
   }
   const message = trimWhiteSpace(positionals.join(" "));
-  const problem = noticeTextProblem(message);
+  const problem = noticeTextProblem(message, { kept: Boolean(callerClaim(environment)) });
   if (problem) {
     refuse("notify_message_invalid", problem.message, { reason: problem.reason });
     return 2;
@@ -240,17 +310,18 @@ export async function runNotifyCommand(args, {
   }
   const print = (receipt) => {
     stdout(`${values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt)}\n`);
-    return receipt.status === "delivered" ? 0 : 1;
+    return reached(receipt) ? 0 : 1;
   };
   // Shown, queued for a phone, rate limited, or told to an app that did not
   // answer in time: the backend's receipt is the answer.
   if (fromBackend && fromBackend.desktop?.reason !== "no_app") return print(fromBackend);
   const descriptor = loadDescriptor();
   const appTakesNotices = Array.isArray(descriptor?.capabilities) && descriptor.capabilities.includes(NOTIFY_CAPABILITY);
-  // The backend told no app. A phone it queued the message for is the answer
-  // when no app can show it; the receipt goes with any refusal.
+  // The backend told no app. What it kept, or a phone it queued the message
+  // for, is the answer when no app can show it; the receipt goes with any
+  // refusal.
   if (fromBackend && !appTakesNotices) {
-    if (fromBackend.phone?.status === "queued") return print(fromBackend);
+    if (reached(fromBackend)) return print(fromBackend);
     if (descriptor) {
       refuse("client_outdated",
         "Please update the running Dure app: it does not support dure notify yet. Nothing was shown.",
@@ -265,6 +336,14 @@ export async function runNotifyCommand(args, {
     refuse("client_unavailable", noAppMessage(aside));
     return 1;
   }
+  // Only this host's backend keeps a long message; the app shows 280
+  // characters.
+  if (!fromBackend && [...message].length > MAX_CODE_POINTS) {
+    refuse("notify_message_invalid", `The message is longer than ${MAX_CODE_POINTS} characters. Only this `
+      + `host's Dure backend keeps a longer one, and ${backendAside(aside)}. Nothing was shown.`,
+    { reason: "too_long" });
+    return 2;
+  }
   if (!Array.isArray(descriptor.capabilities) || !descriptor.capabilities.includes(NOTIFY_CAPABILITY)) {
     refuse("client_outdated", "Please update the running Dure app: it does not support dure notify yet. Nothing was shown.");
     return 1;
@@ -272,9 +351,12 @@ export async function runNotifyCommand(args, {
   const sessionId = senderSessionId(environment);
   let receipt;
   try {
-    receipt = await request({ descriptor, path: "/agent/notify", body: { message, ...(sessionId ? { sessionId } : {}) } });
+    // What the backend's alerts show, without what looks like a secret;
+    // a backend from before says nothing of it.
+    const shown = typeof fromBackend?.shown === "string" ? fromBackend.shown : beginning(message, MAX_CODE_POINTS);
+    receipt = await request({ descriptor, path: "/agent/notify", body: { message: shown, ...(sessionId ? { sessionId } : {}) } });
   } catch (error) {
-    if (fromBackend?.phone?.status === "queued") return print(fromBackend);
+    if (fromBackend && reached(fromBackend)) return print(fromBackend);
     const code = typeof error?.code === "string" ? error.code : "client_request_failed";
     refuse(code, error instanceof Error ? error.message : String(error), fromBackend ? { receipt: fromBackend } : {});
     return code === "notify_message_invalid" ? 2 : 1;

@@ -22,7 +22,8 @@ import type { Agent, HmuxManagedStopFenceV1 } from "@/types";
 // build and its bugs until they restart. The backend restarts one with a
 // single guarded request (`agent_runtime.hibernate` with `wakeAfterStop`): it
 // refuses an agent that is not resting, with the reason, and otherwise stops
-// it and starts the same conversation on the installed build.
+// it and starts it on the installed build: in the same conversation, or fresh
+// for one never given a message (#2821).
 
 /** Why the backend holds an agent's restart back: the `reasonCode` of its
  * `agent_runtime_source_busy` refusal (`cli/lib/runtime-source-busy.mjs`). */
@@ -60,9 +61,11 @@ export type AgentUpdateRowState =
 	| { kind: "ready"; scheduled: boolean }
 	| { kind: "updating" }
 	| { kind: "updated" }
-	/** `message` stands in for a reason this client does not know. */
+	/** `message` stands in for a reason this client does not know: a
+	 * sentence of the app's, or none. */
 	| { kind: "waiting"; reason: AgentUpdateWaitReason | null; message: string }
-	/** Not restarted, and known to keep running on its old build. */
+	/** Not restarted, and known to keep running on its old build. `message`
+	 * is the app's sentence for why, or none; never the backend's text. */
 	| { kind: "refused"; message: string }
 	/** Not running: stopped without starting on the new build, or found so.
 	 * The run stops at it. */
@@ -73,7 +76,7 @@ export type AgentUpdateRowState =
 	| { kind: "checking"; sourceRevision: number | null; message: string };
 
 /** A row's state as a script reads it: its kind, and why it waits. Not its
- * message, which can carry the backend's own text. */
+ * message, which is copy in the person's language. */
 export function agentUpdateStateValue(rowState: AgentUpdateRowState): {
 	state: AgentUpdateRowState["kind"];
 	reason?: AgentUpdateWaitReason | null;
@@ -394,11 +397,11 @@ function scheduledWork(backgroundWork: unknown): "only" | "unknown" | null {
 
 /** A busy refusal's row, from its `reasonCode` and `backgroundWork`. A reason
  * that only says the agent moved between two looks waits like a turn; one
- * this client does not know shows its message. Scheduled tasks alone hold
- * only a restart asked to wait for them (`scheduledWorkHolds`). */
+ * this client does not know waits with no reason, and its caller says what
+ * it can (`agentUpdateRefusal`). Scheduled tasks alone hold only a restart
+ * asked to wait for them (`scheduledWorkHolds`). */
 export function refusedForNow(
 	reasonCode: unknown,
-	message: string,
 	backgroundWork?: unknown,
 	scheduledWorkHolds = false,
 ): AgentUpdateRowState {
@@ -415,7 +418,7 @@ export function refusedForNow(
 		return waiting("agent_working");
 	return typeof reasonCode === "string" && WAIT_REASONS.has(reasonCode)
 		? waiting(reasonCode as AgentUpdateWaitReason)
-		: { kind: "waiting", reason: null, message };
+		: { kind: "waiting", reason: null, message: "" };
 }
 
 /** A row the run still has to take. */

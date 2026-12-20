@@ -41,10 +41,9 @@
 //! (`now_unix_ms`), and the phone counts elapsed time on it. An older
 //! desktop leaves it out, and the phone counts on its own clock as before;
 //! an older phone ignores it.
-use crate::conversation::{
-    ConversationError, ConversationRefusal, HUB_CONVERSATION_VERSION, read_versioned,
-};
+use crate::conversation::{ConversationRefusal, HUB_CONVERSATION_VERSION, read_versioned};
 use crate::frame::{self, FrameError};
+use crate::versioned::DocumentError;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -235,7 +234,7 @@ pub fn encode_background_work(
 /// When the frame is broken, the version differs or the document is unreadable.
 pub fn read_background_work<R: Read>(
     reader: &mut R,
-) -> Result<HubAgentBackgroundWorkResult, ConversationError> {
+) -> Result<HubAgentBackgroundWorkResult, DocumentError> {
     read_versioned(reader, MAX_BACKGROUND_WORK_RESULT_BYTES)
 }
 

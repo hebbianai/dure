@@ -1,5 +1,5 @@
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
-import { keptSourceLogin } from "@/lib/agents/keptSourceLogin";
+import { keptLoginCause, keptLoginMessage } from "@/lib/agents/ownLoginCause";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
 	type AgentProjectMovePlan,
@@ -105,7 +105,10 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 	 * (#2662). Neither waiting nor a stop that discards helps: that stop
 	 * needs the same login. */
 	get loginFailure(): string | undefined {
-		return keptLoginFailure(this.requestError);
+		return keptLoginCause(
+			this.requestError.code,
+			this.requestError.details?.reasonCode,
+		);
 	}
 
 	/** The session was busy: refused before admission, or kept by a stop
@@ -119,17 +122,14 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 	}
 }
 
-function keptLoginFailure(requestError: DureBackendRequestError) {
-	return requestError.code === "agent_runtime_source_retained"
-		? keptSourceLogin(requestError.details?.reasonCode)
-		: undefined;
-}
-
 /** A kept source names its own failed login, the one cause a person can see
  * and fix there (#2662); any other kept source can't say more. */
 function sourceActiveMessage(requestError: DureBackendRequestError): string {
-	const login = keptLoginFailure(requestError);
-	if (login) return t("agents.runtime.sourceKeptLogin", { reason: login });
+	const login = keptLoginMessage(
+		requestError.code,
+		requestError.details?.reasonCode,
+	);
+	if (login) return login;
 	return t(
 		requestError.code === "agent_runtime_source_retained"
 			? "agents.runtime.sourceRetained"

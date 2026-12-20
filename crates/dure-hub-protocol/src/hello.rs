@@ -729,6 +729,27 @@ pub enum HubRequest {
     TeamJoinV1 {
         organization_id: String,
     },
+    /// Read what this computer's agents said to the person (`personal.rs`,
+    /// #2824): one `PersonalQuery` follows the acknowledgement, and one
+    /// `HubPersonalAnswer` answers it.
+    ///
+    /// The phone sends the three personal kinds only where the catalog says
+    /// `personal`. A hub that predates them reads each as
+    /// [`Self::Unsupported`].
+    PersonalQueryV1 {
+        box_id: String,
+    },
+    /// Answer an agent, or mark what it said as read: one `PersonalCommand`
+    /// follows the acknowledgement. A kind of its own, for the reason
+    /// `CreatePullRequest` gives: a retried read must never become a write.
+    PersonalCommandV1 {
+        box_id: String,
+    },
+    /// Be told when something is said. The connection stays open, with one
+    /// `HubPersonalWatchEvent` per signal and no text.
+    PersonalWatchV1 {
+        box_id: String,
+    },
     /// Read the text of a notice (`dure notify`) a `message` alert named, by
     /// its id. Answered with one `notice::HubNoticeAnswer` frame: the text,
     /// or `gone` for a notice this computer no longer keeps or never had.
@@ -938,14 +959,14 @@ pub(crate) fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
 ) -> Result<T, HelloError> {
     let payload = frame::read_bytes(reader, MAX_HELLO_BYTES)?;
     let probe: VersionProbe = serde_json::from_slice(&payload)
-        .map_err(|_| HelloError::Frame(FrameError::Malformed("판 번호가 없습니다")))?;
+        .map_err(|_| HelloError::Frame(FrameError::Malformed("Missing version")))?;
     if probe.hub_hello_version != HUB_HELLO_VERSION {
         return Err(HelloError::UnsupportedVersion {
             found: probe.hub_hello_version,
         });
     }
     serde_json::from_slice(&payload)
-        .map_err(|_| HelloError::Frame(FrameError::Malformed("이 판의 JSON 이 아닙니다")))
+        .map_err(|_| HelloError::Frame(FrameError::Malformed("Could not read the greeting")))
 }
 
 /// 허브 쪽: 받아들였다고 답한다.

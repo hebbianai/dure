@@ -127,11 +127,13 @@ const textOf = (content) => typeof content === "string"
 
 /** A Messages request's conversation as the scripted agent reads it. Claude
  * Code's own reminders are left out, except the one that says a background
- * task ended: that one is the agent's input. */
+ * task ended: that one is the agent's input. So is the context it sends as a
+ * `system` message, as a resumed session's hook context comes (2.1.351). */
 export function claudeConversation(body) {
   const calls = new Map();
   const entries = [];
   for (const message of body.messages ?? []) {
+    if (message.role === "system") continue;
     const blocks = typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content ?? [];
     for (const block of blocks) {
       if (block.type === "text" && (!SYSTEM_REMINDER.test(block.text) || block.text.includes(TASK_NOTICE))) {

@@ -30,7 +30,6 @@ function removedReferences(
 ): DurableProjectionDepartures {
 	return {
 		agentIds: new Set(),
-		projectIds: new Set(),
 		sessionIds: new Set(),
 		paneOccurrences: new Set(paneOccurrences),
 		projectionSpaceIds: new Set(projectionSpaceIds),

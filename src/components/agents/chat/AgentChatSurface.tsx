@@ -50,9 +50,11 @@ export function AgentChatSurface({
 	/** A runtime change did not start the session; its Resume. */
 	runtimeRepair?: ChatRuntimeRepairView;
 }) {
-	// One line shimmers per pane: the composer's while a launch switches,
-	// otherwise the active turn's.
-	const switching = Boolean(launchSelection?.switching);
+	// One line shimmers per pane: the composer's while a launch switches its
+	// runtime, otherwise the active turn's.
+	const switching = Boolean(
+		launchSelection?.switching && !launchSelection.switchingInPlace,
+	);
 	return (
 		<AgentChatTranscript
 			session={session}

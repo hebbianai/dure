@@ -1138,7 +1138,7 @@ describe("public CI workflow wiring", () => {
     expect(job["runs-on"]).toBe("ubuntu-24.04");
     expect(job.steps[0].with).toMatchObject({ "persist-credentials": false, "sparse-checkout": "scripts" });
     const say = job.steps.at(-1);
-    // Like urgent-pull-request.yml: a branch of another repository is a fork's.
+    // A branch of another repository is a fork's.
     expect(say.env.CI_FROM_FORK).toBe("${{ github.event.pull_request.head.repo.full_name != github.repository }}");
     const summary = (fromFork) => {
       const stepSummary = join(repositoryFixture().cwd, "summary.md");

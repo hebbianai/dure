@@ -78,6 +78,21 @@ describe("publishTeamUnread", () => {
 });
 
 describe("publishTeamUnread when a mute ends", () => {
+	it("waits for an end that is further away than one timer reaches", () => {
+		vi.useFakeTimers();
+		const days = 24 * 60 * 60_000;
+		const held = storeHolding(holding(3, Date.now() + 30 * days));
+		const counted = vi.spyOn(held.store, "getState");
+		const stop = publishTeamUnread(held.store);
+		vi.advanceTimersByTime(1_000);
+		expect(counted).toHaveBeenCalledTimes(1);
+		vi.advanceTimersByTime(30 * days - 1_001);
+		expect(useTeamUnread.getState().count).toBe(0);
+		vi.advanceTimersByTime(1);
+		expect(useTeamUnread.getState().count).toBe(3);
+		stop();
+	});
+
 	it("counts again at the end of the mute, with nothing else changing", () => {
 		vi.useFakeTimers();
 		const end = Date.now() + 60_000;

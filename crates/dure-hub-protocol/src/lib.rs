@@ -45,6 +45,7 @@ pub mod hello;
 pub mod launch_offer;
 pub mod notice;
 pub mod offer;
+pub mod personal;
 pub mod prompt_image;
 pub mod push;
 pub mod redemption;
@@ -56,6 +57,7 @@ pub mod start_agent;
 pub mod team;
 #[cfg(feature = "tls")]
 pub mod tls;
+pub mod versioned;
 pub mod watch;
 
 pub use catalog::{HUB_CATALOG_VERSION, HubCatalog, HubCatalogEntry, UnreachableBox};

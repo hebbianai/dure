@@ -356,9 +356,13 @@ describe("OpenSpaceRow managed promotion", () => {
         (_text, node) =>
           node?.getAttribute("data-slot") === "overflow-reveal-text-content" &&
           node.textContent ===
-            "SSH · Review · agent/facets · builder · Fix the projection",
+            "SSH · Review · agent/facets · Fix the projection",
       ),
     ).toBeTruthy();
+    // The computer leads the line, outside what a narrow row cuts off.
+    expect(screen.getByRole("button", { name: /Fix the projection/ }).textContent).toContain(
+      `${t("agents.row.runsOn", { location: "builder" })} · SSH · Review`,
+    );
     expect(screen.queryByText(/분 전$/)).toBeNull();
   });
 
@@ -390,15 +394,15 @@ describe("OpenSpaceRow managed promotion", () => {
     ];
     expect(fonts("Fix the projection", "activity")).toEqual([
       ...named,
-      [" · builder · Fix the projection", "ui"],
+      [" · Fix the projection", "ui"],
     ]);
     expect(fonts("Projection work", "conversation")).toEqual([
       ...named,
-      [" · builder · Projection work", "ui"],
+      [" · Projection work", "ui"],
     ]);
     expect(fonts("worktree/facets", "location")).toEqual([
       ...named,
-      [" · builder · ", "ui"],
+      [" · ", "ui"],
       ["worktree/facets", "mono"],
     ]);
   });

@@ -31,6 +31,7 @@ import {
 } from "@/lib/scm/worktrees/worktreeReclaimStore";
 import { installConversationContinuationRuntime } from "@/lib/sessions/recovery/conversationContinuationRuntime";
 import { reconcilePersistedLocalProjects } from "@/lib/spaces/localProjectReconciliation";
+import { installRemoteRepositoryKeys } from "@/lib/spaces/remoteRepositoryKeys";
 import { startWindowServices } from "@/lib/workspace/windowServices";
 import { useStore } from "@/store";
 
@@ -50,6 +51,7 @@ interface MainWindowGlobalServices {
 	installLowDiskWorktrees(): () => void;
 	reconcileCanonicalStops(): Promise<unknown>;
 	reconcileProjects(): Promise<void>;
+	installRemoteRepositoryKeys(): () => void;
 	startRegistry(): () => void;
 }
 
@@ -86,6 +88,7 @@ const defaultServices: MainWindowGlobalServices = {
 		}),
 	reconcileCanonicalStops: reconcileCanonicalAgentStopsOnceV1,
 	reconcileProjects: reconcilePersistedLocalProjects,
+	installRemoteRepositoryKeys,
 	startRegistry: startRegistrySync,
 };
 
@@ -114,6 +117,7 @@ export function startMainWindowGlobalServices(
 		own(services.installDiscoveryStateGc());
 		own(services.installLowDiskWorktrees());
 		void services.reconcileProjects();
+		own(services.installRemoteRepositoryKeys());
 		own(services.startRegistry());
 		void services.reconcileCanonicalStops();
 

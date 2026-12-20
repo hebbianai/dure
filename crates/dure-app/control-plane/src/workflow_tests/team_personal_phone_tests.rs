@@ -1,0 +1,233 @@
+//! What this backend's agents say to the person, as the person's phones read
+//! and answer it (#2824).
+
+use super::team_personal_tests::{add, command, latest, notes, post, query, switch};
+use super::*;
+use crate::phone_hub::test_support::{held, offers_personal, personal_phones};
+use dure_hub_protocol::personal::PersonalOutcome;
+use dure_hub_protocol::watch::{Change, Changes as _};
+use dure_phone_hub::agent_chat::BackendFailure;
+use dure_phone_hub::conversation::BoxRoute;
+use dure_phone_hub::permission::{Asks, PhonePermission};
+use dure_phone_hub::personal::{PersonalBackend, answer_command, answer_query};
+use dure_team::host::{Command, Query};
+use dure_team::id::ResourceId;
+
+const AGENT: &str = "agent-login";
+const SOON: Duration = Duration::from_secs(10);
+
+/// The backend, hosting, with one agent in a conversation with its person.
+struct Backend {
+    _root: TempDir,
+    state: Arc<ServiceState>,
+    phones: Arc<dyn PersonalBackend>,
+    conversation: ResourceId,
+}
+
+async fn backend() -> Backend {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let hosted = state.phone_hub.host(Arc::downgrade(&state)).await;
+    hosted.unwrap();
+    switch(&state, true).await;
+    known_agent(&state, AGENT, "project-one").await;
+    let conversation = notes(&state).await;
+    add(&state, AGENT, &conversation).await;
+    Backend {
+        phones: Arc::new(personal_phones(&state).await),
+        _root: root,
+        state,
+        conversation,
+    }
+}
+
+impl Backend {
+    /// What a phone is answered: one that writes while `permission` holds, or
+    /// one that only reads.
+    async fn ask(
+        &self,
+        operation: &'static str,
+        body: Value,
+        permission: Option<PhonePermission>,
+    ) -> Result<Value, BackendFailure> {
+        let phones = Arc::clone(&self.phones);
+        let asking = move || {
+            let asks = permission.as_ref().map_or(Asks::Reads, Asks::Writes);
+            phones.request(operation, body, SOON, asks)
+        };
+        tokio::task::spawn_blocking(asking).await.unwrap()
+    }
+
+    async fn read(&self) -> Result<Value, BackendFailure> {
+        let query = json!({ "schemaVersion": 1, "query": latest(&self.conversation) });
+        self.ask("team.personal_query", query, None).await
+    }
+
+    async fn write(
+        &self,
+        command: &Command,
+        permission: PhonePermission,
+    ) -> Result<Value, BackendFailure> {
+        let command = json!({ "schemaVersion": 1, "command": command });
+        self.ask("team.personal_command", command, Some(permission))
+            .await
+    }
+
+    async fn agent_says(&self, text: &str, id: &str) {
+        let said = command(
+            &self.state,
+            Some(AGENT),
+            &post(&self.conversation, text, id),
+        )
+        .await;
+        assert_eq!(said.unwrap()["reply"]["reply"], "posted");
+    }
+}
+
+/// A phone reads what the desktop reads, and answers as the person. The same
+/// answer sent again is kept once, and a phone that was removed writes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_reads_and_answers_as_the_person() {
+    let backend = backend().await;
+    backend.agent_says("Which one, A or B?", "c-agent-1").await;
+    let answer = post(&backend.conversation, "B, please.", "c-phone-1");
+    for _ in 0..2 {
+        let kept = backend.write(&answer, PhonePermission::always()).await;
+        assert_eq!(kept.unwrap()["reply"]["reply"], "posted");
+    }
+    let late = post(&backend.conversation, "A, then.", "c-phone-2");
+    let removed = PhonePermission::told_by(|| false);
+    let refused = backend.write(&late, removed).await.unwrap_err();
+    assert_eq!(refused.code, "phone_not_paired");
+
+    let read = backend.read().await.unwrap();
+    let desktop = query(&backend.state, None, &latest(&backend.conversation)).await;
+    assert_eq!(read, desktop.unwrap());
+    let messages = read["answer"]["with"]["messages"].as_array().unwrap();
+    let said: Vec<_> = messages.iter().map(|message| &message["body"]).collect();
+    assert_eq!(said, ["Which one, A or B?", "B, please."], "{read}");
+    let status = json!({ "schemaVersion": 1 });
+    let status = crate::phone_hub::personal_ops::dispatch(&backend.state, "team.status", &status);
+    let personal = status.await.unwrap()["personal"].clone();
+    assert_eq!(messages[1]["author"], personal["person"], "{read}");
+    // A phone is offered the messages where the status says they are kept and listed.
+    let features = personal["features"].as_array().unwrap();
+    let kept = ["kept_notices.v1", "conversations.recent.v1"]
+        .iter()
+        .all(|name| features.contains(&json!(name)));
+    assert_eq!(offers_personal(), kept, "{features:?}");
+}
+
+/// Whoever turns the hub on or off holds it while its phones are let go. A
+/// phone's request is answered meanwhile, so neither waits for the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_is_answered_while_the_hub_is_held() {
+    let backend = backend().await;
+    let _held = held(&backend.state.phone_hub).await;
+    backend.read().await.expect("answered");
+    let answer = post(&backend.conversation, "B, please.", "c-phone-1");
+    let kept = backend.write(&answer, PhonePermission::always()).await;
+    assert_eq!(kept.unwrap()["reply"]["reply"], "posted");
+}
+
+/// A phone's watch tells of a message, and of one read on the computer, which
+/// the list counts. It ends with the workspace.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phones_watch_tells_what_was_said_and_read() {
+    let backend = backend().await;
+    let phones = Arc::clone(&backend.phones);
+    let watching = tokio::task::spawn_blocking(move || phones.changes(SOON));
+    let mut changes = Some(watching.await.unwrap().expect("a watch"));
+    let mut next = async |wait: Duration| {
+        let watched = changes.take().expect("the watch");
+        let waiting = tokio::task::spawn_blocking(move || (watched.next(wait), watched));
+        let (change, watched) = waiting.await.unwrap();
+        changes = Some(watched);
+        change
+    };
+    assert_eq!(next(Duration::from_millis(200)).await, Change::Silent);
+
+    backend.agent_says("Which one, A or B?", "c-agent-1").await;
+    assert_eq!(next(SOON).await, Change::Changed);
+    assert_eq!(next(Duration::from_millis(200)).await, Change::Silent);
+
+    let read = Command::MarkRead {
+        conversation: backend.conversation.clone(),
+        seq: 1,
+    };
+    command(&backend.state, None, &read).await.unwrap();
+    assert_eq!(next(SOON).await, Change::Changed);
+
+    // At once, and not as late as the watch would look again by itself.
+    backend.state.phone_hub.shutdown().await;
+    assert_eq!(next(Duration::from_secs(3)).await, Change::Ended);
+}
+
+/// What `read` leaves out of `document`, or reads as something else.
+fn lost(document: &Value, read: &impl serde::Serialize) -> Vec<String> {
+    let read = serde_json::to_value(read).unwrap();
+    let fields = document.as_object().unwrap().iter();
+    fields
+        .filter(|(name, value)| read.get(*name) != Some(*value))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// Everything the wire lets a phone ask and do is an operation of this
+/// backend's, and nothing a phone says in it is passed over: the core reads a
+/// command without a word about a field it doesn't know.
+#[tokio::test(flavor = "multi_thread")]
+async fn everything_a_phone_may_ask_is_answered_here() {
+    let backend = backend().await;
+    for seq in 1..=9 {
+        let said = post(&backend.conversation, "noted", &format!("c-{seq}"));
+        command(&backend.state, None, &said).await.unwrap();
+    }
+    let vector = include_str!("../../../../dure-hub-protocol/testdata/personal-v1.json")
+        .replace("cnv-0b", backend.conversation.as_str());
+    let vector: Value = serde_json::from_str(&vector).unwrap();
+    // The list and writing to an agent first come with #2651: the hub offers a
+    // phone none of it before both are here. Reading through an answer follows
+    // them, and the phone marks what it showed read by itself until then.
+    let awaited = |document: &Value| {
+        document.get("readThrough").is_some()
+            || (!offers_personal() && (document["read"] == "recent" || document["do"] == "open"))
+    };
+    let now = |name: &str| -> Vec<Value> {
+        let each = vector[name].as_array().unwrap().iter();
+        each.filter(|document| !awaited(document))
+            .cloned()
+            .collect()
+    };
+    let (queries, commands) = (now("queries"), now("commands"));
+    assert!(!queries.is_empty() && !commands.is_empty());
+    for (document, writes) in [(queries, false), (commands, true)]
+        .into_iter()
+        .flat_map(|(documents, writes)| documents.into_iter().map(move |it| (it, writes)))
+    {
+        if writes && document["do"] != "open" {
+            let read: Command = serde_json::from_value(document.clone()).unwrap();
+            assert_eq!(lost(&document, &read), [""; 0], "{document}");
+        } else if !writes {
+            let read: Query = serde_json::from_value(document.clone()).unwrap();
+            assert_eq!(lost(&document, &read), [""; 0], "{document}");
+        }
+        let (phones, asked) = (Arc::clone(&backend.phones), document.clone());
+        let answered = tokio::task::spawn_blocking(move || {
+            let here = BoxRoute::Local;
+            if writes {
+                let command = serde_json::from_value(asked).unwrap();
+                answer_command(&*phones, here, Ok(command), &PhonePermission::always())
+            } else {
+                let query = serde_json::from_value(asked).unwrap();
+                answer_query(&*phones, here, Ok(query))
+            }
+        });
+        let PersonalOutcome::Result(result) = answered.await.unwrap().outcome else {
+            panic!("no answer to {document}");
+        };
+        let refused = ["refused", "refusedAtHome"].map(|name| result.get(name));
+        assert_eq!(refused, [None, None], "{document}");
+    }
+}

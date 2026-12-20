@@ -318,6 +318,10 @@ export const agents: Record<string, string> = {
 	"agents.runtime.switchToTerminalFailed": "Não foi possível confirmar a mudança para o Terminal. Tente novamente para recuperar o estado atual da sessão.",
 	"agents.runtime.switchToTerminalFailedReason": "Não foi possível confirmar a mudança para o Terminal ({code}: {reason}). Tente novamente para recuperar o estado atual da sessão.",
 	"agents.runtime.settingsPending": "Será aplicado após a resposta atual",
+	"agents.runtime.fromNextTurn": "A partir do próximo turno",
+	"agents.runtime.fromThisTurn": "A partir deste turno",
+	"agents.runtime.pickNotTaken": "O agente não aplicou esta escolha",
+	"agents.runtime.restartsAfterTurn": "Reinicia o agente; escolha depois deste turno",
 	"agents.runtime.applySettingsNow": "Interromper e aplicar agora",
 	"agents.runtime.cancelPendingSettings": "Cancelar alterações pendentes",
 	"agents.runtime.pendingSettingsFailed": "Não foi possível aplicar as configurações. Selecione novamente ou cancele.",
@@ -702,6 +706,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.partial":
 		"Apenas parte da lista de projetos está disponível.",
 	"agents.projectMove.failed": "Não foi possível preparar a mudança.",
+	"agents.projectMove.loginRefused": "{reason} Nada foi movido.",
 	"agents.projectMove.sourceBusy":
 		"Esta conversa ainda está em andamento. Mova-a depois que terminar ou parar.",
 	"agents.projectMove.unconfirmed":
@@ -762,6 +767,8 @@ export const agents: Record<string, string> = {
 	"agents.update.state.usageLimit": "Atingiu o limite de uso. Atualiza depois do próximo turno.",
 	"agents.update.state.refused": "Não atualizado: {message} Continua rodando no {version}.",
 	"agents.update.state.notUpdated": "Não atualizado. Continua rodando no {version}.",
+	"agents.update.state.conversationUnknown": "O Dure não consegue saber qual conversa ele executa, então reiniciá-lo poderia perdê-la.",
+	"agents.update.state.waitsToRestart": "Espera até poder reiniciar.",
 	"agents.update.state.startFailed": "Parou, mas não iniciou no {version}.",
 	"agents.update.state.checking": "O Dure ainda não consegue ver se ele reiniciou.",
 	"agents.update.startAgain": "Iniciar de novo",

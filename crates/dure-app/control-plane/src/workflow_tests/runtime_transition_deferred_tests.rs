@@ -487,8 +487,18 @@ async fn hibernate_names_a_source_without_a_resumable_conversation() {
         scheduled_work_holds: false,
         expected_idle: None,
     };
-    for attempt in ["fresh-hibernate", "fresh-hibernate-retry"] {
-        let refused = hibernate(&state, attempt, body.clone()).await.unwrap_err();
+    // A Chat restarts only the conversation it has (#2821 starts only a
+    // terminal Agent fresh).
+    for (attempt, wake_after_stop) in [
+        ("fresh-hibernate", false),
+        ("fresh-hibernate-retry", false),
+        ("fresh-chat-restart", true),
+    ] {
+        let body = HibernateBodyV1 {
+            wake_after_stop,
+            ..body.clone()
+        };
+        let refused = hibernate(&state, attempt, body).await.unwrap_err();
         assert_eq!(
             refused.code,
             "agent_runtime_provider_conversation_unavailable"
@@ -526,6 +536,7 @@ async fn deferred_driver_does_not_launch_on_repeated_drive_or_reopened_store() {
         workspace_move: None,
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     state
         .store
@@ -678,6 +689,7 @@ async fn requested_native_wake(
         workspace_move: None,
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     state
         .store

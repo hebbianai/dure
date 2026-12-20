@@ -318,6 +318,10 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.runtime.switchToTerminalFailed": "Couldn't confirm the Terminal switch. Retry to recover the current session state.",
 	"agents.runtime.switchToTerminalFailedReason": "Couldn't confirm the Terminal switch ({code}: {reason}). Retry to recover the current session state.",
 	"agents.runtime.settingsPending": "Applies after the current response",
+	"agents.runtime.fromNextTurn": "From the next turn",
+	"agents.runtime.fromThisTurn": "From this turn",
+	"agents.runtime.pickNotTaken": "The agent didn't take this pick",
+	"agents.runtime.restartsAfterTurn": "Restarts the agent; choose it after this turn",
 	"agents.runtime.applySettingsNow": "Interrupt and apply now",
 	"agents.runtime.cancelPendingSettings": "Cancel pending changes",
 	"agents.runtime.pendingSettingsFailed": "Could not apply settings. Select again or cancel.",
@@ -701,6 +705,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.projectMove.confirm": "Restart and move",
 	"agents.projectMove.partial": "Only part of the project list is available.",
 	"agents.projectMove.failed": "The move could not be prepared.",
+	"agents.projectMove.loginRefused": "{reason} Nothing was moved.",
 	"agents.projectMove.sourceBusy":
 		"This conversation is still working. Move it after it finishes or stops.",
 	"agents.projectMove.unconfirmed":
@@ -761,6 +766,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.update.state.usageLimit": "At its usage limit. Updates after its next turn.",
 	"agents.update.state.refused": "Not updated: {message} It keeps running on {version}.",
 	"agents.update.state.notUpdated": "Not updated. It keeps running on {version}.",
+	"agents.update.state.conversationUnknown": "Dure can't tell which conversation it runs, so a restart could lose it.",
+	"agents.update.state.waitsToRestart": "Waits until it can restart.",
 	"agents.update.state.startFailed": "Stopped, but didn't start on {version}.",
 	"agents.update.state.checking": "Dure can't see yet whether it restarted.",
 	"agents.update.startAgain": "Start again",

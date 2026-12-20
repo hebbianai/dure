@@ -1,9 +1,11 @@
 use super::child_result_delivery_tests::{
     ChatConversation, EARLIER_SESSION, PARENT_SESSION, PARENT_WORKSPACE, coordinator_moved_session,
-    move_child_to_chat, report_child, spawn_child_linked_to, spawn_linked_child,
+    move_child_to_chat, report_child, run_chat_provider, spawn_child_linked_to, spawn_linked_child,
 };
 use super::*;
-use dure_app::{AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1};
+use dure_app::{
+    AgentPendingRequestKindV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+};
 
 const CHILDREN_CAPABILITY: &str = "agent_spawn.children.v1";
 
@@ -235,6 +237,74 @@ async fn a_parent_reads_a_chat_child_through_its_conversation() {
     chat.stop(&state).await;
     assert_eq!(settlement(&state).await, json!({ "state": "stopped" }));
     assert_ne!(outcome_id(&state).await.unwrap(), answered);
+}
+
+/// A chat child whose turn ended while background work its provider started
+/// still runs reads working, as a terminal child whose Host shows such work
+/// does, and settles on that turn once the work ends, though its
+/// conversation never changed. A provider that hasn't answered in time may
+/// still say so, so the reading is unavailable; one that can't say leaves
+/// the child to its conversation (#2723).
+#[tokio::test]
+async fn a_chat_child_settles_on_its_turn_only_once_its_background_work_ends() {
+    let (_root, mut state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let binding = move_child_to_chat(&state, &child.plan.agent_id).await;
+    let mut chat = ChatConversation {
+        binding: binding.clone(),
+        sequence: 0,
+    };
+    chat.commit(
+        &state,
+        vec![
+            chat.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+            chat.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.message("answer-1", AgentTimelineMessageRoleV1::Assistant, "Fixed"),
+            chat.lifecycle("completed-1", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    run_chat_provider(
+        &mut state,
+        &binding,
+        ProviderActivity::background_work(Some(true)),
+    );
+    assert_eq!(settlement(&state).await["state"], "working");
+    assert_eq!(outcome_id(&state).await, None);
+
+    run_chat_provider(&mut state, &binding, ProviderActivity::Hangs);
+    assert_eq!(
+        settlement(&state).await,
+        json!({
+            "state": "unavailable",
+            "errorCode": "child_result_background_work_unanswered",
+        })
+    );
+    assert_eq!(outcome_id(&state).await, None);
+
+    for provider in [
+        ProviderActivity::background_work(Some(false)),
+        ProviderActivity::background_work(None),
+        ProviderActivity::Reports(None),
+    ] {
+        run_chat_provider(&mut state, &binding, provider);
+        assert_eq!(settlement(&state).await["state"], "turn_completed");
+        assert!(outcome_id(&state).await.is_some());
+    }
+
+    // Background work holds back only a finished turn, never a question.
+    run_chat_provider(
+        &mut state,
+        &binding,
+        ProviderActivity::background_work(Some(true)),
+    );
+    chat.commit(
+        &state,
+        vec![chat.ask("question-2", AgentPendingRequestKindV1::Question)],
+    )
+    .await;
+    assert_eq!(settlement(&state).await["state"], "input_required");
 }
 
 #[tokio::test]

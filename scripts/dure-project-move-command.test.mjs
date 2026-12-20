@@ -10,6 +10,7 @@ import { collectAgentRuntimeCommand, RUNTIME_HELP } from "../cli/lib/agent-runti
 import { agentRuntimeBackendEnvelope, nativeRuntimeReceipt } from "../src/test/dureAgentRuntimeFixtures.ts";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import { assertNoConversationProjectOptions } from "../cli/lib/conversation-project-options.mjs";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 
 function fixture(profile = "native_cli") {
   const plan = { schemaVersion: 1, operationId: "move-1", idempotencyKey: "request-1",
@@ -132,6 +133,70 @@ describe("conversation project move command", () => {
     expect(result).toMatchObject({ ok: false, execution: "unconfirmed" });
     expect(result.continuation.retry).toEqual(preview.continuation.retry);
     expect(f.requestBackend).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    ["provider_credential_profile_unavailable", "folder is missing", true],
+    // The account can be used; only the session's login is old, which no step fixes yet.
+    ["provider_credential_profile_stale_generation", "registered again", false],
+  ])("says why a move was refused for the agent's own login before anything stopped: %s (#2662)", async (code, words, retry) => {
+    const f = fixture();
+    f.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_remote_error", { details: { code } }));
+    const result = await collectAgentProjectMove(f);
+    expect(result).toMatchObject({ ok: false, state: "refused", execution: "not_requested", error: { remoteCode: code } });
+    expect(result.error.message).toContain(words);
+    expect(result.error.message).toContain("Nothing was stopped or moved.");
+    if (retry) expect(result.error.message).toContain("Once that account can be used again, run the same command again.");
+    else expect(result.error.message).toMatch(/Nothing was stopped or moved\.$/);
+    expect(formatAgentProjectMove(result, { agentId: "agent-1", name: "worker", selector: "worker" }))
+      .toContain(`${code}: ${result.error.message}`);
+  });
+  /** The apply of a previewed plan, answered by `refusal`. */
+  async function applyAnswered(refusal) {
+    const f = fixture(); const preview = await collectAgentProjectMove(f);
+    f.requestBackend.mockRejectedValue(refusal);
+    const opts = parseRunsOptions(preview.continuation.apply.slice(1));
+    const result = await collectAgentProjectMove({ ...f, movePlan: opts.movePlan, confirmRestart: opts.confirmRestart });
+    expect(f.requestBackend).toHaveBeenCalledTimes(2);
+    return { preview, result, text: formatAgentProjectMove(result, { agentId: "agent-1", name: "worker", selector: "worker" }) };
+  }
+  const answered = (code, reasonCode) => new BackendTransportError("backend_transport_remote_error",
+    { details: { code, ...(reasonCode ? { reasonCode } : {}) } });
+
+  it("leaves an apply refused for the agent's own login unconfirmed with its exact plan, naming the login (#2662)", async () => {
+    // The backend also checks that login after it admitted the move, which
+    // it then finishes on its own: only the stop is known not to have run.
+    const { preview, result, text } = await applyAnswered(answered("provider_credential_profile_unavailable"));
+    expect(result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed",
+      error: { remoteCode: "provider_credential_profile_unavailable" } });
+    expect(result.error.message).toContain("folder is missing");
+    expect(result.error.message).toContain("Nothing was stopped. Once that account can be used again, run the same command again.");
+    expect(result.error.message).not.toContain("moved");
+    expect(result.error.message).not.toContain("Nothing was stopped or changed.");
+    expect(result.continuation.retry).toEqual(preview.continuation.retry);
+    expect(result.continuation).toEqual(preview.continuation);
+    expect(text).toContain(`provider_credential_profile_unavailable: ${result.error.message}`);
+    expect(text).toContain("After response loss, inspect status and retain this exact plan; do not create another move.");
+  });
+  it.each([
+    ["a turn started after the preview", "agent_runtime_source_busy", "agent_working", "then preview the move again."],
+    ["its stop found the source busy", "agent_runtime_source_retained", "agent_working", "then preview the move again."],
+    ["its stop kept the source", "agent_runtime_source_retained", undefined, "as a new request: repeating this one only repeats this answer."],
+    ["the source changed since the preview", "agent_project_move_preview_stale", undefined, "changed since this move was previewed, so the plan no longer matches them. Nothing was stopped or moved. Preview the move again."],
+  ])("refuses an apply when %s and offers only a new preview (#2662)", async (_, code, reasonCode, words) => {
+    const { result, text } = await applyAnswered(answered(code, reasonCode));
+    expect(result).toMatchObject({ ok: false, state: "refused", execution: "refused", error: { remoteCode: code } });
+    expect(result.error.message).toContain(words);
+    // That answer ended the plan: no exact apply is offered again.
+    expect(result.continuation).toEqual({ preview: ["runs", "move", "agent-1", "--project", "new", "--backend", "remote-owner", "--json"] });
+    expect(text).toContain("Preview again: dure runs move agent-1 --project new --backend remote-owner --json");
+    expect(text).not.toContain("--move-plan");
+    expect(text).not.toContain("After response loss");
+  });
+  it("keeps an apply the backend failed for another reason unconfirmed, with its exact plan (#2662)", async () => {
+    const { preview, result, text } = await applyAnswered(answered("agent_runtime_transition_store_failed"));
+    expect(result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed" });
+    expect(result.continuation).toEqual(preview.continuation);
+    expect(text).toContain("After response loss, inspect status and retain this exact plan; do not create another move.");
   });
   it("rejects switching the backend of an existing preview before effects", async () => {
     const f = fixture(); const preview = await collectAgentProjectMove(f);

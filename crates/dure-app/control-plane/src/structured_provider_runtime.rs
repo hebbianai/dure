@@ -15,6 +15,7 @@ use crate::claude_structured_runtime::{
 };
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_extension::StructuredSessionSource;
+use crate::provider_turn_settings::ProviderTurnSettings;
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{ManagedStopOutcome, ProviderStateEnvironment, SessionDescriptor};
 
@@ -24,6 +25,18 @@ use hmux_client::{ManagedStopOutcome, ProviderStateEnvironment, SessionDescripto
 /// agent has to follow. Each structured provider sets it the one way its
 /// process tree passes environment to tool shells.
 pub(crate) const AGENT_ID_ENVIRONMENT_KEY: &str = "DURE_AGENT_ID";
+/// How long a reader waits on what a provider reports about its background
+/// work ([`StructuredProviderRuntimeRegistry::source_background_work`]).
+pub(crate) const BACKGROUND_WORK_READ: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(200)
+} else {
+    std::time::Duration::from_secs(1)
+};
+
+/// A provider read that hadn't finished by its deadline. It goes on by
+/// itself, so the provider may still answer a later read.
+#[derive(Debug)]
+pub(crate) struct Unanswered;
 
 #[derive(Clone, Debug)]
 pub(crate) struct StructuredProviderOpenRequestV1 {
@@ -338,6 +351,28 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Whether `binding`'s exact live runtime, attached by this backend,
+    /// takes a pick of its model and effort from its next turn, without a
+    /// restart (#2718). `false` when it can't say: a pick replaces it.
+    fn takes_turn_settings<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// Starts every later turn of `binding`'s exact live runtime with
+    /// `settings`' model and effort, after their selection is committed in
+    /// place. `false` when that runtime no longer runs here: its next launch
+    /// reads the committed selection.
+    fn take_turn_settings<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _settings: &'a ProviderTurnSettings,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Whether [`Self::source_activity`] says if work the provider started
     /// still runs after its turn ended. A reader that wants only that fact
     /// asks no provider that never gives it.
@@ -467,27 +502,30 @@ impl StructuredProviderRuntimeRegistry {
 
     /// Whether work the provider of `binding`'s exact live runtime started
     /// still runs after its turn ended, as that provider reports it. `None`
-    /// when its provider doesn't report it, can't say now or hasn't answered
-    /// by `deadline`. The read goes on past the deadline rather than being
-    /// cut short, so a host it was asking keeps its bookkeeping whole.
+    /// when its provider doesn't report it or can't say, and [`Unanswered`]
+    /// when it hasn't answered by `deadline`. The read goes on past the
+    /// deadline rather than being cut short, so a host it was asking keeps
+    /// its bookkeeping whole.
     pub(crate) async fn source_background_work(
         self: &Arc<Self>,
         binding: &AgentInteractionBindingV1,
         deadline: tokio::time::Instant,
-    ) -> Option<bool> {
+    ) -> Result<Option<bool>, Unanswered> {
         if !self
-            .resolve(&binding.provider_id)?
-            .reports_background_work()
+            .resolve(&binding.provider_id)
+            .is_some_and(|runtime| runtime.reports_background_work())
         {
-            return None;
+            return Ok(None);
         }
         let (runtimes, binding) = (Arc::clone(self), binding.clone());
         let read = tokio::spawn(async move { runtimes.source_activity(&binding).await });
-        tokio::time::timeout_at(deadline, read)
-            .await
-            .ok()?
-            .ok()??
-            .background_work
+        match tokio::time::timeout_at(deadline, read).await {
+            Ok(read) => Ok(read
+                .ok()
+                .flatten()
+                .and_then(|activity| activity.background_work)),
+            Err(_) => Err(Unanswered),
+        }
     }
 
     /// The pinned program version of this provider's Chat runtime.

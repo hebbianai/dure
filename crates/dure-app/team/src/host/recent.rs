@@ -1,0 +1,173 @@
+//! The conversations a reader is in, newest message first (#2651): the list
+//! a client shows before it opens one. A row says what the conversation is
+//! and who else is in it, so that it reads the same with one other party or,
+//! later, with many.
+
+use serde::{Deserialize, Serialize};
+
+use super::Host;
+use super::page::page_limit;
+use crate::conversation::{ConversationKind, beginning};
+use crate::id::{AgentRef, OrgId, PrincipalId, PrincipalKind, ResourceId};
+
+/// The most characters of the newest message a row carries.
+pub const RECENT_TEXT_CHARACTERS: usize = 280;
+
+/// Where a page of the list starts: right after the conversation whose
+/// newest message came at `at_ms`, in the order of the list.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentCursor {
+    pub at_ms: i64,
+    pub conversation: ResourceId,
+}
+
+/// A page of the list, newest first.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentPage {
+    pub organization_id: OrgId,
+    /// The kinds of conversation listed, of those asked for: a client that
+    /// asked for more learns which this host does not list yet.
+    pub kinds: Vec<ConversationKind>,
+    pub items: Vec<Recent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<RecentCursor>,
+}
+
+/// One conversation in the list.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recent {
+    pub conversation: ResourceId,
+    pub kind: ConversationKind,
+    /// Who else is in it, never the reader.
+    pub with: Vec<Party>,
+    /// Its newest message, when it is still there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest: Option<Newest>,
+    /// How many messages came after the reader's read mark.
+    pub unread: u64,
+    pub last_read_seq: u64,
+}
+
+/// Someone in a conversation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Party {
+    pub principal: PrincipalId,
+    pub kind: PrincipalKind,
+    /// An agent's id on its home, when the host knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentRef>,
+    /// The name its home last knew an agent by. The home fills it in: the
+    /// core keeps no names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Whether an agent's home still runs it. The home fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub here: Option<bool>,
+}
+
+/// The newest message of a conversation, as a row shows it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Newest {
+    pub seq: u64,
+    pub at_ms: i64,
+    pub author: PrincipalId,
+    /// Its beginning, cut at a word ([`RECENT_TEXT_CHARACTERS`]).
+    pub text: String,
+    /// How many files it carries.
+    pub files: usize,
+}
+
+impl Host<'_> {
+    /// The conversations of `kinds` that `reader` is in, newest message
+    /// first, after `after` when it names one. Direct conversations are the
+    /// one kind listed yet: those are their two parties' alone. A
+    /// conversation shows once a message is in it.
+    pub(super) fn recent(
+        &self,
+        reader: &PrincipalId,
+        kinds: &[ConversationKind],
+        after: Option<&RecentCursor>,
+        limit: usize,
+    ) -> RecentPage {
+        let listed: Vec<ConversationKind> = kinds
+            .contains(&ConversationKind::Dm)
+            .then_some(ConversationKind::Dm)
+            .into_iter()
+            .collect();
+        let limit = page_limit(limit);
+        let found = if listed.is_empty() {
+            Vec::new()
+        } else {
+            let before = after.map(|cursor| (cursor.at_ms, &cursor.conversation));
+            self.facts.direct_newest(reader, before, limit + 1)
+        };
+        let next = (found.len() > limit)
+            .then(|| found.get(limit - 1))
+            .flatten()
+            .map(|(conversation, at_ms)| RecentCursor {
+                at_ms: *at_ms,
+                conversation: conversation.id.clone(),
+            });
+        let items = found
+            .into_iter()
+            .take(limit)
+            .map(|(conversation, _)| {
+                let with = conversation
+                    .parties
+                    .iter()
+                    .flatten()
+                    .filter(|party| *party != reader)
+                    .filter_map(|party| self.party(party))
+                    .collect();
+                let newest = self
+                    .facts
+                    .message(&conversation.id, conversation.last_seq)
+                    .map(|message| Newest {
+                        seq: message.seq,
+                        at_ms: message.created_at_ms,
+                        author: message.author,
+                        text: beginning(&message.body, RECENT_TEXT_CHARACTERS),
+                        files: message.attachments.len(),
+                    });
+                let listed = self.listed(reader, conversation);
+                Recent {
+                    conversation: listed.conversation.id,
+                    kind: listed.conversation.kind,
+                    with,
+                    newest,
+                    unread: listed.unread,
+                    last_read_seq: listed.last_read_seq,
+                }
+            })
+            .collect();
+        RecentPage {
+            organization_id: self.organization.clone(),
+            kinds: listed,
+            items,
+            next,
+        }
+    }
+
+    /// Someone in a conversation, as far as this host knows them.
+    fn party(&self, principal: &PrincipalId) -> Option<Party> {
+        let found = self.facts.principal(principal)?;
+        let agent_id = found
+            .kind
+            .is(PrincipalKind::AGENT)
+            .then(|| self.facts.agent_home(principal))
+            .flatten()
+            .map(|(_, agent)| agent);
+        Some(Party {
+            principal: principal.clone(),
+            kind: found.kind,
+            agent_id,
+            name: None,
+            here: None,
+        })
+    }
+}

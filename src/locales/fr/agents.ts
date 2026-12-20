@@ -318,6 +318,10 @@ export const agents: Record<string, string> = {
 	"agents.runtime.switchToTerminalFailed": "Impossible de confirmer le passage au Terminal. Réessayez pour récupérer l’état actuel de la session.",
 	"agents.runtime.switchToTerminalFailedReason": "Impossible de confirmer le passage au Terminal ({code} : {reason}). Réessayez pour récupérer l’état actuel de la session.",
 	"agents.runtime.settingsPending": "Application après la réponse en cours",
+	"agents.runtime.fromNextTurn": "À partir du prochain tour",
+	"agents.runtime.fromThisTurn": "À partir de ce tour",
+	"agents.runtime.pickNotTaken": "L’agent n’a pas appliqué ce choix",
+	"agents.runtime.restartsAfterTurn": "Redémarre l’agent ; choisissez-le après ce tour",
 	"agents.runtime.applySettingsNow": "Interrompre et appliquer",
 	"agents.runtime.cancelPendingSettings": "Annuler les modifications en attente",
 	"agents.runtime.pendingSettingsFailed": "Impossible d’appliquer les réglages. Sélectionnez à nouveau ou annulez.",
@@ -701,6 +705,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.confirm": "Redémarrer et déplacer",
 	"agents.projectMove.partial": "La liste des projets est partielle.",
 	"agents.projectMove.failed": "Le déplacement n’a pas pu être préparé.",
+	"agents.projectMove.loginRefused": "{reason} Rien n’a été déplacé.",
 	"agents.projectMove.sourceBusy":
 		"Cette conversation est encore en cours. Déplacez-la une fois terminée ou arrêtée.",
 	"agents.projectMove.unconfirmed":
@@ -761,6 +766,8 @@ export const agents: Record<string, string> = {
 	"agents.update.state.usageLimit": "A atteint sa limite d’utilisation. Se met à jour après son prochain tour.",
 	"agents.update.state.refused": "Non mis à jour : {message} Il continue sur {version}.",
 	"agents.update.state.notUpdated": "Non mis à jour. Il continue sur {version}.",
+	"agents.update.state.conversationUnknown": "Dure ne peut pas savoir quelle conversation il exécute, donc un redémarrage pourrait la perdre.",
+	"agents.update.state.waitsToRestart": "Attend de pouvoir redémarrer.",
 	"agents.update.state.startFailed": "Arrêté, mais n’a pas démarré sur {version}.",
 	"agents.update.state.checking": "Dure ne voit pas encore s’il a redémarré.",
 	"agents.update.startAgain": "Redémarrer",

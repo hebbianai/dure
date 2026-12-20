@@ -318,6 +318,10 @@ export const agents: Record<string, string> = {
 	"agents.runtime.switchToTerminalFailed": "No se pudo confirmar el cambio al Terminal. Vuelve a intentarlo para recuperar el estado actual de la sesión.",
 	"agents.runtime.switchToTerminalFailedReason": "No se pudo confirmar el cambio al Terminal ({code}: {reason}). Vuelve a intentarlo para recuperar el estado actual de la sesión.",
 	"agents.runtime.settingsPending": "Se aplicará al terminar la respuesta actual",
+	"agents.runtime.fromNextTurn": "Desde el siguiente turno",
+	"agents.runtime.fromThisTurn": "Desde este turno",
+	"agents.runtime.pickNotTaken": "El agente no aplicó esta elección",
+	"agents.runtime.restartsAfterTurn": "Reinicia el agente; elígelo cuando termine este turno",
 	"agents.runtime.applySettingsNow": "Interrumpir y aplicar ahora",
 	"agents.runtime.cancelPendingSettings": "Cancelar cambios pendientes",
 	"agents.runtime.pendingSettingsFailed": "No se pudo aplicar la configuración. Vuelve a seleccionar o cancela.",
@@ -702,6 +706,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.partial":
 		"Solo se muestra una parte de la lista de proyectos.",
 	"agents.projectMove.failed": "No se pudo preparar el traslado.",
+	"agents.projectMove.loginRefused": "{reason} No se trasladó nada.",
 	"agents.projectMove.sourceBusy":
 		"Esta conversación sigue trabajando. Muévela cuando termine o se detenga.",
 	"agents.projectMove.unconfirmed":
@@ -762,6 +767,8 @@ export const agents: Record<string, string> = {
 	"agents.update.state.usageLimit": "Alcanzó su límite de uso. Se actualiza después de su próximo turno.",
 	"agents.update.state.refused": "No actualizado: {message} Sigue funcionando en {version}.",
 	"agents.update.state.notUpdated": "No actualizado. Sigue funcionando en {version}.",
+	"agents.update.state.conversationUnknown": "Dure no puede saber qué conversación ejecuta, así que reiniciarlo podría perderla.",
+	"agents.update.state.waitsToRestart": "Espera hasta poder reiniciarse.",
 	"agents.update.state.startFailed": "Se detuvo, pero no se inició en {version}.",
 	"agents.update.state.checking": "Dure aún no puede ver si se reinició.",
 	"agents.update.startAgain": "Iniciar de nuevo",

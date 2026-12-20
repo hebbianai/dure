@@ -12,6 +12,7 @@ import {
 	useAgentRevealSpaceNames,
 	useNextUp,
 } from "@/components/agents/useNextUp";
+import { useStableRows } from "@/components/common/useStableRows";
 import { useClockValue, useLocalDayTick } from "@/components/spaces/useNowTick";
 import { type SpaceRow, useSpaces } from "@/components/spaces/useSpaces";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -30,6 +31,9 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
+import { t } from "@/lib/i18n";
+import { projectIndexFor } from "@/lib/spaces/projectIndex";
+import { repositoryNameHint } from "@/lib/spaces/repositoryNameHint";
 import { type WorkViewList, workViewList } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
@@ -38,7 +42,7 @@ import { useStore } from "@/store";
  * provider found running in it, or that agents were started from. It has
  * no Agent record, so it has no conversation or large window: only its pane,
  * and the agents it started. */
-export interface WorkShellEntry {
+export type WorkShellEntry = {
 	/** Its relation node (`shellNodeKey`). */
 	readonly key: string;
 	/** The first pane that shows it, and that pane's terminal session, which
@@ -58,7 +62,9 @@ export interface WorkShellEntry {
 	readonly projectId?: string;
 	readonly projectName?: string;
 	readonly spaceName?: string;
-}
+	/** The server it is on, as its Spaces row names it. */
+	readonly computer?: string;
+};
 
 export interface WorkView {
 	readonly list: WorkViewList;
@@ -98,11 +104,12 @@ function shellEntries(
 			runsProvider,
 			...(row.activityAt === undefined ? {} : { activityAt: row.activityAt }),
 			...(row.needsPerson ? { needsPerson: row.needsPerson } : {}),
-			...(row.projectId ? { projectId: row.projectId } : {}),
+			...(row.repositoryId ? { projectId: row.repositoryId } : {}),
 			...(row.projectId && row.projectName
 				? { projectName: row.projectName }
 				: {}),
 			...(row.desktopName ? { spaceName: row.desktopName } : {}),
+			...(row.computer ? { computer: row.computer } : {}),
 		});
 	}
 	return [...entries.values()];
@@ -122,6 +129,9 @@ export function workShellRowFacts(
 		...(shell.needsPerson ? { needsPerson: { reason: shell.needsPerson } } : {}),
 		...(shell.projectName ? { projectName: shell.projectName } : {}),
 		...(shell.spaceName ? { spaceName: shell.spaceName } : {}),
+		...(shell.computer
+			? { location: t("agents.row.runsOn", { location: shell.computer }) }
+			: {}),
 		...(managed ? { managed } : {}),
 	};
 }
@@ -139,6 +149,7 @@ export function useWorkShell(key: string): WorkShellEntry | undefined {
 export function useWorkView(): WorkView {
 	const agents = useStore((state) => state.agents);
 	const projects = useStore((state) => state.projects);
+	const sshHosts = useStore((state) => state.sshHosts);
 	const relations = useAgentRelations();
 	const dayStart = useLocalDayTick();
 	const nextUp = useNextUp(dayStart);
@@ -151,9 +162,10 @@ export function useWorkView(): WorkView {
 	const agentRests = useAgentRests((state) => state.agents);
 	const sessionRests = useAgentRests((state) => state.sessions);
 
-	const shells = useMemo(
-		() => shellEntries(spaceRows, relations),
-		[spaceRows, relations],
+	// A prompt can change a Spaces row without changing any listed shell
+	// or the idle fold. Keep those inputs stable across such updates.
+	const shells = useStableRows(
+		useMemo(() => shellEntries(spaceRows, relations), [spaceRows, relations]),
 	);
 	const agentIds = useMemo(() => agents.map((agent) => agent.id), [agents]);
 	const spaceNames = useAgentRevealSpaceNames(agentIds, "pane");
@@ -214,20 +226,22 @@ export function useWorkView(): WorkView {
 			.flatMap(([key, since]) => (isIdle(since, now) ? [key] : []))
 			.join("\n"),
 	);
-	const idle = useMemo(
-		() =>
-			idleKeys.split("\n").flatMap((key) => {
-				const since = restTimes.get(key);
-				return since === undefined ? [] : [{ key, restingSince: since }];
-			}),
-		[idleKeys, restTimes],
+	const idle = useStableRows(
+		useMemo(
+			() =>
+				idleKeys.split("\n").flatMap((key) => {
+					const since = restTimes.get(key);
+					return since === undefined ? [] : [{ key, restingSince: since }];
+				}),
+			[idleKeys, restTimes],
+		),
 	);
 	const list = useMemo(
 		() =>
 			workViewList({
 				agents: agents.map((agent) => ({
 					key: agent.id,
-					projectId: agent.projectId,
+					projectId: projectIndexFor(projects).repositoryId(agent.projectId),
 				})),
 				shells,
 				relations,
@@ -235,11 +249,15 @@ export function useWorkView(): WorkView {
 				resultsToday: nextUp.results.map((entry) => entry.agentId),
 				ended,
 				idle,
-				projects,
+				projects: projects.map(({ id, name }) => ({
+					id,
+					name,
+					hint: repositoryNameHint(id, projects, sshHosts),
+				})),
 				depth,
 				grouping,
 			}),
-		[agents, shells, relations, nextUp, ended, idle, projects, depth, grouping],
+		[agents, shells, relations, nextUp, ended, idle, projects, sshHosts, depth, grouping],
 	);
 	return useMemo(
 		() => ({

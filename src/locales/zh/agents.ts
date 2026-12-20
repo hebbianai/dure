@@ -319,6 +319,10 @@ export const agents: Record<string, string> = {
 	"agents.runtime.switchToTerminalFailed": "无法确认已切换到终端。请重试以恢复当前会话状态。",
 	"agents.runtime.switchToTerminalFailedReason": "无法确认已切换到终端（{code}: {reason}）。请重试以恢复当前会话状态。",
 	"agents.runtime.settingsPending": "当前回复结束后应用",
+	"agents.runtime.fromNextTurn": "从下一回合起",
+	"agents.runtime.fromThisTurn": "从本回合起",
+	"agents.runtime.pickNotTaken": "代理未采用此选择",
+	"agents.runtime.restartsAfterTurn": "会重启代理；请在本回合结束后选择",
 	"agents.runtime.applySettingsNow": "中断并立即应用",
 	"agents.runtime.cancelPendingSettings": "取消待应用的更改",
 	"agents.runtime.pendingSettingsFailed": "无法应用设置。请重新选择或取消。",
@@ -702,6 +706,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.confirm": "重启并移动",
 	"agents.projectMove.partial": "仅显示部分项目列表。",
 	"agents.projectMove.failed": "无法准备移动。",
+	"agents.projectMove.loginRefused": "{reason}未移动任何内容。",
 	"agents.projectMove.sourceBusy":
 		"此对话仍在工作中。请在其完成或停止后再移动。",
 	"agents.projectMove.unconfirmed":
@@ -762,6 +767,8 @@ export const agents: Record<string, string> = {
 	"agents.update.state.usageLimit": "已达到使用上限。下一回合结束后更新。",
 	"agents.update.state.refused": "未更新：{message} 它继续在 {version} 上运行。",
 	"agents.update.state.notUpdated": "未更新。它继续在 {version} 上运行。",
+	"agents.update.state.conversationUnknown": "Dure 无法确定它正在运行哪个对话，重新启动可能会丢失该对话。",
+	"agents.update.state.waitsToRestart": "等待直到可以重新启动。",
 	"agents.update.state.startFailed": "已停止，但未能在 {version} 上启动。",
 	"agents.update.state.checking": "Dure 暂时还无法确认它是否已重新启动。",
 	"agents.update.startAgain": "重新启动",

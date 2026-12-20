@@ -208,7 +208,10 @@ impl Host<'_> {
                 // together.
                 Query::Search {
                     conversation: None, ..
-                } => (action::CONVERSATION_READ, organization(), Kept::OthersOnce),
+                }
+                | Query::Recent { .. } => {
+                    (action::CONVERSATION_READ, organization(), Kept::OthersOnce)
+                }
                 // Reading the audit is recorded for everyone who does.
                 Query::Audit { .. } => (action::AUDIT_READ, organization(), Kept::Once),
                 Query::Notifications | Query::Hello | Query::Members { .. } => {

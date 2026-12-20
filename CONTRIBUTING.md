@@ -868,6 +868,33 @@ first.
   SQLite adds whatever rows the table holds) or `needs the lead`, and why. CI
   runs it on every pull request and in the merge queue, against what the change
   merges into. `DURE_STORE_STEPS_BASE` names another commit to compare with.
+- Every older store opens with this build, each row as it was. Each store
+  keeps sample rows in `store-rows.sql` beside its crate, in the sections of
+  its list: under a step, a row for each table the step makes and a value
+  other than its default for each column it adds. A step that rewrites rows
+  from before it says under it what they hold after it
+  (`-- sets table.column = value`, maybe `where table.column = value`, or on
+  another table `where other.column = value and other.key = table.key`), and
+  one that takes a table or a column away says so (`-- drops table`,
+  `-- drops table.column`). The `old_stores` tests build the store at every
+  older version from the steps and these rows, open it and name each value
+  that doesn't read back as it was or as a later step says, each table or
+  column without a sample at the last version the store has it, what a step
+  says it does and doesn't, and a step the rows can't pass, such as a column
+  they can't fill or a CHECK they fail. A step that checks whether a table
+  has a column (`table_column_exists`) also opens a store where the check
+  finds otherwise: one without the column, or with it as the step adds it.
+- A sample of a column holding JSON, or a name such as a state or a key, is
+  what the app writes there, and every older store's value, once this build
+  opened the store, is read with the type this build reads that column with.
+  Each store lists those types in `old_stores/stored_json.rs` beside its test;
+  a column it doesn't list is refused if it holds a JSON object or array, or,
+  in the app store, if its name ends in `_json`. A type that can no longer
+  read what was stored, such as one with a new field it requires without a
+  default, fails from the first version that stored it.
+- The sample rows of a step on main never change either: the stores main made
+  hold them. `pnpm store:check` refuses a change to them. New rows, and what a
+  new step does to older ones, go under the new step.
 - Two changes that take one number both add to the end of the list, so the
   merge queue can't merge the second. Once its author merges main, the check
   names the number its step takes instead.
@@ -1045,10 +1072,12 @@ older run, and that cancelled run fails this result.
 [Pending or red checks](#pending-or-red-checks) says what to do when it waits
 or fails.
 
-The label `ci: urgent` is for a fix that a release waits for. **Only a
-maintainer sets it.** Write access is enough to set a label, so this is a
+The label `ci: urgent` marks a fix that a release or the team waits for. **Only
+a maintainer sets it.** Write access is enough to set a label, so this is a
 rule, not a permission: contributors and agents who work on a pull request ask
-for it and don't set it themselves.
+for it and don't set it themselves. The label changes nothing in CI by itself.
+A maintainer puts the pull request next in the merge queue with
+`node scripts/enqueue-pull-request.mjs <number> --next`.
 
 Contributors submit changes to `main` through pull requests. Merging requires
 passing checks and resolved review conversations.

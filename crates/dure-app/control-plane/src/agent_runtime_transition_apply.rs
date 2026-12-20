@@ -161,6 +161,12 @@ pub(crate) struct AgentRuntimeTransitionApplyReceiptV1 {
     /// so where the target was not told.
     #[serde(skip_serializing_if = "Option::is_none")]
     scheduled_before_restart: Option<Vec<dure_app::AgentRuntimeScheduledPromptV1>>,
+    /// Why the previous provider's turn had stopped when this transition
+    /// moved it to another account, which continues it there
+    /// (`continues_turn_stopped_by`): a person's move tells the target, and
+    /// automatic recovery's own prompt does for its moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    continues_turn_stopped_by: Option<dure_app::AgentTurnFailureReasonV1>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -712,6 +718,8 @@ fn runtime_receipt(
         }),
         scheduled_before_restart: transition
             .and_then(|record| record.intent.pending_scheduled_prompts.clone()),
+        continues_turn_stopped_by: transition
+            .and_then(|record| record.intent.continues_turn_stopped_by),
     })
 }
 
@@ -1048,6 +1056,17 @@ fn validate_source_observation(
         return Err(SourceObservationFailure::ProviderConversationStale);
     }
     Ok(())
+}
+
+/// A restart whose target starts fresh: admission let a source with no
+/// conversation defer its target only for that.
+fn is_fresh_restart(transition: &AgentRuntimeTransitionRecordV1) -> bool {
+    transition.deferred_target.is_some()
+        && transition
+            .intent
+            .provider_conversation_ref
+            .as_option()
+            .is_none()
 }
 
 /// The conversation an exact native source runs now. Its Host verifies the

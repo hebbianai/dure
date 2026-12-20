@@ -319,6 +319,10 @@ export const agents: Record<string, string> = {
 	"agents.runtime.switchToTerminalFailed": "ターミナルへの切り替えを確認できませんでした。再試行すると現在のセッション状態に復旧します。",
 	"agents.runtime.switchToTerminalFailedReason": "ターミナルへの切り替えを確認できませんでした（{code}: {reason}）。再試行すると現在のセッション状態に復旧します。",
 	"agents.runtime.settingsPending": "現在の応答が終わると適用されます",
+	"agents.runtime.fromNextTurn": "次のターンから",
+	"agents.runtime.fromThisTurn": "このターンから",
+	"agents.runtime.pickNotTaken": "エージェントはこの選択を反映しませんでした",
+	"agents.runtime.restartsAfterTurn": "エージェントを再起動します。このターンが終わってから選んでください",
 	"agents.runtime.applySettingsNow": "中断して今すぐ適用",
 	"agents.runtime.cancelPendingSettings": "保留中の変更をキャンセル",
 	"agents.runtime.pendingSettingsFailed": "設定を適用できませんでした。再選択するかキャンセルしてください。",
@@ -702,6 +706,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.confirm": "再開して移動",
 	"agents.projectMove.partial": "プロジェクト一覧の一部のみを表示しています。",
 	"agents.projectMove.failed": "移動を準備できませんでした。",
+	"agents.projectMove.loginRefused": "{reason}何も移動されていません。",
 	"agents.projectMove.sourceBusy":
 		"この会話はまだ作業中です。作業が終わるか停止してから移動してください。",
 	"agents.projectMove.unconfirmed":
@@ -762,6 +767,8 @@ export const agents: Record<string, string> = {
 	"agents.update.state.usageLimit": "使用上限に達しています。次のターンの後に更新します。",
 	"agents.update.state.refused": "更新されませんでした: {message} {version} のまま動き続けます。",
 	"agents.update.state.notUpdated": "更新されませんでした。{version} のまま動き続けます。",
+	"agents.update.state.conversationUnknown": "Dure はこのエージェントが実行中の会話を特定できないため、再起動すると会話が失われるおそれがあります。",
+	"agents.update.state.waitsToRestart": "再起動できるようになるまで待ちます。",
 	"agents.update.state.startFailed": "停止しましたが、{version} で起動しませんでした。",
 	"agents.update.state.checking": "再起動したかどうか、Dure はまだ確認できていません。",
 	"agents.update.startAgain": "もう一度起動",

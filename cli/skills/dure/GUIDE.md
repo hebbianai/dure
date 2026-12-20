@@ -479,7 +479,11 @@ dure transcript AGENT_ID --backend ID           # a chat agent's conversation
 `dure send` reaches it once the app lists it, and
 `dure send --backend ID AGENT_ID TEXT` reaches it before that. Either way the
 message names the agent that sends it as `SENDER_ID on client COMPUTER_ID`
-there, and introduces that agent to that backend once it took the message. An
+there, and introduces that agent to that backend once it took the message. It
+ends with the send that answers it from there,
+`dure send --to-client SENDER_ID --client COMPUTER_ID TEXT`, unless messages
+from that backend are off on this computer or the line would take the message
+over 64 KiB, which `dure send` tells you instead. An
 agent on that backend reaches an agent on this computer only while that consent
 holds: it sends with `dure send --to-client AGENT TEXT`, to the computer whose
 agent started it, and the message arrives as untrusted text. If you run
@@ -572,8 +576,11 @@ retrying that command; do not repeat the name-based command with a new key.
 The backend protects busy turns and unsubmitted input. A switch does not resend
 failed work or enable automatic switching. When the Agent stopped on a failure, for
 example at a usage limit, the preview and the result say so and print the `dure send`
-that continues its work after the switch (`accountSwitch.lastTurnFailure`: `reason` and
-`continueWith`); the Agent stays idle until you send it. Codex in a terminal reports
+that continues its work (`accountSwitch.lastTurnFailure`: `reason` and `continueWith`).
+A Terminal Agent whose account's limit or sign-in stopped its turn is told by its new
+session's first prompt to continue, and the result says so (`continued: true`); send
+the command only if it does not go on. Any other Agent stays idle until you send it.
+Codex in a terminal reports
 only a stop at its sign-in, so after any other failure read it with `dure read`. A busy refusal is `refused`: nothing
 changed, and `error.reasonCode` says why (`agent_working`, `agent_background_work`,
 `agent_attention_required`, `controller_input_pending`). For Claude,
@@ -708,6 +715,9 @@ exact source, destination, conversation and credential reference, then use the r
 command with its `--move-plan` and `--confirm-restart`. Retain the exact plan and
 backend for retries. The shared runtime journal owns the workspace handoff; project
 files and original launch provenance are preserved. It does not migrate hosts.
+An apply refused before anything stopped because the source was busy, kept or
+changed since the preview reports `state: "refused"` and returns only
+`continuation.preview`: that plan is spent, so preview again.
 
 A live source requires a preview of its exact idle revision and output position.
 Any activity after preview refuses the move; preview again only after the source
@@ -1514,8 +1524,10 @@ have, the name of the Run that started it, when this computer's backend has one.
 There is no way to turn it off. `--from NAME` adds a self-chosen ` · label NAME`
 inside it, for example when a script or a bot on another machine sends on
 someone's behalf. A `--track` message carries the header as its title and keeps
-its body exact. A provider command such as `/compact`, input whose first word is
-`/name`, is sent without the header and cannot take `--from`.
+its body exact, but for the line that says how to answer a sender on another
+computer (Runs on another backend). A provider command such as `/compact`, input
+whose first word is `/name`, is sent without the header and cannot take
+`--from`.
 
 A current backend also records who sent a `--track` message: the Agent the
 backend resolves from the Session the CLI runs in, and the `--from` label apart
@@ -1610,10 +1622,13 @@ included: it is the one way past such a dialog, so use it only when the person a
 ## Tell the person something
 
 `dure notify` reaches the person, never another agent. It goes through this
-host's Dure backend: the Dure app shows it as a desktop notification titled
-with your name and project (clicking it opens your pane, on macOS), and the
-person's paired phone gets it too when its notifications are set to All. Run
-outside an agent's pane, it is titled "Message from a command".
+host's Dure backend, which keeps an agent's message for the person as a direct
+message in their personal workspace, where they can read and answer it. Their
+answer reaches you as a message after your turn; answer it with `dure notify`
+again. The Dure app also shows it as a desktop notification titled with your
+name and project (clicking it opens your pane, on macOS), and the person's
+paired phone gets it too when its notifications are set to All. Run outside an
+agent's pane, it is titled "Message from a command" and is shown but not kept.
 
 ```sh
 dure notify "Release v1.4 is published"
@@ -1629,28 +1644,31 @@ waiting on. Do not notify:
 - to reach another agent: use `dure send` or the orchestration channel;
 - twice for the same outcome, or to repeat a message that was rate limited.
 
-A message is 1 to 280 characters. Line breaks are kept; other control
-characters, invisible characters and characters that reorder text are refused
-with exit 2. Each sender may send 3 at once, then 1 every 20 seconds, and at
-most 30 an hour, and a computer at most 6 at once, then 1 a minute, and 100 a
-day; while 256 senders have each sent within the hour, a new sender waits. A
-rate-limited message is not shown and its receipt carries `retryAfterMs`. The
-command exits 0 when the message was shown or queued for a phone, and 1 when
-neither (notifications off, the person muted you, rate limited, failed, or
-nothing to show it). A muted agent's messages are not shown: its receipt says
-`not_sent` with the reason `muted`. Do not retry or route around a mute.
-`--json` prints the receipt: `status` (`delivered`, `not_delivered` or
-`rate_limited`), `agent`, `desktop.status` and `phone.status`. A `queued` phone
-part means this computer took it for the phone; past the phone's own limits
-(about 100 a day, 10 at once from one computer) it arrives late or not at all.
+An agent's message is 1 character to 16 KiB; the notification carries its
+beginning. A command's is 1 to 280 characters. Line breaks are kept; other
+control characters, invisible characters and characters that reorder text are
+refused with exit 2. Each sender may send 3 at once, then 1 every 20 seconds,
+and at most 30 an hour, and while 256 senders have each sent within the hour, a
+new sender waits; past that the message is neither kept nor shown, and its
+receipt carries `retryAfterMs`. A computer shows at most 6 at once, then 1 a
+minute, and 100 a day; past that, an agent's message is still kept, without a
+notification. So is one from a muted agent, or while notifications are off: do
+not retry or route around a mute. The command exits 0 when the message was kept
+or shown, and 1 when neither. `--json` prints the receipt: `status`
+(`delivered`, `kept` for kept without a notification, `not_delivered` or
+`rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with
+the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. A
+`queued` phone part means this computer took it for the phone; past the
+phone's own limits (about 100 a day, 10 at once from one computer) it arrives
+late or not at all.
 
 The sender is self-declared. As with `dure send`, any process of the same OS
 user can claim a pane's Session, so a notification does not prove who sent it.
-On a server or SSH host, a message reaches the person while the Dure app on
-their computer runs an agent through that host's Dure backend, and an agent's
-message reaches their phone through that computer, though the receipt there
-says `phone: not_sent (no_phone)`. Otherwise nothing shows it and the command
-exits 1.
+On a server or SSH host, that host's Dure backend keeps an agent's message
+even when no app is connected. It is shown while the Dure app on the person's
+computer runs an agent through that backend, and an agent's message reaches
+their phone through that computer, though the receipt there says
+`phone: not_sent (no_phone)`.
 
 ## Post in the person's channels
 

@@ -4,6 +4,7 @@ import {
 	type KeyboardEvent,
 	type MouseEvent,
 	type ReactNode,
+	memo,
 	useId,
 	useLayoutEffect,
 	useMemo,
@@ -123,8 +124,20 @@ const FOLD_LOOK: Readonly<
  * While the pointer or focus is in the list its arrangement holds still; what
  * the person opens or closes shows at once. */
 export function WorkList({ className }: { className?: string }) {
-	useSurfaceCommit("commit.workView");
 	const view = useWorkView();
+	return <WorkListContent view={view} className={className} />;
+}
+
+// The view describes the arrangement. Individual rows subscribe to their
+// own changing prompts, runtime and attention even when it stays the same.
+const WorkListContent = memo(function WorkListContent({
+	view,
+	className,
+}: {
+	view: WorkView;
+	className?: string;
+}) {
+	useSurfaceCommit("commit.workView");
 	const { value: list, region, presence } = useHeldWhilePresent(view.list);
 	const selected = useWorkViewStore((state) => state.selected);
 	const picks = useWorkViewStore((state) => state.picks);
@@ -286,6 +299,7 @@ export function WorkList({ className }: { className?: string }) {
 											? undefined
 											: (group.projectName ?? t("work.list.noProject"))
 									}
+									hint={group.projectHint}
 								>
 									{lines(group, project)}
 								</WorkSection>
@@ -297,7 +311,7 @@ export function WorkList({ className }: { className?: string }) {
 			)}
 		</div>
 	);
-}
+});
 
 function WorkListOptions() {
 	const depth = useWorkViewStore((state) => state.depth);
@@ -340,10 +354,13 @@ function WorkListOptions() {
 
 function WorkSection({
 	heading,
+	hint,
 	children,
 }: {
 	/** Absent for the one list shown without grouping. */
 	heading: string | undefined;
+	/** What tells this heading from another of the same name. */
+	hint?: string;
 	children: ReactNode;
 }) {
 	const headingId = useId();
@@ -356,9 +373,14 @@ function WorkSection({
 			{labelled && (
 				<h3
 					id={headingId}
-					className="flex h-7 items-center px-2 text-meta font-medium text-muted-foreground"
+					className="flex h-7 items-center gap-1 px-2 text-meta font-medium text-muted-foreground"
 				>
-					{heading}
+					{heading}{" "}
+					{hint && (
+						<span className="min-w-0 truncate font-normal text-muted-foreground/70">
+							· {hint}
+						</span>
+					)}
 				</h3>
 			)}
 			{children}

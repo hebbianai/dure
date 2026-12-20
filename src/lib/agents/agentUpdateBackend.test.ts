@@ -122,7 +122,10 @@ describe("an agent's restart", () => {
 			message: "",
 		});
 		expect(mocks.hibernate).toHaveBeenCalledWith(
-			expect.objectContaining({ wakeAfterStop: true, scheduledWorkHolds: true }),
+			expect.objectContaining({
+				wakeAfterStop: true,
+				scheduledWorkHolds: true,
+			}),
 		);
 	});
 
@@ -136,6 +139,45 @@ describe("an agent's restart", () => {
 			message: "",
 		});
 		expect(mocks.inspect).toHaveBeenCalledTimes(1);
+	});
+
+	it("says why in the app's words when the backend can't tell which conversation the agent runs, and shows no code", async () => {
+		mocks.inspect
+			.mockResolvedValueOnce(stable(4))
+			.mockResolvedValueOnce(stable(4));
+		mocks.hibernate.mockRejectedValueOnce(
+			new DureBackendRequestError(
+				"agent_runtime_provider_conversation_unavailable",
+				"agent_runtime_provider_conversation_unavailable",
+				{ kind: "operation", disposition: "retry_same" },
+			),
+		);
+
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "refused",
+			message: t("agents.update.state.conversationUnknown"),
+		});
+	});
+
+	it("waits on a busy reason it has no sentence for without the backend's text, and logs the reason", async () => {
+		mocks.inspect.mockResolvedValueOnce(stable(4));
+		mocks.hibernate.mockRejectedValueOnce(busy("agent_new_reason"));
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "waiting",
+			reason: null,
+			message: "",
+		});
+		expect(warn).toHaveBeenCalledWith(
+			"[agent update] no sentence for this answer",
+			expect.objectContaining({
+				agentId: AGENT,
+				code: "agent_runtime_source_busy",
+				reason: "agent_new_reason",
+			}),
+		);
+		warn.mockRestore();
 	});
 
 	it("reads an agent the restart stopped without starting as not running", async () => {
@@ -157,13 +199,22 @@ describe("an agent's restart", () => {
 			mocks.hibernate.mockRejectedValueOnce(new Error("request timed out"));
 		});
 
-		it("still on the runtime it was asked to leave: not updated", async () => {
+		it("still on the runtime it was asked to leave: not updated, and the error goes to the log, not the row", async () => {
 			mocks.inspect.mockResolvedValueOnce(stable(4));
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
 			await expect(update(candidate)).resolves.toEqual({
 				kind: "refused",
-				message: "request timed out",
+				message: "",
 			});
+			expect(warn).toHaveBeenCalledWith(
+				"[agent update] no sentence for this answer",
+				expect.objectContaining({
+					agentId: AGENT,
+					message: "request timed out",
+				}),
+			);
+			warn.mockRestore();
 			expect(mocks.follow).not.toHaveBeenCalled();
 		});
 
@@ -184,11 +235,12 @@ describe("an agent's restart", () => {
 		});
 
 		it("still changing, or not readable: not known yet", async () => {
+			vi.spyOn(console, "warn").mockImplementation(() => {});
 			mocks.inspect.mockResolvedValueOnce(observed({ state: "transitioning" }));
 			await expect(update(candidate)).resolves.toEqual({
 				kind: "checking",
 				sourceRevision: 4,
-				message: "request timed out",
+				message: "",
 			});
 
 			mocks.inspect
@@ -198,8 +250,9 @@ describe("an agent's restart", () => {
 			await expect(update(candidate)).resolves.toEqual({
 				kind: "checking",
 				sourceRevision: 4,
-				message: "request timed out",
+				message: "",
 			});
+			vi.mocked(console.warn).mockRestore();
 		});
 	});
 

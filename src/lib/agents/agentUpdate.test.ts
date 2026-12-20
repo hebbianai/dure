@@ -428,19 +428,19 @@ describe("restingState", () => {
 });
 
 describe("refusedForNow", () => {
-	it("keeps the backend's reason, and its message for a reason it does not know", () => {
-		expect(refusedForNow("agent_provider_limit", "busy")).toEqual({
+	it("keeps the backend's reason, and waits with none for a reason it does not know", () => {
+		expect(refusedForNow("agent_provider_limit")).toEqual({
 			kind: "waiting",
 			reason: "agent_provider_limit",
 			message: "",
 		});
-		expect(refusedForNow("agent_observation_changed", "busy")).toMatchObject({
+		expect(refusedForNow("agent_observation_changed")).toMatchObject({
 			reason: "agent_working",
 		});
-		expect(refusedForNow("agent_new_reason", "The session is busy.")).toEqual({
+		expect(refusedForNow("agent_new_reason")).toEqual({
 			kind: "waiting",
 			reason: null,
-			message: "The session is busy.",
+			message: "",
 		});
 	});
 
@@ -451,18 +451,18 @@ describe("refusedForNow", () => {
 			scheduled: [{ id: "57137911" }],
 		};
 
-		expect(refusedForNow("agent_working", "", scheduled)).toMatchObject({
+		expect(refusedForNow("agent_working", scheduled)).toMatchObject({
 			reason: "scheduled_beside_unknown",
 		});
 		expect(
-			refusedForNow("agent_working", "", {
+			refusedForNow("agent_working", {
 				...scheduled,
 				scheduledOnly: false,
 			}),
 		).toMatchObject({ reason: "agent_working" });
-		expect(
-			refusedForNow("agent_attention_required", "", scheduled),
-		).toMatchObject({ reason: "agent_attention_required" });
+		expect(refusedForNow("agent_attention_required", scheduled)).toMatchObject({
+			reason: "agent_attention_required",
+		});
 	});
 
 	it("says when only scheduled tasks hold a restart that waits for them", () => {
@@ -473,26 +473,21 @@ describe("refusedForNow", () => {
 			scheduledOnly: true,
 		};
 
-		expect(refusedForNow("agent_background_work", "", only, true)).toEqual({
+		expect(refusedForNow("agent_background_work", only, true)).toEqual({
 			kind: "waiting",
 			reason: "scheduled_tasks",
 			message: "",
 		});
 		// Its Host says so, though the records name none.
 		expect(
-			refusedForNow(
-				"agent_background_work",
-				"",
-				{ ...only, scheduled: [] },
-				true,
-			),
+			refusedForNow("agent_background_work", { ...only, scheduled: [] }, true),
 		).toMatchObject({ reason: "scheduled_tasks" });
-		expect(
-			refusedForNow("agent_attention_required", "", only, true),
-		).toMatchObject({ reason: "agent_attention_required" });
+		expect(refusedForNow("agent_attention_required", only, true)).toMatchObject(
+			{ reason: "agent_attention_required" },
+		);
 		// A person's restart carries scheduled tasks over, so they hold
 		// nothing it asked for: it waits as the backend says.
-		expect(refusedForNow("agent_background_work", "", only)).toMatchObject({
+		expect(refusedForNow("agent_background_work", only)).toMatchObject({
 			reason: "agent_background_work",
 		});
 	});

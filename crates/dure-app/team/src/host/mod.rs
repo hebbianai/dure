@@ -33,6 +33,7 @@ mod post;
 mod query;
 mod react;
 mod read;
+mod recent;
 mod retention;
 mod search;
 mod serve;
@@ -64,6 +65,7 @@ pub use notify::{Chosen, Notice, announce};
 pub use page::{MAX_PAGE_BYTES, MAX_PAGE_ITEMS};
 pub use query::{Answer, MessagePage, Query, answer};
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
+pub use recent::{Newest, Party, RECENT_TEXT_CHARACTERS, Recent, RecentCursor, RecentPage};
 pub use retention::swept;
 pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
 pub use serve::{

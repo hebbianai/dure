@@ -436,6 +436,7 @@ mod tests {
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
 
         let framed = encode(&catalog).expect("직렬화");
@@ -494,6 +495,7 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
 
         let rendered = String::from_utf8_lossy(&encode(&catalog).unwrap()).into_owned();
@@ -515,6 +517,7 @@ mod tests {
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
 
         let framed = encode(&catalog).unwrap();

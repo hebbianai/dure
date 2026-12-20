@@ -169,6 +169,7 @@ mod tests {
             workspace_move: None,
             requested_at_ms: 2,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         };
         intent.validate().unwrap();
         intent

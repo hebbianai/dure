@@ -142,7 +142,6 @@ export function NativeSearchDialog({
 			layouts: current.layouts,
 			projects: current.projects,
 			agents: current.agents,
-			detected: current.detected,
 			sshHosts: current.sshHosts,
 			agentActivity: current.agentActivity,
 			sessionAgentRuntimeState: current.sessionAgentRuntimeState,
@@ -202,7 +201,7 @@ export function NativeSearchDialog({
 	);
 	const fileContexts = useMemo(
 		() => nativeSearchFileContexts(state),
-		[state.projects, state.agents, state.detected],
+		[state.projects, state.agents],
 	);
 	const commandContexts = useMemo<NativeSearchCommandContext[]>(
 		() => [

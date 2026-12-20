@@ -58,9 +58,6 @@ describe("settleDurableAppState", () => {
 			projects: [{ id: "project-1" }],
 			sshHosts: [],
 			layouts: {},
-			detected: {
-				"project-1": [{ path: "/repo" }],
-			},
 			agentActivity: { "agent-1": true },
 			chatDrafts: {},
 			chatDraftMoves: {},
@@ -88,6 +85,5 @@ describe("settleDurableAppState", () => {
 		expect(fixture.state.agentRuntimeRepair).toEqual({});
 		expect(fixture.state.sessionTitle).toEqual({});
 		expect(fixture.state.sessionAgentRuntimeObservers).toEqual({});
-		expect(fixture.state.detected).toEqual({});
 	});
 });

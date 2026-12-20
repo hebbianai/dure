@@ -178,6 +178,9 @@ export interface Project {
   kind: "local" | "ssh";
   sshHostId?: string;
   isRepo: boolean;
+  /** Its repository's identity on every computer (`repositoryKeyFromOrigin`).
+   * Absent without a usable `origin`, or until its computer is read. */
+  repositoryKey?: string;
 }
 
 /** The observer presentation a native Terminal pane shows. Chat is not a view

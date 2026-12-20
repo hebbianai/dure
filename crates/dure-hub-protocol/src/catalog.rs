@@ -10,6 +10,7 @@
 
 use crate::frame::{self, FrameError, MAX_CATALOG_BYTES};
 use crate::offer::HostMachine;
+use crate::versioned::{Document, DocumentError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -505,6 +506,11 @@ pub struct HubCatalog {
     /// older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held_hosts: bool,
+    /// Whether this computer serves what its agents say to the person
+    /// (`personal.rs`, #2824). Absent from an older one, and from one that
+    /// keeps no such messages; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<crate::personal::HubPersonal>,
 }
 
 /// The most boxes a catalog names ([`HubCatalog::boxes`]).
@@ -594,65 +600,23 @@ where
     Ok(boxes)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum CatalogError {
-    Frame(FrameError),
-    /// 폰이 모르는 판. 무시하고 그리지 않는다.
-    UnsupportedVersion {
-        found: u16,
-    },
-}
-
-impl std::fmt::Display for CatalogError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Frame(error) => write!(formatter, "{error}"),
-            Self::UnsupportedVersion { found } => write!(
-                formatter,
-                "이 앱이 읽지 못하는 목록 판입니다: {found} (이 빌드는 \
-                 {HUB_CATALOG_VERSION}). 컴퓨터와 폰 중 한쪽이 낡았습니다"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for CatalogError {}
-
-impl From<FrameError> for CatalogError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
 /// 허브 쪽: 목록을 프레임으로.
 pub fn encode(catalog: &HubCatalog) -> Result<Vec<u8>, FrameError> {
     frame::encode(catalog, MAX_CATALOG_BYTES)
 }
 
-/// 폰 쪽: 목록을 읽는다.
-pub fn read<R: Read>(reader: &mut R) -> Result<HubCatalog, CatalogError> {
-    let payload = frame::read_bytes(reader, MAX_CATALOG_BYTES)?;
-    // 판을 **엄격한 역직렬화보다 먼저** 읽는다. 순서가 반대면, 판이 실제로
-    // 갈린 날 — 필드 이름이 바뀌거나 사라진 날 — 옛 폰은 "이 판의 JSON 이
-    // 아닙니다" 를 받는다. 판 번호를 둔 이유가 그때 "한쪽이 낡았습니다" 를
-    // 말하는 것인데, 정작 그때 말하지 못하게 된다.
-    let probe: VersionProbe = serde_json::from_slice(&payload)
-        .map_err(|_| CatalogError::Frame(FrameError::Malformed("판 번호가 없습니다")))?;
-    if probe.hub_catalog_version != HUB_CATALOG_VERSION {
-        return Err(CatalogError::UnsupportedVersion {
-            found: probe.hub_catalog_version,
-        });
-    }
-    serde_json::from_slice(&payload)
-        .map_err(|_| CatalogError::Frame(FrameError::Malformed("이 판의 JSON 이 아닙니다")))
+/// Phone side: read the list. Another version is refused, with the version it
+/// has.
+pub fn read<R: Read>(reader: &mut R) -> Result<HubCatalog, DocumentError> {
+    DOCUMENT.read(reader, MAX_CATALOG_BYTES)
 }
 
-/// 판만 먼저 읽는 조각. 모르는 필드는 무시되므로 **어떤 판의 문서에서도**
-/// 판 번호를 꺼낼 수 있다.
-#[derive(Deserialize)]
-struct VersionProbe {
-    hub_catalog_version: u16,
-}
+const DOCUMENT: Document = Document {
+    name: "agent list",
+    field: "hub_catalog_version",
+    version: HUB_CATALOG_VERSION,
+    unreadable: "Could not read the agent list",
+};
 
 #[cfg(test)]
 mod tests {
@@ -1236,6 +1200,7 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
             boxes: Vec::new(),
             held_hosts: false,
         }
@@ -1399,7 +1364,8 @@ mod tests {
         let framed = frame::encode(&future, MAX_CATALOG_BYTES).expect("encodes");
         assert_eq!(
             read(&mut framed.as_slice()).expect_err("unsupported"),
-            CatalogError::UnsupportedVersion {
+            DocumentError::UnsupportedVersion {
+                document: DOCUMENT.name,
                 found: HUB_CATALOG_VERSION + 1
             }
         );

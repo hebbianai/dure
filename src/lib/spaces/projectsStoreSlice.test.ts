@@ -82,7 +82,7 @@ describe("projectsStoreSlice", () => {
 		remoteProjectDirectoryMock.mockResolvedValue({
 			path: "C:/Users/dev/HebbianIDE",
 			isRepo: true,
-			origin: "git@github.com:hebbianai/dure-internal.git",
+			origin: "https://dev:secret@github.com/hebbianai/dure-internal.git",
 		});
 
 		const project = await host.state.addRemoteProject(
@@ -93,7 +93,10 @@ describe("projectsStoreSlice", () => {
 		expect(project.name).toBe("dure-internal");
 		expect(project.path).toBe("C:/Users/dev/HebbianIDE");
 		expect(project.isRepo).toBe(true);
+		expect(project.repositoryKey).toBe("github.com/hebbianai/dure-internal");
 		expect(host.state.projects).toEqual([project]);
+		// The address can hold a password or token: none of it is kept.
+		expect(JSON.stringify(project)).not.toContain("secret");
 	});
 
 	it("offers project_added once per project the store did not know", async () => {
@@ -136,15 +139,6 @@ describe("projectsStoreSlice", () => {
 		const resolved = await host.state.ensureProjectForPath(existing.path);
 		expect(resolved).toBe(existing);
 		expect(host.state.projects).toHaveLength(1);
-	});
-
-	it("scanProject는 repo가 아니거나 모르는 프로젝트면 detected를 건드리지 않는다", async () => {
-		const host = harness();
-		host.state.projects = [{ ...project("p1"), isRepo: false }];
-		host.state.detected = { p1: [] };
-		await host.state.scanProject("p1");
-		await host.state.scanProject("ghost");
-		expect(host.state.detected).toEqual({ p1: [] });
 	});
 });
 

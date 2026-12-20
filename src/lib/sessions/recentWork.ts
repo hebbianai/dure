@@ -5,6 +5,7 @@ import type {
 } from "@/lib/agents/providerConversationDiscovery";
 import { normalizeSlashPath } from "@/lib/files/paths";
 import { repositoryNameFromRemote } from "@/lib/spaces/repositoryDisplayName";
+import { repositoryKeyFromOrigin } from "@/lib/spaces/repositoryKey";
 import type { Agent, AgentActivity, Project, Provider } from "@/types";
 import { PROVIDERS } from "@/types";
 
@@ -299,7 +300,7 @@ export function projectRecentWork(input: {
 			const uniqueKey = `${entry.provider}\0${entry.id}`;
 			const remote = entry.repositoryRemoteIdentity?.trim();
 			const groupIdentity = remote
-				? `remote\0${remote}`
+				? `remote\0${repositoryKeyFromOrigin(`https://${remote}`) ?? remote}`
 				: repositoryInstanceIdentity(entry, uniqueKey);
 			// A persisted managed Agent is only a candidate. Client activity cannot
 			// prove that its exact workspace/session generation still exists, so the

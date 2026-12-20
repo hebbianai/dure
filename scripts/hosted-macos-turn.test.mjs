@@ -16,7 +16,6 @@ import {
   API_RESERVE,
   isMainOrReleaseWork,
   isSwitchedOff,
-  isUrgent,
   LINE_LIMIT,
   lineFor,
   LINES,
@@ -25,7 +24,6 @@ import {
   SWITCH_LABEL,
   turnSummary,
   turnWarning,
-  URGENT_LABEL,
   waitForTurn,
   workflowPath,
 } from "./hosted-macos-turn.mjs";
@@ -105,8 +103,8 @@ describe("main and release work", () => {
   });
 });
 
-function fakeGitHub({ remaining = 1000, dispatches = [], pushes = [], groups = [], waiting = [], inLine = 0, jobs = {}, issues = {}, off = false } = {}) {
-  const state = { remaining, dispatches, pushes, groups, waiting, inLine, jobs, issues, off, fail: null };
+function fakeGitHub({ remaining = 1000, dispatches = [], pushes = [], groups = [], waiting = [], inLine = 0, jobs = {}, off = false } = {}) {
+  const state = { remaining, dispatches, pushes, groups, waiting, inLine, jobs, off, fail: null };
   const requested = [];
   const listing = (query) => `repos/${repository}/actions/runs?${query}&exclude_pull_requests=true`;
   const api = (route) => {
@@ -123,17 +121,13 @@ function fakeGitHub({ remaining = 1000, dispatches = [], pushes = [], groups = [
     if (route === listing("event=merge_group&per_page=50")) return { workflow_runs: state.groups };
     if (route === listing("status=queued&per_page=100")) return { workflow_runs: state.waiting };
     if (route === `repos/${repository}/actions/runs?status=pending&per_page=1`) return { total_count: state.inLine, workflow_runs: [] };
-    const issue = route.match(/^repos\/hebbianai\/dure\/issues\/(\d+)$/)?.[1];
-    if (issue && state.issues[issue]) return state.issues[issue];
     const id = route.match(/^repos\/hebbianai\/dure\/actions\/runs\/(\d+)\/jobs\?filter=latest&per_page=100&page=1$/)?.[1];
     if (id && state.jobs[id]) return { total_count: state.jobs[id].length, jobs: state.jobs[id] };
     throw new Error(`unexpected route ${route}`);
   };
   return { api, state, requested };
 }
-const labelled = (...names) => ({ state: "open", labels: names.map((name) => ({ name })) });
-const read = (github, overrides = {}) =>
-  readState({ api: github.api, repository, workflow: PUBLIC_WORKFLOW, pullRequest: "7", runId: "700", ...overrides });
+const read = (github, overrides = {}) => readState({ api: github.api, repository, runId: "700", ...overrides });
 
 describe("reading what GitHub knows", () => {
   const building = [mac("in_progress", { name: "build" }), mac("in_progress", { name: "linux-packages / Hmux for Linux" })];
@@ -147,7 +141,7 @@ describe("reading what GitHub knows", () => {
   });
 
   it("reads the rest as well once the release has them, or only the release while the rule is off", () => {
-    const github = fakeGitHub({ dispatches: [release(2)], groups: [queued(6)], jobs: { 2: building, 6: [] }, issues: { 7: labelled() } });
+    const github = fakeGitHub({ dispatches: [release(2)], groups: [queued(6)], jobs: { 2: building, 6: [] } });
     const state = read(github);
     expect(state.release).toEqual({ run: release(2), jobs: building });
     // The release is not one of main's runs: it would hold the line as such.
@@ -155,23 +149,15 @@ describe("reading what GitHub knows", () => {
     github.requested.length = 0;
     expect(read(github, { switchedOff: true })).toEqual({ release: { run: release(2), jobs: [] } });
     expect(github.requested.filter((path) => path.includes("/jobs"))).toEqual([]);
-    github.state.issues[7] = labelled(URGENT_LABEL);
-    expect(read(github)).toEqual({ release: state.release, urgent: true });
   });
 
   it("doesn't wait for a release that stands behind another", () => {
     const behind = release(3, { status: "pending" });
-    const github = fakeGitHub({ dispatches: [behind, release(2)], jobs: { 2: building, 3: [] }, issues: { 7: labelled() } });
+    const github = fakeGitHub({ dispatches: [behind, release(2)], jobs: { 2: building, 3: [] } });
     expect(read(github).release.run.id).toBe(2);
     expect(read(github).main).toEqual([]);
     const first = fakeGitHub({ dispatches: [behind], jobs: { 3: [] } });
     expect(read(first)).toEqual({ release: { run: behind, jobs: [] } });
-  });
-
-  it("reads the label of an open pull request before anything that only others wait for", () => {
-    const github = fakeGitHub({ issues: { 7: labelled("bug", URGENT_LABEL) } });
-    expect(read(github)).toEqual({ release: null, urgent: true });
-    expect(github.requested).toEqual(["rate_limit", expect.stringContaining("workflow_dispatch"), "issues/7"]);
   });
 
   it("finds main's, the queue's and the tag's unfinished runs, and the others that wait for a runner", () => {
@@ -184,7 +170,6 @@ describe("reading what GitHub knows", () => {
       groups: [queued(6), queued(8, { status: "completed" })],
       waiting: [queued(6), pullRequest(9), pullRequest(700), run(2, { event: "workflow_dispatch", head_branch: "dependabot/cargo/hmux" })],
       jobs: { 1: [mac("in_progress")], 2: [], 4: [], 6: [mac("queued")], 9: [mac("queued")] },
-      issues: { 7: labelled() },
     });
     const state = read(github);
     // A push run still behind its concurrency group (3) has no job to wait for.
@@ -192,15 +177,15 @@ describe("reading what GitHub knows", () => {
     // Not the run that asks (700), and not the queue's again.
     expect(state.ahead.map((entry) => entry.run.id)).toEqual([9, 2]);
     expect(state.ahead[0].jobs).toEqual([mac("queued")]);
-    expect(state).toMatchObject({ release: null, urgent: false, movedAt: NOW - 3 * MINUTE });
+    expect(state).toMatchObject({ release: null, movedAt: NOW - 3 * MINUTE });
   });
 
   it("asks for the jobs of runs that wait for a runner, and nothing about the ones in the line", () => {
-    const github = fakeGitHub({ groups: [queued(6)], waiting: [pullRequest(9)], jobs: { 6: [], 9: [] }, issues: { 7: labelled() } });
+    const github = fakeGitHub({ groups: [queued(6)], waiting: [pullRequest(9)], jobs: { 6: [], 9: [] } });
     read(github);
-    // rate_limit (free), four listings, the labels, and the jobs of runs 6 and 9.
-    // Runs in the line are "pending", so their number changes nothing here.
-    expect(github.requested).toHaveLength(8);
+    // rate_limit (free), four listings and the jobs of runs 6 and 9. Runs in the
+    // line are "pending", so their number changes nothing here.
+    expect(github.requested).toHaveLength(7);
     expect(github.requested.filter((route) => route.includes("status="))).toEqual([
       "actions/runs?status=queued&per_page=100&exclude_pull_requests=true",
     ]);
@@ -209,7 +194,6 @@ describe("reading what GitHub knows", () => {
   it("refuses an incomplete answer and leaves the last requests to main and release runs", () => {
     const broken = fakeGitHub();
     broken.state.pushes = undefined;
-    broken.state.issues = { 7: labelled() };
     expect(() => read(broken)).toThrow(/event=push.*incomplete/);
     const low = fakeGitHub({ remaining: API_RESERVE - 1, dispatches: [release(3)] });
     expect(() => read(low)).toThrow(`only ${API_RESERVE - 1} API requests remain this hour`);
@@ -234,8 +218,8 @@ describe("the switch", () => {
     const github = fakeGitHub({ pushes: [run(4)], jobs: { 4: [mac("queued")] }, waiting: [pullRequest(9)] });
     const state = read(github, { switchedOff: true });
     expect(state).toEqual({ release: null, main: [{ run: run(4), jobs: [mac("queued")] }] });
-    // Not the pull request's labels, nor the runs before: reading those can fail.
-    expect(github.requested.filter((route) => /issues|status=queued/.test(route))).toEqual([]);
+    // Not the runs before: reading those can fail.
+    expect(github.requested.filter((route) => route.includes("status=queued"))).toEqual([]);
   });
 
   it("is described where maintainers look for it", () => {
@@ -249,40 +233,22 @@ describe("the switch", () => {
   });
 });
 
-describe("the urgent label", () => {
-  const urgent = (issue, overrides = {}) =>
-    isUrgent({ api: fakeGitHub({ issues: { 7: issue } }).api, repository, workflow: PUBLIC_WORKFLOW, pullRequest: "7", ...overrides });
-
-  it("counts while the pull request is open, for the checks a merge needs", () => {
-    expect(urgent(labelled(URGENT_LABEL))).toBe(true);
-    expect(urgent(labelled("urgent", "ci"))).toBe(false);
-    expect(urgent({ ...labelled(URGENT_LABEL), state: "closed" })).toBe(false);
-    // Not the same pull request's Windows installer, and no run without one.
-    expect(urgent(labelled(URGENT_LABEL), { workflow: ".github/workflows/windows-desktop.yml" })).toBe(false);
-    expect(urgent(labelled(URGENT_LABEL), { pullRequest: null })).toBe(false);
-  });
-});
-
 describe("the line a run joins", () => {
-  const join = (github) => lineFor({ api: github.api, repository, workflow: PUBLIC_WORKFLOW, pullRequest: "7" });
-
-  it("is the urgent one with the label, however long the other is", () => {
-    const github = fakeGitHub({ inLine: 500, issues: { 7: labelled(URGENT_LABEL) } });
-    expect(join(github)).toBe(LINES.urgent);
-    expect(github.requested).toEqual(["issues/7"]);
-  });
+  const join = (github) => lineFor({ api: github.api, repository });
 
   it("is a second one before the first is full, because GitHub cancels the 101st run that waits", () => {
-    const github = fakeGitHub({ inLine: LINE_LIMIT - 1, issues: { 7: labelled() } });
+    const github = fakeGitHub({ inLine: LINE_LIMIT - 1 });
     expect(join(github)).toBe(LINES.ordinary);
     github.state.inLine = LINE_LIMIT;
     expect(join(github)).toBe(LINES.overflow);
     expect(LINE_LIMIT).toBeLessThan(100);
+    // Only the number of runs that wait: no pull request's labels.
+    expect(github.requested).toEqual(["actions/runs?status=pending&per_page=1", "actions/runs?status=pending&per_page=1"]);
   });
 });
 
 describe("waiting at the front of the line", () => {
-  const free = { release: null, urgent: false, main: [], movedAt: NOW, ahead: [] };
+  const free = { release: null, main: [], movedAt: NOW, ahead: [] };
   const held = { ...free, main: [{ run: queued(6), jobs: [mac("queued")] }] };
 
   // Waits with one state per look (the last one repeats); an Error is a look that
@@ -337,13 +303,6 @@ describe("waiting at the front of the line", () => {
         "",
       ].join("\n"),
     );
-  });
-
-  it("starts as soon as the pull request gets the urgent label", async () => {
-    const { result } = await wait([held, { release: null, urgent: true }]);
-    expect(result).toMatchObject({ because: "urgent", waitedMs: 62 * MINUTE });
-    expect(turnSummary(result)).toContain(`labelled \`${URGENT_LABEL}\``);
-    expect(turnWarning(result)).toBeNull();
   });
 
   it("lets the runs of the line go when the rule is switched off while they wait", async () => {
@@ -423,7 +382,9 @@ describe("hosted macOS turn wiring", () => {
     expect(Object.keys(turn.jobs)).toEqual(["check", "wait"]);
     for (const [mode, job] of Object.entries(turn.jobs)) {
       expect(job["runs-on"]).toBe("ubuntu-24.04");
-      expect(job.permissions).toEqual({ actions: "read", contents: "read", "pull-requests": "read" });
+      // Only the wait reads a label: the switch, on the repository.
+      const labels = mode === "wait" ? { "pull-requests": "read" } : {};
+      expect(job.permissions).toEqual({ actions: "read", contents: "read", ...labels });
       for (const step of job.steps) {
         expect(step.if, step.name ?? step.uses).toBeUndefined();
         if (step.uses) expect(step.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
@@ -431,7 +392,8 @@ describe("hosted macOS turn wiring", () => {
       expect(job.steps[0].with).toMatchObject({ "persist-credentials": false, "sparse-checkout": "scripts" });
       expect(job.steps.at(-1).run).toBe(`node scripts/hosted-macos-turn.mjs ${mode}`);
       expect(job.steps.at(-1).env.GH_TOKEN).toBe("${{ github.token }}");
-      expect(job.steps.at(-1).env.PULL_REQUEST).toBe("${{ github.event.pull_request.number }}");
+      // It reads no pull request's labels.
+      expect(job.steps.at(-1).env.PULL_REQUEST).toBeUndefined();
     }
   });
 
@@ -446,12 +408,14 @@ describe("hosted macOS turn wiring", () => {
       "asked-at": "${{ steps.turn.outputs.asked-at }}",
     });
     expect(check.steps.at(-1).id).toBe("turn");
+    // The line finds the waiting runs by this name, and ci-switches.md names it.
+    expect(wait.name).toBe("Wait for its turn");
     expect(wait.needs).toBe("check");
     expect(wait.if).toBe("needs.check.outputs.line != ''");
     // One line for every workflow, so one run at a time gets its turn. Without
     // `queue: max` a third run would cancel the second.
     expect(wait.concurrency).toEqual({ group: "hosted-macos-${{ needs.check.outputs.line }}", queue: "max" });
-    expect(new Set(Object.values(LINES)).size).toBe(3);
+    expect(new Set(Object.values(LINES)).size).toBe(2);
     expect(wait.steps.at(-1).env.ASKED_AT).toBe("${{ needs.check.outputs.asked-at }}");
     // GitHub ends any job on a hosted runner after six hours.
     expect(wait["timeout-minutes"] * MINUTE).toBeGreaterThan(FRONT_LIMIT_MS + RECHECK_MS);
@@ -513,7 +477,7 @@ describe("hosted macOS turn wiring", () => {
     };
     const build = jobs[RELEASE_BUILD_JOB];
     const supply = jobs[RELEASE_SUPPLY_JOB];
-    const macosRunner = "${{ fromJSON(needs.source.outputs.macos_runner) }}";
+    const macosRunner = "macos-15";
     expect(build["runs-on"]).toBe(macosRunner);
     expect(supply.uses).toBe("./.github/workflows/linux-desktop-build.yml");
     // GitHub lists them under these names, and queues them together: neither waits
@@ -524,11 +488,9 @@ describe("hosted macOS turn wiring", () => {
     for (const [name, job] of Object.entries(jobs)) {
       if (name === RELEASE_BUILD_JOB || name === RELEASE_SUPPLY_JOB || job["runs-on"] === "ubuntu-24.04") continue;
       if (job["runs-on"] === macosRunner && before(RELEASE_BUILD_JOB).has(name)) continue;
-      // After the build only on the maintainers' own machine, and Linux signing,
-      // which a hosted release does on Linux.
+      // After the build only the launch check below. Linux signing runs on
+      // ubuntu-24.04, so it is skipped above.
       const allowed = {
-        "release-host": [macosRunner, "always() && needs.source.result == 'success' && inputs.macos_runner != 'github-hosted'"],
-        "linux-sign": ["${{ fromJSON(needs.source.outputs.linux_signing_runner) }}", job.if],
         // An entitled build's launch check (#1441), which the draft waits for.
         // Its jobs, once queued, are the release's hosted macOS jobs waiting
         // for a runner, so the release has the line again until they start.
@@ -536,12 +498,7 @@ describe("hosted macOS turn wiring", () => {
       };
       expect([job["runs-on"], job.if], name).toEqual(allowed[name]);
     }
-    const runner = jobs.source.steps.find((step) => step.id === "runner").run;
-    expect(runner).toMatch(/github-hosted\) labels='"macos-15"' linux_signing='"ubuntu-24\.04"' ;;/);
-    expect(jobs.source.outputs).toMatchObject({
-      macos_runner: "${{ steps.runner.outputs.labels }}",
-      linux_signing_runner: "${{ steps.runner.outputs.linux_signing_labels }}",
-    });
+    expect(jobs["linux-sign"]["runs-on"]).toBe("ubuntu-24.04");
 
     // The supply's one hosted macOS job comes first in the workflow it calls.
     const { supply: hosted, package: packages, ...others } = workflows["linux-desktop-build.yml"].jobs;
@@ -623,7 +580,7 @@ describe("hosted macOS turn wiring", () => {
       // The rehearsal on main is not main or release work.
       const before = Date.now();
       const rehearsal = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF_NAME: "main", GITHUB_WORKFLOW_REF: caller("release-build-rehearsal.yml") };
-      const request = { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF_NAME: "7/merge", GITHUB_WORKFLOW_REF: caller("public-repository.yml"), PULL_REQUEST: "7" };
+      const request = { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF_NAME: "7/merge", GITHUB_WORKFLOW_REF: caller("public-repository.yml") };
       for (const environment of [rehearsal, request]) {
         const result = start(["check"], environment);
         expect(result.status, result.stderr).toBe(0);
@@ -635,20 +592,21 @@ describe("hosted macOS turn wiring", () => {
       }
     });
 
-    it("reads the pull request's label when it joins a line, and again at its front", () => {
+    it("reads through gh which line a run joins, and whether its turn has come", () => {
       const directory = mkdtempSync(join(tmpdir(), "dure-macos-turn-gh-"));
-      const issue = `repos/${repository}/issues/7`;
+      const pending = `repos/${repository}/actions/runs?status=pending&per_page=1`;
       writeFileSync(
         join(directory, "gh"),
         `#!${process.execPath}\nconst route = process.argv[3];\n` +
-          `const { SWITCH } = process.env;\n` +
+          `const { SWITCH, WAITING } = process.env;\n` +
           // As gh reports a label that does not exist.
           `if (route.includes("/labels/") && !SWITCH) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }\n` +
           `if (SWITCH && !route.includes("/labels/")) { console.error("gh: Bad Gateway (HTTP 502)"); process.exit(1); }\n` +
           `const answer = route === "rate_limit" ? { resources: { core: { remaining: 1000 } } }\n` +
           `  : route.includes("/labels/") ? { name: SWITCH }\n` +
-          `  : route === ${JSON.stringify(issue)} ? { state: "open", labels: [{ name: ${JSON.stringify(URGENT_LABEL)} }] }\n` +
-          `  : route.includes("event=workflow_dispatch") ? { workflow_runs: [] } : null;\n` +
+          `  : route === ${JSON.stringify(pending)} ? { total_count: Number(WAITING), workflow_runs: [] }\n` +
+          // Nothing else waits for a runner.
+          `  : route.includes("/actions/runs?") ? { workflow_runs: [] } : null;\n` +
           `if (!answer) process.exit(1);\nconsole.log(JSON.stringify(answer));\n`,
         { mode: 0o755 },
       );
@@ -658,12 +616,13 @@ describe("hosted macOS turn wiring", () => {
           GITHUB_EVENT_NAME: "pull_request",
           GITHUB_REF_NAME: "7/merge",
           GITHUB_WORKFLOW_REF: caller("public-repository.yml"),
-          PULL_REQUEST: "7",
         };
-        expect(start(["check"], environment).output).toMatch(/^line=urgent\nasked-at=\d+\n$/);
+        expect(start(["check"], { ...environment, WAITING: String(LINE_LIMIT - 1) }).output).toMatch(/^line=line\nasked-at=\d+\n$/);
+        expect(start(["check"], { ...environment, WAITING: String(LINE_LIMIT) }).output).toMatch(/^line=line-2\nasked-at=\d+\n$/);
         const waited = start(["wait"], { ...environment, ASKED_AT: String(Date.now()) });
         expect(waited.status, waited.stderr).toBe(0);
-        expect(waited.stdout).toContain(`labelled \`${URGENT_LABEL}\``);
+        expect(waited.stdout).toContain("### Hosted macOS turn");
+        expect(waited.stdout).not.toContain("::warning::");
         // Switched off while nothing but the label can be read.
         const released = start(["wait"], { ...environment, SWITCH: SWITCH_LABEL, ASKED_AT: String(Date.now() - 20 * MINUTE) });
         expect(released.status, released.stderr).toBe(0);

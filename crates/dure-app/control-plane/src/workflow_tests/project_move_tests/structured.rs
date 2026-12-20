@@ -257,6 +257,69 @@ async fn a_started_move_is_kept_when_its_provider_program_is_gone_a_moment_later
 }
 
 #[tokio::test]
+async fn a_move_refused_for_its_own_login_stops_nothing_and_answers_the_registry_code() {
+    use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
+    for (folder_gone, refusal) in [
+        (true, ProviderCredentialProfileErrorV1::Unavailable),
+        (false, ProviderCredentialProfileErrorV1::StaleGeneration),
+    ] {
+        let (root, _destination, state, runtime) = fixture("codex", false, false).await;
+        let account = root.path().join("accounts/codex-move");
+        if folder_gone {
+            fs::rename(&account, root.path().join("codex-move-moved")).unwrap();
+        } else {
+            // The account was registered again since the agent started.
+            let marker = account.join(".dure-profile-generation-v1");
+            fs::write(&marker, format!("credential-v2-{}\n", "2".repeat(64))).unwrap();
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let error = preview(&state, "structured-own-login").await.unwrap_err();
+
+        // The clients word this code as the agent's own login through
+        // OWN_LOGIN_REFUSALS, which `login_failure_codes_are_the_clients_list`
+        // holds to the same registry codes (#2662).
+        assert_eq!(error.code, refusal.code(), "folder gone: {folder_gone}");
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+        assert!(runtime.opens.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_move_whose_source_changed_since_its_preview_is_stale_and_stops_nothing() {
+    let (_root, _destination, state, runtime) = fixture("codex", false, false).await;
+    let plan = preview(&state, "structured-changed-source").await.unwrap()["plan"].clone();
+    // The Chat's account is switched between the move's preview and its
+    // apply, a moment later, as a person would.
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    agent_runtime_transition_apply::apply(&state, "switch-after-preview", chat_account_switch())
+        .await
+        .unwrap();
+    let (stops, opens) = (
+        runtime.stops.load(Ordering::SeqCst),
+        runtime.opens.lock().unwrap().len(),
+    );
+
+    let error = apply(&state, plan.clone()).await.unwrap_err();
+
+    // The clients start over on this code: the plan no longer describes the
+    // source, and no retry of it can apply (#2662).
+    assert_eq!(error.code, "agent_project_move_preview_stale", "{error:?}");
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), stops);
+    assert_eq!(runtime.opens.lock().unwrap().len(), opens);
+    let intent: dure_app::AgentRuntimeTransitionIntentV1 = serde_json::from_value(plan).unwrap();
+    assert!(
+        state
+            .store
+            .agent_runtime_transition(&intent.operation_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing was journaled"
+    );
+}
+
+#[tokio::test]
 async fn structured_move_source_repair_keeps_failed_destination_and_exact_lineage() {
     for provider in ["codex", "claude"] {
         let (_root, _destination, mut state, runtime) = fixture(provider, true, false).await;

@@ -255,7 +255,6 @@ afterEach(() => {
 		projects: [],
 		pinnedPanes: {},
 		agents: [],
-		detected: {},
 		uiPrefs: {
 			...state.uiPrefs,
 			spacesViewOptions: DEFAULT_SPACES_VIEW_OPTIONS,
@@ -279,6 +278,102 @@ afterEach(() => {
 	vi.clearAllMocks();
 	vi.mocked(invoke).mockReset();
 	providerConversationMocks.list.mockResolvedValue([]);
+});
+
+describe("SpacesPane repository on several computers", () => {
+	const repositoryKey = "git.example.com/owner/app";
+	const remoteAgent = (id: string, projectId: string, name: string): Agent => ({
+		...makeAgent(id, projectId, name),
+		sessionKind: "ssh",
+	});
+
+	it("shows one group, names the servers on their rows, and keeps a namesake apart", () => {
+		seedStore();
+		const remote = (id: string, sshHostId: string): Project => ({
+			id,
+			name: "app",
+			path: `/srv/${id}`,
+			kind: "ssh",
+			sshHostId,
+			isRepo: true,
+			repositoryKey,
+		});
+		const server = (id: string, name: string) => ({
+			id,
+			name,
+			host: `${id}.example.com`,
+			port: 22,
+			user: "dev",
+			auth: "auto" as const,
+		});
+		useStore.setState({
+			sshHosts: [server("h1", "build-box"), server("h2", "gpu")],
+			projects: [
+				{ ...PROJECTS[0], name: "app", repositoryKey },
+				{ ...PROJECTS[1], name: "app" },
+				// A copy renamed on one computer is still the same repository.
+				{ ...remote("p3", "h1"), name: "app-server" },
+				remote("p4", "h2"),
+			],
+			agents: [
+				makeAgent("agent-a", "p1", "Alpha Open"),
+				makeAgent("agent-b", "p2", "Bravo Open"),
+				remoteAgent("agent-c", "p3", "Charlie Open"),
+				remoteAgent("agent-u", "p4", "Uniform"),
+			],
+			layouts: {
+				"desk-1": {
+					panels: {
+						"agent:agent-a": agentPane("agent-a"),
+						"agent:agent-b": agentPane("agent-b"),
+						"agent:agent-c": agentPane("agent-c"),
+					},
+				},
+			},
+		});
+		setGroupBy("repository");
+		render(<SpacesPane />);
+
+		// Each heading says whose "app" it is: the one by its owner, the one
+		// without a key by its folder.
+		const openGroups = ["app · owner", "app · repo-two"].flatMap((name) =>
+			screen
+				.getAllByRole("region", { name })
+				.filter((region) => within(region).queryAllByText(/Open$/).length > 0),
+		);
+		expect(openGroups).toHaveLength(2);
+		const rowOf = (title: string) =>
+			screen.getByText(title).closest<HTMLElement>("[data-space-kind]") as HTMLElement;
+		expect(openGroups[0].contains(rowOf("Alpha Open"))).toBe(true);
+		expect(openGroups[0].contains(rowOf("Charlie Open"))).toBe(true);
+		expect(openGroups[1].contains(rowOf("Bravo Open"))).toBe(true);
+		expect(rowOf("Charlie Open").textContent).toContain(
+			t("agents.row.runsOn", { location: "build-box" }),
+		);
+		expect(rowOf("Alpha Open").textContent).not.toContain("build-box");
+		expect(rowOf("Uniform").textContent).toContain(
+			t("agents.row.runsOn", { location: "gpu" }),
+		);
+		useStore.setState({ sshHosts: [] });
+	});
+
+	it("starts a row's path with its copy's folder when one computer holds two", () => {
+		seedStore();
+		useStore.setState({
+			projects: PROJECTS.map((project) => ({
+				...project,
+				name: "app",
+				repositoryKey,
+			})),
+		});
+		setGroupBy("repository");
+		render(<SpacesPane />);
+		const words = (agentId: string) =>
+			document.querySelector(`[data-space-key="agent:${agentId}"]`)
+				?.textContent;
+		expect(words("agent-a")).toContain("repo-one/wt-agent-a");
+		expect(words("agent-b")).toContain("repo-two/wt-agent-b");
+	});
 });
 
 describe("SpacesPane hierarchy", () => {
@@ -321,7 +416,7 @@ describe("SpacesPane hierarchy", () => {
 	it("recovers a persisted empty search into a direct folder picker without a management dialog", async () => {
 		seedStore();
 		vi.mocked(openDialog).mockResolvedValueOnce(null);
-		useStore.setState({ projects: [], agents: [], layouts: {}, detected: {} });
+		useStore.setState({ projects: [], agents: [], layouts: {} });
 		useSpacesPaneUi.setState({ query: "old search" });
 		render(<SpacesPane />);
 
@@ -350,7 +445,7 @@ describe("SpacesPane hierarchy", () => {
 	it.each(["repository", "space"] as const)("shows the first selected folder in %s grouping and keeps project management available", async (groupBy) => {
 		seedStore();
 		setGroupBy(groupBy);
-		useStore.setState({ projects: [], agents: [], layouts: {}, detected: {} });
+		useStore.setState({ projects: [], agents: [], layouts: {} });
 		vi.mocked(openDialog).mockResolvedValueOnce("/work/first-folder");
 		vi.mocked(invoke).mockImplementation(async (command, args) => {
 			if (command === "inspect_local_directory") return (args as { path: string }).path;
@@ -396,10 +491,10 @@ describe("SpacesPane hierarchy", () => {
 		});
 		fireEvent.click(await screen.findByRole("menuitem", { name: t("spaces.locations.openLocalFolder") }));
 
-		await waitFor(() => expect(screen.getAllByRole("region", { name: "dure-internal" })).toHaveLength(2));
-		const local = screen.getAllByRole("region", { name: "dure-internal" })
-			.find((region) => within(region).queryByText(t("spaces.repository.noSessions")));
-		if (!local) throw new Error("selected folder did not appear without a session");
+		// Two headings of one name say where each is.
+		const local = await screen.findByRole("region", { name: "dure-internal · work/dure-internal" });
+		expect(screen.getByRole("region", { name: `dure-internal · ${t("common.remote")}` })).not.toBe(local);
+		expect(within(local).getByText(t("spaces.repository.noSessions"))).toBeTruthy();
 		expect(local.closest("[data-space-desktop-section]")).toBeNull();
 		expect(useStore.getState().uiPrefs.spacesViewOptions.groupBy).toBe("space");
 		expect(useStore.getState().layouts).toEqual(layouts);
@@ -1678,7 +1773,7 @@ describe("SpacesPane derivation cost", () => {
 		const baseline = remoteHostIdCalls();
 
 		act(() => {
-			useStore.setState({ detected: { p1: [] } });
+			useStore.setState({ activeDesktopId: "desk-2" });
 		});
 
 		expect(remoteHostIdCalls() - baseline).toBe(0);

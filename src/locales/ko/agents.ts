@@ -318,6 +318,10 @@ export const agents: Record<string, string> = {
 	"agents.runtime.switchToTerminalFailed": "터미널 전환 상태를 확인하지 못했습니다. 재시도하면 현재 세션 상태로 복구됩니다.",
 	"agents.runtime.switchToTerminalFailedReason": "터미널 전환 상태를 확인하지 못했습니다({code}: {reason}). 재시도하면 현재 세션 상태로 복구됩니다.",
 	"agents.runtime.settingsPending": "현재 응답이 끝나면 적용됩니다",
+	"agents.runtime.fromNextTurn": "다음 턴부터",
+	"agents.runtime.fromThisTurn": "이번 턴부터",
+	"agents.runtime.pickNotTaken": "에이전트가 이 선택을 적용하지 않았습니다",
+	"agents.runtime.restartsAfterTurn": "에이전트를 다시 시작합니다. 이번 턴이 끝난 뒤 고르세요",
 	"agents.runtime.applySettingsNow": "중단하고 지금 적용",
 	"agents.runtime.cancelPendingSettings": "대기 중인 변경 취소",
 	"agents.runtime.pendingSettingsFailed": "설정을 적용하지 못했습니다. 다시 선택하거나 취소하세요.",
@@ -701,6 +705,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.confirm": "다시 시작하고 이동",
 	"agents.projectMove.partial": "프로젝트 목록의 일부만 표시됩니다.",
 	"agents.projectMove.failed": "이동을 준비할 수 없습니다.",
+	"agents.projectMove.loginRefused": "{reason} 아무것도 이동되지 않았습니다.",
 	"agents.projectMove.sourceBusy":
 		"이 대화는 아직 작업 중입니다. 작업이 끝나거나 멈춘 뒤에 옮기세요.",
 	"agents.projectMove.unconfirmed":
@@ -761,6 +766,8 @@ export const agents: Record<string, string> = {
 	"agents.update.state.usageLimit": "사용 한도에 도달했습니다. 다음 턴이 끝나면 업데이트합니다.",
 	"agents.update.state.refused": "업데이트하지 않음: {message} {version}에서 계속 실행됩니다.",
 	"agents.update.state.notUpdated": "업데이트하지 않음. {version}에서 계속 실행됩니다.",
+	"agents.update.state.conversationUnknown": "Dure가 이 에이전트가 어떤 대화를 실행 중인지 알 수 없어, 다시 시작하면 대화를 잃을 수 있습니다.",
+	"agents.update.state.waitsToRestart": "다시 시작할 수 있을 때까지 기다립니다.",
 	"agents.update.state.startFailed": "멈췄지만 {version}에서 시작하지 못했습니다.",
 	"agents.update.state.checking": "다시 시작됐는지 Dure가 아직 확인하지 못했습니다.",
 	"agents.update.startAgain": "다시 시작",

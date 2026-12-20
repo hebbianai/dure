@@ -1,6 +1,6 @@
 # CI switches
 
-Four parts of the CI can be switched off at once, without a merge. Use them when
+Three parts of the CI can be switched off at once, without a merge. Use them when
 the part misbehaves: a revert would have to pass the same checks, and for the
 first one it would wait in the very line it is meant to repair. They need write
 access, and a maintainer decides.
@@ -36,38 +36,8 @@ when a job starts, and a workflow's token may not read it again.
 
 To see why runs wait, look for the job `Hosted macOS turn / Wait for its turn` that
 is running, not pending. There is one at the front of each line: the ordinary one,
-the one for urgent pull requests, and a second ordinary one while more than 80
-runs wait. Its log names the run it waits for at every look.
-
-## The label for urgent pull requests
-
-The public checks of a pull request with the label `ci: urgent` don't wait in that
-line ([who sets it](../../CONTRIBUTING.md#checks-and-review)). They read the label
-when they join the line. Checks that already stand further back can't read it, so
-[urgent-pull-request.yml](../../.github/workflows/urgent-pull-request.yml) starts
-them again. It also takes the label off when the pull request closes.
-
-It does neither for a fork, nor for a label that Dependabot sets or a pull request
-that it closes, nor while a pull request has conflicts, because GitHub starts no
-checks then. Do it by hand in these cases, and while the workflow is switched off.
-After a push that resolves conflicts the new checks read the label themselves.
-
-```sh
-# the checks that stand in the line
-gh run list --repo hebbianai/dure --workflow public-repository.yml --commit <full SHA of the pull request's head>
-gh run cancel <run> --repo hebbianai/dure
-# once it has stopped: all jobs, because only a new start reads the label
-gh run rerun <run> --repo hebbianai/dure
-# after the pull request has closed
-gh api --method DELETE "repos/hebbianai/dure/issues/<number>/labels/ci%3A%20urgent"
-```
-
-```sh
-# off
-gh workflow disable urgent-pull-request.yml --repo hebbianai/dure
-# on again
-gh workflow enable urgent-pull-request.yml --repo hebbianai/dure
-```
+and a second one while more than 80 runs wait. Its log names the run it waits for
+at every look.
 
 ## Leaving macOS checks to the merge queue
 
