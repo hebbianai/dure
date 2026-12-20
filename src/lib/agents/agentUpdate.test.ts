@@ -3,6 +3,7 @@ import {
 	type AgentHostBuild,
 	afterRestart,
 	agentUpdateCounts,
+	agentUpdateListOrder,
 	agentUpdateReleases,
 	automaticAgentUpdateStage,
 	buildRelease,
@@ -335,6 +336,39 @@ describe("agentUpdateReleases", () => {
 		expect(
 			agentUpdateReleases(status("local", "behind", "0.2.150"), [], profiles),
 		).toEqual({});
+	});
+});
+
+describe("agentUpdateListOrder", () => {
+	it("puts this computer's agents first, then each server's by the server's name, two servers of one name apart, and the agents by name within each", () => {
+		const names: Record<string, string> = {
+			"host-b": "alpha",
+			"host-a": "beta",
+			"host-c": "beta",
+		};
+		const rows = [
+			{ name: "Zed", hostId: "host-a" },
+			{ name: "Ann", hostId: "host-c" },
+			{ name: "Yan" },
+			{ name: "Bob", hostId: "host-b" },
+			{ name: "Amy", hostId: "host-a" },
+			{ name: "Kim" },
+		];
+
+		expect(
+			agentUpdateListOrder(rows, (hostId) => names[hostId] ?? hostId).map(
+				(row) => row.name,
+			),
+		).toEqual(["Kim", "Yan", "Bob", "Amy", "Zed", "Ann"]);
+		// The rows given keep their order.
+		expect(rows.map((row) => row.name)).toEqual([
+			"Zed",
+			"Ann",
+			"Yan",
+			"Bob",
+			"Amy",
+			"Kim",
+		]);
 	});
 });
 

@@ -5,7 +5,6 @@ import {
 	agentUpdatePaneText,
 	agentUpdateProgressText,
 	agentUpdateRowText,
-	agentUpdateDoneText,
 	agentUpdateStatusText,
 } from "@/lib/agents/agentUpdateText";
 import { sentences, t } from "@/lib/i18n";
@@ -212,15 +211,12 @@ describe("Update agents texts", () => {
 			running: boolean,
 			olderCount: number,
 			stoppedAt: string | null = null,
-		) => {
-			const line = agentUpdateStatusText(
+		) =>
+			agentUpdateStatusText(
 				{ rows, stoppedAt },
 				running,
 				Array.from({ length: olderCount }, () => ({ toVersion: "0.2.150" })),
-				[],
 			);
-			return "text" in line ? line.text : line;
-		};
 		const waiting = row("b", {
 			kind: "waiting",
 			reason: "agent_working",
@@ -259,7 +255,7 @@ describe("Update agents texts", () => {
 		);
 	});
 
-	it("says the agents are up to date when they went to more than one release, and names the servers that weren't checked in place of that", () => {
+	it("says the agents are up to date when they went to more than one release", () => {
 		const updated = (agentId: string, toVersion: string): AgentUpdateRow => ({
 			agentId,
 			sessionId: `session-${agentId}`,
@@ -276,37 +272,13 @@ describe("Update agents texts", () => {
 
 		// Before a run, with agents on two releases.
 		expect(
-			agentUpdateStatusText(
-				{ rows: [], stoppedAt: null },
-				false,
-				[{ toVersion: "0.2.153" }, { toVersion: "0.2.150" }],
-				[],
-			),
-		).toEqual({ text: t("agents.update.lineReleases") });
-		expect(agentUpdateStatusText(run, false, [], [])).toEqual({
-			text: t("agents.update.doneLineReleases"),
-		});
-		expect(agentUpdateDoneText(run.rows, "settings")).toBe(
-			t("agents.update.settings.doneReleases"),
+			agentUpdateStatusText({ rows: [], stoppedAt: null }, false, [
+				{ toVersion: "0.2.153" },
+				{ toVersion: "0.2.150" },
+			]),
+		).toBe(t("agents.update.lineReleases"));
+		expect(agentUpdateStatusText(run, false, [])).toBe(
+			t("agents.update.doneLineReleases"),
 		);
-		expect(agentUpdateDoneText([updated("a", "0.2.153")], "settings")).toBe(
-			t("agents.update.settings.done", { version: "0.2.153" }),
-		);
-
-		// No line claims them all while a server with agents wasn't checked.
-		expect(agentUpdateStatusText(run, false, [], ["build-01"])).toEqual({
-			unchecked: ["build-01"],
-		});
-		// Until it is done, the line says how far it is.
-		expect(
-			agentUpdateStatusText(
-				{ rows: [updated("a", "0.2.153")], stoppedAt: null },
-				true,
-				[],
-				["build-01"],
-			),
-		).toEqual({
-			text: t("agents.update.settings.progress", { updated: 1, total: 1 }),
-		});
 	});
 });

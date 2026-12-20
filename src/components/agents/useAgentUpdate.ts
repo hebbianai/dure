@@ -7,6 +7,7 @@ import {
 } from "@/lib/agents/agentHostBuildRead";
 import {
 	type AgentUpdateCandidate,
+	agentUpdateListOrder,
 	agentUpdateReleases,
 	olderAgent,
 	olderAgents,
@@ -18,6 +19,10 @@ import {
 	automaticAgentUpdateSupported,
 } from "@/lib/agents/agentUpdateAutomatic";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
+import {
+	type AgentUpdateNotNow,
+	answerNotNow,
+} from "@/lib/agents/agentUpdateNotNow";
 import {
 	type AgentUpdateRow,
 	type AgentUpdateRunState,
@@ -237,17 +242,22 @@ function useRestingRows(
 	);
 }
 
-/** The list: the run's agents as they ended or stand, then the agents that
- * run an older Dure and aren't in it, as their Hosts read. */
+/** The list: the run's agents as they ended or stand, and the agents that
+ * run an older Dure and aren't in it, as their Hosts read, in the list's
+ * one order (`agentUpdateListOrder`). */
 export function useAgentUpdateRows(
 	run: AgentUpdateRunState,
 	older: readonly AgentUpdateCandidate[],
 ): AgentUpdateRow[] {
 	const resting = useRestingRows(older);
+	const sshHosts = useStore((state) => state.sshHosts);
 	return useMemo(() => {
 		const listed = new Set(run.rows.map((row) => row.agentId));
-		return [...run.rows, ...resting.filter((row) => !listed.has(row.agentId))];
-	}, [run.rows, resting]);
+		return agentUpdateListOrder(
+			[...run.rows, ...resting.filter((row) => !listed.has(row.agentId))],
+			(hostId) => sshHosts.find((host) => host.id === hostId)?.name ?? hostId,
+		);
+	}, [run.rows, resting, sshHosts]);
 }
 
 /** Whether "Update agents after each update" is on, and how to set it. */
@@ -304,12 +314,22 @@ export function useAutomaticAgentUpdate(): void {
 	}, [on, supported, older, profiles]);
 }
 
-/** The version the card was answered "Not now" for, and how to answer it. */
+/** What the card was answered "Not now" for, on each backend, and how to
+ * answer it for the agents it offers. */
 export function useAgentUpdateNotNow(): [
-	string | undefined,
-	(version: string) => void,
+	AgentUpdateNotNow | undefined,
+	(offered: readonly AgentUpdateCandidate[]) => void,
 ] {
 	const notNow = useStore((state) => state.uiPrefs.agentUpdateNotNow);
 	const setUiPrefs = useStore((state) => state.setUiPrefs);
-	return [notNow, (version) => setUiPrefs({ agentUpdateNotNow: version })];
+	return [
+		notNow,
+		(offered) =>
+			setUiPrefs({
+				agentUpdateNotNow: answerNotNow(
+					useStore.getState().uiPrefs.agentUpdateNotNow,
+					offered,
+				),
+			}),
+	];
 }

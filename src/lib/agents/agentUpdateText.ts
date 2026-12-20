@@ -121,55 +121,30 @@ export function agentUpdateProgressText({
 	]);
 }
 
-/** That every one of `rows` is up to date, in the list's words or
- * Settings' (`where`): the one release they all run now, or that they are
- * up to date when they went to more than one. While a server with agents
- * wasn't checked no line may say so: the views name that server instead. */
-export function agentUpdateDoneText(
-	rows: readonly Pick<AgentUpdateCandidate, "toVersion">[],
-	where: "list" | "settings",
-): string {
-	const version = oneRelease(rows);
-	if (where === "settings") {
-		return version === null
-			? t("agents.update.settings.doneReleases")
-			: t("agents.update.settings.done", { version });
-	}
-	return version === null
-		? t("agents.update.doneLineReleases")
-		: t("agents.update.doneLine", { version });
-}
-
 /** The line under the list's title, where things stand: what an update
  * does before a run, while some agents run an older Dure (`older`); how far
- * it is; where it stopped; or that it's done. Once it's done while servers
- * with agents weren't checked (`unchecked`, by name), the line names them
- * in place of saying so, and Settings › Backends says why. */
+ * it is; where it stopped; or that the agents listed are up to date. */
 export function agentUpdateStatusText(
 	run: Pick<AgentUpdateRunState, "rows" | "stoppedAt">,
 	running: boolean,
 	older: readonly Pick<AgentUpdateCandidate, "toVersion">[],
-	unchecked: readonly string[],
-): { readonly text: string } | { readonly unchecked: readonly string[] } {
+): string {
 	const stopped = run.rows.find((row) => row.agentId === run.stoppedAt);
 	if (stopped?.state.kind === "start_failed") {
-		return { text: t("agents.update.stoppedLine", { name: stopped.name }) };
+		return t("agents.update.stoppedLine", { name: stopped.name });
 	}
 	const counts = agentUpdateCounts(run.rows.map((row) => row.state));
-	if (running) return { text: agentUpdateProgressText(counts) };
+	if (running) return agentUpdateProgressText(counts);
 	if (older.length > 0) {
 		const version = oneRelease(older);
-		return {
-			text:
-				version === null
-					? t("agents.update.lineReleases")
-					: t("agents.update.line", { version }),
-		};
+		return version === null
+			? t("agents.update.lineReleases")
+			: t("agents.update.line", { version });
 	}
-	if (counts.updated < counts.total) {
-		return { text: agentUpdateProgressText(counts) };
-	}
-	return unchecked.length > 0
-		? { unchecked }
-		: { text: agentUpdateDoneText(run.rows, "list") };
+	if (counts.updated < counts.total) return agentUpdateProgressText(counts);
+	// The list speaks only of its own agents, so it can name their release.
+	const doneVersion = oneRelease(run.rows);
+	return doneVersion === null
+		? t("agents.update.doneLineReleases")
+		: t("agents.update.doneLine", { version: doneVersion });
 }

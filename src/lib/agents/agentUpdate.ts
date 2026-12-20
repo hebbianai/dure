@@ -255,8 +255,10 @@ export function agentUpdateReleases(
  * restart, but whose agents it can't count now: the server has no release a
  * restart reaches (as while it is unreachable, waiting, replaced or not
  * pinned), or its last read failed, left an agent unprobed or hasn't
- * answered yet. Their agents count as neither older nor up to date. Each
- * Host once, in the order of `agents`. */
+ * answered yet. Their agents count as neither older nor up to date. A read
+ * follows each change of the server's release, so an agent that read
+ * doesn't list, or lists with another session, started since on that
+ * release. Each Host once, in the order of `agents`. */
 export function uncheckedServers(
 	agents: readonly Agent[],
 	projects: readonly AgentRuntimeProjectionProjectV1[],
@@ -289,6 +291,26 @@ export function oneRelease(
 ): string | null {
 	const releases = new Set(rows.map((row) => row.toVersion));
 	return releases.size === 1 ? ([...releases][0] ?? null) : null;
+}
+
+/** The list's order, the same before, during and after a run: this
+ * computer's agents first, then each server's, the servers by name
+ * (`serverName` of the SSH Host) and the agents by name within each. */
+export function agentUpdateListOrder<
+	Row extends Pick<AgentUpdateCandidate, "name" | "hostId">,
+>(rows: readonly Row[], serverName: (hostId: string) => string): Row[] {
+	const place = (row: Row): readonly [string, string] | null =>
+		row.hostId === undefined ? null : [serverName(row.hostId), row.hostId];
+	return [...rows].sort((left, right) => {
+		const [a, b] = [place(left), place(right)];
+		if (a === null || b === null) {
+			if (a !== b) return a === null ? -1 : 1;
+		} else {
+			const byServer = a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]);
+			if (byServer !== 0) return byServer;
+		}
+		return left.name.localeCompare(right.name);
+	});
 }
 
 /** The agents `olderAgent` counts, by name. */

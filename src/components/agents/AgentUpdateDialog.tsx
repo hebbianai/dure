@@ -88,10 +88,16 @@ function AgentUpdateListRow({
 					<span className="text-sm font-medium break-words text-foreground">
 						{row.name}
 					</span>
-					{/* On a server, the place comes first. The line breaks after
-					    its "·", and inside the name only when the name alone is
-					    wider than the row. */}
-					<span className="flex min-w-0 flex-wrap gap-x-1 text-xs text-muted-foreground">
+					{/* On a server, the place comes first, on a line of its own
+					    under the name. That line breaks after its "·", and
+					    inside the name only when the name alone is wider than
+					    the row. */}
+					<span
+						className={cn(
+							"flex min-w-0 flex-wrap gap-x-1 text-xs text-muted-foreground",
+							server !== undefined && "basis-full",
+						)}
+					>
 						{server === undefined ? null : (
 							<span className="min-w-0">
 								<ServerSentence
@@ -189,18 +195,22 @@ export function AgentUpdateDialog() {
 	// Waiting agents are updated when they rest, but not while the run stops.
 	const waits =
 		run.stoppedAt === null && rows.some((row) => row.state.kind === "waiting");
-	const status = agentUpdateStatusText(run, running, older, unchecked);
+
 	return (
 		<Dialog open onOpenChange={(open) => !open && closeAgentUpdate()}>
 			<DialogContent className="sm:max-w-lg">
 				<DialogHeader>
 					<DialogTitle>{t("agents.update.title")}</DialogTitle>
-					{"unchecked" in status ? (
-						// Settings › Backends says why a server wasn't checked.
+					<DialogDescription role="status">
+						{agentUpdateStatusText(run, running, older)}
+					</DialogDescription>
+					{/* A server whose agents aren't listed: Settings › Backends
+					    says why. */}
+					{unchecked.length > 0 ? (
 						<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-							<DialogDescription role="status">
-								<UncheckedServers names={status.unchecked} />
-							</DialogDescription>
+							<p className="text-sm text-muted-foreground">
+								<UncheckedServers names={unchecked} />
+							</p>
 							<Button
 								type="button"
 								size="sm"
@@ -213,9 +223,7 @@ export function AgentUpdateDialog() {
 								{t("agents.update.show")}
 							</Button>
 						</div>
-					) : (
-						<DialogDescription role="status">{status.text}</DialogDescription>
-					)}
+					) : null}
 				</DialogHeader>
 				{rows.length > 0 ? (
 					<ul

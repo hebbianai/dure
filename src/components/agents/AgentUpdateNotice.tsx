@@ -10,10 +10,12 @@ import { ServerSentence } from "@/components/agents/AgentUpdateServers";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
+	type AgentUpdateCandidate,
 	agentUpdateCounts,
 	automaticAgentUpdateStage,
 	oneRelease,
 } from "@/lib/agents/agentUpdate";
+import { offersNewerThan } from "@/lib/agents/agentUpdateNotNow";
 import {
 	answerAgentUpdateCard,
 	agentUpdateRowInHand,
@@ -22,7 +24,6 @@ import {
 } from "@/lib/agents/agentUpdateRun";
 import { agentUpdateStatusText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
-import { isNewerVersion } from "@/lib/updates/version";
 
 /** In the main window: the reads of which Dure each agent's Host runs, and
  * "Update agents after each update". It shows nothing. */
@@ -36,8 +37,9 @@ export function AgentUpdateAutomatic() {
  * far it is, and how many it left to the person once only those are left;
  * otherwise the offer to update the agents that run an older Dure. Either
  * stays away once answered in this session, and the offer also once "Not
- * now" was said for the newest release it offered, until an agent can go to
- * a newer one. A run that updated every agent by itself shows no card.
+ * now" was said for what it offered, until an agent can go to a newer
+ * release on its backend than "Not now" saw there. A run that updated every
+ * agent by itself shows no card.
  * `version` is the one release its agents go to; null when there are more. */
 export type AgentUpdateCard =
 	| {
@@ -51,8 +53,8 @@ export type AgentUpdateCard =
 	| {
 			kind: "offer";
 			version: string | null;
-			/** The newest release offered, which "Not now" is said for. */
-			newest: string;
+			/** The agents offered, which "Not now" is said for. */
+			offered: readonly AgentUpdateCandidate[];
 			count: number;
 			/** The server of the one agent offered, when it runs on one. */
 			server?: string;
@@ -74,38 +76,24 @@ export function useAgentUpdateCard(): AgentUpdateCard | null {
 		const stage = automaticAgentUpdateStage(states);
 		if (run.cardAnswered || stage === "done") return null;
 		const counts = agentUpdateCounts(states);
-		// Nothing is left unchecked while the run goes on: the line is text.
-		const status = agentUpdateStatusText(
-			run,
-			isAgentUpdateRunning(run),
-			[],
-			[],
-		);
 		return {
 			kind: "automatic",
 			version: oneRelease(run.rows),
-			line: "text" in status ? status.text : "",
+			line: agentUpdateStatusText(run, isAgentUpdateRunning(run), []),
 			left: stage === "left" ? counts.total - counts.updated : null,
 		};
 	}
-	const newest = outside.reduce<string | null>(
-		(found, candidate) =>
-			found === null || isNewerVersion(candidate.toVersion, found)
-				? candidate.toVersion
-				: found,
-		null,
-	);
 	if (
-		newest === null ||
+		outside.length === 0 ||
 		run.cardAnswered ||
-		(notNow !== undefined && !isNewerVersion(newest, notNow))
+		!offersNewerThan(outside, notNow)
 	) {
 		return null;
 	}
 	return {
 		kind: "offer",
 		version: oneRelease(outside),
-		newest,
+		offered: outside,
 		count: outside.length,
 		...(server === undefined ? {} : { server }),
 	};
@@ -131,7 +119,7 @@ function offerBody(card: Extract<AgentUpdateCard, { kind: "offer" }>) {
 /** After an update, the agents that were running keep the build they started
  * with (#2694). This card says so in the main window's notice corner, after
  * the app's own update and Restore all, and opens the list; "Not now" keeps
- * it away until the next version. */
+ * it away until an agent can go to a newer release. */
 export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 	const card = useAgentUpdateCard();
 	const [, answerNotNow] = useAgentUpdateNotNow();
@@ -174,7 +162,7 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 						variant="outline"
 						onClick={() => {
 							answerAgentUpdateCard();
-							answerNotNow(card.newest);
+							answerNotNow(card.offered);
 						}}
 					>
 						{t("agents.update.notNow")}
