@@ -8,6 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
+	claudeRuntimeFolder,
 	claudeRuntimeTarget,
 	installClaudeRuntimeArtifact,
 } from "./claude-runtime-artifact.mjs";
@@ -419,6 +420,52 @@ test(
 			await waitForExit(relay.child, "real_sdk_relay_drain");
 			await client.shutdown();
 			await waitForExit(host.child, "real_sdk_host_drain");
+		} finally {
+			await cleanup(hosts, relays);
+		}
+	},
+);
+
+test(
+	"a running host starts another chat after the program's file was touched",
+	{ skip: !relayBinary, timeout: 30_000 },
+	async () => {
+		const hosts = [];
+		const relays = [];
+		try {
+			const host = await startHost("host-touched-program-1", [], productionHostEntrypoint);
+			hosts.push(host);
+			const { client } = await connectHost(host, "client-touched-program-1");
+			const answers = async (index) => {
+				const relay = await startRelay(index, 1, { agentSdk: true });
+				relays.push(relay);
+				await client.bind(relay.binding);
+				await client.startTurn(relay.identity, {
+					clientMessageId: `touched-program-message-${index}`,
+					input: `chat-${index}`,
+				});
+				const { events } = await waitForHostReplay(client, relay.identity, (replay) =>
+					replay.events.some(({ kind }) => kind === "turn_completed"),
+				);
+				return events.find(({ kind }) => kind === "assistant_delta").payload.text;
+			};
+			assert.equal(await answers(50), "sdk-echo:chat-50");
+
+			const program = path.join(
+				claudeRuntimeFolder({
+					claudeCodeVersion: CLAUDE_CODE_VERSION,
+					runtimeRoot: path.join(host.root, "claude-runtime"),
+					sdkVersion: SDK_VERSION,
+					target: claudeRuntimeTarget(),
+				}),
+				"claude",
+			);
+			const { ctimeNs } = fs.statSync(program, { bigint: true });
+			fs.linkSync(program, `${program}.link`);
+			fs.unlinkSync(`${program}.link`);
+			assert.notEqual(fs.statSync(program, { bigint: true }).ctimeNs, ctimeNs);
+
+			assert.equal(await answers(51), "sdk-echo:chat-51");
 		} finally {
 			await cleanup(hosts, relays);
 		}

@@ -16,6 +16,10 @@ vi.mock("@/components/settings/GeneralPage", () => ({
   GeneralPage: () => <div>General page body</div>,
 }));
 
+vi.mock("@/components/settings/MobileConnectivityPage", () => ({
+  MobileConnectivityPage: () => <div>Mobile page body</div>,
+}));
+
 const space = vi.hoisted(() => ({
   says: undefined as { offered: boolean; link: boolean; hosted: number } | undefined,
   personal: undefined as { offered: boolean; on: boolean } | undefined,
@@ -125,6 +129,26 @@ describe("SettingsDialog", () => {
       render(<SettingsDialog onClose={vi.fn()} />);
       expect(listed()).toBeNull();
       cleanup();
+    }
+  });
+
+  it("lists Mobile in Basic and its search finds it, so a new person can pair a phone", () => {
+    const held = useStore.getState().uiPrefs;
+    try {
+      useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" } }));
+      render(<SettingsDialog onClose={vi.fn()} />);
+      const mobile = t("settings.mobilePairing.title");
+      expect(screen.getByRole("tab", { name: mobile })).toBeTruthy();
+      // The rest of Basic's folding is unchanged.
+      expect(screen.queryByRole("tab", { name: t("common.terminal") })).toBeNull();
+
+      fireEvent.change(screen.getByPlaceholderText(t("settings.dialog.search.placeholder")), {
+        target: { value: mobile },
+      });
+      expect(screen.getByRole("tab", { name: mobile })).toBeTruthy();
+      expect(screen.getByText("Mobile page body")).toBeTruthy();
+    } finally {
+      useStore.setState({ uiPrefs: held });
     }
   });
 

@@ -56,6 +56,7 @@ import { hostListing } from "./hostListing";
 import { facetLabel } from "./homeViewLabels";
 import { t } from "./i18n";
 import { keyAskCards } from "./homeKeyAsk";
+import { homeTalks } from "./homeTalks";
 import type { RemoteSession } from "./sessions";
 import { lifecycleDisplayState } from "./sessionRows";
 
@@ -65,7 +66,6 @@ export interface HomeRow extends SpacesFacetSource {
 	readonly detail?: string;
 	/** Where the detail came from, as its computer says. */
 	readonly detailSource?: string;
-	readonly git?: SessionPresentation["git"];
 	/** The computer's Agent this row shows, and its display manager: an
 	 * Agent, or the plain shell row by its session. */
 	readonly agentId?: string;
@@ -595,6 +595,8 @@ function homeViews(
 	const presentations = new Map<string, PresentedSession>();
 	const failures = new Map<string, NeedsPersonFailure>();
 	const listings = new Map<string, HubComputer>();
+	/** The rows an answering computer has on itself, on none of its servers. */
+	const own = new Set<string>();
 	const arranged = arrangementsOf(model, hosts);
 	for (const hub of model.hubs) {
 		if (!hub.reachable) continue;
@@ -602,6 +604,7 @@ function homeViews(
 			if (hosts.hidden(hub, session)) continue;
 			const key = hubSessionKey(hosts, hub, session);
 			if (!listings.has(key)) listings.set(key, { hubId: hub.hubId, label: hub.hubLabel });
+			if (session.box_id === "this-laptop" && !session.presentation?.hostId) own.add(key);
 			if (session.presentation && !presentations.has(key))
 				presentations.set(key, {
 					...session.presentation,
@@ -626,9 +629,12 @@ function homeViews(
 		// it keeps its machine, and its place, when the way changes.
 		const holder = source.holder;
 		const remote =
-			source.kind === "ssh" ||
 			holder !== undefined ||
-			source.session.box_id !== "this-laptop";
+			(source.kind === "ssh"
+				? !own.has(row.key)
+				: source.session.box_id !== "this-laptop");
+		// The server its computer last named, for while that computer is away.
+		const last = source.kind === "hub" ? source.session.presentation : undefined;
 		// The phone sees no wait begin, so a wait is dated by the agent's
 		// last activity: the moment it stopped to wait. An exit is dated by
 		// the Host. An error the computer's backend continues by itself after
@@ -643,16 +649,18 @@ function homeViews(
 			kind: remote ? "ssh" : "term",
 			hostId: holder
 				? holder.hubId
-				: source.kind === "ssh"
-					? source.serverId
-					: remote
-						? source.session.box_id
-						: undefined,
+				: !remote
+					? last?.hostId
+					: source.kind === "ssh"
+						? source.serverId
+						: source.session.box_id,
 			hostLabel: holder
 				? holder.label
 				: source.kind === "ssh"
 					? source.serverLabel
-					: source.session.box_label || source.hubLabel,
+					: (last?.hostId && last.hostLabel) ||
+						source.session.box_label ||
+						source.hubLabel,
 			projectId: row.project || undefined,
 			projectName: row.project || undefined,
 			provider:
@@ -763,7 +771,7 @@ function foldGroup(group: Omit<HomeGroup, "folds">): HomeGroup {
 export function projectHome(
 	model: Pick<
 		CensusModel,
-		"census" | "hubs" | "layout" | "held" | "arranged" | "rests" | "seenResults" | "sentReadMarks"
+		"census" | "hubs" | "layout" | "held" | "arranged" | "rests" | "seenResults" | "sentReadMarks" | "said"
 	>,
 	options: SpacesViewOptions,
 	now: number,
@@ -807,8 +815,10 @@ export function projectHome(
 			: groups).map(foldGroup),
 		choices: spacesFilterChoices(universe.rows, options.filters),
 		hidden: universe.hidden,
+		filteredOut: rows.length === 0 && universe.rows.length > 0,
 		needsYou: needsYou(universe.rows),
 		keyAsks: keyAskCards(model.hubs),
+		talks: homeTalks(model.said ?? [], universe.rows),
 		finished: recentlyFinished(universe.rows, now, model.seenResults, model.sentReadMarks),
 	};
 }

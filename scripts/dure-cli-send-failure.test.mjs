@@ -117,6 +117,25 @@ describe("a send failure's report", () => {
       .toEqual([NOT_SENT, OUTCOME_UNKNOWN, OUTCOME_UNKNOWN, OUTCOME_UNKNOWN, OUTCOME_UNKNOWN]);
   });
 
+  it("reports a backend failure a backend command already reported, keeping only its code, sentence and refusal", () => {
+    const reported = { code: "backend_transport_remote_error", message: "the backend rejected the request",
+      remoteCode: "recovering", disposition: "terminal", details: { privatePath: "/Users/someone" }, status: 503 };
+    const failure = new SendFailure("dure_send_target_unavailable", "x", { cause: reported });
+    expect(sendFailureReport(failure).error).toEqual({ code: "dure_send_target_unavailable", message: "x",
+      deliveryState: NOT_SENT, cause: { code: "backend_transport_remote_error",
+        message: "the backend rejected the request", remoteCode: "recovering", disposition: "terminal" } });
+  });
+
+  it.each([
+    ["an Error that is no backend request's", Object.assign(new Error("private detail"), { code: "backend_transport_timeout" })],
+    ["an object without a valid code", { code: "not a token", message: "x" }],
+    ["an object without a sentence", { code: "backend_transport_timeout" }],
+  ])("names no cause for %s", (_case, cause) => {
+    const failure = new SendFailure("dure_send_target_unavailable", "x", { cause });
+    expect(sendFailureReport(failure).error).toEqual({ code: "dure_send_target_unavailable", message: "x",
+      deliveryState: NOT_SENT });
+  });
+
   it("names no cause that is not a backend request's own failure", () => {
     const failure = new SendFailure("dure_send_target_unavailable", "x", { cause: new Error("private detail") });
     expect(sendFailureReport(failure).error).toEqual({ code: "dure_send_target_unavailable", message: "x",

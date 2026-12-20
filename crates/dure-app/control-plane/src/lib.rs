@@ -4178,7 +4178,6 @@ async fn dispatch_authorized(
         | client_link::RELAY_REMOVE
         | client_link::INTRODUCE
         | client_link::RECORD_RUN
-        | client_link::RUNS
         | client_link::CLIENT => {
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }

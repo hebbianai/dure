@@ -115,6 +115,17 @@ impl AgentRuntimeObservedV1 {
             observed => Err(observed),
         }
     }
+
+    /// Whether the Agent is removed for good. A removal is recorded before
+    /// its stop, and until that is done it can be refused, and the Agent runs
+    /// on.
+    pub(super) fn is_removed(&self) -> bool {
+        matches!(
+            self,
+            Self::Closed { close, owner }
+                if close.state == AgentRuntimeCloseStateV1::Stopped && !owner.admits_successor()
+        )
+    }
 }
 
 /// Reads the newest durable runtime state for an Agent. A transition that
@@ -127,17 +138,32 @@ pub(super) async fn read_locked(
     read_from(&state.store, agent_id).await
 }
 
-/// [`read_locked`], for a reader that holds the store alone.
+/// [`read_locked`], for a reader that waits for no operation on the Agent,
+/// since one can take minutes (#2512), and whether the Agent's lock was taken.
+/// Then its runtime may be another one than its records say, or it may have
+/// its first: a restart and a launch record the runtime last.
+pub(super) async fn read_unwaited(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<(AgentRuntimeObservedV1, bool), String> {
+    let guard = state.agent_operations.try_acquire(agent_id);
+    let observed = read_from(&state.store, agent_id).await?;
+    Ok((observed, guard.is_none()))
+}
+
+/// [`read_locked`], for a reader that holds the store alone. The transition is
+/// read first, so one that commits meanwhile never leaves the close it ended
+/// as the latest state.
 pub(super) async fn read_from(
     store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
 ) -> Result<AgentRuntimeObservedV1, String> {
-    let close = store
-        .effective_agent_runtime_close(agent_id)
-        .await
-        .map_err(|_| "agent_runtime_observation_store_failed".to_string())?;
     let transition = store
         .active_agent_runtime_transition(agent_id)
+        .await
+        .map_err(|_| "agent_runtime_observation_store_failed".to_string())?;
+    let close = store
+        .effective_agent_runtime_close(agent_id)
         .await
         .map_err(|_| "agent_runtime_observation_store_failed".to_string())?;
     match (close, transition) {

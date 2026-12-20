@@ -418,6 +418,27 @@ pub(crate) struct ProviderLoginLocationV1<'a> {
     pub(crate) reference_ids: &'a [String],
 }
 
+impl ProviderLoginLocationV1<'_> {
+    /// Whether an entry of the app's account usage check reads this login: one
+    /// stored under an ID registered for it, or one that names its profile
+    /// folder, since the app can keep the login under an ID of its own (#2859).
+    /// A null ID is the default login.
+    fn is_read_by(&self, entry: &Value) -> bool {
+        match entry.get("credentialId") {
+            Some(Value::String(id)) => {
+                let folder = self.profile_directory.and_then(Path::file_name);
+                self.reference_ids.contains(id)
+                    || entry
+                        .get("profileDirectoryName")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| folder == Some(name.as_ref()))
+            }
+            Some(Value::Null) | None => self.reference_ids.is_empty(),
+            Some(_) => false,
+        }
+    }
+}
+
 pub(crate) fn observe(
     provider_id: &str,
     location: &ProviderLoginLocationV1<'_>,
@@ -429,7 +450,7 @@ pub(crate) fn observe(
                 &location.application_home.join(CLAUDE_USAGE_CHECK),
                 MAX_USAGE_CACHE_BYTES,
             )
-            .map(|cache| claude_check(&cache, location.reference_ids, observed_at_ms))
+            .map(|cache| claude_check(&cache, location, observed_at_ms))
             .unwrap_or_default();
             let key = match location.profile_directory {
                 Some(directory) => directory.file_name().and_then(|name| name.to_str()),
@@ -474,7 +495,7 @@ pub(crate) fn observe(
                 &location.application_home.join(CODEX_USAGE_CACHE),
                 MAX_USAGE_CACHE_BYTES,
             )
-            .map(|cache| codex_check(&cache, location.reference_ids, observed_at_ms))
+            .map(|cache| codex_check(&cache, location, observed_at_ms))
             .unwrap_or_default();
             let auth = match location.profile_directory {
                 Some(directory) => directory.join(CODEX_CREDENTIAL_FILE),
@@ -521,7 +542,7 @@ pub(crate) fn observe(
                     &location.application_home.join(ANTIGRAVITY_USAGE_CHECK),
                     MAX_USAGE_CACHE_BYTES,
                 )
-                .map(|cache| antigravity_check(&cache, location.reference_ids, observed_at_ms))
+                .map(|cache| antigravity_check(&cache, location, observed_at_ms))
                 .unwrap_or_default();
                 // The check finds the account signed out when it holds no login,
                 // so a login here now is a sign-in since.
@@ -882,11 +903,11 @@ fn codex_login_stored_since(check: &UsageCheckV1, auth: &Path) -> bool {
 }
 
 /// One login's entries in the app's account usage check: the newest
-/// successful reading among its account IDs (a null ID is the default login)
-/// with its capture time, and the newest attempt, which may have failed since.
+/// successful reading with its capture time, and the newest attempt, which may
+/// have failed since.
 fn latest_check<'a>(
     cache: &'a Value,
-    reference_ids: &[String],
+    location: &ProviderLoginLocationV1<'_>,
     observed_at_ms: i64,
 ) -> (Option<CheckEntry<'a>>, Option<CheckEntry<'a>>) {
     let Some(entries) = cache
@@ -896,13 +917,7 @@ fn latest_check<'a>(
     else {
         return (None, None);
     };
-    let login = entries
-        .iter()
-        .filter(|entry| match entry.get("credentialId") {
-            Some(Value::String(id)) => reference_ids.iter().any(|reference| reference == id),
-            Some(Value::Null) | None => reference_ids.is_empty(),
-            Some(_) => false,
-        });
+    let login = entries.iter().filter(|entry| location.is_read_by(entry));
     let newest = |field: &str| {
         login
             .clone()
@@ -1051,8 +1066,12 @@ fn reset_window(
 /// check: the fullest 5-hour and weekly windows over every model, each
 /// model's own weekly window, the windows Dure does not know, and those of
 /// them that have reset since.
-fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) -> LoginUsageV1 {
-    let (snapshot, attempt) = latest_check(cache, reference_ids, observed_at_ms);
+fn claude_check(
+    cache: &Value,
+    location: &ProviderLoginLocationV1<'_>,
+    observed_at_ms: i64,
+) -> LoginUsageV1 {
+    let (snapshot, attempt) = latest_check(cache, location, observed_at_ms);
     let last_check = usage_check(attempt);
     let last_renewal = login_renewal(attempt);
     let Some((captured_at_ms, snapshot)) = snapshot else {
@@ -1144,10 +1163,10 @@ fn codex_credits(credits: &Value) -> UsageCreditsV1 {
 /// since, found it signed out.
 fn codex_check(
     cache: &Value,
-    reference_ids: &[String],
+    location: &ProviderLoginLocationV1<'_>,
     observed_at_ms: i64,
 ) -> ProviderLoginObservationV1 {
-    let (snapshot, attempt) = latest_check(cache, reference_ids, observed_at_ms);
+    let (snapshot, attempt) = latest_check(cache, location, observed_at_ms);
     let general = snapshot.and_then(|(captured_at_ms, snapshot)| {
         let general = snapshot
             .get("rateLimits")?
@@ -1198,10 +1217,10 @@ fn codex_check(
 /// A newer check that found the account signed out says so.
 fn antigravity_check(
     cache: &Value,
-    reference_ids: &[String],
+    location: &ProviderLoginLocationV1<'_>,
     observed_at_ms: i64,
 ) -> ProviderLoginObservationV1 {
-    let (snapshot, attempt) = latest_check(cache, reference_ids, observed_at_ms);
+    let (snapshot, attempt) = latest_check(cache, location, observed_at_ms);
     let signed_out = attempt.is_some_and(|(attempted_at_ms, attempt)| {
         attempt.get("error").and_then(Value::as_str) == Some(ANTIGRAVITY_NOT_SIGNED_IN)
             && snapshot.is_none_or(|(captured_at_ms, _)| attempted_at_ms >= captured_at_ms)

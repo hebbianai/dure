@@ -156,6 +156,8 @@ pub enum ClaudeStructuredRuntimeErrorV1 {
     HostAttachFailed,
     /// The same, because the host has no room for Claude's chat runtime.
     RuntimeNoRoom,
+    /// The same, because Claude's installed program was changed.
+    RuntimeChanged,
     HostAttachUncertain,
     HostAttachRecoveryRequired,
     RelayReadinessRecoveryRequired,
@@ -215,6 +217,7 @@ impl ClaudeStructuredRuntimeErrorV1 {
             Self::RelayReadinessFailed => "claude_conversation_relay_readiness_failed",
             Self::HostAttachFailed => "claude_conversation_host_attach_failed",
             Self::RuntimeNoRoom => "claude_conversation_runtime_no_room",
+            Self::RuntimeChanged => "claude_conversation_runtime_changed",
             Self::HostAttachUncertain => "claude_conversation_host_attach_failed",
             Self::HostAttachRecoveryRequired => "claude_conversation_host_attach_failed",
             Self::RelayReadinessRecoveryRequired => "claude_conversation_relay_readiness_failed",
@@ -1275,6 +1278,8 @@ where
                     .await?;
                 let failure = if error.is_without_room() {
                     ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
+                } else if error.is_program_changed() {
+                    ClaudeStructuredRuntimeErrorV1::RuntimeChanged
                 } else {
                     ClaudeStructuredRuntimeErrorV1::HostAttachFailed
                 };
@@ -2809,6 +2814,7 @@ fn replacement_failure_is_quiescent(error: ClaudeStructuredRuntimeErrorV1) -> bo
             | ClaudeStructuredRuntimeErrorV1::CredentialStale
             | ClaudeStructuredRuntimeErrorV1::HostAttachFailed
             | ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
+            | ClaudeStructuredRuntimeErrorV1::RuntimeChanged
             | ClaudeStructuredRuntimeErrorV1::RelayReadinessFailed
             | ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
             | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired

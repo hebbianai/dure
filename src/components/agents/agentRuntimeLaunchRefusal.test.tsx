@@ -9,7 +9,7 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
+import { AgentLaunchSelectionControls } from "@/test/agentLaunchSelectionControls";
 import { useAgentPanelState } from "@/components/panels/useAgentPanelState";
 import { setLang, t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";

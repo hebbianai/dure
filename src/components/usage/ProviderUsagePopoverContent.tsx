@@ -21,6 +21,7 @@ import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import type { ProviderUsageView } from "@/lib/usage/providerUsageView";
+import { isUsageScope } from "@/lib/usage/usageScope";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
@@ -136,13 +137,16 @@ export function ProviderUsagePopoverContent({
 					onClick={() => openSettingsPage("accounts")}
 				/>
 			</Popover.Close>
-			<Popover.Close asChild>
-				<UsageActionRow
-					label={t("usage.action.statsUsage")}
-					detail={<ExternalLink className="size-3 text-muted-foreground" />}
-					onClick={() => openSettingsPage("usage")}
-				/>
-			</Popover.Close>
+			{/* Only where that page has something about this provider. */}
+			{isUsageScope(provider) && (
+				<Popover.Close asChild>
+					<UsageActionRow
+						label={t("usage.action.statsUsage")}
+						detail={<ExternalLink className="size-3 text-muted-foreground" />}
+						onClick={() => openSettingsPage("usage")}
+					/>
+				</Popover.Close>
+			)}
 			{view.offerCollectorInstall && install && (
 				<CollectorInstallAction {...install} />
 			)}

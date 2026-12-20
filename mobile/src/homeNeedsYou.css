@@ -16,14 +16,6 @@
   font-weight: 600;
 }
 
-/* A host name with the letters joined to it: it moves to the next line
-   whole, and breaks inside only when it is longer than the line. */
-.needs-you__whole {
-  display: inline-block;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-
 /* A card answered elsewhere: what it waits for, and the way to the agent. */
 .needs-you__line {
   display: flex;

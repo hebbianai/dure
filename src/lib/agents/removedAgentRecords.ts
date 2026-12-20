@@ -20,7 +20,7 @@ export type RemovedAgentRecordsHost = Pick<
 	| "sessionTitle"
 	| "sessionActivity"
 > &
-	Pick<ScmReviewStoreSlice, "diffComments" | "gitStatuses" | "gitStatusErrors">;
+	Pick<ScmReviewStoreSlice, "diffComments">;
 
 /**
  * Shared cleanup for every agent-removal path (removeProject / removeSshHost /
@@ -41,8 +41,6 @@ export function omitRemovedAgentRecords(
 		),
 		agentRuntimeRepair: omitRecordKeys(s.agentRuntimeRepair, agentIds),
 		diffComments: omitRecordKeys(s.diffComments, agentIds),
-		gitStatuses: omitRecordKeys(s.gitStatuses, agentIds),
-		gitStatusErrors: omitRecordKeys(s.gitStatusErrors, agentIds),
 		sessionAgentRuntimeState: omitRecordKeys(
 			s.sessionAgentRuntimeState,
 			sessionIds,

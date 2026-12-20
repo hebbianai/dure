@@ -6,8 +6,7 @@ import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
 import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
-import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { ChatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
@@ -20,7 +19,9 @@ export function AgentChatSurface({
 	disabled = false,
 	typography,
 	launchSelection,
-	catalogSource,
+	replacing = false,
+	onSubmittingChange,
+	onOpenLaunchPane,
 	attachmentTarget,
 	renderPending,
 	onReady,
@@ -31,10 +32,14 @@ export function AgentChatSurface({
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
 	disabled?: boolean;
-	/** Pane-controller projection; this surface never inspects or mutates a
-	 * runtime independently. */
-	launchSelection?: AgentRuntimeLaunchSelectionView;
-	catalogSource?: ProviderCatalogSource;
+	/** The pane's launch pills, its own or followed; this surface never
+	 * inspects or mutates a runtime independently. */
+	launchSelection?: AgentLaunchSelectionSurface;
+	/** The pane's switch replaces the runtime. */
+	replacing?: boolean;
+	/** The pane that owns the pills hears of its composer's sends. */
+	onSubmittingChange?: (submitting: boolean) => void;
+	onOpenLaunchPane?: () => void;
 	attachmentTarget?: ChatAttachmentTarget;
 	/** Base font size (px), unitless line-height, and pane background; the
 	 * whole transcript and composer scale via em-relative type and
@@ -52,16 +57,13 @@ export function AgentChatSurface({
 }) {
 	// One line shimmers per pane: the composer's while a launch switches its
 	// runtime, otherwise the active turn's.
-	const switching = Boolean(
-		launchSelection?.switching && !launchSelection.switchingInPlace,
-	);
 	return (
 		<AgentChatTranscript
 			session={session}
 			typography={typography}
 			renderPending={renderPending}
 			onReady={onReady}
-			shimmer={!switching}
+			shimmer={!replacing}
 			recovery={recovery}
 			offersModelPicker={launchSelection !== undefined}
 			attachmentTarget={attachmentTarget}
@@ -76,10 +78,12 @@ export function AgentChatSurface({
 				session={session}
 				paneApi={paneApi}
 				disabled={disabled}
-				launch={launchSelection}
-				catalogSource={catalogSource}
+				launchSelection={launchSelection}
+				replacing={replacing}
+				onSubmittingChange={onSubmittingChange}
+				onOpenLaunchPane={onOpenLaunchPane}
 				attachmentTarget={attachmentTarget}
-				shimmer={switching}
+				shimmer={replacing}
 				onNewConversation={onNewConversation}
 				runtimeRepair={runtimeRepair}
 			/>

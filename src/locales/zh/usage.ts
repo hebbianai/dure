@@ -82,6 +82,7 @@ export const usage: Record<string, string> = {
 	"usage.source.appServerCaptured": "通过 App Server 实测 · {ago} 前采集",
 	"usage.source.appServerFailedKeepLast": "App Server 刷新失败 — 保留 {ago} 前的上次值",
 	"usage.source.checkedAgo": "{ago} 前检查",
+	"usage.source.defaultLoginNotRead": "Dure 不会读取你自己的 {provider} 登录的限额。切换到已添加的账户即可查看其限额。",
 	"usage.source.lastValueAgo": "上次值 · {ago} 前",
 	"usage.source.refreshFailedKeepLast": "刷新失败 · 保留上次值",
 	"usage.source.refreshFailedSessionRecord": "刷新失败 · 最近会话记录",

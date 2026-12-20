@@ -27,6 +27,19 @@ import {
 export const RELEASE_REPOSITORY = "hebbianai/dure";
 export const COMPATIBILITY_REPOSITORY = "hebbianai/hebbian-releases";
 
+/** What a release checked before publication (#2865). `beta`, the short check,
+ * is the rule for every Beta version, whatever its number; a version needs
+ * `full`, the full regression, before it reaches Stable. */
+export const RELEASE_VERIFICATIONS = Object.freeze(["full", "beta"]);
+
+/** Whether a release of `tag` can have recorded `verification`. Besides the
+ * two above, 0.2.x releases made before the rename recorded the short check as
+ * `emergency-0.2`; their notes and selection records stay readable. */
+export function isRecordedVerification(verification, tag) {
+  return RELEASE_VERIFICATIONS.includes(verification) ||
+    (verification === "emergency-0.2" && /^v0\.2\.\d+$/.test(tag));
+}
+
 /** Jobs of the release run whose signed Linux packages belong to its draft. */
 export const LINUX_SIGNING_JOB = "linux-sign";
 // The jobs of the workflows the release calls, as its run lists them: the
@@ -104,10 +117,7 @@ export function releaseAdmission({
   const version = bump(laterVersion(current, published), bumpKind);
   const tag = `v${version}`;
   releaseVersion(tag);
-  if (
-    !["full", "emergency-0.2"].includes(verification) ||
-    (verification === "emergency-0.2" && !/^0\.2\.\d+$/.test(version))
-  ) {
+  if (!RELEASE_VERIFICATIONS.includes(verification)) {
     throw new Error("release_verification_scope_invalid");
   }
   return {
@@ -149,9 +159,7 @@ export function releaseProvenance(released) {
     !/[\r\n]/.test(value.sourceRef),
   );
   assert(/^[1-9]\d*$/.test(value.runId));
-  assert(["full", "emergency-0.2"].includes(value.verification));
-  if (value.verification === "emergency-0.2")
-    assert(/^v0\.2\.\d+$/.test(released.tag_name));
+  assert(isRecordedVerification(value.verification, released.tag_name));
   return value;
 }
 

@@ -10,6 +10,7 @@ import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { ChevronDown, Folder, KeyRound, X } from "lucide-react";
 import { ProviderGlyph, TerminalGlyph } from "@/components/agents/ProviderLogo";
 import { QuickDispatchAdvanced } from "./QuickDispatchAdvanced";
+import { QuickDispatchFailureText } from "./QuickDispatchFailureText";
 import { QuickDispatchFolderDialog } from "./QuickDispatchFolderDialog";
 import { type LaunchPermissionSelection, launchPermissionLabel } from "@/lib/agents/providerPermissions";
 import { NameParamChip, QuickDispatchField } from "./QuickDispatchParameters";
@@ -789,9 +790,9 @@ function FailedIntentRow({
 	return (
 		<div className="flex items-start gap-3">
 			<Alert icon={false} className="flex-1">
-				{t("agents.quickDispatch.failedBanner", {
-					message: intent.failure?.message ?? "",
-				})}
+				<QuickDispatchFailureText
+					text={t("agents.quickDispatch.failedBanner", { message: intent.failure?.message ?? "" })}
+				/>
 			</Alert>
 			{canRetry && (
 				<Button type="button" variant="ghost" size="xs" disabled={retrying} onClick={() => void onRetry(intent)}>
