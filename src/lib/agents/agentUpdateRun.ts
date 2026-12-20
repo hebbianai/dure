@@ -240,11 +240,11 @@ function nextAsk(): AgentUpdateRow | undefined {
 }
 
 /** Tells each agent that was asked and has restarted since, or can't be, to
- * start its work again, once it reported its own start in that session and
- * its Host reads it at rest. A session that didn't report may not take keys
- * yet, and a first prompt its Host would hold is lost unheard when anything
- * else goes in first. A message that wasn't sent is sent again when the Host
- * reports a change. */
+ * start its work again, once its Host reads it at rest; a restarted one only
+ * once it reported its own start in its new session, which may not take keys
+ * before. A first prompt its Host would hold instead is lost unheard when
+ * anything else goes in first. A message that wasn't sent is sent again when
+ * the Host reports a change. Until it is told, its row says Dure tells it. */
 async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 	const rowOf = (agentId: string) =>
 		state.rows.find((row) => row.agentId === agentId);
@@ -255,14 +255,13 @@ async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 		const last = untold.get(agentId);
 		// Removed, or a Chat by now: no terminal to tell.
 		let told = session === undefined;
-		if (session !== undefined) {
-			if (
-				!reported ||
-				revision === undefined ||
-				(last?.session === session && last.revision === revision) ||
-				(resting.kind !== "ready" && !waitsForBackgroundWork(resting))
-			)
-				continue;
+		if (
+			session !== undefined &&
+			revision !== undefined &&
+			(reported || !restarted) &&
+			(last?.session !== session || last.revision !== revision) &&
+			(resting.kind === "ready" || waitsForBackgroundWork(resting))
+		) {
 			const outcome = await deps.message(
 				agentId,
 				session,
@@ -278,7 +277,7 @@ async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 			deps.setAsk(agentId, null);
 		}
 		const row = rowOf(agentId);
-		if (row?.state.kind === "updated")
+		if (row?.state.kind === "updated" && !row.state.untold === !told)
 			setRow(agentId, withAsk(deps, row, { kind: "updated" }));
 	}
 }

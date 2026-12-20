@@ -936,7 +936,9 @@ describe("Ask to finish", () => {
 		const backend = busy(...then);
 		askAgentsToFinish([candidate("a")], backend.deps);
 		await settled();
-		backend.hosts.a = { revision: "2", resting: READY };
+		// It rests in the session it was asked in, which takes keys although
+		// its latest report isn't its own.
+		backend.hosts.a = { revision: "2", resting: READY, reported: false };
 		backend.hostReport();
 		await settled();
 		const tryAgain = async () => {
@@ -986,6 +988,32 @@ describe("Ask to finish", () => {
 		expect(backend.asks).toEqual({});
 		expect(isAgentUpdateRunning()).toBe(false);
 		expect(backend.watching()).toBe(false);
+	});
+
+	it("says Dure tells an asked agent that Start again restarted, until it is told", async () => {
+		const backend = fakeBackend(
+			{ a: [BACKGROUND, NOT_STARTED] },
+			{ a: [NOT_STARTED] },
+		);
+		backend.hosts.a = { revision: "1", resting: BACKGROUND };
+		askAgentsToFinish([candidate("a")], backend.deps);
+		await settled();
+		backend.hosts.a = { revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(rowState("a")).toEqual(NOT_STARTED);
+
+		backend.hosts.a = { ...restartedOn("session-a2", "3"), reported: false };
+		startAgentAgain("a");
+		await settled();
+		expect(rowState("a")).toEqual({ kind: "updated", untold: true });
+		expect(backend.messages).toHaveLength(1);
+
+		backend.hosts.a = restartedOn("session-a2", "4");
+		backend.hostReport();
+		await settled();
+		expect(backend.messages[1]?.slice(0, 2)).toEqual(["a", "session-a2"]);
+		expect(rowState("a")).toEqual({ kind: "updated" });
 	});
 
 	it("still asks an agent whose first restart was refused", async () => {
