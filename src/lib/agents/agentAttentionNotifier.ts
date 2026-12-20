@@ -73,10 +73,9 @@ const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificat
   // that hears a question.
   signIn: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, managedAgents: null, phone: "input" },
   exited: { pref: "agentExited", suppressWhenVisible: true, dispatchedWorkers: true, managedAgents: null, phone: null },
-  // `dure notify`: a visible pane does not hide it, since the pane shows
-  // nothing of it; a kept one is held back while its conversation is in view
-  // (`kept`). A dispatched worker sent it on purpose. A backend raises the
-  // phones' part itself (`phone_hub/notices.rs`), so this one sends none.
+  // `dure notify`: a visible pane shows nothing of it, so does not hide it; its
+  // kept conversation in view does (`kept`). A dispatched worker sent it on
+  // purpose. A backend raises the phones' part itself (`phone_hub/notices.rs`).
   message: { pref: "agentMessage", suppressWhenVisible: false, dispatchedWorkers: true, managedAgents: null, phone: null },
 };
 
@@ -313,9 +312,8 @@ export async function notifyAgentEvent(
       return { agent: sender, desktop: { status: "not_sent", reason: "visible" }, phone };
     }
   }
-  // A window that shows the newest of the conversation a message is kept in
-  // shows the person the message itself (#2968). A window says what it shows
-  // only while it has the person's focus.
+  // A focused window that shows the newest of the conversation a message is
+  // kept in shows the person the message itself (#2968).
   if (options?.kept && np.suppressWhenVisible && windowChatViews.shows(options.kept)) {
     return { agent: sender, desktop: { status: "not_sent", reason: "visible" }, phone };
   }

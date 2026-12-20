@@ -144,10 +144,9 @@ export function listenChatViews(
 
 let following: { stop: () => void; users: number } | undefined;
 
-/** Keeps what the other windows tell of their views in `windowChatViews`
- * while anything in this window reads it: the team's chat alerts and the
- * agents' notices (#2968) share one listener. Each stop lets go of its own
- * share, once. */
+/** One listener keeps the other windows' views in `windowChatViews` while
+ * anything here reads them: chat alerts, agents' notices (#2968). Each stop
+ * lets go of its own share, once. */
 export function followWindowChatViews(): () => void {
 	following ??= { stop: listenChatViews(windowChatViews), users: 0 };
 	following.users += 1;
