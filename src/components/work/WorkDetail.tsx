@@ -1,6 +1,7 @@
 import {
 	ChevronLeft,
 	ChevronRight,
+	CircleArrowUp,
 	Expand,
 	LayoutGrid,
 	type LucideIcon,
@@ -27,6 +28,7 @@ import {
 } from "@/components/agents/useAgentIndex";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useAgentRowFacts } from "@/components/agents/useAgentRowFacts";
+import { useOlderAgents } from "@/components/agents/useAgentUpdate";
 import {
 	useAgentAttentionPlacement,
 	useAgentRevealSpaceNames,
@@ -52,6 +54,7 @@ import {
 } from "@/components/work/useWorkView";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
+import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
@@ -66,7 +69,10 @@ import {
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
-import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
+import {
+	isMainWindow,
+	openAgentSessionWindow,
+} from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
 /** One detail column: an agent with the agents above it, the other agents
@@ -222,6 +228,10 @@ function WorkAgentDetail({
 	const spaceName = useAgentRevealSpaceNames(agentIds, "pane").get(agent.id);
 	const placement = useAgentAttentionPlacement(agent.id, dayStart);
 	const { state } = useAgentDisplayState(agent);
+	// "Update agents" runs in the main window, and opens its list there.
+	const older = useOlderAgents();
+	const updatable =
+		isMainWindow() && older.some((entry) => entry.agentId === agent.id);
 	const manager = relations.managerOf(agent.id);
 	// The breadcrumb names the agents above, so the row itself names none.
 	const facts = useAgentRowFacts(agent.id, {
@@ -273,6 +283,15 @@ function WorkAgentDetail({
 									labelKey: "work.detail.showInSpace",
 									run: () => revealAgent(agent.id),
 								},
+								...(updatable
+									? [
+											{
+												icon: CircleArrowUp,
+												labelKey: "agents.update.open",
+												run: openAgentUpdate,
+											},
+										]
+									: []),
 							]}
 						/>
 					}

@@ -409,7 +409,7 @@ async fn kept_on(
 /// The accounts an attempt may first move an Agent on `source` to, by usage
 /// alone, and why the Agent stays on its account whatever is free, when it
 /// does. A kept Agent, a policy that does not switch accounts, or a provider
-/// whose conversation stays on its account gets none.
+/// recovery has no account pool for gets none.
 async fn first_targets_on<'a>(
     connection: &mut SqliteConnection,
     pools: &'a mut RecoveryPools,
@@ -418,7 +418,7 @@ async fn first_targets_on<'a>(
     pin: Option<&AgentRecoveryPinV1>,
 ) -> Result<(UsableAccounts<'a>, Option<AgentRecoveryHoldV1>), DomainStoreErrorV1> {
     let kept = AgentRecoveryHoldV1::kept(pin, Some(policy), source.profile());
-    let targets = if policy.enabled && kept.is_none() && moves_conversations(&policy.provider_id) {
+    let targets = if policy.enabled && kept.is_none() && pools_accounts(&policy.provider_id) {
         pools
             .open_accounts_on(connection, policy)
             .await?
@@ -429,12 +429,13 @@ async fn first_targets_on<'a>(
     Ok((targets, kept))
 }
 
-/// Whether recovery may move a conversation of `provider_id` to another
-/// account. A provider that keeps each conversation on the account it started
-/// on (agy, #1925) is never given a target: its recovery waits for the reset
-/// on the same account, or stops.
-fn moves_conversations(provider_id: &ProviderIdV1) -> bool {
-    !dure_app::provider_keeps_conversations_on_account_v1(provider_id.as_str())
+/// Whether recovery may pick another account of `provider_id` by itself. The
+/// pool ranks accounts by one usage reading over the whole login, which a
+/// provider that limits each group of its models (agy, #1925) doesn't have,
+/// so it is never given a target: its recovery waits for the reset on the
+/// same account, or stops. A person still switches its account.
+fn pools_accounts(provider_id: &ProviderIdV1) -> bool {
+    !dure_app::quota_group_providers_v1().any(|provider| provider == provider_id.as_str())
 }
 
 /// The provider's policy `policies` switches accounts or continues after a
@@ -884,7 +885,7 @@ async fn reselect_on(
         }
     }
     *target = match &policy {
-        Some(policy) if !stays && moves_conversations(&provider_id) => {
+        Some(policy) if !stays && pools_accounts(&provider_id) => {
             let skipped = [
                 unusable_targets.as_slice(),
                 other_organization_targets.as_slice(),

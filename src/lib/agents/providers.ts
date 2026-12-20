@@ -39,6 +39,20 @@ export function supportsStructuredChat(provider: Provider): boolean {
 	return spec(provider).structuredChat === true;
 }
 
+/** Whether the app changes this provider's agent runtimes through the backend
+ * that owns them: one with Chat, and one whose accounts reach it only through
+ * Dure, since only the backend can let its accounts share a conversation. */
+export function supportsBackendRuntime(provider: Provider): boolean {
+	return supportsStructuredChat(provider) || spec(provider).accountsThroughDure === true;
+}
+
+/** Whether automatic recovery may move this provider's agents to another
+ * account. Antigravity limits each group of models on its own, so no reading
+ * ranks its accounts: its agents wait where they are. */
+export function recoveryMovesAccounts(provider: Provider): boolean {
+	return spec(provider).accountsThroughDure !== true;
+}
+
 /** Whether a Chat turn refused at this provider's usage limit can continue
  * once after the reset its runtime reported. */
 export function supportsLimitResetContinuation(provider: Provider): boolean {

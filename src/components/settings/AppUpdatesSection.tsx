@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { AgentUpdateSettingRow } from "@/components/agents/AgentUpdateSettingRow";
 import { UpdateNoticeCard } from "@/components/common/UpdateNoticeCard";
 import {
 	SettingRow,
@@ -15,6 +16,7 @@ import {
 } from "@/lib/platform/updater";
 import { worktreeReleaseProfile } from "@/lib/platform/worktreeReleaseProfile";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
+import { isMainWindow } from "@/lib/workspace/window/windows";
 
 export function AppUpdatesSection() {
 	const worktreeRelease = worktreeReleaseProfile();
@@ -85,6 +87,7 @@ export function AppUpdatesSection() {
 				</p>
 			) : null}
 			{notice && <UpdateNoticeCard notice={notice} />}
+			{isMainWindow() ? <AgentUpdateSettingRow /> : null}
 		</SettingsSection>
 	);
 }

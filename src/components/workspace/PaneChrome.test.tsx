@@ -245,7 +245,7 @@ function bareStandaloneBinding(sessionId: string, workspaceId: string) {
 }
 
 function renderPane(id: string, params: Record<string, unknown>) {
-  return render(<><PaneChrome {...paneProps(id, params)} /><PaneRehostBoundary paneId={id}><div data-testid="retained-pane" /></PaneRehostBoundary></>);
+  return render(<><PaneChrome {...paneProps(id, params)} /><PaneRehostBoundary pane={paneProps(id, params).api}><div data-testid="retained-pane" /></PaneRehostBoundary></>);
 }
 
 function renderAgentPane(agent: Agent, params: Record<string, unknown> = {}) {

@@ -264,6 +264,9 @@ async fn deliveries_settled_before_lose_their_text_when_the_file_opens() {
         "UPDATE delivery SET body = 'look at the build';
          DROP INDEX agent_at_home;
          CREATE INDEX agent_at_home ON agent (home, agent, principal);
+         DROP TABLE home_seen;
+         DROP TABLE home_held;
+         DROP TABLE home_turn;
          PRAGMA user_version = 10;",
     )
     .await;

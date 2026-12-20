@@ -475,6 +475,7 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: Some(record.target.as_ref().unwrap().execution_profile()),
             target_launch_selection: None,
         },
@@ -869,6 +870,46 @@ async fn a_login_keeps_the_name_a_person_gave_it_for_every_client() {
         assert_eq!(refused["error"]["code"], code, "{refused}");
     }
     assert_eq!(get().await["names"], json!([office]));
+
+    // The app no longer lists the account: its name selects nothing and is
+    // free for another login, which keeps it.
+    let clear = async |reference_id: &str| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "provider_credential_profile.clear_name",
+            "provider_credential_profile.clear_name.v1",
+            json!({ "schemaVersion": 1, "providerId": "codex", "referenceId": reference_id }),
+        )
+        .await
+    };
+    assert_eq!(clear("work").await["result"], json!({ "schemaVersion": 1 }));
+    assert_eq!(get().await["names"], json!([]));
+    assert_eq!(
+        rename("home", "office").await["result"]["name"]["name"],
+        "office"
+    );
+    let refused = clear("unregistered").await;
+    assert_eq!(
+        refused["error"]["code"], "provider_credential_profile_unregistered",
+        "{refused}"
+    );
+    for body in [
+        json!({ "schemaVersion": 2, "providerId": "codex", "referenceId": "home" }),
+        json!({ "schemaVersion": 1, "providerId": "codex", "referenceId": "home", "name": "x" }),
+    ] {
+        let refused = request_over_test_connection(
+            Arc::clone(&state),
+            "provider_credential_profile.clear_name",
+            "provider_credential_profile.clear_name.v1",
+            body,
+        )
+        .await;
+        assert_eq!(
+            refused["error"]["code"], "provider_credential_profile_request_invalid",
+            "{refused}"
+        );
+    }
+    assert_eq!(get().await["names"][0]["name"], "office");
 }
 
 /// `provider_recovery.get` serves what this host observes about each

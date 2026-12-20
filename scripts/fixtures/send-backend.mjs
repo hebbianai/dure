@@ -29,10 +29,14 @@ export function runtimeOf(agentId, agent) {
   const projectionContext = { schemaVersion: 1, identity: { kind: "registered" },
     agent: { agentId, providerId: "claude", workspaceId },
     workspace: { workspaceId, projectId, rootPath: "/repo" }, project: { projectId, rootPath: "/repo" } };
-  if (agent.state === "dormant") {
+  // Stopped, and dormant until woken; or restarting: stopped with its wake
+  // granted, as by Update agents' one request.
+  if (agent.state === "dormant" || agent.state === "restarting") {
     return { schemaVersion: 1, state: "transitioning", agentId, ...SLEEP, stage: "source_stopped",
       targetInteractionProfile: interactionProfile, targetExecutionProfile: { kind: "provider_default" },
-      deferredTarget: { state: "waiting" }, projectionContext };
+      deferredTarget: agent.state === "dormant" ? { state: "waiting" }
+        : { state: "requested", operationId: SLEEP.operationId, requestedAtMs: 1 },
+      projectionContext };
   }
   const authority = interactionProfile === "native_cli"
     ? { interactionProfile, authority: { binding: { agentId, sessionId, runtimeKindId: "runtime.hmux" },

@@ -320,6 +320,7 @@ fn chat_account_switch() -> agent_runtime_transition_apply::AgentRuntimeTransiti
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
         target_launch_selection: None,
     }

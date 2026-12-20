@@ -383,6 +383,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.removals.code.stopText": "It stays unusable on this computer. {servers} may still accept it, and Dure won’t try to take it back there again.",
 	"settings.mobile.removals.code.stopTextMore": "It stays unusable on this computer. {servers} and other servers may still accept it, and Dure won’t try to take it back there again.",
 	"settings.mobile.removals.code.stopTextUnsure": "It stays unusable on this computer. A server may still accept it, and Dure won’t try to take it back there again.",
+	"settings.mobile.removals.connections": "An open connection to {servers} may not have ended. To be sure, restart the server or end the SSH connection there.",
 	"settings.mobile.removals.gone": "May still let it in, and can’t be asked again because the backend was removed from Dure: {servers}.",
 	"settings.mobile.removals.unsureToo": "Dure couldn’t check the other servers yet.",
 	"settings.mobile.removals.unsaved": "Dure couldn’t save this. If you quit before it can, it stops trying, and access to this computer may come back.",
