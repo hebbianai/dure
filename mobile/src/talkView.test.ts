@@ -341,17 +341,6 @@ describe("talkView", () => {
 		expect(left).toEqual({ text: "And a test." });
 	});
 
-	it("takes an answer put back into its field, before what is typed there", async () => {
-		open();
-		await settle();
-		input().value = "And tell me.";
-		query.mockRejectedValue(new Error("no route"));
-		view?.putBack({ text: "B.", clientId: "alert-1" });
-		expect(input().value).toBe("B.\nAnd tell me.");
-		expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
-		expect(left).toEqual({ text: "B.\nAnd tell me.", answer: { text: "B.", clientId: "alert-1" } });
-	});
-
 	describe("with files", () => {
 		const attach = async (...names: string[]) => {
 			const picker = host.querySelector<HTMLInputElement>("input[type=file]")!;
@@ -489,40 +478,55 @@ describe("talkView", () => {
 			expect(sent("upload_begin")).toHaveLength(2);
 		});
 
-		it("goes on with them while an answer is put back into its field", async () => {
-			open();
-			await settle();
-			await attach("plan.pdf");
-			let go: () => void = () => {};
-			command.mockImplementation(async (asked) => {
-				if (asked.do === "upload_part") await new Promise<void>((resolve) => (go = resolve));
-				return takes(asked);
-			});
-			await write("Here.");
-			await vi.waitFor(() => expect(sent("upload_part")).toHaveLength(1));
-			view?.putBack({ text: "B." });
-			expect(input().value).toBe("B.");
-			expect(left?.text).toBe("Here.\nB.");
-			go();
-			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf"]]));
-			await vi.waitFor(() => expect(left).toEqual({ text: "B." }));
-			expect(input().value).toBe("B.");
-			expect(sent("upload_cancel")).toEqual([]);
-		});
-
 		it("says that they are gone once the app has ended, until they are attached again", async () => {
-			left = { text: "Here.", answer: { text: "Here.", clientId: "answer-0", files: ["c-1"] }, filesLost: true };
+			left = { text: "Here.", answer: { text: "Here.", clientId: "answer-0", files: ["c-1"] }, filesLost: ["c-1"] };
 			open();
 			await settle();
 			expect(input().value).toBe("Here.");
 			expect(note().textContent).toBe(t("talk.filesLost"));
 			view?.dispose();
-			expect(left?.filesLost).toBe(true);
+			expect(left?.filesLost).toEqual(["c-1"]);
 			host.replaceChildren();
 			open();
 			await attach("plan.pdf");
-			expect(note().hidden).toBe(true);
+			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
 			expect(left?.filesLost).toBeUndefined();
+		});
+
+		it("says so no longer of files that had arrived, and still of the others", async () => {
+			const answer = { text: "Here.", clientId: "answer-0", files: ["c-1"] };
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-0" })]));
+			left = { text: "Here.\nAnd these.", answer, filesLost: ["c-1", "c-2"] };
+			open();
+			await settle();
+			expect(input().value).toBe("And these.");
+			expect(note().textContent).toBe(t("talk.filesLost"));
+			expect(left).toEqual({ text: "And these.", filesLost: ["c-2"] });
+			view?.dispose();
+			host.replaceChildren();
+
+			left = { text: "Here.\nThanks.", answer, filesLost: ["c-1"] };
+			open();
+			await settle();
+			expect(input().value).toBe("Thanks.");
+			expect(note().hidden).toBe(true);
+		});
+
+		it("doesn't send files attached again when the answer with them had arrived", async () => {
+			left = { text: "Here.", answer: { text: "Here.", clientId: "answer-0", files: ["c-1"] }, filesLost: ["c-1"] };
+			query.mockRejectedValue(new Error("no route"));
+			open();
+			await settle();
+			await attach("plan.pdf");
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-0" })]));
+			press().click();
+			await vi.waitFor(() => expect(note().textContent).toBe(t("talk.refused.arrived")));
+			expect(input().value).toBe("");
+			expect(attached()).toEqual(["plan.pdf"]);
+			expect(sent("upload_begin")).toEqual([]);
+			// They are another message after all.
+			press().click();
+			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf"]]));
 		});
 
 		it("sends only the file that was added to an answer that had arrived", async () => {

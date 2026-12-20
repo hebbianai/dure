@@ -149,7 +149,7 @@ const left = givenBack ?? ((items || filesLost) && "B, please. This is how it sh
 const draft = left && {
 	text: left,
 	...(items ? { items } : {}),
-	...(filesLost ? { filesLost } : {}),
+	...(filesLost ? { filesLost: ["item-sign-in.png"] } : {}),
 	...(scene === "given-back-unsure" ? { answer: { text: left, clientId: "alert-4" } } : {}),
 };
 const reached = async (outcome: PersonalOutcome) => {

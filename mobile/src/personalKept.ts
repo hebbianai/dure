@@ -37,8 +37,8 @@ export interface Draft {
 	readonly answer?: Answer;
 	/** The files in it, for as long as the app runs: the store has no room. */
 	readonly items?: readonly ComposerItem[];
-	/** It had files, and the app has ended since. */
-	readonly filesLost?: boolean;
+	/** The files it had when the app ended, by their IDs. */
+	readonly filesLost?: readonly string[];
 }
 
 /** An answer that was not sent from where it was typed (Rust `UnsentAnswer`). */
@@ -55,8 +55,8 @@ export const before = (answer: string, typed: string) =>
 interface KeptDraft extends Omit<Draft, "items" | "filesLost"> {
 	readonly hubId: string;
 	readonly conversation: string;
-	/** There are files with it, in `leftItems`. */
-	readonly files?: boolean;
+	/** The files with it, whose bytes only `leftItems` has. */
+	readonly files?: readonly string[];
 }
 
 const LISTS_KEY = "dure.phone.personal.v1";
@@ -156,9 +156,10 @@ function keptDrafts(storage: Storage): readonly KeptDraft[] {
 }
 
 function isDraft(value: unknown): value is KeptDraft {
-	const { text, answer } = (value ?? {}) as Partial<KeptDraft>;
+	const { text, answer, files } = (value ?? {}) as Partial<KeptDraft>;
 	return (
 		typeof text === "string" &&
+		(files === undefined || Array.isArray(files)) &&
 		(answer === undefined ||
 			(typeof answer?.text === "string" &&
 				typeof answer.clientId === "string" &&
@@ -172,7 +173,7 @@ export function keptDraft(storage: Storage, hubId: string, conversation: string)
 	if (!kept) return undefined;
 	const { text, answer, files } = kept;
 	const items = leftItems.get(recentKey(hubId, conversation));
-	return { text, ...(answer ? { answer } : {}), ...(items ? { items } : files ? { filesLost: true } : {}) };
+	return { text, ...(answer ? { answer } : {}), ...(items ? { items } : files ? { filesLost: files } : {}) };
 }
 
 /** Keeps it; an empty one is forgotten. */
@@ -183,7 +184,8 @@ export function keepDraft(storage: Storage, hubId: string, conversation: string,
 function writeDraft(storage: Storage, hubId: string, conversation: string, draft: Draft): void {
 	const drafts = keptDrafts(storage);
 	const others = drafts.filter((each) => each.hubId !== hubId || each.conversation !== conversation);
-	const { items = [] } = draft;
+	const { items = [], filesLost = [] } = draft;
+	const files = [...filesLost, ...items.map(({ id }) => id)];
 	const key = recentKey(hubId, conversation);
 	if (items.length > 0) leftItems.set(key, items);
 	else leftItems.delete(key);
@@ -194,28 +196,25 @@ function writeDraft(storage: Storage, hubId: string, conversation: string, draft
 		conversation,
 		text: draft.text,
 		...(draft.answer ? { answer: draft.answer } : {}),
-		...(items.length > 0 || draft.filesLost ? { files: true } : {}),
+		...(files.length > 0 ? { files } : {}),
 	};
 	saveDrafts(storage, empty ? others : [kept, ...others].slice(0, MOST_DRAFTS));
 }
 
-/** The field with an answer that was not sent put before what is in it. An
- * unconfirmed one that is there already stays first: it is found by how the
- * field begins. */
-export function withUnsent({ text, answer }: Pick<Draft, "text" | "answer">, unsent: Unsent): Draft {
-	if (answer) return { text: before(text, unsent.text), answer };
-	const { text: said, clientId } = unsent;
-	return { text: before(said, text), ...(clientId === undefined ? {} : { answer: { text: said, clientId } }) };
-}
-
 /**
- * Puts an answer that was not sent into the field of a conversation that isn't
- * open. Its computer is paired, though this phone may have no list of it yet:
- * the first thing an agent there says can be answered on its alert.
+ * Puts an answer that was not sent before what is in the field. An unconfirmed
+ * one that is there already stays first: it is found by how the field begins.
+ *
+ * Its computer is paired, though this phone may have no list of it yet: the
+ * first thing an agent there says can be answered on its alert.
  */
 export function putBack(storage: Storage, hubId: string, conversation: string, unsent: Unsent): void {
-	const left = keptDraft(storage, hubId, conversation) ?? { text: "" };
-	writeDraft(storage, hubId, conversation, { ...left, ...withUnsent(left, unsent) });
+	const left = keptDraft(storage, hubId, conversation);
+	const { text, clientId } = unsent;
+	const draft: Draft = left?.answer
+		? { text: before(left.text, text) }
+		: { text: before(text, left?.text ?? ""), ...(clientId === undefined ? {} : { answer: { text, clientId } }) };
+	writeDraft(storage, hubId, conversation, { ...left, ...draft });
 }
 
 /** The answer with as many of its newest messages as are kept. */

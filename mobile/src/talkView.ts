@@ -38,7 +38,7 @@ import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./launch";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
-import { type Answer, before, type Draft, type Kept, type Unsent, withUnsent } from "./personalKept";
+import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
 import { createTalkUploads } from "./talkUploads";
 import { drawParts, partsAround, type TextPart } from "./textParts";
@@ -81,8 +81,6 @@ export interface TalkController {
 	told(): void;
 	/** Settles once the answer on its way went, or didn't. None: none is. */
 	sent(): Promise<void> | undefined;
-	/** An answer typed on an alert was not sent: the field has it. */
-	putBack(unsent: Unsent): void;
 	dispose(): void;
 }
 
@@ -171,9 +169,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** Answers the computer took, until a read shows them. */
 	let posted: readonly Sending[] = [];
 	/** What the composer's line says: a locale key, or why a file was not added. */
-	let problem: string | { readonly added: ComposerProblem } | undefined = left?.filesLost
-		? FILES_LOST
-		: answer && UNCONFIRMED;
+	let problem: string | { readonly added: ComposerProblem } | undefined = answer && UNCONFIRMED;
+	/** The files the field held when the app ended, until others are attached or
+	 * the person sends it without. */
+	let lost = left?.filesLost ?? [];
 	/** How far the computer knows the person read. */
 	let readThrough = row.lastReadSeq;
 	let marking = false;
@@ -239,7 +238,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			text,
 			...(answer ? { answer } : {}),
 			...(items.length > 0 ? { items } : {}),
-			...(problem === FILES_LOST ? { filesLost: true } : {}),
+			...(lost.length > 0 ? { filesLost: lost } : {}),
 		});
 	}
 
@@ -248,7 +247,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const attached = picker.items.length > 0;
 		const empty = input.value.trim() === "" && !attached;
 		// Why a file was not added stays: the field may hold nothing for it.
-		if ((empty && typeof problem === "string") || (attached && problem === FILES_LOST)) problem = undefined;
+		if (empty && typeof problem === "string") problem = undefined;
+		if (empty || attached) lost = [];
 		// The system may end an app in the background without a word.
 		keepField();
 		paintComposer();
@@ -363,14 +363,16 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		frame.fitInput();
 		const empty = input.value.trim() === "" && picker.items.length === 0;
 		send.disabled = sending !== undefined || picker.preparing || empty;
-		note.hidden = problem === undefined;
+		note.hidden = problem === undefined && lost.length === 0;
 		if (typeof problem === "object") {
 			note.textContent = composerProblemText(problem.added);
 			return;
 		}
 		// The line under this one says already that the computer can't be reached.
 		const said = problem === UNREACHABLE && stale && pages ? "talk.refused.unsent" : problem;
-		note.textContent = said ? t(said, { computer }) : "";
+		// Sent again as it is now, it would go without them.
+		const line = lost.length > 0 ? FILES_LOST : said;
+		note.textContent = line ? t(line, { computer }) : "";
 	}
 
 	/** One read at a time; those asked meanwhile are one more after it. */
@@ -424,8 +426,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** The answer that was not confirmed is there after all. */
 	function settle(): void {
 		if (answer) {
-			input.value = after(answer.text, input.value) ?? input.value;
-			picker.remove(answer.files ?? []);
+			const { text, files = [] } = answer;
+			input.value = after(text, input.value) ?? input.value;
+			picker.remove(files);
+			lost = lost.filter((id) => !files.includes(id));
 		}
 		answer = undefined;
 		problem = undefined;
@@ -465,7 +469,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		if (!arrived(unconfirmed)) return said;
 		const items = said.items.filter(({ id }) => !unconfirmed.files?.includes(id));
 		const added = after(unconfirmed.text, said.text)?.trim();
-		const something = added !== undefined && (added !== "" || items.length > 0);
+		// It had files, and only others are here: they may be the same, attached again.
+		const anew = unconfirmed.files !== undefined && items.length > 0 && items.length === said.items.length;
+		const something = added !== undefined && !anew && (added !== "" || items.length > 0);
 		return { text: added ?? said.text, items, ...(something ? {} : { why: "talk.refused.arrived" }) };
 	}
 
@@ -512,6 +518,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const name = again?.clientId ?? answerId();
 		sending = named(name, said);
 		problem = undefined;
+		lost = [];
 		input.value = "";
 		picker.clear();
 		frame.pin();
@@ -615,18 +622,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (visible) void refresh();
 		},
 		sent: () => sent,
-		putBack(unsent) {
-			// One on its way goes on, and stands before it if it comes back.
-			const field = withUnsent({ text: input.value, answer: sending?.answer ?? answer }, unsent);
-			input.value = field.text;
-			if (!sending && field.answer !== answer) {
-				answer = field.answer;
-				problem = UNCONFIRMED;
-			}
-			keepField();
-			paintComposer();
-			if (visible) void refresh();
-		},
 		dispose() {
 			if (disposed) return;
 			disposed = true;

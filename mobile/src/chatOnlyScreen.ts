@@ -42,8 +42,6 @@ interface ChatOnlyController {
   told?(): void;
   /** Settles once what it sends went, or didn't. None: nothing is on its way. */
   sent?(): Promise<void> | undefined;
-  /** An answer typed on an alert was not sent: the field has it. */
-  putBack?(unsent: Unsent): void;
   dispose(): void;
 }
 
@@ -130,8 +128,8 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     void sent.then(() => end(key, chat));
   };
   /** Ends one that was left, unless its row was opened again. */
-  const end = (key: string, chat: ChatOnlyController) => {
-    if (leaving.get(key) !== chat) return;
+  const end = (key: string, chat = leaving.get(key)) => {
+    if (!chat || leaving.get(key) !== chat) return;
     leaving.delete(key);
     chat.dispose();
   };
@@ -165,12 +163,12 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       );
     },
     /** An answer typed on an alert was not sent: it goes into the conversation's
-     * field, open or as it was left. */
+     * field. One that is open is made again, to show it. */
     putBack(hubId: string, conversation: string, unsent: Unsent): void {
       const key = recentKey(hubId, conversation);
-      const open = kept?.key === key ? kept.chat : leaving.get(key);
-      if (open) open.putBack?.(unsent);
-      else putBack(localStorage, hubId, conversation, unsent);
+      if (kept?.key === key) letGo();
+      end(key);
+      putBack(localStorage, hubId, conversation, unsent);
     },
     /** This computer told of a change in what agents said to the person. */
     told(hubId: string): void {
@@ -184,7 +182,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     },
     dispose(): void {
       letGo();
-      for (const [key, chat] of leaving) end(key, chat);
+      for (const key of [...leaving.keys()]) end(key);
     },
   };
 }
