@@ -6,7 +6,7 @@
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
-import { moment } from "@/lib/team/client/wireReaders";
+import { LATEST_MS, moment } from "@/lib/team/client/wireReaders";
 import type {
 	ConversationId,
 	OrganizationId,
@@ -329,7 +329,9 @@ function readNotificationPref(value: unknown): TeamNotificationPref | undefined 
 	const doc = record(value);
 	if (!doc) return undefined;
 	const level = text(doc.level) && LEVELS.has(doc.level) ? (doc.level as TeamNotificationPref["level"]) : "unknown";
-	return { level, ...(moment(doc.mutedUntilMs) ? { mutedUntilMs: doc.mutedUntilMs } : {}) };
+	// Held at the latest time and not left out: without an end, the mute is over.
+	const until = typeof doc.mutedUntilMs === "number" ? Math.min(doc.mutedUntilMs, LATEST_MS) : undefined;
+	return { level, ...(moment(until) ? { mutedUntilMs: until } : {}) };
 }
 
 function readListed(value: unknown): Omit<TeamListedConversation, "granted" | "key"> | undefined {

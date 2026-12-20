@@ -190,6 +190,18 @@ describe("readShown", () => {
 			expect(edited).not.toHaveProperty("editedAtMs");
 		});
 
+		it("holds the end of a mute at the latest one, and takes none from before 1970", () => {
+			const muted = (mutedUntilMs: number) => {
+				const [item] = GOLDEN.conversations.with.items;
+				const answer = readShown(read({ answer: "conversations", with: { items: [{ ...item, notifications: { level: "all", mutedUntilMs } }] } }));
+				if ("refused" in answer || answer.answer !== "conversations") throw new Error(JSON.stringify(answer));
+				return answer.items[0].notifications;
+			};
+			for (const ms of [LATEST, LATEST + 1, Number.MAX_SAFE_INTEGER, 2 ** 63])
+				expect(muted(ms)).toEqual({ level: "all", mutedUntilMs: LATEST });
+			expect(muted(-1)).toEqual({ level: "all" });
+		});
+
 		it("leaves a deleted message deleted", () => {
 			expect(shown({ ...message, deletedAtMs: LATEST + 1 })).toMatchObject([{ id: "msg-2", deletedAtMs: 2000 }]);
 		});
@@ -246,6 +258,16 @@ describe("readTeamError", () => {
 
 describe("readNews", () => {
 	const watched = { news: "watched", gap: true, events: GOLDEN.watched.with.events.map((entry) => entry.event), more: false, dropped: 0 };
+
+	it("leaves out a post written at a time no date can hold, and no other news", () => {
+		const events = watched.events.map((event) =>
+			event.event === "posted" ? { ...event, createdAtMs: 8.64e15 + 1 } : event,
+		);
+		const news = readNews({ ...watched, events });
+		expect(news.news === "watched" && news.watched.events.map((event) => event.event)).toEqual([
+			"conversation", "unknown", "reacted", "purged", "entered", "left", "members",
+		]);
+	});
 
 	it("reads every event the client folds in, and keeps no log number", () => {
 		const news = readNews(watched);
