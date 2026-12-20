@@ -993,8 +993,9 @@ fn messages_held_after_an_interrupted_turn_wait_on_the_person() {
 
 /// A turn's end that a later event overtook still names work that may run:
 /// hooks that overlap, such as a background agent's tool call beside the
-/// turn's Stop, can arrive in either order. So an interrupted turn after it
-/// leaves that work, as one after a Stop read in order does.
+/// turn's Stop, can arrive in either order. The provider rests beside that
+/// work, and an interrupted turn after it leaves that work, as one after a
+/// Stop read in order does.
 #[test]
 fn an_overtaken_turn_end_still_leaves_its_work() {
     let mut replay = in_a_turn();
@@ -1009,9 +1010,14 @@ fn an_overtaken_turn_end_still_leaves_its_work() {
         false,
     );
     stopped.background_work = true;
+    let AgentStateReportFold::Applied(rests) =
+        replay.apply_agent_state_report(event(2, stopped)).unwrap()
+    else {
+        panic!("the overtaken end leaves the turn running");
+    };
     assert_eq!(
-        replay.apply_agent_state_report(event(2, stopped)).unwrap(),
-        AgentStateReportFold::NoOp
+        (rests.activity, rests.background_work),
+        (AgentRuntimeActivity::Working, true)
     );
     replay
         .apply_agent_state_report(event(4, working()))

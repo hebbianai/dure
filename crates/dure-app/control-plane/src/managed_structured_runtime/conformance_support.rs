@@ -80,6 +80,18 @@ pub(super) async fn bridge(
     slot.lock().await.as_ref().unwrap().bridge.clone()
 }
 
+/// What keeps `binding`'s provider busy, as admission reads it: `None` when
+/// the runtime can't say, `Some(None)` when it is idle.
+pub(super) async fn busy_reason(
+    manager: &Manager,
+    binding: &AgentInteractionBindingV1,
+) -> Option<Option<crate::hmux_session_inspection::AgentBusyReason>> {
+    manager
+        .source_activity(binding)
+        .await
+        .map(|activity| activity.busy_reason())
+}
+
 pub(super) async fn page(
     service: &AgentConversationService<SqliteDomainStore>,
     binding: &AgentInteractionBindingV1,

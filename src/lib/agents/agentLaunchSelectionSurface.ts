@@ -3,11 +3,19 @@ import {
 	type DureProviderPermissionModeV1,
 	isProviderPermissionMode,
 } from "@/lib/ipc/dureAgentRuntime";
+import { t } from "@/lib/i18n";
 import { isRecord, nonEmptyString } from "@/lib/payloadGuards";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+import type { PaneActionExecution } from "@/lib/workspace/pane/paneAction";
+import type {
+	AgentRuntimeLaunchFailure,
+	AgentRuntimeLaunchSelectionView,
+} from "./agentRuntimeLaunchSelection";
+import {
+	type agentRuntimeSettingActions,
+	PANE_ACTION_BUSY,
+} from "./agentRuntimeSettingActions";
 import type { ObservedTurnSettings } from "./chat/observedRuntimeFacts";
-import type { AgentRuntimeLaunchSelectionView } from "./agentRuntimeLaunchSelection";
-import type { agentRuntimeSettingActions } from "./agentRuntimeSettingActions";
 
 /** One menu entry of a launch pill. With an `unavailableReason` it is shown
  * with that reason and can't be chosen. */
@@ -29,6 +37,12 @@ export interface AgentLaunchSelectionPresentationV1 {
 	readonly effort: string | null;
 	readonly permissionMode: DureProviderPermissionModeV1;
 	readonly switching: boolean;
+	/** The owner takes no pick now: a terminal pane while it resumes the
+	 * Agent, switches how it runs or holds an account switch for the turn's
+	 * end; a Chat composer while it sends or runs a turn. Its own pills are
+	 * locked then, and so are those that follow them elsewhere. A window that
+	 * predates it ignores it. */
+	readonly busy?: true;
 	/** Failure detail, shown as the error's title. */
 	readonly error: string | null;
 	readonly errorMessage?: string;
@@ -143,6 +157,7 @@ export function agentLaunchSelectionPresentation({
 	catalog,
 	modelQuotaNote,
 	nextTurn,
+	busy = false,
 }: {
 	launch: AgentRuntimeLaunchSelectionView;
 	settings: AgentRuntimeSettings;
@@ -150,6 +165,8 @@ export function agentLaunchSelectionPresentation({
 	catalog: AgentLaunchSelectionPresentationV1["catalog"];
 	modelQuotaNote?: string;
 	nextTurn?: AgentLaunchSelectionPresentationV1["nextTurn"];
+	/** Whether the owner refuses picks now, as its setting actions do. */
+	busy?: boolean;
 }): AgentLaunchSelectionPresentationV1 {
 	const option = ({
 		value,
@@ -169,6 +186,7 @@ export function agentLaunchSelectionPresentation({
 		effort: launch.effort,
 		permissionMode: launch.permissionMode,
 		switching: launch.switching,
+		...(busy ? { busy: true } : {}),
 		error: launch.error,
 		...(launch.errorMessage !== undefined
 			? { errorMessage: launch.errorMessage }
@@ -204,16 +222,33 @@ export function agentLaunchSelectionPresentation({
 	};
 }
 
+/** What a pick the owner refused for being busy says: nothing changed, and
+ * why. A switch that fails says so through the launch selection itself. */
+function busyRefusal(
+	execution: PaneActionExecution,
+): AgentRuntimeLaunchFailure | undefined {
+	return execution.outcome === "refused" &&
+		execution.error.code === PANE_ACTION_BUSY
+		? {
+				detail: t("agents.runtime.busyRefusedDetail"),
+				message: t("agents.runtime.busyRefused"),
+			}
+		: undefined;
+}
+
 /** Runs a launch-pill command where the launch selection is owned: through
  * the same `settings.*` handlers the pane publishes for `dure client pane
- * act`, so their availability and revision checks apply to every caller. */
+ * act`, so their availability and revision checks apply to every caller.
+ * Settles with what to show when the owner refused it for being busy. */
 export function agentLaunchSelectionCommandRunner(
 	{ actions }: AgentRuntimeSettings,
 	launch: Pick<
 		AgentRuntimeLaunchSelectionView,
 		"retryHydration" | "dismissError"
 	>,
-): AgentLaunchSelectionSurface["run"] {
+): (
+	command: AgentLaunchSelectionCommand,
+) => Promise<AgentRuntimeLaunchFailure | undefined> {
 	return async (command) => {
 		switch (command.kind) {
 			case "select": {
@@ -223,15 +258,12 @@ export function agentLaunchSelectionCommandRunner(
 						: command.field === "effort"
 							? actions["settings.effort"]
 							: actions["settings.permission"];
-				await action({ value: command.value });
-				return;
+				return busyRefusal(await action({ value: command.value }));
 			}
 			case "apply_pending":
-				await actions["settings.applyPending"]();
-				return;
+				return busyRefusal(await actions["settings.applyPending"]());
 			case "cancel_pending":
-				await actions["settings.cancelPending"]();
-				return;
+				return busyRefusal(await actions["settings.cancelPending"]());
 			case "load_catalog":
 				await actions["settings.catalog"]();
 				return;
@@ -341,6 +373,7 @@ export function parseAgentLaunchSelectionPresentation(
 		typeof value.loaded !== "boolean" ||
 		typeof value.hydrationError !== "boolean" ||
 		typeof value.switching !== "boolean" ||
+		(value.busy !== undefined && typeof value.busy !== "boolean") ||
 		!nullableText(value.model) ||
 		!nullableText(value.effort) ||
 		!isProviderPermissionMode(value.permissionMode) ||
@@ -368,6 +401,7 @@ export function parseAgentLaunchSelectionPresentation(
 		effort: value.effort,
 		permissionMode: value.permissionMode,
 		switching: value.switching,
+		...(value.busy === true ? { busy: true } : {}),
 		error: value.error,
 		...(value.errorMessage !== undefined
 			? { errorMessage: value.errorMessage }

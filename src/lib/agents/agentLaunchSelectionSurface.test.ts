@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
 import {
@@ -249,6 +250,38 @@ describe("launch selection presentation", () => {
 		expect(presentationOf(launch)).not.toHaveProperty("restartsAfterTurn");
 	});
 
+	it("says the owner refuses picks only while it is busy, and refuses a malformed busy state (#2718)", () => {
+		const launch = launchView();
+		const settings = agentRuntimeSettingActions({
+			provider: "codex",
+			launch,
+			models: codexModelCatalog,
+			observedModel: null,
+			busy: true,
+		});
+		const presentation = agentLaunchSelectionPresentation({
+			launch,
+			settings,
+			observedModel: null,
+			catalog: { offered: true, status: "idle" },
+			busy: true,
+		});
+		expect(presentation.busy).toBe(true);
+		expect(
+			parseAgentLaunchSelectionPresentation(JSON.parse(JSON.stringify(presentation))),
+		).toEqual(presentation);
+		// A window that predates it sends none; a false one is no news either.
+		const idle = presentationOf(launchView());
+		expect(idle).not.toHaveProperty("busy");
+		expect(parseAgentLaunchSelectionPresentation(idle)).toEqual(idle);
+		expect(
+			parseAgentLaunchSelectionPresentation({ ...idle, busy: false }),
+		).toEqual(idle);
+		expect(
+			parseAgentLaunchSelectionPresentation({ ...presentation, busy: "yes" }),
+		).toBeUndefined();
+	});
+
 	it("refuses a malformed presentation from another window", () => {
 		const presentation = presentationOf(launchView());
 		for (const malformed of [
@@ -325,6 +358,70 @@ describe("launch selection commands", () => {
 		expect(checkForAppUpdatesInSettings).toHaveBeenCalledOnce();
 		expect(launch.retryHydration).toHaveBeenCalledOnce();
 		expect(launch.dismissError).toHaveBeenCalledOnce();
+	});
+
+	it("settles with what to say when the owner refused a pick for being busy (#2718)", async () => {
+		const launch = launchView({
+			pending: {
+				requestId: "request-1",
+				selection: { model: null, effort: null, permissionMode: "default" },
+			},
+			applyPendingNow: vi.fn(async () => {}),
+			cancelPending: vi.fn(() => true),
+		});
+		const busy = agentLaunchSelectionCommandRunner(
+			agentRuntimeSettingActions({
+				provider: "codex",
+				launch,
+				models: codexModelCatalog,
+				observedModel: null,
+				busy: true,
+			}),
+			launch,
+		);
+		const refusal = {
+			detail: t("agents.runtime.busyRefusedDetail"),
+			message: t("agents.runtime.busyRefused"),
+		};
+		for (const command of [
+			{ kind: "select", field: "model", value: "gpt-5.6-sol" },
+			{ kind: "select", field: "effort", value: null },
+			{ kind: "select", field: "permissionMode", value: "default" },
+			{ kind: "apply_pending" },
+			{ kind: "cancel_pending" },
+		] satisfies AgentLaunchSelectionCommand[]) {
+			expect(await busy(command)).toEqual(refusal);
+		}
+		expect(launch.switchSelection).not.toHaveBeenCalled();
+		expect(launch.applyPendingNow).not.toHaveBeenCalled();
+		expect(launch.cancelPending).not.toHaveBeenCalled();
+
+		// A pick the owner ran says nothing here, even one the switch refused:
+		// the switch says so through the launch selection itself.
+		const refusedSwitch = launchView({
+			switchSelection: vi.fn(async () => ({
+				outcome: "refused" as const,
+				error: {
+					code: "agent_runtime_source_active",
+					message: "The session is still working.",
+					retryable: true,
+				},
+			})),
+		});
+		const idle = agentLaunchSelectionCommandRunner(
+			agentRuntimeSettingActions({
+				provider: "codex",
+				launch: refusedSwitch,
+				models: codexModelCatalog,
+				observedModel: null,
+				busy: false,
+			}),
+			refusedSwitch,
+		);
+		expect(
+			await idle({ kind: "select", field: "model", value: "gpt-5.6-sol" }),
+		).toBeUndefined();
+		expect(refusedSwitch.switchSelection).toHaveBeenCalledOnce();
 	});
 
 	it("accepts only well-formed commands from another window", () => {

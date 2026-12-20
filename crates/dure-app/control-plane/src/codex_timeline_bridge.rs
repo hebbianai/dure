@@ -294,12 +294,13 @@ where
 
     pub(crate) async fn begin_idle_drain(&self) -> bool {
         self.accepting_turns.store(false, Ordering::SeqCst);
-        self.active_turn.lock().await.is_none()
+        !self.activity().await.working
     }
 
     /// The turn [`Self::begin_idle_drain`] waits for, and whether it waits on
     /// a request the app-server sent (an approval or a question). Only a
-    /// running turn makes it busy, as for the drain: a request names why.
+    /// running turn makes it busy: a request names why. The drain refuses on
+    /// this and admission reads it, so the two agree (#2662).
     pub(crate) async fn activity(&self) -> AgentActivityEvidence {
         let working = self.active_turn.lock().await.is_some();
         let waiting = !self.pending_routes.lock().await.is_empty();

@@ -3,8 +3,14 @@
 import { codexModelCatalog, claudeModelCatalog } from "@/test/providerModelCatalogFixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openSelect } from "@/test/select";
-import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
+import { chooseSelectValue, openSelect } from "@/test/select";
+import {
+	AgentLaunchSelectionControls,
+	AgentLaunchSelectionSurfaceControls,
+	useAgentLaunchSelectionOwner,
+} from "@/components/agents/AgentLaunchSelectionControls";
+import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
+import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
@@ -533,6 +539,97 @@ describe("AgentLaunchSelectionControls", () => {
 		);
 		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
 		expect(dismissError).toHaveBeenCalledOnce();
+	});
+
+	it("says a pick it refused for being busy wasn't made, wherever its pills were open (#2718)", async () => {
+		const published: AgentLaunchSelectionPresentationV1[] = [];
+		// The owner's pills as a window that doesn't lock them sees them: one
+		// that predates `busy`, or a menu already open when the pane got busy.
+		function Unlocked({ launch, busy }: { launch: AgentRuntimeLaunchSelectionView; busy: boolean }) {
+			const surface = useAgentLaunchSelectionOwner({
+				runtime: "terminal", provider: "codex", launch, catalog: codexModelCatalog, busy,
+			});
+			if (!surface) return null;
+			published.push(surface.presentation);
+			return <AgentLaunchSelectionSurfaceControls surface={surface} busy={false} />;
+		}
+		const latest = () => published[published.length - 1];
+		const switchSelection = vi.fn(async () => ({ outcome: "applied" as const }));
+		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high", selectionRevision: 1, switchSelection });
+		const { rerender } = render(<Unlocked launch={launch} busy />);
+		expect(latest()?.busy).toBe(true);
+		const effort = () => screen.getByRole("combobox", { name: t("agents.chat.effortLabel") });
+		const refusal = () => screen.queryByTitle(t("agents.runtime.busyRefusedDetail"));
+		const pickMax = async () => {
+			chooseSelectValue(effort(), "max");
+			await act(async () => {});
+		};
+
+		await pickMax();
+		expect(switchSelection).not.toHaveBeenCalled();
+		expect(refusal()?.textContent).toBe(t("agents.runtime.busyRefused"));
+		// It is in what the pane publishes, so every window that follows says so.
+		expect(latest()).toMatchObject({
+			error: t("agents.runtime.busyRefusedDetail"),
+			errorMessage: t("agents.runtime.busyRefused"),
+		});
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		await waitFor(() => expect(refusal()).toBeNull());
+		// It covered no launch error of the pane's, so it dismisses none.
+		expect(launch.dismissError).not.toHaveBeenCalled();
+
+		// It stays until the next command, which runs once the pane is free.
+		await pickMax();
+		expect(refusal()).not.toBeNull();
+		rerender(<Unlocked launch={launch} busy={false} />);
+		expect(latest()).not.toHaveProperty("busy");
+		expect(refusal()).not.toBeNull();
+		await pickMax();
+		expect(switchSelection).toHaveBeenCalledOnce();
+		expect(refusal()).toBeNull();
+
+		// A switch that lands from anywhere, such as `dure client pane act`,
+		// ends it: it was about the selection before.
+		rerender(<Unlocked launch={launch} busy />);
+		await pickMax();
+		expect(refusal()).not.toBeNull();
+		rerender(<Unlocked launch={{ ...launch, selectionRevision: 2 }} busy />);
+		expect(refusal()).toBeNull();
+
+		// So does a launch error, which doesn't give the place back to it.
+		const moved = { ...launch, selectionRevision: 2 };
+		await pickMax();
+		expect(refusal()).not.toBeNull();
+		rerender(<Unlocked launch={{ ...moved, error: "backend refused" }} busy />);
+		expect(refusal()).toBeNull();
+		expect(screen.getByTitle("backend refused")).toBeTruthy();
+		rerender(<Unlocked launch={moved} busy />);
+		expect(refusal()).toBeNull();
+
+		// And one refused for another runtime of the Agent isn't this one's.
+		await pickMax();
+		expect(refusal()).not.toBeNull();
+		rerender(<Unlocked launch={{ ...moved, ownerKey: "fixture-runtime-2" }} busy />);
+		expect(refusal()).toBeNull();
+	});
+
+	it("closes every open menu when the owner gets busy, so no pick it would refuse is offered (#2718)", () => {
+		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" });
+		const { rerender } = render(
+			<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy={false} />,
+		);
+		for (const label of ["agents.chat.modelLabel", "agents.chat.effortLabel", "agents.chat.permissionLabel"]) {
+			openSelect(screen.getByRole("combobox", { name: t(label) }));
+			expect(screen.queryAllByRole("option").length).toBeGreaterThan(0);
+			rerender(
+				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy />,
+			);
+			expect(screen.queryAllByRole("option")).toHaveLength(0);
+			rerender(
+				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy={false} />,
+			);
+		}
+		expect(launch.switchSelection).not.toHaveBeenCalled();
 	});
 
 	it("keeps launch controls available beside a failed hydration retry", () => {

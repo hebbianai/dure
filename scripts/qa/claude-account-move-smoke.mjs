@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
 import { startClaudeLoginStandin } from "./lib/claude-login-standin.mjs";
-import { replyClaudeMessage } from "./lib/claude-messages-reply.mjs";
+import { replyClaudeLimit, replyClaudeMessage } from "./lib/claude-messages-reply.mjs";
 import { until } from "./lib/until.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -53,14 +53,7 @@ const standin = await startClaudeLoginStandin({
     const last = JSON.stringify(body.messages?.findLast((message) => message.role === "user") ?? "");
     const main = body.tools?.some((tool) => tool.name === "Read") === true;
     if (main) requests.push({ login, last });
-    if (main && login === "bo" && last.includes(LIMITED)) {
-      const resetsAt = String(Math.floor(Date.now() / 1000) + 86_400);
-      response.writeHead(429, { "content-type": "application/json",
-        "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": resetsAt,
-        "anthropic-ratelimit-unified-representative-claim": "seven_day" });
-      return response.end(JSON.stringify({ type: "error",
-        error: { type: "rate_limit_error", message: "This request would exceed your account's rate limit." } }));
-    }
+    if (main && login === "bo" && last.includes(LIMITED)) return replyClaudeLimit(response);
     const id = `msg_${randomUUID()}`;
     const content = [{ type: "text", text: "Noted." }];
     if (body.stream) return replyClaudeMessage(response, body.model, content, "end_turn", id);
