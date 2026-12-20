@@ -111,7 +111,7 @@ impl TerminalReplay {
     /// say it stopped. A later submit over the same turn only raises what
     /// was submitted over it.
     pub(super) fn remember_submit_over_turn(&mut self, submitted: SubmittedInput) {
-        self.prompt_unread |= submitted == SubmittedInput::Prompt;
+        self.prompt_unread |= submitted.may_be_a_prompt();
         if let Some(work_id) = self
             .report_causality
             .as_mut()

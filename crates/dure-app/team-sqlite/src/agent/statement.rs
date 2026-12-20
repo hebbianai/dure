@@ -41,8 +41,11 @@ statements! {
     /// The copies of a deleted message's text.
     FORGET_TEXT = "UPDATE delivery SET body = '' WHERE conversation = ?1 AND seq = ?2";
     DELIVERY = delivery_where!("id = ?1");
-    PENDING_DELIVERIES =
-        delivery_where!("home = ?1 AND state = 'pending' ORDER BY written LIMIT ?2");
+    PENDING_DELIVERIES = delivery_where!(
+        "home = ?1 AND state = 'pending'
+           AND written > COALESCE((SELECT written FROM delivery WHERE id = ?2), 0)
+         ORDER BY written LIMIT ?3"
+    );
     QUEUED =
         "SELECT COUNT(*) FROM (
              SELECT 1 FROM delivery WHERE principal = ?1 AND state = 'pending' LIMIT ?2

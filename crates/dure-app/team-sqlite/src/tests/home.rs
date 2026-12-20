@@ -70,7 +70,9 @@ async fn named(both: &mut Both, mina: &PrincipalId) -> (ResourceId, Deliver) {
         signed: None,
     };
     assert!(both.run(&local(mina), &post).await.is_ok());
-    let pending = look(&both.store, |facts| facts.pending_deliveries(&home(), 10));
+    let pending = look(&both.store, |facts| {
+        facts.pending_deliveries(&home(), None, 10)
+    });
     let [delivery] = <[_; 1]>::try_from(pending.await.expect("looked")).expect("one");
     let deliver = Deliver {
         organization: org(HARBOR),
@@ -90,8 +92,10 @@ async fn recorded(
         let marks = items
             .iter()
             .map(|item| (records.seen(item), records.dropped(item)));
-        let busy = records.busy(10);
+        let busy = records.busy(None, 10);
         assert!(busy.len() <= 1, "{busy:?}");
+        // A reader past the agent's name finds none after it.
+        assert_eq!(records.busy(Some(&agent), 10), Vec::<AgentRef>::new());
         let turn = records.turn(&agent);
         (turn, records.held(&agent), marks.collect(), busy == [agent])
     };
@@ -377,7 +381,11 @@ async fn what_this_version_stored_reads_back() {
     both.reopen_altered(STORED_TURNS).await;
     let read = both.store.serve_home(|_, records, _| {
         let turns = ["idle", "claimed", "running"].map(|name| records.turn(&agent(name)));
-        let answer = Ok((turns, records.held(&agent("claimed")), records.busy(10)));
+        let answer = Ok((
+            turns,
+            records.held(&agent("claimed")),
+            records.busy(None, 10),
+        ));
         let nothing = Served {
             answer,
             changes: Vec::new(),

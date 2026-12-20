@@ -41,7 +41,12 @@
 //! events (`provider_reports_ordered_events`), a turn the key began is
 //! reported within `REPORT_DELAY` of the program reporting it left the
 //! dialog, as it reads the key then, so an answer that none followed by then
-//! began none.
+//! began none. So did an arrow and Enter after it that the program read in a
+//! dialog it still reported open (`SubmittedInput::UncountedInDialog`): had
+//! the dialog closed already, the arrow may have recalled a prompt, but they
+//! answered the next dialog a program shows under the same name, with
+//! nothing reported in between (#2705). Text the Host counted, and a prompt
+//! typed at the program's prompt since, wait for their own report.
 //!
 //! Once the provider's turn ended beside background work it left, the
 //! program says it works, for that work, until it ends: no busy report tells
@@ -122,7 +127,7 @@ impl TerminalReplay {
         write: Option<SubmitWrite>,
         now: Instant,
     ) {
-        let answers_dialog = submitted == SubmittedInput::DialogAnswer
+        let answers_dialog = submitted != SubmittedInput::Prompt
             && self.program_reports_blocked()
             && self.provider_reports_ordered_events();
         if self

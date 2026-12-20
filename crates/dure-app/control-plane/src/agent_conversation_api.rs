@@ -688,10 +688,12 @@ where
     /// question or approval waits for an answer, and never reaches a running
     /// turn, so it can't answer one. Its input ID is the idempotency key:
     /// input already queued, or taken into a turn, is not queued again.
+    /// `origin` marks what the person wrote themselves.
     pub(crate) async fn queue_input(
         &self,
         intent: &AgentStartTurnIntentV1,
         from: Option<&dure_app::AgentNoticeSenderV1>,
+        origin: Option<AgentInputOriginV1>,
     ) -> Result<(), AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -702,7 +704,7 @@ where
         if self.intent_state(intent).await? != InputState::Undelivered {
             return Ok(());
         }
-        match self.service.enqueue_turn(intent, None, from).await {
+        match self.service.enqueue_turn(intent, origin, from).await {
             Ok(_) => Ok(()),
             // Queued meanwhile under the same ID.
             Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {

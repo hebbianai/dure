@@ -1852,7 +1852,7 @@ impl TerminalReplay {
                 if submitted_over.is_some() {
                     self.submitted_over_turn = None;
                 }
-                let counts_turn = submitted_over != Some(SubmittedInput::Prompt);
+                let counts_turn = !submitted_over.is_some_and(SubmittedInput::may_be_a_prompt);
                 if !counts_turn {
                     // An uncounted completion is not an accepted one either:
                     // the turn the prompt starts may carry the same identity.

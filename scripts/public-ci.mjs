@@ -117,6 +117,7 @@ const planOutputName = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toL
 // Each code job must succeed when its plan output selects it and be skipped
 // otherwise.
 const CODE_RESULTS = Object.freeze({
+  STORE_STEPS_RESULT: "RUN_CODE_CHECKS",
   FRONTEND_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_VITEST_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_GROUPED_RESULT: "RUN_CODE_CHECKS",
