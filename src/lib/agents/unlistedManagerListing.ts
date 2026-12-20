@@ -4,11 +4,11 @@
 // managed them. Listed, it is shown by itself, with no pane and no Space,
 // and they nest under it in Work, in Spaces and on the phone. The forest
 // names these managers (`unlistedManagers`); this computer's backend lists
-// each one by its runtime now (unlistedAgentListing.ts). One it can't list
-// now (another backend's, one that stopped, one whose runtime is changing)
-// is asked again on a later change of the Agent list, after a wait that
-// doubles each time, so a manager nobody can list costs a read every
-// sixteen minutes at most.
+// each one as `dure run` presents it (unlistedAgentListing.ts). One it can't
+// list now (another backend's, one that stopped, one whose runtime is
+// changing) is asked again after a wait that doubles each time, so a
+// manager nobody can list costs a read every sixteen minutes at most. The
+// one timer runs only while a named manager waits.
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { useStore } from "@/store";
@@ -26,6 +26,8 @@ export interface UnlistedManagerListingDependencies {
 	/** Whether the manager is listed now. */
 	list(agentId: string): Promise<boolean>;
 	now(): number;
+	setTimeout(listener: () => void, delayMs: number): ReturnType<typeof setTimeout>;
+	clearTimeout(timer: ReturnType<typeof setTimeout>): void;
 }
 
 const defaultDependencies: UnlistedManagerListingDependencies = {
@@ -36,6 +38,8 @@ const defaultDependencies: UnlistedManagerListingDependencies = {
 		}),
 	list: (agentId) => listUnlistedAgent(agentId),
 	now: () => Date.now(),
+	setTimeout: (listener, delayMs) => setTimeout(listener, delayMs),
+	clearTimeout: (timer) => clearTimeout(timer),
 };
 
 export function installUnlistedManagerListing(
@@ -44,6 +48,22 @@ export function installUnlistedManagerListing(
 	let disposed = false;
 	const listing = new Set<string>();
 	const waits = new Map<string, { attempts: number; dueAt: number }>();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+
+	/** Wakes the listing when the first wait ends. */
+	const wake = () => {
+		if (timer !== undefined) deps.clearTimeout(timer);
+		timer = undefined;
+		if (disposed || waits.size === 0) return;
+		const dueAt = Math.min(...[...waits.values()].map((wait) => wait.dueAt));
+		timer = deps.setTimeout(
+			() => {
+				timer = undefined;
+				sync();
+			},
+			Math.max(0, dueAt - deps.now()),
+		);
+	};
 
 	const list = async (agentId: string) => {
 		listing.add(agentId);
@@ -58,20 +78,27 @@ export function installUnlistedManagerListing(
 		if (disposed) return;
 		if (listed) {
 			waits.delete(agentId);
-			return;
+		} else {
+			const attempts = (waits.get(agentId)?.attempts ?? 0) + 1;
+			const wait = Math.min(FIRST_WAIT_MS * 2 ** (attempts - 1), LAST_WAIT_MS);
+			waits.set(agentId, { attempts, dueAt: deps.now() + wait });
 		}
-		const attempts = (waits.get(agentId)?.attempts ?? 0) + 1;
-		const wait = Math.min(FIRST_WAIT_MS * 2 ** (attempts - 1), LAST_WAIT_MS);
-		waits.set(agentId, { attempts, dueAt: deps.now() + wait });
+		wake();
 	};
 
 	const sync = () => {
 		if (disposed) return;
 		const now = deps.now();
-		for (const agentId of deps.readManagers()) {
+		const named = new Set(deps.readManagers());
+		// One listed some other way, or no longer named, waits no more.
+		for (const agentId of waits.keys()) {
+			if (!named.has(agentId)) waits.delete(agentId);
+		}
+		for (const agentId of named) {
 			const due = waits.get(agentId)?.dueAt ?? now;
 			if (!listing.has(agentId) && due <= now) void list(agentId);
 		}
+		wake();
 	};
 
 	const unsubscribe = deps.subscribe(sync);
@@ -79,5 +106,7 @@ export function installUnlistedManagerListing(
 	return () => {
 		disposed = true;
 		unsubscribe();
+		if (timer !== undefined) deps.clearTimeout(timer);
+		timer = undefined;
 	};
 }

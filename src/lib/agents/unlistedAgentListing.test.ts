@@ -22,6 +22,8 @@ const generation = {
 	hostInstanceId: "host",
 	terminalEpoch: "terminal",
 };
+const routeAuthority = { profileId: "local", backend: { id: "dure-local", generation: "local-v1" } };
+// A terminal Agent its account switch moved to another Session.
 const terminal = {
 	state: "stable",
 	agentId: "agent-area",
@@ -30,10 +32,11 @@ const terminal = {
 	executionProfile,
 	providerConversationRef: "conversation-1",
 	launchSelection: { model: null, effort: null, permissionMode: "auto_edit" },
-	sessionId: "session-area",
+	sessionId: "session-switched",
 	workspaceId: "workspace-1",
-	launchIdempotencyKey: null,
+	launchIdempotencyKey: "switch-launch",
 	stopFence: generation,
+	routeAuthority,
 	projectionContext: context,
 } as unknown as DureAgentRuntimeProjectionInspectResultV1;
 // A Chat on another account than the one its Run started it with.
@@ -48,30 +51,61 @@ const chat = {
 	launchSelection: { model: null, effort: null, permissionMode: "skip_permissions" },
 	backend: { id: "dure-local", generation: "local-v1" },
 	backendProfileId: "local",
+	routeAuthority,
 	projectionContext: context,
 } as unknown as DureAgentRuntimeProjectionInspectResultV1;
-const run = { operationId: "spawn-area", name: "lead-agents", sessionId: "session-area" };
+const run = { operationId: "spawn-area" };
+const receiptWorktree = {
+	kind: "dedicated",
+	branch: "agent/area",
+	directoryName: "area",
+	rootPath: "/repo/.worktrees/area",
+};
+const receipt = {
+	operationId: "spawn-area",
+	workspaceId: "workspace-1",
+	providerId: "claude",
+	agentId: "agent-area",
+	agentName: "lead-agents",
+	projectId: "project-1",
+	parent: { agentId: "agent-lead" },
+	startedAtMs: 1_797_000_000_000,
+	worktree: receiptWorktree,
+};
+const terminalLaunch = {
+	interactionProfile: "native_cli",
+	...receipt,
+	preparedSessionId: "session-area",
+	sessionId: "session-area",
+	launchIdempotencyKey: "spawn-runtime:spawn-area",
+	generation,
+};
+const chatLaunch = { interactionProfile: "structured_protocol", ...receipt };
 const project = { id: "app-project", name: "repo", path: "/repo", kind: "local", isRepo: true } as Project;
 
 const deps = (patch: Record<string, unknown> = {}) => ({
 	inspect: vi.fn().mockResolvedValue(terminal),
 	readAgentRun: vi.fn().mockResolvedValue(run),
+	readRunLaunch: vi.fn().mockResolvedValue(terminalLaunch),
 	readProjects: () => [project],
 	presentTerminal: vi.fn().mockResolvedValue(undefined),
 	presentChat: vi.fn().mockResolvedValue(undefined),
 	...patch,
 });
-const folder = {
-	kind: "existing_checkout",
-	branch: "",
-	rootPath: "/repo/.worktrees/area",
-};
+const chatDeps = (patch: Record<string, unknown> = {}) =>
+	deps({
+		inspect: vi.fn().mockResolvedValue(chat),
+		readRunLaunch: vi.fn().mockResolvedValue(chatLaunch),
+		...patch,
+	});
 
 describe("listUnlistedAgent", () => {
-	it("lists a terminal Agent by its Run, under the Run's name, with its runtime now", async () => {
+	it("lists a terminal Agent as its Run presents it, on the Session it runs in now", async () => {
 		const using = deps();
 		expect(await listUnlistedAgent("agent-area", {}, using as never)).toBe(true);
 		expect(using.inspect).toHaveBeenCalledWith({ agentId: "agent-area", backendProfileId: "local" });
+		// The receipt is read on the backend generation that answered.
+		expect(using.readRunLaunch).toHaveBeenCalledWith(routeAuthority, "agent-area", "spawn-area");
 		expect(using.presentTerminal).toHaveBeenCalledWith(
 			expect.objectContaining({
 				agentId: "agent-area",
@@ -79,19 +113,23 @@ describe("listUnlistedAgent", () => {
 				operationId: "spawn-area",
 				executionProfile,
 				permissionMode: "auto_edit",
-				sessionId: "session-area",
+				providerConversationRef: "conversation-1",
+				preparedSessionId: "session-area",
+				sessionId: "session-switched",
+				launchIdempotencyKey: "switch-launch",
 				generation,
 				projectPath: "/repo",
-				// The backend records no branch; nothing else names one.
-				worktree: folder,
+				worktree: receiptWorktree,
+				parent: { agentId: "agent-lead" },
+				startedAtMs: 1_797_000_000_000,
 			}),
 			project,
 		);
 		expect(using.presentChat).not.toHaveBeenCalled();
 	});
 
-	it("lists a Chat Agent by its Run, with the account and permissions it runs with now", async () => {
-		const using = deps({ inspect: vi.fn().mockResolvedValue(chat) });
+	it("lists a Chat Agent as its Run presents it, with the account and permissions it runs with now", async () => {
+		const using = chatDeps();
 		expect(await listUnlistedAgent("agent-area", {}, using as never)).toBe(true);
 		expect(using.presentChat).toHaveBeenCalledWith(
 			{
@@ -104,30 +142,47 @@ describe("listUnlistedAgent", () => {
 				providerId: "claude",
 				executionProfile,
 				workspaceId: "workspace-1",
-				providerConversationRef: "conversation-1",
-				worktree: folder,
+				// `dure run` presents a Chat without one, and so must this.
+				providerConversationRef: null,
+				worktree: receiptWorktree,
 				permissionMode: "skip_permissions",
 				interactionProfile: "structured_protocol",
 				backendProfileId: "local",
 				interactionSessionId: "interaction-area",
 			},
 			project,
-			folder,
+			{ agentId: "agent-lead" },
 		);
 		expect(using.presentTerminal).not.toHaveBeenCalled();
 	});
 
-	it("lists an Agent in the project's own folder at the project root", async () => {
+	it("lists an Agent moved to its project's own folder at the project root", async () => {
 		const atRoot = {
 			...chat,
 			projectionContext: { ...context, workspace: { ...context.workspace, rootPath: "/repo/" } },
 		};
-		const using = deps({ inspect: vi.fn().mockResolvedValue(atRoot) });
+		const using = chatDeps({ inspect: vi.fn().mockResolvedValue(atRoot) });
 		await listUnlistedAgent("agent-area", {}, using as never);
 		expect(using.presentChat).toHaveBeenCalledWith(
 			expect.objectContaining({ worktree: { kind: "project_root" } }),
 			project,
-			{ kind: "project_root" },
+			{ agentId: "agent-lead" },
+		);
+	});
+
+	it("lists a terminal Agent without a Run by its runtime, under its ID", async () => {
+		const using = deps({ readAgentRun: vi.fn().mockResolvedValue(undefined) });
+		expect(await listUnlistedAgent("agent-area", {}, using as never)).toBe(true);
+		expect(using.readRunLaunch).not.toHaveBeenCalled();
+		expect(using.presentTerminal).toHaveBeenCalledWith(
+			expect.objectContaining({
+				identity: "agent_runtime",
+				agentName: "agent-area",
+				sessionId: "session-switched",
+				// The backend records no branch for it.
+				worktree: { kind: "existing_checkout", branch: "", rootPath: "/repo/.worktrees/area" },
+			}),
+			project,
 		);
 	});
 
@@ -135,7 +190,7 @@ describe("listUnlistedAgent", () => {
 		["the backend doesn't run it", { inspect: vi.fn().mockResolvedValue({ state: "unmanaged", agentId: "agent-area" }) }],
 		["its runtime is changing", { inspect: vi.fn().mockResolvedValue({ ...chat, state: "transitioning" }) }],
 		["the app has no project for it, which only a person adds", { readProjects: () => [{ ...project, path: "/elsewhere" }] }],
-		["a Chat has no Run to present", { inspect: vi.fn().mockResolvedValue(chat), readAgentRun: vi.fn().mockResolvedValue(undefined) }],
+		["a Chat has no Run to present", { readAgentRun: vi.fn().mockResolvedValue(undefined) }],
 		[
 			"a Chat plans, which its presentation can't hold",
 			{
@@ -145,8 +200,13 @@ describe("listUnlistedAgent", () => {
 				}),
 			},
 		],
+		["its Run started it as a terminal", { readRunLaunch: vi.fn().mockResolvedValue(terminalLaunch) }],
+		[
+			"it works in a folder its Run didn't start it in",
+			{ readRunLaunch: vi.fn().mockResolvedValue({ ...chatLaunch, worktree: { ...receiptWorktree, rootPath: "/repo/.worktrees/other" } }) },
+		],
 	])("lists nothing when %s", async (_why, patch) => {
-		const using = deps(patch);
+		const using = chatDeps(patch);
 		expect(await listUnlistedAgent("agent-area", {}, using as never)).toBe(false);
 		expect(using.presentTerminal).not.toHaveBeenCalled();
 		expect(using.presentChat).not.toHaveBeenCalled();

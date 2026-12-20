@@ -8,6 +8,8 @@ function harness(list: UnlistedManagerListingDependencies["list"]) {
 	let managers: readonly string[] = [];
 	let listener: (() => void) | undefined;
 	let now = 0;
+	/** The one pending timeout: when it is due and what it runs. */
+	let pending: { at: number; run: () => void } | undefined;
 	const deps = {
 		readManagers: () => managers,
 		subscribe: vi.fn((next: () => void) => {
@@ -18,9 +20,26 @@ function harness(list: UnlistedManagerListingDependencies["list"]) {
 		}),
 		list: vi.fn(list),
 		now: () => now,
+		setTimeout: vi.fn((run: () => void, delayMs: number) => {
+			pending = { at: now + delayMs, run };
+			return 1 as unknown as ReturnType<typeof setTimeout>;
+		}),
+		clearTimeout: vi.fn(() => {
+			pending = undefined;
+		}),
 	};
 	return {
 		deps,
+		/** When the pending timeout is due, if one is. */
+		pendingAt: () => pending?.at,
+		/** Time passes until the pending timeout is due, and it runs. */
+		fire() {
+			const due = pending;
+			if (!due) throw new Error("no timeout pending");
+			now = due.at;
+			pending = undefined;
+			due.run();
+		},
 		/** The Agent list changed, and the forest names these managers now. */
 		change(next: readonly string[]) {
 			managers = next;
@@ -94,6 +113,46 @@ describe("installUnlistedManagerListing", () => {
 		h.change(["area-lead"]);
 		await settle();
 		expect(h.deps.list).toHaveBeenCalledTimes(2);
+	});
+
+	it("asks again when the wait ends, though the Agent list stays the same", async () => {
+		let listed = false;
+		const h = harness(async () => listed);
+		h.change(["area-lead"]);
+		installUnlistedManagerListing(h.deps);
+		await settle();
+		expect(h.pendingAt()).toBe(60_000);
+		h.fire();
+		await settle();
+		expect(h.deps.list).toHaveBeenCalledTimes(2);
+		expect(h.pendingAt()).toBe(60_000 + 120_000);
+		listed = true;
+		h.fire();
+		await settle();
+		expect(h.deps.list).toHaveBeenCalledTimes(3);
+		// Listed: nothing waits, so no timeout runs.
+		expect(h.pendingAt()).toBeUndefined();
+	});
+
+	it("drops the wait of a manager the forest no longer names", async () => {
+		const h = harness(async () => false);
+		installUnlistedManagerListing(h.deps);
+		h.change(["area-lead"]);
+		await settle();
+		expect(h.pendingAt()).toBe(60_000);
+		// Listed some other way, as by dure runs open.
+		h.change([]);
+		expect(h.pendingAt()).toBeUndefined();
+	});
+
+	it("stops its timeout once stopped", async () => {
+		const h = harness(async () => false);
+		const stop = installUnlistedManagerListing(h.deps);
+		h.change(["area-lead"]);
+		await settle();
+		expect(h.pendingAt()).toBe(60_000);
+		stop();
+		expect(h.pendingAt()).toBeUndefined();
 	});
 
 	it("stops following the Agent list once stopped", async () => {
