@@ -14,16 +14,26 @@ const SETS: &str = "-- sets ";
 const DROPS: &str = "-- drops ";
 
 /// What a step writes into one column of the rows from before it:
-/// `-- sets table.column = value`, or only where
-/// `where table.column = value` held before it. A condition on a column of
-/// the same table goes by each row; one on another table's holds when, in
-/// the store as it was opened, some row of that table held the value.
+/// `-- sets table.column = value`, or only into the rows a condition held
+/// for before it, `where table.column = value`. A condition on another
+/// table names the columns its rows join on,
+/// `where other.column = value and other.key = table.key`.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Set {
     pub(crate) column: String,
     /// As SQLite quotes it.
     pub(crate) value: String,
-    pub(crate) when: Option<(String, String)>,
+    pub(crate) when: Option<When>,
+}
+
+/// The rows a set writes into: those where `column`, of this table or of
+/// another one's row that `join` pairs with them, held `value`.
+#[derive(Debug, PartialEq)]
+pub(crate) struct When {
+    pub(crate) column: String,
+    pub(crate) value: String,
+    /// The other table's `table.key` and this one's, equal in rows it pairs.
+    pub(crate) join: Option<(String, String)>,
 }
 
 /// What the step to one version adds to the sample: the SQL that writes rows
@@ -117,19 +127,45 @@ fn header(line: &str) -> Option<u32> {
     Some(to)
 }
 
-/// `table.column = value`, maybe with `where table.column = value`.
+/// `table.column = value`, maybe with `where table.column = value`, and for
+/// a condition on another table `and other.key = table.key`.
 fn set(line: &str, change: &str) -> Set {
     let pair = |text: &str| {
         let (column, value) = text.split_once(" = ").unwrap_or_else(|| {
-            panic!("`{line}`: `-- sets table.column = value [where table.column = value]`")
+            panic!(
+                "`{line}`: `-- sets table.column = value [where table.column = value \
+                 [and other.key = table.key]]`"
+            )
         });
         (column.trim().to_string(), value.trim().to_string())
     };
+    let table = |name: &str| name.split_once('.').map(|(table, _)| table.to_string());
     let (change, when) = match change.split_once(" where ") {
-        Some((change, when)) => (change, Some(pair(when))),
+        Some((change, when)) => (change, Some(when)),
         None => (change, None),
     };
     let (column, value) = pair(change);
+    let when = when.map(|when| {
+        let (when, join) = match when.rsplit_once(" and ") {
+            Some((when, join)) => (when, Some(pair(join))),
+            None => (when, None),
+        };
+        let (when, value) = pair(when);
+        let other = table(&when) != table(&column);
+        let joins = join
+            .as_ref()
+            .is_some_and(|(key, by)| table(key) == table(&when) && table(by) == table(&column));
+        assert!(
+            other == joins,
+            "`{line}`: a condition on another table, and only one, names the columns its rows \
+             join on: `where other.column = value and other.key = table.key`"
+        );
+        When {
+            column: when,
+            value,
+            join,
+        }
+    });
     Set {
         column,
         value,
@@ -197,45 +233,41 @@ pub(crate) fn undone(rows: &Rows, version: u32, after: &Tables) -> Vec<String> {
         .collect()
 }
 
-/// What the sample rows held over the versions a store went through: each
-/// table and `table.column` the store had, and those that held a row or a
-/// value other than the column's default at some version.
+/// What the sample rows held over the versions a store went through: for
+/// each table and `table.column` the store had, whether it held a row or a
+/// value other than the column's default at the last version it had it. A
+/// sample a later step resets or drops must be written again after it.
 #[derive(Default)]
 pub(crate) struct Samples {
-    had: BTreeSet<String>,
-    held: BTreeSet<String>,
+    last: BTreeMap<String, bool>,
 }
 
 impl Samples {
     /// Adds what the store holds at one version.
     pub(crate) fn add(&mut self, tables: &Tables) {
         for (name, table) in tables {
-            if !table.rows.is_empty() {
-                self.held.insert(name.clone());
-            }
-            self.had.insert(name.clone());
+            self.last.insert(name.clone(), !table.rows.is_empty());
             for (at, (column, default)) in table.columns.iter().zip(&table.defaults).enumerate() {
-                let qualified = format!("{name}.{column}");
-                if table.rows.iter().any(|row| row[at] != *default) {
-                    self.held.insert(qualified.clone());
-                }
-                self.had.insert(qualified);
+                let held = table.rows.iter().any(|row| row[at] != *default);
+                self.last.insert(format!("{name}.{column}"), held);
             }
         }
     }
 
-    /// What never held a sample: each table that never held a row, and each
-    /// column of one that did whose every row always held its default; but
-    /// for the tables, with their columns, and the `table.column`s that
-    /// `exempt` names.
+    /// What held no sample at the last version the store had it: each table
+    /// without a row, and each column of one with rows whose every row held
+    /// its default; but for the tables, with their columns, and the
+    /// `table.column`s that `exempt` names.
     pub(crate) fn missing(&self, exempt: &[&str]) -> Vec<String> {
         fn table(name: &str) -> &str {
             name.split_once('.').map_or(name, |(table, _)| table)
         }
-        self.had
-            .difference(&self.held)
+        self.last
+            .iter()
+            .filter(|(_, held)| !**held)
+            .map(|(name, _)| name)
             .filter(|name| !exempt.contains(&name.as_str()) && !exempt.contains(&table(name)))
-            .filter(|name| !name.contains('.') || self.held.contains(table(name)))
+            .filter(|name| !name.contains('.') || self.last.get(table(name)) == Some(&true))
             .map(|name| match name.contains('.') {
                 true => format!("column {name}"),
                 false => format!("table {name}"),
@@ -244,8 +276,9 @@ impl Samples {
     }
 }
 
-/// Fails unless every table and column the store had at some version, but
-/// for those `exempt` names, held a sample, and no section is past `newest`.
+/// Fails unless every table and column the store had, but for those
+/// `exempt` names, held a sample at the last version the store had it, and
+/// no section is past `newest`.
 pub(crate) fn assert_sampled(rows: &Rows, newest: u32, samples: &Samples, exempt: &[&str]) {
     assert!(
         rows.newest().is_none_or(|last| last <= newest),
@@ -254,9 +287,9 @@ pub(crate) fn assert_sampled(rows: &Rows, newest: u32, samples: &Samples, exempt
     let missing = samples.missing(exempt);
     assert!(
         missing.is_empty(),
-        "These never hold a sample: {}. In store-rows.sql, under the step that makes the table \
-         or adds the column, write a row of the table, or a value of the column other than its \
-         default.",
+        "These hold no sample at the last version the store has them: {}. In store-rows.sql, \
+         under the step that makes the table or adds the column, or under the last one that \
+         resets it, write a row of the table, or a value of the column other than its default.",
         missing.join(", ")
     );
 }
@@ -309,7 +342,7 @@ pub(crate) fn differences(
         }
         let mut held: Vec<&Vec<String>> = new.rows.iter().collect();
         for row in &old.rows {
-            let expected = expected(name, (old, row), new, before, &later);
+            let expected = project(new, through(name, (old, row), (before, after), &later));
             if let Some(at) = held.iter().position(|held| **held == expected) {
                 held.remove(at);
                 continue;
@@ -320,73 +353,84 @@ pub(crate) fn differences(
     differences
 }
 
-/// What `row` of `table`, as it was in `old`, reads as in `new` after the
-/// steps of `later`: a value stays unless a step drops its column or sets
-/// it, each step's sets going by the row as it was before that step, and a
-/// column the row doesn't hold reads its default. The store held `before`.
-fn expected(
+/// What `row` of `table`, as it was in `old`, holds after the steps of
+/// `sections`, by column: a value stays unless a step drops its column or
+/// sets it, each step's sets going by the rows as they were before that
+/// step. The store held `before` and holds `after` once opened.
+fn through(
     table: &str,
     (old, row): (&Table, &[String]),
-    new: &Table,
-    before: &Tables,
-    later: &[&Section],
-) -> Vec<String> {
+    store @ (before, after): (&Tables, &Tables),
+    sections: &[&Section],
+) -> BTreeMap<String, String> {
     let mut values: BTreeMap<String, String> = old
         .columns
         .iter()
         .cloned()
         .zip(row.iter().cloned())
         .collect();
-    let default = |column: &str| {
-        let at = new.columns.iter().position(|held| held == column)?;
-        Some(new.defaults[at].clone())
-    };
-    let in_table = |name: &str| {
+    let column = |name: &str| {
         name.strip_prefix(table)?
             .strip_prefix('.')
             .map(str::to_string)
     };
-    for section in later {
+    for (at, section) in sections.iter().enumerate() {
         values.retain(|column, _| !section.drops.contains(&format!("{table}.{column}")));
-        let holds = |column: &str, value: &str| {
-            values
-                .get(column)
-                .cloned()
-                .or_else(|| default(column))
-                .as_deref()
-                == Some(value)
-        };
-        // Another table's column holds the value in a row the store held.
-        let held = |name: &str, value: &str| {
-            let Some((other, column)) = name.split_once('.') else {
+        // Whether a condition held for the row as it was before this step.
+        let held = |when: &When| {
+            let Some((key, by)) = &when.join else {
+                let name = column(&when.column);
+                return name.is_some_and(|name| {
+                    reads(&values, &name, after.get(table)) == Some(&when.value)
+                });
+            };
+            let (Some((other, key)), Some(by)) = (key.split_once('.'), column(by)) else {
                 return false;
             };
-            let Some(other) = before.get(other) else {
+            let (Some(rows), Some((_, name))) = (before.get(other), when.column.split_once('.'))
+            else {
                 return false;
             };
-            let Some(at) = other.columns.iter().position(|held| held == column) else {
-                return false;
-            };
-            other.rows.iter().any(|row| row[at] == value)
+            let paired = values.get(&by);
+            rows.rows.iter().any(|row| {
+                let other_values = through(other, (rows, row), store, &sections[..at]);
+                paired.is_some()
+                    && other_values.get(key) == paired
+                    && reads(&other_values, name, after.get(other)) == Some(&when.value)
+            })
         };
         let writes: Vec<(String, String)> = section
             .sets
             .iter()
-            .filter(|set| {
-                set.when
-                    .as_ref()
-                    .is_none_or(|(column, value)| match in_table(column) {
-                        Some(column) => holds(&column, value),
-                        None => held(column, value),
-                    })
-            })
-            .filter_map(|set| Some((in_table(&set.column)?, set.value.clone())))
+            .filter(|set| set.when.as_ref().is_none_or(held))
+            .filter_map(|set| Some((column(&set.column)?, set.value.clone())))
             .collect();
         values.extend(writes);
     }
-    new.columns
+    values
+}
+
+/// What `column` reads in a row holding `values`: its value, or the
+/// default it has in the table as it reads once opened.
+fn reads<'a>(
+    values: &'a BTreeMap<String, String>,
+    column: &str,
+    table: Option<&'a Table>,
+) -> Option<&'a String> {
+    values.get(column).or_else(|| {
+        let table = table?;
+        let at = table.columns.iter().position(|held| held == column)?;
+        Some(&table.defaults[at])
+    })
+}
+
+/// A row holding `values` as it reads in `table`: a column it doesn't hold
+/// reads its default.
+fn project(table: &Table, values: BTreeMap<String, String>) -> Vec<String> {
+    table
+        .columns
         .iter()
-        .zip(&new.defaults)
+        .zip(&table.defaults)
         .map(|(column, default)| values.get(column).unwrap_or(default).clone())
         .collect()
 }
@@ -518,11 +562,38 @@ mod tests {
             [Set {
                 column: "t.c".into(),
                 value: "'b'".into(),
-                when: Some(("t.d".into(), "1".into())),
+                when: Some(When {
+                    column: "t.d".into(),
+                    value: "1".into(),
+                    join: None,
+                }),
             }]
+        );
+        assert_eq!(
+            Rows::parse("-- step 0 -> 1\n-- sets t.c = 1 where o.d = 'x' and o.k = t.id\n")
+                .sections[&1]
+                .sets[0]
+                .when,
+            Some(When {
+                column: "o.d".into(),
+                value: "'x'".into(),
+                join: Some(("o.k".into(), "t.id".into())),
+            })
         );
         assert!(rows.sections[&2].drops.contains("notes"));
         assert!(rows.sections[&3].drops.contains("runs.kind"));
+    }
+
+    #[test]
+    #[should_panic(expected = "names the columns its rows join on")]
+    fn a_condition_on_another_table_without_its_join_is_refused() {
+        Rows::parse("-- step 0 -> 1\n-- sets t.c = 1 where o.d = 'x'\n");
+    }
+
+    #[test]
+    #[should_panic(expected = "names the columns its rows join on")]
+    fn a_join_on_the_same_table_is_refused() {
+        Rows::parse("-- step 0 -> 1\n-- sets t.c = 1 where t.d = 'x' and t.k = t.id\n");
     }
 
     #[test]
@@ -602,22 +673,38 @@ mod tests {
     }
 
     #[test]
-    fn a_condition_on_another_table_holds_when_the_store_held_the_value_there() {
+    fn a_condition_on_another_table_holds_for_the_rows_it_joins_as_they_were_before_the_step() {
         let rows = Rows::parse(
             "-- version 1\n\n-- step 1 -> 2\n\
-             -- sets agents.owner = 'o' where selections.owner = 'o'\n",
+             -- sets agents.owner = 'o' where selections.owner = 'o' and selections.agent = agents.id\n",
         );
-        let store = |agent: &str, selection: &str| {
-            let row = |owner| table(&["id", "owner"], &["NULL", "NULL"], &[&["'a'", owner]]);
-            tables(&[("agents", row(agent)), ("selections", row(selection))])
+        let agents = |owners: [&str; 2]| {
+            let rows: [&[&str]; 2] = [&["'a'", owners[0]], &["'b'", owners[1]]];
+            table(&["id", "owner"], &["NULL", "NULL"], &rows)
         };
-        let (held, unheld) = (store("NULL", "'o'"), store("NULL", "NULL"));
-        assert!(differences(&rows, 1, &held, &store("'o'", "'o'")).is_empty());
-        assert!(differences(&rows, 1, &unheld, &unheld).is_empty());
+        let selections =
+            |owner: &str| table(&["agent", "owner"], &["NULL", "NULL"], &[&["'a'", owner]]);
+        let store = |owners, selection| {
+            tables(&[
+                ("agents", agents(owners)),
+                ("selections", selections(selection)),
+            ])
+        };
+        let before = store(["NULL", "NULL"], "'o'");
+        assert!(differences(&rows, 1, &before, &store(["'o'", "NULL"], "'o'")).is_empty());
         assert_eq!(
-            differences(&rows, 1, &unheld, &store("'o'", "NULL")),
-            ["table agents: owner should be NULL and is 'o'"]
+            differences(&rows, 1, &before, &store(["'o'", "'o'"], "'o'")),
+            ["table agents: owner should be NULL and is 'o'"],
+            "only the agent its selection joins"
         );
+        let unheld = store(["NULL", "NULL"], "NULL");
+        assert!(differences(&rows, 1, &unheld, &unheld).is_empty());
+        // A step before it that empties the selection leaves nothing to copy.
+        let emptied = Rows::parse(
+            "-- version 1\n\n-- step 1 -> 2\n-- sets selections.owner = NULL\n\n-- step 2 -> 3\n\
+             -- sets agents.owner = 'o' where selections.owner = 'o' and selections.agent = agents.id\n",
+        );
+        assert!(differences(&emptied, 1, &before, &store(["NULL", "NULL"], "NULL")).is_empty());
     }
 
     #[test]
@@ -671,24 +758,38 @@ mod tests {
             (
                 "runs",
                 table(
-                    &["id", "state", "size"],
-                    &["NULL", "'new'", "1"],
-                    &[&["'a'", "'new'", "1"], &["'b'", "'new'", "2"]],
+                    &["id", "state", "size", "kind"],
+                    &["NULL", "'new'", "1", "NULL"],
+                    &[
+                        &["'a'", "'new'", "1", "NULL"],
+                        &["'b'", "'new'", "2", "NULL"],
+                    ],
                 ),
             ),
             ("notes", table(&["id"], &["NULL"], &[])),
             ("marks", table(&["id"], &["NULL"], &[])),
         ]));
         assert_eq!(
-            samples.missing(&["marks"]),
+            samples.missing(&["marks", "runs.kind"]),
             ["table notes", "column runs.state"]
         );
-        // A value at any version is a sample, as is a table dropped since.
+        // What counts is the last version the store has each: a table or a
+        // column dropped since keeps its last sample, and one a later
+        // version resets to its default holds none.
         samples.add(&tables(&[(
             "runs",
-            table(&["id", "state"], &["NULL", "'new'"], &[&["'a'", "'done'"]]),
+            table(
+                &["id", "state", "size"],
+                &["NULL", "'new'", "1"],
+                &[&["'a'", "'done'", "1"]],
+            ),
         )]));
-        assert_eq!(samples.missing(&["marks"]), ["table notes"]);
-        assert_eq!(samples.missing(&["marks", "notes"]), [] as [String; 0]);
+        let exempt = ["marks", "runs.kind"];
+        assert_eq!(
+            samples.missing(&exempt),
+            ["table notes", "column runs.size"]
+        );
+        let exempt = ["marks", "runs.kind", "notes", "runs.size"];
+        assert_eq!(samples.missing(&exempt), [] as [String; 0]);
     }
 }
