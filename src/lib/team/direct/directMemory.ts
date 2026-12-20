@@ -18,6 +18,7 @@ import {
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import { readAnswers } from "@/lib/team/client/askContract";
 import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
+import { count, moment } from "@/lib/team/client/wireReaders";
 
 const STORAGE_KEY = "agent-ide-direct-conversations";
 
@@ -35,13 +36,11 @@ type DirectMemory = {
 
 const keyOf = (profile: string, clientId: string) => `${profile} ${clientId}`;
 
-const seq = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
-
 function readPost(value: unknown): KeptPost | undefined {
 	const doc = asRecord(value);
 	if (!doc || typeof doc.conversation !== "string" || typeof doc.body !== "string") return undefined;
 	if (typeof doc.clientId !== "string") return undefined;
-	if (!seq(doc.after) || !seq(doc.atMs)) return undefined;
+	if (!count(doc.after) || !moment(doc.atMs)) return undefined;
 	const mentions = Array.isArray(doc.mentions) ? doc.mentions.filter((id) => typeof id === "string") : [];
 	const answers = readAnswers(doc.answers);
 	return {

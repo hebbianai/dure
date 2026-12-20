@@ -9,7 +9,6 @@ import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import {
   CACHE_WORKFLOW,
   MAIN_CACHES,
-  RUST_CACHE_MAX_AGE_DAYS,
   cacheHashes,
   externalLockEntries,
   hashedCacheStale,
@@ -181,18 +180,16 @@ test("a hashed cache is stale only while main has no copy whose key ends in its 
   expect(hashedCacheStale({ caches: [cache("hmux-runtime-build-macOS-ARM64-old"), cache("hmux-runtime-build-macOS-ARM64-abc")], prefix, hash: "abc" })).toBe(false);
 });
 
-test("a Rust cache is stale when its inputs changed, or a system has no recent copy on main", () => {
-  const now = Date.parse("2026-12-15T00:00:00Z");
-  const day = 24 * 60 * 60 * 1000;
+test("a Rust cache is stale when its inputs changed, or a system has no copy on main", () => {
   const prefixes = ["v0-rust-hub-protocol-ubuntu-24.04-", "v0-rust-hub-protocol-macos-15-"];
-  const copies = (age) => prefixes.map((prefix) => ({ key: `${prefix}Linux-x64-e-l`, created_at: new Date(now - age).toISOString() }));
-  const both = copies(day);
-  expect(rustCacheStale({ caches: both, prefixes, changed: false, now })).toBe(false);
-  expect(rustCacheStale({ caches: both, prefixes, changed: true, now })).toBe(true);
-  expect(rustCacheStale({ caches: both.slice(0, 1), prefixes, changed: false, now })).toBe(true);
-  // The runner images' toolchains change its key without a change here.
-  expect(rustCacheStale({ caches: copies(RUST_CACHE_MAX_AGE_DAYS * day + 1), prefixes, changed: false, now })).toBe(true);
-  expect(rustCacheStale({ caches: [...copies(9 * day), ...both], prefixes, changed: false, now })).toBe(false);
+  const both = prefixes.map((prefix) => ({ key: `${prefix}Linux-x64-e-l`, created_at: "2026-12-14T00:00:00Z" }));
+  expect(rustCacheStale({ caches: both, prefixes, changed: false })).toBe(false);
+  expect(rustCacheStale({ caches: both, prefixes, changed: true })).toBe(true);
+  expect(rustCacheStale({ caches: both.slice(0, 1), prefixes, changed: false })).toBe(true);
+  // An old copy is still the one a refill would restore and keep: its age
+  // alone starts no refill.
+  const old = both.map((cache) => ({ ...cache, created_at: "2026-10-01T00:00:00Z" }));
+  expect(rustCacheStale({ caches: old, prefixes, changed: false })).toBe(false);
 });
 
 /** A repository holding the workflow and the caches' inputs. */
@@ -265,7 +262,6 @@ test("hashes git's copy of each cache's inputs, so the job and the plan agree", 
 test("reads main's caches by the hash their keys end in, and the Rust cache's inputs since main's last checked run", () => {
   const repo = repository();
   const hashes = cacheHashes({ cwd: repo.root, rev: repo.first });
-  const now = Date.parse("2026-12-15T00:00:00Z");
   const created_at = "2026-12-14T12:00:00Z";
   const current = [
     { key: `hmux-ghostty-vt-proof-aarch64-apple-darwin-macOS-ARM64-${hashes["ghostty-proof"]}`, created_at },
@@ -281,7 +277,6 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
         cwd: repo.root,
         head,
         lastRun,
-        now,
         repository: "hebbianai/dure",
         api: (route) => {
           routes.push(route);

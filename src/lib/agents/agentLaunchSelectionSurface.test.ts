@@ -6,6 +6,7 @@ import {
 	type AgentLaunchSelectionCommand,
 	agentLaunchSelectionCommandRunner,
 	agentLaunchSelectionPresentation,
+	nextTurnPresentation,
 	parseAgentLaunchSelectionCommand,
 	parseAgentLaunchSelectionPresentation,
 } from "./agentLaunchSelectionSurface";
@@ -169,6 +170,84 @@ describe("launch selection presentation", () => {
 			parseAgentLaunchSelectionPresentation({ ...presentation, modelQuotaNote: 1 }),
 		).toBeUndefined();
 		expect(presentationOf(launchView())).not.toHaveProperty("modelQuotaNote");
+	});
+
+	it("names the pick a runtime that takes its next turn's settings has not yet run", () => {
+		const observed = { model: "gpt-5.6-sol", effort: "low" };
+		expect(nextTurnPresentation(launchView(), observed)).toEqual({
+			modelWaiting: false,
+			effortWaiting: true,
+			state: "next_turn",
+		});
+		expect(
+			nextTurnPresentation(launchView({ model: null, effort: null }), observed),
+		).toEqual({ modelWaiting: false, effortWaiting: false, state: "next_turn" });
+		expect(nextTurnPresentation(launchView(), null)).toBeUndefined();
+		expect(
+			nextTurnPresentation(launchView({ loaded: false }), observed),
+		).toEqual({ modelWaiting: false, effortWaiting: false, state: "next_turn" });
+	});
+
+	it("tells a pick the running turn carries, one it didn't take, and one that waits", () => {
+		const launch = launchView();
+		const ran = { model: "gpt-5.6-sol", effort: "low" };
+		const started = (effort: string, ended: boolean) => ({
+			...ran,
+			started: { model: "gpt-5.6-sol", effort, ended },
+		});
+		const state = (observed: Parameters<typeof nextTurnPresentation>[1]) =>
+			nextTurnPresentation(launch, observed)?.state;
+
+		expect(state(started("high", false))).toBe("this_turn");
+		expect(state(started("high", true))).toBe("not_taken");
+		// The newest pick decides: a turn that started with another value
+		// says nothing of this one.
+		expect(state(started("medium", false))).toBe("next_turn");
+		expect(state(started("medium", true))).toBe("next_turn");
+		expect(state(ran)).toBe("next_turn");
+	});
+
+	it("sends what waits for the next turn and why a restart waits for the turn", () => {
+		const launch = launchView();
+		const settings = agentRuntimeSettingActions({
+			provider: "codex",
+			launch,
+			models: codexModelCatalog,
+			observedModel: null,
+			busy: false,
+			turnRunning: true,
+			takesTurnSettings: true,
+		});
+		const presentation = agentLaunchSelectionPresentation({
+			launch,
+			settings,
+			observedModel: null,
+			catalog: { offered: true, status: "idle" },
+			nextTurn: { modelWaiting: true, effortWaiting: false, state: "this_turn" },
+		});
+		expect(presentation).toMatchObject({
+			nextTurn: { modelWaiting: true, effortWaiting: false, state: "this_turn" },
+			restartsAfterTurn: settings.restartsAfterTurn,
+		});
+		const sent = JSON.parse(JSON.stringify(presentation));
+		expect(parseAgentLaunchSelectionPresentation(sent)).toEqual(presentation);
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...sent,
+				nextTurn: { modelWaiting: "yes", effortWaiting: false, state: "next_turn" },
+			}),
+		).toBeUndefined();
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...sent,
+				nextTurn: { modelWaiting: true, effortWaiting: false, state: "later" },
+			}),
+		).toBeUndefined();
+		expect(
+			parseAgentLaunchSelectionPresentation({ ...sent, restartsAfterTurn: 1 }),
+		).toBeUndefined();
+		expect(presentationOf(launch)).not.toHaveProperty("nextTurn");
+		expect(presentationOf(launch)).not.toHaveProperty("restartsAfterTurn");
 	});
 
 	it("says the owner refuses picks only while it is busy, and refuses a malformed busy state (#2718)", () => {

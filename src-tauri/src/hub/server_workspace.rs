@@ -872,7 +872,7 @@ mod tests {
     #[test]
     fn a_limit_this_build_does_not_have_is_not_named() {
         let limited = |limit: &str| {
-            let why = json!({ "limit": limit, "digest": false, "untilMs": null });
+            let why = json!({ "limit": limit, "digest": false, "untilMs": NOW });
             hear(
                 PersonalOperation::Command,
                 json!({ "refused": { "refused": "limited", "why": why } }),
@@ -883,7 +883,7 @@ mod tests {
         assert_eq!(limited("agent.posts")["why"]["limit"], "agent.posts");
         assert_eq!(
             limited("already_taken_down"),
-            json!({ "refused": "limited" })
+            json!({ "refused": "limited", "why": { "digest": false, "untilMs": NOW } })
         );
     }
 
