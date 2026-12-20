@@ -111,10 +111,9 @@ it("edits the viewed server's allowed account order without selecting or copying
 		credentialGeneration: `generation-${referenceId}`,
 	}));
 	mocks.get.mockResolvedValue({ ...snapshot("team"), profiles });
-	const view = render(<AccountRecoverySettings />);
+	render(<AccountRecoverySettings />);
 	fireEvent.click(await screen.findByRole("checkbox", { name: "one" }));
 	fireEvent.click(screen.getByRole("checkbox", { name: "two" }));
-	view.rerender(<AccountRecoverySettings />);
 	expect(mocks.get).toHaveBeenCalledOnce();
 	fireEvent.click(screen.getByRole("button", { name: "Move two up" }));
 	fireEvent.click(
@@ -133,6 +132,10 @@ it("edits the viewed server's allowed account order without selecting or copying
 });
 
 it("saves continuing after a reset on its own, without allowing any account", async () => {
+	mocks.profiles.mockResolvedValueOnce([
+		{ id: "local", kind: "local", default: false },
+		{ id: "team", kind: "ssh", default: true },
+	]);
 	render(<AccountRecoverySettings />);
 	// Codex's runtime reports its reset too, so its policy offers the switch.
 	const reset = await screen.findByRole("switch", {
@@ -142,6 +145,7 @@ it("saves continuing after a reset on its own, without allowing any account", as
 	fireEvent.click(reset);
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 	await waitFor(() => expect(mocks.put).toHaveBeenCalledOnce());
+	expect(mocks.get).toHaveBeenCalledWith("team", "codex", undefined);
 	expect(mocks.put.mock.calls[0][0]).toMatchObject({
 		providerId: "codex",
 		enabled: false,

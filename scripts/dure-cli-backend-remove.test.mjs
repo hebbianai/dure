@@ -310,7 +310,7 @@ describe("the plan for removing a backend", () => {
     const text = formatBackendRemovalPlan(report);
     expect(text).toContain("This only shows the plan: nothing was changed.");
     expect(text).toContain(
-      "/home/dure/.dure (1 MB): sign-ins and history, with phone credentials and the key phones trust this " +
+      "/home/dure/.dure (1 MB): sign-ins and history, with Slack and phone credentials and the key phones trust this " +
         "server by. Delete it yourself before you give the server to someone else",
     );
     expect(text).toContain("1 paired phone: Pixel");

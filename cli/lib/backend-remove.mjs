@@ -502,8 +502,8 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, cont
       ...worktreeLines(keeps),
       ...(keeps.data
         ? [
-            `${keeps.data.path} (${megabytes(keeps.data.bytes)}): sign-ins and history, with phone credentials ` +
-              "and the key phones trust this server by. Delete it yourself before you give the server " +
+            `${keeps.data.path} (${megabytes(keeps.data.bytes)}): sign-ins and history, with Slack and phone ` +
+              "credentials and the key phones trust this server by. Delete it yourself before you give the server " +
               "to someone else",
           ]
         : []),
