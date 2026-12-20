@@ -62,7 +62,6 @@ describe("backend capability limits", () => {
     const release = releaseCompatibilityNotes(
       { contains: () => true, advertisedCapabilities: () => past.advertisedCapabilities },
       [],
-      "0.2.156",
     );
     for (const notice of Object.values(OLDER_READER_NOTICES)) {
       expect(notice).toMatch(/until it is restarted or updated\.$/);
