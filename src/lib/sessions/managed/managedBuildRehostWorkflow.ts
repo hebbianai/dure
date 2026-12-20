@@ -16,12 +16,12 @@ import {
 	type ManagedBuildRehostPreviewV1,
 	managedBuildRehostPreview,
 } from "@/lib/sessions/managed/managedBuildRehostPreview";
-import { projectRemoteAutomaticManagedRehostSession } from "@/lib/sessions/managed/remoteAutomaticManagedRehost";
 import {
 	executeRemoteManagedRehostBroker,
 	type RemoteManagedRehostBrokerReceipt,
 	reconcileRemoteManagedRehostBroker,
 } from "@/lib/sessions/managed/remoteManagedRehostBroker";
+import { projectRemoteManagedRehostSession } from "@/lib/sessions/managed/remoteManagedRehostProjection";
 import {
 	sameRemoteManagedBinding,
 	sameRemoteManagedLaunchAcrossBridges,
@@ -176,7 +176,7 @@ async function inspectRemoteManagedBuildRehost(
 	const trust = await remoteHmuxKnownHostTrust(host);
 	const target = planRemoteHmuxCatalogTarget(state.sshHosts, host.id, trust);
 	const catalog = await remoteHmuxCatalog(target);
-	const projected = projectRemoteAutomaticManagedRehostSession(
+	const projected = projectRemoteManagedRehostSession(
 		agent,
 		attached,
 		catalog,

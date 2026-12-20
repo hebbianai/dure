@@ -43,7 +43,6 @@ import type {
 	HmuxManagedCreateAdvanceResolution,
 	HmuxManagedCreateChainStopReceipt,
 	HmuxManagedCreateReceipt,
-	HmuxManagedIdleReplacementGuardV1,
 	HmuxManagedRecoveryLaunch,
 	HmuxManagedRehostResolution,
 	HmuxManagedSessionRetirementObservation,
@@ -405,7 +404,6 @@ export const hmux = {
 		workspaceId: string;
 		expectedSourceFence?: HmuxManagedStopFenceV1;
 		requireSocketOwnerAbsent?: true;
-		idleReplacementGuard?: HmuxManagedIdleReplacementGuardV1;
 		sourceOwnerId?: string;
 		expectedTargetBuildId?: string;
 		conversationId?: string;
@@ -417,7 +415,6 @@ export const hmux = {
 			request: {
 				...request,
 				expectedSourceFence: request.expectedSourceFence ?? null,
-				idleReplacementGuard: request.idleReplacementGuard ?? null,
 				sourceOwnerId: request.sourceOwnerId ?? null,
 				expectedTargetBuildId: request.expectedTargetBuildId ?? null,
 				conversationId: request.conversationId ?? null,

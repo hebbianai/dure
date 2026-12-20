@@ -5,8 +5,7 @@ import {
 	getFrameBudgetScheduler,
 	resetFrameBudgetSchedulerForTest,
 } from "@/lib/scheduling/frameBudgetScheduler";
-import { installAutomaticManagedRehostService } from "@/lib/sessions/managed/automaticManagedRehostService";
-import { HMUX_MANAGED_IDLE_REPLACEMENT_GUARD_CAPABILITY } from "@/lib/sessions/managed/automaticManagedRehostPolicy";
+import { installAutomaticManagedRebootRecoveryService } from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
 import { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSynchronization";
 import { resetManagedControlPlaneObservationForTest } from "@/lib/sessions/managed/managedControlPlaneObservation";
 import { restoreAllManagedAgents } from "@/lib/sessions/managed/managedRestoreAll";
@@ -34,8 +33,6 @@ const mocks = vi.hoisted(() => ({
 	inspectDisconnectedRecovery: vi.fn(),
 	executeUnavailableRecovery: vi.fn(),
 	reconcileRehost: vi.fn(),
-	inspectRehost: vi.fn(),
-	executeRehost: vi.fn(),
 	mountedEntries: vi.fn(),
 	rehostPayload: vi.fn(),
 	synchronizeRehost: vi.fn(),
@@ -69,13 +66,9 @@ vi.mock("@/lib/workspace/desktop/desktopVisibilityLease", () => ({
 
 vi.mock("@/lib/ipc", () => ({
 	hmux: { inspectSessionsExact: mocks.inspectSessionsExact },
-	remoteHmuxCatalog: vi.fn(),
-	remoteHmuxKnownHostTrust: vi.fn(),
 }));
 
 vi.mock("@/lib/sessions/managed/managedAgentRehost", () => ({
-	executeManagedAgentRehost: mocks.executeRehost,
-	inspectManagedAgentRehost: mocks.inspectRehost,
 	executeUnavailableManagedAgentRecovery: mocks.executeUnavailableRecovery,
 	inspectDisconnectedManagedAgentRecovery: mocks.inspectDisconnectedRecovery,
 	managedAgentRehostSyncPayload: mocks.rehostPayload,
@@ -85,10 +78,6 @@ vi.mock("@/lib/sessions/managed/managedAgentRehostSynchronization", () => ({
 	MANAGED_AGENT_REHOSTED_EVENT: "agent:managed-rehosted:v2",
 	commitManagedAgentRehostReceipt: mocks.synchronizeRehost,
 	commitReconciledManagedAgentRehostReceipt: mocks.synchronizeReconciledRehost,
-}));
-
-vi.mock("@/lib/sessions/credentials/remoteManagedCredentialSwitch", () => ({
-	requestRemoteManagedBuildRehost: vi.fn(),
 }));
 
 const sourceFence = stopFenceFixture({
@@ -265,94 +254,7 @@ function observeHealthDuringRecovery(healthId: string) {
 	return () => observed;
 }
 
-describe("automatic managed rehost service", () => {
-	it.each(["pane-current", "agent:previous"])(
-		"rehosts only the observed idle Agent in %s after the existing dwell",
-		async (panelId) => {
-			const agent = sourceAgent();
-			const desktopId = "desktop-offscreen";
-			const healthId = `${desktopId}:${panelId}`;
-			useStore.setState({
-				layouts: {
-					[desktopId]: {
-						panels: {
-							[panelId]: {
-								contentComponent: "agent",
-								params: { agentRef: { agentId: agent.id } },
-							},
-						},
-					},
-				},
-				sessionAgentRuntimeState: {
-					[agent.sessionId]: {
-						terminalEpoch: sourceFence.terminalEpoch,
-						revision: "9",
-						observedThroughOutputSeq: "42",
-						lifecycle: "running",
-						activity: "waiting",
-						attention: "none",
-						source: "provider_event",
-						turnCompletedCount: "3",
-					},
-				},
-			});
-			mocks.inspectSessionsExact.mockResolvedValue([
-				{
-					outcome: "found",
-					session: {
-						...staleSourceSession(),
-						lifecycle: "ready",
-						health: "compatible_old_healthy",
-						hostProcessAlive: true,
-						inputAllowed: true,
-						detachOnly: false,
-						capabilities: [HMUX_MANAGED_IDLE_REPLACEMENT_GUARD_CAPABILITY],
-					},
-				},
-			]);
-			mocks.inspectRehost.mockResolvedValue({
-				agentId: agent.id,
-				desktopId,
-				panelId,
-				sourceBinding: agent.runtimeBinding,
-				sourceLifecycle: "ready",
-				conversationId: agent.conversationId,
-			});
-			mocks.executeRehost.mockImplementation(async (_inspection, options) => {
-				expect(await options.beforeStop()).toMatchObject({
-					runtimeRevision: "9",
-					outputSequence: "42",
-					providerId: agent.provider,
-					conversationId: agent.conversationId,
-				});
-				return {};
-			});
-			publishHmuxPaneHealthObservation(healthId, {
-				kind: "frame_presented",
-				terminalEpoch: sourceFence.terminalEpoch,
-				sequence: "42",
-			});
-			const dispose = installAutomaticManagedRehostService();
-			try {
-				await vi.advanceTimersByTimeAsync(2_300);
-				expect(mocks.executeRehost).not.toHaveBeenCalled();
-				await vi.advanceTimersByTimeAsync(20_000);
-				expect(mocks.inspectRehost).toHaveBeenCalledExactlyOnceWith(
-					agent.id,
-					panelId,
-				);
-				expect(mocks.executeRehost).toHaveBeenCalledOnce();
-				expect(mocks.synchronizeRehost).toHaveBeenCalledExactlyOnceWith(
-					expect.anything(),
-					{ activate: false },
-				);
-			} finally {
-				dispose();
-				clearHmuxPaneHealth(healthId);
-			}
-		},
-	);
-
+describe("automatic managed reboot recovery service", () => {
 	it("coalesces focus, visibility and store wakes behind foreground admission", async () => {
 		mocks.inspectSessionsExact.mockResolvedValue([
 			{
@@ -365,7 +267,7 @@ describe("automatic managed rehost service", () => {
 			},
 		]);
 		const scheduler = getFrameBudgetScheduler();
-		const dispose = installAutomaticManagedRehostService();
+		const dispose = installAutomaticManagedRebootRecoveryService();
 		try {
 			scheduler.notifyInteraction("desktop-switch-start");
 			window.dispatchEvent(new Event("focus"));
@@ -384,7 +286,7 @@ describe("automatic managed rehost service", () => {
 	});
 
 	it("disposes a focus wake before it can start an observation", async () => {
-		const dispose = installAutomaticManagedRehostService();
+		const dispose = installAutomaticManagedRebootRecoveryService();
 		window.dispatchEvent(new Event("focus"));
 		dispose();
 		await vi.advanceTimersByTimeAsync(600);
@@ -426,7 +328,7 @@ describe("automatic managed rehost service", () => {
 						},
 					},
 				]);
-			const dispose = installAutomaticManagedRehostService();
+			const dispose = installAutomaticManagedRebootRecoveryService();
 			await vi.advanceTimersByTimeAsync(2_300);
 			dispose();
 
@@ -497,7 +399,7 @@ describe("automatic managed rehost service", () => {
 		);
 		clearHmuxPaneHealth(healthId);
 		const duringRecovery = observeHealthDuringRecovery(healthId);
-		const dispose = installAutomaticManagedRehostService();
+		const dispose = installAutomaticManagedRebootRecoveryService();
 		try {
 			await vi.advanceTimersByTimeAsync(2_300);
 			expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
@@ -576,7 +478,7 @@ describe("automatic managed rehost service", () => {
 					},
 				],
 			]);
-			const dispose = installAutomaticManagedRehostService();
+			const dispose = installAutomaticManagedRebootRecoveryService();
 			try {
 				await vi.advanceTimersByTimeAsync(2_300);
 				expect(mocks.inspectDisconnectedRecovery).not.toHaveBeenCalled();
@@ -605,7 +507,7 @@ describe("automatic managed rehost service", () => {
 					session: { ...staleSourceSession(), hostProcessAlive: true },
 				},
 			]);
-		const dispose = installAutomaticManagedRehostService();
+		const dispose = installAutomaticManagedRebootRecoveryService();
 		try {
 			await vi.advanceTimersByTimeAsync(2_300);
 			expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
@@ -626,7 +528,7 @@ describe("automatic managed rehost service", () => {
 					session: { ...staleSourceSession(), hostProcessAlive },
 				},
 			]);
-			const dispose = installAutomaticManagedRehostService();
+			const dispose = installAutomaticManagedRebootRecoveryService();
 			try {
 				await vi.advanceTimersByTimeAsync(2_300);
 				expect(mocks.inspectSessionsExact).toHaveBeenCalled();
@@ -674,7 +576,7 @@ describe("automatic managed rehost service", () => {
 				return { ...(await inspect?.(...args)), sourceLifecycle: "exited" };
 			},
 		);
-		const dispose = installAutomaticManagedRehostService();
+		const dispose = installAutomaticManagedRebootRecoveryService();
 		await vi.advanceTimersByTimeAsync(2_300);
 		dispose();
 
@@ -699,7 +601,7 @@ describe("automatic managed rehost service", () => {
 			} else {
 				mocks.synchronizeRehost.mockResolvedValueOnce(null);
 			}
-			const dispose = installAutomaticManagedRehostService();
+			const dispose = installAutomaticManagedRebootRecoveryService();
 			try {
 				await vi.advanceTimersByTimeAsync(2_300);
 				expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
@@ -751,7 +653,7 @@ describe("automatic managed rehost service", () => {
 					});
 				throw new Error("backend unavailable");
 			});
-			const dispose = installAutomaticManagedRehostService();
+			const dispose = installAutomaticManagedRebootRecoveryService();
 			try {
 				await vi.advanceTimersByTimeAsync(2_300);
 				expect(getHmuxPaneHealth("desktop-1:agent:agent-reboot")?.state).toBe(
@@ -773,7 +675,7 @@ describe("automatic managed rehost service", () => {
 		mocks.executeUnavailableRecovery.mockRejectedValueOnce(
 			new Error("source stop refused"),
 		);
-		const dispose = installAutomaticManagedRehostService();
+		const dispose = installAutomaticManagedRebootRecoveryService();
 		try {
 			await vi.advanceTimersByTimeAsync(2_300);
 			expect(getHmuxPaneHealth("desktop-1:agent:agent-reboot")).toMatchObject({
@@ -801,7 +703,7 @@ describe("automatic managed rehost service", () => {
 			payload: reconciliation.payload,
 		});
 
-		const dispose = installAutomaticManagedRehostService();
+		const dispose = installAutomaticManagedRebootRecoveryService();
 		await vi.advanceTimersByTimeAsync(2_300);
 		dispose();
 

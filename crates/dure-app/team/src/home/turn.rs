@@ -126,6 +126,11 @@ pub(super) fn release(
     let mut next: Option<Origin> = None;
     for held in facts.held(agent) {
         let (origin, released) = match &held {
+            // Its message went while it waited: the agent is not given it.
+            Held::Team(deliver) if facts.withdrawn(deliver) => {
+                drop_held(agent, &held, moved);
+                continue;
+            }
             // What the owner allows may have changed while it waited.
             Held::Team(deliver) => match screen(facts, deliver) {
                 Ok(origin) => {

@@ -1813,15 +1813,15 @@ describe("managed Agent one-shot rehost", () => {
 		expect(useStore.getState().agents[0].sessionId).toBe("session-new");
 	});
 
-	it("runs an async automatic race fence before entering the backend transaction", async () => {
+	it("runs the async beforeStop fence before entering the backend transaction", async () => {
 		const inspection = await inspectManagedAgentRehost("hebbian-frontend");
 		const beforeStop = vi
 			.fn()
-			.mockRejectedValue(new Error("automatic_managed_rehost_no_longer_idle"));
+			.mockRejectedValue(new Error("managed_rehost_source_changed"));
 
 		await expect(
 			executeManagedAgentRehost(inspection, { beforeStop }),
-		).rejects.toThrow("automatic_managed_rehost_no_longer_idle");
+		).rejects.toThrow("managed_rehost_source_changed");
 
 		expect(beforeStop).toHaveBeenCalledOnce();
 		expect(mocks.preflightRecovery).toHaveBeenCalledOnce();

@@ -41,7 +41,7 @@ vi.mock("@/lib/sessions/managed/managedAgentRehost", async (original) => ({
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { resetFrameBudgetSchedulerForTest } from "@/lib/scheduling/frameBudgetScheduler";
-import { installAutomaticManagedRehostService } from "@/lib/sessions/managed/automaticManagedRehostService";
+import { installAutomaticManagedRebootRecoveryService } from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
 import type { ManagedAgentRehostInspection } from "@/lib/sessions/managed/managedAgentRehostInspection";
 import { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 import {
@@ -197,7 +197,7 @@ async function start(branch: "execute" | "reconcile") {
 			conversationId: first.conversationId,
 		});
 	}
-	stops.push(installAutomaticManagedRehostService());
+	stops.push(installAutomaticManagedRebootRecoveryService());
 	await vi.advanceTimersByTimeAsync(2_300);
 	expect(backend.pending).toHaveLength(1);
 	expect(mocks.execute).toHaveBeenCalledTimes(branch === "execute" ? 1 : 0);

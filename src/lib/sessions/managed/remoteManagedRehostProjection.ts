@@ -10,7 +10,7 @@ import type { Agent } from "@/types";
  * The catalog owns installed-build and process-liveness facts; the attachment
  * owns protocol, output, and input facts. Neither source is widened to claim a
  * fact it cannot observe. */
-export function projectRemoteAutomaticManagedRehostSession(
+export function projectRemoteManagedRehostSession(
 	agent: Agent,
 	attached: HmuxSessionSummary | undefined,
 	catalog: RemoteHmuxCatalogReceiptV1,

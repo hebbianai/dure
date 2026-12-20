@@ -20,6 +20,7 @@ mod disk;
 mod error;
 mod facts;
 mod file;
+mod home;
 mod id;
 mod member;
 mod row;
@@ -29,4 +30,5 @@ mod store;
 mod tests;
 
 pub use error::StoreError;
+pub use home::HomeRecords;
 pub use store::{Ports, Stored, TeamStore};
