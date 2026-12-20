@@ -412,7 +412,7 @@ export async function collectRunsCommand({
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? {
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
-          onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
+          resolveBackend: () => resolveBackend({ takesChanges: true }), onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
             : formatAccountSwitchWaiting(event, runReference({ ...base, ...owner() }))),
         } : undefined });
       return { ...base, ok: accountSwitch.ok, ...owner(), accountSwitch,

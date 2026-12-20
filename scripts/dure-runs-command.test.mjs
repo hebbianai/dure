@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultAgentRunName } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { sameAgentExecutionProfile } from "../cli/lib/contracts/agent-runtime.mjs";
 import { MANAGED_REHOST_RUNNING_EXIT_CODE } from "../cli/lib/managed-rehost-named.mjs";
 import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
@@ -1944,6 +1945,146 @@ describe("Run account switching", () => {
       error: { code: "account_switch_interrupted" } });
     expect(runsCommandExitCode(report)).toBe(130);
     expect(formatRunsCommand(report)).toContain("Interrupted before the switch was sent.");
+  });
+
+  /** A wait whose look at the source finds the backend gone, as an update
+   * leaves it (#2881): reads fail with `code` from the first one after the
+   * first try until `answers(profile)` says the backend that took over is
+   * asked. `resolveBackend` gives the backend in use, then each of
+   * `resolves`, then `next`, whose profile names another generation. */
+  function replacedWhileWaiting(f, code, answers, resolves = []) {
+    const request = f.requestBackend.getMockImplementation();
+    const next = { ...f.backend, profile: { ...f.backend.profile, generation: "after-update" } };
+    const results = [f.backend, ...resolves];
+    const resolveBackend = vi.fn(async () => (results.length ? results.shift() : next));
+    f.requestBackend.mockImplementation(async (profile, r) => {
+      const waiting = f.requestBackend.mock.calls.some(([, c]) => c.operation === "agent_runtime.transition");
+      if (waiting && r.operation !== "agent_runtime.transition" && !answers(profile)) {
+        throw new BackendTransportError(code);
+      }
+      return request(profile, r);
+    });
+    return { next, resolveBackend };
+  }
+
+  it.each([
+    ["backend_transport_unavailable", []],
+    ["backend_transport_generation_mismatch", []],
+    // Resolving it again first finds it still switching, then taking changes.
+    ["backend_transport_unavailable", [{ error: new LocalBackendError("recovering") }]],
+  ])("--when-idle goes on with the local backend that took over after %s (#2881)", async (code, resolves) => {
+      const f = accountFixture("claude");
+      const transitions = busyThenAdmitted(f, ["agent_working"]);
+      const { resolveBackend } = replacedWhileWaiting(f, code, (profile) => profile.generation === "after-update",
+        resolves);
+      const clock = fakeClock();
+      const errorOutput = vi.fn();
+      const report = await collectRunsCommand({ ...f, resolveBackend, now: clock.now, pause: clock.sleep, errorOutput,
+        environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+      expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed", waited: { outcome: "answered" } } });
+      expect(transitions).toHaveLength(2);
+      const generation = (r) => f.requestBackend.mock.calls.find(([, c]) => c === r)[0].generation;
+      expect(generation(transitions[0])).toBeUndefined();
+      expect(generation(transitions[1])).toBe("after-update");
+      // The busy try's request is repeated as the busy refusal allows.
+      expect(transitions[1].requestId).toBe(transitions[0].requestId);
+      // Resolved again as one that takes changes, as often as it took.
+      expect(resolveBackend.mock.calls.slice(1)).toEqual(Array(1 + resolves.length).fill([{ takesChanges: true }]));
+      const notices = errorOutput.mock.calls.map(([line]) => line).filter((line) => line.includes(code));
+      expect(notices).toEqual([expect.stringContaining(`${code}: The backend was replaced or did not answer, as when ` +
+        "Dure updates. Nothing was switched; the command goes on with the backend that takes over.")]);
+    });
+
+  it("--when-idle that runs out while the backend doesn't answer ends with that and sends nothing more (#2881)", async () => {
+    const f = accountFixture("claude");
+    const transitions = busyThenAdmitted(f, ["agent_working"]);
+    const { resolveBackend } = replacedWhileWaiting(f, "backend_transport_unavailable", () => false);
+    const clock = fakeClock();
+    const paused = [];
+    const pause = (ms) => { paused.push(ms); return clock.sleep(ms); };
+    const errorOutput = vi.fn();
+    const report = await collectRunsCommand({ ...f, resolveBackend, now: clock.now, pause, errorOutput,
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", execution: "refused",
+      waited: { outcome: "timed_out", waitedMs: 60_000, backendUnanswered: true },
+      error: { code: "backend_transport_unavailable" } } });
+    // It backs off while nothing answers, as between tries.
+    expect(paused.slice(0, 5)).toEqual([2_000, 5_000, 10_000, 15_000, 15_000]);
+    expect(errorOutput.mock.calls.filter(([line]) => line.includes("backend_transport_unavailable"))).toHaveLength(1);
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Waited 1m 0s, and Dure's backend did not answer.");
+    expect(text).toContain(`Once Dure's backend answers: dure runs switch-account ${f.entry.name} --account work ` +
+      "--confirm-restart --when-idle");
+    expect(text).not.toContain("still not idle");
+  });
+
+  it("--when-idle stopped by Ctrl-C while the backend doesn't answer says so (#2881)", async () => {
+    const f = accountFixture("claude");
+    const transitions = busyThenAdmitted(f, ["agent_working"]);
+    const { resolveBackend } = replacedWhileWaiting(f, "backend_transport_unavailable", () => false);
+    const clock = fakeClock();
+    const aborted = new AbortController();
+    let pauses = 0;
+    // Ctrl-C arrives during the second pause, after the backend went away.
+    const pause = async (ms) => { await clock.sleep(ms); if (++pauses === 2) aborted.abort(); };
+    const report = await collectRunsCommand({ ...f, resolveBackend, now: clock.now, pause, errorOutput: vi.fn(),
+      environment: {}, signal: aborted.signal, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused",
+      waited: { outcome: "interrupted", backendUnanswered: true }, error: { code: "backend_transport_unavailable" } } });
+    expect(runsCommandExitCode(report)).toBe(130);
+  });
+
+  it("--when-idle ends with what resolving the backend found when that can't clear by itself (#2881)", async () => {
+    const f = accountFixture("claude");
+    const transitions = busyThenAdmitted(f, ["agent_working"]);
+    const { resolveBackend } = replacedWhileWaiting(f, "backend_transport_generation_mismatch", () => false,
+      [{ error: new LocalBackendError("cli_older_than_backend") }]);
+    const clock = fakeClock();
+    const errorOutput = vi.fn();
+    const report = await collectRunsCommand({ ...f, resolveBackend, now: clock.now, pause: clock.sleep,
+      errorOutput, environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(resolveBackend).toHaveBeenCalledTimes(2);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", waited: { outcome: "answered" },
+      error: { code: "cli_older_than_backend" } } });
+    expect(report.accountSwitch.waited.backendUnanswered).toBeUndefined();
+    // Nothing said it would go on.
+    expect(errorOutput.mock.calls.some(([line]) => line.includes("goes on with the backend"))).toBe(false);
+  });
+
+  it("--when-idle doesn't take over an SSH backend that runs another generation now (#2881)", async () => {
+    const f = accountFixture("claude", "ssh");
+    const transitions = busyThenAdmitted(f, ["agent_working"]);
+    const { resolveBackend } = replacedWhileWaiting(f, "backend_transport_generation_mismatch", () => false);
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, resolveBackend, now: clock.now, pause: clock.sleep,
+      errorOutput: vi.fn(), environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(resolveBackend).toHaveBeenCalledTimes(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused",
+      error: { code: "backend_transport_generation_mismatch" } } });
+  });
+
+  it("--when-idle never sends a switch twice when an update took its answer (#2881)", async () => {
+    const f = accountFixture("claude");
+    const transitions = busyThenAdmitted(f, ["agent_working"]);
+    const admitted = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "agent_runtime.transition" && transitions.length === 1) {
+        transitions.push(r);
+        throw new BackendTransportError("backend_transport_unavailable");
+      }
+      return admitted(backend, r);
+    });
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(2);
+    expect(report.accountSwitch).toMatchObject({ state: "unconfirmed", error: { code: "backend_transport_unavailable" } });
+    // Its receipt is looked up under the same request, which only repeats it.
+    expect(report.accountSwitch.continuation.requestId).toBe(transitions[1].requestId);
   });
 
   it("--when-idle keeps the conversation the backend followed while it waited", async () => {
