@@ -57,7 +57,7 @@ Runs of the same name. Text names the Agent and gives its ID once; --json keeps 
 IDs and commands.
 
 Rename gives the Agent a name in plain words, such as "Phone messages": any language,
-spaces allowed, 1 to 60 characters. Its backend keeps it, and list and show print it
+one line of up to 60 characters, cut there. Its backend keeps it, and list and show print it
 (givenName in --json). Its worktree, branch, ID and the handle its Run started with
 (name) stay as they were and still select it. Only a person changes a name a person
 gave; from an agent's own shell, here or for a server's agent, the rename is that
@@ -328,6 +328,7 @@ export async function collectRunsCommand({
       (Object.hasOwn(SWITCH_VALUES, action) ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !SWITCH_VALUES[action].includes(opts.rest[2]))
         : opts.rest.length !== ({ list: 1, rename: 3 }[action] ?? 2)) ||
+      (action === "rename" && !opts.rest[2].trim()) ||
       (action !== "list" && !SELECTOR.test(selector)) ||
       (opts.cursor !== undefined && (action !== "list" || !isDureDomainIdV1(opts.cursor))) ||
       (action === "open" ? !opts.space : opts.space !== undefined) ||

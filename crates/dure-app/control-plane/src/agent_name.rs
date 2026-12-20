@@ -30,9 +30,9 @@ struct SetBodyV1 {
     by: Option<AgentNamedByV1>,
 }
 
-/// Renames the Agent, and answers with its name as kept.
+/// Renames the Agent, and answers with its name as kept (`AgentNameInputV1`).
 pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
-    let request_invalid = || BackendDispatchError::terminal("agent_name_request_invalid");
+    let request_invalid = || BackendDispatchError::terminal("backend_request_invalid");
     let body: SetBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
     if body.schema_version != 1
         || body
@@ -42,8 +42,7 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
     {
         return Err(request_invalid());
     }
-    let name = AgentNameInputV1::new(&body.name)
-        .map_err(|_| BackendDispatchError::terminal("agent_name_invalid"))?;
+    let name = AgentNameInputV1::new(&body.name).map_err(|_| request_invalid())?;
     // A Session no Agent is bound to is a person in a Dure terminal pane.
     let by_agent = body.by == Some(AgentNamedByV1::Agent)
         || match &body.caller {
@@ -65,7 +64,7 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
         Err(DomainStoreErrorV1::NotFound { .. }) => {
             Err(BackendDispatchError::terminal("agent_name_agent_not_found"))
         }
-        Err(_) => Err(BackendDispatchError::from("agent_name_unavailable")),
+        Err(_) => Err(BackendDispatchError::from("agent_name_store_failed")),
     }
 }
 

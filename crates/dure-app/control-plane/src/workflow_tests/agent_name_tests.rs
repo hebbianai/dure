@@ -150,26 +150,25 @@ async fn a_client_says_an_agent_of_another_computer_asks() {
     let body = json!({ "schemaVersion": 1, "agentId": "agent-b", "name": "Mine", "by": "robot" });
     assert_eq!(
         refused(request(&state, "agent_name.set", body).await),
-        "agent_name_request_invalid"
+        "backend_request_invalid"
     );
 }
 
 #[tokio::test]
-async fn a_rename_that_cannot_be_kept_is_refused() {
+async fn a_name_is_kept_as_one_line_and_a_rename_without_words_is_refused() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     known_agent(&state, "agent-a", "project-one").await;
     let longest = "가".repeat(dure_app::MAX_AGENT_NAME_CHARS);
-    assert!(rename(&state, "agent-a", &longest, None).await.is_ok());
-    for name in [
-        "",
-        "  ",
-        "two\nlines",
-        "one\u{2028}two",
-        &format!("{longest}가"),
-    ] {
+    let kept = rename(&state, "agent-a", &format!("{longest}가"), None)
+        .await
+        .unwrap();
+    assert_eq!(kept["name"], json!(longest), "a longer name is cut");
+    let kept = rename(&state, "agent-a", "two\nlines", None).await.unwrap();
+    assert_eq!(kept["name"], json!("two lines"));
+    for name in ["", "  ", "\n"] {
         assert_eq!(
             refused(rename(&state, "agent-a", name, None).await),
-            "agent_name_invalid",
+            "backend_request_invalid",
             "{name:?}"
         );
     }
@@ -185,9 +184,9 @@ async fn a_rename_that_cannot_be_kept_is_refused() {
     ] {
         assert_eq!(
             refused(request(&state, "agent_name.set", body.clone()).await),
-            "agent_name_request_invalid",
+            "backend_request_invalid",
             "{body}"
         );
     }
-    assert_eq!(given(&state, "agent-a").await, Some(longest));
+    assert_eq!(given(&state, "agent-a").await.as_deref(), Some("two lines"));
 }

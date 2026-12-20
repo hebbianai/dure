@@ -28,27 +28,34 @@ impl AgentNamedByV1 {
     }
 }
 
-/// A name somebody gives an Agent: trimmed, one line of 1 to
-/// [`MAX_AGENT_NAME_CHARS`] characters in any language, without the
-/// characters that break lines or turn words around, as a message's text.
+/// A name somebody gives an Agent in plain words, any language: one line
+/// of at most [`MAX_AGENT_NAME_CHARS`] characters. What breaks a line or
+/// turns words around reads as a space, and a longer name is cut there.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentNameInputV1(String);
 
 impl AgentNameInputV1 {
     pub fn new(name: &str) -> Result<Self, DomainStoreErrorV1> {
-        let name = name.trim();
-        if name.is_empty()
-            || name.chars().count() > MAX_AGENT_NAME_CHARS
-            || name
-                .chars()
-                .any(|character| character.is_control() || breaks_quoting(character))
-        {
+        let spaced: String = name
+            .chars()
+            .map(|character| {
+                if character.is_control() || breaks_quoting(character) {
+                    ' '
+                } else {
+                    character
+                }
+            })
+            .collect();
+        let words = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+        let kept: String = words.chars().take(MAX_AGENT_NAME_CHARS).collect();
+        let kept = kept.trim_end();
+        if kept.is_empty() {
             return Err(DomainStoreErrorV1::InvalidRecord {
                 field: "name",
-                reason: format!("must be one line of 1 to {MAX_AGENT_NAME_CHARS} characters"),
+                reason: "has no words".into(),
             });
         }
-        Ok(Self(name.to_owned()))
+        Ok(Self(kept.to_owned()))
     }
 
     #[must_use]
@@ -71,32 +78,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_is_one_trimmed_line_of_plain_words() {
-        assert_eq!(
-            AgentNameInputV1::new("  Phone messages ").unwrap().as_str(),
-            "Phone messages"
-        );
-        assert_eq!(
-            AgentNameInputV1::new("서버 메시지").unwrap().as_str(),
-            "서버 메시지"
-        );
-        for refused in [
-            "",
-            "   ",
-            "two\nlines",
-            "tab\there",
-            "nul\0",
-            "one\u{2028}two",
-            "\u{202e}txt.exe",
+    fn a_name_is_one_line_of_plain_words() {
+        for (given, kept) in [
+            ("  Phone messages ", "Phone messages"),
+            ("서버 메시지", "서버 메시지"),
+            ("two\nlines", "two lines"),
+            ("tab\there", "tab here"),
+            ("one\u{2028}two", "one two"),
+            ("\u{202e}txt.exe", "txt.exe"),
         ] {
-            assert!(AgentNameInputV1::new(refused).is_err(), "{refused:?}");
+            assert_eq!(AgentNameInputV1::new(given).unwrap().as_str(), kept);
+        }
+        for nothing in ["", "   ", "\0\n"] {
+            assert!(AgentNameInputV1::new(nothing).is_err(), "{nothing:?}");
         }
     }
 
     #[test]
-    fn a_name_counts_characters_not_bytes() {
+    fn a_longer_name_is_cut_at_the_longest_in_characters() {
         let longest = "가".repeat(MAX_AGENT_NAME_CHARS);
-        assert!(AgentNameInputV1::new(&longest).is_ok());
-        assert!(AgentNameInputV1::new(&format!("{longest}가")).is_err());
+        let cut = AgentNameInputV1::new(&format!("{longest}가")).unwrap();
+        assert_eq!(cut.as_str(), longest);
+        let at_a_space = format!("{} b", "a".repeat(MAX_AGENT_NAME_CHARS - 1));
+        assert_eq!(
+            AgentNameInputV1::new(&at_a_space).unwrap().as_str(),
+            "a".repeat(MAX_AGENT_NAME_CHARS - 1)
+        );
     }
 }

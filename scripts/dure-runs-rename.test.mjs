@@ -115,11 +115,10 @@ describe("dure runs rename", () => {
     for (const environment of [{}, PANE]) expect(await asks(environment)).toEqual(named);
   });
 
-  it.each([
-    ["agent_name_named_by_person", "A person named this agent codex-1, and only a person renames it. " +
-      "Nothing was changed. Ask the person to rename it in the app or from their own terminal."],
-    ["agent_name_invalid", "A name is one line of 1 to 60 characters. Nothing was changed."],
-  ])("says why the backend refused a rename (%s)", async (code, message) => {
+  it("says why the backend refused a rename", async () => {
+    const code = "agent_name_named_by_person";
+    const message = "A person named this agent codex-1, and only a person renames it. " +
+      "Nothing was changed. Ask the person to rename it in the app or from their own terminal.";
     const f = fixture({ refuse: code, environment: { DURE_AGENT_ID: "agent-lead" } });
     const refused = await f.run(["rename", "codex-1", "Phone messages"]);
     expect(refused).toMatchObject({ ok: false, error: { code, message } });
@@ -139,10 +138,11 @@ describe("dure runs rename", () => {
     expect((await f.run(["list"])).error.code).toBe("runs_response_invalid");
   });
 
-  it("takes exactly one name", async () => {
+  it("takes exactly one name with words in it", async () => {
     const f = fixture();
-    for (const args of [["rename", "codex-1"], ["rename", "codex-1", "One", "Two"]]) {
+    for (const args of [["rename", "codex-1"], ["rename", "codex-1", "One", "Two"], ["rename", "codex-1", " "]]) {
       expect((await f.run(args)).error.code).toBe("runs_request_invalid");
     }
+    expect(f.sent()).toEqual([]);
   });
 });
