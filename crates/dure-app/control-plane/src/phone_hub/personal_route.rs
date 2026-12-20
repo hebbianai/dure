@@ -10,8 +10,9 @@
 //! names, so a backend that stops in between hands on the same again and
 //! the inbox takes it once. Anyone else's mention for an agent whose turn
 //! runs waits at the home, on disk before the host hears so, until a reading
-//! of the agent's runtime says the turn ended. Background work reads as a
-//! turn that goes on: a Host reports it alike during a turn and after one.
+//! of the agent's runtime says the turn ended. An agent whose turn ended
+//! with background work still running reads as working here, so such a
+//! mention waits for that work too.
 //!
 //! One route runs while this backend hosts. It reads the turns of the
 //! agents something waits for, more rarely while nothing moves, and wakes

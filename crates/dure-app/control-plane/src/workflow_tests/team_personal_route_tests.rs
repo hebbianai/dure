@@ -357,6 +357,39 @@ async fn what_an_older_backend_held_of_the_persons_goes_once_this_one_starts() {
     assert_eq!(mentioned.wakes.requests().len(), 1);
 }
 
+/// A backend hands on what an older one held and stops before it keeps any
+/// of it. The next hands on the same again, and the agent has each once.
+#[tokio::test]
+async fn what_was_held_is_had_once_when_handing_it_on_is_cut_short() {
+    let mentioned = Mentioned::start().await;
+    let (_, first) = mentioned.behind_a_turn(false, "@coordinator one").await;
+    let (_, second) = mentioned.mention("@coordinator two", "c-2").await;
+    mentioned.hold(&second, false).await;
+    let opened = mentioned.opened().await;
+    let agent = AgentRef::new(AGENT).unwrap();
+    let present = [agent.clone()].into_iter().collect();
+    let reading = Reading::Waiting { ran: None };
+    let planned = opened
+        .plan_turn(&mentioned.home(), agent, reading, present)
+        .await
+        .unwrap();
+    let order: Vec<_> = planned.inbox.iter().map(|it| &it.item.delivery).collect();
+    assert_eq!(order, [&first, &second]);
+    hand_only(&mentioned.state, &opened, &planned).await;
+    assert_eq!(mentioned.state_of(&first).await, Some(DeliveryState::Held));
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+
+    let mut route = mentioned.restart().await;
+    mentioned
+        .pass(&mut route, &Turns::new(counted(3, true)))
+        .await;
+    for held in [&first, &second] {
+        assert_eq!(mentioned.state_of(held).await, Some(DeliveryState::Taken));
+        assert_eq!(mentioned.message_of(held).await["kind"], "message");
+    }
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+}
+
 /// A message deleted while its mention waits is not given to the agent:
 /// the home lets go of its copy, and the delivery ends as dropped.
 #[tokio::test]
