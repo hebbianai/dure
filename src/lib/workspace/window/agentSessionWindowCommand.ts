@@ -181,6 +181,8 @@ type CommandPayload = AgentSessionWindowCommand & {
  * nothing. */
 interface AgentSessionWindowCommandRefusal {
 	code?: string;
+	/** The backend's typed reason, such as why a stop kept the source. */
+	reasonCode?: string;
 	submitted?: false;
 }
 
@@ -190,24 +192,41 @@ type ResultPayload =
 			ok: true;
 			result: AgentSessionWindowCommandResult;
 	  }
-	| ({ generation: string; ok: false; error: string } &
-			AgentSessionWindowCommandRefusal);
+	| ({
+			generation: string;
+			ok: false;
+			error: string;
+	  } & AgentSessionWindowCommandRefusal);
 
 class AgentSessionWindowCommandError extends Error {
 	readonly code?: string;
+	readonly reasonCode?: string;
 	readonly submitted?: false;
 	constructor(message: string, refusal: AgentSessionWindowCommandRefusal) {
 		super(message);
 		if (refusal.code !== undefined) this.code = refusal.code;
+		if (refusal.reasonCode !== undefined) this.reasonCode = refusal.reasonCode;
 		if (refusal.submitted === false) this.submitted = false;
 	}
 }
 
+/** What a refused step tells the window that sent it: its code, the
+ * backend's reason (top level once it crossed, under `details` from the
+ * backend), and whether nothing was submitted. */
 function commandRefusal(value: unknown): AgentSessionWindowCommandRefusal {
 	if (!value || typeof value !== "object") return {};
-	const { code, submitted } = value as Record<string, unknown>;
+	const { code, submitted, reasonCode, details } = value as Record<
+		string,
+		unknown
+	>;
+	const reason =
+		reasonCode ??
+		(details && typeof details === "object"
+			? (details as Record<string, unknown>).reasonCode
+			: undefined);
 	return {
 		...(boundedNonEmptyString(code, 256) ? { code } : {}),
+		...(boundedNonEmptyString(reason, 256) ? { reasonCode: reason } : {}),
 		...(submitted === false ? { submitted } : {}),
 	};
 }
@@ -337,7 +356,10 @@ function parseCommand(value: unknown): CommandPayload | undefined {
 			: undefined;
 	}
 	if (isAgentSessionPaneChannelAction(payload.action)) {
-		return agentSessionPaneChannelStepValid({ ...payload, action: payload.action })
+		return agentSessionPaneChannelStepValid({
+			...payload,
+			action: payload.action,
+		})
 			? (payload as unknown as CommandPayload)
 			: undefined;
 	}
@@ -519,11 +541,17 @@ async function requestAgentSessionViewCommand(
 	transport: AgentSessionWindowCommandBackend = backend,
 	now: () => number = Date.now,
 ): Promise<AgentSessionViewCommandResult> {
-	const result = await requestAgentSessionWindowCommand(request, transport, now);
+	const result = await requestAgentSessionWindowCommand(
+		request,
+		transport,
+		now,
+	);
 	const expected =
 		request.action === "set_native_view" ? "view_set" : "chat_handover";
 	if (result.kind !== expected)
-		throw new Error("The view command receipt is invalid; the outcome is uncertain.");
+		throw new Error(
+			"The view command receipt is invalid; the outcome is uncertain.",
+		);
 	return result as AgentSessionViewCommandResult;
 }
 

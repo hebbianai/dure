@@ -163,6 +163,51 @@ it("says a working conversation must finish before it can move", async () => {
 	expect(f.apply).not.toHaveBeenCalled();
 });
 
+it.each([
+	[
+		"its own login",
+		{ details: { reasonCode: "managed_provider_credential_stale" } },
+		() =>
+			t("agents.runtime.sourceKeptLogin", {
+				reason: t("agents.runtime.keptLogin.stale"),
+			}),
+	],
+	[
+		"its own login, from the Agent's large window",
+		{ reasonCode: "codex_app_server_credential_unavailable" },
+		() =>
+			t("agents.runtime.sourceKeptLogin", {
+				reason: t("agents.runtime.keptLogin.signedOut"),
+			}),
+	],
+	[
+		"a stop that found it busy",
+		{ details: { reasonCode: "agent_working" } },
+		() => t("agents.projectMove.sourceBusy"),
+	],
+])(
+	"says why a move kept the conversation where it was: %s (#2662)",
+	async (_case, reason, message) => {
+		f.apply.mockRejectedValueOnce(
+			Object.assign(new Error("agent_runtime_source_retained"), {
+				code: "agent_runtime_source_retained",
+				...reason,
+			}),
+		);
+		await preview();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
+		);
+		expect((await screen.findByRole("alert")).textContent).toBe(message());
+		// Nothing moved, so the dialog starts over instead of offering a repair.
+		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+		expect(
+			screen.getByRole("button", { name: t("common.retry") }),
+		).toBeTruthy();
+		expect(f.apply).toHaveBeenCalledOnce();
+	},
+);
+
 it("refreshes a locally stale preparation without closing the dialog", async () => {
 	f.preview.mockRejectedValueOnce(
 		Object.assign(new Error("client_project_move_preview_stale"), {

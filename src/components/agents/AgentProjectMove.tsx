@@ -15,6 +15,7 @@ import type {
 	AgentProjectMovePort,
 	PreparedAgentProjectMove,
 } from "@/lib/agents/agentProjectMoveTypes";
+import { agentProjectMoveFailure } from "@/lib/agents/agentProjectMoveFailure";
 import { t } from "@/lib/i18n";
 import type { AgentProjectMovePlan } from "@/lib/ipc/dureAgentProjectMove";
 
@@ -65,25 +66,9 @@ export function AgentProjectMove({
 		try {
 			await action();
 		} catch (cause) {
-			setError("failed");
-			const code =
-				cause && typeof cause === "object" && "code" in cause
-					? cause.code
-					: undefined;
-			if (String(code).startsWith("agent_project_move_provider_version_"))
-				setError("versionRequired");
-			if (code === "agent_runtime_source_busy") setError("sourceBusy");
-			if (
-				[
-					"agent_project_move_preview_stale",
-					"agent_runtime_source_busy",
-					"agent_runtime_source_retained",
-				].includes(String(code)) ||
-				(cause &&
-					typeof cause === "object" &&
-					"submitted" in cause &&
-					cause.submitted === false)
-			) {
+			const failure = agentProjectMoveFailure(cause);
+			setError(failure.message);
+			if (failure.startOver) {
 				setPlan(undefined);
 				setAttempted(false);
 				setPrepared(undefined);
@@ -208,15 +193,7 @@ export function AgentProjectMove({
 					)}
 					{error && (
 						<ErrorText>
-							{t(
-								attempted
-									? "agents.projectMove.unconfirmed"
-									: error === "versionRequired"
-										? "agents.projectMove.versionRequired"
-										: error === "sourceBusy"
-											? "agents.projectMove.sourceBusy"
-											: "agents.projectMove.failed",
-							)}
+							{attempted ? t("agents.projectMove.unconfirmed") : error}
 						</ErrorText>
 					)}
 					<DialogActionFooter
