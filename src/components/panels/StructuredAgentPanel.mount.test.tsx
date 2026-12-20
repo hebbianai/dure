@@ -594,6 +594,69 @@ describe("StructuredAgentPanel mount", () => {
 		}
 	});
 
+	it("holds the picks it publishes while its composer sends, its draft moves or it switches (#2718)", () => {
+		mocks.chatHook.mockReturnValue(
+			qaChatSessionView({
+				identity: {
+					agentId: agent.id,
+					backendProfileId: "local",
+					interactionSessionId: "interaction-1",
+				},
+				rows: [],
+			}),
+		);
+		const pane = (selection: AgentRuntimeLaunchSelectionView) => (
+			<StructuredAgentPanel
+				agent={agent}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={selection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>
+		);
+		const view = render(pane(launchSelection));
+		const mirror = agentPaneLaunchSelection(panelProps.api.id);
+		let followed: AgentLaunchSelectionPresentationV1 | null = null;
+		const stop = mirror.watch((presentation) => {
+			followed = presentation;
+		});
+		const moves = useStore.getState().chatDraftMoves;
+		const busy = () =>
+			(followed as AgentLaunchSelectionPresentationV1 | null)?.busy;
+		try {
+			expect(busy()).toBeUndefined();
+			// A Claude Chat takes no pick from its next turn: its composer's
+			// send on its way, such as files uploading, holds them all.
+			const report = mocks.chatProps?.onSubmittingChange as (
+				submitting: boolean,
+			) => void;
+			act(() => report(true));
+			expect(busy()).toBe(true);
+			act(() => report(false));
+			expect(busy()).toBeUndefined();
+			// A move of the draft to another window holds them too.
+			act(() =>
+				useStore.setState({
+					chatDraftMoves: {
+						...moves,
+						[agent.id]: { role: "source" } as unknown as (typeof moves)[string],
+					},
+				}),
+			);
+			expect(busy()).toBe(true);
+			act(() => useStore.setState({ chatDraftMoves: moves }));
+			expect(busy()).toBeUndefined();
+			// So does a switch of its own.
+			view.rerender(pane({ ...launchSelection, switching: true }));
+			expect(busy()).toBe(true);
+		} finally {
+			stop();
+			act(() => useStore.setState({ chatDraftMoves: moves }));
+		}
+	});
+
 	it("keeps its conversation while a large window presents another pane", () => {
 		render(
 			<StructuredAgentPanel

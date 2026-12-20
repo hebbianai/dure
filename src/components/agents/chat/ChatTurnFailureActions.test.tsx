@@ -409,7 +409,8 @@ describe("a failed turn's actions", () => {
 		const launch = agentLaunchSelectionFixture();
 		// The pane's own surface, which owns the launch selection.
 		function PaneSurface({ value }: { value: AgentChatSessionView }) {
-			const launchSelection = useChatLaunchSelectionOwner(value, {
+			const { launchSelection } = useChatLaunchSelectionOwner(value, {
+				agentId: value.draftIdentity.agentId,
 				launch,
 				busy: false,
 			});

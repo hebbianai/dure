@@ -189,11 +189,15 @@ export function StructuredAgentPanel({
 	// window or the Work view shows the conversation, or its status card does:
 	// those follow the pills it publishes, and every pick runs here (#2718).
 	const launchControls = useChatLaunchSelectionOwner(session, {
+		agentId: agent.id,
 		launch: launchSelection,
 		catalogSource: agentProviderCatalogSource(agent, project, accounts),
-		busy: chatInputLocked || launchSelection.switching,
+		busy: chatInputLocked,
 	});
-	useAgentSessionLaunchSelectionPublication(paneId, launchControls);
+	useAgentSessionLaunchSelectionPublication(
+		paneId,
+		launchControls.launchSelection,
+	);
 	const paneDesktopId = useWorkspaceRuntimeDesktopId();
 	const largeView = useAgentLargeViewSource(
 		{
@@ -668,12 +672,8 @@ export function StructuredAgentPanel({
 				transitioning: false,
 				setTransitioning: setProjectMoveBusy,
 				paneStatus,
-				launchSelection: launchControls,
-				composer: {
-					paneApi: panelProps.api,
-					replacing:
-						launchSelection.switching && launchSelection.switchingInPlace !== true,
-				},
+				launchSelection: launchControls.launchSelection,
+				composer: { ...launchControls.composer, paneApi: panelProps.api },
 				history,
 			}}
 		/>

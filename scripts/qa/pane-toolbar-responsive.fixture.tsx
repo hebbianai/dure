@@ -223,7 +223,8 @@ const chatSession: AgentChatSessionView = {
 function ChatPane() {
 	const launch = useLaunch("fixture-chat", "skip_permissions");
 	// The pane owns the pills its composer shows (#2718).
-	const pills = useChatLaunchSelectionOwner(chatSession, {
+	const { launchSelection: pills } = useChatLaunchSelectionOwner(chatSession, {
+		agentId: chatSession.draftIdentity.agentId,
 		launch,
 		catalogSource,
 		busy: false,

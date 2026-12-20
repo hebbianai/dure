@@ -83,7 +83,7 @@ function submissionAuthority(session: AgentChatSessionView): string | null {
 /** The floating glass composer: session-level error banners, a single-line
  * auto-growing textarea, and a control row below it — launch-selection
  * pickers on the left, send/interrupt on the right. Edits the shared IDE draft.
- `launchSelection` is the pills of the Agent's pane, which runs every pick:
+ * `launchSelection` is the pills of the Agent's pane, which runs every pick:
  * its own there, followed in the large window and the Work view (#2718).
  * Without them the composer offers no pickers and no `/model`, or, given
  * `onOpenLaunchPane`, the way to the pane that has them. Attached files are
@@ -96,6 +96,7 @@ export function ChatComposer({
 	disabled,
 	launchSelection,
 	replacing = false,
+	onSubmittingChange,
 	onOpenLaunchPane,
 	shimmer = false,
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
@@ -109,6 +110,10 @@ export function ChatComposer({
 	/** A switch replaces the runtime: only the pane tells one from a pick
 	 * its runtime takes in place, so elsewhere a switch just locks the pills. */
 	replacing?: boolean;
+	/** Given by the pane that owns `launchSelection`, which holds the picks a
+	 * turn holds while a send of this composer is on its way. A composer that
+	 * follows the pane holds every pick until its own send is sent. */
+	onSubmittingChange?: (submitting: boolean) => void;
 	/** Shows the pane that has the pills, offered where none are followed. */
 	onOpenLaunchPane?: () => void;
 	shimmer?: boolean;
@@ -180,6 +185,14 @@ export function ChatComposer({
 	const replacementInFlight = replacing;
 	const submissionInFlight =
 		authority !== null && submittingAuthority === authority;
+	const reportSubmitting = useRef(onSubmittingChange);
+	reportSubmitting.current = onSubmittingChange;
+	useEffect(() => {
+		const report = reportSubmitting.current;
+		if (!submissionInFlight || !report) return;
+		report(true);
+		return () => report(false);
+	}, [submissionInFlight]);
 	// The Host the in-flight send's files are uploading to, by name.
 	const [uploadingTo, setUploadingTo] = useState<{
 		authority: string;
@@ -730,8 +743,11 @@ export function ChatComposer({
 										draftMoving ||
 										switchInFlight ||
 										launchSelection.presentation.busy === true ||
-										// A send on its way holds the picks a turn holds.
-										(submissionInFlight && !launchSelection.presentation.nextTurn)
+										// A send on its way holds the picks a turn holds; the
+										// pane, told of its own composer's send, holds them too.
+										(submissionInFlight &&
+											(!launchSelection.presentation.nextTurn ||
+												!onSubmittingChange))
 									}
 								/>
 							)

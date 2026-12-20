@@ -10,20 +10,24 @@ export function PaneChatComposer({
 	launch,
 	catalogSource,
 	...composer
-}: Omit<ComponentProps<typeof ChatComposer>, "launchSelection" | "replacing"> & {
+}: Omit<
+	ComponentProps<typeof ChatComposer>,
+	"launchSelection" | "replacing" | "onSubmittingChange"
+> & {
 	launch: AgentRuntimeLaunchSelectionView;
 	catalogSource?: ProviderCatalogSource;
 }) {
-	const launchSelection = useChatLaunchSelectionOwner(composer.session, {
+	const owner = useChatLaunchSelectionOwner(composer.session, {
+		agentId: composer.session.draftIdentity.agentId,
 		launch,
 		catalogSource,
-		busy: composer.disabled || launch.switching,
+		busy: composer.disabled,
 	});
 	return (
 		<ChatComposer
 			{...composer}
-			launchSelection={launchSelection}
-			replacing={launch.switching && launch.switchingInPlace !== true}
+			launchSelection={owner.launchSelection}
+			{...owner.composer}
 		/>
 	);
 }

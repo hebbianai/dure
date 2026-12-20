@@ -9,8 +9,17 @@ import {
 	screen,
 } from "@testing-library/react";
 import { type ComponentProps, useSyncExternalStore } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { PaneChatComposer } from "@/test/paneChatComposer";
 import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
@@ -1423,6 +1432,96 @@ describe("ChatComposer launch-selection controls", () => {
 		mocks.launch.loaded = true;
 		mocks.launch.hydrationError = false;
 		mocks.launch.error = null;
+	});
+
+	it("holds the picks a turn holds while its files upload, and every pick where it follows the pane (#2718)", async () => {
+		const { uploadSshFilesToTempDirectory: upload } = await import("@/lib/ipc");
+		const hosts = useStore.getState().sshHosts;
+		useStore.setState({ sshHosts: [{ ...devboxHost }] });
+		onTestFinished(() => {
+			useStore.setState({ sshHosts: hosts });
+		});
+		const base = session("codex");
+		const page = base.page!;
+		const reported = {
+			cursor: { epoch: "timeline-1", sequence: 2 },
+			item: {
+				itemId: "turn-settings",
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				createdAtMs: 2,
+				body: {
+					type: "provider_evidence" as const,
+					namespace: "provider.codex",
+					kind: "turn_settings",
+					value: { phase: "ran", model: "gpt-5.6-sol", effort: "xhigh" },
+				},
+			},
+		};
+		const value = { ...base, page: { ...page, rows: [...page.rows, reported] } };
+		const pill = (label: string) =>
+			screen
+				.getByRole("combobox", { name: t(label) })
+				.hasAttribute("disabled");
+		const sendWithFiles = async () => {
+			let finish!: (paths: string[]) => void;
+			vi.mocked(upload).mockImplementationOnce(
+				() => new Promise<string[]>((resolve) => { finish = resolve; }),
+			);
+			fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+			await screen.findByText("image.png");
+			fireEvent.change(screen.getByRole("textbox"), { target: { value: "look" } });
+			fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+			await screen.findByRole("status");
+			return async () => {
+				await act(async () => {
+					finish(["/tmp/dure-drop-1/image.png"]);
+				});
+				await vi.waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+			};
+		};
+
+		// The pane's own composer: its Codex Chat takes a model or effort from
+		// its next turn, and holds the permissions, which restart it.
+		render(
+			<PaneChatComposer
+				session={value}
+				disabled={false}
+				launch={mocks.launch}
+				attachmentTarget={onDevbox}
+			/>,
+		);
+		expect(pill("agents.chat.permissionLabel")).toBe(false);
+		let sent = await sendWithFiles();
+		expect(pill("agents.chat.effortLabel")).toBe(false);
+		expect(pill("agents.chat.permissionLabel")).toBe(true);
+		await sent();
+		expect(pill("agents.chat.permissionLabel")).toBe(false);
+		cleanup();
+
+		// A composer that follows the pane, which doesn't see its send, holds
+		// every pick until it is sent.
+		function Follower() {
+			const { launchSelection } = useChatLaunchSelectionOwner(value, {
+				agentId: value.draftIdentity.agentId,
+				launch: mocks.launch,
+				busy: false,
+			});
+			return (
+				<ChatComposer
+					session={value}
+					disabled={false}
+					launchSelection={launchSelection}
+					attachmentTarget={onDevbox}
+				/>
+			);
+		}
+		render(<Follower />);
+		sent = await sendWithFiles();
+		expect(pill("agents.chat.effortLabel")).toBe(true);
+		await sent();
+		expect(pill("agents.chat.effortLabel")).toBe(false);
 	});
 
 	it("dismisses a failed launch-selection action without another runtime mutation", () => {

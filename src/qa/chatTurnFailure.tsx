@@ -199,7 +199,8 @@ function ProbeSurface() {
 	);
 	const typography = useChatContentTypography();
 	const session = sessionView(scenario);
-	const pills = useChatLaunchSelectionOwner(session, {
+	const { launchSelection: pills } = useChatLaunchSelectionOwner(session, {
+		agentId: session.draftIdentity.agentId,
 		launch: launchSelection,
 		busy: false,
 	});

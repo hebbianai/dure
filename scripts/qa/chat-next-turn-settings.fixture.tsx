@@ -216,7 +216,11 @@ function useOpenMenu() {
 function Pane() {
 	const launch = useLaunch();
 	// The pane owns the pills its composer shows (#2718).
-	const pills = useChatLaunchSelectionOwner(session, { launch, busy: false });
+	const { launchSelection: pills } = useChatLaunchSelectionOwner(session, {
+		agentId: session.draftIdentity.agentId,
+		launch,
+		busy: false,
+	});
 	useOpenMenu();
 	return (
 		<div

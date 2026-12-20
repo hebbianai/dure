@@ -10,6 +10,7 @@ import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredAgentChatSurface";
+import type { ChatPaneComposerLaunch } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
@@ -72,10 +73,8 @@ export interface StructuredAgentViewRuntime {
 	 * (#2718). None while the source pane offers none. */
 	readonly launchSelection?: AgentLaunchSelectionSurface;
 	/** Composer inputs only the pane owns. */
-	readonly composer?: {
+	readonly composer?: ChatPaneComposerLaunch & {
 		readonly paneApi: IDockviewPanelProps["api"];
-		/** The pane's switch replaces the runtime. */
-		readonly replacing: boolean;
 	};
 }
 
@@ -368,6 +367,7 @@ function StructuredAgentViewContent({
 						attachmentTarget={attachmentTarget}
 						launchSelection={runtime.launchSelection}
 						replacing={runtime.composer?.replacing}
+						onSubmittingChange={runtime.composer?.onSubmittingChange}
 						onReady={onReady}
 						onNewConversation={
 							presentation.newConversation && !locked
