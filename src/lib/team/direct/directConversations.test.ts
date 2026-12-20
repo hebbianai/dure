@@ -292,6 +292,26 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("are no more than a list holds, whatever a server goes on naming", async () => {
+		const named = (from: number, count: number) =>
+			Array.from({ length: count }, (_, at) => ({ conversation: `c${from + at}`, atMs: from + at }));
+		const build = backend("build", named(0, 1_100));
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		for (let page = 1; page < 25; page += 1) await made.more();
+		expect(made.getState().rows).toHaveLength(1_000);
+		expect(made.getState().more).toBe(false);
+		// The newest are still told, and the oldest make room.
+		build.rows = [...build.rows, ...named(1_100, 30)];
+		await build.tell();
+		const { rows } = made.getState();
+		expect(rows).toHaveLength(1_000);
+		expect(rows[0].conversation).toBe("c1129");
+		stop();
+	});
+
 	it("begin with an agent on a server that had none, whose workspace is there at once", async () => {
 		const build = backend("build");
 		const open = build.says;

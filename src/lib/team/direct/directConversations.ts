@@ -27,6 +27,9 @@ import type { TeamRecentConversation } from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
 const PAGE = 50;
+/** The most conversations of one backend the list holds. A server may go on
+ * naming new ones for as long as it is asked. */
+const MOST = 1_000;
 
 /** A backend whose conversations are in the list. */
 export interface DirectSource {
@@ -110,6 +113,8 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 				kind === "agent" && agentId !== undefined ? [{ id: agentId, name: name ?? agentId, principal }] : [],
 			),
 		);
+
+	const hasMore = () => next !== undefined && rows.length < MOST;
 
 	/** Starts again from the backend's status after a while. */
 	const retry = (as: DirectSourceState) => {
@@ -197,7 +202,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 				? rows.filter((row) => row.newest.atMs <= end.atMs && !inPage.has(row.conversation))
 				: [];
 			if (older.length === 0) next = end;
-			rows = [...items, ...older];
+			rows = [...items, ...older].slice(0, MOST);
 			failures = 0;
 			if (rows.length > 0) options.shown(profile);
 			become("ready");
@@ -218,18 +223,18 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		/** Reads the page after the last one, when there is one. */
 		async more() {
 			const mine = run;
-			if (!mine || !next) return;
+			if (!mine || !hasMore()) return;
 			mine.turn = mine.turn.then(async () => {
-				const page = next && (await ask(next));
+				const page = hasMore() && (await ask(next));
 				if (!page) return;
 				const held = new Set(rows.map((row) => row.conversation));
-				rows = [...rows, ...page.items.filter((item) => !held.has(item.conversation))];
+				rows = [...rows, ...page.items.filter((item) => !held.has(item.conversation))].slice(0, MOST);
 				next = page.next;
 				changed();
 			});
 			await mine.turn;
 		},
-		read: () => ({ state, rows, more: state === "ready" && next !== undefined }),
+		read: () => ({ state, rows, more: state === "ready" && hasMore() }),
 		workspace: () => workspace,
 		/** Asks for the workspace now, when there was none: the backend makes it
 		 * with the first conversation. */
