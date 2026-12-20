@@ -3467,6 +3467,17 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     );
     assert!(launcher.requests().is_empty());
     assert!(!stop_calls_path.exists());
+    // The target login is prepared before the switch is admitted, so its
+    // refusal journals nothing: an admitted switch would wait for the login
+    // and then go on by itself (#2662).
+    assert!(
+        state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let applied = agent_runtime_transition_apply::apply(&state, attempt_id, apply_body)
         .await

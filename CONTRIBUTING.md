@@ -763,7 +763,8 @@ principles apply to both human contributors and coding agents.
 - When changing shared code, inspect its real consumers and verify their behavior
   at the affected contracts, including failure cases and supported platforms.
   Keep improvements focused and preserve existing behavior outside the change.
-- Block only a request that would lose or mix up data, allow unauthorized
+- Uncertainty alone is no reason to block a request.
+  Block only a request that would lose or mix up data, allow unauthorized
   access or execution, cause unwanted charges or repeated irreversible
   actions, or exhaust resources other work needs. Recheck the facts before
   refusing and recover automatically when the risk clears. If a reply is

@@ -25,6 +25,7 @@ import type {
 import { LargeViewReturnSourceCoordinator } from "@/lib/workspace/window/largeViewReturnSourceCoordinator";
 import { LargeViewReturnSourceTransaction } from "@/lib/workspace/window/largeViewReturnTransaction";
 import { createPendingChatHandover } from "@/lib/agents/chatHandover";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import {
 	AGENT_TOOLBAR_CONTROLS,
 	agentToolbarControlOffered,
@@ -1631,6 +1632,42 @@ describe("AgentSessionWindowRoot", () => {
 				expect.objectContaining({ command: { kind: "resume_runtime_repair" } }),
 			),
 		);
+	});
+
+	it("gives a Chat Agent's composer the pane's launch pills, run in its source pane (#2718)", async () => {
+		useStore.setState({ agents: [chatTarget] });
+		render(
+			<AgentSessionWindowRoot
+				agentId="agent-1"
+				sourceWindowLabel="win-workspace-2"
+				sourcePaneOwnerId="desktop-2:agent:agent-1"
+			/>,
+		);
+		const pills = () =>
+			(mocks.chatProps as { launchSelection?: AgentLaunchSelectionSurface })
+				.launchSelection;
+		expect(pills()?.presentation.model).toBe("gpt-5.5");
+
+		act(() =>
+			mocks.followLaunchPresentation?.(launchPresentation("gpt-5.5-mini")),
+		);
+		expect(pills()?.presentation.model).toBe("gpt-5.5-mini");
+
+		await act(() =>
+			pills()!.run({ kind: "select", field: "effort", value: "high" }),
+		);
+		expect(mocks.requestAgentSessionLaunchSelection).toHaveBeenCalledWith({
+			action: "launch_selection",
+			step: "run",
+			command: { kind: "select", field: "effort", value: "high" },
+			agentId: "agent-1",
+			sourceWindowLabel: "win-workspace-2",
+			sourcePaneOwnerId: "desktop-2:agent:agent-1",
+		});
+
+		// None while the pane publishes none.
+		act(() => mocks.followLaunchPresentation?.(null));
+		expect(pills()).toBeUndefined();
 	});
 
 	it("follows the Chat pane's locks and offers nothing before it publishes", () => {

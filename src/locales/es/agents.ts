@@ -586,8 +586,6 @@ export const agents: Record<string, string> = {
 	"agents.delegate.taskName": "Nombre de la tarea",
 	"agents.delegate.taskNamePlaceholder": "Ejemplo: revisar los cambios",
 	"agents.delegate.taskNameTooLong": "El nombre de la tarea debe estar en una sola línea y no superar los 512 bytes.",
-	"agents.diff.noLocalPatch": "No hay parche de tarea local; rama ↓{behind}",
-	"agents.diff.patchSummary": "Parche de tarea confirmado: {taskFiles} archivos; WIP local: {wipFiles} archivos; rama ↑{ahead} ↓{behind} — haga clic para ver el diff",
 	"agents.fork.toLabel": "Bifurcar a {label}",
 	"agents.location.chooseAnotherFolder": "Elegir otra carpeta…",
 	"agents.location.chooseFolder": "Elige una carpeta",

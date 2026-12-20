@@ -173,7 +173,7 @@ describe("SpacesViewOptionsMenu", () => {
 		);
 		expect(onChange).toHaveBeenCalledWith({
 			...DEFAULT_SPACES_VIEW_OPTIONS,
-			visibleFields: ["updated", "branch", "machine", "details", "gitStatus"],
+			visibleFields: ["updated", "branch", "machine", "details"],
 		});
 
 		fireEvent.keyDown(
@@ -232,7 +232,7 @@ describe("SpacesViewOptionsMenu", () => {
 		fireEvent.click(branch);
 		expect(onChange).toHaveBeenCalledWith({
 			...DEFAULT_SPACES_VIEW_OPTIONS,
-			visibleFields: ["updated", "details", "gitStatus"],
+			visibleFields: ["updated", "details"],
 		});
 		// Details has rows to show, and Space folds a tier: no hint on either.
 		for (const label of [t("spaces.pane.details"), t("spaces.pane.space")]) {

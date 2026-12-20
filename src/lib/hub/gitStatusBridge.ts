@@ -248,9 +248,9 @@ export interface HubGitStatusDeps {
 	 * agent id — it holds nothing for a terminal pane, nothing for an agent made
 	 * in an existing checkout, and a creation-time snapshot for the rest. And
 	 * `agent_diff_stat` counts against the default branch's merge-base while the
-	 * laptop's own badge counts against the upstream, so taking the counts from
-	 * there would print two different "2 ahead"s on two screens the user reads
-	 * side by side.
+	 * laptop's Source control counts against the upstream, so taking the counts
+	 * from there would print two different "2 ahead"s on two screens the user
+	 * reads side by side.
 	 */
 	readonly status: (worktreePath: string) => Promise<GitStatus>;
 	/** The diffstat for a worktree. */

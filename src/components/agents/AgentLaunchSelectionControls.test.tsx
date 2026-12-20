@@ -5,10 +5,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chooseSelectValue, openSelect } from "@/test/select";
 import {
-	AgentLaunchSelectionControls,
 	AgentLaunchSelectionSurfaceControls,
 	useAgentLaunchSelectionOwner,
 } from "@/components/agents/AgentLaunchSelectionControls";
+import { AgentLaunchSelectionControls } from "@/test/agentLaunchSelectionControls";
 import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
@@ -759,6 +759,32 @@ describe("AgentLaunchSelectionControls", () => {
 		expect(refusal()).not.toBeNull();
 		rerender(<Unlocked launch={{ ...moved, ownerKey: "fixture-runtime-2" }} busy />);
 		expect(refusal()).toBeNull();
+	});
+
+	it("publishes a turn that holds the picks as busy, so the pills that follow lock too (#2718)", () => {
+		const published: AgentLaunchSelectionPresentationV1[] = [];
+		function Owner({ turnRunning, takesNextTurn }: { turnRunning: boolean; takesNextTurn: boolean }) {
+			const surface = useAgentLaunchSelectionOwner({
+				runtime: "chat",
+				provider: "codex",
+				launch: launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" }),
+				catalog: codexModelCatalog,
+				busy: false,
+				turnRunning,
+				turnSettings: takesNextTurn ? { model: "gpt-5.6-sol", effort: "high" } : null,
+			});
+			if (surface) published.push(surface.presentation);
+			return null;
+		}
+		const latest = () => published[published.length - 1];
+		const { rerender } = render(<Owner turnRunning={false} takesNextTurn={false} />);
+		expect(latest()).not.toHaveProperty("busy");
+		// A runtime that restarts for any pick takes none while a turn runs.
+		rerender(<Owner turnRunning takesNextTurn={false} />);
+		expect(latest()?.busy).toBe(true);
+		// One that takes a pick from its next turn takes it during the turn.
+		rerender(<Owner turnRunning takesNextTurn />);
+		expect(latest()).not.toHaveProperty("busy");
 	});
 
 	it("closes every open menu when the owner gets busy, so no pick it would refuse is offered (#2718)", () => {

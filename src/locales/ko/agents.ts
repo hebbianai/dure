@@ -586,8 +586,6 @@ export const agents: Record<string, string> = {
 	"agents.delegate.taskName": "작업 이름",
 	"agents.delegate.taskNamePlaceholder": "예: 변경사항 검토",
 	"agents.delegate.taskNameTooLong": "작업 이름은 한 줄로 512바이트 이하여야 합니다.",
-	"agents.diff.noLocalPatch": "로컬 작업 패치 없음, 브랜치 ↓{behind}",
-	"agents.diff.patchSummary": "커밋된 작업 패치 {taskFiles}개 파일, 로컬 WIP {wipFiles}개 파일, 브랜치 ↑{ahead} ↓{behind} — 클릭해서 diff 보기",
 	"agents.fork.toLabel": "{label}로 포크",
 	"agents.location.chooseAnotherFolder": "다른 폴더 선택…",
 	"agents.location.chooseFolder": "폴더를 고르세요",

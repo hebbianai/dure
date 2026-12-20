@@ -319,21 +319,26 @@ async fn a_move_whose_source_changed_since_its_preview_is_stale_and_stops_nothin
     );
 }
 
-/// A move whose login its launch would refuse is refused before anything is
-/// journaled, and the same plan applies once the login works (#2662). Here the
-/// login file was replaced by a link: the plan's check only resolves the
-/// login, and account preparation refuses a link. Prepared only after
-/// admission, the move stayed admitted, the agent read as moving, and recovery
-/// finished the move by itself once the login worked.
+/// A move whose login its launch would refuse moves nothing until the login
+/// works, and then the same plan applies (#2662). Here the login file was
+/// replaced by a link: the plan's check only resolves the login, and account
+/// preparation refuses a link. A new move is refused before anything is
+/// journaled; prepared only after admission, it stayed admitted, the agent
+/// read as moving, and recovery finished it by itself once the login worked.
+/// A move already admitted, by an older backend or an earlier apply, still
+/// prepares the login when it is driven, and waits for it without a stop.
 #[tokio::test]
-async fn a_move_whose_login_its_launch_refuses_is_refused_before_it_is_admitted() {
-    for (provider, login_file) in [
+async fn a_move_whose_login_its_launch_refuses_moves_nothing_until_it_works() {
+    for ((provider, login_file), admitted) in [
         ("codex", "auth.json"),
         (
             "claude",
             dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE,
         ),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|login| [(login, false), (login, true)])
+    {
         let (root, _destination, state, runtime) = fixture(provider, false, false).await;
         let plan = preview(&state, "structured-unprepared-login")
             .await
@@ -346,6 +351,15 @@ async fn a_move_whose_login_its_launch_refuses_is_refused_before_it_is_admitted(
         fs::write(&elsewhere, "{}").unwrap();
         fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o600)).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &login).unwrap();
+        let intent: dure_app::AgentRuntimeTransitionIntentV1 =
+            serde_json::from_value(plan.clone()).unwrap();
+        if admitted {
+            state
+                .store
+                .admit_agent_runtime_transition(&intent)
+                .await
+                .unwrap();
+        }
 
         let error = apply(&state, plan.clone()).await.unwrap_err();
 
@@ -357,20 +371,24 @@ async fn a_move_whose_login_its_launch_refuses_is_refused_before_it_is_admitted(
         );
         assert_eq!(runtime.stops.load(Ordering::SeqCst), 0, "{provider}");
         assert!(runtime.opens.lock().unwrap().is_empty(), "{provider}");
-        let intent: dure_app::AgentRuntimeTransitionIntentV1 =
-            serde_json::from_value(plan.clone()).unwrap();
-        assert!(
-            state
-                .store
-                .agent_runtime_transition(&intent.operation_id)
-                .await
-                .unwrap()
-                .is_none(),
-            "{provider}: nothing was journaled"
-        );
-        preview(&state, "structured-unprepared-login-again")
+        let journaled = state
+            .store
+            .agent_runtime_transition(&intent.operation_id)
             .await
-            .unwrap();
+            .unwrap()
+            .map(|transition| transition.state);
+        if admitted {
+            assert_eq!(
+                journaled,
+                Some(AgentRuntimeTransitionStateV1::Admitted),
+                "{provider}: the admitted move waits for the login"
+            );
+        } else {
+            assert_eq!(journaled, None, "{provider}: nothing was journaled");
+            preview(&state, "structured-unprepared-login-again")
+                .await
+                .unwrap();
+        }
 
         // The real file is put back, as a person would.
         fs::rename(&elsewhere, &login).unwrap();

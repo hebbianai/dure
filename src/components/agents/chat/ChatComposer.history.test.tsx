@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { ChatComposer } from "@/components/agents/chat/ChatComposer";
+import { PaneChatComposer } from "@/test/paneChatComposer";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import { chatInputLatency } from "@/lib/agents/chat/chatInputLatency";
 import { t } from "@/lib/i18n";
@@ -68,7 +68,7 @@ it("does not revisit 4096 history rows for 20 draft edits or another page with t
 	);
 	const value = session("codex");
 	value.page = { ...value.page!, rows: history.rows };
-	const view = render(<ChatComposer launch={launch} session={value} disabled={false} />);
+	const view = render(<PaneChatComposer launch={launch} session={value} disabled={false} />);
 	const initialReads = history.reads();
 	expect(initialReads).toBeGreaterThan(0);
 	const input = screen.getByRole<HTMLTextAreaElement>("textbox");
@@ -79,7 +79,7 @@ it("does not revisit 4096 history rows for 20 draft edits or another page with t
 	expect(history.reads() - initialReads).toBe(0);
 
 	view.rerender(
-		<ChatComposer
+		<PaneChatComposer
 			launch={launch}
 			session={{
 				...value,
@@ -130,7 +130,7 @@ it("refreshes observed model and catalog when the page changes and clears them o
 		recovery: null,
 		latestFailure: { itemId: "item-3", createdAtMs: 3, reason: "usage_limit", userInput: null },
 	};
-	const view = render(<ChatComposer launch={launch} session={value} disabled={false} />);
+	const view = render(<PaneChatComposer launch={launch} session={value} disabled={false} />);
 	expect(screen.getByText("reported-one")).toBeTruthy();
 	// The transcript says why the turn failed; the composer does not repeat it.
 	expect(screen.queryByText(t("agents.chat.turnFailure.usageLimit"))).toBeNull();
@@ -145,13 +145,13 @@ it("refreshes observed model and catalog when the page changes and clears them o
 			latestFailure: { itemId: "item-6", createdAtMs: 6, reason: "rate_limit" as const, userInput: null },
 		},
 	};
-	view.rerender(<ChatComposer launch={launch} session={next} disabled={false} />);
+	view.rerender(<PaneChatComposer launch={launch} session={next} disabled={false} />);
 	expect(screen.getByText("reported-two")).toBeTruthy();
 	expect(screen.queryByText("reported-one")).toBeNull();
 	expectModelOption("Choice Two", "Choice One");
 
 	view.rerender(
-		<ChatComposer launch={launch} session={{ ...next, page: undefined }} disabled={false} />,
+		<PaneChatComposer launch={launch} session={{ ...next, page: undefined }} disabled={false} />,
 	);
 	expect(screen.queryByText("reported-two")).toBeNull();
 	expect(
@@ -202,13 +202,13 @@ it("keeps a hidden model pill on screen while the latest failure asks for anothe
 		},
 	});
 	const view = render(
-		<ChatComposer launch={launch} session={failed(refusedModelRows(), "provider_error")} disabled={false} />,
+		<PaneChatComposer launch={launch} session={failed(refusedModelRows(), "provider_error")} disabled={false} />,
 	);
 	expect(modelPill()).toBeTruthy();
 	expect(screen.queryByText(t("agents.chat.turnFailure.runtimeOutdated"))).toBeNull();
 
 	view.rerender(
-		<ChatComposer
+		<PaneChatComposer
 			launch={launch}
 			session={failed(facts(1, "reported", "Choice", "usage_limit"), "usage_limit")}
 			disabled={false}
@@ -232,11 +232,11 @@ it("follows a running turn without revisiting unchanged rows", () => {
 		rows: history.rows,
 		latestFailure: { itemId: "item-3", createdAtMs: 3, reason: "provider_error", userInput: null },
 	};
-	const view = render(<ChatComposer launch={launch} session={value} disabled={false} />);
+	const view = render(<PaneChatComposer launch={launch} session={value} disabled={false} />);
 	const initialReads = history.reads();
 	expect(modelPill()).toBeTruthy();
 	view.rerender(
-		<ChatComposer
+		<PaneChatComposer
 			launch={launch}
 			session={{
 				...value,
@@ -246,7 +246,7 @@ it("follows a running turn without revisiting unchanged rows", () => {
 		/>,
 	);
 	expect(modelPill()).toBeNull();
-	view.rerender(<ChatComposer launch={launch} session={value} disabled={false} />);
+	view.rerender(<PaneChatComposer launch={launch} session={value} disabled={false} />);
 	expect(modelPill()).toBeTruthy();
 	expect(history.reads() - initialReads).toBe(0);
 });

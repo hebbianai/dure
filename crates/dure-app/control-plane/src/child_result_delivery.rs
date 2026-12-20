@@ -79,9 +79,7 @@ use crate::agent_conversation_outcome::{
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
-use crate::agent_inbox::{
-    AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds, recipient_unavailable,
-};
+use crate::agent_inbox::{AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::agent_spawn_parents::session_lead;
@@ -769,11 +767,7 @@ async fn deliver_outcome(
         ChildParent::Agent { agent_id, .. } => Some(agent_id.clone()),
         ChildParent::Session(_) => None,
     };
-    let reached = match &child.lead {
-        Some(lead) if changing(state, lead).await => Err(recipient_unavailable()),
-        _ => AgentInbox::of(state, &recipient).await,
-    };
-    let inbox = match reached {
+    let inbox = match AgentInbox::of(state, &recipient).await {
         Ok(Some(inbox)) => inbox,
         // Removed, or a plain shell that exited.
         Ok(None) => {
@@ -838,9 +832,7 @@ async fn deliver_outcome(
     }))
 }
 
-/// Whether the Agent's runtime is changing or closed, by its records alone:
-/// looking it up would wait for that change, such as a removal's cleanup, and
-/// hold up every other lead's results.
+/// Whether the Agent's runtime is changing or closed, by its records alone.
 async fn changing(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
     match read_from(&state.store, agent_id).await {
         Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) => {
@@ -970,8 +962,8 @@ async fn observe_child(
                 result: None,
             }));
         }
-        // Nothing to report: a removed child is nobody's to hear about, and
-        // one between runtimes reports once it settles.
+        // Nothing to report: one that never ran here is nobody's to hear
+        // about, and one between runtimes reports once it settles.
         ChildRuntime::Gone | ChildRuntime::Changing => return Ok(Observation::Unknown),
     };
     let inspection = match held.filter(|held| held.authority == authority) {
@@ -1037,9 +1029,10 @@ async fn observe_chat_child(
         return Ok(reading.observation.clone());
     }
     // A turn its parent doesn't hear of needs no word on background work.
-    let Some(ChatReading { outcome, held, .. }) = read_chat(state, binding, turns_reported).await?
+    let Some(ChatReading { outcome, held, .. }) =
+        read_running_chat(state, binding, turns_reported).await?
     else {
-        // The conversation moved to another runtime; observe it later.
+        // It moved to another runtime or can't be told yet; observe it later.
         return Ok(Observation::Unknown);
     };
     let observation = outcome.map_or(Observation::Working, Observation::Outcome);
@@ -1058,6 +1051,9 @@ struct ChatReading {
     /// turn it finished. The reading isn't kept, since no conversation change
     /// announces when that work ends.
     held: bool,
+    /// The provider reports such work, but couldn't say now whether any holds
+    /// back the turn it finished.
+    unsaid: bool,
 }
 
 /// A chat child's conversation tail and the outcome it reports, or `None`
@@ -1092,14 +1088,19 @@ async fn read_chat(
     let finished_turn = outcome
         .as_ref()
         .is_some_and(|observed| observed.outcome == ChildOutcomeV1::TurnCompleted);
-    let held = hold_turns
-        && finished_turn
-        && state
-            .structured_runtimes
+    let (mut held, mut unsaid) = (false, false);
+    if hold_turns && finished_turn {
+        let runtimes = &state.structured_runtimes;
+        let background_work = runtimes
             .source_background_work(binding, Instant::now() + BACKGROUND_WORK_READ)
             .await
-            .map_err(|_| BackendDispatchError::from("child_result_background_work_unanswered"))?
-            == Some(true);
+            .map_err(|_| BackendDispatchError::from("child_result_background_work_unanswered"))?;
+        held = background_work == Some(true);
+        unsaid = background_work.is_none()
+            && runtimes
+                .resolve(&binding.provider_id)
+                .is_some_and(|runtime| runtime.reports_background_work());
+    }
     if held {
         outcome = None;
     }
@@ -1107,7 +1108,22 @@ async fn read_chat(
         page,
         outcome,
         held,
+        unsaid,
     }))
+}
+
+/// [`read_chat`], for a child that isn't being stopped. It is `None` too while
+/// an operation, such as a restarted backend's attach, may keep the provider
+/// from saying whether work it started holds back the turn it finished.
+async fn read_running_chat(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    hold_turns: bool,
+) -> Result<Option<ChatReading>, BackendDispatchError> {
+    let agent = &binding.agent_id;
+    let busy = state.agent_operations.try_acquire(agent).is_none();
+    let reading = read_chat(state, binding, hold_turns).await?;
+    Ok(reading.filter(|reading| !(busy && reading.unsaid)))
 }
 
 /// Where a launched child stands now, for a parent that asks
@@ -1175,7 +1191,8 @@ async fn read_settlement(
             )
         }
         ChildRuntime::Chat(binding) => {
-            let Some(ChatReading { page, outcome, .. }) = read_chat(state, &binding, true).await?
+            let Some(ChatReading { page, outcome, .. }) =
+                read_running_chat(state, &binding, true).await?
             else {
                 return Ok(working);
             };
