@@ -28,7 +28,7 @@ struct HydratedStop {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredStopPlanTailV1 {
+pub(crate) struct StoredStopPlanTailV1 {
     #[serde(flatten)]
     workspace_plan: AgentDispatchStopWorkspacePlanV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]

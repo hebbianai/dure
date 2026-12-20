@@ -304,6 +304,12 @@ export const agents: Record<string, string> = {
 	"agents.runtime.launchSelectionUnavailable": "起動設定を読み取れませんでした。",
 	"agents.runtime.sourceActive": "現在のセッションはアクティブです。",
 	"agents.runtime.sourceRetained": "設定は変更されていません。現在のセッションを安全に一時停止できませんでした。",
+	"agents.runtime.loginKeptRefused": "ログイン失敗のため未切り替え",
+	"agents.runtime.keptLogin.unavailable": "エージェントが今使っているアカウントを、エージェントが動いている場所で使えません。アカウントのフォルダーがないか、そこに追加されていないアカウントです。フォルダーを元に戻すかアカウントを追加し直してから、もう一度お試しください。",
+	"agents.runtime.keptLogin.stale": "エージェントの起動後に、エージェントが今使っているアカウントが追加し直されたため、エージェントはまだ以前のサインインを使っています。",
+	"agents.runtime.keptLogin.signedOut": "エージェントが今使っているアカウントはサインアウトしています。もう一度サインインしてから、もう一度お試しください。",
+	"agents.runtime.keptLogin.otherFolder": "エージェントは、今のアカウントのものとは別のアカウントフォルダーで動いています。",
+	"agents.runtime.sourceKeptLogin": "{reason}何も変更されておらず、エージェントはそのまま動き続けます。",
 	"agents.runtime.switchingToChat": "Chatに切り替え中…",
 	"agents.runtime.switchToChat": "Chatに切り替える",
 	"agents.runtime.switchToChatFailed": "Chatへの切り替えを確認できませんでした。再試行すると現在のセッション状態に復旧します。",
@@ -700,6 +706,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.confirm": "再開して移動",
 	"agents.projectMove.partial": "プロジェクト一覧の一部のみを表示しています。",
 	"agents.projectMove.failed": "移動を準備できませんでした。",
+	"agents.projectMove.loginRefused": "{reason}何も移動されていません。",
 	"agents.projectMove.sourceBusy":
 		"この会話はまだ作業中です。作業が終わるか停止してから移動してください。",
 	"agents.projectMove.unconfirmed":

@@ -11,6 +11,7 @@ mod file;
 mod flood;
 mod home;
 mod members;
+mod old_stores;
 mod plans;
 mod steps;
 mod store;

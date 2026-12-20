@@ -75,7 +75,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for DeterministicCod
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 }
@@ -345,6 +345,7 @@ async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effe
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();
@@ -524,7 +525,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 }
@@ -1096,6 +1097,7 @@ async fn stop_terminal_for_chat(
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();

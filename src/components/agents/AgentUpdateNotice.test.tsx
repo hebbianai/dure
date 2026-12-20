@@ -24,16 +24,16 @@ import {
 	addAgentUpdate,
 	resetAgentUpdateRunForTest,
 } from "@/lib/agents/agentUpdateRun";
-import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
+import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
 import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import { sentences, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
 import {
-	hmuxSessionSummaryFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 } from "@/test/agentFixtures";
+import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
 
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 	agentUpdateBackend: {
@@ -71,14 +71,7 @@ const initial = useStore.getState();
 
 /** An agent whose restart took: its new Host runs the installed release. */
 function restarted(index: number) {
-	const key = hmuxSessionMetadataKey("workspace-1", `session-${index}`);
-	const sessions = useStore.getState().hmuxSessionMetadata;
-	useStore.setState({
-		hmuxSessionMetadata: {
-			...sessions,
-			[key]: { ...sessions[key]!, health: "current_healthy" },
-		},
-	});
+	seedAgentHostBuild(useStore.getState().agents[index]!, "0.2.150");
 }
 
 function seed(names: readonly string[]) {
@@ -112,18 +105,8 @@ function seed(names: readonly string[]) {
 				isRepo: true,
 			},
 		],
-		hmuxSessionMetadata: Object.fromEntries(
-			agents.map((agent) => [
-				hmuxSessionMetadataKey("workspace-1", agent.sessionId),
-				hmuxSessionSummaryFixture({
-					sessionId: agent.sessionId,
-					workspaceId: "workspace-1",
-					health: "compatible_old_healthy",
-					hostBuildVersion: "0.2.142+f384a6bb3981",
-				}),
-			]),
-		),
 	});
+	for (const agent of agents) seedAgentHostBuild(agent, "0.2.142");
 }
 
 function renderCorner() {
@@ -137,6 +120,7 @@ function renderCorner() {
 
 beforeEach(() => {
 	useStore.setState(initial, true);
+	useAgentHostBuildStore.setState({ backends: {} });
 	useBackendCompatibilityStore.setState({
 		localBackend: null,
 		profiles: localBackendProfile([]),

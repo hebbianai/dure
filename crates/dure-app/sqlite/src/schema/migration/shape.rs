@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use sqlx::{AssertSqlSafe, Row};
+use sqlx::Row;
 
 use super::super::read_pool_metadata;
 use crate::SqliteDomainStore;
@@ -32,13 +32,17 @@ async fn shape(path: &Path) -> Shape {
     .fetch_all(&store.pool)
     .await
     .unwrap();
-    let mut held = BTreeMap::new();
-    for row in &rows {
-        let (kind, table): (String, String) = (row.get("type"), row.get("name"));
-        if kind == "table" {
-            held.insert(table.clone(), table_rows(&store.pool, &table).await);
-        }
-    }
+    let mut connection = store.pool.acquire().await.unwrap();
+    let held = super::old_stores::tables(&mut connection)
+        .await
+        .into_iter()
+        .map(|(name, table)| {
+            let mut rows: Vec<String> = table.rows.iter().map(|row| row.join(", ")).collect();
+            rows.sort();
+            (name, rows)
+        })
+        .collect();
+    drop(connection);
     store.close().await;
     Shape {
         versions: format!(
@@ -57,32 +61,6 @@ async fn shape(path: &Path) -> Shape {
             .collect(),
         rows: held,
     }
-}
-
-/// Each row of `table` as one line of its values, as SQLite quotes them.
-async fn table_rows(pool: &sqlx::SqlitePool, table: &str) -> Vec<String> {
-    let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
-    let columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden = 0")
-            .bind(table)
-            .fetch_all(pool)
-            .await
-            .unwrap();
-    let values: Vec<String> = columns
-        .iter()
-        .map(|column| format!("quote({})", quoted(column)))
-        .collect();
-    // The names come from the store's own schema, each quoted as a name.
-    let mut rows: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
-        "SELECT {} FROM {}",
-        values.join(" || ', ' || "),
-        quoted(table)
-    )))
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    rows.sort();
-    rows
 }
 
 /// The SQL as SQLite reads it, one token after another. What changes

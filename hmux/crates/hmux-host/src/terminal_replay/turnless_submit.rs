@@ -47,8 +47,9 @@
 //! dialog it still reported open (`SubmittedInput::UncountedInDialog`): had
 //! the dialog closed already, the arrow may have recalled a prompt, but they
 //! answered the next dialog a program shows under the same name, with
-//! nothing reported in between (#2705). Text the Host counted, and a prompt
-//! typed at the program's prompt since, wait for their own report.
+//! nothing reported in between (#2705). Text the Host counted waits for its
+//! own report. An Enter at the program's prompt once it left the dialog
+//! answers none either: it starts its own look at that prompt, as below.
 //!
 //! Once the provider's turn ended beside background work it left, the
 //! program says it works, for that work, until it ends: no busy report tells
@@ -161,6 +162,21 @@ impl TerminalReplay {
             .unacknowledged_submit()
             .is_some()
         {
+            // An Enter at the prompt once the program left the dialog an
+            // answer went into is noted as its own: a turn the answer began
+            // is reported before the look at the empty prompt from this Enter
+            // can end (`REPORT_DELAY`), and its report acknowledges both.
+            let left_the_dialog = matches!(
+                self.submit_note,
+                Some(SubmitNote {
+                    standing: Standing::InDialog { left_at: Some(_) },
+                    ..
+                })
+            ) && !self.program_reports_blocked();
+            if left_the_dialog {
+                self.submit_note = self.submit_note_from_here(pressed_at, write, now);
+                return;
+            }
             match &mut self.submit_note {
                 Some(SubmitNote {
                     standing:
@@ -190,14 +206,31 @@ impl TerminalReplay {
             }
             return;
         }
+        self.submit_note = if answers_dialog && !self.program_rests() {
+            Some(SubmitNote {
+                busy_reports: self.program_status.busy_reports(),
+                at: now,
+                standing: Standing::InDialog { left_at: None },
+            })
+        } else {
+            self.submit_note_from_here(pressed_at, write, now)
+        };
+    }
+
+    /// The note of an Enter that answers no dialog, from where the program
+    /// stands at `now`, if anything but a provider report may end its wait.
+    fn submit_note_from_here(
+        &self,
+        pressed_at: Option<PromptFrame>,
+        write: Option<SubmitWrite>,
+        now: Instant,
+    ) -> Option<SubmitNote> {
         let brief = write == Some(SubmitWrite::Brief);
         let standing = if self.program_rests() {
             Some(Standing::Rested {
                 pressed_at,
                 brief_at: brief.then_some(now),
             })
-        } else if answers_dialog {
-            Some(Standing::InDialog { left_at: None })
         } else if brief {
             Some(Standing::BeforeItsPrompt(UnreadBrief::noted(now)))
         } else if self.rests_beside_its_work() {
@@ -210,11 +243,11 @@ impl TerminalReplay {
         } else {
             None
         };
-        self.submit_note = standing.map(|standing| SubmitNote {
+        standing.map(|standing| SubmitNote {
             busy_reports: self.program_status.busy_reports(),
             at: now,
             standing,
-        });
+        })
     }
 
     /// The program reports it left the dialog it showed, at `now`: an

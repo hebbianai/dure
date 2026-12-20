@@ -33,6 +33,11 @@ import { t } from "@/lib/i18n";
 import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import type { AgentSessionChatPaneResult } from "./agentSessionWindowChatPane";
+import {
+	AgentSessionWindowCommandError,
+	type AgentSessionWindowCommandRefusal,
+	agentSessionWindowCommandRefusal,
+} from "./agentSessionWindowCommandRefusal";
 import type { AgentSessionLaunchSelectionResult } from "./agentSessionWindowLaunchSelection";
 import {
 	type AgentSessionPaneChannelStep,
@@ -175,15 +180,6 @@ type CommandPayload = AgentSessionWindowCommand & {
 	expiresAtMs: number;
 };
 
-/** The typed part of a source-window refusal. A refusal keeps its code across
- * the bridge, so the requesting surface decides from it exactly as the source
- * pane's own surface does. `submitted: false` says the refused step started
- * nothing. */
-interface AgentSessionWindowCommandRefusal {
-	code?: string;
-	submitted?: false;
-}
-
 type ResultPayload =
 	| {
 			generation: string;
@@ -192,25 +188,6 @@ type ResultPayload =
 	  }
 	| ({ generation: string; ok: false; error: string } &
 			AgentSessionWindowCommandRefusal);
-
-class AgentSessionWindowCommandError extends Error {
-	readonly code?: string;
-	readonly submitted?: false;
-	constructor(message: string, refusal: AgentSessionWindowCommandRefusal) {
-		super(message);
-		if (refusal.code !== undefined) this.code = refusal.code;
-		if (refusal.submitted === false) this.submitted = false;
-	}
-}
-
-function commandRefusal(value: unknown): AgentSessionWindowCommandRefusal {
-	if (!value || typeof value !== "object") return {};
-	const { code, submitted } = value as Record<string, unknown>;
-	return {
-		...(boundedNonEmptyString(code, 256) ? { code } : {}),
-		...(submitted === false ? { submitted } : {}),
-	};
-}
 
 export interface AgentSessionWindowCommandBackend {
 	currentWindowLabel(): string;
@@ -416,7 +393,7 @@ function parseResult(value: unknown): ResultPayload | undefined {
 		error: boundedNonEmptyString(payload.error, 4_096)
 			? payload.error
 			: "source window command failed",
-		...commandRefusal(payload),
+		...agentSessionWindowCommandRefusal(payload),
 	};
 }
 
@@ -859,7 +836,7 @@ export function subscribeAgentSessionWindowCommands(
 							generation: payload.generation,
 							ok: false,
 							error: String(error),
-							...commandRefusal(error),
+							...agentSessionWindowCommandRefusal(error),
 						}),
 				)
 				.catch(() => {});

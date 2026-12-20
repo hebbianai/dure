@@ -1,4 +1,5 @@
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
+import { keptLoginCause, keptLoginMessage } from "@/lib/agents/ownLoginCause";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
 	type AgentProjectMovePlan,
@@ -96,14 +97,18 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 		readonly requestError: DureBackendRequestError,
 		readonly expectedSourceRevision?: number,
 	) {
-		super(
-			t(
-				requestError.code === "agent_runtime_source_retained"
-					? "agents.runtime.sourceRetained"
-					: "agents.runtime.sourceActive",
-			),
-		);
+		super(sourceActiveMessage(requestError));
 		this.name = "DureAgentRuntimeSourceActiveError";
+	}
+
+	/** Why the stop kept the session, when it was the session's own login
+	 * (#2662). Neither waiting nor a stop that discards helps: that stop
+	 * needs the same login. */
+	get loginFailure(): string | undefined {
+		return keptLoginCause(
+			this.requestError.code,
+			this.requestError.details?.reasonCode,
+		);
 	}
 
 	/** The session was busy: refused before admission, or kept by a stop
@@ -115,6 +120,21 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 			this.requestError.details?.reasonCode,
 		);
 	}
+}
+
+/** A kept source names its own failed login, the one cause a person can see
+ * and fix there (#2662); any other kept source can't say more. */
+function sourceActiveMessage(requestError: DureBackendRequestError): string {
+	const login = keptLoginMessage(
+		requestError.code,
+		requestError.details?.reasonCode,
+	);
+	if (login) return login;
+	return t(
+		requestError.code === "agent_runtime_source_retained"
+			? "agents.runtime.sourceRetained"
+			: "agents.runtime.sourceActive",
+	);
 }
 
 const PROVIDER_PERMISSION_MODES: readonly string[] = [
@@ -146,11 +166,18 @@ function displayableDetail(value: unknown): string | undefined {
 export interface DureAgentRuntimeTransitionFailureV1 {
 	readonly code?: string;
 	readonly reason?: string;
+	/** The whole failure in words, when the answer says why and what helps:
+	 * a session kept on its own failed login (#2662). Shown instead of the
+	 * code, the reason and the advice to retry, which can't help there. */
+	readonly sentence?: string;
 }
 
 export function agentRuntimeTransitionFailure(
 	error: unknown,
 ): DureAgentRuntimeTransitionFailureV1 {
+	if (error instanceof DureAgentRuntimeSourceActiveError && error.loginFailure) {
+		return { sentence: error.message };
+	}
 	const refusal =
 		error instanceof DureAgentRuntimeSourceActiveError
 			? error.requestError

@@ -1,10 +1,67 @@
 use dure_app::AgentCheckpointBindingAuthorityV1;
 use hmux_client::{
-    LocalSessionCatalog, ManagedStopConversationFence, ManagedStopProviderNotGone,
-    ManagedStopQuiescenceFence, ManagedStopRequest,
+    LocalSessionCatalog, ManagedStopConversationFence, ManagedStopOutcome,
+    ManagedStopProviderNotGone, ManagedStopQuiescenceFence, ManagedStopRequest,
 };
 
-use super::{ExactStopFailure, ServiceState, stop_managed_request};
+use super::{ExactStopFailure, ServiceState, SourceStopFailure, stop_managed_request};
+
+/// A crash can leave a stop checkpointed before retirement is final.
+/// Only that stop may finish the retirement. Its idle reading may already
+/// be gone, so recover its identity from the permanent ledger.
+pub(super) async fn retired(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<bool, SourceStopFailure> {
+    use hmux_client::recovery_journal::managed_create_ledger::{
+        ManagedSessionRetirementObservation as Retirement, retiring_stop_receipt,
+    };
+
+    let root = state.hmux_identity.discovery_root.clone();
+    let runtime = state.hmux_identity.runtime_executable_path.clone();
+    let authority = authority.clone();
+    let unknown = || SourceStopFailure::Failed("agent_runtime_stop_outcome_unknown".into());
+    tokio::task::spawn_blocking(move || {
+        let session = &authority.binding.session_id;
+        let workspace = &authority.runtime_workspace_id;
+        let retirement = LocalSessionCatalog::new(&root)
+            .read_managed_session_retirement(session, workspace)
+            .map_err(|_| unknown())?;
+        let (receipt, finalized) = match retirement {
+            Retirement::NoLedger => return Ok(false),
+            Retirement::Finalized { receipt } => (*receipt, true),
+            Retirement::NotFinalized => {
+                let Some(owner) =
+                    retiring_stop_receipt(&root, workspace, session).map_err(|_| unknown())?
+                else {
+                    return Ok(false);
+                };
+                (owner, false)
+            }
+        };
+        if receipt.session_id() != session
+            || receipt.workspace_id() != workspace
+            || receipt.runner_principal() != authority.runner_principal
+            || receipt.runner_instance() != authority.runner_instance
+            || Some(receipt.channel_epoch()) != authority.channel_epoch.parse().ok()
+            || receipt.host_instance_id() != authority.host_instance_id
+            || receipt.terminal_epoch() != authority.terminal_epoch
+        {
+            return Err(SourceStopFailure::SourceRetained(None));
+        }
+        if !finalized {
+            let request = exact_request(&authority, None, receipt.stop_id().to_owned(), None)?;
+            hmux_client::ManagedSessionStopper::new(runtime, &root)
+                .with_discovery_root(&root)
+                .reconcile_stop(&request)
+                .map_err(|_| unknown())?
+                .ok_or_else(unknown)?;
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|_| unknown())?
+}
 
 /// Replacement pins its conversation; explicit close pins only the generation.
 pub(super) async fn stop_exact(
@@ -14,7 +71,7 @@ pub(super) async fn stop_exact(
     workspace: &std::path::Path,
     stop_id: String,
     quiescence: Option<ManagedStopQuiescenceFence>,
-) -> Result<(), ExactStopFailure> {
+) -> Result<ManagedStopOutcome, ExactStopFailure> {
     let request = exact_request(authority, conversation, stop_id, quiescence)?;
     stop_managed_request(state, workspace, request).await
 }
@@ -42,7 +99,9 @@ pub(super) async fn stop_unreachable(
             )))
         })
         .map_err(|reason| ExactStopFailure::Unreachable(reason.to_string()))?;
-    stop_managed_request(state, workspace, request).await
+    stop_managed_request(state, workspace, request)
+        .await
+        .map(|_| ())
 }
 
 fn exact_request(

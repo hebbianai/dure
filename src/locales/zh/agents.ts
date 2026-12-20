@@ -304,6 +304,12 @@ export const agents: Record<string, string> = {
 	"agents.runtime.launchSelectionUnavailable": "无法读取启动设置。",
 	"agents.runtime.sourceActive": "当前会话处于活动状态。",
 	"agents.runtime.sourceRetained": "设置未更改。无法安全暂停当前会话。",
+	"agents.runtime.loginKeptRefused": "登录失败，未切换",
+	"agents.runtime.keptLogin.unavailable": "代理当前使用的账户在代理运行的位置无法使用：账户文件夹不存在，或该账户未添加到那里。请放回该文件夹或重新添加该账户，然后重试。",
+	"agents.runtime.keptLogin.stale": "代理启动后，代理当前使用的账户被重新添加了，而代理仍在使用旧的登录。",
+	"agents.runtime.keptLogin.signedOut": "代理当前使用的账户已退出登录。请重新登录，然后重试。",
+	"agents.runtime.keptLogin.otherFolder": "代理运行时使用的账户文件夹不是其当前账户的文件夹。",
+	"agents.runtime.sourceKeptLogin": "{reason}未做任何更改，代理会照原样继续运行。",
 	"agents.runtime.switchingToChat": "正在切换到 Chat…",
 	"agents.runtime.switchToChat": "切换到 Chat",
 	"agents.runtime.switchToChatFailed": "无法确认已切换到 Chat。请重试以恢复当前会话状态。",
@@ -700,6 +706,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.confirm": "重启并移动",
 	"agents.projectMove.partial": "仅显示部分项目列表。",
 	"agents.projectMove.failed": "无法准备移动。",
+	"agents.projectMove.loginRefused": "{reason}未移动任何内容。",
 	"agents.projectMove.sourceBusy":
 		"此对话仍在工作中。请在其完成或停止后再移动。",
 	"agents.projectMove.unconfirmed":

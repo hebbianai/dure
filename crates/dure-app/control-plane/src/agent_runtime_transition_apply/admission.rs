@@ -201,6 +201,7 @@ pub(super) async fn load_or_admit_with_activation(
         provider_conversation_ref,
         pending_scheduled_prompts,
         in_place,
+        stopped_turn,
     ) = loop {
         let source_projection = match observed.into_explicit_successor_source() {
             Ok(source) => source,
@@ -293,6 +294,8 @@ pub(super) async fn load_or_admit_with_activation(
             && activation.may_end_scheduled_prompts()
             && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli;
         let mut pending_scheduled_prompts = None;
+        // Why the source's turn stopped, where it settled on a failure.
+        let mut stopped_turn = None;
         let (source_authority, provider_conversation_ref, in_place) = match source_authority {
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
                 let inspected = inspect_native_source(state, &source, &authority).await;
@@ -323,6 +326,7 @@ pub(super) async fn load_or_admit_with_activation(
                 let (authority, provider_conversation_ref) =
                     converge_native_provider_conversation(state, &source, authority, &inspection)
                         .await?;
+                stopped_turn = inspection.settled_turn_failure();
                 if provider_conversation_ref.as_option().is_none()
                     && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
                 {
@@ -457,6 +461,7 @@ pub(super) async fn load_or_admit_with_activation(
             provider_conversation_ref,
             pending_scheduled_prompts,
             in_place,
+            stopped_turn,
         );
     };
     // Hibernation can only wake the conversation it retained. A source that
@@ -507,8 +512,10 @@ pub(super) async fn load_or_admit_with_activation(
         target_launch_selection,
         workspace_move: None,
         pending_scheduled_prompts,
+        continues_turn_stopped_by: None,
         requested_at_ms,
-    };
+    }
+    .continuing_turn_stopped_by(stopped_turn);
     if in_place {
         return commit_in_place(state, &intent).await;
     }

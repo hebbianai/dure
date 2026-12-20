@@ -191,6 +191,7 @@ pub(super) async fn replace_before_upgrade(
             workspace_move: None,
             requested_at_ms: now_ms().unwrap(),
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
         })
         .await
         .unwrap();

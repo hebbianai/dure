@@ -233,22 +233,33 @@ async fn confirm_login(
             .map(Path::new)
             != Some(expected)
     }) {
-        return Err(error(
-            ErrorKind::CredentialStale,
-            "codex_app_server_credential_stale",
-        ));
+        return Err(runs_on_another_home());
     }
     let account = client
         .request("account/read", serde_json::json!({ "refreshToken": false }))
         .await
         .map_err(failed_at("account/read"))?;
     if !dure_provider_adapter::codex_account_confirmed(&account) {
-        return Err(error(
-            ErrorKind::CredentialUnavailable,
-            "codex_app_server_credential_unavailable",
-        ));
+        return Err(signed_out());
     }
     Ok(())
+}
+
+/// Codex runs on another home than the account's folder. Its code is one of
+/// the clients' login failures (`cli/lib/contracts/agent-login-failures.mjs`).
+pub(crate) fn runs_on_another_home() -> Error {
+    error(
+        ErrorKind::CredentialStale,
+        "codex_app_server_credential_stale",
+    )
+}
+
+/// Codex says nobody is signed in to the account; a login failure too.
+pub(crate) fn signed_out() -> Error {
+    error(
+        ErrorKind::CredentialUnavailable,
+        "codex_app_server_credential_unavailable",
+    )
 }
 
 /// An attach whose app-server sent more before its replies than it holds

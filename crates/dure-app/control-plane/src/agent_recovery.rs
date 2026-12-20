@@ -52,19 +52,26 @@ use crate::{ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_t
 /// person's names for the accounts and the provider's for the organizations,
 /// each on one quoted line, so it never carries other provider output.
 fn native_continuation(cause: Option<AccountRecoveryCauseV1>, moved: &AccountMoveV1) -> String {
-    let stopped = match cause {
+    format!(
+        "{} Dure moved this conversation from {} to {}; continue where you left off. \
+        {NATIVE_MOVE_ENDED}",
+        turn_stopped_by(cause),
+        moved.from,
+        moved.to
+    )
+}
+
+/// What stopped the previous turn, as the prompt that continues it after a
+/// move to another account says it.
+pub(crate) const fn turn_stopped_by(cause: Option<AccountRecoveryCauseV1>) -> &'static str {
+    match cause {
         Some(AccountRecoveryCauseV1::SignedOut) => {
             "Your previous turn stopped because this account's sign-in expired."
         }
         Some(AccountRecoveryCauseV1::Limit) | None => {
             "Your previous turn stopped at a usage limit."
         }
-    };
-    format!(
-        "{stopped} Dure moved this conversation from {} to {}; continue where you left off. \
-        {NATIVE_MOVE_ENDED}",
-        moved.from, moved.to
-    )
+    }
 }
 
 /// The two sides of an account move, as a person reads them.

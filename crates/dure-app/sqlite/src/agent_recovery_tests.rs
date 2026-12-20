@@ -143,6 +143,7 @@ async fn admit_switch(
         workspace_move: None,
         requested_at_ms: 310,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     };
     store.admit_agent_runtime_transition(&plan).await.unwrap();
     plan
@@ -1072,6 +1073,7 @@ mod native {
                 workspace_move: None,
                 requested_at_ms: 250,
                 pending_scheduled_prompts: None,
+                continues_turn_stopped_by: None,
             })
             .await
             .unwrap();

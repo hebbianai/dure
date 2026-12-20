@@ -245,8 +245,11 @@ retrying that command; do not repeat the name-based command with a new key.
 The backend protects busy turns and unsubmitted input. A switch does not resend
 failed work or enable automatic switching. When the Agent stopped on a failure, for
 example at a usage limit, the preview and the result say so and print the `dure send`
-that continues its work after the switch (`accountSwitch.lastTurnFailure`: `reason` and
-`continueWith`); the Agent stays idle until you send it. Codex in a terminal reports
+that continues its work (`accountSwitch.lastTurnFailure`: `reason` and `continueWith`).
+A Terminal Agent whose account's limit or sign-in stopped its turn is told by its new
+session's first prompt to continue, and the result says so (`continued: true`); send
+the command only if it does not go on. Any other Agent stays idle until you send it.
+Codex in a terminal reports
 only a stop at its sign-in, so after any other failure read it with `dure read`. A busy refusal is `refused`: nothing
 changed, and `error.reasonCode` says why (`agent_working`, `agent_background_work`,
 `agent_attention_required`, `controller_input_pending`). For Claude,
@@ -462,7 +465,8 @@ shell, and `[dure send · unregistered]` anywhere else. AGENT is the name the ap
 Agent list shows; for an Agent the list does not have, it is the name of the Run
 that started it, when this computer's backend has one. It cannot be turned off;
 `--from NAME` only adds a self-chosen ` · label NAME` inside it. A `--track` message
-carries the header as its title and keeps its body exact. A provider command
+carries the header as its title and keeps its body exact; to an agent on a remote
+backend, its body ends with the send that answers the sender. A provider command
 such as `/compact`, input whose first word is `/name`, is sent exactly as
 written, without the header, and refuses `--from`. Terminal and chat input stay within 64 KiB including the
 header.

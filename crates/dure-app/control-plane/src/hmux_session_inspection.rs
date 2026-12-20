@@ -76,6 +76,8 @@ pub(crate) struct HmuxSessionInspection {
     pub(crate) runner_instance: String,
     pub(crate) channel_epoch: String,
     pub(crate) host_instance_id: String,
+    #[serde(default)]
+    pub(crate) host_build_version: String,
     pub(crate) terminal_epoch: String,
     #[serde(default)]
     pub(crate) output_seq: String,

@@ -303,6 +303,12 @@ export const agents: Record<string, string> = {
 	"agents.runtime.launchSelectionUnavailable": "실행 설정을 읽지 못했습니다.",
 	"agents.runtime.sourceActive": "현재 세션이 활성 상태입니다.",
 	"agents.runtime.sourceRetained": "설정을 변경하지 않았습니다. 현재 세션을 안전하게 일시 중지할 수 없었습니다.",
+	"agents.runtime.loginKeptRefused": "전환 안 됨: 로그인 실패",
+	"agents.runtime.keptLogin.unavailable": "에이전트가 지금 쓰는 계정을 실행되는 곳에서 쓸 수 없습니다. 계정 폴더가 없거나, 그곳에 추가되지 않은 계정입니다. 폴더를 되돌려 놓거나 계정을 다시 추가한 뒤 다시 시도하세요.",
+	"agents.runtime.keptLogin.stale": "에이전트가 시작된 뒤 에이전트가 지금 쓰는 계정이 다시 추가되어, 에이전트는 아직 예전 로그인을 쓰고 있습니다.",
+	"agents.runtime.keptLogin.signedOut": "에이전트가 지금 쓰는 계정이 로그아웃되어 있습니다. 다시 로그인한 뒤 다시 시도하세요.",
+	"agents.runtime.keptLogin.otherFolder": "에이전트가 지금 계정의 폴더가 아닌 다른 계정 폴더로 실행되고 있습니다.",
+	"agents.runtime.sourceKeptLogin": "{reason} 아무것도 바뀌지 않았고, 에이전트는 그대로 계속 실행됩니다.",
 	"agents.runtime.switchingToChat": "Chat으로 전환하는 중…",
 	"agents.runtime.switchToChat": "Chat으로 전환",
 	"agents.runtime.switchToChatFailed": "Chat 전환 상태를 확인하지 못했습니다. 재시도하면 현재 세션 상태로 복구됩니다.",
@@ -699,6 +705,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.confirm": "다시 시작하고 이동",
 	"agents.projectMove.partial": "프로젝트 목록의 일부만 표시됩니다.",
 	"agents.projectMove.failed": "이동을 준비할 수 없습니다.",
+	"agents.projectMove.loginRefused": "{reason} 아무것도 이동되지 않았습니다.",
 	"agents.projectMove.sourceBusy":
 		"이 대화는 아직 작업 중입니다. 작업이 끝나거나 멈춘 뒤에 옮기세요.",
 	"agents.projectMove.unconfirmed":

@@ -364,11 +364,6 @@ impl ConnectionOptions {
         self
     }
 
-    #[cfg(feature = "terminal-state-stream")]
-    pub(crate) fn requests_terminal_viewport_projection(&self) -> bool {
-        self.terminal_viewport_projection
-    }
-
     /// Selects the Host-owned typed agent runtime projection on a structured
     /// connection. Relay adapters call this only when their outer peer asked
     /// for the same capability, so `HelloAck` cannot over-grant it.

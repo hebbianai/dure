@@ -143,6 +143,7 @@ fn intent(operation: &str, idempotency_key: &str) -> AgentRuntimeTransitionInten
         workspace_move: None,
         requested_at_ms: 110,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     }
 }
 
@@ -198,6 +199,36 @@ fn advance(
         advance,
         advanced_at_ms,
     }
+}
+
+/// A stored switch that tells its target to continue opens whatever later
+/// becomes of the policy that recorded it: the read checks only its shape
+/// (#2790). `provider_error` stands for a reason the policy may one day not
+/// count.
+#[tokio::test]
+async fn a_stored_continued_turn_opens_whatever_its_reason() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&temp_dir)).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let mut plan = intent("transition-continued", "switch-agent-1-to-another-account");
+    plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+    plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "account-home".into(),
+        credential_generation: Some("home-generation".into()),
+    };
+    plan.continues_turn_stopped_by = Some(dure_app::AgentTurnFailureReasonV1::ProviderError);
+    let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
+    assert_eq!(admitted.intent, plan);
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(admitted)
+    );
 }
 
 #[tokio::test]

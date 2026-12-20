@@ -303,6 +303,12 @@ export const agents: Record<string, string> = {
 	"agents.runtime.launchSelectionUnavailable": "Impossible de lire les réglages de lancement.",
 	"agents.runtime.sourceActive": "La session actuelle est active.",
 	"agents.runtime.sourceRetained": "Les paramètres restent inchangés. La session actuelle n’a pas pu être suspendue en toute sécurité.",
+	"agents.runtime.loginKeptRefused": "Inchangé : échec de connexion",
+	"agents.runtime.keptLogin.unavailable": "Le compte actuel de l’agent est inutilisable là où l’agent s’exécute : son dossier est introuvable, ou le compte n’y a pas été ajouté. Remettez le dossier en place ou ajoutez à nouveau le compte, puis réessayez.",
+	"agents.runtime.keptLogin.stale": "Le compte actuel de l’agent a été ajouté à nouveau depuis le démarrage de l’agent, qui utilise encore son ancienne connexion.",
+	"agents.runtime.keptLogin.signedOut": "Le compte actuel de l’agent est déconnecté. Reconnectez-vous à ce compte, puis réessayez.",
+	"agents.runtime.keptLogin.otherFolder": "L’agent s’exécute avec un autre dossier de compte que celui de son compte actuel.",
+	"agents.runtime.sourceKeptLogin": "{reason} Rien n’a été modifié et l’agent continue de s’exécuter comme avant.",
 	"agents.runtime.switchingToChat": "Passage au Chat…",
 	"agents.runtime.switchToChat": "Passer au Chat",
 	"agents.runtime.switchToChatFailed": "Impossible de confirmer le passage au Chat. Réessayez pour récupérer l’état actuel de la session.",
@@ -699,6 +705,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.confirm": "Redémarrer et déplacer",
 	"agents.projectMove.partial": "La liste des projets est partielle.",
 	"agents.projectMove.failed": "Le déplacement n’a pas pu être préparé.",
+	"agents.projectMove.loginRefused": "{reason} Rien n’a été déplacé.",
 	"agents.projectMove.sourceBusy":
 		"Cette conversation est encore en cours. Déplacez-la une fois terminée ou arrêtée.",
 	"agents.projectMove.unconfirmed":

@@ -4,6 +4,10 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { exactKeys, record } from "./contracts/wire-validation.mjs";
+import {
+  MAX_SESSIONS_LIST_ITEMS,
+  parseSessionsListResult,
+} from "./contracts/sessions-list.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
 import { findAgentPane, parseClientPresentation } from "./client-presentation-state.mjs";
 import { folderQuestionNotices } from "./run-startup-gate.mjs";
@@ -32,7 +36,7 @@ export { SESSION_QUERY_SCHEMA_VERSION } from "./session-runtime-projection.mjs";
 export const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
 const MAX_SESSION_QUERY_DEADLINE_MS = 10_000;
 const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
-const MAX_SESSION_QUERY_ITEMS = 128;
+const MAX_SESSION_QUERY_ITEMS = MAX_SESSIONS_LIST_ITEMS;
 export const MAX_SESSION_QUERY_OUTPUT_BYTES = 1024 * 1024;
 const MAX_HMUX_SESSION_CATALOG_BYTES = 960 * 1024;
 const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
@@ -452,40 +456,7 @@ function applyProbeReceipt(session, receipt) {
 }
 
 function parseBackendPayload(result, action) {
-  if (action === "list") {
-    const allowed = new Set([
-      "schemaVersion",
-      "complete",
-      "sessions",
-      "truncation",
-    ]);
-    if (
-      !record(result) ||
-      Object.keys(result).some((key) => !allowed.has(key)) ||
-      result.schemaVersion !== SESSION_QUERY_SCHEMA_VERSION ||
-      result.complete !== true ||
-      !Array.isArray(result.sessions) ||
-      result.sessions.length > MAX_SESSION_QUERY_ITEMS
-    ) {
-      return { error: "dure_session_backend_payload_invalid" };
-    }
-    if (result.truncation === undefined) {
-      return { sessions: result.sessions, omittedCount: 0 };
-    }
-    if (
-      !record(result.truncation) ||
-      !exactKeys(result.truncation, new Set(["items", "omittedCount"])) ||
-      result.truncation.items !== true ||
-      !Number.isSafeInteger(result.truncation.omittedCount) ||
-      result.truncation.omittedCount < 1
-    ) {
-      return { error: "dure_session_backend_payload_invalid" };
-    }
-    return {
-      sessions: result.sessions,
-      omittedCount: result.truncation.omittedCount,
-    };
-  }
+  if (action === "list") return parseSessionsListResult(result);
   if (
     !exactKeys(result, new Set(["schemaVersion", "session"])) ||
     result.schemaVersion !== SESSION_QUERY_SCHEMA_VERSION ||

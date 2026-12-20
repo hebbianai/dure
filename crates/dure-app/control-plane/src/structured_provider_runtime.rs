@@ -17,7 +17,7 @@ use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_extension::StructuredSessionSource;
 use crate::provider_turn_settings::ProviderTurnSettings;
 use dure_app_sqlite::SqliteDomainStore;
-use hmux_client::{ProviderStateEnvironment, SessionDescriptor};
+use hmux_client::{ManagedStopOutcome, ProviderStateEnvironment, SessionDescriptor};
 
 /// Names the Dure Agent a Chat agent's own tool processes run for, so a
 /// `dure run` started from one of its tool shells can record that Agent as
@@ -25,6 +25,18 @@ use hmux_client::{ProviderStateEnvironment, SessionDescriptor};
 /// agent has to follow. Each structured provider sets it the one way its
 /// process tree passes environment to tool shells.
 pub(crate) const AGENT_ID_ENVIRONMENT_KEY: &str = "DURE_AGENT_ID";
+/// How long a reader waits on what a provider reports about its background
+/// work ([`StructuredProviderRuntimeRegistry::source_background_work`]).
+pub(crate) const BACKGROUND_WORK_READ: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(200)
+} else {
+    std::time::Duration::from_secs(1)
+};
+
+/// A provider read that hadn't finished by its deadline. It goes on by
+/// itself, so the provider may still answer a later read.
+#[derive(Debug)]
+pub(crate) struct Unanswered;
 
 #[derive(Clone, Debug)]
 pub(crate) struct StructuredProviderOpenRequestV1 {
@@ -161,6 +173,33 @@ impl StructuredProviderRuntimeErrorV1 {
 
 pub(crate) type StructuredProviderRuntimeFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, StructuredProviderRuntimeErrorV1>> + Send + 'a>>;
+
+/// Identifies the Host on the exact generation that the adapter stopped.
+/// An absent generation has no Host to attest to the stop.
+#[derive(Debug)]
+pub(crate) struct StructuredStop {
+    pub outcome: ManagedStopOutcome,
+    pub host_build_version: Option<String>,
+}
+
+impl StructuredStop {
+    pub(crate) fn new(outcome: ManagedStopOutcome, session: Option<&SessionDescriptor>) -> Self {
+        Self {
+            outcome,
+            host_build_version: session.map(|session| session.host_build_version.clone()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            outcome: ManagedStopOutcome::Stopped,
+            host_build_version: Some("fixture-host".into()),
+        }
+    }
+}
+
+pub(crate) type StructuredStopFuture<'a> = StructuredProviderRuntimeFuture<'a, StructuredStop>;
 
 pub(crate) fn transition_owns_structured_source(
     transition: &AgentRuntimeTransitionRecordV1,
@@ -371,10 +410,12 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         transition: &'a AgentRuntimeTransitionRecordV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentRuntimeReplacementAuthorityV1>;
 
+    /// Retire this exact binding. Only a confirmed stop can attest to the
+    /// conversation's state at close. An absent runtime has already exited.
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, ()>;
+    ) -> StructuredStopFuture<'a>;
 }
 
 /// Bindings read per page, and in all, for Sessions no live Chat runtime
@@ -461,27 +502,30 @@ impl StructuredProviderRuntimeRegistry {
 
     /// Whether work the provider of `binding`'s exact live runtime started
     /// still runs after its turn ended, as that provider reports it. `None`
-    /// when its provider doesn't report it, can't say now or hasn't answered
-    /// by `deadline`. The read goes on past the deadline rather than being
-    /// cut short, so a host it was asking keeps its bookkeeping whole.
+    /// when its provider doesn't report it or can't say, and [`Unanswered`]
+    /// when it hasn't answered by `deadline`. The read goes on past the
+    /// deadline rather than being cut short, so a host it was asking keeps
+    /// its bookkeeping whole.
     pub(crate) async fn source_background_work(
         self: &Arc<Self>,
         binding: &AgentInteractionBindingV1,
         deadline: tokio::time::Instant,
-    ) -> Option<bool> {
+    ) -> Result<Option<bool>, Unanswered> {
         if !self
-            .resolve(&binding.provider_id)?
-            .reports_background_work()
+            .resolve(&binding.provider_id)
+            .is_some_and(|runtime| runtime.reports_background_work())
         {
-            return None;
+            return Ok(None);
         }
         let (runtimes, binding) = (Arc::clone(self), binding.clone());
         let read = tokio::spawn(async move { runtimes.source_activity(&binding).await });
-        tokio::time::timeout_at(deadline, read)
-            .await
-            .ok()?
-            .ok()??
-            .background_work
+        match tokio::time::timeout_at(deadline, read).await {
+            Ok(read) => Ok(read
+                .ok()
+                .flatten()
+                .and_then(|activity| activity.background_work)),
+            Err(_) => Err(Unanswered),
+        }
     }
 
     /// The pinned program version of this provider's Chat runtime.
@@ -794,7 +838,7 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> StructuredStopFuture<'a> {
         Box::pin(async move {
             ClaudeStructuredRuntimeManager::stop_terminal(self, binding)
                 .await
@@ -896,8 +940,8 @@ mod tests {
         fn stop_current<'a>(
             &'a self,
             _binding: &'a AgentInteractionBindingV1,
-        ) -> StructuredProviderRuntimeFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
+        ) -> StructuredStopFuture<'a> {
+            Box::pin(async { Ok(StructuredStop::fixture()) })
         }
     }
 

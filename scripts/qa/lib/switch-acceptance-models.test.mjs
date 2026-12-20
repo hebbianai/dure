@@ -19,6 +19,21 @@ describe("the stand-in models of the switch acceptance run", () => {
     ]);
   });
 
+  test("leaves out the context Claude Code sends as a system message after the person's words", () => {
+    const body = { messages: [
+      { role: "user", content: [{ type: "text", text: "the task" }] },
+      { role: "assistant", content: [{ type: "text", text: "The job is still running." }] },
+      { role: "user", content: [{ type: "text", text: "<system-reminder>\nThe session context was re-read\n</system-reminder>" },
+        { type: "text", text: "continue where you left off" }] },
+      { role: "system", content: [{ type: "text", text: "SessionStart hook additional context: Dure inbox" }] },
+    ] };
+    expect(claudeConversation(body).map((entry) => [entry.from, entry.text])).toEqual([
+      ["person", "the task"],
+      ["agent", "The job is still running."],
+      ["person", "continue where you left off"],
+    ]);
+  });
+
   test("loads a deferred inbox tool with ToolSearch before it calls it", () => {
     const read = { inbox: {} };
     expect(claudeCall(read, [{ name: inboxTool }], marks, [])).toEqual({ name: inboxTool, input: { includeInteractions: true } });
