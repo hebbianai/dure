@@ -490,8 +490,9 @@ pub struct AgentRuntimeTransitionIntentV1 {
     pub pending_scheduled_prompts: Option<Vec<AgentRuntimeScheduledPromptV1>>,
     /// Present when the source's turn had stopped at its account's limit or
     /// expired sign-in and this restart moves its terminal conversation to
-    /// another account: why the turn stopped. The target is told to continue
-    /// it (#2790).
+    /// another account: why the turn stopped. The target continues it, told
+    /// by the commit or, for a move automatic recovery made, by recovery's
+    /// own prompt (#2790).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_turn_stopped_by: Option<AgentTurnFailureReasonV1>,
     pub requested_at_ms: i64,

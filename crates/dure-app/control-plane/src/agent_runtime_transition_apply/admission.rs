@@ -1,5 +1,3 @@
-use dure_app::{AgentRecoveryStore as _, AgentTurnFailureReasonV1};
-
 use super::*;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -485,8 +483,6 @@ pub(super) async fn load_or_admit_with_activation(
 
     crate::agent_runtime_checkout::ensure(state, &source, &source_authority).await?;
     let requested_at_ms = clock_at_least(source_boundary_ms)?;
-    let stopped_turn =
-        turn_to_continue(state, &source.agent_id, &operation_id, stopped_turn).await?;
     let intent = AgentRuntimeTransitionIntentV1 {
         schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
         operation_id,
@@ -521,28 +517,6 @@ pub(super) async fn load_or_admit_with_activation(
     }
     .map_err(store_error)?;
     Ok(AdmissionOutcome::Transition(Box::new(admitted)))
-}
-
-/// The failure the source's turn stopped on, for the switch to continue it:
-/// not when automatic recovery makes the switch, whose own prompt continues
-/// the turn once the target is ready and names both accounts.
-async fn turn_to_continue(
-    state: &ServiceState,
-    agent_id: &AgentIdV1,
-    operation_id: &OperationIdV1,
-    stopped: Option<AgentTurnFailureReasonV1>,
-) -> Result<Option<AgentTurnFailureReasonV1>, crate::BackendDispatchError> {
-    let Some(reason) = stopped else {
-        return Ok(None);
-    };
-    let recovery_moves = state
-        .store
-        .agent_recovery_attempts(agent_id)
-        .await
-        .map_err(store_error)?
-        .iter()
-        .any(|attempt| attempt.owns_runtime_operation(operation_id));
-    Ok((!recovery_moves).then_some(reason))
 }
 
 /// The source may still run. Nothing was stopped, and the same request can

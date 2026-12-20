@@ -288,7 +288,7 @@ const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the sw
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
   preview: (report, reference, account) => [`Apply: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
-    ...formatLastTurnFailure(report.lastTurnFailure)],
+    ...formatLastTurnFailure(report.lastTurnFailure, { terminalAhead: report.target === "terminal" })],
   not_agreed: (report, reference, account) => [
     `Apply and agree: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
   not_shared: (report, reference, account) => ["Nothing was stopped or switched.",
@@ -298,7 +298,8 @@ const NEXT_STEPS = {
     : [`Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
       `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`],
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
-    "Running the switch again is not needed.", ...formatLastTurnFailure(report.lastTurnFailure)],
+    "Running the switch again is not needed.",
+    ...formatLastTurnFailure(report.lastTurnFailure, { terminalAhead: report.target === "terminal" })],
   unconfirmed: (report, reference) => [
     `Status: ${runCommandLine(reference, "show")}`,
     `Retry: ${dureCommandLine(report.continuation.retry)}`,
@@ -315,7 +316,7 @@ const NEXT_STEPS = {
   completed: (report, reference) => [
     ...(report.restart ? ["The provider exited as it started on the new account; restarted the same conversation.",
       ...scheduledUntold(report.result?.receipt)] : []),
-    ...formatLastTurnFailure(report.lastTurnFailure, { landed: true }),
+    ...formatLastTurnFailure(report.lastTurnFailure),
   ],
   unchanged: (_report, reference) => [
     "This Agent already uses this account, so nothing was switched or restarted.",

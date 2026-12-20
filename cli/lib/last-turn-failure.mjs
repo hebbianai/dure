@@ -45,6 +45,11 @@ const STOPPED = new Map([
   ["runtime_replaced", "was cut off when its session was replaced"],
 ]);
 
+/** The stops another account can go on from. A switch that moves a Terminal
+ * Agent stopped so to another account tells its new session to continue; its
+ * receipt says whether it did. */
+const ACCOUNT_STOPS = new Set(["usage_limit", "rate_limit", "authentication_failed"]);
+
 /** The conversation still has the prompt of a turn that failed, so this is
  * enough. It also holds for an Agent stopped at its sign-in with no turn cut
  * off (settledStopReason). */
@@ -75,23 +80,31 @@ export async function readLastTurnFailure({ agentId, interactionProfile, observa
 
 /** The `lastTurnFailure` of a switch that landed, as part of its report:
  * `{ reason, continued: true }` when the receipt names the turn the backend
- * told the new session to continue, else what was read before (`undone`). */
+ * told the new session to continue, with the command read before (`undone`)
+ * for a session that does not go on; else `undone`. */
 export function landedTurnFailure(undone, receipt) {
   const reason = receipt?.continuesTurnStoppedBy;
-  return typeof reason === "string" ? { lastTurnFailure: { reason, continued: true } } : undone;
+  if (typeof reason !== "string") return undone;
+  const { continueWith } = undone?.lastTurnFailure ?? {};
+  return { lastTurnFailure: { reason, continued: true, ...(continueWith ? { continueWith } : {}) } };
 }
 
 /** Text lines for a switch of an Agent whose last turn failed: whether the
- * new session continues it, else the command that does. Before the switch
- * has `landed`, only the backend knows whether it tells the new session, so
- * the command is offered for when it does not. Empty without a failure. */
-export function formatLastTurnFailure(failure, { landed = false } = {}) {
+ * new session was told to continue it, and the command that does. Before a
+ * switch to a Terminal session lands (`terminalAhead`), only the backend
+ * knows whether it tells that session, so the command is offered for when it
+ * does not. Empty without a failure. */
+export function formatLastTurnFailure(failure, { terminalAhead = false } = {}) {
   if (!failure) return [];
   const stopped = `This Agent ${STOPPED.get(failure.reason) ?? "stopped on an error"}`;
-  if (failure.continued) return [`${stopped}, and the switch told its new session to continue its work.`];
-  const notResent = `${stopped}, and the switch does not send its last turn again.`;
-  if (!failure.continueWith) return [notResent];
-  const command = dureCommandLine(failure.continueWith);
-  return landed ? [notResent, `After the switch, continue it with: ${command}`]
-    : [`${stopped}.`, `If the switch does not tell its new session to continue, continue it with: ${command}`];
+  const command = failure.continueWith ? dureCommandLine(failure.continueWith) : null;
+  if (failure.continued) {
+    return [`${stopped}, and the switch told its new session to continue its work.`,
+      ...(command ? [`If it does not go on, continue it with: ${command}`] : [])];
+  }
+  if (terminalAhead && command && ACCOUNT_STOPS.has(failure.reason)) {
+    return [`${stopped}.`, `If the switch does not tell its new session to continue, continue it with: ${command}`];
+  }
+  return [`${stopped}, and the switch does not send its last turn again.`,
+    ...(command ? [`After the switch, continue it with: ${command}`] : [])];
 }

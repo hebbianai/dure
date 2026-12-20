@@ -1,7 +1,8 @@
 //! A person who moves an Agent its account's limit stopped to another
 //! account gets it back at work there, unasked (#2790): the new session's
-//! first prompt tells it to continue. Only such a move does, and never one
-//! that automatic recovery makes, whose own prompt continues the turn.
+//! first prompt tells it to continue. Only such a move does. A move that
+//! automatic recovery makes is continued by recovery's own prompt, and a
+//! person who replaces such a move that could not start tells its session.
 use super::*;
 use dure_app::{
     AgentNativeTurnFailureV1, AgentRecoveryStore as _, AgentTurnFailureReasonV1,
@@ -95,20 +96,14 @@ async fn a_move_to_another_account_tells_the_new_session_to_continue_the_turn_it
 }
 
 /// A move that would stop the same way, a failure another account does not
-/// fix, and automatic recovery's own move continue nothing, and their new
+/// fix, and a source that did not stop continue nothing, and their new
 /// session is sent nothing.
 #[tokio::test]
-async fn only_a_person_moving_a_turn_its_account_stopped_continues_it() {
-    let recovery_move = "recovery-move";
+async fn only_a_move_to_an_account_that_can_go_on_continues_a_turn() {
     for (case, runtime, attempt) in [
         ("same account", settled_on("rate_limit"), "model-change"),
         ("provider error", settled_on("provider_error"), "error-move"),
         ("an idle source", json!({}), "idle-move"),
-        (
-            "recovery's own move",
-            settled_on("rate_limit"),
-            recovery_move,
-        ),
     ] {
         let (_root, _destination, mut state, _launcher) =
             setup_provider(Vec::new(), "claude").await;
@@ -120,24 +115,158 @@ async fn only_a_person_moving_a_turn_its_account_stopped_continues_it() {
         } else {
             switch_to(AgentInteractionProfileV1::NativeCli)
         };
-        let attempt = if attempt == recovery_move {
-            recovery_attempt_id(&state).await
-        } else {
-            attempt.to_owned()
-        };
-        let _ = agent_runtime_transition_apply::apply(&state, &attempt, switch.clone()).await;
+        let _ = agent_runtime_transition_apply::apply(&state, attempt, switch.clone()).await;
         let admitted = active_switch(&state).await.unwrap();
         assert_eq!(admitted.intent.continues_turn_stopped_by, None, "{case}");
         if case == "same account" {
             continue;
         }
-        let (told, receipt) = commit(&state, &deliverer, &attempt, switch).await;
+        let (told, receipt) = commit(&state, &deliverer, attempt, switch).await;
         assert_eq!(
             receipt.get("continuesTurnStoppedBy"),
             None,
             "{case}: {receipt}"
         );
         assert!(told.is_empty(), "{case}");
+    }
+}
+
+/// Automatic recovery's own move continues the turn through recovery's
+/// prompt, so its commit sends none. When that move could not start and a
+/// person replaces it with a move to another account, recovery no longer
+/// sends one, and the person's move tells its new session.
+#[tokio::test]
+async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_session() {
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    let deliverer = FakePromptDeliverer::new([]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    write_restart_inspection(&mut state, "claude", settled_on("rate_limit"), false, None);
+    let attempt = recovery_attempt_id(&state).await;
+    let switch = switch_to(AgentInteractionProfileV1::NativeCli);
+    let _ = agent_runtime_transition_apply::apply(&state, &attempt, switch.clone()).await;
+    let admitted = active_switch(&state).await.unwrap();
+    assert_eq!(
+        admitted.intent.continues_turn_stopped_by,
+        Some(AgentTurnFailureReasonV1::RateLimit)
+    );
+    let (told, receipt) = commit(&state, &deliverer, &attempt, switch).await;
+    assert_eq!(receipt["continuesTurnStoppedBy"], "rate_limit", "{receipt}");
+    assert!(told.is_empty(), "recovery's own prompt continues its move");
+
+    let (root, _destination, mut state, launcher) = setup_provider(
+        vec![
+            LaunchOutcome::Reject("fixture_target_rejected"),
+            LaunchOutcome::Succeed,
+        ],
+        "claude",
+    )
+    .await;
+    let switch = to_another_account(root.path(), &mut state).await;
+    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Fail(
+        workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START,
+        true,
+    )]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    write_restart_inspection(&mut state, "claude", settled_on("rate_limit"), false, None);
+    let attempt = recovery_attempt_id(&state).await;
+    let _ = agent_runtime_transition_apply::apply(&state, &attempt, switch.clone()).await;
+    let admitted = active_switch(&state).await.unwrap();
+    assert!(admitted.intent.continues_turn_stopped_by.is_some());
+    let stopped = state
+        .store
+        .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: admitted.intent.operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: admitted.updated_at_ms,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&state, stopped)
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
+    ));
+    assert!(deliverer.requests().is_empty());
+
+    let (replaced, _) = dure_app::agent_runtime_transition_identity("person-replaces").unwrap();
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        settled_on("rate_limit"),
+        false,
+        Some(&replaced),
+    );
+    let receipt = agent_runtime_transition_apply::apply(
+        &state,
+        "person-replaces",
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            expected_operation_id: Some(admitted.intent.operation_id.clone()),
+            ..switch
+        },
+    )
+    .await
+    .unwrap();
+    let receipt = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(receipt["continuesTurnStoppedBy"], "rate_limit", "{receipt}");
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 2);
+    let told = deliverer.requests();
+    assert_eq!(told.len(), 1, "the person's move tells its session once");
+    assert_eq!(told[0].session.session_id, launches[1].session_id);
+    assert!(
+        told[0]
+            .handoff
+            .starts_with("Your previous turn stopped at a usage limit."),
+        "{}",
+        told[0].handoff
+    );
+}
+
+/// A move to an account registered beside the fixture's, whose folder holds
+/// the same conversations. Its target launches with the settings a moved
+/// conversation adds, beside the managed settings file.
+async fn to_another_account(
+    root: &std::path::Path,
+    state: &mut ServiceState,
+) -> agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+    let settings = root.join("managed-claude-settings.json");
+    fs::write(&settings, "{}\n").unwrap();
+    state.agent_providers = Arc::new(provider_extension::test_installed_provider_registry(
+        "claude",
+        root.join("codex-fixture").to_str().unwrap(),
+        dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
+            path: settings.to_str().unwrap().into(),
+        },
+    ));
+    let profile = root.join("accounts/claude-person");
+    fs::create_dir(&profile).unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(
+        fs::canonicalize(root.join(".claude/projects")).unwrap(),
+        profile.join("projects"),
+    )
+    .unwrap();
+    let registered = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "person-account".into(),
+                profile_directory_name: "claude-person".into(),
+            },
+        )
+        .await
+        .unwrap();
+    agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        target_execution_profile: Some(AgentExecutionProfileV1::CredentialReference {
+            reference_id: registered.reference_id,
+            credential_generation: Some(registered.credential_generation),
+        }),
+        ..switch_to(AgentInteractionProfileV1::NativeCli)
     }
 }
 

@@ -3,7 +3,9 @@
 //! had stopped its turn, which it continues on the new one
 //! (`continues_turn_stopped_by`, #2790), or which of its provider's scheduled
 //! prompts carried over (`scheduled_prompts_notice`). It also says how that
-//! prompt reaches the new session.
+//! prompt reaches the new session. A move automatic recovery made is not told
+//! to continue here: recovery's own prompt does that once the target is ready
+//! ([`crate::agent_recovery`]).
 //!
 //! The launch never carries it: Claude takes no prompt on its command line
 //! (#865), and a launch refused for its prompt would come after the source
@@ -17,9 +19,9 @@
 //! reaches it.
 
 use dure_app::{
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1,
-    AgentTurnFailureReasonV1, OperationIdV1, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
-    WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
+    AgentRecoveryStore as _, AgentRuntimeBindingAuthorityV1, AgentRuntimeTransitionIntentV1,
+    AgentRuntimeTransitionRecordV1, AgentTurnFailureReasonV1, OperationIdV1, RuntimeKindIdV1,
+    WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 use sha2::{Digest, Sha256};
 
@@ -38,10 +40,17 @@ struct SuccessorNotice {
 }
 
 /// The notice of everything `intent` recorded for its target, in this
-/// order, under the title of the first; none when it recorded nothing.
-fn successor_notice(intent: &AgentRuntimeTransitionIntentV1) -> Option<SuccessorNotice> {
+/// order, under the title of the first; none when it recorded nothing. The
+/// stopped turn is left out when `recovery_continues` it.
+fn successor_notice(
+    intent: &AgentRuntimeTransitionIntentV1,
+    recovery_continues: bool,
+) -> Option<SuccessorNotice> {
+    let stopped_turn = intent
+        .continues_turn_stopped_by
+        .filter(|_| !recovery_continues);
     let parts = [
-        intent.continues_turn_stopped_by.map(|reason| {
+        stopped_turn.map(|reason| {
             (
                 "Continue the turn your previous account stopped",
                 stopped_turn_notice(reason),
@@ -78,8 +87,10 @@ pub(super) async fn tell_committed_target(
     state: &ServiceState,
     committed: &AgentRuntimeTransitionRecordV1,
 ) {
+    let recovery_continues = committed.intent.continues_turn_stopped_by.is_some()
+        && recovery_made(state, &committed.intent).await;
     let (Some(notice), Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority })) = (
-        successor_notice(&committed.intent),
+        successor_notice(&committed.intent, recovery_continues),
         committed.target_authority.as_ref(),
     ) else {
         return;
@@ -95,6 +106,29 @@ pub(super) async fn tell_committed_target(
         target_attempt_operation_id(committed),
     )
     .await;
+}
+
+/// Whether automatic recovery made the move `intent` records. A store that
+/// cannot say counts as yes: recovery keeps its own prompt's delivery, and
+/// the turn is better continued once than twice.
+async fn recovery_made(state: &ServiceState, intent: &AgentRuntimeTransitionIntentV1) -> bool {
+    match state
+        .store
+        .agent_recovery_attempts(&intent.source.agent_id)
+        .await
+    {
+        Ok(attempts) => attempts
+            .iter()
+            .any(|attempt| attempt.owns_runtime_operation(&intent.operation_id)),
+        Err(error) => {
+            eprintln!(
+                "Runtime change {} does not tell its new session to continue its stopped turn: \
+                 the store could not say whether automatic recovery made it ({error})",
+                intent.operation_id.as_str()
+            );
+            true
+        }
+    }
 }
 
 /// Sends `notice` to `session` as its first prompt, or leaves it in the
