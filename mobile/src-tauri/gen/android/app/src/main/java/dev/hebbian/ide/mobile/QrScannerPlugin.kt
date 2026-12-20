@@ -38,7 +38,6 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
-import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
 
@@ -66,6 +65,7 @@ class QrScannerPlugin(private val activity: Activity) : Plugin(activity), ImageA
       ),
     )
   }
+  private var frame = ByteArray(0)
   private val analysis = Executors.newSingleThreadExecutor()
 
   // Touched only on the main thread.
@@ -125,11 +125,6 @@ class QrScannerPlugin(private val activity: Activity) : Plugin(activity), ImageA
       if (previewView !== preview) return@addListener
       try {
         val provider = future.get()
-        val camera = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
-          CameraSelector.DEFAULT_BACK_CAMERA
-        } else {
-          CameraSelector.DEFAULT_FRONT_CAMERA
-        }
         val shown = Preview.Builder().build()
         shown.setSurfaceProvider(preview.surfaceProvider)
         val frames = ImageAnalysis.Builder()
@@ -147,7 +142,9 @@ class QrScannerPlugin(private val activity: Activity) : Plugin(activity), ImageA
           .build()
         frames.setAnalyzer(analysis, this)
         provider.unbindAll()
-        provider.bindToLifecycle(activity as LifecycleOwner, camera, shown, frames)
+        provider.bindToLifecycle(
+          activity as LifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, shown, frames,
+        )
         cameraProvider = provider
       } catch (error: Exception) {
         pending?.reject(error.message ?: error.toString())
@@ -182,19 +179,23 @@ class QrScannerPlugin(private val activity: Activity) : Plugin(activity), ImageA
     }
   }
 
-  /** The text of a QR code in the frame's luminance plane, or null when none reads. */
-  private fun decode(image: ImageProxy): String? {
+  /**
+   * The text of a QR code in the frame's luminance plane, or null when none
+   * reads. A frame that fails for any reason leaves it to the next one: an
+   * exception thrown from here would end the app.
+   */
+  private fun decode(image: ImageProxy): String? = try {
     val plane = image.planes[0]
-    val bytes = ByteArray(plane.buffer.remaining()).also { plane.buffer.get(it) }
+    val buffer = plane.buffer
+    if (frame.size != buffer.remaining()) frame = ByteArray(buffer.remaining())
+    buffer.get(frame)
     val luminance = PlanarYUVLuminanceSource(
-      bytes, plane.rowStride, image.height, 0, 0, image.width, image.height, false,
+      frame, plane.rowStride, image.height, 0, 0, image.width, image.height, false,
     )
-    return try {
-      reader.decodeWithState(BinaryBitmap(HybridBinarizer(luminance))).text
-    } catch (_: ReaderException) {
-      null
-    } finally {
-      reader.reset()
-    }
+    reader.decodeWithState(BinaryBitmap(HybridBinarizer(luminance))).text
+  } catch (_: Exception) {
+    null
+  } finally {
+    reader.reset()
   }
 }
