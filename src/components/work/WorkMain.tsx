@@ -1,8 +1,10 @@
-import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { WorkDetailColumn, WorkDetailEmpty } from "@/components/work/WorkDetail";
+import { WorkConversationSource, WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkList } from "@/components/work/WorkList";
 import { useSelectedColumnInView } from "@/components/work/useSelectedColumnInView";
+import { useWorkConversations } from "@/components/work/useWorkConversations";
 import { WindowContentPainted } from "@/components/workspace/WindowContentPainted";
 import { t } from "@/lib/i18n";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -10,14 +12,46 @@ import {
 	type WorkDetailColumn as WorkDetailColumnPlace,
 	workDetailColumns,
 } from "@/lib/work/workViewState";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkPreview } from "@/lib/work/workPreview";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 
 /** The Work view in the main area, in front of the Spaces deck (which stays
- * mounted behind it): the detail columns, the pinned agents in the person's
- * order, then the selection. The Work list lives in the side panel, and
- * closing the panel closes it, so the columns take the space. With no column
- * to show, the list stands here instead, at a readable width. */
+ * mounted behind it). */
 export function WorkMain() {
+	return useWorkPreview() ? <WorkConversationsMain /> : <WorkColumnsMain />;
+}
+
+/** The new Work screen's main area (#2651), while it is turned on (#2863):
+ * the conversation of the row the list shows. */
+function WorkConversationsMain() {
+	const { selected } = useWorkConversations();
+	const chosen = useWorkConversationStore((state) => state.selected);
+	const select = useWorkConversationStore((state) => state.select);
+	// What shows stays until the person picks another: read, it drops in the
+	// list and takes nothing else with it.
+	useEffect(() => {
+		if (selected && selected.key !== chosen) select(selected.key);
+	}, [selected, chosen, select]);
+	const profile = selected?.direct?.source.profile;
+	return (
+		<div
+			data-slot="work-main"
+			className="pane-card-surface absolute inset-0 flex overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane"
+		>
+			<WorkConversationSource key={profile ?? ""} profile={profile}>
+				<WorkDirectConversation key={selected?.key} row={selected} />
+			</WorkConversationSource>
+			<WindowContentPainted />
+		</div>
+	);
+}
+
+/** The detail columns, the pinned agents in the person's order, then the
+ * selection. The Work list lives in the side panel, and closing the panel
+ * closes it, so the columns take the space. With no column to show, the list
+ * stands here instead, at a readable width. */
+function WorkColumnsMain() {
 	const sidebarOpen = useWindowSidebarStore((state) => state.open);
 	const selected = useWorkViewStore((state) => state.selected);
 	const pinned = useWorkViewStore((state) => state.pinned);

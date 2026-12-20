@@ -1,7 +1,6 @@
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
-import { type DroppedFilePayload, preparedFilePaths } from "@/lib/files/externalFileDrop";
-import { saveSessionFiles } from "@/lib/files/sessionFileTransfer";
-import { readClipboardImage, saveTempImage } from "@/lib/ipc";
+import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
+import { readClipboardImage } from "@/lib/ipc";
 import { bytesToBase64 } from "@/lib/platform/base64";
 import {
   preparePasteText,
@@ -10,8 +9,9 @@ import {
 import { quoteTerminalFilePath } from "./terminalFileDrop";
 
 interface TerminalClipboardPasteOptions {
-  hostId: string | undefined;
-  prepareFiles?: (files: DroppedFilePayload[]) => Promise<string[]>;
+  /** Saves a pasted picture where the session's shell opens it and answers
+   * its checked path, as a drop does (`terminalFileDrop`). */
+  prepareFiles: (files: DroppedFilePayload[]) => Promise<string[]>;
   canForwardText(): boolean;
   refreshControlState(): void;
   /** Structured terminals leave bracketed-paste encoding to the Host. */
@@ -74,32 +74,12 @@ export function createTerminalClipboardPasteHandler(
         }
         const { dataB64, ext } = resolved;
         if (!forwardable) return;
-        if (options.prepareFiles) {
-          const paths = preparedFilePaths(
-            await options.prepareFiles([
-              { fileName: `pasted-image.${ext}`, dataB64 },
-            ]),
-            1,
-          );
-          await options.forwardUserInput(
-            `${paths.map(quoteTerminalFilePath).join(" ")} `,
-          );
-          return;
-        }
-        if (options.hostId !== undefined) {
-          const paths = preparedFilePaths(
-            await saveSessionFiles(options.hostId, [
-              { fileName: `pasted-image.${ext}`, dataB64 },
-            ]),
-            1,
-          );
-          await options.forwardUserInput(
-            `${paths.map(quoteTerminalFilePath).join(" ")} `,
-          );
-          return;
-        }
-        const path = await saveTempImage({ dataB64, ext });
-        await options.forwardUserInput(`${path} `);
+        const paths = await options.prepareFiles([
+          { fileName: `pasted-image.${ext}`, dataB64 },
+        ]);
+        await options.forwardUserInput(
+          `${paths.map(quoteTerminalFilePath).join(" ")} `,
+        );
       })
       .catch(options.onError);
   };

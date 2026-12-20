@@ -150,8 +150,6 @@ beforeEach(() => {
 		accounts: [
 			{ id: "account-1", provider: "codex", name: "Work", dir: "/a/work" },
 		],
-		gitStatuses: {},
-		gitStatusErrors: {},
 		sessionAgentRuntimeState: {},
 	}));
 });

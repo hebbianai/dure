@@ -41,6 +41,9 @@ mod replacement_failure;
 mod schedule_tests;
 #[path = "default_checkpoint/selected_account.rs"]
 mod selected_account;
+#[cfg(target_os = "linux")]
+#[path = "default_checkpoint/server_conversations_ssh.rs"]
+mod server_conversations_ssh;
 #[path = "default_checkpoint/slow_service_start.rs"]
 mod slow_service_start;
 #[cfg(target_os = "linux")]
