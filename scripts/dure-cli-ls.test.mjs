@@ -1848,6 +1848,35 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       ]);
   });
 
+  it("shows a Chat agent's background work after its turn as a terminal agent's (#2723)", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const chat = (index, overrides) => hmuxSession(index, {
+      provider_id: "claude", agentRuntimeState: hostWaiting,
+      chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, ...overrides }),
+    });
+    const remote = installRemoteBackendFixture(root, [
+      chat(1, { backgroundWork: true }),
+      // Its provider says nothing runs, it can't say, or the backend predates the field.
+      chat(2, { activity: "waiting", backgroundWork: false }),
+      chat(3, { activity: "waiting" }),
+      // Background work rides only beside working, as on a terminal row.
+      chat(4, { activity: "waiting", backgroundWork: true }),
+      chat(5, { backgroundWork: "yes" }),
+    ]);
+    const env = remoteEnvironment(root, remote);
+
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    expect([1, 2, 3, 4, 5].map((index) => rowOf(table.stdout, `session-${index}`)[ACTIVITY]))
+      .toEqual(["waiting+background", "waiting", "waiting", "waiting", "working"]);
+    expect(JSON.parse(json.stdout).sessions.map(({ chatRuntime: chat }) => [chat.activity, chat.backgroundWork]))
+      .toEqual([["working", true], ["waiting", false], ["waiting", undefined], ["waiting", undefined],
+        ["working", undefined]]);
+  });
+
   it("keeps the Host's state when the Chat runtime is malformed or the Session is not live", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });

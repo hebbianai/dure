@@ -406,6 +406,21 @@ impl StructuredProviderRuntimeRegistry {
             .new_session_availability()
     }
 
+    /// What the provider of `binding`'s exact live runtime reports doing:
+    /// the one reading an idle-only transition refuses on and a Session
+    /// listing shows. `None` when no runtime of its provider is registered
+    /// here, or it can't say now.
+    pub(crate) async fn source_activity(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<AgentActivityEvidence> {
+        self.resolve(&binding.provider_id)?
+            .source_activity(binding)
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// The pinned program version of this provider's Chat runtime.
     pub(crate) fn runtime_version(&self, provider_id: &ProviderIdV1) -> Option<String> {
         self.runtimes
