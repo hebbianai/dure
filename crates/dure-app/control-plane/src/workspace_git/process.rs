@@ -8,7 +8,62 @@ use std::path::Path;
 use std::time::Duration;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(20);
+const GIT_TIMEOUT_FAILURE: &str = "workspace_git_timeout";
 const MAX_GIT_OUTPUT_BYTES: usize = 1024 * 1024;
+
+/// A question to Git that changes nothing. A receipt names it by this, never
+/// by its arguments, which carry branch names and paths.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum GitRead {
+    Reference,
+    WorktreeList,
+}
+
+impl GitRead {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Reference => "reference read",
+            Self::WorktreeList => "worktree list",
+        }
+    }
+}
+
+/// Asks a read once more when its answer timed out. The slow attempt changed
+/// nothing, and the caller checks the second answer as it checks any, so a
+/// branch or owner that did change still stops it. A second timeout ends the
+/// wait and names the read. Commands that write, such as `update-ref` or
+/// `worktree add`, never come here: they are not repeated.
+pub(super) async fn git_read(
+    project_root: &Path,
+    read: GitRead,
+    arguments: &[&str],
+) -> Result<CommandOutput, WorkspaceFailure> {
+    match ask(project_root, arguments).await {
+        Err(failure) if failure.code == GIT_TIMEOUT_FAILURE => {}
+        answered => return answered,
+    }
+    ask(project_root, arguments).await.map_err(|failure| {
+        if failure.code != GIT_TIMEOUT_FAILURE {
+            return failure;
+        }
+        WorkspaceFailure::with_detail(
+            GIT_TIMEOUT_FAILURE,
+            &format!(
+                "Git {} timed out twice, {} seconds each",
+                read.name(),
+                GIT_TIMEOUT.as_secs()
+            ),
+        )
+    })
+}
+
+async fn ask(project_root: &Path, arguments: &[&str]) -> Result<CommandOutput, WorkspaceFailure> {
+    #[cfg(test)]
+    if slow_reads::times_out(arguments) {
+        return Err(WorkspaceFailure::new(GIT_TIMEOUT_FAILURE));
+    }
+    git_output(project_root, arguments, None).await
+}
 
 pub(super) async fn git_output<I, S>(
     project_root: &Path,
@@ -60,11 +115,41 @@ where
     .await
     .map_err(|cause| {
         WorkspaceFailure::new(match cause {
-            UnixBoundCommandFailure::Command(CommandFailure::Timeout(_)) => "workspace_git_timeout",
+            UnixBoundCommandFailure::Command(CommandFailure::Timeout(_)) => GIT_TIMEOUT_FAILURE,
             UnixBoundCommandFailure::Command(CommandFailure::OutputLimit) => {
                 "workspace_git_output_limit"
             }
             _ => "workspace_git_unavailable",
         })
     })
+}
+
+/// Lets a test make chosen reads time out at once, without a slow Git.
+#[cfg(test)]
+pub(crate) mod slow_reads {
+    use std::future::Future;
+
+    type TimesOut = Box<dyn Fn(&[&str]) -> bool + Send + Sync>;
+
+    tokio::task_local! {
+        // Only the task a test runs in: other tests ask Git as usual.
+        static TIMES_OUT: TimesOut;
+    }
+
+    /// Runs `work` with each read whose arguments `times_out` picks failing as
+    /// a timed-out read does. `times_out` runs before that attempt would have
+    /// started Git, so it may also change the repository, as another writer
+    /// might while a read waits.
+    pub(crate) async fn with<T>(
+        times_out: impl Fn(&[&str]) -> bool + Send + Sync + 'static,
+        work: impl Future<Output = T>,
+    ) -> T {
+        TIMES_OUT.scope(Box::new(times_out), work).await
+    }
+
+    pub(super) fn times_out(arguments: &[&str]) -> bool {
+        TIMES_OUT
+            .try_with(|times_out| times_out(arguments))
+            .unwrap_or(false)
+    }
 }
