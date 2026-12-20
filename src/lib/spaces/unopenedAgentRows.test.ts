@@ -36,6 +36,7 @@ function input(
 	return {
 		candidates: [alpha, beta],
 		projects: [project],
+		sshHosts: [],
 		conversationIndex: new Map(),
 		activity: {},
 		displayStates: {},
@@ -50,6 +51,35 @@ function input(
 }
 
 describe("unopenedAgentRows", () => {
+	it("names the server only where the repository is on several computers", () => {
+		const repositoryKey = "git.example.com/owner/app";
+		const here = { ...project, repositoryKey };
+		const there = {
+			...project,
+			id: "project-there",
+			kind: "ssh" as const,
+			sshHostId: "host-one",
+			repositoryKey,
+		};
+		const remote = { ...alpha, id: "agent-remote", projectId: there.id };
+		const computers = (projects: UnopenedAgentRowsInput["projects"]) =>
+			unopenedAgentRows(
+				input({
+					candidates: [alpha, remote],
+					projects,
+					sshHosts: [{ id: "host-one", name: "build-box" }],
+				}),
+			).visible.map((row) => [row.agent.id, row.computer]);
+		expect(computers([here, there])).toEqual([
+			["agent-alpha", undefined],
+			["agent-remote", "build-box"],
+		]);
+		expect(computers([there])).toEqual([
+			["agent-alpha", undefined],
+			["agent-remote", undefined],
+		]);
+	});
+
 	it("presents each candidate from its project, presentation and attention", () => {
 		const { visible, hiddenCount } = unopenedAgentRows(
 			input({

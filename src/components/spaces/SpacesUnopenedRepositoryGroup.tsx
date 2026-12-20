@@ -25,6 +25,7 @@ interface UnopenedAgentGroupRow extends RepositorySpaceRow {
 	readonly agent: RowProps["agent"];
 	readonly state: RowProps["displayState"];
 	readonly unread: boolean;
+	readonly computer?: string;
 	readonly detail: string;
 	readonly conversation: RowProps["conversation"];
 }
@@ -53,6 +54,7 @@ const sameRow = (a: UnopenedAgentGroupRow, b: UnopenedAgentGroupRow) =>
 	a.unread === b.unread &&
 	a.detail === b.detail &&
 	a.projectName === b.projectName &&
+	a.computer === b.computer &&
 	a.conversation === b.conversation;
 
 function propsEqual(
@@ -125,6 +127,7 @@ export const SpacesUnopenedRepositoryGroup = memo(
 							displayState={row.state}
 							unread={row.unread}
 							projectName={row.projectName}
+							computer={row.computer}
 							detail={row.detail}
 							conversation={row.conversation}
 							onOpen={onOpen}

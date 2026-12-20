@@ -65,6 +65,15 @@ pub trait AgentRuntimeTransitionStore: Send + Sync {
         request: &'a AgentRuntimeTransitionAdvanceRequestV1,
     ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1>;
 
+    /// Commits a change of turn settings that the source's live runtime takes
+    /// without a restart ([`AgentRuntimeTransitionRecordV1::committed_in_place`]):
+    /// its journal record and the selection it names, in one transaction,
+    /// under the checks of an admission. The same request replays its record.
+    fn commit_agent_runtime_transition_in_place<'a>(
+        &'a self,
+        intent: &'a AgentRuntimeTransitionIntentV1,
+    ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1>;
+
     fn admit_deferred_agent_runtime_transition<'a>(
         &'a self,
         intent: &'a AgentRuntimeTransitionIntentV1,

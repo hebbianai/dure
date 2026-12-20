@@ -513,7 +513,7 @@ describe("hosted macOS turn wiring", () => {
     };
     const build = jobs[RELEASE_BUILD_JOB];
     const supply = jobs[RELEASE_SUPPLY_JOB];
-    const macosRunner = "${{ fromJSON(needs.source.outputs.macos_runner) }}";
+    const macosRunner = "macos-15";
     expect(build["runs-on"]).toBe(macosRunner);
     expect(supply.uses).toBe("./.github/workflows/linux-desktop-build.yml");
     // GitHub lists them under these names, and queues them together: neither waits
@@ -524,11 +524,9 @@ describe("hosted macOS turn wiring", () => {
     for (const [name, job] of Object.entries(jobs)) {
       if (name === RELEASE_BUILD_JOB || name === RELEASE_SUPPLY_JOB || job["runs-on"] === "ubuntu-24.04") continue;
       if (job["runs-on"] === macosRunner && before(RELEASE_BUILD_JOB).has(name)) continue;
-      // After the build only on the maintainers' own machine, and Linux signing,
-      // which a hosted release does on Linux.
+      // After the build only the launch check below. Linux signing runs on
+      // ubuntu-24.04, so it is skipped above.
       const allowed = {
-        "release-host": [macosRunner, "always() && needs.source.result == 'success' && inputs.macos_runner != 'github-hosted'"],
-        "linux-sign": ["${{ fromJSON(needs.source.outputs.linux_signing_runner) }}", job.if],
         // An entitled build's launch check (#1441), which the draft waits for.
         // Its jobs, once queued, are the release's hosted macOS jobs waiting
         // for a runner, so the release has the line again until they start.
@@ -536,12 +534,7 @@ describe("hosted macOS turn wiring", () => {
       };
       expect([job["runs-on"], job.if], name).toEqual(allowed[name]);
     }
-    const runner = jobs.source.steps.find((step) => step.id === "runner").run;
-    expect(runner).toMatch(/github-hosted\) labels='"macos-15"' linux_signing='"ubuntu-24\.04"' ;;/);
-    expect(jobs.source.outputs).toMatchObject({
-      macos_runner: "${{ steps.runner.outputs.labels }}",
-      linux_signing_runner: "${{ steps.runner.outputs.linux_signing_labels }}",
-    });
+    expect(jobs["linux-sign"]["runs-on"]).toBe("ubuntu-24.04");
 
     // The supply's one hosted macOS job comes first in the workflow it calls.
     const { supply: hosted, package: packages, ...others } = workflows["linux-desktop-build.yml"].jobs;

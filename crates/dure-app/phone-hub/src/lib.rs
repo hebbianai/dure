@@ -47,6 +47,7 @@ pub mod own_boxes;
 pub mod pairing;
 pub mod pairing_codes;
 pub mod permission;
+pub mod personal;
 mod places;
 mod prompt_images;
 pub mod push;

@@ -64,6 +64,15 @@ impl AgentRuntimeTransitionStore for SqliteDomainStore {
         Box::pin(agent_runtime_transition::admit(&self.pool, intent, None))
     }
 
+    fn commit_agent_runtime_transition_in_place<'a>(
+        &'a self,
+        intent: &'a dure_app::AgentRuntimeTransitionIntentV1,
+    ) -> DomainStoreFuture<'a, dure_app::AgentRuntimeTransitionRecordV1> {
+        Box::pin(agent_runtime_transition::commit_in_place(
+            &self.pool, intent,
+        ))
+    }
+
     fn admit_deferred_agent_runtime_transition<'a>(
         &'a self,
         intent: &'a dure_app::AgentRuntimeTransitionIntentV1,

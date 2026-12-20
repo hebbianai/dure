@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	type QuickAddSpaceRow,
 	quickAddAgentName,
-	repositoryQuickAddTarget,
+	repositoryQuickAddTargets,
 } from "@/lib/spaces/repositoryQuickAdd";
 import type { Project } from "@/types";
 
@@ -31,48 +31,68 @@ const REMOTE: Project = {
 	isRepo: true,
 };
 
-describe("repositoryQuickAddTarget", () => {
+describe("repositoryQuickAddTargets", () => {
 	it("takes the folder from the registered project", () => {
-		const target = repositoryQuickAddTarget(
+		const targets = repositoryQuickAddTargets(
 			group([row({ projectId: "p1", cwd: "/repo/.worktrees/feature" })]),
 			[LOCAL],
 		);
-		expect(target).toEqual({
-			label: "Dure",
-			path: "/repo",
-			projectId: "p1",
-		});
+		expect(targets).toEqual([
+			{
+				label: "Dure",
+				path: "/repo",
+				projectId: "p1",
+			},
+		]);
 	});
 
 	/** A local terminal open on a remote repository must not make the next
 	 *  session local — the project record decides the host. */
 	it("keeps a remote repository remote while only a local pane is open", () => {
-		const target = repositoryQuickAddTarget(
+		const targets = repositoryQuickAddTargets(
 			group([row({ projectId: "p1", cwd: "/tmp/local-scratch" })]),
 			[REMOTE],
 		);
-		expect(target).toEqual({
-			label: "Dure",
-			path: "/srv/repo",
-			projectId: "p1",
-			hostId: "h1",
-		});
+		expect(targets).toEqual([
+			{
+				label: "Dure",
+				path: "/srv/repo",
+				projectId: "p1",
+				hostId: "h1",
+			},
+		]);
 	});
 
 	it("falls back to the first pane's folder for an unregistered location", () => {
-		const target = repositoryQuickAddTarget(
+		const targets = repositoryQuickAddTargets(
 			group([row(), row({ cwd: "/elsewhere", hostId: "h2" })]),
 			[LOCAL],
 		);
-		expect(target).toEqual({
-			label: "Dure",
-			path: "/elsewhere",
-			hostId: "h2",
-		});
+		expect(targets).toEqual([
+			{
+				label: "Dure",
+				path: "/elsewhere",
+				hostId: "h2",
+			},
+		]);
 	});
 
-	it("returns null when nothing in the group knows a folder", () => {
-		expect(repositoryQuickAddTarget(group([row()]), [])).toBeNull();
+	it("finds nowhere when nothing in the group knows a folder", () => {
+		expect(repositoryQuickAddTargets(group([row()]), [])).toEqual([]);
+	});
+
+	it("offers every copy of the repository, in registry order", () => {
+		const repositoryKey = "git.example.com/owner/dure";
+		expect(
+			repositoryQuickAddTargets({ ...group([]), projectId: "p1" }, [
+				{ ...LOCAL, repositoryKey },
+				{ ...REMOTE, id: "p2", repositoryKey },
+				{ ...REMOTE, id: "p3" },
+			]).map(({ projectId, hostId }) => [projectId, hostId]),
+		).toEqual([
+			["p1", undefined],
+			["p2", "h1"],
+		]);
 	});
 });
 
@@ -92,13 +112,13 @@ describe("quickAddAgentName", () => {
 	});
 });
 
-describe("repositoryQuickAddTarget for a repository nothing is open in", () => {
+describe("repositoryQuickAddTargets for a repository nothing is open in", () => {
 	it("starts from the registered project the group stands for", () => {
 		expect(
-			repositoryQuickAddTarget(
+			repositoryQuickAddTargets(
 				{ key: '["project","p1"]', label: "Repo One", projectId: "p1", spaces: [] },
 				[{ id: "p1", name: "Repo One", path: "/repo-one", kind: "local", isRepo: true }],
 			),
-		).toEqual({ label: "Repo One", path: "/repo-one", projectId: "p1" });
+		).toEqual([{ label: "Repo One", path: "/repo-one", projectId: "p1" }]);
 	});
 });

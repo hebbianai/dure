@@ -13,6 +13,7 @@ const serviceNames = [
 	"manager-link-sync",
 	"discovery-state-gc",
 	"low-disk-worktrees",
+	"remote-repository-keys",
 	"registry",
 ] as const;
 
@@ -61,6 +62,7 @@ function lifecycleFixture(failedStart?: ServiceName) {
 			installLowDiskWorktrees: () => install("low-disk-worktrees"),
 			reconcileCanonicalStops: vi.fn(async () => undefined),
 			reconcileProjects: vi.fn(async () => undefined),
+			installRemoteRepositoryKeys: () => install("remote-repository-keys"),
 			startRegistry: () => install("registry"),
 		},
 	};
@@ -191,6 +193,7 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		installLowDiskWorktrees: start("low-disk-worktrees"),
 		reconcileCanonicalStops,
 		reconcileProjects,
+		installRemoteRepositoryKeys: start("remote-repository-keys"),
 		startRegistry: start("registry"),
 	});
 
@@ -205,6 +208,7 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		"start:discovery-state-gc",
 		"start:low-disk-worktrees",
 		"start:project-reconciliation",
+		"start:remote-repository-keys",
 		"start:registry",
 		"start:canonical-stop-reconciliation",
 	]);
@@ -221,6 +225,7 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 	stop();
 	expect(calls.slice(started)).toEqual([
 		"stop:registry",
+		"stop:remote-repository-keys",
 		"stop:low-disk-worktrees",
 		"stop:discovery-state-gc",
 		"stop:manager-link-sync",

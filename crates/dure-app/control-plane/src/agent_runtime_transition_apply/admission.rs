@@ -200,6 +200,7 @@ pub(super) async fn load_or_admit_with_activation(
         kind,
         provider_conversation_ref,
         pending_scheduled_prompts,
+        in_place,
         stopped_turn,
     ) = loop {
         let source_projection = match observed.into_explicit_successor_source() {
@@ -296,7 +297,7 @@ pub(super) async fn load_or_admit_with_activation(
         // Why the source's turn stopped, where it settled on a failure: as
         // a terminal source's Host or a Chat source's conversation says.
         let mut stopped_turn = None;
-        let (source_authority, provider_conversation_ref) = match source_authority {
+        let (source_authority, provider_conversation_ref, in_place) = match source_authority {
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
                 let inspected = inspect_native_source(state, &source, &authority).await;
                 let needs_publication = match &inspected {
@@ -407,15 +408,31 @@ pub(super) async fn load_or_admit_with_activation(
                 (
                     AgentRuntimeBindingAuthorityV1::NativeCli { authority },
                     provider_conversation_ref,
+                    false,
                 )
             }
             authority => {
                 if body.only_if_ended && !source_already_stopped {
                     return Err(source_not_ended());
                 }
+                let mut in_place = false;
                 if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority {
-                    if !source_already_stopped && body.source_stop_policy.requires_idle() {
-                        refuse_busy_structured_source(state, &source, binding).await?;
+                    if !source_already_stopped {
+                        // A Chat that takes a pick of its model and effort
+                        // with its next turn keeps running through it, busy
+                        // or not.
+                        in_place = activation == TargetActivation::Immediate
+                            && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve
+                            && source.changes_only_turn_settings_to(
+                                body.target_interaction_profile,
+                                &target_execution_profile,
+                                &effective_launch,
+                                &effective_permission,
+                            )
+                            && takes_turn_settings(state, &source, binding).await;
+                        if !in_place && body.source_stop_policy.requires_idle() {
+                            refuse_busy_structured_source(state, &source, binding).await?;
+                        }
                     }
                     stopped_turn = chat_stopped_turn(state, binding).await;
                 }
@@ -432,7 +449,7 @@ pub(super) async fn load_or_admit_with_activation(
                     authority.provider_conversation_ref().map(str::to_owned),
                 )
                 .map_err(store_error)?;
-                (authority, provider_conversation_ref)
+                (authority, provider_conversation_ref, in_place)
             }
         };
         break (
@@ -446,6 +463,7 @@ pub(super) async fn load_or_admit_with_activation(
             kind,
             provider_conversation_ref,
             pending_scheduled_prompts,
+            in_place,
             stopped_turn,
         );
     };
@@ -501,6 +519,9 @@ pub(super) async fn load_or_admit_with_activation(
         requested_at_ms,
     }
     .continuing_turn_stopped_by(stopped_turn);
+    if in_place {
+        return commit_in_place(state, &intent).await;
+    }
     let admitted = match activation {
         TargetActivation::Immediate => state.store.admit_agent_runtime_transition(&intent).await,
         TargetActivation::Deferred => {
@@ -518,6 +539,63 @@ pub(super) async fn load_or_admit_with_activation(
     }
     .map_err(store_error)?;
     Ok(AdmissionOutcome::Transition(Box::new(admitted)))
+}
+
+/// Whether `binding`'s live runtime takes a pick of its model and effort
+/// with its next turn.
+async fn takes_turn_settings(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> bool {
+    let Some(runtime) = state.structured_runtimes.resolve(&source.provider_id) else {
+        return false;
+    };
+    runtime.takes_turn_settings(binding).await.unwrap_or(false)
+}
+
+/// Commits a Chat's pick of its model and effort in place, then starts its
+/// live runtime's later turns with it (#2718). Nothing stops: a turn that
+/// runs keeps what it started with, and the next one runs the pick. A
+/// runtime that ended meanwhile runs the committed selection when it starts.
+async fn commit_in_place(
+    state: &ServiceState,
+    intent: &AgentRuntimeTransitionIntentV1,
+) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
+    let committed = state
+        .store
+        .commit_agent_runtime_transition_in_place(intent)
+        .await
+        .map_err(store_error)?;
+    let target = committed
+        .intent
+        .target_selection_at(committed.updated_at_ms)
+        .map_err(store_error)?;
+    if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+        &committed.intent.source_authority
+        && let Some(runtime) = state.structured_runtimes.resolve(&target.provider_id)
+    {
+        let settings = crate::provider_turn_settings::ProviderTurnSettings::new(
+            target.permission_mode.clone(),
+            target.model.clone(),
+            target.effort.clone(),
+        );
+        // A runtime that ended meanwhile starts with the committed selection,
+        // and one that runs on without the pick answers its next attach with
+        // a conflict. Neither is expected, as Codex takes every pick.
+        if !runtime
+            .take_turn_settings(binding, &settings)
+            .await
+            .unwrap_or(false)
+        {
+            tracing::warn!(
+                agent_id = %target.agent_id,
+                "a committed pick of a Chat's model and effort did not reach its live runtime"
+            );
+        }
+    }
+    crate::agent_runtime_changes::announce(state, &target.agent_id).await;
+    Ok(AdmissionOutcome::Transition(Box::new(committed)))
 }
 
 /// The source may still run. Nothing was stopped, and the same request can

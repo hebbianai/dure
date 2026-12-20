@@ -17,6 +17,7 @@ import type {
 	TeamStranded,
 	TeamWorkspace,
 } from "@/lib/team/flows/flowsModel";
+import { moment } from "@/lib/team/client/wireReaders";
 import type { WorkspaceState } from "@/lib/team/client/workspaceState";
 import type {
 	OrganizationId,
@@ -133,7 +134,7 @@ function readForgettable(value: unknown): ReadonlyMap<OrganizationId, TeamStrand
 		const organization = doc.organization;
 		if (doc.because === "hosted_elsewhere")
 			return { organization, stranded: { because: "hosted_elsewhere" } as const };
-		return doc.because === "silent" && typeof doc.sinceMs === "number" && Number.isFinite(doc.sinceMs)
+		return doc.because === "silent" && moment(doc.sinceMs)
 			? { organization, stranded: { because: "silent" as const, sinceMs: doc.sinceMs } }
 			: undefined;
 	});

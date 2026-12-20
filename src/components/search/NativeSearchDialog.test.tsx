@@ -134,7 +134,6 @@ describe("NativeSearchDialog", () => {
 					sessionKind: "pty",
 				},
 			],
-			detected: {},
 			sshHosts: [],
 			agentActivity: { alpha: "working", beta: "waiting" },
 			sessionAgentRuntimeState: {},

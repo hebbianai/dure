@@ -2,7 +2,7 @@
 // '+' menu can take, wired once for the whole pane.
 //
 // Where the session starts is already decided by the time these run: the group
-// resolved it with repositoryQuickAddTarget. These only open a pane there, or
+// resolved it with repositoryQuickAddTargets. These only open a pane there, or
 // hand the same location to the canonical add-agent run.
 //
 // Every store read is handler-time (the accessors in useSpacesPaneState), so

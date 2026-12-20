@@ -32,6 +32,7 @@ export type SpaceRowView = Pick<
 	Partial<
 		Pick<
 			SpaceRow,
+			| "computer"
 			| "programStatusKind"
 			| "programStatusApp"
 			| "programStatusMessage"

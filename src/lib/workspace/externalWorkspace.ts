@@ -13,7 +13,7 @@ import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
 import { bindingFromPane } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
-import type { Agent, DetectedWorktree, Project } from "@/types";
+import type { Agent, Project } from "@/types";
 
 interface ExternalWorkspaceReference {
 	spaceId: string;
@@ -63,7 +63,6 @@ interface DockviewLike {
 interface WorkspaceState {
 	agents: Agent[];
 	projects: Project[];
-	detected: Record<string, DetectedWorktree[] | undefined>;
 	spaces: { id: string }[];
 	sessionCwd: Record<string, string | undefined>;
 	uiPrefs: { defaultExternalOpenTargetId?: string };
@@ -183,13 +182,6 @@ function localFileWorkspace(
 		candidates.push({ kind: "agent", path: agent.worktreePath });
 	}
 	for (const project of state.projects) {
-		if (project.kind === "local") {
-			for (const worktree of state.detected[project.id] ?? []) {
-				if (worktree.path.trim() && containsPath(worktree.path, path)) {
-					candidates.push({ kind: "project", path: worktree.path });
-				}
-			}
-		}
 		if (
 			project.kind === "local" &&
 			project.path.trim() &&

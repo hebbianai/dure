@@ -881,7 +881,9 @@ first.
   that doesn't read back as it was or as a later step says, each table or
   column without a sample at the last version the store has it, what a step
   says it does and doesn't, and a step the rows can't pass, such as a column
-  they can't fill or a CHECK they fail.
+  they can't fill or a CHECK they fail. A step that checks whether a table
+  has a column (`table_column_exists`) also opens a store where the check
+  finds otherwise: one without the column, or with it as the step adds it.
 - A sample of a column holding JSON, or a name such as a state or a key, is
   what the app writes there, and every older store's value, once this build
   opened the store, is read with the type this build reads that column with.

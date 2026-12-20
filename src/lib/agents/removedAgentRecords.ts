@@ -26,7 +26,7 @@ export type RemovedAgentRecordsHost = Pick<
  * Shared cleanup for every agent-removal path (removeProject / removeSshHost /
  * removeAgent): drops the per-agent and per-session runtime records of the
  * removed agents. Callers keep their own leading list filters
- * (projects/agents/sshHosts/detected) and spread this into the state patch.
+ * (projects/agents/sshHosts) and spread this into the state patch.
  */
 export function omitRemovedAgentRecords(
 	s: RemovedAgentRecordsHost,

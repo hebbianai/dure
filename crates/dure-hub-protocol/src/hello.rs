@@ -729,6 +729,27 @@ pub enum HubRequest {
     TeamJoinV1 {
         organization_id: String,
     },
+    /// Read what this computer's agents said to the person (`personal.rs`,
+    /// #2824): one `PersonalQuery` follows the acknowledgement, and one
+    /// `HubPersonalAnswer` answers it.
+    ///
+    /// The phone sends the three personal kinds only where the catalog says
+    /// `personal`. A hub that predates them reads each as
+    /// [`Self::Unsupported`].
+    PersonalQueryV1 {
+        box_id: String,
+    },
+    /// Answer an agent, or mark what it said as read: one `PersonalCommand`
+    /// follows the acknowledgement. A kind of its own, for the reason
+    /// `CreatePullRequest` gives: a retried read must never become a write.
+    PersonalCommandV1 {
+        box_id: String,
+    },
+    /// Be told when something is said. The connection stays open, with one
+    /// `HubPersonalWatchEvent` per signal and no text.
+    PersonalWatchV1 {
+        box_id: String,
+    },
     /// Read the text of a notice (`dure notify`) a `message` alert named, by
     /// its id. Answered with one `notice::HubNoticeAnswer` frame: the text,
     /// or `gone` for a notice this computer no longer keeps or never had.

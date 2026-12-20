@@ -141,6 +141,7 @@ mod tests {
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            personal: None,
         };
         // Saying it twice offers it once.
         for _ in 0..2 {

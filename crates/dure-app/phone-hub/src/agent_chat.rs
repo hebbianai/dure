@@ -26,6 +26,7 @@ use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
 use super::permission::{Asks, PhonePermission};
+use super::server::{self, ConnectionRegistration};
 use super::shown_text::{shown_provider_words, shown_token};
 use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
@@ -48,12 +49,12 @@ use dure_hub_protocol::agent_chat::{
 use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::HubRequest;
-use dure_hub_protocol::watch::{self, Change, Changes, WatchPace};
+use dure_hub_protocol::watch::{self, Change, Changes, Ender, WatchPace};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A failed backend request, by the backend's or the transport's code.
@@ -118,23 +119,24 @@ pub trait ChatBackend: Send + Sync {
 /// One open subscription to an agent's conversation. Each message is one the
 /// backend transport delivers to the desktop's chat: an `event` (the
 /// conversation changed, or must be read afresh) or the `error` that ends it.
-/// Dropping it ends the subscription.
+/// Dropping it ends the subscription, and letting go of the subscription ends
+/// the messages.
 pub struct ChatChanges {
     events: Receiver<Value>,
-    _subscription: Box<dyn Send>,
+    subscription: Arc<Mutex<Option<Box<dyn Send>>>>,
 }
 
 impl ChatChanges {
-    /// `subscription` is held until this is dropped.
+    /// `subscription` is held until this is dropped or ended.
     pub fn new(events: Receiver<Value>, subscription: impl Send + 'static) -> Self {
         Self {
             events,
-            _subscription: Box::new(subscription),
+            subscription: Arc::new(Mutex::new(Some(Box::new(subscription)))),
         }
     }
 
     /// Changes told by what `follow` starts. What it returns is held until
-    /// this is dropped.
+    /// this is dropped or ended.
     pub fn told<S: Send + 'static>(follow: impl FnOnce(ChangeTeller) -> S) -> Self {
         let (changed, changes) = sync_channel(1);
         Self::new(changes, follow(ChangeTeller(changed)))
@@ -164,6 +166,19 @@ impl Changes for ChatChanges {
             Ok(_) | Err(RecvTimeoutError::Disconnected) => Change::Ended,
             Err(RecvTimeoutError::Timeout) => Change::Silent,
         }
+    }
+
+    /// It doesn't hold the subscription: that goes with the watch, also while
+    /// the watch's connection is still there.
+    fn ender(&self) -> Ender {
+        let subscription = Arc::downgrade(&self.subscription);
+        Box::new(move || {
+            let held = subscription.upgrade().and_then(|subscription| {
+                let mut held = subscription.lock().unwrap_or_else(PoisonError::into_inner);
+                held.take()
+            });
+            drop(held);
+        })
     }
 }
 
@@ -316,15 +331,16 @@ pub const WATCH_PACE: WatchPace = WatchPace {
 
 /// Serve one `AgentChatWatchV1` stream until the subscription ends or the
 /// phone goes away. `route` names the request's box the way `Attach` does.
-pub fn serve_watch(
+pub(crate) fn serve_watch(
     out: &mut impl Write,
+    connection: Option<&ConnectionRegistration>,
     sink: Option<&dyn AgentChatSink>,
     route: BoxRoute,
     agent_id: &str,
     pace: WatchPace,
 ) {
     match admitted(sink, route).and_then(|sink| sink.watch(agent_id)) {
-        Ok(changes) => watch::serve(&changes, pace, |signal| {
+        Ok(changes) => server::serve_watch(connection, &changes, pace, |signal| {
             watch::tell(
                 out,
                 encode_watch_event(&HubAgentChatWatchEvent::signal(signal)),
