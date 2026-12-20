@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
 import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
+import { restartNow } from "./lib/cli-restart-now.mjs";
 import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 
 // #1054: a lead Agent starts workers with `dure run`, and its Session is then
@@ -143,8 +144,8 @@ function hostConversation(current) {
 
 /** The Session the backend's published binding gives the lead. */
 function publishedSession(result) {
-  const authority = result?.publicationResult?.receipt?.authority?.authority;
-  assert.equal(result?.publicationResult?.receipt?.agentId, lead.agentId, `the rehost publishes the lead: ${JSON.stringify(result).slice(0, 2000)}`);
+  const authority = result?.result?.receipt?.authority?.authority;
+  assert.equal(result?.result?.receipt?.agentId, lead.agentId, `the rehost publishes the lead: ${JSON.stringify(result).slice(0, 2000)}`);
   assert.ok(authority?.binding?.sessionId && authority.runtimeWorkspaceId, "the rehost publishes a binding");
   return { sessionId: authority.binding.sessionId, workspaceId: authority.runtimeWorkspaceId };
 }
@@ -157,7 +158,8 @@ const rehosts = [];
 const leadSessions = [session];
 async function rehost(step) {
   assert.equal(hostConversation(session), conversationId, `before rehost ${step}: the lead's Host runs its conversation`);
-  const result = json("hmux", "rehost", "--name", `${projectName}/lead`, "--confirm-restart");
+  // Restart now: the new Session must not wait for the fake provider to rest.
+  const result = restartNow(json("hmux", "rehost", "--name", `${projectName}/lead`).continuation, json);
   assert.equal(result.publication, "published", `rehost ${step} publishes the new binding`);
   const to = publishedSession(result);
   assert.notEqual(to.sessionId, session.sessionId, `rehost ${step} gives the lead a new Session`);
