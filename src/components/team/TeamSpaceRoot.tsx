@@ -135,7 +135,7 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 				? attachTeamWindowServices
 				: (store: TeamClientStore, attached: TeamClient) => {
 						const stopServices = attachTeamWindowServices(store, attached);
-						const stopNames = onLocalAgentNames(() => void store.readPeople(organization));
+						const stopNames = onLocalAgentNames(() => store.readPeople(organization));
 						return () => {
 							stopServices();
 							stopNames();

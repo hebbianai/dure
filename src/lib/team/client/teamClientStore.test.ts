@@ -265,11 +265,28 @@ describe("the team client store over a fake host", () => {
 		stop();
 	});
 
-	it("reads who is in a workspace again when asked", async () => {
+	it("reads who is in a workspace again when asked, once for asks that come together", async () => {
 		const { host, store, held } = await started();
 		const query = vi.spyOn(host.client, "query");
-		await store.readPeople("org-studio");
-		expect(query.mock.calls.map(([, asked]) => asked)).toEqual([{ read: "people" }]);
+		for (let asked = 0; asked < 3; asked += 1) store.readPeople("org-studio");
+		await vi.waitFor(() => expect(query.mock.calls.map(([, asked]) => asked)).toEqual([{ read: "people" }]));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(query).toHaveBeenCalledTimes(1);
+		expect(held()?.people.get("prn-ray")?.name).toBe("Ray");
+	});
+
+	it("asks again for who is in while the host is busy", async () => {
+		const { host, store, held } = await started({ retryMs: 1 });
+		const passOn = host.client.query.bind(host.client);
+		let refused = false;
+		const query = vi.spyOn(host.client, "query").mockImplementation(async (organization, asked) => {
+			if (asked.read !== "people" || refused) return passOn(organization, asked);
+			refused = true;
+			return { refused: { reason: "busy", retryAfterMs: 1 } };
+		});
+		store.readPeople("org-studio");
+		const peopleReads = () => query.mock.calls.filter(([, asked]) => asked.read === "people");
+		await vi.waitFor(() => expect(peopleReads()).toHaveLength(2));
 		expect(held()?.people.get("prn-ray")?.name).toBe("Ray");
 	});
 

@@ -16,24 +16,30 @@ export function currentLocalAgents(): LocalAgent[] {
 	return localAgents({ ...state, relations: agentRelationsOfState(state) });
 }
 
-/** How long this computer's agents go unnamed anew after a name changed,
- * so titles that come one after another, as terminals open, are told once. */
-const NAMES_SETTLE_MS = 300;
+/** How often this computer's agents may be named anew: titles come one
+ * after another as terminals open, and a provider tells of its conversation
+ * every few seconds whether or not its title changed. */
+const NAMES_EVERY_MS = 1_000;
 
-/** Calls `changed` once one of this computer's agents is named otherwise
- * and the names held for `settleMs`; returns how it stops. A provider's
- * conversation title is kept outside the store, so its titles are followed
- * too. */
-export function onLocalAgentNames(changed: () => void, settleMs = NAMES_SETTLE_MS): () => void {
-	const localNames = () => currentLocalAgents().map(({ id, name }) => `${id}\t${name}`).join("\n");
+/** Calls `changed` a while after one of this computer's agents may be named
+ * otherwise, when it is: their names are read once then, however much came
+ * meanwhile. Returns how it stops. A provider's conversation title is kept
+ * outside the store, so its titles are followed too. */
+export function onLocalAgentNames(changed: () => void, everyMs = NAMES_EVERY_MS): () => void {
+	const localNames = () =>
+		currentLocalAgents()
+			.map(({ id, name, handle }) => `${id}\t${name}\t${handle}`)
+			.join("\n");
 	let names = localNames();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const check = () => {
-		const now = localNames();
-		if (now === names) return;
-		names = now;
-		clearTimeout(timer);
-		timer = setTimeout(changed, settleMs);
+		timer ??= setTimeout(() => {
+			timer = undefined;
+			const now = localNames();
+			if (now === names) return;
+			names = now;
+			changed();
+		}, everyMs);
 	};
 	const stopStore = useStore.subscribe((state, before) => {
 		if (

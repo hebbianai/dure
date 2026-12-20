@@ -46,7 +46,7 @@ describe("an agent's state in a workspace", () => {
 });
 
 describe("this computer's agents named otherwise", () => {
-	it("is told when a title names one of them otherwise, and not for anything else", () => {
+	it("is told a while after a title names one of them otherwise, and not for anything else", () => {
 		useStore.setState({
 			projects: [{ id: "p-here", name: "here", path: "~/dev/here", kind: "local", isRepo: true }],
 			agents: [
@@ -72,9 +72,14 @@ describe("this computer's agents named otherwise", () => {
 		useStore.setState({ sessionTitle: { "session-named-here": "Fix the phone login" } });
 		vi.advanceTimersByTime(200);
 		useStore.setState({ sessionTitle: { "session-named-here": "Fix the phone login twice" } });
-		vi.advanceTimersByTime(299);
+		vi.advanceTimersByTime(99);
 		expect(changed).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
+		expect(changed).toHaveBeenCalledTimes(1);
+		// A title that comes back before it is read changed nothing.
+		useStore.setState({ sessionTitle: { "session-named-here": "Something else" } });
+		useStore.setState({ sessionTitle: { "session-named-here": "Fix the phone login twice" } });
+		vi.advanceTimersByTime(300);
 		expect(changed).toHaveBeenCalledTimes(1);
 		// A provider's conversation title, kept outside the store, comes
 		// before the terminal's.
@@ -82,6 +87,7 @@ describe("this computer's agents named otherwise", () => {
 		vi.advanceTimersByTime(300);
 		expect(changed).toHaveBeenCalledTimes(2);
 		useStore.setState({ sessionTitle: { "session-named-here": "Later" } });
+		publishConversationTitle("ag-named-here", "Later still");
 		stop();
 		vi.advanceTimersByTime(1_000);
 		expect(changed).toHaveBeenCalledTimes(2);
