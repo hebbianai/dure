@@ -419,10 +419,15 @@ function main() {
     if (!repository) throw new Error("GITHUB_REPOSITORY is required");
     const remove = (id) =>
       execFileSync("gh", ["api", "--method", "DELETE", `repos/${repository}/actions/caches/${id}`], { stdio: ["ignore", "ignore", "pipe"] });
-    const { summary, failures } = removeReplacedCopies({ api: gitHubApi, remove, repository });
-    console.log(summary);
-    if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, summary);
-    if (failures > 0) process.exitCode = 1;
+    // A copy that stays only takes room, and the next queue entry tries again.
+    try {
+      const { summary, failures } = removeReplacedCopies({ api: gitHubApi, remove, repository });
+      console.log(summary);
+      if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, summary);
+      if (failures > 0) console.log(`::warning::${failures} replaced copies of main's caches could not be removed.`);
+    } catch (error) {
+      console.log(`::warning::Could not look for replaced copies of main's caches: ${error.message}`);
+    }
   } else if (command === "cache-keys") {
     // The hashes that the keys of the caches only main keeps end in.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -510,4 +510,24 @@ test("removes main's replaced copies, says what main keeps, and goes on after a 
   expect(one.summary).toContain("Main keeps 16 copies, 7.84 GB.");
   expect(trim(copies.slice(0, 4))).toMatchObject({ removed: [], failures: 0 });
   expect(() => trim(undefined)).toThrow("main_cache_listing_invalid");
+});
+
+test("a cleanup that could not look or remove warns, and fails no run", () => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "dure-trim-caches-"));
+  roots.push(bin);
+  const trim = (gh) => {
+    fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh\n${gh}\n`, { mode: 0o755 });
+    return spawnSync(process.execPath, [path.resolve("scripts/public-ci.mjs"), "trim-caches"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, GITHUB_REPOSITORY: "hebbianai/dure", GITHUB_STEP_SUMMARY: "" },
+    });
+  };
+  const unreadable = trim("echo 'HTTP 502' >&2; exit 1");
+  expect(unreadable.status, unreadable.stderr).toBe(0);
+  expect(unreadable.stdout).toContain("::warning::Could not look for replaced copies of main's caches");
+  // Another run, or GitHub itself, may have removed a copy in between.
+  fs.writeFileSync(path.join(bin, "caches.json"), JSON.stringify({ actions_caches: copies }));
+  const gone = trim(`case "$*" in *DELETE*) echo 'HTTP 404' >&2; exit 1 ;; *) cat "${bin}/caches.json" ;; esac`);
+  expect(gone.status, gone.stderr).toBe(0);
+  expect(gone.stdout).toContain("::warning::6 replaced copies of main's caches could not be removed.");
 });
