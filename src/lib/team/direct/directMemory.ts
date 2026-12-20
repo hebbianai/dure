@@ -70,6 +70,7 @@ function readPost(value: unknown): KeptPost | undefined {
 		...(attachments.length ? { attachments } : {}),
 		after: doc.after,
 		atMs: doc.atMs,
+		...(moment(doc.againMs) ? { againMs: doc.againMs } : {}),
 		...(notSent ? { notSent } : {}),
 		...(doc.incomplete === true || lostOne ? { incomplete: true as const } : {}),
 	};

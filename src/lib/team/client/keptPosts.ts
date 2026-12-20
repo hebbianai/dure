@@ -70,9 +70,11 @@ export interface KeptPost {
 	/** The newest message this app had read there when it was written: it can
 	 * only stand after that. */
 	after: number;
-	/** When the person sent it, or said to send it again, by this computer's
-	 * clock. */
+	/** When the person wrote it, by this computer's clock. */
 	atMs: number;
+	/** When they last said to send it again: it counts as new from then, and
+	 * keeps its place among the others. */
+	againMs?: number;
 	/** Why it did not go out, and does not by itself any more: the host does
 	 * not have it, and it is too old or was refused. Its words wait here for
 	 * the person. */
@@ -196,7 +198,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			kept.drop(post.clientId);
 			return true;
 		}
-		const age = Date.now() - post.atMs;
+		const age = Date.now() - (post.againMs ?? post.atMs);
 		// One from a later time than now was written by a clock that was wrong.
 		const isNew = age >= 0 && age < RESEND_WITHIN_MS;
 		if (isNew && !post.incomplete) return (await send(post, "missing")) !== NOT_SENT;
@@ -222,10 +224,10 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			kept.drop(clientId);
 			return null;
 		}
-		// Its time starts anew with the person's word: no other window takes it
-		// for too old while it is on its way.
+		// New from the person's word on, so that no other window takes it for too
+		// old while it is on its way.
 		const { notSent: _notSent, ...rest } = held;
-		const post: KeptPost = { ...rest, atMs: Date.now() };
+		const post: KeptPost = { ...rest, againMs: Date.now() };
 		if (post.incomplete) {
 			if (found !== "missing") return NOT_SENT;
 			kept.put({ ...post, notSent: FILE_GONE });

@@ -457,9 +457,9 @@ describe("a post that got no answer", () => {
 			const asked = client(there.calls, posts);
 			if (again === "one") await asked.tryAgain(ORG, "c-1");
 			else await asked.tryAllAgain(ORG, []);
-			// It may be there: it is not told as not sent. It is as old as the
-			// person's word to send it.
-			expect(posts.list()).toEqual([kept()]);
+			// It may be there: it is not told as not sent. It counts as new from
+			// the person's word to send it.
+			expect(posts.list()).toEqual([kept({ atMs: 5, againMs: NOW })]);
 			there.state.deaf = false;
 			const stop = asked.watch(ORG, () => {});
 			await there.answers();
@@ -488,7 +488,7 @@ describe("a post that got no answer", () => {
 		for (const refused of ["busy", "denied"]) {
 			there.calls.command.mockRejectedValueOnce({ code: "team_refused", refusal: { refused } });
 			expect(await asked.tryAgain(ORG, "c-1")).toEqual({ refused: { reason: refused } });
-			expect(posts.list()).toEqual([kept()]);
+			expect(posts.list()).toEqual([kept({ againMs: NOW })]);
 			expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", body: "B, please." }]);
 			await asked.letGo?.(ORG, "c-1");
 			expect(posts.list()).toHaveLength(1);
@@ -540,6 +540,22 @@ describe("a post that got no answer", () => {
 		stop();
 	});
 
+	it("goes out in the order written, also when the first was tried again in vain", async () => {
+		const there = server();
+		const posts = keeper([
+			kept({ clientId: "c-1", body: "first", atMs: NOW - 2_000 }),
+			kept({ clientId: "c-2", body: "second", atMs: NOW - 1_000 }),
+		]);
+		const asked = client(there.calls, posts);
+		there.calls.command.mockRejectedValueOnce(new Error("gone"));
+		expect(await asked.tryAgain(ORG, "c-1")).toEqual({ refused: { reason: "not_sent" } });
+		expect(await asked.unsent(ORG)).toMatchObject([{ body: "first" }, { body: "second" }]);
+		const stop = asked.watch(ORG, () => {});
+		await there.answers();
+		expect(there.state.posted.map(({ body }) => body)).toEqual(["first", "second"]);
+		stop();
+	});
+
 	it("is not sent when the person took it back while the server was asked for it", async () => {
 		const there = server();
 		const posts = keeper([kept({ notSent: LATE })]);
@@ -581,7 +597,7 @@ describe("a post that got no answer", () => {
 		const again = asked.tryAgain(ORG, "c-1");
 		posts.put(kept({ atMs: 5, notSent: LATE }));
 		expect(await again).toEqual({ refused: { reason: "not_sent" } });
-		expect(posts.list()).toEqual([kept()]);
+		expect(posts.list()).toEqual([kept({ atMs: 5, againMs: NOW })]);
 	});
 
 	it("is left to the person when the server breaks off late in every lookup", async () => {
@@ -659,7 +675,7 @@ describe("a post that got no answer", () => {
 		const why = { reason: "unknown_attachment" };
 		there.calls.command.mockRejectedValueOnce({ code: "team_refused", refusal: { refused: "unknown_attachment" } });
 		expect(await asked.tryAgain(ORG, "c-1")).toEqual({ refused: why });
-		expect(posts.list()).toEqual([kept({ notSent: why })]);
+		expect(posts.list()).toEqual([kept({ againMs: NOW, notSent: why })]);
 		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", body: "B, please.", notSent: why }]);
 		await asked.letGo?.(ORG, "c-1");
 		expect(posts.list()).toEqual([]);

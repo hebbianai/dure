@@ -53,16 +53,16 @@ describe("what the app keeps of the conversations with agents", () => {
 		const state = {
 			servers: {},
 			kept: {
-				a: keptAs("c-1", { notSent: why }),
+				a: keptAs("c-1", { notSent: why, againMs: 2_000 }),
 				// From before a reason was kept: it may have arrived.
 				b: keptAs("c-2", { notSent: true }),
-				c: keptAs("c-3", { notSent: { reason: 3 } }),
+				c: keptAs("c-3", { notSent: { reason: 3 }, againMs: "soon" }),
 			},
 		};
 		localStorage.setItem(KEY, JSON.stringify({ state, version: 1 }));
 		await useDirectMemory.persist.rehydrate();
 		expect(keptPostsOf("build").list()).toEqual([
-			post("c-1", { notSent: why }),
+			post("c-1", { notSent: why, againMs: 2_000 }),
 			post("c-2"),
 			post("c-3"),
 		]);
