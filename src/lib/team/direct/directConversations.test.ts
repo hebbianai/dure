@@ -557,7 +557,7 @@ describe("the conversations with the person's agents", () => {
 		const build = backend("build", [{ conversation: "c", atMs: 20 }, { conversation: "d", atMs: 10 }]);
 		const { made, keepers } = list({ build });
 		const post = { clientId: "c-1", body: "B, please.", after: 0, atMs: NOW };
-		keepers.get("build")?.put({ ...post, conversation: "c", notSent: true });
+		keepers.get("build")?.put({ ...post, conversation: "c", notSent: { reason: "not_confirmed" } });
 		// One that is only on its way is not told of.
 		keepers.get("build")?.put({ ...post, conversation: "d", clientId: "c-2" });
 		made.setSources(sources("build"));
@@ -567,7 +567,7 @@ describe("the conversations with the person's agents", () => {
 			["c", true],
 			["d", false],
 		]);
-		made.takeBack("build", "c-1");
+		keepers.get("build")?.drop("c-1");
 		expect(made.getState().rows.every((row) => !row.notSent)).toBe(true);
 		stop();
 	});
@@ -576,7 +576,7 @@ describe("the conversations with the person's agents", () => {
 		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
 		build.down = true;
 		const { made, keepers } = list({ build });
-		const post = { clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: true as const };
+		const post = { clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: { reason: "not_confirmed" } };
 		keepers.get("build")?.put({ ...post, conversation: "c" });
 		keepers.get("build")?.put({ ...post, conversation: "gone", clientId: "c-2" });
 		made.setSources(sources("build"));
@@ -588,7 +588,7 @@ describe("the conversations with the person's agents", () => {
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(made.getState().rows[0].notSent).toBe(true);
 		expect(told()).toEqual(["c-2"]);
-		made.takeBack("build", "c-2");
+		keepers.get("build")?.drop("c-2");
 		expect(told()).toEqual([]);
 		stop();
 	});
@@ -596,7 +596,7 @@ describe("the conversations with the person's agents", () => {
 	it("stop telling of an answer once it is kept no more, whoever let go of it", async () => {
 		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
 		const { made, keepers, hearing } = list({ build });
-		const post = { clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: true as const };
+		const post = { clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: { reason: "not_confirmed" } };
 		keepers.get("build")?.put({ ...post, conversation: "c" });
 		made.setSources(sources("build"));
 		const stop = made.watch();
@@ -787,18 +787,5 @@ describe("the conversations with the person's agents", () => {
 		expect(made.getState()).toMatchObject({ sources: [{ state: "ready" }], more: false });
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["n"]);
 		stop();
-	});
-
-	it("give an unsent answer's words back once, for the box they came from", async () => {
-		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
-		const { made, keepers } = list({ build });
-		made.setSources(sources("build"));
-		keepers.get("build")?.put({ conversation: "c", clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: true });
-		expect(made.takeBack("build", "c-1")).toMatchObject({ body: "B, please." });
-		expect(made.takeBack("build", "c-1")).toBeUndefined();
-		// One that is on its way may arrive: its words are not given back.
-		keepers.get("build")?.put({ conversation: "c", clientId: "c-2", body: "A.", after: 0, atMs: NOW });
-		expect(made.takeBack("build", "c-2")).toBeUndefined();
-		expect(keepers.get("build")?.list()).toHaveLength(1);
 	});
 });

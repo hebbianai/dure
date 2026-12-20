@@ -87,7 +87,8 @@ export interface WorkspaceState {
 	unchecked: ReadonlySet<ConversationId>;
 	/** The person's changes the host has not answered, oldest first. */
 	unsent: readonly TeamUnsentChange[];
-	/** Those of them the host refused since, which the device keeps no longer. */
+	/** Those that did not go out: what the host refused since, which is only
+	 * here, and the posts this device still keeps, with `notSent`. */
 	refused: readonly (TeamUnsentChange & { id: string; notice: TeamNotice })[];
 }
 

@@ -30,7 +30,7 @@ describe("what the app keeps of the conversations with agents", () => {
 	it("keeps each server's unanswered posts apart, through a restart", async () => {
 		keptPostsOf("build").put(post("c-1", { mentions: ["prn-a"] }));
 		keptPostsOf("build").put(post("c-2"));
-		keptPostsOf("build").put(post("c-2", { notSent: true }));
+		keptPostsOf("build").put(post("c-2", { notSent: { reason: "not_confirmed" } }));
 		keptPostsOf("other").put(post("c-1", { body: "there" }));
 		keptPostsOf("other").drop("c-9");
 		await expect.poll(() => Object.keys(stored()?.kept ?? {})).toEqual(["build c-1", "build c-2", "other c-1"]);
@@ -40,11 +40,30 @@ describe("what the app keeps of the conversations with agents", () => {
 		await useDirectMemory.persist.rehydrate();
 		expect(keptPostsOf("build").list()).toEqual([
 			post("c-1", { mentions: ["prn-a"] }),
-			post("c-2", { notSent: true }),
+			post("c-2", { notSent: { reason: "not_confirmed" } }),
 		]);
 		keptPostsOf("build").drop("c-1");
-		expect(keptPostsOf("build").list()).toEqual([post("c-2", { notSent: true })]);
+		expect(keptPostsOf("build").list()).toEqual([post("c-2", { notSent: { reason: "not_confirmed" } })]);
 		expect(keptPostsOf("other").list()).toEqual([post("c-1", { body: "there" })]);
+	});
+
+	it("keeps why a post did not go out, and reads one from before it kept that as not confirmed", async () => {
+		const why = { reason: "agent.incoming", untilMs: 9, retryAfterMs: 8, count: 7 };
+		const keptAs = (id: string, notSent: unknown) => ({ profile: "build", post: { ...post(id), notSent } });
+		const state = {
+			servers: {},
+			kept: { a: keptAs("c-1", why), b: keptAs("c-2", true), c: keptAs("c-3", { reason: 3 }), d: keptAs("c-4", false) },
+		};
+		localStorage.setItem(KEY, JSON.stringify({ state, version: 1 }));
+		await useDirectMemory.persist.rehydrate();
+		const late = { reason: "not_confirmed" };
+		expect(keptPostsOf("build").list()).toEqual([
+			post("c-1", { notSent: why }),
+			post("c-2", { notSent: late }),
+			// Whatever it says: it did not go out, and does not by itself now.
+			post("c-3", { notSent: late }),
+			post("c-4"),
+		]);
 	});
 
 	it("keeps which message a post answers through a restart, and a post whose answer can't be read without it", async () => {
@@ -134,7 +153,7 @@ describe("what the app keeps of the conversations with agents", () => {
 			keptPostsOf("build").put(post("c-1"));
 			await expect.poll(() => JSON.stringify(stored())).toContain("c-1");
 			const other = await window2();
-			other.keptPostsOf("build").put(post("c-1", { notSent: true }));
+			other.keptPostsOf("build").put(post("c-1", { notSent: { reason: "not_confirmed" } }));
 			await expect.poll(() => JSON.stringify(stored())).toContain("notSent");
 			keptPostsOf("build").drop("c-1");
 			await expect.poll(() => stored()?.kept).toEqual({});

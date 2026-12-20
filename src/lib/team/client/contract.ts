@@ -827,9 +827,9 @@ export interface TeamUnsentChange {
 	mentions?: readonly PrincipalId[];
 	/** The message a post answers. */
 	answers?: TeamAnswers;
-	/** The host was asked since and does not have it: only the person's word
-	 * sends it now. */
-	notSent?: true;
+	/** For a post that did not go out and stays kept until the person lets go
+	 * of it: why. */
+	notSent?: TeamNotice;
 }
 
 /** What the device keeps of a change until the host answers it: nothing of
@@ -873,7 +873,7 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 /** What trying every kept change again came to. */
 export interface TeamAgain {
 	answered: number;
-	/** The messages whose change the host refused, kept no longer, and why. */
+	/** The messages whose change the host refused, sent again no more, and why. */
 	refused: readonly { message: string; notice: TeamNotice }[];
 	/** Those still not sent: the first got no answer, and the rest wait. */
 	unsent: number;

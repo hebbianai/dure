@@ -49,7 +49,7 @@ export function channelsSnapshot(
 			const key = keyOf(conversation);
 			unsent.set(key, [...(unsent.get(key) ?? []), change]);
 		}
-		for (const { conversation, seq: _seq, ...change } of held.refused) {
+		for (const { conversation, seq: _seq, notSent: _notSent, ...change } of held.refused) {
 			const key = keyOf(conversation);
 			refused.set(key, [...(refused.get(key) ?? []), change]);
 		}

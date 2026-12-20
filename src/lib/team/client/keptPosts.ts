@@ -13,7 +13,7 @@ import type {
 	TeamReply,
 	TeamUnsentChange,
 } from "@/lib/team/client/contract";
-import type { ConversationId, PrincipalId, TeamAnswers } from "@/lib/team/teamModel";
+import type { ConversationId, PrincipalId, TeamAnswers, TeamNotice } from "@/lib/team/teamModel";
 
 /** How long a post may go out by itself after it was written. */
 export const RESEND_WITHIN_MS = 10 * 60_000;
@@ -27,6 +27,9 @@ const MOST_UNSAID = 10;
 const MOST_REMEMBERED = 1_000;
 
 const NOT_SENT: TeamRefused = { refused: { reason: "not_sent" } };
+/** Why a post goes out by itself no more that the host did not refuse: it was
+ * not confirmed while it was new. */
+export const NOT_CONFIRMED: TeamNotice = { reason: "not_confirmed" };
 /** What a request comes to when no answer can be read for it: whether a post
  * arrived is then not known. */
 const NO_ANSWER: ReadonlySet<string> = new Set(["unavailable", "unreadable", "host_error"]);
@@ -64,10 +67,10 @@ export interface KeptPost {
 	after: number;
 	/** When the person wrote it, by this computer's clock. */
 	atMs: number;
-	/** The host was asked and does not have it, or would not say, and it goes
-	 * out by itself no more: it is too old, or the host refused it. Sent again
-	 * it keeps its client id, so one the host has after all stands once. */
-	notSent?: true;
+	/** Why it did not go out, and does not by itself any more: the host was
+	 * asked and does not have it, or would not say, or it refused it. Its words
+	 * wait here for the person. */
+	notSent?: TeamNotice;
 }
 
 /** Where one workspace's posts are kept: beyond a restart of the app. */
@@ -108,9 +111,9 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 	const inOrder = () => [...kept.list()].sort((a, b) => a.atMs - b.atMs);
 	const heldAs = (clientId: string) => kept.list().find((each) => each.clientId === clientId);
 
-	/** Sends `post` and lets go of it once the host answered. `alone`: nobody
-	 * is at the composer it came from, so the words of one that is refused
-	 * stay here, unless the person took them back meanwhile. */
+	/** Sends `post` and lets go of it once the host answered. `alone`: its
+	 * words are in no composer any more, so those of one that is refused stay
+	 * here, unless the person took them back meanwhile. */
 	const send = async (post: KeptPost, alone = false): Promise<TeamReply | TeamRefused> => {
 		sending.add(post.clientId);
 		try {
@@ -121,7 +124,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 				return NOT_SENT;
 			}
 			if (!alone || !("refused" in reply)) kept.drop(post.clientId);
-			else if (heldAs(post.clientId)) kept.put({ ...post, notSent: true });
+			else if (heldAs(post.clientId)) kept.put({ ...post, notSent: reply.refused });
 			return reply;
 		} finally {
 			sending.delete(post.clientId);
@@ -132,7 +135,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 	 * answer, so from here on it is looked for like any other. */
 	const sendAgain = ({ notSent: _notSent, ...post }: KeptPost) => {
 		kept.put(post);
-		return send(post);
+		return send(post, true);
 	};
 
 	/** Whether the host has `post`: `later` while it may yet say, `untold`
@@ -180,7 +183,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 		// One from a later time than now was written by a clock that was wrong.
 		const isNew = age >= 0 && age < RESEND_WITHIN_MS;
 		if (found === "missing" && isNew) return (await send(post, true)) !== NOT_SENT;
-		kept.put({ ...post, notSent: true });
+		kept.put({ ...post, notSent: NOT_CONFIRMED });
 		return true;
 	};
 
@@ -238,8 +241,9 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			const post = heldAs(message);
 			return post ? sendAgain(post) : null;
 		},
+		/** Those that did not go out wait for the person one by one. */
 		async tryAllAgain(except: readonly ConversationId[]): Promise<TeamAgain> {
-			const posts = inOrder().filter((post) => !except.includes(post.conversation));
+			const posts = inOrder().filter((post) => !post.notSent && !except.includes(post.conversation));
 			const refused: { message: string; notice: TeamRefused["refused"] }[] = [];
 			let answered = 0;
 			let unsent = posts.length;
@@ -254,6 +258,12 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 				else answered += 1;
 			}
 			return { answered, refused, unsent };
+		},
+		/** The person took the words of a post that did not go out, or needs them
+		 * no more. One that may have arrived stays: written again, it would stand
+		 * twice. */
+		letGo(message: string) {
+			if (heldAs(message)?.notSent) kept.drop(message);
 		},
 	};
 }

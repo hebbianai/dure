@@ -425,15 +425,5 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			if (!("refused" in opened)) await lists.get(profile)?.list.reach();
 			return opened;
 		},
-		/** Lets go of an answer that did not go out, and gives it back for the
-		 * box: its words, and the message it answers. One that may have arrived
-		 * is not given back: written again, it would stand twice. */
-		takeBack(profile: string, clientId: string): KeptPost | undefined {
-			const kept = options.kept(profile);
-			const post = kept.list().find((each) => each.clientId === clientId);
-			if (!post?.notSent) return undefined;
-			kept.drop(clientId);
-			return post;
-		},
 	};
 }
