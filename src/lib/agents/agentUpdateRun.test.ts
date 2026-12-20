@@ -15,6 +15,8 @@ import {
 	resetAgentUpdateRunForTest,
 	startAgentAgain,
 	startAgentUpdate,
+	startAutomaticAgentUpdate,
+	updateAgentNow,
 } from "@/lib/agents/agentUpdateRun";
 
 const READY: AgentUpdateRowState = { kind: "ready", scheduled: false };
@@ -518,5 +520,108 @@ describe("the Update agents run", () => {
 		await settled();
 		expect(backend.calls).toEqual(["a", "b"]);
 		expect(states()).toEqual({ a: "start_failed", b: "updated" });
+	});
+});
+
+describe("Update agents after each update", () => {
+	afterEach(() => resetAgentUpdateRunForTest());
+
+	const SCHEDULED: AgentUpdateRowState = {
+		kind: "waiting",
+		reason: "scheduled_tasks",
+		message: "",
+	};
+	const holdsAsked = (backend: ReturnType<typeof fakeBackend>) =>
+		vi
+			.mocked(backend.deps.update)
+			.mock.calls.map(([asked]) => [
+				asked.agentId,
+				asked.scheduledWorkHolds === true,
+			]);
+
+	it("takes each agent once per session, each restart waiting for its scheduled tasks", async () => {
+		const backend = fakeBackend({});
+		startAutomaticAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		await settled();
+
+		expect(states()).toEqual({ a: "updated", b: "updated" });
+		expect(holdsAsked(backend)).toEqual([
+			["a", true],
+			["b", true],
+		]);
+		expect(getAgentUpdateRun().automaticVersion).toBe("0.2.150");
+		expect(getAgentUpdateRun().cardAnswered).toBe(false);
+
+		// A row that ended is not taken again; a new release is.
+		startAutomaticAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+		expect(backend.calls).toEqual(["a", "b"]);
+		startAutomaticAgentUpdate(
+			[{ ...candidate("a"), toVersion: "0.2.151" }],
+			backend.deps,
+		);
+		await settled();
+		expect(backend.calls).toEqual(["a", "b", "a"]);
+		expect(getAgentUpdateRun().automaticVersion).toBe("0.2.151");
+	});
+
+	it("leaves an agent a person or its pane handed over as it was asked", async () => {
+		const backend = fakeBackend({ a: [WORKING] });
+		startAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+		startAutomaticAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		await settled();
+
+		expect(holdsAsked(backend)).toEqual([
+			["a", false],
+			["b", true],
+		]);
+	});
+
+	it("waits at scheduled tasks until the agent rests again, not on a timer", async () => {
+		const backend = fakeBackend({ a: [SCHEDULED, { kind: "updated" }] });
+		startAutomaticAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+		expect(states()).toEqual({ a: "waiting" });
+
+		backend.advance(AGENT_UPDATE_RETRY_MS * 5);
+		backend.tick();
+		await settled();
+		expect(backend.calls).toEqual(["a"]);
+
+		// A turn ended, as when a scheduled task ran.
+		backend.hosts.a = { revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(holdsAsked(backend)).toEqual([
+			["a", true],
+			["a", true],
+		]);
+		expect(states()).toEqual({ a: "updated" });
+	});
+
+	it("restarts an agent its scheduled tasks hold when the person says Update now", async () => {
+		const backend = fakeBackend({ a: [SCHEDULED, { kind: "updated" }] });
+		startAutomaticAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+		// Only a row its scheduled tasks hold takes Update now.
+		updateAgentNow("b");
+
+		let row: AgentUpdateRowState | undefined;
+		backend.deps.update = vi.fn(async (asked: AgentUpdateCandidate) => {
+			row = getAgentUpdateRun().rows[0]?.state;
+			backend.calls.push(`${asked.agentId} holds ${asked.scheduledWorkHolds}`);
+			return { kind: "updated" } as const;
+		});
+		updateAgentNow("a");
+		expect(getAgentUpdateRun().rows[0]?.state).toEqual({
+			kind: "ready",
+			scheduled: true,
+		});
+		await settled();
+
+		expect(row).toEqual({ kind: "updating" });
+		expect(backend.calls).toEqual(["a", "a holds false"]);
+		expect(states()).toEqual({ a: "updated" });
 	});
 });

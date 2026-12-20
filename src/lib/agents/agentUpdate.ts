@@ -32,6 +32,9 @@ export type AgentUpdateWaitReason =
 	/** Not a backend code: the refusal names scheduled work, and the Host is
 	 * too old to say whether anything else runs beside it. */
 	| "scheduled_beside_unknown"
+	/** Not a backend code: a restart asked to wait for the agent's scheduled
+	 * tasks was refused for them alone. It waits for the person. */
+	| "scheduled_tasks"
 	/** Not backend codes: the person queued an account switch or a move to
 	 * Chat for when the agent rests. That restarts it on the installed
 	 * release itself, and a restart first would undo it. */
@@ -93,6 +96,9 @@ export interface AgentUpdateCandidate {
 	/** The release a restart starts it on: the installed one when it was
 	 * counted. */
 	toVersion: string;
+	/** Its restart waits for its scheduled tasks, as the automatic run asks
+	 * (`scheduledWorkHolds`); a person's click carries them over instead. */
+	scheduledWorkHolds?: boolean;
 }
 
 /** The release a build id names: the id up to `+`. */
@@ -210,19 +216,21 @@ export function restingState(
 	return { kind: "ready", scheduled: false };
 }
 
-/** Whether a refusal's `backgroundWork` names scheduled work without saying
+/** What a refusal's `backgroundWork` says of scheduled work: `only` when it
+ * alone holds the agent, `unknown` when it names some without saying
  * whether only that is pending, which a Host too old to tell leaves out. */
-function scheduledBesideUnknown(backgroundWork: unknown): boolean {
-	if (!backgroundWork || typeof backgroundWork !== "object") return false;
+function scheduledWork(backgroundWork: unknown): "only" | "unknown" | null {
+	if (!backgroundWork || typeof backgroundWork !== "object") return null;
 	const { scheduled, scheduledOnly } = backgroundWork as Record<
 		string,
 		unknown
 	>;
-	return (
-		Array.isArray(scheduled) &&
+	if (scheduledOnly === true) return "only";
+	return Array.isArray(scheduled) &&
 		scheduled.length > 0 &&
 		typeof scheduledOnly !== "boolean"
-	);
+		? "unknown"
+		: null;
 }
 
 /** A busy refusal's row, from its `reasonCode` and `backgroundWork`. A reason
@@ -234,11 +242,12 @@ export function refusedForNow(
 	backgroundWork?: unknown,
 ): AgentUpdateRowState {
 	if (
-		(reasonCode === "agent_working" ||
-			reasonCode === "agent_background_work") &&
-		scheduledBesideUnknown(backgroundWork)
+		reasonCode === "agent_working" ||
+		reasonCode === "agent_background_work"
 	) {
-		return waiting("scheduled_beside_unknown");
+		const scheduled = scheduledWork(backgroundWork);
+		if (scheduled === "only") return waiting("scheduled_tasks");
+		if (scheduled === "unknown") return waiting("scheduled_beside_unknown");
 	}
 	if (reasonCode === "agent_observation_changed")
 		return waiting("agent_working");

@@ -1,5 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { AgentUpdateSettingRow } from "@/components/agents/AgentUpdateSettingRow";
+import {
+	AgentUpdateAutomaticRow,
+	AgentUpdateSettingRow,
+} from "@/components/agents/AgentUpdateSettingRow";
 import { UpdateNoticeCard } from "@/components/common/UpdateNoticeCard";
 import {
 	SettingRow,
@@ -88,6 +91,7 @@ export function AppUpdatesSection() {
 			) : null}
 			{notice && <UpdateNoticeCard notice={notice} />}
 			{isMainWindow() ? <AgentUpdateSettingRow /> : null}
+			<AgentUpdateAutomaticRow />
 		</SettingsSection>
 	);
 }

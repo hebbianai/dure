@@ -769,4 +769,10 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.update.settings.progressMany": "{updated} of {total} updated. {waiting} wait until they rest.",
 	"agents.update.settings.stopped": "{name} stopped, but didn't start on Dure {version}.",
 	"agents.update.show": "Show",
+	"agents.update.autoCardTitle": "Updating agents to Dure {version}",
+	"agents.update.updateNow": "Update now",
+	"agents.update.state.scheduledTasks": "Has scheduled tasks, so it waits for you.",
+	"agents.update.auto.title": "Update agents after each update",
+	"agents.update.auto.desc": "After Dure updates, agents restart on the new release once they rest. An agent with scheduled tasks, unsent text or a question waits for you.",
+	"agents.update.auto.needsBackend": "Needs a newer Dure backend on this computer.",
 };

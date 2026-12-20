@@ -1,4 +1,10 @@
-import { useMemo, useRef, useSyncExternalStore } from "react";
+import {
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
 	type AgentUpdateCandidate,
@@ -7,13 +13,17 @@ import {
 	olderLocalAgents,
 	restingState,
 } from "@/lib/agents/agentUpdate";
+import { automaticAgentUpdateSupported } from "@/lib/agents/agentUpdateAutomatic";
+import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import {
 	type AgentUpdateRow,
 	type AgentUpdateRunState,
 	agentUpdateRowInHand,
 	getAgentUpdateRun,
+	startAutomaticAgentUpdate,
 	subscribeAgentUpdateRun,
 } from "@/lib/agents/agentUpdateRun";
+import { listDureBackendProfiles } from "@/lib/ipc/dureBackendProfiles";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -176,6 +186,67 @@ export function useAgentUpdateRows(
 		const listed = new Set(run.rows.map((row) => row.agentId));
 		return [...run.rows, ...resting.filter((row) => !listed.has(row.agentId))];
 	}, [run.rows, resting]);
+}
+
+/** Whether "Update agents after each update" is on, and how to set it. */
+export function useAgentUpdateAutomatic(): [boolean, (on: boolean) => void] {
+	const on = useStore((state) => state.uiPrefs.agentUpdateAutomatic === true);
+	const setUiPrefs = useStore((state) => state.setUiPrefs);
+	return [on, (next) => setUiPrefs({ agentUpdateAutomatic: next })];
+}
+
+/** Whether the backend on this computer can restart agents so that their
+ * scheduled tasks hold them; null while that is read. */
+export function useAutomaticAgentUpdateSupport(): boolean | null {
+	const [supported, setSupported] = useState<boolean | null>(null);
+	useEffect(() => {
+		let disposed = false;
+		void listDureBackendProfiles().then(
+			(profiles) => {
+				if (!disposed) setSupported(automaticAgentUpdateSupported(profiles));
+			},
+			() => {
+				if (!disposed) setSupported(false);
+			},
+		);
+		return () => {
+			disposed = true;
+		};
+	}, []);
+	return supported;
+}
+
+/** The "Update agents after each update" switch, as Settings and the list
+ * show it: it turns on only where the backend can wait for scheduled tasks,
+ * and says so where it can't. */
+export function useAgentUpdateAutomaticSwitch(): {
+	checked: boolean;
+	disabled: boolean;
+	unsupported: boolean;
+	onCheckedChange: (on: boolean) => void;
+} {
+	const [on, setOn] = useAgentUpdateAutomatic();
+	const supported = useAutomaticAgentUpdateSupport();
+	return {
+		checked: on && supported === true,
+		disabled: supported !== true,
+		unsupported: supported === false,
+		onCheckedChange: setOn,
+	};
+}
+
+/** While "Update agents after each update" is on and the backend can wait
+ * for scheduled tasks, the run takes each agent on an older Dure by itself,
+ * once per app session. The main window runs this once. */
+export function useAutomaticAgentUpdate(): void {
+	const [on] = useAgentUpdateAutomatic();
+	const supported = useAutomaticAgentUpdateSupport();
+	const older = useOlderAgents();
+	useEffect(() => {
+		if (on && supported === true) {
+			startAutomaticAgentUpdate(older, agentUpdateBackend);
+		}
+	}, [on, supported, older]);
 }
 
 /** The version the card was answered "Not now" for, and how to answer it. */

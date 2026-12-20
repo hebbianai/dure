@@ -769,4 +769,10 @@ export const agents: Record<string, string> = {
 	"agents.update.settings.progressMany": "{updated} sur {total} mis à jour. {waiting} attendent d’être au repos.",
 	"agents.update.settings.stopped": "{name} s’est arrêté, mais n’a pas démarré sur Dure {version}.",
 	"agents.update.show": "Afficher",
+	"agents.update.autoCardTitle": "Mise à jour des agents vers Dure {version}",
+	"agents.update.updateNow": "Mettre à jour maintenant",
+	"agents.update.state.scheduledTasks": "A des tâches planifiées, donc il vous attend.",
+	"agents.update.auto.title": "Mettre à jour les agents après chaque mise à jour",
+	"agents.update.auto.desc": "Après une mise à jour de Dure, les agents redémarrent sur la nouvelle version dès qu’ils sont au repos. Un agent qui a des tâches planifiées, du texte non envoyé ou une question vous attend.",
+	"agents.update.auto.needsBackend": "Nécessite un backend Dure plus récent sur cet ordinateur.",
 };

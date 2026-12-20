@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AgentUpdateDialog } from "@/components/agents/AgentUpdateDialog";
 import {
+  AgentUpdateAutomatic,
   AgentUpdateNotice,
   useAgentUpdateCard,
 } from "@/components/agents/AgentUpdateNotice";
@@ -195,6 +196,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         />
       ) : null}
       {mainWindow ? <AgentUpdateDialog /> : null}
+      {mainWindow ? <AgentUpdateAutomatic /> : null}
       {mainWindow ? (
         <SshKeyAskCorner
           waiting={keyAsks}

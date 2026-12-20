@@ -770,4 +770,10 @@ export const agents: Record<string, string> = {
 	"agents.update.settings.progressMany": "已更新 {updated}/{total}。{waiting} 个等待空闲。",
 	"agents.update.settings.stopped": "{name} 已停止，但未能在 Dure {version} 上启动。",
 	"agents.update.show": "显示",
+	"agents.update.autoCardTitle": "正在将代理更新到 Dure {version}",
+	"agents.update.updateNow": "立即更新",
+	"agents.update.state.scheduledTasks": "有计划任务，所以在等你处理。",
+	"agents.update.auto.title": "每次更新后也更新代理",
+	"agents.update.auto.desc": "Dure 更新后，代理会在空闲时于新版本上重启。有计划任务、未发送文本或问题的代理会等你处理。",
+	"agents.update.auto.needsBackend": "需要这台电脑上更新的 Dure 后端。",
 };

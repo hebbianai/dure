@@ -770,4 +770,10 @@ export const agents: Record<string, string> = {
 	"agents.update.settings.progressMany": "{total} 件中 {updated} 件を更新しました。{waiting} 件は手が空くのを待っています。",
 	"agents.update.settings.stopped": "{name} は停止しましたが、Dure {version} で起動しませんでした。",
 	"agents.update.show": "表示",
+	"agents.update.autoCardTitle": "エージェントを Dure {version} に更新しています",
+	"agents.update.updateNow": "今すぐ更新",
+	"agents.update.state.scheduledTasks": "予定済みのタスクがあるため、あなたを待っています。",
+	"agents.update.auto.title": "更新のたびにエージェントも更新",
+	"agents.update.auto.desc": "Dure を更新すると、エージェントは手が空いたときに新しいリリースで再起動します。予定済みのタスク、送信されていないテキスト、質問があるエージェントはあなたを待ちます。",
+	"agents.update.auto.needsBackend": "このコンピューターに新しい Dure バックエンドが必要です。",
 };

@@ -17,6 +17,7 @@ const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 	agent_state_unavailable: "agents.update.state.starting",
 	agent_provider_limit: "agents.update.state.usageLimit",
 	scheduled_beside_unknown: "agents.update.state.unknownWork",
+	scheduled_tasks: "agents.update.state.scheduledTasks",
 	account_switch_pending: "agents.update.state.accountSwitch",
 	chat_move_pending: "agents.update.state.chatMove",
 };

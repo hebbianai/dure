@@ -1,10 +1,12 @@
 import {
+	useAgentUpdateAutomaticSwitch,
 	useAgentUpdateRun,
 	useInstalledDureVersion,
 	useOlderAgents,
 } from "@/components/agents/useAgentUpdate";
 import { SettingRow } from "@/components/settings/SettingsSection";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { agentUpdateCounts } from "@/lib/agents/agentUpdate";
 import {
 	isAgentUpdateRunning,
@@ -42,6 +44,28 @@ export function AgentUpdateSettingRow() {
 			<Button type="button" variant="outline" onClick={openAgentUpdate}>
 				{running ? t("agents.update.show") : t("agents.update.open")}
 			</Button>
+		</SettingRow>
+	);
+}
+
+/** "Update agents after each update", off until the person turns it on. */
+export function AgentUpdateAutomaticRow() {
+	const automatic = useAgentUpdateAutomaticSwitch();
+	return (
+		<SettingRow
+			title={t("agents.update.auto.title")}
+			desc={
+				automatic.unsupported
+					? t("agents.update.auto.needsBackend")
+					: t("agents.update.auto.desc")
+			}
+		>
+			<Switch
+				checked={automatic.checked}
+				disabled={automatic.disabled}
+				onCheckedChange={automatic.onCheckedChange}
+				aria-label={t("agents.update.auto.title")}
+			/>
 		</SettingRow>
 	);
 }

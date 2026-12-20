@@ -220,6 +220,28 @@ describe("refusedForNow", () => {
 			refusedForNow("agent_attention_required", "", scheduled),
 		).toMatchObject({ reason: "agent_attention_required" });
 	});
+
+	it("says when only scheduled tasks hold a restart that waits for them", () => {
+		const only = {
+			items: [],
+			counts: {},
+			scheduled: [{ id: "57137911" }],
+			scheduledOnly: true,
+		};
+
+		expect(refusedForNow("agent_background_work", "", only)).toEqual({
+			kind: "waiting",
+			reason: "scheduled_tasks",
+			message: "",
+		});
+		// Its Host says so, though the records name none.
+		expect(
+			refusedForNow("agent_background_work", "", { ...only, scheduled: [] }),
+		).toMatchObject({ reason: "scheduled_tasks" });
+		expect(refusedForNow("agent_attention_required", "", only)).toMatchObject(
+			{ reason: "agent_attention_required" },
+		);
+	});
 });
 
 describe("the run's order and count", () => {

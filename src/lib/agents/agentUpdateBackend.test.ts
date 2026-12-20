@@ -92,8 +92,37 @@ describe("an agent's restart", () => {
 			expectedSourceRevision: 4,
 			routeAuthority,
 			wakeAfterStop: true,
+			scheduledWorkHolds: false,
 		});
 		expect(mocks.follow).toHaveBeenCalledWith(AGENT, stable(5));
+	});
+
+	it("asks the automatic run's restart to wait for the agent's scheduled tasks", async () => {
+		mocks.inspect.mockResolvedValueOnce(stable(4));
+		mocks.hibernate.mockRejectedValueOnce(
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_busy",
+					"The agent is busy.",
+					{ kind: "operation", disposition: "retry_same" },
+					{
+						reasonCode: "agent_background_work",
+						backgroundWork: { items: [], scheduled: [], scheduledOnly: true },
+					},
+				),
+			),
+		);
+
+		await expect(
+			update({ ...candidate, scheduledWorkHolds: true }),
+		).resolves.toEqual({
+			kind: "waiting",
+			reason: "scheduled_tasks",
+			message: "",
+		});
+		expect(mocks.hibernate).toHaveBeenCalledWith(
+			expect.objectContaining({ wakeAfterStop: true, scheduledWorkHolds: true }),
+		);
 	});
 
 	it("waits on an agent the backend reads as busy, with its reason, and asks nothing more", async () => {
