@@ -21,6 +21,7 @@ import {
 } from "./lib/release-candidate.mjs";
 import { releasePushRemote } from "./lib/release-push.mjs";
 import { normalizeFullCommitSha, releaseCiEvidence } from "./lib/release-gate.mjs";
+import { mainChecksReach, readCheckedMain } from "./public-ci.mjs";
 import {
   COMPATIBILITY_REPOSITORY,
   LINUX_SIGNING_JOB,
@@ -205,7 +206,15 @@ function requireReleaseAdmin() {
   }
 }
 
-const { exactCi, betaCi, releaseCommitsCi } = releaseCiEvidence({ gh, api, repository: RELEASE_REPOSITORY });
+// Main's checked commits, read once, for a Beta's commits.
+let checkedMain;
+const { exactCi, betaCi, releaseCommitsCi } = releaseCiEvidence({
+  gh,
+  api,
+  repository: RELEASE_REPOSITORY,
+  checksReach: (head) =>
+    mainChecksReach({ head, ...(checkedMain ??= readCheckedMain({ repository: RELEASE_REPOSITORY, environment })) }),
+});
 
 function checkVersionCommit(tagSha, sourceSha, tag) {
   const version = releaseVersion(tag);
@@ -274,7 +283,7 @@ function preflight() {
     "release_clean_source_required",
   );
   for (const sha of new Set([sourceSha, workflowSha])) {
-    if (selected.verification === "beta") betaCi(sha, `v${selected.published ?? versions[0]}`);
+    if (selected.verification === "beta") betaCi(sha);
     else exactCi(sha);
   }
   for (const repository of [RELEASE_REPOSITORY, COMPATIBILITY_REPOSITORY]) {

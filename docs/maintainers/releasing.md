@@ -258,19 +258,20 @@ Release again:
 gh workflow run public-repository.yml --repo hebbianai/dure --ref main
 ```
 
-A Beta doesn't wait for main's run of every suite (#2866). It needs the merge
-queue's successful check of each change since the version it follows: the
-queue's run of the commit it put on main, whose plan chose the checks of that
-change, with the long tests of sensitive ground among them, and whose `Public
-repository checks` succeeded. A commit with the evidence above covers itself and
-everything below it, so a change put on main outside the queue needs main's run
-on it or on a later commit. When more than 100 commits separate the two versions,
-the source needs that evidence as a `full` version does. Otherwise the source job
-refuses with `release_beta_ci_required` and names each change it found
-unchecked. A Beta's tag commit differs from its source only in the version
-files, which the release proves byte for byte, so its publication doesn't wait
-for the tag's own run. Main's runs and the tag's run still decide whether a
-version reaches Stable.
+A Beta doesn't wait for a run of every suite on its commit (#2866). It needs
+main's checks to have reached its source and workflow commits, as main's push
+runs plan from them (`mainChecksReach` in `scripts/public-ci.mjs`): a successful
+push or dispatch run of main on the commit, or, above main's newest such run
+below it, the merge queue's successful check of every commit on top of its
+parent. Each of those runs planned the checks of what its change touched, the
+long tests of sensitive ground among them, so a red job elsewhere on main
+doesn't hold a Beta, and a commit put on main outside the queue holds it until
+main's run on that commit or a later one succeeds. Otherwise the source job
+refuses with `release_beta_ci_required` and names where main's checks reach. A
+Beta's tag commit differs from its source only in the version files, which the
+release proves byte for byte, so its publication doesn't wait for the tag's own
+run. Main's runs and the tag's run still decide whether a version reaches
+Stable.
 
 `verification` names what a version passes before publication (#2865):
 

@@ -44,14 +44,10 @@ export function exactSuccessfulCiRuns(base, runs) {
 export function exactCiEvidenceRuns(base, runs) {
   const exact = exactSuccessfulCiRuns(base, runs);
   if (exact.length === 0) return [];
-  return [...exact, ...queueCheckRuns(base, runs)];
-}
-
-/** The merge queue's successful runs of the commit it put on main. */
-export function queueCheckRuns(base, runs) {
-  return successfulRunsAt(base, runs).filter(
+  const queued = successfulRunsAt(base, runs).filter(
     (run) => run.event === "merge_group" && mergeQueueEntryBase(run.headBranch) !== null,
   );
+  return [...exact, ...queued];
 }
 
 // A public-repository.yml run also concludes success when its plan skipped
@@ -69,35 +65,18 @@ function conclusionGaps(job) {
   return job.conclusion === "success" ? [] : [`${job.name} ${job.conclusion || "unfinished"}`];
 }
 
-function namedJobs(listing) {
-  const jobs = listing?.jobs;
-  if (!Array.isArray(jobs) || jobs.length !== listing.total_count) return null;
-  return jobs.filter((job) => typeof job?.name === "string");
-}
-
-function requiredJobGaps(named) {
-  const required = named.filter((job) => job.name === RELEASE_CI_REQUIRED_JOB);
-  return required.length === 1
-    ? conclusionGaps(required[0])
-    : [`${RELEASE_CI_REQUIRED_JOB} ${required.length === 0 ? "missing" : "ambiguous"}`];
-}
-
-/**
- * Why a merge queue run's latest-attempt job listing is not the queue's check
- * of the change it put on main; [] if it is. Its plan chose the checks for that
- * change, the long tests of sensitive ground among them, and the required
- * result says they passed. A documentation change runs no code suite.
- */
-export function queueCheckGaps(listing) {
-  const named = namedJobs(listing);
-  return named ? requiredJobGaps(named) : ["job listing incomplete"];
-}
-
 /** Why a run's latest-attempt job listing is not release evidence; [] if it is. */
 export function ciEvidenceGaps(listing) {
-  const named = namedJobs(listing);
-  if (!named) return ["job listing incomplete"];
-  const gaps = requiredJobGaps(named);
+  const jobs = listing?.jobs;
+  if (!Array.isArray(jobs) || jobs.length !== listing.total_count) {
+    return ["job listing incomplete"];
+  }
+  const named = jobs.filter((job) => typeof job?.name === "string");
+  const required = named.filter((job) => job.name === RELEASE_CI_REQUIRED_JOB);
+  const gaps =
+    required.length === 1
+      ? conclusionGaps(required[0])
+      : [`${RELEASE_CI_REQUIRED_JOB} ${required.length === 0 ? "missing" : "ambiguous"}`];
   for (const prefix of RELEASE_CI_EVIDENCE_JOB_PREFIXES) {
     // Every job of the suite must have run and succeeded; none may be skipped.
     const suite = named.filter((job) => job.name.startsWith(prefix));
@@ -107,106 +86,52 @@ export function ciEvidenceGaps(listing) {
 }
 
 /**
- * Why a Beta can't ship the commits it adds to the version it follows; [] if
- * it can (#2866). `commits` runs newest first. Each needs the merge queue's
- * check of its change (`queueGaps`), unless a run with every suite on that
- * commit (`fullGaps`) found it and everything below it checked: then the walk
- * stops there. Both return [] for evidence, else why not.
- */
-export function betaRangeGaps(commits, { fullGaps, queueGaps }) {
-  const gaps = [];
-  for (const sha of commits) {
-    const full = fullGaps(sha);
-    if (full.length === 0) break;
-    const queue = queueGaps(sha);
-    if (queue.length > 0) gaps.push(`${sha.slice(0, 10)}: ${[...queue, ...full].join(", ")}`);
-  }
-  return gaps;
-}
-
-const BETA_CI_ADVICE =
-  "a Beta needs the merge queue's successful check of every change since the version it follows, " +
-  "or main's run with every suite on a later commit; for a change put on main outside the queue, " +
-  "wait for main's run on it to succeed";
-
-/**
  * The public CI a release's commits need, read through `gh` (the CLI) and
- * `api` (a REST route reader) once per command. Each check throws a
- * `release_…_required` error that says what is missing.
+ * `api` (a REST route reader). `checksReach(sha)` says whether main's checks
+ * reached a commit, as public-ci.mjs's mainChecksReach does. Each check throws
+ * a `release_…_required` error that says what is missing.
  */
-export function releaseCiEvidence({ gh, api, repository }) {
-  const runsRead = new Map();
-  const jobsRead = new Map();
-  const runsAt = (sha) => {
-    if (!runsRead.has(sha)) {
-      runsRead.set(sha, JSON.parse(gh(
-        "run", "list", "--repo", repository, "--commit", sha,
-        "--workflow", "public-repository.yml", "--limit", "30",
-        "--json", "headSha,status,conclusion,databaseId,event,headBranch",
-      )));
-    }
-    return runsRead.get(sha);
-  };
-  const jobsOf = (run) => {
-    if (!Number.isSafeInteger(run.databaseId) || run.databaseId <= 0) {
-      throw new Error("release_exact_ci_run_id_invalid");
-    }
-    if (!jobsRead.has(run.databaseId)) {
-      jobsRead.set(run.databaseId, api(`repos/${repository}/actions/runs/${run.databaseId}/jobs?filter=latest&per_page=100`));
-    }
-    return jobsRead.get(run.databaseId);
-  };
-  // [] when one of `runs` passes `gapsOf`, else what each of them lacks.
-  const runGaps = (runs, gapsOf, label, none) => {
-    const observed = [];
-    for (const candidate of runs) {
-      const gaps = gapsOf(jobsOf(candidate));
-      if (gaps.length === 0) return [];
-      observed.push(`${label} ${candidate.databaseId}: ${gaps.join(", ")}`);
-    }
-    return observed.length > 0 ? observed : [none];
-  };
-  // Any of these runs may carry the evidence; one can conclude success with its
-  // code jobs skipped, as a documentation-only push run does.
-  const fullGaps = (sha) => runGaps(exactCiEvidenceRuns(sha, runsAt(sha)), ciEvidenceGaps, "run", "no successful run");
-  const queueGaps = (sha) =>
-    runGaps(queueCheckRuns(sha, runsAt(sha)), queueCheckGaps, "queue run", "no successful queue run");
-
+export function releaseCiEvidence({ gh, api, repository, checksReach }) {
   function exactCi(sha) {
-    const gaps = fullGaps(sha);
-    if (gaps.length === 0) return;
+    const runs = JSON.parse(gh(
+      "run", "list", "--repo", repository, "--commit", sha,
+      "--workflow", "public-repository.yml", "--limit", "30",
+      "--json", "headSha,status,conclusion,databaseId,event,headBranch",
+    ));
+    // Any of these runs may carry the evidence; one can conclude success with its
+    // code jobs skipped, as a documentation-only push run does.
+    const observed = [];
+    for (const candidate of exactCiEvidenceRuns(sha, runs)) {
+      if (!Number.isSafeInteger(candidate.databaseId) || candidate.databaseId <= 0) {
+        throw new Error("release_exact_ci_run_id_invalid");
+      }
+      const gaps = ciEvidenceGaps(
+        api(`repos/${repository}/actions/runs/${candidate.databaseId}/jobs?filter=latest&per_page=100`),
+      );
+      if (gaps.length === 0) return;
+      observed.push(`run ${candidate.databaseId}: ${gaps.join(", ")}`);
+    }
     throw new Error(
-      `release_exact_ci_required: ${sha} (${gaps.join("; ")}); ` +
+      `release_exact_ci_required: ${sha} (${observed.join("; ") || "no successful run"}); ` +
         "run public-repository.yml on a ref at this commit and wait for it to succeed, " +
         `for example \`gh workflow run public-repository.yml --repo ${repository} --ref main\` ` +
         "while main points at it",
     );
   }
 
-  // The commit of a Beta itself: the queue's check of its change, or a run with
-  // every suite on it.
-  function betaCommitCi(sha) {
-    const full = fullGaps(sha);
-    if (full.length === 0) return;
-    const queue = queueGaps(sha);
-    if (queue.length === 0) return;
-    throw new Error(`release_beta_ci_required: ${sha} (${[...queue, ...full].join("; ")}); ${BETA_CI_ADVICE}`);
-  }
-
-  // A Beta waits for the checks the merge queue ran on each change it adds to
-  // the version it follows (`since`, a tag), the long tests of sensitive ground
-  // among them, not for main's run of every suite: those decide Stable (#2865,
-  // #2866). Beyond the 100 commits one comparison lists, it needs main's run as
-  // a full version does.
-  function betaCi(sha, since) {
-    const comparison = api(`repos/${repository}/compare/${since}...${sha}?per_page=100`);
-    const commits = Array.isArray(comparison?.commits) ? comparison.commits : [];
-    if (commits.length === 0 || commits.length !== comparison.total_commits) return exactCi(sha);
-    const newestFirst = commits.map((commit) => normalizeFullCommitSha(commit?.sha, "compared commit")).reverse();
-    if (newestFirst[0] !== sha) return exactCi(sha);
-    const gaps = betaRangeGaps(newestFirst, { fullGaps, queueGaps });
-    if (gaps.length === 0) return;
-    throw new Error(`release_beta_ci_required: ${sha} since ${since} (${gaps.join("; ")}); ${BETA_CI_ADVICE}`);
+  // A Beta waits for the checks of what each change touched, the long tests of
+  // sensitive ground among them, as main's runs and the merge queue ran them,
+  // not for a run of every suite on its own commit: that decides Stable (#2865,
+  // #2866).
+  function betaCi(sha) {
+    const { reached, base, checked } = checksReach(sha);
+    if (reached) return;
+    throw new Error(
+      `release_beta_ci_required: ${sha} (${checked ? `main's checks reach ${base}` : "no successful run of main within reach"}); ` +
+        "a Beta needs main's successful run on its commit, or the merge queue's successful check of every commit " +
+        "above main's newest successful run; for a commit put on main outside the queue, wait for main's run on it " +
+        "or on a later commit to succeed",
+    );
   }
 
   // The CI a staged or published version's commits need. A Beta's tag commit
@@ -217,7 +142,7 @@ export function releaseCiEvidence({ gh, api, repository }) {
       for (const sha of new Set([sourceSha, workflowSha, tagSha])) exactCi(sha);
       return;
     }
-    for (const sha of new Set([sourceSha, workflowSha])) betaCommitCi(sha);
+    for (const sha of new Set([sourceSha, workflowSha])) betaCi(sha);
   }
 
   return { exactCi, betaCi, releaseCommitsCi };

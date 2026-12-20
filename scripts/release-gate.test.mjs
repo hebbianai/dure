@@ -2,13 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import {
-  betaRangeGaps,
   ciEvidenceGaps,
   exactCiEvidenceRuns,
   exactSuccessfulCiRuns,
   normalizeFullCommitSha,
-  queueCheckGaps,
-  queueCheckRuns,
   RELEASE_CI_EVIDENCE_JOB_PREFIXES,
   RELEASE_CI_REQUIRED_JOB,
 } from "./lib/release-gate.mjs";
@@ -109,9 +106,6 @@ describe("release exact-base gate", () => {
     expect(exactCiEvidenceRuns(BASE, runs)).toEqual([runs[7], runs[0]]);
     // Each queue run checked only its own change, so alone it proves nothing.
     expect(exactCiEvidenceRuns(BASE, runs.slice(0, 7))).toEqual([]);
-    // A Beta takes it as the check of that change (#2866).
-    expect(queueCheckRuns(BASE, runs)).toEqual([runs[0]]);
-    expect(queueCheckRuns(BASE, runs.slice(1, 7))).toEqual([]);
   });
 });
 
@@ -203,19 +197,6 @@ describe("release CI job evidence", () => {
     }
   });
 
-  test("takes a queue run's required result as the check of its change, with or without code suites", () => {
-    const skipped = Object.fromEntries(codeJobs.map((name) => [name, "skipped"]));
-    expect(queueCheckGaps(listing())).toEqual([]);
-    expect(queueCheckGaps(listing(skipped))).toEqual([]);
-    expect(queueCheckGaps(listing({ "Public repository checks": "failure" }))).toEqual([
-      "Public repository checks failure",
-    ]);
-    expect(queueCheckGaps(listing({}, names.filter((name) => name !== "Public repository checks")))).toEqual([
-      "Public repository checks missing",
-    ]);
-    expect(queueCheckGaps({ total_count: 3, jobs: [] })).toEqual(["job listing incomplete"]);
-  });
-
   test("names exactly the public workflow's required result, frontend and script jobs", () => {
     const { jobs } = parse(readFileSync(".github/workflows/public-repository.yml", "utf8"));
     const ids = (matches) =>
@@ -228,36 +209,5 @@ describe("release CI job evidence", () => {
       ["frontend"],
       ["scripts-grouped", "scripts-vitest"],
     ]);
-  });
-});
-
-describe("a Beta's commits since the version it follows (#2866)", () => {
-  const [newest, middle, oldest] = ["c", "d", "e"].map((letter) => letter.repeat(40));
-  const gaps = (full, queue) => {
-    const read = [];
-    const result = betaRangeGaps([newest, middle, oldest], {
-      fullGaps: (sha) => (read.push(`full ${sha[0]}`), full.includes(sha) ? [] : ["no successful run"]),
-      queueGaps: (sha) => (read.push(`queue ${sha[0]}`), queue.includes(sha) ? [] : ["no successful queue run"]),
-    });
-    return { result, read };
-  };
-
-  test("ships when the merge queue checked every change, whatever main's own runs say", () => {
-    expect(gaps([], [newest, middle, oldest]).result).toEqual([]);
-  });
-
-  test("stops at a commit main's run found checked with every suite, below which nothing is read", () => {
-    const { result, read } = gaps([middle], [newest]);
-    expect(result).toEqual([]);
-    expect(read).toEqual(["full c", "queue c", "full d"]);
-  });
-
-  test("names each change neither the queue nor a later full run checked", () => {
-    expect(gaps([], [middle]).result).toEqual([
-      `${"c".repeat(10)}: no successful queue run, no successful run`,
-      `${"e".repeat(10)}: no successful queue run, no successful run`,
-    ]);
-    // A full run above it covers a change put on main outside the queue.
-    expect(gaps([newest], []).result).toEqual([]);
   });
 });

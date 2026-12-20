@@ -230,13 +230,37 @@ export function lastCheckedMainRun({
   return history.find((commit, index) => index > 0 && checkedCommits.has(commit)) ?? null;
 }
 
-function listSuccessfulRuns(environment, event, branch) {
+/**
+ * Whether main's checks reached head (#2866): a successful push or dispatch run
+ * on it, or, above main's newest such run below it, the merge queue's check of
+ * every commit on top of its parent. A Beta starts on this; main's other runs
+ * decide Stable.
+ */
+export function mainChecksReach({ head, checkedCommits, queueEntries, cwd, environment }) {
+  if (checkedCommits.has(head)) return { reached: true, base: head, checked: true };
+  const { base, checked } = findPushBase({ head, checkedCommits, queueEntries, cwd, environment });
+  return { reached: checked && base === head, base, checked };
+}
+
+/** Main's checked commits and the queue's checked entries, as findPushBase takes them. */
+export function readCheckedMain({ repository, environment = process.env }) {
+  return {
+    checkedCommits: new Set(
+      CHECKED_MAIN_EVENTS.flatMap((event) => [
+        ...checkedMainCommits(listSuccessfulRuns({ repository, environment }, event, "main")),
+      ]),
+    ),
+    queueEntries: checkedQueueEntries(listSuccessfulRuns({ repository, environment }, "merge_group")),
+  };
+}
+
+function listSuccessfulRuns({ repository, environment }, event, branch) {
   return JSON.parse(
     execFileSync(
       "gh",
       [
         "api",
-        `repos/${environment.GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_FILE}/runs` +
+        `repos/${repository}/actions/workflows/${WORKFLOW_FILE}/runs` +
           `?event=${event}&status=success&per_page=${CHECKED_RUNS_PER_EVENT}${branch ? `&branch=${branch}` : ""}`,
       ],
       {
@@ -383,14 +407,8 @@ function main() {
     // Any lookup error fails closed: the run fails and the base stays put.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     const head = process.env.CI_HEAD_SHA;
-    const checkedCommits = new Set(
-      CHECKED_MAIN_EVENTS.flatMap((event) => [...checkedMainCommits(listSuccessfulRuns(process.env, event, "main"))]),
-    );
-    const { base, checked } = findPushBase({
-      head,
-      checkedCommits,
-      queueEntries: checkedQueueEntries(listSuccessfulRuns(process.env, "merge_group")),
-    });
+    const { checkedCommits, queueEntries } = readCheckedMain({ repository: process.env.GITHUB_REPOSITORY });
+    const { base, checked } = findPushBase({ head, checkedCommits, queueEntries });
     const lastRun = lastCheckedMainRun({ head, checkedCommits });
     appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\nlast-run=${lastRun ?? ""}\n`);
     console.log(JSON.stringify({ head, base, checked, lastRun }));
