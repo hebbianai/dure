@@ -210,6 +210,7 @@ fn event(id: &str) -> FeedEvent {
         id: id.into(),
         text: CANARY.into(),
         sender: None,
+        kept: None,
     }
 }
 

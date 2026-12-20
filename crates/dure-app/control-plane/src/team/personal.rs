@@ -9,9 +9,11 @@
 //! backend as the home: its agents are those it runs, each known by the id
 //! it gives them, and none is managed by another here yet.
 //!
-//! It is opened, and founded the first time, only while it is on and this
-//! backend holds the phone hub's host lock, as the hosted organizations
-//! are: one process has its file at a time.
+//! It is opened only while this backend holds the phone hub's host lock, as
+//! the hosted organizations are: one process has its file at a time. It is
+//! founded the first time it is used: an agent's word kept for the person,
+//! or a request of the person's. Its switch no longer opens or closes
+//! anything: it only says whether the old Channels tab shows (#2651).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -20,8 +22,8 @@ use std::time::{Duration, Instant};
 use dure_team::conversation::DeliveryState;
 use dure_team::frame::Cursor;
 use dure_team::home::{
-    AgentSettings, Held, HomeAgent, HomeFacts, HomeRefusal, InboxRef, Turn, act, for_person,
-    outgoing,
+    AgentSettings, Held, HomeAgent, HomeChange, HomeFacts, HomeRefusal, InboxRef, Turn, act,
+    for_person, outgoing,
 };
 use dure_team::host::{
     Acting, Answer, Caller, Change, Command, Deliver, Host, HostFacts, IdSource, PERSONAL_FEATURES,
@@ -32,6 +34,7 @@ use dure_team::policy::{Attested, Context};
 use dure_team::principal::OrganizationKind;
 use dure_team_sqlite::{HomeRecords, Ports, StoreError, Stored, TeamStore};
 
+mod direct;
 mod route;
 
 pub(crate) use route::{Mention, Planned, Reading};
@@ -55,17 +58,17 @@ pub(crate) struct PersonalWorkspace {
     /// something, whoever asked for it.
     wake: Arc<Wake>,
     /// What wakes its route ([`crate::phone_hub::personal_route`]): a
-    /// delivery it made, its switch, and its closing.
+    /// delivery it made, and its closing.
     route: Arc<tokio::sync::Notify>,
-    /// One step at a time: opening, founding, turning off and closing.
+    /// Its person's switch: whether the old Channels tab shows.
+    on: std::sync::atomic::AtomicBool,
+    /// One step at a time: opening, founding and closing.
     state: tokio::sync::Mutex<Kept>,
 }
 
 enum Kept {
-    /// Its switch is off: nothing is opened.
-    Off,
-    /// On, and opened when first asked for.
-    On(Option<Opened>),
+    /// Opened when first asked for.
+    Open(Option<Opened>),
     /// This backend stopped hosting: nothing is opened again.
     Closed,
 }
@@ -84,8 +87,6 @@ pub(crate) struct Opened {
 /// Why the workspace could not be reached.
 #[derive(Debug)]
 pub(crate) enum PersonalError {
-    /// Its switch is off.
-    Off,
     /// This backend no longer hosts.
     Closed,
     /// It is kept here and could not be opened, for this reason.
@@ -97,7 +98,6 @@ pub(crate) enum PersonalError {
 impl std::fmt::Display for PersonalError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Off => formatter.write_str("the personal workspace is off"),
             Self::Closed => formatter.write_str("this backend no longer hosts"),
             Self::Unavailable(why) => {
                 write!(formatter, "the personal workspace cannot be opened: {why}")
@@ -128,8 +128,8 @@ pub(crate) enum Who {
 }
 
 impl PersonalWorkspace {
-    /// The workspace kept in `home`, while `lock` is held: on or off as its
-    /// switch was kept.
+    /// The workspace kept in `home`, while `lock` is held, with its
+    /// person's switch as it was kept.
     pub(crate) fn open(home: TeamHome, _lock: &HostLock, clock: Clock, on: bool) -> Self {
         home.sweep_tombstones();
         Self {
@@ -137,48 +137,31 @@ impl PersonalWorkspace {
             clock,
             wake: Arc::default(),
             route: Arc::default(),
-            state: tokio::sync::Mutex::new(if on { Kept::On(None) } else { Kept::Off }),
+            on: std::sync::atomic::AtomicBool::new(on),
+            state: tokio::sync::Mutex::new(Kept::Open(None)),
         }
     }
 
-    /// Whether its switch is on.
-    pub(crate) async fn on(&self) -> bool {
-        matches!(*self.state.lock().await, Kept::On(_))
+    /// Whether its person's switch is on: the old Channels tab shows.
+    pub(crate) fn on(&self) -> bool {
+        self.on.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Whether its switch is off, as against this backend no longer
-    /// hosting.
-    pub(crate) async fn off(&self) -> bool {
-        matches!(*self.state.lock().await, Kept::Off)
-    }
-
-    /// What wakes its route: something for it to give an agent, or its
-    /// switch or hosting changed.
+    /// What wakes its route: something for it to give an agent, or this
+    /// backend stopped hosting.
     pub(crate) fn route_wake(&self) -> Arc<tokio::sync::Notify> {
         Arc::clone(&self.route)
     }
 
-    /// Turns it on or off. Off lets go of its file; what it holds stays.
-    pub(crate) async fn set(&self, on: bool) {
-        let mut state = self.state.lock().await;
-        match (&mut *state, on) {
-            (Kept::Closed, _) | (Kept::On(_), true) | (Kept::Off, false) => {}
-            (Kept::Off, true) => *state = Kept::On(None),
-            (Kept::On(opened), false) => {
-                let opened = opened.take();
-                *state = Kept::Off;
-                close(opened).await;
-            }
-        }
-        // Once it is as switched: whoever wakes reads it so.
-        self.route.notify_one();
-        self.wake.rise();
+    /// Keeps its person's switch. It opens and closes nothing.
+    pub(crate) fn set(&self, on: bool) {
+        self.on.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Lets go of its file. Nothing is opened afterwards.
     pub(crate) async fn close(&self) {
         let mut state = self.state.lock().await;
-        if let Kept::On(opened) = std::mem::replace(&mut *state, Kept::Closed) {
+        if let Kept::Open(opened) = std::mem::replace(&mut *state, Kept::Closed) {
             close(opened).await;
         }
         self.route.notify_one();
@@ -194,15 +177,30 @@ impl PersonalWorkspace {
     /// The workspace, open: opened now if it was not, and founded if this
     /// home keeps none yet.
     pub(crate) async fn opened(&self) -> Result<Opened, PersonalError> {
+        self.opened_or_found(true)
+            .await?
+            .ok_or_else(|| PersonalError::Unavailable("it is not founded".to_string()))
+    }
+
+    /// The workspace, open, when it was ever founded here: `None` while
+    /// nothing was kept in it yet. Asking founds nothing.
+    pub(crate) async fn opened_if_kept(&self) -> Result<Option<Opened>, PersonalError> {
+        self.opened_or_found(false).await
+    }
+
+    async fn opened_or_found(&self, found: bool) -> Result<Option<Opened>, PersonalError> {
         let mut state = self.state.lock().await;
         match &mut *state {
-            Kept::Off => Err(PersonalError::Off),
             Kept::Closed => Err(PersonalError::Closed),
-            Kept::On(Some(opened)) => Ok(opened.clone()),
-            Kept::On(opened) => {
+            Kept::Open(Some(opened)) => Ok(Some(opened.clone())),
+            Kept::Open(opened) => {
+                let kept = self.home.kept().map_err(PersonalError::Storage)?;
+                if kept.is_empty() && !found {
+                    return Ok(None);
+                }
                 let made = self.open_or_found().await?;
                 *opened = Some(made.clone());
-                Ok(made)
+                Ok(Some(made))
             }
         }
     }
@@ -284,6 +282,8 @@ impl PersonalWorkspace {
                 if let Err(error) = self.home.audit(&audited) {
                     eprintln!("[team-personal] Could not add to the home audit: {error}");
                 }
+                // Its route waits for it to be founded.
+                self.route.notify_one();
                 Ok(Opened {
                     organization,
                     person,
@@ -306,11 +306,11 @@ impl PersonalWorkspace {
 
     /// What its store is given. Nobody reaches it over the relay, so it has
     /// no route. Its watch cursors are sealed with a key of its own place,
-    /// made when it is first opened: nothing is written for a person who
-    /// never turns it on. Whatever it logs wakes whoever watches: its windows
-    /// on this computer ([`Opened::watch`]) and the person's phones. So does
-    /// what its log leaves out and a list still shows: what was read, and what
-    /// became of an answer. A delivery it makes wakes its route.
+    /// made when it is first opened: nothing is written for a person no
+    /// agent ever spoke to. Whatever it logs wakes whoever watches: its
+    /// windows on this computer ([`Opened::watch`]) and the person's phones.
+    /// So does what its log leaves out and a list still shows: what was read,
+    /// and what became of an answer. A delivery it makes wakes its route.
     fn ports(&self) -> Ports {
         let cursors = self.home.cursor_key().map_or_else(
             |error| {
@@ -362,7 +362,7 @@ impl Opened {
         let asked = move |host: &Host<'_>, caller: &Caller, _: &mut dyn IdSource| {
             serve_query(host, caller, &query)
         };
-        self.serve_as(home, &who, asked).await
+        self.serve_as(home, &who, asked, Vec::new()).await
     }
 
     /// Carries out a command of `who`: an agent's as it leaves this
@@ -374,6 +374,19 @@ impl Opened {
         home: &HomeId,
         who: Who,
         command: Command,
+    ) -> Result<Decided<Reply>, PersonalError> {
+        self.run_keeping(home, who, command, Vec::new()).await
+    }
+
+    /// [`Self::run`], and keeps what this backend decided as the home with
+    /// the last command it takes, in its transaction: only when the host
+    /// carried it out.
+    async fn run_keeping(
+        &self,
+        home: &HomeId,
+        who: Who,
+        command: Command,
+        keep: Vec<HomeChange>,
     ) -> Result<Decided<Reply>, PersonalError> {
         if matches!(
             command,
@@ -396,11 +409,18 @@ impl Opened {
             Err(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
         };
         let mut reply = Reply::Done;
-        for command in commands {
+        let last = commands.len().saturating_sub(1);
+        let mut keep = Some(keep);
+        for (index, command) in commands.into_iter().enumerate() {
             let ran = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
                 serve_command(host, ids, caller, &command)
             };
-            match self.serve_as(home, &who, ran).await? {
+            let kept = if index == last {
+                keep.take().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            match self.serve_as(home, &who, ran, kept).await? {
                 Decided::Done(done) => reply = done,
                 refused => return Ok(refused),
             }
@@ -412,12 +432,14 @@ impl Opened {
     /// backend; or as one of its agents, which says neither who it is there
     /// nor which request it works on. The home says that, from its record
     /// of the agent's turn as the request is served: a turn that ends
-    /// meanwhile gives the request nothing of its own.
+    /// meanwhile gives the request nothing of its own. `keep` is kept with
+    /// it when the host carries it out.
     async fn serve_as<T: Send + 'static>(
         &self,
         home: &HomeId,
         who: &Who,
         serve: impl FnOnce(&Host<'_>, &Caller, &mut dyn IdSource) -> Served<T> + Send + 'static,
+        keep: Vec<HomeChange>,
     ) -> Result<Decided<T>, PersonalError> {
         let agent = match who {
             Who::Person { .. } => None,
@@ -464,7 +486,7 @@ impl Opened {
                 changes,
                 effects,
             };
-            (served, Vec::new())
+            (served, keep)
         });
         Ok(match served.await.map_err(PersonalError::Store)? {
             Ok(Ok(done)) => Decided::Done(done),
@@ -586,7 +608,7 @@ impl Opened {
     /// Keeps what the home rules decided, without asking them: for a test
     /// to set where an agent is between turns.
     #[cfg(test)]
-    pub(crate) async fn keep_at_home(&self, changes: Vec<dure_team::home::HomeChange>) {
+    pub(crate) async fn keep_at_home(&self, changes: Vec<HomeChange>) {
         let kept = self.store.serve_home(move |_, _, _| {
             let done = Served {
                 answer: Ok(()),

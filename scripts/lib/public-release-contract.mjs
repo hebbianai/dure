@@ -43,13 +43,17 @@ export const RELEASE_RUN_JOBS = Object.freeze([
   "build",
   LINUX_SIGNING_JOB,
   "launch-report",
-  "release-host",
   "draft",
   "queue-wait",
 ]);
+// Jobs the workflow no longer has, which runs from before their removal still
+// list. Draft recovery accepts those runs while their artifacts last (90 days).
+// release-host went with the self-hosted release host, unused since 2026-11-28.
+export const RETIRED_RELEASE_RUN_JOBS = Object.freeze(["release-host"]);
 
 export function isReleaseRunJob(name) {
-  return RELEASE_RUN_JOBS.includes(name) || CALLED_JOB_PREFIXES.some((prefix) => name.startsWith(prefix));
+  return RELEASE_RUN_JOBS.includes(name) || RETIRED_RELEASE_RUN_JOBS.includes(name) ||
+    CALLED_JOB_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
 /** Whether a ref name has the shape of a release tag, such as v0.2.84. */

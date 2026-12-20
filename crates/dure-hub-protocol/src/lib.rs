@@ -57,6 +57,7 @@ pub mod start_agent;
 pub mod team;
 #[cfg(feature = "tls")]
 pub mod tls;
+pub mod versioned;
 pub mod watch;
 
 pub use catalog::{HUB_CATALOG_VERSION, HubCatalog, HubCatalogEntry, UnreachableBox};
