@@ -138,16 +138,9 @@ impl structured_provider_runtime::StructuredProviderRuntime for FreshAllocatingR
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
-}
-
-fn framed(value: &impl serde::Serialize) -> Vec<u8> {
-    let payload = serde_json::to_vec(value).unwrap();
-    let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
-    frame.extend_from_slice(&payload);
-    frame
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,6 +1,8 @@
 //! Tells the agent that started a Run what became of it. When a child
 //! finishes a turn and waits, needs input or approval, exits or is stopped,
-//! its parent hears once. A terminal parent's exact Session receives one
+//! its parent hears once. A stop at rest after a turn the parent already
+//! heard stays in the Run and the parent's waits without a second notice
+//! ([`stops`]). A terminal parent's exact Session receives one
 //! durable Message through the same path as `dure send --track`, and is woken
 //! to read it ([`crate::agent_inbox`]). A Chat parent receives the same text
 //! in its conversation: a running turn takes it at the provider's next step,
@@ -91,8 +93,10 @@ use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 mod host_reads;
+mod stops;
 pub(crate) use host_reads::ChildHosts;
 use host_reads::Due;
+pub(crate) use stops::{resting_chat, resting_terminal};
 
 const TICK: Duration = Duration::from_secs(5);
 const RETRY_BASE_MS: i64 = 5_000;
@@ -650,6 +654,8 @@ struct ObservedOutcome {
 #[derive(Clone)]
 enum Observation {
     Outcome(ObservedOutcome),
+    /// This stop ended the Run after a turn the parent heard.
+    QuietStop(String),
     /// Nothing: it is working, or has done nothing to report yet.
     Working,
     /// It can't be read now, so what it reported last stands.
@@ -680,14 +686,25 @@ async fn deliver_outcome(
         return Ok(nothing(child));
     }
     let turns_reported = ChildOutcomeV1::TurnCompleted.reported_under(notify);
-    let observation = observe_child(state, child, turns_reported).await?;
-    let first_reading = match observation {
+    let observation = observe_child(state, operation_id, child, turns_reported).await?;
+    let observed = match observation {
+        Observation::Outcome(observed) => observed,
+        Observation::QuietStop(turn) => {
+            // Chat can put a dropped, unread steer back in its queue. Keep
+            // that turn for the parent. Only obsolete prompts are withdrawn.
+            if child.delivered.as_deref() == Some(turn.as_str()) || child.waiting_in.is_none() {
+                child.finished = true;
+                return Ok(None);
+            }
+            return Ok(nothing(child));
+        }
+        Observation::Working => {
+            child.read = true;
+            return Ok(nothing(child));
+        }
         Observation::Unknown => return Ok(None),
-        _ => !std::mem::replace(&mut child.read, true),
     };
-    let Observation::Outcome(observed) = observation else {
-        return Ok(nothing(child));
-    };
+    let first_reading = !std::mem::replace(&mut child.read, true);
     // An outcome held back is not recorded as delivered: a policy that
     // reports it still does while it is the child's current outcome.
     if !observed.outcome.reported_under(notify) {
@@ -926,6 +943,7 @@ async fn leave_for_client(
 
 async fn observe_child(
     state: &ServiceState,
+    run: &OperationIdV1,
     child: &mut LinkedChild,
     turns_reported: bool,
 ) -> Result<Observation, BackendDispatchError> {
@@ -940,6 +958,11 @@ async fn observe_child(
             operation_id,
             interface,
         } => {
+            if let Some(turn) =
+                stops::reported_turn(state, run, &child.parent, &operation_id, interface).await?
+            {
+                return Ok(Observation::QuietStop(turn));
+            }
             return Ok(Observation::Outcome(ObservedOutcome {
                 outcome: ChildOutcomeV1::Stopped,
                 interface,
@@ -1665,6 +1688,24 @@ mod tests {
         let mut background = runtime("waiting", "none", "1");
         background["background_work"] = json!(true);
         assert_eq!(classify(&inspection("ready", background)), None);
+    }
+
+    #[test]
+    fn a_stop_requires_an_idle_turn_without_a_draft_or_background_work() {
+        let mut last = inspection("ready", runtime("waiting", "none", "2"));
+        assert_eq!(
+            stops::idle_stop(&last).unwrap().1,
+            "turn_completed:terminal:2"
+        );
+        for pending in [Some(true), None] {
+            last.controller_input_pending = pending;
+            assert!(stops::idle_stop(&last).is_none());
+        }
+        let mut background = runtime("waiting", "none", "2");
+        background["background_work"] = json!(true);
+        for state in [background, runtime("waiting", "none", "0"), Value::Null] {
+            assert!(stops::idle_stop(&inspection("ready", state)).is_none());
+        }
     }
 
     #[test]

@@ -291,6 +291,12 @@ also across a backend restart. Only a parent whose managed Session is still
 running and enrolled in the inbox receives Messages; a parent that restarted
 into a new Session is not covered yet.
 
+Stopping a child at rest after a turn the parent already heard sends no
+second notice. The stop still appears in `dure runs show` and counts as a
+new outcome for `dure wait --children next`. A stop during work, with an
+open question or approval, or without a confirmed report of that turn
+still reaches the parent under the Run's notification policy.
+
 Links in an answer are what the child says. What GitHub says comes from the
 backend: it watches the branch of each Run started with its own worktree for 30
 days, with the `gh` sign-in on the backend's host, and records when a pull
@@ -471,8 +477,10 @@ dure transcript AGENT_ID --backend ID           # a chat agent's conversation
 ```
 
 `dure send` reaches it once the app lists it, and
-`dure send --backend ID AGENT_ID TEXT` reaches it before that. An agent on
-that backend reaches an agent on this computer only while that consent
+`dure send --backend ID AGENT_ID TEXT` reaches it before that. Either way the
+message names the agent that sends it as `SENDER_ID on client COMPUTER_ID`
+there, and introduces that agent to that backend once it took the message. An
+agent on that backend reaches an agent on this computer only while that consent
 holds: it sends with `dure send --to-client AGENT TEXT`, to the computer whose
 agent started it, and the message arrives as untrusted text. If you run
 there, `dure send --to-client --parent TEXT` reaches the agent that started

@@ -64,7 +64,8 @@ pub(super) async fn drive_locked(
 
     if close.intent.stopped_transition.is_some() {
         stop_failed_structured_target(state, close).await?;
-        let stopped = advance_close(state, close, AgentRuntimeCloseAdvanceV1::Stopped).await?;
+        let stopped =
+            advance_close(state, close, AgentRuntimeCloseAdvanceV1::Stopped, None).await?;
         super::agent_runtime_remove_apply::finish_locked(state, &stopped).await?;
         return Ok(CloseDriveOutcome::Stopped);
     }
@@ -80,17 +81,22 @@ pub(super) async fn drive_locked(
             .map_err(|_| retry("agent_runtime_stop_runtime_unavailable"))?;
     }
 
-    match &close.intent.source_authority {
+    let resting_turn = match &close.intent.source_authority {
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
             let runtime = state
                 .structured_runtimes
                 .resolve(&close.intent.source.provider_id)
                 .ok_or_else(|| retry("agent_runtime_stop_runtime_unavailable"))?;
-            if let Err(error) = runtime.stop_current(binding).await {
-                if error.retains_source() {
+            let resting = crate::child_result_delivery::resting_chat(state, binding).await;
+            match runtime.stop_current(binding).await {
+                Ok(stopped) => match resting {
+                    Some(turn) => turn.confirm(state, binding, &stopped).await,
+                    None => None,
+                },
+                Err(error) if error.retains_source() => {
                     return retain_source(state, close, Some(error.code)).await;
                 }
-                return Err(structured_provider_runtime_error(error));
+                Err(error) => return Err(structured_provider_runtime_error(error)),
             }
         }
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
@@ -102,7 +108,7 @@ pub(super) async fn drive_locked(
             )
             .await
             {
-                Ok(()) => {}
+                Ok(turn) => turn,
                 Err(SourceStopFailure::SourceRetained(reason)) => {
                     return retain_source(state, close, reason).await;
                 }
@@ -112,8 +118,14 @@ pub(super) async fn drive_locked(
                 }
             }
         }
-    }
-    let stopped = advance_close(state, close, AgentRuntimeCloseAdvanceV1::Stopped).await?;
+    };
+    let stopped = advance_close(
+        state,
+        close,
+        AgentRuntimeCloseAdvanceV1::Stopped,
+        resting_turn.as_ref(),
+    )
+    .await?;
     super::agent_runtime_remove_apply::finish_locked(state, &stopped).await?;
     Ok(CloseDriveOutcome::Stopped)
 }
@@ -151,6 +163,7 @@ async fn stop_failed_structured_target(
     runtime
         .stop_current(binding)
         .await
+        .map(|_| ())
         .map_err(structured_provider_runtime_error)
 }
 
@@ -159,7 +172,13 @@ async fn retain_source(
     close: &AgentRuntimeCloseRecordV1,
     reason: Option<String>,
 ) -> Result<CloseDriveOutcome, BackendDispatchError> {
-    advance_close(state, close, AgentRuntimeCloseAdvanceV1::SourceRetained).await?;
+    advance_close(
+        state,
+        close,
+        AgentRuntimeCloseAdvanceV1::SourceRetained,
+        None,
+    )
+    .await?;
     unblock_retained_structured_source(state, close)?;
     Ok(CloseDriveOutcome::SourceRetained(reason))
 }
@@ -168,16 +187,20 @@ async fn advance_close(
     state: &ServiceState,
     close: &AgentRuntimeCloseRecordV1,
     advance: AgentRuntimeCloseAdvanceV1,
+    resting_turn: Option<&dure_app_sqlite::RestingTurn>,
 ) -> Result<AgentRuntimeCloseRecordV1, BackendDispatchError> {
     let advanced = state
         .store
-        .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
-            schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
-            operation_id: close.intent.operation_id.clone(),
-            expected_journal_revision: close.journal_revision,
-            advance,
-            advanced_at_ms: clock_at_least(close.updated_at_ms)?,
-        })
+        .advance_close_with_resting_turn(
+            &AgentRuntimeCloseAdvanceRequestV1 {
+                schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+                operation_id: close.intent.operation_id.clone(),
+                expected_journal_revision: close.journal_revision,
+                advance,
+                advanced_at_ms: clock_at_least(close.updated_at_ms)?,
+            },
+            resting_turn,
+        )
         .await
         .map_err(store_error)?;
     crate::agent_runtime_changes::announce(state, &close.intent.source.agent_id).await;

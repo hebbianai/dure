@@ -79,10 +79,11 @@ const NEXT_STEPS = {
 const SOURCE_KEPT = "The session could not be stopped safely, so it was kept as it was. Nothing was stopped or changed. " +
   `Make the change again ${AS_NEW_REQUEST}`;
 
-/** Why the session's own login can't be used, by the backend's code. A stop
- * that needed that login kept the session: a switch to another login stops
- * it without the login, unless the account's folder is gone, which holds
- * the conversation's history (#2662). */
+/** Why the session's own login can't be used, by the backend's code; its
+ * keys are the list in contracts/agent-login-failures. A stop that needed
+ * that login kept the session: a switch to another login stops it without
+ * the login, unless the account's folder is gone, which holds the
+ * conversation's history (#2662). */
 const LOGIN_FAILURES = {
   managed_provider_credential_unavailable: "The session's account can't be used on this backend: its folder is " +
     "missing from the accounts in this backend's Dure home, or the account isn't registered here.",
