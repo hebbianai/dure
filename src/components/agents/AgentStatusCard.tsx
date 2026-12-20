@@ -74,7 +74,7 @@ export function AgentStatusCard({
 				)
 		: undefined;
 	const rehosting = usePaneActionPending(paneId, "rehost");
-	const updating = useAgentUpdatingLine(agent.id);
+	const updating = useAgentUpdatingLine(agent.id, paneId);
 	const replacing = rehosting || updating !== null;
 	const usual = (
 		<div className={cn("flex flex-col items-start gap-1", REACH_OUT)}>
@@ -110,11 +110,7 @@ export function AgentStatusCard({
 			<div className="flex flex-col gap-2 px-3 @max-[150px]:px-0">
 				{replacing && (
 					<StatusCardMessage
-						text={
-							rehosting || updating === null
-								? t("workspace.rehost.progress")
-								: updating
-						}
+						text={updating ?? t("workspace.rehost.progress")}
 					/>
 				)}
 				{/* Kept while it is refreshed: the message says why when that fails. */}

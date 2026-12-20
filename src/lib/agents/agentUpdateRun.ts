@@ -257,32 +257,81 @@ async function drive(): Promise<void> {
 	}
 }
 
-/** Start the run on `candidates`, each from what its Host reads as. A run
- * that is going keeps its agents; a finished run's other rows stay listed. */
-export function startAgentUpdate(
+/** Takes `candidates` into the run, each from what its Host reads as, and
+ * starts it when none is going. An agent the run has in hand keeps its row
+ * and its wait; a finished row is taken again. */
+function take(
 	candidates: readonly AgentUpdateCandidate[],
 	deps: AgentUpdateDependencies,
 ): void {
-	if (isAgentUpdateRunning()) return;
-	dependencies = deps;
-	heldBack.clear();
+	if (!isAgentUpdateRunning()) {
+		dependencies = deps;
+		heldBack.clear();
+	}
+	const run = dependencies ?? deps;
 	const fresh = new Map(
-		candidates.map((candidate) => [
-			candidate.agentId,
-			{ ...candidate, state: deps.host(candidate.agentId).resting },
-		]),
+		candidates
+			.filter((candidate) => !agentUpdateRowInHand(candidate.agentId))
+			.map((candidate) => [
+				candidate.agentId,
+				{ ...candidate, state: run.host(candidate.agentId).resting },
+			]),
 	);
+	for (const agentId of fresh.keys()) heldBack.delete(agentId);
 	const listed = new Set(state.rows.map((row) => row.agentId));
 	setState({
 		...state,
-		stoppedAt: null,
-		cardAnswered: true,
 		rows: [
 			...state.rows.map((row) => fresh.get(row.agentId) ?? row),
 			...[...fresh.values()].filter((row) => !listed.has(row.agentId)),
 		],
 	});
 	void drive();
+}
+
+/** "Update agents": the run takes `candidates`, also beside agents it has
+ * already, as from their panes. A finished run's other rows stay listed. */
+export function startAgentUpdate(
+	candidates: readonly AgentUpdateCandidate[],
+	deps: AgentUpdateDependencies,
+): void {
+	if (!state.cardAnswered) setState({ ...state, cardAnswered: true });
+	take(candidates, deps);
+}
+
+/** Hands one agent to the run, as its pane's "Update to <release>" does: the
+ * run asks for its restart in its turn, one agent at a time, and waits for
+ * it to rest as for its own rows. Returns its row's state. */
+export function addAgentUpdate(
+	candidate: AgentUpdateCandidate,
+	deps: AgentUpdateDependencies,
+): AgentUpdateRowState {
+	take([candidate], deps);
+	const row = state.rows.find((one) => one.agentId === candidate.agentId);
+	return row?.state ?? deps.host(candidate.agentId).resting;
+}
+
+/** The run has the agent in hand: not asked yet, waiting to rest, being
+ * restarted, or not known yet. */
+function heldByAgentUpdate(rowState: AgentUpdateRowState): boolean {
+	return (
+		isPending(rowState) ||
+		rowState.kind === "updating" ||
+		rowState.kind === "checking"
+	);
+}
+
+/** The agent's row while the run has it in hand, or stops at it: asking
+ * for it again changes nothing then. */
+export function agentUpdateRowInHand(
+	agentId: string,
+	run: AgentUpdateRunState = state,
+): AgentUpdateRow | undefined {
+	return run.rows.find(
+		(row) =>
+			row.agentId === agentId &&
+			(heldByAgentUpdate(row.state) || run.stoppedAt === agentId),
+	);
 }
 
 /** "Start again" on an agent the run found not running. The run stopped at
@@ -311,12 +360,7 @@ export function isAgentUpdateRunning(
 ): boolean {
 	return (
 		run.stoppedAt !== null ||
-		run.rows.some(
-			(row) =>
-				isPending(row.state) ||
-				row.state.kind === "updating" ||
-				row.state.kind === "checking",
-		)
+		run.rows.some((row) => heldByAgentUpdate(row.state))
 	);
 }
 

@@ -19,6 +19,7 @@ import {
 	type AgentUpdateRow,
 	closeAgentUpdate,
 	goOnWithoutAgent,
+	agentUpdateRowInHand,
 	isAgentUpdateRunning,
 	startAgentAgain,
 	startAgentUpdate,
@@ -114,6 +115,10 @@ export function AgentUpdateDialog() {
 	const rows = useAgentUpdateRows(run, older);
 	if (!run.dialogOpen || version === null) return null;
 	const running = isAgentUpdateRunning(run);
+	// Agents the run doesn't have, as beside one a pane handed over.
+	const outside = older.filter(
+		(candidate) => !agentUpdateRowInHand(candidate.agentId, run),
+	);
 	const stopped =
 		rows.find((row) => row.agentId === run.stoppedAt)?.state.kind ===
 		"start_failed";
@@ -149,41 +154,27 @@ export function AgentUpdateDialog() {
 					</p>
 				) : null}
 				<DialogFooter>
-					{running || older.length === 0 ? (
-						<>
-							{stopped ? (
-								<Button
-									type="button"
-									variant="outline"
-									onClick={goOnWithoutAgent}
-								>
-									{t("agents.update.goOn")}
-								</Button>
-							) : null}
-							<Button
-								type="button"
-								variant="outline"
-								onClick={closeAgentUpdate}
-							>
-								{t("common.close")}
-							</Button>
-						</>
+					{stopped ? (
+						<Button type="button" variant="outline" onClick={goOnWithoutAgent}>
+							{t("agents.update.goOn")}
+						</Button>
+					) : null}
+					{outside.length === 0 ? (
+						<Button type="button" variant="outline" onClick={closeAgentUpdate}>
+							{t("common.close")}
+						</Button>
 					) : (
 						<>
-							<Button
-								type="button"
-								variant="outline"
-								onClick={closeAgentUpdate}
-							>
+							<Button type="button" variant="outline" onClick={closeAgentUpdate}>
 								{t("common.cancel")}
 							</Button>
 							<Button
 								type="button"
-								onClick={() => startAgentUpdate(older, agentUpdateBackend)}
+								onClick={() => startAgentUpdate(outside, agentUpdateBackend)}
 							>
-								{older.length === 1
+								{outside.length === 1
 									? t("agents.update.startOne")
-									: t("agents.update.startMany", { count: older.length })}
+									: t("agents.update.startMany", { count: outside.length })}
 							</Button>
 						</>
 					)}

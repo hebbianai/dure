@@ -16,8 +16,8 @@ import {
 
 /** Keep the terminal, chat or status card mounted while its explicit
  * replacement is pending, and show only that: the pane's own rehost, or a
- * `replacement` it didn't ask for, such as Update agents restarting its
- * agent, in that one's words. The pane's surfaces let what is
+ * `replacement` such as Update agents restarting its agent, in that one's
+ * words, which also name the pane's own move to a newer Dure. The pane's surfaces let what is
  * behind them through, so a cover alone would mix both texts; opacity is the
  * one way to hide what is there that no child can undo for itself. A terminal
  * takes its own surface with it, so the pane's group paints that for it
@@ -30,7 +30,8 @@ export function PaneRehostBoundary({
 	children,
 }: {
 	pane: PaneContentFocusHandle & { readonly id: string };
-	/** What a replacement this pane didn't ask for is doing, while it runs. */
+	/** What moving the pane's agent to a newer Dure is doing, while it runs:
+	 * Update agents' restart, or the pane's own request. */
 	replacement?: string;
 	/** The content says it is being replaced, as a status card does, and stays
 	 * in view; it only takes no input meanwhile. */
@@ -72,9 +73,7 @@ export function PaneRehostBoundary({
 						<DureLoader decorative size={20} />
 						<div className="space-y-1">
 							<p className="text-sm font-medium text-foreground">
-								{rehosting || replacement === undefined
-									? t("workspace.rehost.progress")
-									: replacement}
+								{replacement ?? t("workspace.rehost.progress")}
 							</p>
 							<p className="text-xs leading-5">
 								{t("workspace.rehost.progressDescription")}

@@ -52,6 +52,19 @@ const agentRemovalMocks = vi.hoisted(() => ({
 const buildRehostMocks = vi.hoisted(() => ({
   rehostManagedBuild: vi.fn(async (): Promise<void> => undefined),
 }));
+const updateMocks = vi.hoisted(() => ({
+  update: vi.fn(
+    async (): Promise<AgentUpdateRowState> => ({ kind: "updated" }),
+  ),
+  /** What every agent's Host reads as, for the Update agents run. */
+  host: {
+    revision: "1",
+    resting: { kind: "waiting", reason: "agent_working", message: "" },
+  } as { revision: string; resting: AgentUpdateRowState },
+  /** The run's wake on a Host report, while it watches. */
+  wake: undefined as (() => void) | undefined,
+}));
+const toastMocks = vi.hoisted(() => ({ show: vi.fn(), error: vi.fn() }));
 const refreshMocks = vi.hoisted(() => ({
   resumeExactManagedAgentPane: vi.fn(async (): Promise<void> => undefined),
 }));
@@ -78,6 +91,28 @@ vi.mock("@/lib/sessions/managed/managedBuildRehostWorkflow", () =>
   buildRehostMocks,
 );
 vi.mock("@/lib/sessions/managed/managedExactConversationResume", () => refreshMocks);
+vi.mock("@/lib/agents/agentUpdateBackend", () => ({
+  agentUpdateBackend: {
+    update: updateMocks.update,
+    check: vi.fn(),
+    startAgain: vi.fn(),
+    host: () => updateMocks.host,
+    focused: () => new Set(),
+    watchHosts: (wake: () => void) => {
+      updateMocks.wake = wake;
+      return () => {
+        updateMocks.wake = undefined;
+      };
+    },
+    tick: () => () => {},
+    now: () => 0,
+  },
+}));
+vi.mock("@/lib/toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/toast")>()),
+  showToast: toastMocks.show,
+  showErrorToast: toastMocks.error,
+}));
 vi.mock("@/lib/sessions/managed/managedAgentRehost", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/sessions/managed/managedAgentRehost")
@@ -150,7 +185,14 @@ import {
 	type TerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
 import type { HmuxPaneHealth } from "@/lib/terminal/terminalHealth";
+import type { AgentUpdateRowState } from "@/lib/agents/agentUpdate";
+import {
+  getAgentUpdateRun,
+  isAgentUpdateRunning,
+  resetAgentUpdateRunForTest,
+} from "@/lib/agents/agentUpdateRun";
 import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { shareFileAtPointer } from "@/lib/platform/share";
 import { addPanePreservingSizes } from "@/lib/workspace/pane/paneMutationSizing";
 import { useStore } from "@/store";
@@ -218,6 +260,41 @@ function localRehostAgent(
     ...overrides,
   });
 }
+
+/** A local Agent whose Host runs Dure 0.2.142 while 0.2.151 is installed:
+ * its pane offers Update to 0.2.151, Update agents' guarded restart. */
+function olderLocalAgent(
+  binding: ReturnType<typeof hmuxManagedBinding>,
+  overrides: Partial<Agent> = {},
+): Agent {
+  const agent = localRehostAgent(binding, {
+    projectId: "project-local",
+    ...overrides,
+  });
+  useBackendCompatibilityStore.setState({
+    localBackend: {
+      profileId: "local",
+      remote: null,
+      kind: "current",
+      version: "0.2.151",
+    },
+  });
+  useStore.setState({
+    agents: [agent],
+    projects: [localProject("project-local", "Project", "/repo")],
+    hmuxSessionMetadata: hmuxSessionMetadataFixture({
+      sessionId: binding.sessionId,
+      workspaceId: binding.workspaceId,
+      sessionName: "codex-1",
+      terminalEpoch: "1",
+      health: "compatible_old_healthy",
+      hostBuildVersion: "0.2.142+abc",
+    }),
+  });
+  return agent;
+}
+
+const UPDATE_ITEM = "0.2.151 버전으로 업데이트";
 
 /** Remote SSH managed Agent shared by the rehost workflow tests. */
 function remoteRehostAgent(
@@ -312,6 +389,11 @@ function openPaneMenu() {
 }
 
 /** Opens the pane menu and resolves its rehost menu item. */
+async function findUpdateMenuItem() {
+  openPaneMenu();
+  return await screen.findByRole("menuitem", { name: UPDATE_ITEM });
+}
+
 async function findRehostMenuItem() {
   openPaneMenu();
   return await screen.findByRole("menuitem", { name: "현재 빌드로 재호스트" });
@@ -354,6 +436,15 @@ afterEach(() => {
   clearSpacesPaneHover();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  useBackendCompatibilityStore.setState({ localBackend: null });
+  resetAgentUpdateRunForTest();
+  updateMocks.update.mockReset();
+  updateMocks.update.mockResolvedValue({ kind: "updated" });
+  updateMocks.host = {
+    revision: "1",
+    resting: { kind: "waiting", reason: "agent_working", message: "" },
+  };
+  updateMocks.wake = undefined;
 });
 
 /** A running Host snapshot with the given activity, for terminal pane rows. */
@@ -1651,7 +1742,7 @@ describe("PaneChrome", () => {
     });
   }
 
-  it("keeps healthy local Hmux rehost in the pane dropdown", async () => {
+  it("offers no rehost for a local Agent on the installed build: Refresh is enough", async () => {
     const binding = hmuxManagedBinding("local-current", "ws-local");
     const localAgent = localRehostAgent(binding, { projectId: "project-local" });
     useStore.setState({
@@ -1663,8 +1754,11 @@ describe("PaneChrome", () => {
       ),
     });
     renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
+    openPaneMenu();
 
-    expect(await findRehostMenuItem()).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: /^새로고침/ })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "현재 빌드로 재호스트" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /버전으로 업데이트/ })).toBeNull();
   });
 
   it.each([
@@ -1735,14 +1829,13 @@ describe("PaneChrome", () => {
   it.each(["resolve", "reject"] as const)(
     "retains the pane and excludes competing Host actions until Refresh %s settles",
     async (outcome) => {
-      const agent = localRehostAgent(hmuxManagedBinding("refresh-pending", "ws-refresh"));
+      const agent = olderLocalAgent(hmuxManagedBinding("refresh-pending", "ws-refresh"));
       let settle!: () => void;
       refreshMocks.resumeExactManagedAgentPane.mockImplementationOnce(
         () => new Promise<void>((resolve, reject) => {
           settle = outcome === "resolve" ? resolve : () => reject(new Error("refresh failed"));
         }),
       );
-      useStore.setState({ agents: [agent] });
       const { container } = renderAgentPane(agent);
       const retainedPane = screen.getByTestId("retained-pane");
       openPaneMenu();
@@ -1751,13 +1844,14 @@ describe("PaneChrome", () => {
       expect(retainedPane.parentElement?.hasAttribute("inert")).toBe(true);
       expect(screen.getByRole("status").textContent).toContain("재호스트 중…");
       fireEvent.contextMenu(container.querySelector(".pane-chrome") as HTMLElement);
-      for (const name of [/^새로고침/, /현재 빌드로 재호스트/]) {
+      for (const name of [/^새로고침/, UPDATE_ITEM]) {
         const item = await screen.findByRole("menuitem", { name });
         expect(item.getAttribute("aria-disabled")).toBe("true");
         fireEvent.click(item);
       }
       expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledOnce();
       expect(buildRehostMocks.rehostManagedBuild).not.toHaveBeenCalled();
+      expect(updateMocks.update).not.toHaveBeenCalled();
       await act(async () => settle());
       expect(screen.getByTestId("retained-pane")).toBe(retainedPane);
       expect(retainedPane.parentElement?.hasAttribute("inert")).toBe(false);
@@ -1775,25 +1869,38 @@ describe("PaneChrome", () => {
   });
 
   it.each(["local", "ssh"] as const)(
-    "shows Rehost progress across the %s pane's temporary disconnect",
+    "shows Host replacement progress across the %s pane's temporary disconnect",
     async (source) => {
       const localBinding = hmuxManagedBinding("rehost-progress", "ws-progress");
       const agent = source === "local"
-        ? localRehostAgent(localBinding)
+        ? olderLocalAgent(localBinding)
         : remoteRehostAgent(remoteHmuxManagedBinding(
             localBinding.sessionId, localBinding.workspaceId, "host-1", "bridge-1",
           ));
       const paneId = `agent:${agent.id}`;
       const healthId = `detached:${paneId}`;
       let finishRehost!: () => void;
-      buildRehostMocks.rehostManagedBuild.mockImplementationOnce(
+      // A local agent's own Host replacement is Refresh; an SSH agent's is
+      // its build rehost.
+      (source === "local"
+        ? refreshMocks.resumeExactManagedAgentPane
+        : buildRehostMocks.rehostManagedBuild
+      ).mockImplementationOnce(
         () => new Promise<void>((resolve) => { finishRehost = resolve; }),
       );
       useStore.setState({ agents: [agent] });
       const { container } = renderAgentPane(agent);
       const header = container.querySelector(".pane-chrome");
 
-      fireEvent.click(await findRehostMenuItem());
+      if (source === "local") {
+        openPaneMenu();
+        fireEvent.click(await screen.findByRole("menuitem", { name: /^새로고침/ }));
+        await waitFor(() =>
+          expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledOnce(),
+        );
+      } else {
+        fireEvent.click(await findRehostMenuItem());
+      }
       expect(header?.textContent).not.toContain("재호스트 중…");
       expect(screen.getByRole("status").textContent).toContain("재호스트 중…");
       act(() => {
@@ -1817,15 +1924,19 @@ describe("PaneChrome", () => {
     },
   );
 
-  it("stops Rehost progress and restores the observed error when the action fails", async () => {
-    const agent = localRehostAgent(hmuxManagedBinding("rehost-failure", "ws-progress"));
+  it("stops Host replacement progress and restores the observed error when it fails", async () => {
+    const agent = olderLocalAgent(hmuxManagedBinding("rehost-failure", "ws-progress"));
     let failRehost!: (error: Error) => void;
-    buildRehostMocks.rehostManagedBuild.mockImplementationOnce(
+    refreshMocks.resumeExactManagedAgentPane.mockImplementationOnce(
       () => new Promise<void>((_resolve, reject) => { failRehost = reject; }),
     );
     useStore.setState({ agents: [agent] });
     renderAgentPane(agent);
-    fireEvent.click(await findRehostMenuItem());
+    openPaneMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^새로고침/ }));
+    await waitFor(() =>
+      expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledOnce(),
+    );
     expect(screen.getByRole("status").textContent).toContain("재호스트 중…");
     await act(async () => {
       seedTestPaneHealth(`detached:agent:${agent.id}`, {
@@ -1837,11 +1948,11 @@ describe("PaneChrome", () => {
     expect(screen.getByText("연결 오류")).toBeTruthy();
   });
 
-  it("does not offer recovery for the source disconnect while Rehost is pending", async () => {
+  it("does not offer recovery for the source disconnect while its Host is being replaced", async () => {
     const binding = hmuxManagedBinding("rehost-recovery", "ws-progress");
-    const agent = localRehostAgent(binding);
+    const agent = olderLocalAgent(binding);
     let finishRehost!: () => void;
-    buildRehostMocks.rehostManagedBuild.mockImplementationOnce(
+    refreshMocks.resumeExactManagedAgentPane.mockImplementationOnce(
       () => new Promise<void>((resolve) => { finishRehost = resolve; }),
     );
     useStore.setState({ agents: [agent] });
@@ -1852,7 +1963,11 @@ describe("PaneChrome", () => {
           binding={binding} onAvailabilityChange={() => {}} />
       </>,
     );
-    fireEvent.click(await findRehostMenuItem());
+    openPaneMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^새로고침/ }));
+    await waitFor(() =>
+      expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledOnce(),
+    );
     act(() => {
       useStore.setState({
         hmuxSessionMetadata: managedMetadata(binding.workspaceId, binding.sessionId, "stale_transport"),
@@ -1872,22 +1987,17 @@ describe("PaneChrome", () => {
     expect(screen.queryByRole("button", { name: /정확한 대화 재개/ })).toBeNull();
   });
 
-  it("advertises and invokes the visible Rehost control as a named pane action", async () => {
+  it("advertises the visible update as a named pane action that answers pending, with the row's state", async () => {
     const binding = hmuxManagedBinding("local-named-action", "ws-local");
-    const localAgent = localRehostAgent(binding, { projectId: "project-local" });
+    const localAgent = olderLocalAgent(binding);
     const paneId = `agent:${localAgent.id}`;
     const unregisterStatus = registerPaneActions({ owner: {},
       paneId,
       status: "attached",
       actions: {},
     });
-    useStore.setState({
-      agents: [localAgent],
-      hmuxSessionMetadata: managedMetadata(
-        binding.workspaceId,
-        binding.sessionId,
-        "current_healthy",
-      ),
+    updateMocks.update.mockResolvedValueOnce({
+      kind: "waiting", reason: "agent_working", message: "",
     });
     try {
       renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
@@ -1895,15 +2005,45 @@ describe("PaneChrome", () => {
       await waitFor(() =>
         expect(paneActionSnapshot(paneId)?.actions).toContain("rehost"),
       );
+      // A local agent's rehost hands it to Update agents: it still runs
+      // the old release when the action answers, so the answer is pending.
       await expect(invokePaneAction(paneId, "rehost")).resolves.toEqual({
         ok: true,
         paneId,
         action: "rehost",
+        result: {
+          outcome: "pending",
+          value: { state: "waiting", reason: "agent_working" },
+        },
       });
-      expect(buildRehostMocks.rehostManagedBuild).toHaveBeenCalledWith(
-        localAgent.id,
-        paneId,
+      await waitFor(() =>
+        expect(updateMocks.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            agentId: localAgent.id,
+            fromVersion: "0.2.142",
+            toVersion: "0.2.151",
+          }),
+        ),
       );
+      expect(buildRehostMocks.rehostManagedBuild).not.toHaveBeenCalled();
+      // The backend refused for now. While the run has it, the action stays
+      // and answers with that row, and the run is not asked twice.
+      await waitFor(() =>
+        expect(getAgentUpdateRun().rows).toEqual([
+          expect.objectContaining({ state: expect.objectContaining({ kind: "waiting" }) }),
+        ]),
+      );
+      await waitFor(() =>
+        expect(paneActionSnapshot(paneId)?.actions).toContain("rehost"),
+      );
+      await expect(invokePaneAction(paneId, "rehost")).resolves.toMatchObject({
+        ok: true,
+        result: {
+          outcome: "pending",
+          value: { state: "waiting", reason: "agent_working" },
+        },
+      });
+      expect(updateMocks.update).toHaveBeenCalledOnce();
     } finally {
       unregisterStatus();
     }
@@ -2048,9 +2188,9 @@ describe("PaneChrome", () => {
   });
 
   it("reports a named Rehost failure instead of swallowing it as UI feedback", async () => {
-    const binding = hmuxManagedBinding("local-named-failure", "ws-local");
-    const localAgent = localRehostAgent(binding, { projectId: "project-local" });
-    const paneId = `agent:${localAgent.id}`;
+    const binding = remoteHmuxManagedBinding("remote-named-failure", "ws-remote", "host-1", "bridge-1");
+    const agent = remoteRehostAgent(binding);
+    const paneId = `agent:${agent.id}`;
     const unregisterStatus = registerPaneActions({ owner: {},
       paneId,
       status: "attached",
@@ -2059,16 +2199,9 @@ describe("PaneChrome", () => {
     buildRehostMocks.rehostManagedBuild.mockRejectedValueOnce(
       new Error("rehost failed"),
     );
-    useStore.setState({
-      agents: [localAgent],
-      hmuxSessionMetadata: managedMetadata(
-        binding.workspaceId,
-        binding.sessionId,
-        "compatible_old_healthy",
-      ),
-    });
+    useStore.setState({ agents: [agent] });
     try {
-      renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
+      renderAgentPane(agent, { binding, sessionId: binding.sessionId });
       await waitFor(() =>
         expect(paneActionSnapshot(paneId)?.actions).toContain("rehost"),
       );
@@ -2077,7 +2210,7 @@ describe("PaneChrome", () => {
         ok: false,
         error: { code: "pane_action_failed", message: "rehost failed" },
       });
-      expect(paneSignalMocks.requestManagedRecovery).not.toHaveBeenCalled();
+      expect(toastMocks.error).not.toHaveBeenCalled();
     } finally {
       unregisterStatus();
     }
@@ -2098,61 +2231,105 @@ describe("PaneChrome", () => {
     }
   });
 
-  it("runs manual Rehost for a stale backend-owned Native Agent", async () => {
-    const binding = hmuxManagedBinding("runtime-native", "ws-local");
-    const localAgent = localRehostAgent(binding, {
-      projectId: "project-local",
-      executionProfile: { kind: "provider_default" },
-    });
-    useStore.setState({
-      agents: [localAgent],
-      hmuxSessionMetadata: managedMetadata(
-        binding.workspaceId,
-        binding.sessionId,
-        "stale_transport",
-      ),
-    });
+  it("hands a busy local Agent to Update agents, which updates it once it rests with no second click", async () => {
+    const binding = hmuxManagedBinding("local-busy", "ws-local");
+    const localAgent = olderLocalAgent(binding);
+    const paneId = `agent:${localAgent.id}`;
+    updateMocks.update
+      .mockResolvedValueOnce({ kind: "waiting", reason: "agent_working", message: "" })
+      .mockResolvedValueOnce({ kind: "updated" });
     renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
 
-    const rehost = await findRehostMenuItem();
-    expect(buildRehostMocks.rehostManagedBuild).not.toHaveBeenCalled();
+    fireEvent.click(await findUpdateMenuItem());
 
-    fireEvent.click(rehost);
-
+    // The run asks for it, and the backend refuses for now: a note, not an
+    // error, and the pane is not covered, since nothing replaces its Host.
+    // The toast says what the run's row says: it waits for its turn.
+    const waits = `${t("agents.update.state.working")}. ${t("agents.update.refreshNow")}`;
     await waitFor(() =>
-      expect(buildRehostMocks.rehostManagedBuild).toHaveBeenCalledWith(
-        localAgent.id,
-        `agent:${localAgent.id}`,
-      ),
+      expect(toastMocks.show).toHaveBeenCalledWith(waits, { paneId }),
     );
+    expect(screen.queryByText("재호스트 중…")).toBeNull();
+    await waitFor(() => expect(updateMocks.update).toHaveBeenCalledOnce());
+    expect(getAgentUpdateRun().rows).toEqual([
+      expect.objectContaining({ agentId: localAgent.id, state: expect.objectContaining({ kind: "waiting" }) }),
+    ]);
+    // No error about the update; the external-app catalog may toast its own.
+    const errors = toastMocks.error.mock.calls.map(([text]) => String(text));
+    expect(
+      errors.filter(
+        (text) =>
+          text.includes(t("agents.update.state.working")) ||
+          text.startsWith(t("workspace.rehost.failed", { error: "" })),
+      ),
+    ).toEqual([]);
+    expect(paneSignalMocks.requestManagedRecovery).not.toHaveBeenCalled();
+    // The run has it in hand: the pane offers no second request.
+    openPaneMenu();
+    expect(await screen.findByRole("menuitem", { name: /^새로고침/ })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: UPDATE_ITEM })).toBeNull();
+
+    // The agent rests, its Host reports it, and the run asks again.
+    updateMocks.host = { revision: "2", resting: { kind: "ready", scheduled: false } };
+    await act(async () => updateMocks.wake?.());
+    await waitFor(() => expect(updateMocks.update).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(getAgentUpdateRun().rows).toEqual([
+        expect.objectContaining({ agentId: localAgent.id, state: { kind: "updated" } }),
+      ]),
+    );
+    expect(isAgentUpdateRunning()).toBe(false);
   });
 
-  it("opens exact conversation recovery when local managed rehost fails", async () => {
-    const binding = hmuxManagedBinding("local-failed", "ws-local");
-    const localAgent = localRehostAgent(binding, {
-      projectId: "project-local",
-      conversationId: "possibly-wrong-conversation",
-    });
-    buildRehostMocks.rehostManagedBuild.mockRejectedValueOnce(
-      new Error("rehost failed"),
+  it("holds Refresh back while the Update agents run restarts the agent", async () => {
+    const binding = hmuxManagedBinding("local-restarting", "ws-local");
+    const localAgent = olderLocalAgent(binding);
+    const paneId = `agent:${localAgent.id}`;
+    updateMocks.host = { revision: "1", resting: { kind: "ready", scheduled: false } };
+    let finish!: (state: AgentUpdateRowState) => void;
+    updateMocks.update.mockImplementationOnce(
+      () => new Promise<AgentUpdateRowState>((resolve) => { finish = resolve; }),
     );
-    useStore.setState({
-      agents: [localAgent],
-      hmuxSessionMetadata: managedMetadata(
-        binding.workspaceId,
-        binding.sessionId,
-        "compatible_old_healthy",
-      ),
+    const unregisterStatus = registerPaneActions({ owner: {},
+      paneId,
+      status: "attached",
+      actions: {},
     });
+    try {
+      renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
+      await waitFor(() =>
+        expect(paneActionSnapshot(paneId)?.actions).toContain("refresh"),
+      );
+      fireEvent.click(await findUpdateMenuItem());
+      await waitFor(() => expect(updateMocks.update).toHaveBeenCalledOnce());
+
+      // Refresh would race the run's restart.
+      await waitFor(() =>
+        expect(paneActionSnapshot(paneId)?.actions).not.toContain("refresh"),
+      );
+      openPaneMenu();
+      const refresh = await screen.findByRole("menuitem", { name: /^새로고침/ });
+      expect(refresh.getAttribute("aria-disabled")).toBe("true");
+      await act(async () => finish({ kind: "updated" }));
+      expect(refreshMocks.resumeExactManagedAgentPane).not.toHaveBeenCalled();
+    } finally {
+      unregisterStatus();
+    }
+  });
+
+  it("leaves an agent its update stopped to the pane's own repair, not the conversation chooser", async () => {
+    const binding = hmuxManagedBinding("local-failed", "ws-local");
+    const localAgent = olderLocalAgent(binding);
+    updateMocks.host = { revision: "1", resting: { kind: "ready", scheduled: false } };
+    updateMocks.update.mockResolvedValueOnce({ kind: "start_failed", cause: null });
     renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
 
-    fireEvent.click(await findRehostMenuItem());
+    fireEvent.click(await findUpdateMenuItem());
 
     await waitFor(() =>
-      expect(paneSignalMocks.requestManagedRecovery).toHaveBeenCalledWith(
-        `agent:${localAgent.id}`,
-      ),
+      expect(getAgentUpdateRun().stoppedAt).toBe(localAgent.id),
     );
+    expect(paneSignalMocks.requestManagedRecovery).not.toHaveBeenCalled();
   });
 
   it("offers managed rehost from the pane binding without an Agent registry entry", async () => {
@@ -2309,40 +2486,50 @@ describe("PaneChrome", () => {
     expect(dialogMocks.ask).not.toHaveBeenCalled();
   });
 
-  it("uses the canonical workflow for a local managed Agent pane", async () => {
+  it("updates a local Agent on an older Dure through the Update agents run", async () => {
     const binding = hmuxManagedBinding("local-old", "ws-local");
-    const localAgent = localRehostAgent(binding);
-    useStore.setState({
-      agents: [localAgent],
-      hmuxSessionMetadata: managedMetadata(
-        binding.workspaceId,
-        binding.sessionId,
-        "compatible_old_healthy",
-      ),
-    });
+    const localAgent = olderLocalAgent(binding);
+    updateMocks.host = { revision: "1", resting: { kind: "ready", scheduled: false } };
     renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
-    fireEvent.click(await findRehostMenuItem());
+    fireEvent.click(await findUpdateMenuItem());
+    // The run asks with its row: this agent, from its release to the
+    // installed one.
     await waitFor(() =>
-      expect(buildRehostMocks.rehostManagedBuild).toHaveBeenCalledWith(
-        localAgent.id,
-        `agent:${localAgent.id}`,
+      expect(updateMocks.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          agentId: localAgent.id,
+          sessionId: binding.sessionId,
+          name: localAgent.name,
+          fromVersion: "0.2.142",
+          toVersion: "0.2.151",
+        }),
       ),
     );
+    await waitFor(() =>
+      expect(getAgentUpdateRun().rows).toEqual([
+        expect.objectContaining({ agentId: localAgent.id, state: { kind: "updated" } }),
+      ]),
+    );
+    expect(buildRehostMocks.rehostManagedBuild).not.toHaveBeenCalled();
     expect(dialogMocks.ask).not.toHaveBeenCalled();
   });
 
-  it("keeps local stale-transport rehost available in the pane menu", async () => {
+  it("offers no update for a local Agent whose Host can't be reached: Refresh is enough", async () => {
     const binding = hmuxManagedBinding("local-old", "ws-local");
-    const localAgent = localRehostAgent(binding);
-    const metadata = managedMetadata(
-      binding.workspaceId,
-      binding.sessionId,
-      "stale_transport",
-    );
-    useStore.setState({ agents: [localAgent], hmuxSessionMetadata: metadata });
+    const localAgent = olderLocalAgent(binding);
+    useStore.setState({
+      hmuxSessionMetadata: managedMetadata(
+        binding.workspaceId,
+        binding.sessionId,
+        "stale_transport",
+      ),
+    });
     renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
+    openPaneMenu();
 
-    expect(await findRehostMenuItem()).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: /^새로고침/ })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: UPDATE_ITEM })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "현재 빌드로 재호스트" })).toBeNull();
   });
 
   it("keeps an observer-bound standalone rehost only in the pane menu", async () => {
