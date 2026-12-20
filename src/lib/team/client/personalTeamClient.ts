@@ -61,6 +61,8 @@ export interface PersonalClientOptions {
 	visible?(): boolean;
 	/** Tells when the window is seen again; returns how it stops telling. */
 	onVisible?(seen: () => void): () => void;
+	/** A watch could not reach the host. It is tried again all the same. */
+	onAway?(): void;
 	/** Where the person's posts are kept until the host answers them. Without
 	 * it a post without an answer stays with whoever wrote it. */
 	kept?: KeptPosts;
@@ -264,7 +266,9 @@ export function createPersonalTeamClient(
 					answered = await calls.watch(cursor, WATCH_LIMIT);
 				} catch {
 					running = false;
-					return later();
+					if (stopped) return;
+					later();
+					return options.onAway?.();
 				}
 				running = false;
 				if (stopped) return;

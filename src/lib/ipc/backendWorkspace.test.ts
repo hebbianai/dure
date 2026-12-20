@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { serverCalls, serverWorkspace } from "@/lib/ipc/serverWorkspace";
+import { backendCalls, backendWorkspace } from "@/lib/ipc/backendWorkspace";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -15,7 +15,7 @@ beforeEach(() => {
 describe("a server's workspace", () => {
 	it("is asked as that server's, never as this computer's", async () => {
 		says({ ...OPEN, features: KEEPS });
-		await serverWorkspace("ssh-build");
+		await backendWorkspace("ssh-build");
 		expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("hub_server_personal", {
 			server: { profile: "ssh-build" },
 			operation: "status",
@@ -23,9 +23,20 @@ describe("a server's workspace", () => {
 		});
 	});
 
+	it("of this computer is asked over its own link, by the same rules", async () => {
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("local")).toMatchObject({ says: "open" });
+		mocks.invoke.mockResolvedValue({});
+		await backendCalls("local", "prn-me").watch(undefined, 100);
+		expect(mocks.invoke.mock.calls).toEqual([
+			["hub_personal", { operation: "status", body: {} }],
+			["hub_personal", { operation: "watch", body: { limit: 100 } }],
+		]);
+	});
+
 	it("is there once the server keeps what its agents say and lists it, whatever its Channels switch says", async () => {
 		says({ ...OPEN, features: KEEPS });
-		expect(await serverWorkspace("ssh-build")).toEqual({
+		expect(await backendWorkspace("ssh-build")).toEqual({
 			says: "open",
 			workspace: { organization: "org-build", person: "prn-me" },
 		});
@@ -34,31 +45,31 @@ describe("a server's workspace", () => {
 	it("needs an update while the server does not offer both", async () => {
 		for (const features of [[], ["kept_notices.v1"], ["conversations.recent.v1"], undefined]) {
 			says({ ...OPEN, features });
-			expect(await serverWorkspace("ssh-build")).toEqual({ says: "old" });
+			expect(await backendWorkspace("ssh-build")).toEqual({ says: "old" });
 		}
 	});
 
 	it("needs an update when the server does not know the request", async () => {
 		mocks.invoke.mockRejectedValue({ code: "team_hosting_failed", because: "update" });
-		expect(await serverWorkspace("ssh-build")).toEqual({ says: "old" });
+		expect(await backendWorkspace("ssh-build")).toEqual({ says: "old" });
 	});
 
 	it("can't be reached otherwise, and when the workspace there is not open yet", async () => {
 		mocks.invoke.mockRejectedValue({ code: "team_unreachable" });
-		expect(await serverWorkspace("ssh-build")).toEqual({ says: "unreachable" });
+		expect(await backendWorkspace("ssh-build")).toEqual({ says: "unreachable" });
 		says({ on: true, features: KEEPS });
-		expect(await serverWorkspace("ssh-build")).toEqual({ says: "unreachable" });
+		expect(await backendWorkspace("ssh-build")).toEqual({ says: "unreachable" });
 	});
 
 	it("asks for no longer a page than a server may be asked for", async () => {
 		mocks.invoke.mockResolvedValue({});
-		await serverCalls("ssh-build", "prn-me").watch(undefined, 100);
+		await backendCalls("ssh-build", "prn-me").watch(undefined, 100);
 		expect(mocks.invoke.mock.calls[0]?.[1]).toMatchObject({ body: { limit: 50 } });
 	});
 
 	it("is told who the person is there with every request", async () => {
 		mocks.invoke.mockResolvedValue({});
-		const calls = serverCalls("ssh-build", "prn-me");
+		const calls = backendCalls("ssh-build", "prn-me");
 		const server = { profile: "ssh-build", person: "prn-me" };
 		await calls.query({ read: "recent" });
 		await calls.command({ do: "mark_read" });

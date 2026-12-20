@@ -1,0 +1,422 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
+import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
+import type { PersonalCalls } from "@/lib/team/client/personalTeamClient";
+import { createDirectConversations, type DirectConversationsOptions } from "@/lib/team/direct/directConversations";
+
+const UNREACHED = { code: "team_unreachable" };
+const NOW = 1_797_760_000_000;
+
+interface Row {
+	conversation: string;
+	atMs: number;
+	unread?: number;
+	asking?: number;
+	kind?: string;
+}
+
+/** A backend with a list, as `hub_personal` and `hub_server_personal` pass
+ * its answers on. */
+function backend(name: string, rows: Row[] = []) {
+	const there = {
+		rows,
+		down: false,
+		says: { says: "open", workspace: { organization: `org-${name}`, person: `prn-me-${name}` } } as WorkspaceStatus,
+		status: vi.fn(async (): Promise<WorkspaceStatus> => (there.down ? { says: "unreachable" } : there.says)),
+		queries: [] as Record<string, unknown>[],
+		held: 0,
+		calls: undefined as unknown as PersonalCalls,
+		/** The held watch tells of something new, or ends with the connection. */
+		tell: async (gap = false) => {
+			const waiting = watches.splice(0);
+			for (const { resolve, reject } of waiting) {
+				if (there.down) reject(UNREACHED);
+				else
+					resolve({
+						answer: {
+							answer: "watched",
+							with: { gap, events: gap ? [] : [{ seq: 1, event: { event: "members" } }], cursor: `k${++cursor}` },
+						},
+					});
+			}
+			await vi.advanceTimersByTimeAsync(0);
+		},
+	};
+	let cursor = 0;
+	const watches: { resolve(page: unknown): void; reject(error: unknown): void }[] = [];
+	there.calls = {
+		query: async (query) => {
+			const { after, limit, read } = query as { after?: { atMs: number }; limit: number; read: string };
+			there.queries.push(query as Record<string, unknown>);
+			if (there.down) throw UNREACHED;
+			if (read !== "recent") return { answer: { answer: "messages", with: { messages: [], more: false } } };
+			const later = [...there.rows].sort((a, b) => b.atMs - a.atMs).filter((row) => !after || row.atMs < after.atMs);
+			const page = later.slice(0, limit);
+			const last = page[page.length - 1];
+			return {
+				answer: {
+					answer: "recent",
+					with: {
+						items: page.map(({ conversation, atMs, unread = 0, asking, kind = "dm" }) => ({
+							conversation,
+							kind,
+							with: [{ principal: `prn-${conversation}`, kind: "agent", agentId: `agent-${conversation}`, name: conversation }],
+							newest: { seq: 1, atMs, author: `prn-${conversation}`, text: "hi", files: 0 },
+							unread,
+							lastReadSeq: 0,
+							...(asking === undefined ? {} : { asking }),
+						})),
+						...(later.length > page.length ? { next: { atMs: last.atMs, conversation: last.conversation } } : {}),
+					},
+				},
+			};
+		},
+		command: async () => ({ reply: { reply: "posted", seq: 1, notDelivered: [] } }),
+		watch: (from) => {
+			there.held += 1;
+			if (there.down) return Promise.reject(UNREACHED);
+			if (from === undefined) {
+				return Promise.resolve({
+					answer: { answer: "watched", with: { gap: true, events: [], cursor: `k${++cursor}` } },
+				});
+			}
+			return new Promise((resolve, reject) => watches.push({ resolve, reject }));
+		},
+	};
+	return there;
+}
+
+type Backend = ReturnType<typeof backend>;
+
+function keeper(posts: KeptPost[] = []): KeptPosts {
+	let held = posts;
+	return {
+		list: () => held,
+		put: (post) => {
+			held = [...held.filter((each) => each.clientId !== post.clientId), post];
+		},
+		drop: (clientId) => {
+			held = held.filter((each) => each.clientId !== clientId);
+		},
+	};
+}
+
+function list(backends: Record<string, Backend>, extra: Partial<DirectConversationsOptions> = {}) {
+	const shown = vi.fn();
+	const keepers = new Map(Object.keys(backends).map((profile) => [profile, keeper()]));
+	const made = createDirectConversations({
+		status: (profile) => backends[profile].status(),
+		calls: (profile) => backends[profile].calls,
+		kept: (profile) => keepers.get(profile) ?? keeper(),
+		personName: "You",
+		shown,
+		...extra,
+	});
+	return { made, shown, keepers };
+}
+
+const sources = (...profiles: string[]) =>
+	profiles.map((profile) => (profile === "local" ? { profile } : { profile, server: `${profile}-name` }));
+const settle = () => vi.advanceTimersByTimeAsync(0);
+
+beforeEach(() => {
+	vi.useFakeTimers({ now: NOW });
+	vi.spyOn(Math, "random").mockReturnValue(0);
+});
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
+
+describe("the conversations with the person's agents", () => {
+	it("are one list over this computer and the servers, newest first, each with where it is", async () => {
+		const here = backend("local", [{ conversation: "a", atMs: 10, unread: 1 }, { conversation: "b", atMs: 30 }]);
+		const build = backend("build", [{ conversation: "c", atMs: 20, unread: 2, asking: 1 }]);
+		const { made } = list({ local: here, build });
+		made.setSources(sources("local", "build"));
+		const stop = made.watch();
+		await settle();
+		const { rows, unread, asking } = made.getState();
+		expect(rows.map((row) => [row.conversation, row.source.profile, row.source.server])).toEqual([
+			["b", "local", undefined],
+			["c", "build", "build-name"],
+			["a", "local", undefined],
+		]);
+		expect({ unread, asking }).toEqual({ unread: 3, asking: 1 });
+		expect(made.getState().sources.map(({ profile, state }) => [profile, state])).toEqual([
+			["local", "ready"],
+			["build", "ready"],
+		]);
+		stop();
+	});
+
+	it("keep two backends' conversations apart when both name them alike", async () => {
+		const here = backend("local", [{ conversation: "same", atMs: 1 }]);
+		const build = backend("build", [{ conversation: "same", atMs: 2 }]);
+		const { made } = list({ local: here, build });
+		made.setSources(sources("local", "build"));
+		const stop = made.watch();
+		await settle();
+		const keys = made.getState().rows.map((row) => row.key);
+		expect(new Set(keys).size).toBe(2);
+		stop();
+	});
+
+	it("show the rest while one server can't be reached, and that one's again once it can", async () => {
+		const here = backend("local", [{ conversation: "a", atMs: 10 }]);
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		build.down = true;
+		const { made } = list({ local: here, build });
+		made.setSources(sources("local", "build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["a"]);
+		expect(made.getState().sources.map(({ state }) => state)).toEqual(["ready", "unreachable"]);
+		build.down = false;
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["c", "a"]);
+		expect(made.getState().sources.map(({ state }) => state)).toEqual(["ready", "ready"]);
+		stop();
+	});
+
+	it("stay in sight, and say so, when the connection to their server ends", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		build.down = true;
+		await build.tell();
+		expect(made.getState().sources[0].state).toBe("unreachable");
+		expect(made.getState().rows).toHaveLength(1);
+		build.down = false;
+		build.rows = [{ conversation: "d", atMs: 40 }, ...build.rows];
+		await vi.advanceTimersByTimeAsync(1_000);
+		await build.tell();
+		expect(made.getState().sources[0].state).toBe("ready");
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["d", "c"]);
+		stop();
+	});
+
+	it("ask a server that does not keep them yet for nothing but whether it does, less and less often", async () => {
+		const build = backend("build");
+		build.says = { says: "old" };
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.getState().sources[0].state).toBe("old");
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		// Doubling from 1 s up to 5 min: 9 tries on the way, then 12 an hour.
+		expect(build.status.mock.calls.length).toBeLessThan(22);
+		expect(build.held).toBe(0);
+		expect(build.queries).toEqual([]);
+		build.says = { says: "open", workspace: { organization: "org-build", person: "prn-me-build" } };
+		await vi.advanceTimersByTimeAsync(5 * 60_000);
+		expect(made.getState().sources[0].state).toBe("ready");
+		stop();
+	});
+
+	it("are read again when a backend tells of something new, once for what comes together", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(build.queries).toHaveLength(1);
+		build.rows = [{ conversation: "d", atMs: 50, unread: 1 }, ...build.rows];
+		await build.tell();
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["d", "c"]);
+		expect(build.queries).toHaveLength(2);
+		stop();
+	});
+
+	it("hold one watch for each server however many lists show, and none while none does", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(build.status).not.toHaveBeenCalled();
+		const stops = [made.watch(), made.watch()];
+		await settle();
+		// The first answers at once with a gap, the second is held.
+		expect(build.held).toBe(2);
+		stops[0]();
+		stops[0]();
+		await build.tell();
+		expect(build.held).toBe(3);
+		stops[1]();
+		await build.tell();
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(build.held).toBe(3);
+		// What was read stays in sight for the next time.
+		expect(made.getState().rows).toHaveLength(1);
+	});
+
+	it("ask nothing while nobody sees the window, also of a server that is away", async () => {
+		const here = backend("local", [{ conversation: "a", atMs: 10 }]);
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		build.down = true;
+		let seen = false;
+		const told = new Set<() => void>();
+		const see = async (now: boolean) => {
+			seen = now;
+			for (const listener of told) listener();
+			await settle();
+		};
+		const { made } = list(
+			{ local: here, build },
+			{
+				visibility: {
+					visible: () => seen,
+					onChange: (listener) => {
+						told.add(listener);
+						return () => told.delete(listener);
+					},
+				},
+			},
+		);
+		made.setSources(sources("local", "build"));
+		const stop = made.watch();
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(here.status).not.toHaveBeenCalled();
+		await see(true);
+		expect(made.getState().rows).toHaveLength(1);
+		await see(false);
+		const asked = { status: build.status.mock.calls.length, held: here.held };
+		await here.tell();
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect({ status: build.status.mock.calls.length, held: here.held }).toEqual(asked);
+		build.down = false;
+		here.rows = [];
+		await see(true);
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["c"]);
+		stop();
+		expect(told.size).toBe(0);
+	});
+
+	it("say where an answer did not go out", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }, { conversation: "d", atMs: 10 }]);
+		const { made, keepers } = list({ build });
+		const post = { clientId: "c-1", body: "B, please.", after: 0, atMs: NOW };
+		keepers.get("build")?.put({ ...post, conversation: "c", notSent: true });
+		// One that is only on its way is not told of.
+		keepers.get("build")?.put({ ...post, conversation: "d", clientId: "c-2" });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await vi.waitFor(() => expect(made.getState().rows).toHaveLength(2));
+		expect(made.getState().rows.map((row) => [row.conversation, row.notSent])).toEqual([
+			["c", true],
+			["d", false],
+		]);
+		made.takeBack("build", "c-1");
+		expect(made.getState().rows.every((row) => !row.notSent)).toBe(true);
+		stop();
+	});
+
+	it("go with their server once its connection is removed", async () => {
+		const here = backend("local", [{ conversation: "a", atMs: 10 }]);
+		const build = backend("build", [{ conversation: "c", atMs: 20, unread: 4 }]);
+		const { made } = list({ local: here, build });
+		made.setSources(sources("local", "build"));
+		const stop = made.watch();
+		await settle();
+		made.setSources(sources("local"));
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["a"]);
+		expect(made.getState().unread).toBe(0);
+		const { held } = build;
+		await build.tell();
+		expect(build.held).toBe(held);
+		stop();
+	});
+
+	it("keep a server's connection when only its name changes", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		made.setSources([{ profile: "build", server: "renamed" }]);
+		expect(made.getState().rows[0].source.server).toBe("renamed");
+		await settle();
+		expect(build.status).toHaveBeenCalledTimes(1);
+		stop();
+	});
+
+	it("tell of each server whose conversations were shown, and of none that had none", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made, shown } = list({ local: backend("local", [{ conversation: "a", atMs: 1 }]), build, quiet: backend("quiet") });
+		made.setSources(sources("local", "build", "quiet"));
+		const stop = made.watch();
+		await settle();
+		expect(shown.mock.calls).toEqual([["build"]]);
+		stop();
+	});
+
+	it("come in pages: more are read from each backend that has more, and stay when the newest are read again", async () => {
+		const many = Array.from({ length: 70 }, (_, at) => ({ conversation: `c${at}`, atMs: 1_000 - at }));
+		const build = backend("build", many);
+		const { made } = list({ local: backend("local", [{ conversation: "a", atMs: 5 }]), build });
+		made.setSources(sources("local", "build"));
+		const stop = made.watch();
+		await settle();
+		// What is older than the last row read of a backend with more waits: a
+		// row of another backend must not stand where one still to come belongs.
+		expect(made.getState().rows).toHaveLength(50);
+		expect(made.getState().more).toBe(true);
+		await made.more();
+		expect(made.getState().rows).toHaveLength(71);
+		expect(made.getState().more).toBe(false);
+		build.rows = [{ conversation: "new", atMs: 2_000 }, ...many.filter((row) => row.conversation !== "c3")];
+		await build.tell();
+		const { rows } = made.getState();
+		expect(rows[0].conversation).toBe("new");
+		expect(rows.some((row) => row.conversation === "c3")).toBe(false);
+		expect(rows).toHaveLength(71);
+		stop();
+	});
+
+	it("give the client of a conversation's backend, the same one while its workspace is", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		expect(made.workspaceOf("build")).toBeUndefined();
+		const stop = made.watch();
+		await settle();
+		const first = made.workspaceOf("build");
+		expect(first).toMatchObject({ organization: "org-build", person: "prn-me-build" });
+		const people = await first?.client.query("org-build", { read: "people" });
+		expect(people).toMatchObject({ answer: "people", people: [{ id: "prn-me-build" }, { id: "prn-c", name: "c" }] });
+		build.down = true;
+		await build.tell();
+		expect(made.workspaceOf("build")?.client).toBe(first?.client);
+		stop();
+	});
+
+	it("forget what was read when a server's workspace is another one than before", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		made.watch()();
+		await settle();
+		const stop = made.watch();
+		await settle();
+		build.says = { says: "open", workspace: { organization: "org-new", person: "prn-new" } };
+		build.rows = [];
+		stop();
+		const again = made.watch();
+		await settle();
+		expect(made.workspaceOf("build")?.organization).toBe("org-new");
+		expect(made.getState().rows).toEqual([]);
+		again();
+	});
+
+	it("give an unsent answer's words back once, for the box they came from", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made, keepers } = list({ build });
+		made.setSources(sources("build"));
+		keepers.get("build")?.put({ conversation: "c", clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: true });
+		expect(made.takeBack("build", "c-1")).toBe("B, please.");
+		expect(made.takeBack("build", "c-1")).toBeUndefined();
+	});
+});

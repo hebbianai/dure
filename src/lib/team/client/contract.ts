@@ -6,12 +6,13 @@
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
+import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
+import { readAnswers, readAsk } from "@/lib/team/client/askContract";
+import { count, type Document, each, moment, record, text, texts } from "@/lib/team/client/wireReaders";
 import type {
 	ConversationId,
 	OrganizationId,
 	PrincipalId,
-	TeamAnswers,
-	TeamAsk,
 	TeamAttachment,
 	TeamConversation,
 	TeamListedConversation,
@@ -24,9 +25,7 @@ import type {
 	TeamOwnChange,
 	TeamNotice,
 	TeamNotificationPref,
-	TeamParty,
 	TeamPrincipal,
-	TeamRecentConversation,
 	TeamRestored,
 	TeamRole,
 	TeamSignedAgain,
@@ -36,12 +35,6 @@ import type {
 /** Which messages of a conversation or thread: the newest, or the ones
  * just before or after a sequence number. */
 export type TeamRange = "latest" | { before: number } | { after: number };
-
-/** A place in the list of newest conversations. */
-export interface TeamRecentPlace {
-	atMs: number;
-	conversation: ConversationId;
-}
 
 /** What a resource is, as the policy names it. */
 interface TeamResourceRef {
@@ -200,7 +193,7 @@ export type TeamAnswer =
 			unasked?: number;
 	  }
 	/** A page of the newest conversations; `next` while more may follow. */
-	| { answer: "recent"; items: readonly TeamRecentConversation[]; next?: TeamRecentPlace }
+	| ({ answer: "recent" } & TeamRecentPage)
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
 	| {
@@ -229,23 +222,6 @@ export interface TeamRefused {
 }
 
 // --- reading what a host sends --------------------------------------------
-
-type Document = Record<string, unknown>;
-
-const record = (value: unknown): Document | undefined =>
-	typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Document)
-		: undefined;
-const text = (value: unknown): value is string => typeof value === "string";
-const count = (value: unknown): value is number =>
-	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-const moment = (value: unknown): value is number =>
-	typeof value === "number" && Number.isSafeInteger(value);
-const texts = (value: unknown): readonly string[] | undefined =>
-	Array.isArray(value) && value.every(text) ? value : undefined;
-/** Each item `read` can read; an item it cannot is left out. */
-const each = <T>(value: unknown, read: (item: unknown) => T | undefined): T[] =>
-	Array.isArray(value) ? value.flatMap((item) => read(item) ?? []) : [];
 
 const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
 
@@ -297,27 +273,6 @@ function readNotDelivered(value: unknown): TeamNotDelivered | undefined {
 	};
 }
 
-const ASK_STATES: ReadonlySet<string> = new Set(["open", "answered", "withdrawn", "passed"]);
-
-function readAsk(value: unknown): TeamAsk | undefined {
-	const doc = record(value);
-	if (!doc) return undefined;
-	return {
-		...(doc.response === undefined ? {} : { response: doc.response }),
-		state: text(doc.state) && ASK_STATES.has(doc.state) ? (doc.state as TeamAsk["state"]) : "unknown",
-		...(count(doc.settledBy) ? { settledBy: doc.settledBy } : {}),
-		...(moment(doc.settledAtMs) ? { settledAtMs: doc.settledAtMs } : {}),
-		...(text(doc.otherwise) ? { otherwise: doc.otherwise } : {}),
-		...(moment(doc.byMs) ? { byMs: doc.byMs } : {}),
-	};
-}
-
-function readAnswers(value: unknown): TeamAnswers | undefined {
-	const doc = record(value);
-	if (!doc || !count(doc.seq)) return undefined;
-	return { seq: doc.seq, ...(doc.value === undefined ? {} : { value: doc.value }) };
-}
-
 function readMessage(value: unknown): TeamMessage | undefined {
 	const doc = record(value);
 	if (
@@ -356,49 +311,6 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		...(ask ? { ask } : {}),
 		...(answers ? { answers } : {}),
 	};
-}
-
-function readParty(value: unknown): TeamParty | undefined {
-	const doc = record(value);
-	if (!doc || !text(doc.principal)) return undefined;
-	return {
-		principal: doc.principal,
-		kind: doc.kind === "person" || doc.kind === "agent" ? doc.kind : "unknown",
-		...(text(doc.agentId) ? { agentId: doc.agentId } : {}),
-		...(text(doc.name) ? { name: doc.name } : {}),
-		...(typeof doc.here === "boolean" ? { here: doc.here } : {}),
-	};
-}
-
-/** A row of the newest conversations; none for a kind this build does not
- * know, which it could not show. */
-function readRecent(value: unknown): TeamRecentConversation | undefined {
-	const doc = record(value);
-	const newest = record(doc?.newest);
-	if (!doc || !text(doc.conversation) || (doc.kind !== "channel" && doc.kind !== "dm")) return undefined;
-	if (!newest || !count(newest.seq) || !moment(newest.atMs) || !text(newest.author)) return undefined;
-	return {
-		conversation: doc.conversation,
-		kind: doc.kind,
-		with: each(doc.with, readParty),
-		newest: {
-			seq: newest.seq,
-			atMs: newest.atMs,
-			author: newest.author,
-			text: text(newest.text) ? newest.text : "",
-			files: count(newest.files) ? newest.files : 0,
-		},
-		unread: count(doc.unread) ? doc.unread : 0,
-		lastReadSeq: count(doc.lastReadSeq) ? doc.lastReadSeq : 0,
-		...(count(doc.asking) ? { asking: doc.asking } : {}),
-	};
-}
-
-function readRecentPlace(value: unknown): TeamRecentPlace | undefined {
-	const doc = record(value);
-	return doc && moment(doc.atMs) && text(doc.conversation)
-		? { atMs: doc.atMs, conversation: doc.conversation }
-		: undefined;
 }
 
 const LEVELS: ReadonlySet<string> = new Set(["all", "mentions", "none"]);
@@ -614,11 +526,8 @@ function readAnswer(
 				...(count(body.unasked) && body.unasked > 0 ? { unasked: body.unasked } : {}),
 			};
 		}
-		case "recent": {
-			if (!body) return UNREADABLE;
-			const next = readRecentPlace(body.next);
-			return { answer: "recent", items: each(body.items, readRecent), ...(next ? { next } : {}) };
-		}
+		case "recent":
+			return body ? { answer: "recent", ...readRecentPage(body) } : UNREADABLE;
 		case "messages": {
 			if (!body) return UNREADABLE;
 			// A page is of one conversation, the place it was checked in.

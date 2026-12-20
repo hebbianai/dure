@@ -42,6 +42,10 @@ export const ORPHAN_ALLOWLIST = {
 		"structured-suite harness — reached via vi.mock factories in tests",
 	// Confirmed loader primitive, staged ahead of its first consumer.
 	"src/components/ui/dure-loader.tsx": "staged DureLoader primitive",
+	// The list of conversations with one's agents, staged ahead of the screen
+	// in Work that shows it (#2651); that change takes this line out.
+	"src/lib/team/direct/appDirectConversations.ts":
+		"staged list of conversations with agents (#2825), shown by #2651",
 	// Vite entry for the worktree-release build: vite.config.ts swaps it in
 	// for main.tsx through transformIndexHtml, so no module imports it.
 	"src/worktreeReleaseBootstrap.ts":

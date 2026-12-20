@@ -56,11 +56,14 @@ export function readPersonalStatus(value: unknown): PersonalSpaceStatus | undefi
  * the operation: there is none to turn on. */
 const NONE: PersonalSpaceStatus = { offered: false, on: false };
 
+/** The backend's `team.status` answer, as it came. */
+export const readPersonalAnswer = () => call("status", {});
+
 /** The backend's word on the workspace; `undefined` when it could not say,
  * or did not within `ANSWER_MS`, such as a backend still coming up. */
 export async function personalSpace(): Promise<PersonalSpaceStatus | undefined> {
 	try {
-		const read = await settleWithin(call("status", {}), ANSWER_MS, undefined);
+		const read = await settleWithin(readPersonalAnswer(), ANSWER_MS, undefined);
 		return readPersonalStatus(read);
 	} catch (error) {
 		return readTeamError(error).refused.reason === "hosting.update" ? NONE : undefined;
