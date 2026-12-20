@@ -55,16 +55,13 @@ pub enum FrameError {
 impl std::fmt::Display for FrameError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Closed => write!(formatter, "상대가 아무것도 보내지 않고 연결을 닫았습니다"),
-            Self::TimedOut => write!(formatter, "상대가 제때 답하지 않았습니다"),
-            Self::Truncated(detail) => write!(formatter, "프레임을 다 읽지 못했습니다: {detail}"),
+            Self::Closed => write!(formatter, "The other side closed without sending anything"),
+            Self::TimedOut => write!(formatter, "The other side did not answer in time"),
             Self::OutOfRange { length, limit } => write!(
                 formatter,
-                "프레임 길이가 범위를 벗어났습니다: {length} (상한 {limit})"
+                "A document of {length} bytes is out of range (at most {limit})"
             ),
-            Self::Malformed(detail) => {
-                write!(formatter, "프레임 본문을 읽을 수 없습니다: {detail}")
-            }
+            Self::Truncated(detail) | Self::Malformed(detail) => write!(formatter, "{detail}"),
         }
     }
 }
@@ -76,7 +73,8 @@ impl std::error::Error for FrameError {}
 /// 상한을 여기서도 검사한다. 보내는 쪽이 검사하지 않으면 상대가 거부할 것을
 /// 만들어 보내게 되고, 그 실패는 받는 쪽 로그에만 남는다.
 pub fn encode<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>, FrameError> {
-    let body = serde_json::to_vec(value).map_err(|_| FrameError::Malformed("직렬화 실패"))?;
+    let body = serde_json::to_vec(value)
+        .map_err(|_| FrameError::Malformed("Could not write the document"))?;
     encode_bytes(&body, limit)
 }
 
@@ -109,29 +107,29 @@ pub fn encode_bytes(body: &[u8], limit: usize) -> Result<Vec<u8>, FrameError> {
 /// 핸드셰이크를 세우지 않으면 시험할 수 없는 코드는 시험되지 않는다.
 pub fn read<T: DeserializeOwned, R: Read>(reader: &mut R, limit: usize) -> Result<T, FrameError> {
     let payload = read_bytes(reader, limit)?;
-    serde_json::from_slice(&payload).map_err(|_| FrameError::Malformed("이 판의 JSON 이 아닙니다"))
+    serde_json::from_slice(&payload)
+        .map_err(|_| FrameError::Malformed("Could not read the document"))
 }
 
-/// 봉투 하나의 본문을 바이트로. 판을 먼저 보고 나서 구조체로 풀고 싶을 때 쓴다.
-///
-/// 판 검사가 엄격한 역직렬화 **뒤에** 오면, 판이 실제로 갈린 날 — 필드가 사라진
-/// 날 — 상대는 "이 판의 JSON 이 아닙니다" 를 받는다. 판 번호를 둔 이유가 정확히
-/// 그때 "한쪽이 낡았습니다" 를 말하는 것인데 말이다.
+/// One frame's body as bytes, for a reader that looks at the version before the
+/// rest (`versioned.rs`).
 pub fn read_bytes<R: Read>(reader: &mut R, limit: usize) -> Result<Vec<u8>, FrameError> {
     let mut length = [0u8; 4];
-    fill(reader, &mut length, "길이를 읽지 못했습니다")?;
+    fill(reader, &mut length, "The document's length did not arrive")?;
     let length = u32::from_be_bytes(length) as usize;
     if length == 0 || length > limit {
         return Err(FrameError::OutOfRange { length, limit });
     }
     // 상한을 통과한 길이만 할당한다. 먼저 할당하고 검사하면 상한이 있으나 마나다.
     let mut payload = vec![0u8; length];
-    fill(reader, &mut payload, "본문을 다 읽지 못했습니다").map_err(|error| match error {
-        // 접두는 왔는데 본문이 한 바이트도 안 온 것은 "아무것도 안 보내고
-        // 끊었다" 가 아니다. 이미 말을 시작한 상대가 중간에 사라진 것이다.
-        FrameError::Closed => FrameError::Truncated("본문을 다 읽지 못했습니다"),
-        other => other,
-    })?;
+    fill(reader, &mut payload, "The document did not arrive whole").map_err(
+        |error| match error {
+            // 접두는 왔는데 본문이 한 바이트도 안 온 것은 "아무것도 안 보내고
+            // 끊었다" 가 아니다. 이미 말을 시작한 상대가 중간에 사라진 것이다.
+            FrameError::Closed => FrameError::Truncated("The document did not arrive whole"),
+            other => other,
+        },
+    )?;
     Ok(payload)
 }
 

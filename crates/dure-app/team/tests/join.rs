@@ -508,7 +508,7 @@ fn an_owner_invites_only_where_they_could_bring_someone() {
     assert_eq!(team.run("mina", &open), Ok(Reply::Done));
     let dm = Command::OpenDm {
         with: team.id("theo"),
-        via: conversation("open"),
+        via: Some(conversation("open")),
     };
     let Ok(Reply::Conversation { id: dm }) = team.run("mina", &dm) else {
         panic!("the direct conversation is opened");

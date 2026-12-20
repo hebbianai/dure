@@ -4,6 +4,19 @@ export interface UsageLimitHandoffOutcome {
 	readonly resume?: "accepted" | "not_sent" | "uncertain";
 }
 
+/** What a completed account switch did with the turn its account stopped:
+ * it told the new conversation to continue it (#2790), so nothing offers to
+ * send the turn's message again. */
+export function switchResume(result: {
+	readonly kind: string;
+	readonly runtime?: { readonly continuesTurnStoppedBy?: unknown };
+}): Pick<UsageLimitHandoffOutcome, "resume"> {
+	return result.kind === "completed" &&
+		result.runtime?.continuesTurnStoppedBy !== undefined
+		? { resume: "accepted" }
+		: {};
+}
+
 type HandoffResult =
 	| { readonly kind: "pending" }
 	| { readonly kind: "completed"; readonly outcome: UsageLimitHandoffOutcome }

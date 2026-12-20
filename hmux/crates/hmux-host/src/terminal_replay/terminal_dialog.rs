@@ -160,9 +160,11 @@ impl TerminalReplay {
     /// still answering the same dialog, and ending its wait would raise it
     /// again as a new episode once they pause. Either key answers the
     /// confirmation of a sign-in too, which stays raised until that settles
-    /// (`SignInConfirmation::Answered`).
+    /// (`SignInConfirmation::Answered`), and a question the provider asks as
+    /// it starts.
     pub(super) fn person_answered_dialog(&mut self, now: Instant) {
         self.program_status.restart_dialog(now);
+        self.past_start_question = true;
         if self.sign_in_confirmation != SignInConfirmation::Closed {
             self.sign_in_confirmation = SignInConfirmation::Answered(now);
         }

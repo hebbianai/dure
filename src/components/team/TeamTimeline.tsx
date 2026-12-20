@@ -49,6 +49,7 @@ export function TeamTimeline({
 	inThread,
 	onOpenThread,
 	onLatestShown,
+	rowsAtEnd = false,
 }: {
 	conversation: ConversationKey;
 	rows: readonly TimelineRow[];
@@ -57,6 +58,8 @@ export function TeamTimeline({
 	onOpenThread(root: number, opener: HTMLElement): void;
 	/** Told whether the newest message is on screen. */
 	onLatestShown?: (shown: boolean) => void;
+	/** A few messages sit above the box they are answered in. */
+	rowsAtEnd?: boolean;
 }) {
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
@@ -125,5 +128,5 @@ export function TeamTimeline({
 			};
 		});
 	}, [conversation, rows, granted, inThread, onOpenThread, dayStart]);
-	return <AgentChatVirtualTimeline items={items} layout="start" onAtEndChange={onLatestShown} />;
+	return <AgentChatVirtualTimeline items={items} layout="start" rowsAtEnd={rowsAtEnd} onAtEndChange={onLatestShown} />;
 }

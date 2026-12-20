@@ -20,6 +20,7 @@ mod line_reading;
 mod line_steps;
 mod person_enter;
 mod shown_prompt;
+mod start_question;
 mod startup_gate;
 mod turn_failure;
 mod turnless_submit;

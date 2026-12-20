@@ -41,6 +41,7 @@ mod events;
 mod history;
 mod pending;
 mod projection;
+mod turn_settings;
 
 /// Why a Codex turn failed, by the app-server's own error enum; the native
 /// terminal driver reads it too.
@@ -49,11 +50,14 @@ pub(crate) use projection::turn_failure_reason;
 use edited_files::*;
 use pending::*;
 use projection::*;
+pub(crate) use turn_settings::CodexThreadSettings;
 
 const PENDING_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(4);
 /// Codex lists its hooks from its own files. 0.142.5 first asks the account's
 /// server for the settings of a workspace, for up to 10 s.
 const HOOKS_LIST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a launch waits for the models Codex offers.
+const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 struct ActiveTurn {
@@ -113,7 +117,14 @@ pub(crate) struct CodexTimelineBridge<S> {
     /// history from (`agent_conversation_history`), where a history window
     /// places its start.
     provider_home: Option<PathBuf>,
-    settings: ProviderTurnSettings,
+    /// What the next turn starts with: a pick of its model and effort
+    /// changes it in place (#2718).
+    settings: std::sync::Mutex<ProviderTurnSettings>,
+    /// What Codex last said its thread runs at, recorded as timeline
+    /// evidence when it changes.
+    thread_settings: std::sync::Mutex<Option<CodexThreadSettings>>,
+    /// What the newest `turn/start` sent, until its turn starts.
+    started_settings: std::sync::Mutex<Option<ProviderTurnSettings>>,
     service: Arc<AgentConversationService<S>>,
     sequence: Mutex<i64>,
     connection_generation: String,
@@ -157,7 +168,9 @@ where
             thread_id,
             workspace,
             provider_home,
-            settings,
+            settings: std::sync::Mutex::new(settings),
+            thread_settings: std::sync::Mutex::new(None),
+            started_settings: std::sync::Mutex::new(None),
             service,
             sequence: Mutex::new(sequence),
             connection_generation: connection_generation()?,
@@ -327,24 +340,30 @@ where
         Ok(())
     }
 
-    /// Records that Codex is up for this runtime ([`session_start`]), then
-    /// the models it offers.
-    pub(crate) async fn record_session_ready(&self) -> Result<(), AgentProviderCommandErrorV1> {
+    /// Records that Codex is up for this runtime ([`session_start`]) with
+    /// the model and effort its thread runs at, as its `thread/start` or
+    /// `thread/resume` answered, then the models it offers.
+    pub(crate) async fn record_session_ready(
+        &self,
+        thread_settings: Option<CodexThreadSettings>,
+    ) -> Result<(), AgentProviderCommandErrorV1> {
+        let mut ready = vec![session_start(&self.binding.runtime)?];
+        ready.extend(self.thread_settings_mutation(thread_settings, now_ms()?)?);
         self.commit(
             "thread/ready",
             &json!({ "threadId": self.thread_id }),
-            vec![session_start(&self.binding.runtime)?],
+            ready,
         )
         .await?;
 
         let provider_catalog = self
             .client
-            .request(
+            .request_if_answered(
                 "model/list",
                 json!({ "includeHidden": false, "limit": 100 }),
+                MODEL_LIST_TIMEOUT,
             )
             .await
-            .ok()
             .and_then(|response| provider_catalog_from_model_list(&response));
         let Some(catalog) = provider_catalog else {
             return Ok(());
@@ -848,7 +867,7 @@ mod tests {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let (first, _first_incoming, _first_server) =
             refusing_codex(&temporary.path().join("first.sock"), &service, &binding).await;
-        first.record_session_ready().await.unwrap();
+        first.record_session_ready(None).await.unwrap();
         let replacement =
             replace_runtime_during_a_turn(&service, &binding, "codex-relaunched").await;
         let page = newest_page(&service, &replacement).await;
@@ -860,7 +879,7 @@ mod tests {
             &replacement,
         )
         .await;
-        relaunched.record_session_ready().await.unwrap();
+        relaunched.record_session_ready(None).await.unwrap();
 
         let page = newest_page(&service, &replacement).await;
         assert_eq!(
@@ -875,7 +894,7 @@ mod tests {
             &replacement,
         )
         .await;
-        reattached.record_session_ready().await.unwrap();
+        reattached.record_session_ready(None).await.unwrap();
         assert_eq!(
             session_starts(&newest_page(&service, &replacement).await),
             2,
@@ -942,7 +961,7 @@ mod tests {
             .await;
             // An attach asks nothing: Codex may run since an earlier backend.
             let before = recorded(&newest_page(&service, &binding).await);
-            bridge.record_session_ready().await.unwrap();
+            bridge.record_session_ready(None).await.unwrap();
             assert_eq!(recorded(&newest_page(&service, &binding).await), before);
             bridge.record_skipped_hooks().await;
             assert_eq!(
@@ -1070,10 +1089,10 @@ mod tests {
             )
             .await
             .unwrap();
-        bridge.record_session_ready().await.unwrap();
+        bridge.record_session_ready(None).await.unwrap();
         // Catalog discovery is optional and stable: an older provider can
         // reject a later probe without disconnecting or duplicating rows.
-        bridge.record_session_ready().await.unwrap();
+        bridge.record_session_ready(None).await.unwrap();
 
         let read = service
             .read(&AgentTimelineReadRequestV1 {
@@ -2393,6 +2412,170 @@ mod tests {
         assert_eq!(active.turn_id, initial.turn_id);
         assert_eq!(active.client_message_id, initial.client_message_id);
         assert_eq!(active.provider_turn_id.as_deref(), Some("provider-turn"));
+        drop(bridge);
+        drop(incoming);
+        server.abort();
+    }
+
+    /// A pick of a Codex Chat's model and effort starts its next turn, which
+    /// says so as it starts, and what Codex ran that turn at is recorded at
+    /// its end (#2718): from its rollout's `turn_context` when it should have
+    /// run a pick Codex hadn't confirmed, else again as last confirmed, so the
+    /// newest stays near the timeline's end.
+    #[tokio::test]
+    async fn a_pick_starts_the_next_turn_and_what_codex_runs_is_recorded() {
+        use std::io::Write as _;
+
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            let mut turns = 0;
+            while let Some(Ok(Message::Text(source))) = socket.next().await {
+                let request: Value = serde_json::from_str(&source).unwrap();
+                assert_eq!(request["method"], "turn/start");
+                turns += 1;
+                let response = json!({"id": request["id"].clone(),
+                    "result": {"turn": {"id": format!("provider-turn-{turns}")}}});
+                sent.send(request).unwrap();
+                socket
+                    .send(Message::Text(response.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        });
+        // Codex records what each turn runs at in its rollout, by the turn's end.
+        let home = temporary.path().join("codex-home");
+        let day = home.join("sessions/2026/12/20");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join("rollout-2026-12-20T00-00-00-thread-history.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({ "type": "session_meta", "payload": { "id": "thread-history" } }),
+                json!({ "type": "turn_context",
+                    "payload": { "model": "gpt-5.5", "effort": "low" } }),
+            ),
+        )
+        .unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let picked = |model: &str, effort: &str| {
+            ProviderTurnSettings::new(
+                ProviderPermissionModeV1::Default,
+                Some(dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
+                Some(dure_app::AgentSpawnEffortSelectionV1::parse(effort).unwrap()),
+            )
+        };
+        let bridge = CodexTimelineBridge::new(
+            binding.clone(),
+            client,
+            "thread-history".into(),
+            PathBuf::new(),
+            Some(home),
+            picked("gpt-5.5", "low"),
+            Arc::clone(&service),
+        )
+        .await
+        .unwrap();
+        let notify = |method: &'static str, params: Value| JsonRpcSocketIncomingV1 {
+            sequence: 1,
+            method: method.into(),
+            id: None,
+            params,
+        };
+        let completed = |turn: &str| {
+            json!({ "threadId": "thread-history",
+                "turn": { "id": turn, "status": "completed", "items": [] } })
+        };
+        let started = |turn: &str| json!({ "threadId": "thread-history", "turn": { "id": turn } });
+        let turn = |number: u32| AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: AgentTurnIdV1::new(format!("chat-turn-{number}")).unwrap(),
+            client_message_id: AgentClientMessageIdV1::new(format!("chat-message-{number}"))
+                .unwrap(),
+            input: "go on".into(),
+            requested_at_ms: 1,
+        };
+
+        bridge.start_turn(&binding, &turn(1)).await.unwrap();
+        let first = received.recv().await.unwrap();
+        assert_eq!(
+            (&first["params"]["model"], &first["params"]["effort"]),
+            (&json!("gpt-5.5"), &json!("low"))
+        );
+        bridge
+            .handle_incoming(notify("turn/completed", completed("provider-turn-1")))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+
+        bridge.set_turn_settings(&picked("gpt-5.4", "high"));
+        bridge.start_turn(&binding, &turn(2)).await.unwrap();
+        let second = received.recv().await.unwrap();
+        assert_eq!(
+            (&second["params"]["model"], &second["params"]["effort"]),
+            (&json!("gpt-5.4"), &json!("high"))
+        );
+        // The turn that carries the pick says so as it starts.
+        bridge
+            .handle_incoming(notify("turn/started", started("provider-turn-2")))
+            .await
+            .unwrap();
+        let mut rollout = std::fs::OpenOptions::new()
+            .append(true)
+            .open(day.join("rollout-2026-12-20T00-00-00-thread-history.jsonl"))
+            .unwrap();
+        writeln!(
+            rollout,
+            "{}",
+            json!({ "type": "turn_context",
+                "payload": { "model": "gpt-5.4", "effort": "high" } })
+        )
+        .unwrap();
+        bridge
+            .handle_incoming(notify("turn/completed", completed("provider-turn-2")))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        // A turn with no pick between: nothing waits as it starts, and at
+        // its end what Codex last ran, again.
+        bridge.start_turn(&binding, &turn(3)).await.unwrap();
+        received.recv().await.unwrap();
+        bridge
+            .handle_incoming(notify("turn/started", started("provider-turn-3")))
+            .await
+            .unwrap();
+        bridge
+            .handle_incoming(notify("turn/completed", completed("provider-turn-3")))
+            .await
+            .unwrap();
+
+        let recorded = timeline_rows(&service, &binding)
+            .await
+            .into_iter()
+            .filter_map(|row| match row.item.body {
+                AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
+                    if kind == "turn_settings" =>
+                {
+                    Some(value)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            recorded,
+            [
+                json!({ "phase": "ran", "model": "gpt-5.5", "effort": "low" }),
+                json!({ "phase": "started", "model": "gpt-5.4", "effort": "high" }),
+                json!({ "phase": "ran", "model": "gpt-5.4", "effort": "high" }),
+                json!({ "phase": "ran", "model": "gpt-5.4", "effort": "high" }),
+            ]
+        );
         drop(bridge);
         drop(incoming);
         server.abort();

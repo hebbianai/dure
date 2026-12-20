@@ -1,0 +1,107 @@
+// The new Work screen's one list (#2651): one row per conversation with an
+// agent, in the order the person works through them.
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
+
+/** What the list needs of one of the app's agents. */
+export interface ListAgent {
+	id: string;
+	/** The backend that runs it, as a direct conversation's source names it. */
+	profile: string;
+	/** It has a manager. */
+	managed: boolean;
+	/** A question or an approval in its own dialog that only the person can
+	 * answer. */
+	needsPerson: boolean;
+	/** Its session ended. */
+	ended: boolean;
+}
+
+/** One row: an agent, its conversation with the person, or both. */
+export interface WorkConversationRow<A extends ListAgent = ListAgent> {
+	key: string;
+	agent?: A;
+	direct?: DirectConversation;
+	/** Something waits for the person: words not read yet, a question still
+	 * open, or a question or approval in the agent's own dialog. */
+	waits: boolean;
+	/** When its newest word came. */
+	atMs?: number;
+}
+
+export interface WorkConversationList<A extends ListAgent = ListAgent> {
+	rows: readonly WorkConversationRow<A>[];
+	/** How many of `rows` show before "Show all". */
+	shown: number;
+}
+
+/** How many rows that don't wait show before "Show all". */
+export const RESTING_SHOWN = 8;
+
+/** An agent among all backends': two may have the same id. */
+function agentKey(profile: string, agentId: string): string {
+	return `${profile}\n${agentId}`;
+}
+
+/** The agent a direct conversation is with, by its id on the
+ * conversation's backend. */
+function partyAgentId(direct: DirectConversation): string | undefined {
+	return direct.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
+}
+
+/** Every agent without a manager whose session goes on, and any agent, on
+ * this computer or a server, that spoke to the person or waits for them. What
+ * waits comes first, newest first; then the rest by their newest word, and
+ * those that said nothing yet in the order they started. A conversation
+ * whose agent this app doesn't list stays in the list. */
+export function workConversationList<A extends ListAgent>(
+	agents: readonly A[],
+	directs: readonly DirectConversation[],
+): WorkConversationList<A> {
+	const byAgent = new Map<string, DirectConversation>();
+	const unmatched: DirectConversation[] = [];
+	const known = new Set(agents.map((agent) => agentKey(agent.profile, agent.id)));
+	for (const direct of directs) {
+		const agentId = partyAgentId(direct);
+		const key = agentId === undefined ? undefined : agentKey(direct.source.profile, agentId);
+		if (key !== undefined && known.has(key) && !byAgent.has(key)) byAgent.set(key, direct);
+		else unmatched.push(direct);
+	}
+	const rows: WorkConversationRow<A>[] = [];
+	for (const agent of agents) {
+		const direct = byAgent.get(agentKey(agent.profile, agent.id));
+		if ((agent.managed || agent.ended) && !direct && !agent.needsPerson) continue;
+		rows.push(row(agentKey(agent.profile, agent.id), agent, direct));
+	}
+	// The same key as when the app lists its agent: a row stays the one
+	// chosen when the agent comes or goes.
+	for (const direct of unmatched) {
+		const agentId = partyAgentId(direct);
+		rows.push(row<A>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
+	}
+	// Stable: those that said nothing yet keep the order they started in.
+	rows.sort(
+		(a, b) =>
+			Number(b.waits) - Number(a.waits) ||
+			Number(a.atMs === undefined) - Number(b.atMs === undefined) ||
+			(b.atMs ?? 0) - (a.atMs ?? 0),
+	);
+	const waiting = rows.filter((each) => each.waits).length;
+	return { rows, shown: Math.min(rows.length, waiting + RESTING_SHOWN) };
+}
+
+function row<A extends ListAgent>(
+	key: string,
+	agent: A | undefined,
+	direct: DirectConversation | undefined,
+): WorkConversationRow<A> {
+	const waits =
+		agent?.needsPerson === true || (direct !== undefined && (direct.unread > 0 || (direct.asking ?? 0) > 0));
+	const atMs = direct?.newest.atMs;
+	return {
+		key,
+		...(agent ? { agent } : {}),
+		...(direct ? { direct } : {}),
+		waits,
+		...(atMs === undefined ? {} : { atMs }),
+	};
+}

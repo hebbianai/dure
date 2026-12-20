@@ -17,6 +17,14 @@
 //! - **It needs no hosted home.** A backend that hosts no hub, such as a
 //!   server's, admits, feeds and takes receipts the same way; only the phone
 //!   part needs the hub.
+//! - **An agent's notice is kept** (#2651): as its message in its direct
+//!   conversation with the person, in the personal workspace of the backend
+//!   that runs it, which every backend hosts. Only the sender's own budget
+//!   can stop that; this computer's pace and day, alerts turned off or a
+//!   muted agent only hold back the alert. It may be as long as a message,
+//!   and what alerts and the feed carry is its beginning, with what looks
+//!   like a secret taken out. A command's notice is shown as before and not
+//!   kept.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -25,16 +33,22 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use dure_app::{AgentIdV1, DomainStore};
-use dure_hub_protocol::notice::{NoticeTextRefusal, check_notice_text, check_server_name};
+use dure_hub_protocol::notice::{
+    NoticeTextRefusal, check_kept_notice_text, check_notice_text, check_server_name,
+};
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
 use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, SenderBudgets};
+use dure_team::conversation::{MAX_BODY_BYTES, beginning};
+use dure_team::host::RECENT_TEXT_CHARACTERS;
+use dure_team::redact::redact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
+use super::personal_direct::{Keeping, KeptAt, keep_notice};
 use super::{Alerting, PhoneHubService};
 use crate::agent_conversation_api::{serve_subscription, write_subscription_event};
 use crate::caller_agent_claim::CallerAgentClaimV1;
@@ -151,8 +165,11 @@ struct Relayed {
 #[derive(Clone)]
 pub(crate) struct FeedEvent {
     pub(crate) id: String,
+    /// Its beginning, as the alert shows it.
     pub(crate) text: String,
     pub(crate) sender: Option<Sender>,
+    /// Where it is kept, for an app to open it there.
+    pub(crate) kept: Option<KeptAt>,
 }
 
 /// Its `Debug` leaves the text out.
@@ -377,6 +394,38 @@ impl Notices {
         .unwrap_or(Err(Refused::Unavailable))
     }
 
+    /// How long the sender must wait before its own budget takes another
+    /// notice: zero when it takes one now. Nothing is charged.
+    fn sender_wait(&self, key: &str, now: Instant) -> Duration {
+        let mut admission = self
+            .admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        admission.senders.wait(key, now)
+    }
+
+    /// Charge the sender's own budget alone, for an agent's notice that was
+    /// kept.
+    fn spend_sender(&self, key: &str, now: Instant) {
+        let mut admission = self
+            .admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _ = admission.senders.spend(key, now);
+    }
+
+    /// Charge this computer's pace and day: what a kept notice's alert
+    /// takes.
+    async fn admit_computer(&self, now: Instant, wall: SystemTime) -> Result<(), Refused> {
+        let admission = Arc::clone(&self.admission);
+        tokio::task::spawn_blocking(move || {
+            let mut admission = admission.lock().unwrap_or_else(PoisonError::into_inner);
+            admission.admit_computer(now, wall)
+        })
+        .await
+        .unwrap_or(Err(Refused::Unavailable))
+    }
+
     /// Tell every subscribed app of `event`, without waiting on any. What it
     /// returns counts down the apps still to answer, and forgets the wait
     /// however the request ends; none when nobody was told.
@@ -587,6 +636,17 @@ fn busy() -> Value {
 }
 
 impl Admission {
+    /// Charges this computer's pace and day together, or neither.
+    fn admit_computer(&mut self, now: Instant, wall: SystemTime) -> Result<(), Refused> {
+        let wait = self.hub.wait("hub", now).max(self.day.wait(wall));
+        if !wait.is_zero() {
+            return Err(Refused::RateLimited(wait));
+        }
+        self.day.charge().map_err(|()| Refused::Unavailable)?;
+        let _ = self.hub.spend("hub", now);
+        Ok(())
+    }
+
     fn admit(&mut self, key: &str, now: Instant, wall: SystemTime) -> Result<(), Refused> {
         let wait = self
             .senders
@@ -746,26 +806,138 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
         .ok()
         .filter(|request: &NotifyRequest| request.schema_version == 1)
         .ok_or_else(|| invalid("request"))?;
-    if request.text.len() > MAX_TEXT_BYTES {
+    // Nobody's is longer than an agent's may be.
+    if request.text.len() > MAX_BODY_BYTES {
         return Err(invalid("too_long"));
     }
-    check_notice_text(&request.text).map_err(|refusal| invalid(refusal_name(refusal)))?;
     match (request.sender, request.origin) {
         (Some(_), Some(_)) => Err(invalid("request")),
-        (None, Some(origin)) => relay(state, request.text, origin).await,
+        (None, Some(origin)) => {
+            check_short(&request.text)?;
+            let answer = relay(state, request.text, origin).await?;
+            Ok(with_keeping(answer, &Keeping::NotKept("relayed", None)))
+        }
         (claim, None) => {
             let sender = match claim {
                 Some(claim) if !claim.is_valid() => return Err(invalid("sender")),
                 Some(claim) => resolve(state, &claim).await,
                 None => None,
             };
-            let key = sender.as_ref().map_or_else(
-                || "command".to_string(),
-                |sender| sender.agent_id.to_string(),
-            );
-            send(state, request.text, key, sender, None).await
+            let Some(sender) = sender else {
+                check_short(&request.text)?;
+                let answer = send(state, request.text, "command".to_string(), None, None).await?;
+                return Ok(with_keeping(
+                    answer,
+                    &Keeping::NotKept("not_an_agent", None),
+                ));
+            };
+            check_kept_notice_text(&request.text, MAX_BODY_BYTES)
+                .map_err(|refusal| invalid(refusal_name(refusal)))?;
+            from_agent(state, request.text, sender).await
         }
     }
+}
+
+/// The rules for a notice that is not kept: a command's, or one relayed
+/// from a server.
+fn check_short(text: &str) -> Result<(), BackendDispatchError> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(invalid("too_long"));
+    }
+    check_notice_text(text).map_err(|refusal| invalid(refusal_name(refusal)))
+}
+
+/// An agent's notice: kept for the person unless the sender's own budget
+/// is spent, then alerted as this computer's pace and day allow. What
+/// alerts and the feed carry is its beginning, without what looks like a
+/// secret; the answer carries it too (`shown`), for an app the feed does
+/// not reach. The sender's budget is charged only for a notice that was
+/// kept or shown.
+async fn from_agent(
+    state: &ServiceState,
+    text: String,
+    sender: Sender,
+) -> Result<Value, BackendDispatchError> {
+    let notices = &state.phone_hub.notices;
+    let key = sender.agent_id.as_str().to_string();
+    let now = Instant::now();
+    let wait = notices.sender_wait(&key, now);
+    if !wait.is_zero() {
+        let answer = rate_limited(wait, sender.json());
+        return Ok(with_keeping(
+            answer,
+            &Keeping::NotKept("rate_limited", None),
+        ));
+    }
+    let redacted = redact(&text).text;
+    let shown = beginning(&redacted, RECENT_TEXT_CHARACTERS);
+    let whole = shown == redacted;
+    let keeping = keep_notice(state, &sender, text).await;
+    let mut answer = match &keeping {
+        Keeping::Kept(at) => {
+            notices.spend_sender(&key, now);
+            match notices.admit_computer(now, SystemTime::now()).await {
+                Ok(()) => {
+                    let id = at.notice();
+                    let kept = Some(at.clone());
+                    let (desktop, phone) =
+                        alert(state, &id, &shown, Some(&sender), None, kept).await;
+                    alerted(&id, sender.json(), &desktop, &phone)
+                }
+                // Kept all the same: this computer's limits hold back only
+                // its alert.
+                Err(_) => {
+                    let held = DesktopReceipt::not_sent("computer_limit");
+                    let phone = PhonePart::NotSent("computer_limit");
+                    alerted(&at.notice(), sender.json(), &held, &phone)
+                }
+            }
+        }
+        // Not kept, and an alert would carry only its beginning: nothing is
+        // shown, so the person never takes a part for the whole, and the
+        // agent can send it again.
+        Keeping::NotKept(..) if !whole => {
+            let id = format!("n.{}", random_hex()?);
+            let held = DesktopReceipt::not_sent("not_kept");
+            alerted(&id, sender.json(), &held, &PhonePart::NotSent("not_kept"))
+        }
+        Keeping::NotKept(..) => match notices.admit(key, now, SystemTime::now()).await {
+            Ok(()) => {
+                let id = format!("n.{}", random_hex()?);
+                let (desktop, phone) = alert(state, &id, &shown, Some(&sender), None, None).await;
+                alerted(&id, sender.json(), &desktop, &phone)
+            }
+            Err(Refused::RateLimited(wait)) => rate_limited(wait, sender.json()),
+            Err(Refused::Unavailable) => return Err(day_unavailable()),
+        },
+    };
+    if answer["status"] != "rate_limited" {
+        answer["shown"] = json!(shown);
+    }
+    Ok(with_keeping(answer, &keeping))
+}
+
+/// An answer that also says whether the notice was kept, and whether it
+/// alerted anyone. A kept one that alerted nobody is `kept`.
+fn with_keeping(mut answer: Value, keeping: &Keeping) -> Value {
+    let alerted = answer["status"] == "delivered";
+    answer["alerted"] = json!(alerted);
+    match keeping {
+        Keeping::Kept(at) => {
+            answer["kept"] = at.json();
+            if !alerted {
+                answer["status"] = json!("kept");
+            }
+        }
+        Keeping::NotKept(why, refusal) => {
+            answer["kept"] = Value::Null;
+            answer["notKept"] = json!(why);
+            if let Some(refusal) = refusal {
+                answer["refusal"] = refusal.clone();
+            }
+        }
+    }
+    answer
 }
 
 /// A relayed notice: checked again, charged to its server, told to no app.
@@ -876,29 +1048,29 @@ async fn send(
     let agent = sender.as_ref().map_or(Value::Null, Sender::json);
     match notices.admit(key, Instant::now(), SystemTime::now()).await {
         Ok(()) => {}
-        Err(Refused::RateLimited(wait)) => {
-            let limited = DesktopReceipt::not_sent("rate_limited").json();
-            return Ok(json!({
-                "schemaVersion": 1,
-                "status": "rate_limited",
-                "retryAfterMs": u64::try_from(wait.as_millis().max(1)).unwrap_or(u64::MAX),
-                "agent": agent,
-                "desktop": limited,
-                "phone": limited,
-            }));
-        }
-        Err(Refused::Unavailable) => {
-            return Err(BackendDispatchError::retry_same(
-                "phone_hub_notice_unavailable",
-                "the count of today's notices could not be kept",
-            ));
-        }
+        Err(Refused::RateLimited(wait)) => return Ok(rate_limited(wait, agent)),
+        Err(Refused::Unavailable) => return Err(day_unavailable()),
     }
     let id = format!("n.{}", random_hex()?);
+    let (desktop, phone) = alert(state, &id, &text, sender.as_ref(), relayed, None).await;
+    Ok(alerted(&id, agent, &desktop, &phone))
+}
+
+/// Tells the apps and hands the phones their part: what each came to.
+async fn alert(
+    state: &ServiceState,
+    id: &str,
+    text: &str,
+    sender: Option<&Sender>,
+    relayed: Option<&Origin>,
+    kept: Option<KeptAt>,
+) -> (DesktopReceipt, PhonePart) {
+    let notices = &state.phone_hub.notices;
     let event = FeedEvent {
-        id: id.clone(),
-        text: text.clone(),
-        sender: sender.clone(),
+        id: id.to_string(),
+        text: text.to_string(),
+        sender: sender.cloned(),
+        kept,
     };
     // A relayed notice is told to no app: the one that relayed it shows it.
     let told = match relayed {
@@ -906,29 +1078,54 @@ async fn send(
         None => notices.tell(&event),
     };
     let phone = state.phone_hub.notice_to_phones(PhoneNotice {
-        id: &id,
-        text: &text,
+        id,
+        text,
         server: relayed.map(|origin| origin.server.as_str()),
         key: match relayed {
             Some(origin) => origin.key.as_deref(),
-            None => sender.as_ref().map(|sender| sender.key.as_str()),
+            None => sender.map(|sender| sender.key.as_str()),
         },
-        sender: sender.as_ref(),
+        sender,
         told_by_host: relayed.map_or(&[], |origin| &origin.told_by_host),
     });
     let desktop = match relayed {
         Some(_) => DesktopReceipt::not_sent("relayed"),
         None => notices.desktop(told).await,
     };
-    let delivered = desktop.status == "shown" || phone == PhonePart::Queued;
-    Ok(json!({
+    (desktop, phone)
+}
+
+/// The answer to a notice that was admitted.
+fn alerted(id: &str, agent: Value, desktop: &DesktopReceipt, phone: &PhonePart) -> Value {
+    let delivered = desktop.status == "shown" || *phone == PhonePart::Queued;
+    json!({
         "schemaVersion": 1,
         "status": if delivered { "delivered" } else { "not_delivered" },
         "notice": id,
         "agent": agent,
         "desktop": desktop.json(),
         "phone": phone.json(),
-    }))
+    })
+}
+
+/// The answer to a notice some budget held back.
+fn rate_limited(wait: Duration, agent: Value) -> Value {
+    let limited = DesktopReceipt::not_sent("rate_limited").json();
+    json!({
+        "schemaVersion": 1,
+        "status": "rate_limited",
+        "retryAfterMs": u64::try_from(wait.as_millis().max(1)).unwrap_or(u64::MAX),
+        "agent": agent,
+        "desktop": limited,
+        "phone": limited,
+    })
+}
+
+fn day_unavailable() -> BackendDispatchError {
+    BackendDispatchError::retry_same(
+        "phone_hub_notice_unavailable",
+        "the count of today's notices could not be kept",
+    )
 }
 
 /// What the phone part of one notice needs.
@@ -1154,6 +1351,7 @@ async fn stream(
                 "id": event.id,
                 "text": event.text,
                 "sender": event.sender.as_ref().map_or(Value::Null, Sender::feed_json),
+                "kept": event.kept.as_ref().map_or(Value::Null, KeptAt::json),
             },
         });
         write_subscription_event(&mut writer, &state, body).await?;

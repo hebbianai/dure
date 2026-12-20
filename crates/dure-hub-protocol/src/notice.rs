@@ -72,6 +72,23 @@ pub fn check_notice_text(text: &str) -> Result<(), NoticeTextRefusal> {
     if text.chars().count() > MAX_NOTICE_CODE_POINTS {
         return Err(NoticeTextRefusal::TooLong);
     }
+    check_notice_characters(text)
+}
+
+/// The text rules for an agent's notice that is kept as a message (#2651):
+/// those of [`check_notice_text`], up to `most_bytes` long. Its alert shows
+/// its beginning.
+pub fn check_kept_notice_text(text: &str, most_bytes: usize) -> Result<(), NoticeTextRefusal> {
+    if text.trim().is_empty() {
+        return Err(NoticeTextRefusal::Empty);
+    }
+    if text.len() > most_bytes {
+        return Err(NoticeTextRefusal::TooLong);
+    }
+    check_notice_characters(text)
+}
+
+fn check_notice_characters(text: &str) -> Result<(), NoticeTextRefusal> {
     if text
         .chars()
         .any(|character| character.is_control() && character != '\n')
@@ -197,6 +214,25 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_notice_may_be_long_and_keeps_the_character_rules() {
+        let long = "a".repeat(5_000);
+        assert_eq!(check_notice_text(&long), Err(NoticeTextRefusal::TooLong));
+        assert_eq!(check_kept_notice_text(&long, 16 * 1024), Ok(()));
+        assert_eq!(
+            check_kept_notice_text(&"a".repeat(16 * 1024 + 1), 16 * 1024),
+            Err(NoticeTextRefusal::TooLong)
+        );
+        assert_eq!(
+            check_kept_notice_text("a\u{200B}b", 16 * 1024),
+            Err(NoticeTextRefusal::FormatCharacter)
+        );
+        assert_eq!(
+            check_kept_notice_text("  ", 16 * 1024),
+            Err(NoticeTextRefusal::Empty)
+        );
+    }
 
     /// The table `scripts/dure-cli-notify.test.mjs` reads too.
     #[derive(Deserialize)]

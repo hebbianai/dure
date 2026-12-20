@@ -150,6 +150,17 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// there is one ([`dm_parties`](crate::conversation::dm_parties)).
     fn dm_between(&self, parties: &[PrincipalId; 2]) -> Option<ResourceId>;
 
+    /// The direct conversations `party` is one of the two parties to, by
+    /// the time of their newest message, newest first, each with that time:
+    /// those before `before` (a time and an id) when it names one, at most
+    /// `limit`. One with no message yet is not among them.
+    fn direct_newest(
+        &self,
+        party: &PrincipalId,
+        before: Option<(i64, &ResourceId)>,
+        limit: usize,
+    ) -> Vec<(Conversation, i64)>;
+
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message>;
 
     /// The message its author sent under `client_id`, if it arrived before.

@@ -44,6 +44,7 @@ pub(crate) use inspection::{
 pub(super) mod deferred;
 mod drive;
 pub(super) use drive::drive_locked;
+use drive::drive_prepared;
 mod request_replay;
 pub(super) use request_replay::{apply, apply_locked};
 pub(super) mod native;
@@ -1056,6 +1057,17 @@ fn validate_source_observation(
         return Err(SourceObservationFailure::ProviderConversationStale);
     }
     Ok(())
+}
+
+/// A restart whose target starts fresh: admission let a source with no
+/// conversation defer its target only for that.
+fn is_fresh_restart(transition: &AgentRuntimeTransitionRecordV1) -> bool {
+    transition.deferred_target.is_some()
+        && transition
+            .intent
+            .provider_conversation_ref
+            .as_option()
+            .is_none()
 }
 
 /// The conversation an exact native source runs now. Its Host verifies the

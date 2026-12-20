@@ -1,10 +1,29 @@
 import { randomUUID } from "node:crypto";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
-import { isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
+import { endsAgentProjectMovePlan, isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { refusalLabel, withOwnLoginGuidance, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+
+/** Why the backend refused a plan that no longer matches its source or its
+ * destination. */
+const STALE_PLAN = "The session or the destination changed since this move was previewed, so the plan no longer " +
+  "matches them. Nothing was stopped or moved. Preview the move again.";
+
+/** An apply the backend refused before anything stopped with an answer that
+ * ended its plan, in words; undefined for any other failure, whose outcome
+ * the CLI can't know (#2662). That includes the agent's own login: the
+ * backend prepares it before it admits a new move, and the same plan applies
+ * once that login can be used. But a retry of a move it already admitted, or
+ * an older backend, prepares it only after admission, and recovery then
+ * finishes the move once that login can be used. */
+function refusedApply(failure, { providerId, interactionProfile }) {
+  const code = failure.remoteCode ?? failure.code;
+  if (!endsAgentProjectMovePlan(code)) return undefined;
+  return code === "agent_project_move_preview_stale" ? { ...failure, message: STALE_PLAN }
+    : withSourceBusyGuidance(failure, providerId, interactionProfile, "preview");
+}
 
 /** The backend previews and journals the move. This adapter carries the exact
  * reviewed plan on retry; neither run provenance nor pane state is rewritten. */
@@ -49,14 +68,31 @@ export async function collectAgentProjectMove({ agentId, projectId, movePlan, co
     }
     return { ...prepared, state: "completed", execution: "completed", result };
   } catch (error) {
-    const applied = Boolean(prepared && confirmRestart);
-    const failure = withSourceBusyGuidance(backendRequestFailure(error, backend.profile));
-    return { ...(prepared ?? base), ok: false, state: applied ? "unconfirmed" : "refused",
-      execution: applied ? "unconfirmed" : "not_requested",
-      // Only a refused preview is known to have changed nothing: an apply may
-      // already have admitted the move before its login check (#2662).
-      error: applied ? failure : withOwnLoginGuidance(failure) };
+    const failure = backendRequestFailure(error, backend.profile);
+    // Refused before any plan was sent.
+    if (!prepared) {
+      return { ...base, ok: false, state: "refused",
+        error: withOwnLoginGuidance(withSourceBusyGuidance(failure), "Nothing was stopped or moved.") };
+    }
+    const refused = refusedApply(failure, prepared.plan.source);
+    if (!refused) {
+      return { ...prepared, ok: false, state: "unconfirmed", execution: "unconfirmed", error: withOwnLoginGuidance(failure) };
+    }
+    return { ...prepared, ok: false, state: "refused", execution: "refused", error: refused,
+      continuation: { preview: ["runs", "move", agentId, "--project", projectId, "--backend", backend.profile.id, "--json"] } };
   }
+}
+
+/** What to run next: after an answer that ended the plan, a new preview;
+ * while the outcome may be unknown, the exact plan. */
+function nextSteps(report, reference) {
+  const { continuation } = report;
+  if (continuation.preview) return [`Preview again: ${dureCommandLine(continuation.preview)}`];
+  // The exact plan names its Agent, so a command that carries it stays exact.
+  return [`Apply/retry: ${dureCommandLine(continuation.apply)}`,
+    `Status: ${runCommandLine(reference, "show")}`,
+    `If status reports repair_required, resume in the source folder: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
+    "After response loss, inspect status and retain this exact plan; do not create another move."];
 }
 
 export function formatAgentProjectMove(report, reference) {
@@ -67,10 +103,6 @@ export function formatAgentProjectMove(report, reference) {
       `To: ${move.targetProject.projectId} — ${move.targetWorkspace.rootPath}`,
       `Conversation: ${report.plan.providerConversationRef}`, "Project files are preserved. This restarts an idle or stopped provider in the destination folder. Original checkout claims remain retained."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ${namedMessage(report.error.message ?? "Move refused", reference)}`] : []),
-    // The exact plan names its Agent, so a command that carries it stays exact.
-    ...(report.continuation && report.state !== "completed" ? [`Apply/retry: ${dureCommandLine(report.continuation.apply)}`,
-      `Status: ${runCommandLine(reference, "show")}`,
-      `If status reports repair_required, resume in the source folder: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
-      "After response loss, inspect status and retain this exact plan; do not create another move."] : []),
+    ...(report.continuation && report.state !== "completed" ? nextSteps(report, reference) : []),
   ], reference).join("\n");
 }

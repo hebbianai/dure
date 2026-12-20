@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   draftFilesToAdd,
   MAX_EXTERNAL_DROP_BYTES,
+  pastedFiles,
   prepareDroppedFilePayloads,
   type ExternalFileDropError,
 } from "./externalFileDrop";
@@ -34,6 +35,62 @@ describe("external file drop", () => {
       code: "total_too_large",
     } satisfies Partial<ExternalFileDropError>);
     expect(arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it("says a file whose bytes can no longer be read could not be read", async () => {
+    const gone = {
+      name: "copied.pdf",
+      size: 1,
+      arrayBuffer: () => Promise.reject(new DOMException("The I/O read operation failed.", "NotReadableError")),
+    };
+    await expect(prepareDroppedFilePayloads([gone])).rejects.toMatchObject({
+      code: "invalid_file",
+      fileName: "copied.pdf",
+    } satisfies Partial<ExternalFileDropError>);
+  });
+});
+
+// What the system WebKit puts on a paste event, read on macOS 27 (#2871).
+describe("files a paste brings", () => {
+  const pdf = file("report.pdf", [1]);
+  const picture = file("image.png", [2]);
+  const clipboard = (types: string[], files: File[], data: Record<string, string> = {}) => ({
+    types,
+    files,
+    getData: (format: string) => data[format] ?? "",
+  });
+
+  it("are the copied files, which WebKit lists only as Files", () => {
+    const notes = file("notes.txt", [3]);
+    expect(pastedFiles(clipboard(["Files"], [pdf, notes]))).toEqual([pdf, notes]);
+    // A picture copied alone, such as a screenshot.
+    expect(pastedFiles(clipboard(["Files"], [picture]))).toEqual([picture]);
+  });
+
+  it("are a picture copied from a web page, whose only words are its address", () => {
+    const address = "https://example.test/shot.png";
+    expect(
+      pastedFiles(
+        clipboard(["Files", "text/uri-list", "text/plain", "text/html"], [picture], {
+          "text/uri-list": address,
+          "text/plain": address,
+          "text/html": `<img src="${address}">`,
+        }),
+      ),
+    ).toEqual([picture]);
+  });
+
+  it("are none for words, also when a cell or a web page copies a picture of them", () => {
+    expect(pastedFiles(clipboard(["text/plain"], [], { "text/plain": "words" }))).toEqual([]);
+    expect(
+      pastedFiles(
+        clipboard(["Files", "text/plain", "text/html"], [picture], {
+          "text/plain": "42",
+          "text/html": "<table><tr><td>42</td></tr></table>",
+        }),
+      ),
+    ).toEqual([]);
+    expect(pastedFiles(null)).toEqual([]);
   });
 });
 

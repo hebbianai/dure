@@ -1,0 +1,914 @@
+//! What goes to the personal workspace of a server and comes back (#2825),
+//! for the one command the windows ask it with
+//! ([`hub_personal`](super::personal::hub_personal)). Each
+//! backend keeps what its own agents say to the person, so an agent on a
+//! server is read and answered on that server, over the connection the app
+//! has to it.
+//!
+//! This computer's own backend comes with this app, and its answers are
+//! passed on as they are ([`personal`](super::personal)). A server's may be
+//! of any release, and a window is never handed what it says unread:
+//!
+//! - **Out:** only what reading and answering needs goes ([`sent`]), told by
+//!   what the request says and not by its operation's name. Each request is
+//!   written again from what was read of it, so nothing goes that this list
+//!   does not know.
+//! - **In:** an answer is read as the core's types ([`heard`]) and made fit
+//!   to show ([`Foreign`]). Of a status and a refusal only names are left,
+//!   for which a window has this app's words.
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::AppHandle;
+
+use dure_phone_hub::host::LOCAL_PROFILE;
+use dure_team::conversation::{ConversationKind, Range};
+use dure_team::foreign::Foreign;
+use dure_team::frame::Cursor;
+use dure_team::home::HomeRefusal;
+use dure_team::host::{Answer, Command, Query, Refusal, Reply, MAX_PAGE_ITEMS};
+use dure_team::id::{AgentRef, OrgId, PrincipalId, ResourceId};
+
+use super::backend_hub::{ask, PhoneHubRequests, ProfileBackend};
+use super::personal::{failed, PersonalOperation};
+use crate::dure_backend_transport::{knows_profile, now_ms};
+use crate::team::commands::{is_name, shown, strictly, TeamError};
+
+/// The backend a window asks: its profile, and who the person is in a
+/// server's workspace, once its status said so.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Backend {
+    profile: String,
+    #[serde(default)]
+    person: Option<PrincipalId>,
+}
+
+impl Backend {
+    /// Whether it is this computer's, by the one name that one has.
+    pub(super) fn is_this_computer(&self) -> bool {
+        self.profile == LOCAL_PROFILE
+    }
+
+    /// Sends `body` to the `operation` of a server's backend, over the
+    /// connection the app has to it, and gives back what a window may be
+    /// shown of the answer.
+    pub(super) async fn ask_server(
+        &self,
+        app: &AppHandle,
+        operation: PersonalOperation,
+        body: &Value,
+    ) -> Result<Value, TeamError> {
+        let backend = ProfileBackend::new(app, self.profile(knows_profile)?);
+        let now_ms = || now_ms().map_err(|_| TeamError::unreachable());
+        self.ask(&backend, operation, body, now_ms).await
+    }
+
+    /// The profile to ask, one of those the app has (`known`). Without a name
+    /// the transport would take the default one, and this computer's is asked
+    /// as itself.
+    fn profile(&self, known: impl Fn(&str) -> bool) -> Result<&str, TeamError> {
+        match self.profile.as_str() {
+            "" | LOCAL_PROFILE => Err(TeamError::not_allowed()),
+            profile if known(profile) => Ok(profile),
+            _ => Err(TeamError::not_allowed()),
+        }
+    }
+
+    /// Asks its backend, which `requests` reaches. What may not go there is
+    /// refused before anything is sent. `now_ms` is read once the answer is
+    /// there: a watch is held for seconds, and what came meanwhile is not
+    /// from the future.
+    async fn ask(
+        &self,
+        requests: &impl PhoneHubRequests,
+        operation: PersonalOperation,
+        body: &Value,
+        now_ms: impl FnOnce() -> Result<i64, TeamError>,
+    ) -> Result<Value, TeamError> {
+        let body = sent(operation, body)?;
+        let answer = ask(requests, operation.name(), body)
+            .await
+            .map_err(|error| server_failed(error.wire_code()))?;
+        let reader = Foreign {
+            person: self.person.as_ref(),
+            now_ms: now_ms()?,
+        };
+        heard(operation, answer, &reader)
+    }
+}
+
+/// Why a server did not answer, as a window says it: its own storage, release
+/// or agent, never this computer's.
+fn server_failed(code: &str) -> TeamError {
+    match failed(code, false).because {
+        Some("storage") => TeamError::hosting("server_storage"),
+        Some("update") => TeamError::hosting("server_update"),
+        Some("agent_unknown") => TeamError::hosting("server_agent_unknown"),
+        _ => TeamError::unreachable(),
+    }
+}
+
+/// The body to send for what a window asked of a server. A field beyond
+/// this is refused, never dropped.
+fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> {
+    match operation {
+        PersonalOperation::Status if body.as_object().is_some_and(serde_json::Map::is_empty) => {
+            Ok(json!({}))
+        }
+        PersonalOperation::Query => {
+            let query = reading(strictly(only(body, "query")?.clone())?)?;
+            Ok(json!({ "query": query }))
+        }
+        PersonalOperation::Command => {
+            let command: Command = strictly(only(body, "command")?.clone())?;
+            answers(&command)
+                .then(|| json!({ "command": command }))
+                .ok_or_else(TeamError::not_allowed)
+        }
+        PersonalOperation::Watch => {
+            let mut asked: WatchAsked = strictly(body.clone())?;
+            asked.limit = asked.limit.min(MAX_PAGE_ITEMS);
+            Ok(json!(asked))
+        }
+        PersonalOperation::Open => {
+            let agent: AgentRef = strictly(only(body, "agentId")?.clone())?;
+            Ok(json!({ "agentId": agent }))
+        }
+        // A server's workspace is turned on or off on that server, and its
+        // list of conversations names each agent itself.
+        PersonalOperation::Status | PersonalOperation::Switch | PersonalOperation::Agents => {
+            Err(TeamError::not_allowed())
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct WatchAsked {
+    limit: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor: Option<Cursor>,
+}
+
+/// The one thing `body` says, under `name`.
+fn only<'a>(body: &'a Value, name: &str) -> Result<&'a Value, TeamError> {
+    body.as_object()
+        .filter(|said| said.len() == 1)
+        .and_then(|said| said.get(name))
+        .ok_or_else(TeamError::not_allowed)
+}
+
+/// `query` when it reads the person's conversations with agents, or the
+/// messages of one, for a page no longer than [`shown_page`] takes. The
+/// messages also tell whether an answer arrived, by its client id.
+fn reading(query: Query) -> Result<Query, TeamError> {
+    match query {
+        Query::Timeline {
+            conversation,
+            range,
+            limit,
+        } if !matches!(range, Range::Unknown) => Ok(Query::Timeline {
+            conversation,
+            range,
+            limit: limit.min(MAX_PAGE_ITEMS),
+        }),
+        Query::Recent {
+            kinds,
+            after,
+            limit,
+        } if kinds == [ConversationKind::Dm] => Ok(Query::Recent {
+            kinds,
+            after,
+            limit: limit.min(MAX_PAGE_ITEMS),
+        }),
+        _ => Err(TeamError::not_allowed()),
+    }
+}
+
+/// Whether `command` is one that answering takes: plain words of the
+/// person's in one conversation, and how far they read there. A post's fields are all named, so
+/// that one the core adds is decided here.
+fn answers(command: &Command) -> bool {
+    match command {
+        Command::MarkRead { .. } => true,
+        Command::Post {
+            conversation: _,
+            thread,
+            body: _,
+            mentions,
+            attachments,
+            client_id: _,
+            signed,
+        } => thread.is_none() && mentions.is_empty() && attachments.is_empty() && signed.is_none(),
+        _ => false,
+    }
+}
+
+/// What a window is given of a server's answer.
+fn heard(
+    operation: PersonalOperation,
+    answer: Value,
+    reader: &Foreign<'_>,
+) -> Result<Value, TeamError> {
+    let mut given = match operation {
+        PersonalOperation::Status => {
+            let StatusSaid { mut personal } = said(answer)?;
+            personal.features.retain(|feature| is_name(feature));
+            personal.features.truncate(MOST_FEATURES);
+            json!({ "personal": personal })
+        }
+        _ => {
+            let Decided {
+                answer,
+                reply,
+                opened,
+                refused,
+                refused_at_home,
+            } = said(answer)?;
+            match (answer, reply, opened, refused, refused_at_home) {
+                (Some(answer), None, None, None, None) => {
+                    json!({ "answer": shown_page(operation, answer, reader)? })
+                }
+                (None, Some(reply), None, None, None)
+                    if operation == PersonalOperation::Command =>
+                {
+                    json!({ "reply": shown_reply(reply, reader) })
+                }
+                (None, None, Some(opened), None, None) if operation == PersonalOperation::Open => {
+                    json!(opened)
+                }
+                (None, None, None, Some(refusal), None) => {
+                    json!({ "refused": shown_refusal(refusal, reader)? })
+                }
+                (None, None, None, None, Some(refusal)) => json!({ "refusedAtHome": refusal }),
+                _ => return Err(TeamError::host_error()),
+            }
+        }
+    };
+    given["schemaVersion"] = json!(1);
+    Ok(given)
+}
+
+/// A server's answer read as a `T`.
+fn said<T: DeserializeOwned>(answer: Value) -> Result<T, TeamError> {
+    serde_json::from_value(answer).map_err(|_| TeamError::host_error())
+}
+
+/// What a server's status says that this app goes by. A window says what is
+/// wrong there in this app's words.
+#[derive(Deserialize)]
+struct StatusSaid {
+    personal: PersonalSaid,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersonalSaid {
+    on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    organization_id: Option<OrgId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    person: Option<PrincipalId>,
+    /// It is there and could not be opened.
+    #[serde(
+        default,
+        deserialize_with = "is_said",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    unavailable: bool,
+    #[serde(default)]
+    features: Vec<String>,
+}
+
+/// Whether a field says anything, whatever it is.
+fn is_said<'de, D: serde::Deserializer<'de>>(field: D) -> Result<bool, D::Error> {
+    Option::<serde::de::IgnoredAny>::deserialize(field).map(|said| said.is_some())
+}
+
+/// The most features a status passes on.
+const MOST_FEATURES: usize = 64;
+
+/// What a question or a command came to: one of these, whatever else a newer
+/// backend writes beside it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Decided {
+    answer: Option<Answer>,
+    reply: Option<Reply>,
+    #[serde(flatten)]
+    opened: Option<Opened>,
+    refused: Option<Refusal>,
+    refused_at_home: Option<HomeRefusal>,
+}
+
+/// The conversation an opening came to, and who the agent is in it.
+#[derive(Deserialize, Serialize)]
+struct Opened {
+    conversation: ResourceId,
+    principal: PrincipalId,
+}
+
+/// A page of conversations, of messages or of what happened, when that was
+/// asked for.
+fn shown_page(
+    operation: PersonalOperation,
+    answer: Answer,
+    reader: &Foreign<'_>,
+) -> Result<Answer, TeamError> {
+    match (operation, answer) {
+        (PersonalOperation::Query, Answer::Messages(mut page))
+            if page.messages.len() <= MAX_PAGE_ITEMS =>
+        {
+            for message in &mut page.messages {
+                reader.message(message);
+            }
+            Ok(Answer::Messages(page))
+        }
+        (PersonalOperation::Query, Answer::Recent(mut page))
+            if page.items.len() <= MAX_PAGE_ITEMS =>
+        {
+            page.items.retain(|row| row.kind == ConversationKind::Dm);
+            reader.recent(&mut page);
+            Ok(Answer::Recent(page))
+        }
+        (PersonalOperation::Watch, Answer::Watched(mut watched))
+            if watched.events.len() <= MAX_PAGE_ITEMS =>
+        {
+            for event in &mut watched.events {
+                reader.event(event);
+            }
+            Ok(Answer::Watched(watched))
+        }
+        _ => Err(TeamError::host_error()),
+    }
+}
+
+fn shown_reply(mut reply: Reply, reader: &Foreign<'_>) -> Reply {
+    if let Reply::Posted { not_delivered, .. } = &mut reply {
+        reader.not_delivered(not_delivered);
+    }
+    reply
+}
+
+/// A refusal as a team's is shown. That a person is gone is never a host's
+/// word there either.
+fn shown_refusal(mut refusal: Refusal, reader: &Foreign<'_>) -> Result<Value, TeamError> {
+    match &mut refusal {
+        Refusal::Revoked { .. } => return Err(TeamError::host_error()),
+        Refusal::Limited { until_ms, .. } => {
+            *until_ms = until_ms.map(|at_ms| reader.until(at_ms));
+        }
+        _ => {}
+    }
+    Ok(shown(&refusal))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::Mutex;
+
+    use super::super::backend_hub::BackendHubError;
+    use super::*;
+
+    const NOW: i64 = 1_797_760_000_000;
+
+    fn post() -> Value {
+        json!({ "command": {
+            "do": "post", "conversation": "cnv-1", "body": "Go ahead.", "clientId": "press-1",
+        } })
+    }
+
+    fn timeline(limit: usize) -> Value {
+        json!({ "query": {
+            "read": "timeline", "conversation": "cnv-1", "range": { "after": 7 }, "limit": limit,
+        } })
+    }
+
+    fn recent(kinds: &Value, limit: usize) -> Value {
+        json!({ "query": {
+            "read": "recent", "kinds": kinds, "limit": limit,
+            "after": { "atMs": 5, "conversation": "cnv-1" },
+        } })
+    }
+
+    fn refused(operation: PersonalOperation, body: &Value) {
+        assert_eq!(
+            sent(operation, body),
+            Err(TeamError::not_allowed()),
+            "{operation:?} {body}"
+        );
+    }
+
+    #[test]
+    fn reading_and_answering_goes_to_a_server() {
+        for (operation, body) in [
+            (PersonalOperation::Status, json!({})),
+            (PersonalOperation::Query, timeline(50)),
+            (PersonalOperation::Query, recent(&json!(["dm"]), 50)),
+            (PersonalOperation::Open, json!({ "agentId": "agent-1" })),
+            (
+                PersonalOperation::Command,
+                json!({ "command": { "do": "mark_read", "conversation": "cnv-1", "seq": 8 } }),
+            ),
+            (PersonalOperation::Watch, json!({ "limit": 50 })),
+            (
+                PersonalOperation::Watch,
+                json!({ "limit": 50, "cursor": "k1" }),
+            ),
+        ] {
+            assert_eq!(sent(operation, &body), Ok(body.clone()), "{operation:?}");
+        }
+        let answer = sent(PersonalOperation::Command, &post()).expect("an answer goes");
+        assert_eq!(answer["command"]["body"], "Go ahead.");
+        assert_eq!(answer["command"]["clientId"], "press-1");
+    }
+
+    /// `team.personal_command` carries every command of the core, so its name
+    /// says nothing of what is asked.
+    #[test]
+    fn no_other_command_goes_to_a_server() {
+        refused(PersonalOperation::Switch, &json!({ "on": true }));
+        refused(PersonalOperation::Status, &json!({ "on": true }));
+        refused(
+            PersonalOperation::Agents,
+            &json!({ "agents": ["agent-1"], "principals": [] }),
+        );
+        for opening in [json!({}), json!({ "agentId": "agent-1", "managers": [] })] {
+            refused(PersonalOperation::Open, &opening);
+        }
+        for command in [
+            json!({ "do": "register_agent", "agent": "agent-1", "managers": [] }),
+            json!({ "do": "open_dm", "with": "prn-agent", "via": "cnv-1" }),
+            json!({ "do": "seat_agent", "conversation": "cnv-1", "agent": "prn-agent" }),
+            json!({ "do": "unseat_agent", "conversation": "cnv-1", "agent": "prn-agent" }),
+            json!({ "do": "create_channel", "name": "ops", "visibility": "private", "clientId": "c-1" }),
+            json!({ "do": "delete", "conversation": "cnv-1", "seq": 1 }),
+            json!({ "do": "edit", "conversation": "cnv-1", "seq": 1, "body": "No." }),
+            json!({ "do": "no_such_command" }),
+        ] {
+            refused(PersonalOperation::Command, &json!({ "command": command }));
+        }
+    }
+
+    #[test]
+    fn no_other_question_goes_to_a_server() {
+        for query in [
+            json!({ "read": "hello" }),
+            json!({ "read": "audit", "after": 0, "limit": 50 }),
+            json!({ "read": "conversations", "limit": 50 }),
+            json!({ "read": "messages", "conversation": "cnv-1", "range": "latest", "limit": 50 }),
+            json!({ "read": "search", "text": "key", "limit": 50 }),
+            json!({ "read": "timeline", "conversation": "cnv-1", "range": "oldest", "limit": 50 }),
+            json!({ "read": "no_such_question" }),
+        ] {
+            refused(PersonalOperation::Query, &json!({ "query": query }));
+        }
+        // The list is of the person's own conversations with agents.
+        for kinds in [json!([]), json!(["channel"]), json!(["dm", "channel"])] {
+            refused(PersonalOperation::Query, &recent(&kinds, 50));
+        }
+    }
+
+    /// An answer is plain words from the person to one agent: it names nobody
+    /// else, hangs on no thread, carries no file yet, is signed by nobody and
+    /// speaks for no agent.
+    #[test]
+    fn an_answer_says_nothing_but_its_words() {
+        let signed = json!({
+            "log": { "seq": 1, "hash": "ab".repeat(32) }, "sentAtMs": 9,
+            "signature": "cd".repeat(64),
+        });
+        for fields in [
+            json!({ "mentions": ["prn-other"] }),
+            json!({ "thread": 3 }),
+            json!({ "attachments": ["att-1"] }),
+            json!({ "readThrough": 9 }),
+            signed,
+        ] {
+            let mut body = post();
+            for (field, value) in fields.as_object().expect("fields") {
+                body["command"][field] = value.clone();
+            }
+            refused(PersonalOperation::Command, &body);
+        }
+        for (operation, mut body) in [
+            (PersonalOperation::Command, post()),
+            (PersonalOperation::Query, timeline(50)),
+            (PersonalOperation::Watch, json!({ "limit": 50 })),
+        ] {
+            body["agent"] = json!({ "agentId": "agent-1" });
+            refused(operation, &body);
+        }
+    }
+
+    /// A backend with longer pages would fill one this app takes for broken.
+    #[test]
+    fn no_longer_page_is_asked_for_than_is_taken() {
+        for asked in [timeline(400), recent(&json!(["dm"]), 400)] {
+            let query = sent(PersonalOperation::Query, &asked).expect("it goes");
+            assert_eq!(query["query"]["limit"], MAX_PAGE_ITEMS);
+        }
+        let watch = sent(PersonalOperation::Watch, &json!({ "limit": 100 })).expect("it goes");
+        assert_eq!(watch["limit"], MAX_PAGE_ITEMS);
+    }
+
+    /// The transport reads an empty name as the default profile, and while the
+    /// app's list can't be read, it may have any.
+    #[test]
+    fn a_server_is_one_the_app_has_and_not_this_computer() {
+        let backend = |profile: &str| {
+            serde_json::from_value::<Backend>(json!({ "profile": profile })).unwrap()
+        };
+        let named = |profile: &str, known: fn(&str) -> bool| {
+            backend(profile).profile(known).map(str::to_owned)
+        };
+        let build: fn(&str) -> bool = |profile| profile == "ssh-build";
+        assert_eq!(named("ssh-build", build), Ok("ssh-build".to_owned()));
+        assert_eq!(named("ssh-gone", build), Err(TeamError::not_allowed()));
+        for profile in ["", "local"] {
+            assert_eq!(named(profile, |_| true), Err(TeamError::not_allowed()));
+        }
+        // This computer is a name a window says, and never what it left out.
+        assert!(backend("local").is_this_computer());
+        for profile in ["", " ", "Local", "ssh-build"] {
+            assert!(!backend(profile).is_this_computer(), "{profile:?}");
+        }
+        for unnamed in [json!({}), json!(null), json!({ "person": "prn-me" })] {
+            assert!(serde_json::from_value::<Backend>(unnamed).is_err());
+        }
+    }
+
+    /// Before its first message a backend has no workspace, and nothing is
+    /// wrong there. One it could not open says why in its own words, which
+    /// no window is given.
+    #[test]
+    fn a_workspace_that_could_not_be_opened_is_told_from_one_not_made_yet() {
+        let reader = Foreign {
+            person: None,
+            now_ms: 1_000,
+        };
+        let told = |personal: Value| {
+            let answer = json!({ "schemaVersion": 1, "personal": personal });
+            heard(PersonalOperation::Status, answer, &reader).unwrap()["personal"].clone()
+        };
+        let features = json!(["kept_notices.v1"]);
+        assert_eq!(
+            told(json!({ "on": false, "features": features })),
+            json!({ "on": false, "features": features })
+        );
+        assert_eq!(
+            told(json!({ "on": false, "features": features, "unavailable": "run this: rm" })),
+            json!({ "on": false, "features": features, "unavailable": true })
+        );
+    }
+
+    /// A server's backend that answers everything alike, keeps what it was
+    /// asked, and takes a while.
+    struct Scripted {
+        asked: Mutex<Vec<(&'static str, Value)>>,
+        answer: Result<Value, &'static str>,
+        clock: AtomicI64,
+    }
+
+    impl Scripted {
+        fn new(answer: Result<Value, &'static str>) -> Self {
+            Self {
+                asked: Mutex::default(),
+                answer,
+                clock: AtomicI64::new(NOW),
+            }
+        }
+
+        fn ask(&self, operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> {
+            let server = Backend {
+                profile: "ssh-build".to_owned(),
+                person: None,
+            };
+            let now_ms = || Ok(self.clock.load(Ordering::SeqCst));
+            tauri::async_runtime::block_on(server.ask(self, operation, body, now_ms))
+        }
+    }
+
+    impl PhoneHubRequests for Scripted {
+        async fn request(
+            &self,
+            operation: &'static str,
+            body: Value,
+        ) -> Result<Value, BackendHubError> {
+            self.asked.lock().unwrap().push((operation, body));
+            self.clock.fetch_add(6_000, Ordering::SeqCst);
+            self.answer
+                .clone()
+                .map_err(|code| BackendHubError::failed(code, "no answer"))
+        }
+    }
+
+    #[test]
+    fn what_may_not_go_to_a_server_is_never_sent() {
+        let server = Scripted::new(Ok(
+            json!({ "schemaVersion": 1, "reply": { "reply": "posted", "seq": 9 } }),
+        ));
+        let refused = json!({ "command": { "do": "delete", "conversation": "cnv-1", "seq": 1 } });
+        assert_eq!(
+            server.ask(PersonalOperation::Command, &refused),
+            Err(TeamError::not_allowed())
+        );
+        assert!(server.asked.lock().unwrap().is_empty());
+
+        let answered = server
+            .ask(PersonalOperation::Command, &post())
+            .expect("it is sent");
+        assert_eq!(answered["reply"]["seq"], 9);
+        let asked = server.asked.lock().unwrap();
+        let [(operation, body)] = asked.as_slice() else {
+            panic!("asked once, not {asked:?}");
+        };
+        assert_eq!(*operation, "team.personal_command");
+        assert_eq!(body["schemaVersion"], 1);
+        assert_eq!(body["command"]["body"], "Go ahead.");
+    }
+
+    /// Once it was sent, an answer may be there, whatever code came back: the
+    /// server chooses that code itself.
+    #[test]
+    fn what_was_sent_is_never_told_as_not_allowed() {
+        for code in [
+            "backend_transport_profile_unavailable",
+            "backend_transport_request_failed",
+            "team_not_allowed",
+        ] {
+            let server = Scripted::new(Err(code));
+            assert_eq!(
+                server.ask(PersonalOperation::Command, &post()),
+                Err(TeamError::unreachable()),
+                "{code}"
+            );
+        }
+    }
+
+    /// A window has words for this computer's full disk and old backend that
+    /// would name the wrong computer here.
+    #[test]
+    fn what_a_server_could_not_do_is_told_as_the_servers() {
+        for (code, because) in [
+            ("team_storage_failed", Some("server_storage")),
+            ("team_operation_unknown", Some("server_update")),
+            ("team_agent_unknown", Some("server_agent_unknown")),
+            ("team_personal_off", None),
+            ("team_switch_not_kept", None),
+        ] {
+            let told = Scripted::new(Err(code)).ask(PersonalOperation::Command, &post());
+            let expected = because.map_or_else(TeamError::unreachable, TeamError::hosting);
+            assert_eq!(told, Err(expected), "{code}");
+        }
+    }
+
+    fn message(at_ms: i64, body: &str) -> Value {
+        json!({
+            "id": "msg-1", "conversation": "cnv-1", "seq": 1, "author": "prn-agent",
+            "onBehalfOf": [], "body": body, "mentions": [], "clientId": "c-1",
+            "createdAtMs": at_ms,
+        })
+    }
+
+    fn page(messages: Vec<Value>) -> Value {
+        json!({
+            "schemaVersion": 1,
+            "answer": { "answer": "messages", "with": { "messages": messages, "more": false } },
+        })
+    }
+
+    fn list(rows: usize) -> Value {
+        let row = json!({
+            "conversation": "cnv-1", "kind": "dm", "unread": 1, "lastReadSeq": 3,
+            "with": [{ "principal": "prn-agent", "kind": "agent", "agentId": "agent-1",
+                "name": "Build\u{202e}er", "here": true }],
+            "newest": { "seq": 4, "atMs": NOW + 60_000, "author": "prn-agent",
+                "text": "Ready\u{202e}.", "files": 0 },
+        });
+        json!({ "schemaVersion": 1, "answer": { "answer": "recent", "with": {
+            "organizationId": "org-1", "kinds": ["dm"], "items": vec![row; rows],
+            "next": { "atMs": NOW + 60_000, "conversation": "cnv-1" },
+        } } })
+    }
+
+    fn opened() -> Value {
+        json!({ "schemaVersion": 1, "conversation": "cnv-1", "principal": "prn-agent" })
+    }
+
+    fn watched(events: Vec<Value>) -> Value {
+        json!({ "schemaVersion": 1, "answer": { "answer": "watched", "with": {
+            "gap": false, "events": events, "cursor": "k2", "more": false,
+        } } })
+    }
+
+    fn hear(operation: PersonalOperation, answer: Value) -> Result<Value, TeamError> {
+        let reader = Foreign {
+            person: None,
+            now_ms: NOW,
+        };
+        heard(operation, answer, &reader)
+    }
+
+    #[test]
+    fn every_message_is_made_fit_to_show() {
+        let late = message(NOW + 86_400_000, "Ready\u{202e}.");
+        let shown = hear(PersonalOperation::Query, page(vec![late.clone()])).expect("it reads");
+        let shown = &shown["answer"]["with"]["messages"][0];
+        assert_eq!(shown["body"], "Ready.");
+        assert_eq!(shown["createdAtMs"], NOW);
+
+        let mut event = late;
+        event["event"] = json!("posted");
+        let shown = hear(PersonalOperation::Watch, watched(vec![event])).expect("it reads");
+        let shown = &shown["answer"]["with"]["events"][0];
+        assert_eq!(shown["body"], "Ready.");
+        assert_eq!(shown["createdAtMs"], NOW);
+    }
+
+    /// Where the next page starts goes back as that server wrote it.
+    #[test]
+    fn every_row_of_the_list_is_made_fit_to_show() {
+        let shown = hear(PersonalOperation::Query, list(1)).expect("it reads");
+        let page = &shown["answer"]["with"];
+        assert_eq!(page["items"][0]["with"][0]["name"], "Builder");
+        assert_eq!(page["items"][0]["newest"]["text"], "Ready.");
+        assert_eq!(page["items"][0]["newest"]["atMs"], NOW);
+        assert_eq!(page["next"]["atMs"], NOW + 60_000);
+    }
+
+    /// Only those with an agent were asked for.
+    #[test]
+    fn a_channel_is_no_row_of_the_list() {
+        let mut answer = list(2);
+        answer["answer"]["with"]["items"][0]["kind"] = json!("channel");
+        let shown = hear(PersonalOperation::Query, answer).expect("it reads");
+        let rows = shown["answer"]["with"]["items"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["kind"], "dm");
+    }
+
+    /// The backend holds a watch until something comes.
+    #[test]
+    fn what_came_during_a_watch_keeps_its_time() {
+        let mut event = message(NOW + 5_000, "Done.");
+        event["event"] = json!("posted");
+        let shown = Scripted::new(Ok(watched(vec![event])))
+            .ask(PersonalOperation::Watch, &json!({ "limit": 50 }))
+            .expect("it reads");
+        assert_eq!(
+            shown["answer"]["with"]["events"][0]["createdAtMs"],
+            NOW + 5_000
+        );
+    }
+
+    #[test]
+    fn an_answer_that_is_not_what_was_asked_is_not_shown() {
+        let mut unread = message(NOW, "Done.");
+        unread["seq"] = json!("first");
+        let mut both = page(vec![]);
+        both["refused"] = json!({ "refused": "unsupported" });
+        let done = json!({ "schemaVersion": 1, "reply": { "reply": "done" } });
+        for (operation, answer) in [
+            (PersonalOperation::Query, page(vec![unread])),
+            (
+                PersonalOperation::Query,
+                page(vec![message(NOW, "Done."); MAX_PAGE_ITEMS + 1]),
+            ),
+            (PersonalOperation::Query, both),
+            (PersonalOperation::Query, list(MAX_PAGE_ITEMS + 1)),
+            (PersonalOperation::Watch, list(1)),
+            (PersonalOperation::Query, opened()),
+            (PersonalOperation::Command, opened()),
+            (PersonalOperation::Open, page(vec![])),
+            (
+                PersonalOperation::Open,
+                json!({ "schemaVersion": 1, "conversation": "cnv-1" }),
+            ),
+            (
+                PersonalOperation::Query,
+                json!({ "schemaVersion": 1, "answer": { "answer": "granted", "with": [] } }),
+            ),
+            (PersonalOperation::Query, json!("Done.")),
+            (PersonalOperation::Query, done),
+            (PersonalOperation::Command, json!({ "schemaVersion": 1 })),
+            (PersonalOperation::Watch, page(vec![])),
+            (PersonalOperation::Status, json!({ "schemaVersion": 1 })),
+        ] {
+            assert_eq!(
+                hear(operation, answer.clone()),
+                Err(TeamError::host_error()),
+                "{operation:?} {answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn replies_refusals_and_what_is_watched_reach_the_window() {
+        for (operation, answer) in [
+            (
+                PersonalOperation::Command,
+                json!({ "schemaVersion": 1, "reply": { "reply": "posted", "seq": 9 } }),
+            ),
+            (
+                PersonalOperation::Command,
+                json!({ "schemaVersion": 1, "refused": { "refused": "invalid_body", "why": "too_long" } }),
+            ),
+            (
+                PersonalOperation::Command,
+                json!({ "schemaVersion": 1, "refusedAtHome": "unknown_agent" }),
+            ),
+            (PersonalOperation::Watch, watched(vec![])),
+            (PersonalOperation::Open, opened()),
+            (
+                PersonalOperation::Open,
+                json!({ "schemaVersion": 1, "refusedAtHome": "unknown_agent" }),
+            ),
+            (
+                PersonalOperation::Status,
+                json!({ "schemaVersion": 1, "personal": {
+                    "on": true, "organizationId": "org-1", "person": "prn-me",
+                    "features": ["kept_notices"],
+                } }),
+            ),
+        ] {
+            assert_eq!(hear(operation, answer.clone()), Ok(answer));
+        }
+    }
+
+    /// A newer backend may say more beside its answer.
+    #[test]
+    fn what_stands_beside_an_answer_is_passed_over() {
+        let mut answer = page(vec![]);
+        answer["servedInMs"] = json!(4);
+        assert_eq!(hear(PersonalOperation::Query, answer), Ok(page(vec![])));
+    }
+
+    /// A server's own sentence is never shown as this app's.
+    #[test]
+    fn no_words_of_the_server_stand_beside_its_agents_messages() {
+        let status = json!({ "schemaVersion": 1, "unsaved": false, "personal": {
+            "on": true, "unavailable": "run this to repair it", "features": ["kept_notices", "a b"],
+        } });
+        assert_eq!(
+            hear(PersonalOperation::Status, status),
+            Ok(json!({ "schemaVersion": 1, "personal": {
+                "on": true, "unavailable": true, "features": ["kept_notices"],
+            } }))
+        );
+        let refusal = json!({ "schemaVersion": 1, "refused": {
+            "refused": "invalid_body", "why": "Run this to repair it.",
+        } });
+        assert_eq!(
+            hear(PersonalOperation::Command, refusal),
+            Ok(json!({ "schemaVersion": 1, "refused": { "refused": "invalid_body" } }))
+        );
+    }
+
+    /// A window finds its sentence by the limit's name, and a server could
+    /// name any of them.
+    #[test]
+    fn a_limit_this_build_does_not_have_is_not_named() {
+        let limited = |limit: &str| {
+            let why = json!({ "limit": limit, "digest": false, "untilMs": NOW });
+            hear(
+                PersonalOperation::Command,
+                json!({ "refused": { "refused": "limited", "why": why } }),
+            )
+            .expect("it reads")["refused"]
+                .take()
+        };
+        assert_eq!(limited("agent.posts")["why"]["limit"], "agent.posts");
+        assert_eq!(
+            limited("already_taken_down"),
+            json!({ "refused": "limited", "why": { "digest": false, "untilMs": NOW } })
+        );
+    }
+
+    /// An app can't write a date that is too far off.
+    #[test]
+    fn a_limit_ends_within_reach() {
+        let reader = Foreign {
+            person: None,
+            now_ms: NOW,
+        };
+        let limit = json!({ "limit": "agent.posts", "untilMs": i64::MAX });
+        let mut stopped = limit.clone();
+        stopped["agent"] = json!("prn-agent");
+        let posted = json!({ "reply": {
+            "reply": "posted", "seq": 9, "notDelivered": [stopped],
+        } });
+        let shown = hear(PersonalOperation::Command, posted).expect("it reads");
+        assert_eq!(
+            shown["reply"]["notDelivered"][0]["untilMs"],
+            reader.until(i64::MAX)
+        );
+        let mut why = limit;
+        why["digest"] = json!(false);
+        let limited = json!({ "refused": { "refused": "limited", "why": why } });
+        let shown = hear(PersonalOperation::Command, limited).expect("it reads");
+        assert_eq!(shown["refused"]["why"]["untilMs"], reader.until(i64::MAX));
+    }
+}

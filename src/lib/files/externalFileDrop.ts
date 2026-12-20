@@ -61,7 +61,13 @@ export async function prepareDroppedFilePayloads(
   let totalBytes = 0;
 
   for (const file of files) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    // A pasted file can name one the system has removed since, such as one
+    // in its shared clipboard folder.
+    const bytes = new Uint8Array(
+      await file.arrayBuffer().catch(() => {
+        throw new ExternalFileDropError("invalid_file", file.name);
+      }),
+    );
     if (bytes.byteLength > MAX_EXTERNAL_DROP_BYTES) {
       throw new ExternalFileDropError("file_too_large", file.name);
     }
@@ -125,6 +131,29 @@ function unusedFileName(name: string, taken: ReadonlySet<string>): string {
 
 export function isExternalFileDrag(dataTransfer: DataTransfer | null): boolean {
   return Boolean(dataTransfer && Array.from(dataTransfer.types).includes("Files"));
+}
+
+/** The files a paste brings, as a drop of them would: the clipboard's files,
+ * unless it carries words too. A spreadsheet cell or a web page is copied
+ * with a picture of its words, and is words. A picture copied from a web
+ * page carries its own address as its words, and is a picture. None for a
+ * paste of words, which the field inserts itself. WebKit lists a copied
+ * file only as `Files`, its contents in `files`; the text it would insert
+ * in its place is the file's name or its path, which can be in a folder the
+ * system empties on its own. */
+export function pastedFiles(
+  clipboard: {
+    readonly files: ArrayLike<File>;
+    readonly types: readonly string[];
+    getData(format: string): string;
+  } | null,
+): File[] {
+  if (!clipboard || clipboard.files.length === 0) return [];
+  const words = clipboard.types.includes("text/plain")
+    ? clipboard.getData("text/plain").trim()
+    : "";
+  if (words && words !== clipboard.getData("text/uri-list").trim()) return [];
+  return Array.from(clipboard.files);
 }
 
 export function describeExternalFileDropError(

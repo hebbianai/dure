@@ -23,6 +23,7 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { useStore } from "@/store";
@@ -35,6 +36,7 @@ import {
 } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { chooseSelectValue } from "@/test/select";
+import { pastedFile, webkitClipboard } from "@/test/webkitPaste";
 import type { Agent, Project, Space } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -292,6 +294,8 @@ function columnKeys(): string[] {
 
 beforeEach(() => {
 	// jsdom has no layout; expose a visible viewport to the virtualizer.
+	// The old Work screen, until 0.3.1 removes it with these tests.
+	if (workPreviewOn()) turnWorkPreview();
 	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
 		function (this: HTMLElement) {
 			return this.hasAttribute("data-index") ? 32 : 600;
@@ -345,7 +349,7 @@ beforeEach(() => {
 	mocks.send.mockResolvedValue({ terminalEpoch: "epoch-d", recordId: "1" });
 	mocks.saveFiles.mockReset();
 	mocks.saveFiles.mockResolvedValue([
-		"/tmp/dure-drop/0-pasted-image.png",
+		"/tmp/dure-drop/0-image.png",
 		"/tmp/dure-drop/1-build.log",
 	]);
 	mocks.answer.mockReset();
@@ -1061,16 +1065,9 @@ describe("Work detail", () => {
 				?.textContent ?? "";
 		// A screenshot pasted, then a log dropped in from Finder.
 		const paste = createEvent.paste(composer, {
-			clipboardData: {
-				items: [
-					{
-						type: "image/png",
-						getAsFile: () => ({
-							arrayBuffer: async () => new Uint8Array([1, 2]).buffer,
-						}),
-					},
-				],
-			},
+			clipboardData: webkitClipboard({
+				files: [pastedFile("image.png", "image/png", [1, 2])],
+			}),
 		});
 		await act(async () => {
 			fireEvent(composer, paste);
@@ -1086,7 +1083,7 @@ describe("Work detail", () => {
 				dataTransfer: { types: ["Files"], files: [log] },
 			});
 		});
-		expect(chips()).toContain("pasted-image.png");
+		expect(chips()).toContain("image.png");
 		expect(chips()).toContain("build.log");
 		// Files alone could be sent; this one says what to look for too.
 		expect(sendOf(conversation).disabled).toBe(false);
@@ -1098,7 +1095,7 @@ describe("Work detail", () => {
 			expect.objectContaining({ source: "local", sessionId: "s-d" }),
 			"epoch-d",
 			[
-				{ fileName: "pasted-image.png", dataB64: "AQI=" },
+				{ fileName: "image.png", dataB64: "AQI=" },
 				{ fileName: "build.log", dataB64: "Aw==" },
 			],
 		);
@@ -1111,7 +1108,7 @@ describe("Work detail", () => {
 			[
 				"Why does this fail?",
 				"",
-				"Read the attached image 1 before starting: /tmp/dure-drop/0-pasted-image.png",
+				"Read the attached image 1 before starting: /tmp/dure-drop/0-image.png",
 				"Read the attached image 2 before starting: /tmp/dure-drop/1-build.log",
 			].join("\n"),
 		);
@@ -1128,7 +1125,7 @@ describe("Work detail", () => {
 			within(conversation)
 				.getAllByRole("img")
 				.map((image) => image.getAttribute("aria-label")),
-		).toContain("0-pasted-image.png");
+		).toContain("0-image.png");
 		const files = conversation.querySelector('[data-slot="message-files"]');
 		expect(files?.textContent).toBe("1-build.log");
 		vi.unstubAllGlobals();

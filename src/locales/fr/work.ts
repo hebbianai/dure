@@ -38,4 +38,12 @@ export const work: Record<string, string> = {
 	"work.backgroundWork.failedAgo": "échec {age}",
 	"work.backgroundWork.stoppedAgo": "arrêté {age}",
 	"work.backgroundWork.readOnly": "Lecture seule. Pour un travail parallèle que vous pouvez suivre et piloter, demandez à l’agent de le lancer avec dure run.",
+	"work.preview.on": "Le nouvel écran Travail est activé.",
+	"work.preview.off": "Le nouvel écran Travail est désactivé.",
+	"work.conversations.showAll": "Tout afficher · {count}",
+	"work.conversations.yours": "Vous : {text}",
+	"work.conversations.files": "Contient des fichiers",
+	"work.conversation.showWork": "Voir son travail",
+	"work.conversation.nothingYet": "Rien pour l’instant. Ce que cet agent vous dit apparaît ici.",
+	"work.conversation.reading": "Lecture…",
 };

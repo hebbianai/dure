@@ -42,7 +42,7 @@ use dure_hub_protocol::agent_chat::{
 use dure_hub_protocol::allow::AllowShown;
 use dure_hub_protocol::background_work::{self, HubAgentBackgroundWorkResult};
 use dure_hub_protocol::conversation::{
-    self, ConversationCursor, ConversationError, ConversationRefusal, HubAgentPromptResult,
+    self, ConversationCursor, ConversationRefusal, HubAgentPromptResult,
     HubConversationImageResult, HubConversationTranscriptResult,
 };
 use dure_hub_protocol::frame::FrameError;
@@ -50,6 +50,7 @@ use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::prompt_image::{
     self, PromptImageError, PromptImageHeader, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
 };
+use dure_hub_protocol::versioned::DocumentError;
 use serde::Deserialize;
 use std::io::{Read, Write};
 
@@ -111,15 +112,15 @@ fn lost(error: impl std::fmt::Display) -> String {
     format!("The computer's answer was lost: {error}")
 }
 
-fn answer_error(error: &ConversationError) -> CommandError {
+fn answer_error(error: &DocumentError) -> CommandError {
     match error {
-        ConversationError::UnsupportedVersion { .. } => {
+        DocumentError::UnsupportedVersion { .. } => {
             command_error(VERSION_UNSUPPORTED, error.to_string())
         }
-        ConversationError::Frame(FrameError::TimedOut) => client_error(
-            &HubClientError::Unreachable("The computer did not answer in time".to_string()),
-        ),
-        ConversationError::Frame(_) => command_error("hub_protocol", error.to_string()),
+        DocumentError::Frame(FrameError::TimedOut) => client_error(&HubClientError::Unreachable(
+            "The computer did not answer in time".to_string(),
+        )),
+        DocumentError::Frame(_) => command_error("hub_protocol", error.to_string()),
     }
 }
 
@@ -129,8 +130,8 @@ fn ask_on_stream<'s, S: Read + Write, T>(
     stream: &'s mut S,
     token: &str,
     request: HubRequest,
-    read: impl FnOnce(&mut Counted<'s, S>) -> Result<T, ConversationError>,
-    error: impl FnOnce(&ConversationError) -> CommandError,
+    read: impl FnOnce(&mut Counted<'s, S>) -> Result<T, DocumentError>,
+    error: impl FnOnce(&DocumentError) -> CommandError,
 ) -> Result<T, CommandError> {
     hub_client::handshake_for(stream, token, request).map_err(|error| client_error(&error))?;
     let mut counted = Counted {
@@ -139,7 +140,7 @@ fn ask_on_stream<'s, S: Read + Write, T>(
     };
     match read(&mut counted) {
         Ok(result) => Ok(result),
-        Err(ConversationError::Frame(frame)) if closed_silently(&frame, counted.read) => {
+        Err(DocumentError::Frame(frame)) if closed_silently(&frame, counted.read) => {
             Err(no_answer())
         }
         Err(failure) => Err(error(&failure)),
@@ -156,7 +157,7 @@ fn write_on_stream<S: Read + Write, T>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
-    read: impl FnOnce(&mut S) -> Result<T, ConversationError>,
+    read: impl FnOnce(&mut S) -> Result<T, DocumentError>,
     unknown: impl FnOnce(String) -> T,
 ) -> Result<T, CommandError> {
     let framed = hello::encode_phone_hello_for(token, request)
@@ -588,7 +589,7 @@ fn agent_chat_timeline_on_stream<S: Read + Write>(
         request,
         agent_chat::read_timeline,
         |error| match error {
-            ConversationError::UnsupportedVersion { found }
+            DocumentError::UnsupportedVersion { found, .. }
                 if *found < agent_chat::HUB_AGENT_CHAT_VERSION =>
             {
                 command_error(

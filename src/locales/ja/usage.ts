@@ -82,6 +82,7 @@ export const usage: Record<string, string> = {
 	"usage.source.appServerCaptured": "App Server で実測・{ago} 前に収集",
 	"usage.source.appServerFailedKeepLast": "App Server の更新に失敗 — {ago} 前の値を保持しています",
 	"usage.source.checkedAgo": "{ago} 前に確認",
+	"usage.source.defaultLoginNotRead": "Dure はご自身の {provider} ログインの上限を読み取りません。追加したアカウントに切り替えると上限が表示されます。",
 	"usage.source.lastValueAgo": "前回の値・{ago} 前",
 	"usage.source.refreshFailedKeepLast": "更新失敗・前回の値を保持",
 	"usage.source.refreshFailedSessionRecord": "更新失敗・最近のセッション記録",

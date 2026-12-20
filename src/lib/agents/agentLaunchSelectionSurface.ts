@@ -15,6 +15,7 @@ import {
 	type agentRuntimeSettingActions,
 	PANE_ACTION_BUSY,
 } from "./agentRuntimeSettingActions";
+import type { ObservedTurnSettings } from "./chat/observedRuntimeFacts";
 
 /** One menu entry of a launch pill. With an `unavailableReason` it is shown
  * with that reason and can't be chosen. */
@@ -23,6 +24,9 @@ interface AgentLaunchSelectionOptionV1 {
 	readonly label: string;
 	readonly tone?: "danger";
 	readonly unavailableReason?: string;
+	/** In a menu whose picks the runtime takes from its next turn, this pick
+	 * restarts it instead (#2718). A window that predates it reads none. */
+	readonly restarts?: true;
 }
 
 /** Everything the launch pills (model, effort, permissions) present, computed
@@ -67,6 +71,59 @@ export interface AgentLaunchSelectionPresentationV1 {
 	readonly modelQuotaNote?: string;
 	readonly effortOptions: readonly AgentLaunchSelectionOptionV1[];
 	readonly permissionOptions: readonly AgentLaunchSelectionOptionV1[];
+	/** The running runtime takes a named model and effort from its next turn,
+	 * without a restart (#2718): which pick it has not said it runs, and
+	 * whether that pick waits for the next turn, runs from the turn that runs
+	 * now, or did not take. A window that predates it reads none. */
+	readonly nextTurn?: {
+		readonly modelWaiting: boolean;
+		readonly effortWaiting: boolean;
+		readonly state: NextTurnPickState;
+	};
+	/** A turn runs on such a runtime: why Auto and a permission mode, which
+	 * restart it, wait for the turn to end. */
+	readonly restartsAfterTurn?: string;
+	/** The pane records the conversation a restart resumes, so a pick that
+	 * restarts the agent keeps it (#2718). Without it the menus say only that
+	 * the agent restarts. A window that predates it ignores it. */
+	readonly keepsConversation?: true;
+}
+
+/** Where a pick the runtime has not said it runs stands (#2718). */
+type NextTurnPickState = "next_turn" | "this_turn" | "not_taken";
+const NEXT_TURN_PICK_STATES: readonly NextTurnPickState[] = [
+	"next_turn",
+	"this_turn",
+	"not_taken",
+];
+
+/** Which pick a runtime that takes a named model and effort from its next
+ * turn has not said it runs (#2718), and where it stands: it runs from the
+ * turn that runs now when that turn started with it, and did not take when
+ * that turn's end says the runtime ran other values; else it waits for the
+ * next turn. None for any other runtime. */
+export function nextTurnPresentation(
+	launch: Pick<
+		AgentRuntimeLaunchSelectionView,
+		"loaded" | "model" | "effort" | "pending"
+	>,
+	observed: ObservedTurnSettings | null,
+): AgentLaunchSelectionPresentationV1["nextTurn"] {
+	if (!observed || launch.pending) return undefined;
+	const modelWaiting =
+		launch.loaded && launch.model !== null && launch.model !== observed.model;
+	const effortWaiting =
+		launch.loaded && launch.effort !== null && launch.effort !== observed.effort;
+	const started = observed.started;
+	const carried =
+		started !== undefined &&
+		(!modelWaiting || started.model === launch.model) &&
+		(!effortWaiting || started.effort === launch.effort);
+	return {
+		modelWaiting,
+		effortWaiting,
+		state: !carried ? "next_turn" : started.ended ? "not_taken" : "this_turn",
+	};
 }
 
 const SELECTION_FIELDS = ["model", "effort", "permissionMode"] as const;
@@ -106,6 +163,7 @@ export function agentLaunchSelectionPresentation({
 	observedModel,
 	catalog,
 	modelQuotaNote,
+	nextTurn,
 	busy = false,
 }: {
 	launch: AgentRuntimeLaunchSelectionView;
@@ -113,6 +171,7 @@ export function agentLaunchSelectionPresentation({
 	observedModel: string | null;
 	catalog: AgentLaunchSelectionPresentationV1["catalog"];
 	modelQuotaNote?: string;
+	nextTurn?: AgentLaunchSelectionPresentationV1["nextTurn"];
 	/** Whether the owner refuses picks now, as its setting actions do. */
 	busy?: boolean;
 }): AgentLaunchSelectionPresentationV1 {
@@ -121,11 +180,13 @@ export function agentLaunchSelectionPresentation({
 		label,
 		tone,
 		unavailableReason,
+		restarts,
 	}: AgentLaunchSelectionOptionV1): AgentLaunchSelectionOptionV1 => ({
 		value,
 		label,
 		...(tone ? { tone } : {}),
 		...(unavailableReason !== undefined ? { unavailableReason } : {}),
+		...(restarts ? { restarts } : {}),
 	});
 	return {
 		loaded: launch.loaded,
@@ -163,6 +224,11 @@ export function agentLaunchSelectionPresentation({
 		...(modelQuotaNote !== undefined ? { modelQuotaNote } : {}),
 		effortOptions: settings.effortOptions.map(option),
 		permissionOptions: settings.permissionOptions.map(option),
+		...(nextTurn ? { nextTurn } : {}),
+		...(settings.restartsAfterTurn !== undefined
+			? { restartsAfterTurn: settings.restartsAfterTurn }
+			: {}),
+		...(launch.conversationId !== undefined ? { keepsConversation: true } : {}),
 	};
 }
 
@@ -248,7 +314,8 @@ function parseOptions(
 			!text(candidate.label) ||
 			(candidate.tone !== undefined && candidate.tone !== "danger") ||
 			(candidate.unavailableReason !== undefined &&
-				!text(candidate.unavailableReason))
+				!text(candidate.unavailableReason)) ||
+			(candidate.restarts !== undefined && candidate.restarts !== true)
 		)
 			return undefined;
 		options.push({
@@ -258,6 +325,7 @@ function parseOptions(
 			...(candidate.unavailableReason !== undefined
 				? { unavailableReason: candidate.unavailableReason }
 				: {}),
+			...(candidate.restarts ? { restarts: true } : {}),
 		});
 	}
 	return options;
@@ -311,6 +379,8 @@ export function parseAgentLaunchSelectionPresentation(
 				: null;
 	const effortOptions = parseOptions(value.effortOptions);
 	const permissionOptions = parseOptions(value.permissionOptions);
+	const nextTurn =
+		value.nextTurn === undefined ? undefined : parseNextTurn(value.nextTurn);
 	if (
 		typeof value.loaded !== "boolean" ||
 		typeof value.hydrationError !== "boolean" ||
@@ -331,7 +401,10 @@ export function parseAgentLaunchSelectionPresentation(
 		modelRuntimeNote === null ||
 		modelQuotaNote === null ||
 		!effortOptions ||
-		!permissionOptions
+		!permissionOptions ||
+		nextTurn === null ||
+		(value.restartsAfterTurn !== undefined && !text(value.restartsAfterTurn)) ||
+		(value.keepsConversation !== undefined && value.keepsConversation !== true)
 	)
 		return undefined;
 	return {
@@ -354,6 +427,28 @@ export function parseAgentLaunchSelectionPresentation(
 		...(modelQuotaNote !== undefined ? { modelQuotaNote } : {}),
 		effortOptions,
 		permissionOptions,
+		...(nextTurn ? { nextTurn } : {}),
+		...(value.restartsAfterTurn !== undefined
+			? { restartsAfterTurn: value.restartsAfterTurn }
+			: {}),
+		...(value.keepsConversation === true ? { keepsConversation: true } : {}),
+	};
+}
+
+function parseNextTurn(
+	value: unknown,
+): AgentLaunchSelectionPresentationV1["nextTurn"] | null {
+	if (
+		!isRecord(value) ||
+		typeof value.modelWaiting !== "boolean" ||
+		typeof value.effortWaiting !== "boolean" ||
+		!NEXT_TURN_PICK_STATES.includes(value.state as NextTurnPickState)
+	)
+		return null;
+	return {
+		modelWaiting: value.modelWaiting,
+		effortWaiting: value.effortWaiting,
+		state: value.state as NextTurnPickState,
 	};
 }
 
