@@ -22,18 +22,27 @@ let presenting: Promise<unknown> = Promise.resolve();
  * window switches to it and a new window reads it as it loads. Presentations
  * run one at a time, so the second one reuses the window the first opened.
  * The receipt confirms the window, not that the file could be read; read
- * errors show in the viewer as they do in a pane.
+ * errors show in the viewer as they do in a pane. A `readOnly` file is shown
+ * without a way to edit it.
  */
-export function presentLocalFile(path: string, presenterSessionId?: string) {
+export function presentLocalFile(
+	path: string,
+	presenterSessionId?: string,
+	{ readOnly = false }: { readOnly?: boolean } = {},
+) {
 	const run = presenting.then(
-		() => present(path, presenterSessionId),
-		() => present(path, presenterSessionId),
+		() => present(path, presenterSessionId, readOnly),
+		() => present(path, presenterSessionId, readOnly),
 	);
 	presenting = run.catch(() => undefined);
 	return run;
 }
 
-async function present(path: string, presenterSessionId: string | undefined) {
+async function present(
+	path: string,
+	presenterSessionId: string | undefined,
+	readOnly: boolean,
+) {
 	const { agents } = useStore.getState();
 	const presenterAgentId = presenterAgentIdForSession(
 		agents,
@@ -44,6 +53,7 @@ async function present(path: string, presenterSessionId: string | undefined) {
 		id: crypto.randomUUID(),
 		file: { source: "local", path: localFilePanePath(path, { absolute: true }) },
 		...(presenter ? { presenterAgentId: presenter.id } : {}),
+		...(readOnly ? { readOnly: true } : {}),
 	};
 	storeFilePresentation(presentation);
 	// The stored record covers a window that misses this announcement.

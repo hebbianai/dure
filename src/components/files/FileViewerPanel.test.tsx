@@ -26,8 +26,9 @@ vi.mock("@/components/editor/LazyCodeEditor", async () => {
   return {
     LazyCodeEditor: (props: {
       value: string;
-      onChange: (value: string) => void;
-      onSave: () => void;
+      readOnly?: boolean;
+      onChange?: (value: string) => void;
+      onSave?: () => void;
       reveal?: { id: number; line: number };
       onRevealed?: (id: number) => void;
     }) => {
@@ -41,10 +42,11 @@ vi.mock("@/components/editor/LazyCodeEditor", async () => {
         <textarea
           aria-label="code editor"
           value={props.value}
-          onChange={(event) => props.onChange(event.target.value)}
+          readOnly={props.readOnly}
+          onChange={(event) => props.onChange?.(event.target.value)}
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-              props.onSave();
+              props.onSave?.();
             }
           }}
         />
@@ -521,6 +523,43 @@ describe("HTML pages", () => {
     expect(screen.getByText(t("panels.fileViewer.htmlScriptsBlocked"))).toBeTruthy();
     expect(screen.queryByRole("button", { name: t("panels.fileViewer.openInDefaultApp") })).toBeNull();
     expect(readFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("a file shown only", () => {
+  it("shows text in a read-only editor that never saves", async () => {
+    vi.mocked(readFile).mockResolvedValue(textFile("/tmp/dure-received-x/notes.txt", "from the agent"));
+    useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, autoSaveFiles: true } }));
+    render(<FileViewerPanel {...panelProps({ path: "/tmp/dure-received-x/notes.txt", source: "local" })} readOnly />);
+    await screen.findByRole("textbox", { name: "code editor" });
+    expect(editor().value).toBe("from the agent");
+    expect(editor().readOnly).toBe(true);
+    fireEvent.change(editor(), { target: { value: "changed" } });
+    fireEvent.keyDown(editor(), { key: "s", metaKey: true });
+    expect(screen.queryByRole("button", { name: t("panels.fileViewer.save") })).toBeNull();
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it("renders Markdown and HTML with no source toggle, ignoring an unsaved draft", async () => {
+    vi.mocked(readFile).mockImplementation(async (path) =>
+      path.endsWith(".md") ? { ...textFile(path, "# Plan"), kind: "markdown" } : textFile(path, "<h1>Results</h1>"),
+    );
+    useStore.setState({ fileDrafts: { "local::/tmp/dure-received-x/report.html": "<p>Draft</p>" } });
+    const { unmount } = render(
+      <FileViewerPanel {...panelProps({ path: "/tmp/dure-received-x/plan.md", source: "local" })} readOnly />,
+    );
+    expect(await screen.findByRole("heading", { name: "Plan" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: t("panels.fileViewer.editSource") })).toBeNull();
+    unmount();
+
+    render(<FileViewerPanel {...panelProps({ path: "/tmp/dure-received-x/report.html", source: "local" })} readOnly />);
+    const page = await screen.findByTitle("report.html");
+    await waitFor(() => expect(page.getAttribute("srcdoc")).toContain("<h1>Results</h1>"));
+    expect(page.getAttribute("srcdoc")).not.toContain("Draft");
+    expect(screen.queryByRole("textbox", { name: "code editor" })).toBeNull();
+    expect(screen.queryByRole("button", { name: t("panels.fileViewer.editSource") })).toBeNull();
+    expect(screen.queryByRole("button", { name: t("panels.fileViewer.revert") })).toBeNull();
+    expect(writeFile).not.toHaveBeenCalled();
   });
 });
 

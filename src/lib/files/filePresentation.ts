@@ -15,6 +15,9 @@ export interface FilePresentation {
 	readonly file: FileTarget & { readonly source: "local" };
 	/** The registered Agent whose Session presented the file, when known. */
 	readonly presenterAgentId?: string;
+	/** Shown only, never edited: a copy of a file that came with a message,
+	 *  whose sender would never see a change made to it. */
+	readonly readOnly?: true;
 }
 
 function identifier(value: unknown): value is string {
@@ -32,7 +35,10 @@ export function parseFilePresentation(
 ): FilePresentation | undefined {
 	if (!value || typeof value !== "object" || Array.isArray(value))
 		return undefined;
-	const { id, file, presenterAgentId } = value as Record<string, unknown>;
+	const { id, file, presenterAgentId, readOnly } = value as Record<
+		string,
+		unknown
+	>;
 	if (!identifier(id) || !file || typeof file !== "object") return undefined;
 	const { source, path } = file as Record<string, unknown>;
 	if (source !== "local") return undefined;
@@ -41,6 +47,7 @@ export function parseFilePresentation(
 			id,
 			file: { source, path: localFilePanePath(path, { absolute: true }) },
 			...(identifier(presenterAgentId) ? { presenterAgentId } : {}),
+			...(readOnly === true ? { readOnly } : {}),
 		};
 	} catch {
 		return undefined;

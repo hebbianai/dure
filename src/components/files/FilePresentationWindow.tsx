@@ -106,7 +106,11 @@ export function FilePresentationWindowRoot() {
 			<div className="relative min-h-0 flex-1">
 				{file && viewerProps ? (
 					<FileDocumentIOContext.Provider value={presentedFileDocumentIO}>
-						<FileViewerPanel key={fileDraftKey(file)} {...viewerProps} />
+						<FileViewerPanel
+							key={fileDraftKey(file)}
+							{...viewerProps}
+							readOnly={presentation?.readOnly}
+						/>
 					</FileDocumentIOContext.Provider>
 				) : (
 					<PanelStatus>{t("panels.filePresentation.empty")}</PanelStatus>
