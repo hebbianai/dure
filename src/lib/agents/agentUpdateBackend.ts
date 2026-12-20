@@ -6,6 +6,7 @@ import {
 	refusedForNow,
 	restingState,
 } from "@/lib/agents/agentUpdate";
+import type { AgentUpdateAsk } from "@/lib/agents/agentUpdateAsk";
 import type { AgentUpdateDependencies } from "@/lib/agents/agentUpdateRun";
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
@@ -18,6 +19,10 @@ import {
 	DureAgentRuntimeSourceActiveError,
 	type DureAgentRuntimeProjectionInspectResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
+import {
+	agentInputNotWritten,
+	sendHmuxAgentCommandInput,
+} from "@/lib/sessions/managed/managedAgentInput";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import {
@@ -174,7 +179,38 @@ function host(agentId: string) {
 		agent === undefined
 			? undefined
 			: state.sessionAgentRuntimeState[agent.sessionId];
-	return { revision: runtime?.revision, resting: restingState(runtime, agent) };
+	return {
+		session: agent?.interactionProfile ? undefined : agent?.sessionId,
+		revision: runtime?.revision,
+		resting: restingState(runtime, agent),
+	};
+}
+
+const asks = () => useStore.getState().uiPrefs.agentUpdateAsks ?? {};
+
+function setAsk(agentId: string, ask: AgentUpdateAsk | null): void {
+	const { [agentId]: _, ...others } = asks();
+	useStore.getState().setUiPrefs({
+		agentUpdateAsks: ask ? { ...others, [agentId]: ask } : others,
+	});
+}
+
+/** One guarded write, which the Host refuses at once while the prompt is the
+ * person's. One whose answer was lost may have arrived, and counts as sent:
+ * an agent is never asked twice. */
+async function message(
+	agentId: string,
+	session: string,
+	text: string,
+): Promise<boolean> {
+	const agent = useStore.getState().agents.find((one) => one.id === agentId);
+	if (agent?.sessionId !== session) return false;
+	try {
+		await sendHmuxAgentCommandInput(agent, text, true, 0);
+		return true;
+	} catch (error) {
+		return !agentInputNotWritten(error);
+	}
 }
 
 /** Agents shown in the active pane of a Space this window has mounted. */
@@ -213,6 +249,9 @@ export const agentUpdateBackend: AgentUpdateDependencies = {
 	check,
 	startAgain,
 	host,
+	asks,
+	setAsk,
+	message,
 	focused,
 	watchHosts,
 	tick,

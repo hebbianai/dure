@@ -6,6 +6,8 @@ import {
 	type DureAgentRuntimeProjectionInspectResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { ManagedAgentInputError } from "@/lib/sessions/managed/managedAgentInputError";
+import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 
@@ -16,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 	route: vi.fn(),
 	follow: vi.fn(),
 	resume: vi.fn(),
+	send: vi.fn(),
 }));
 vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
 	...(await original<object>()),
@@ -31,6 +34,10 @@ vi.mock("@/lib/agents/agentRuntimeProfileSwitch", async (original) => ({
 }));
 vi.mock("@/lib/agents/agentRuntimeStoreProjector", () => ({
 	projectAgentRuntimeTransition: mocks.follow,
+}));
+vi.mock("@/lib/sessions/managed/managedAgentInput", async (original) => ({
+	...(await original<object>()),
+	sendHmuxAgentCommandInput: mocks.send,
 }));
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	resumeAgentRuntimeRepair: mocks.resume,
@@ -356,5 +363,72 @@ describe("Start again", () => {
 			providerCode: "exit_1",
 			routeAuthority,
 		});
+	});
+});
+
+describe("a message to an agent", () => {
+	const { message, host, asks, setAsk } = agentUpdateBackend;
+
+	it("goes to the session it is for, guarded, without waiting for the person's text", async () => {
+		mocks.send.mockResolvedValue({});
+		await expect(message(AGENT, "session-1", "hello")).resolves.toBe(true);
+		expect(mocks.send).toHaveBeenCalledWith(
+			useStore.getState().agents[0],
+			"hello",
+			true,
+			0,
+		);
+		await expect(message(AGENT, "session-0", "hello")).resolves.toBe(false);
+		await expect(message("gone", "session-1", "hello")).resolves.toBe(false);
+		expect(mocks.send).toHaveBeenCalledTimes(1);
+	});
+
+	it("counts as sent unless nothing was written", async () => {
+		const failed = (
+			deliveryState: ManagedAgentInputError["deliveryState"],
+		) =>
+			Object.assign(new ManagedAgentInputError("code", "text"), {
+				deliveryState,
+			});
+		const outcomes = [
+			[failed("not_written"), false],
+			[new PaneCommandError("pane_changed", "moved"), false],
+			[failed("unknown"), true],
+			[failed("body_written_submit_unknown"), true],
+		] as const;
+		for (const [error, sent] of outcomes) {
+			mocks.send.mockRejectedValueOnce(error);
+			await expect(message(AGENT, "session-1", "hello")).resolves.toBe(sent);
+		}
+	});
+
+	it("names no session for a Chat or a removed agent", () => {
+		expect(host(AGENT).session).toBe("session-1");
+		expect(host("gone").session).toBeUndefined();
+		useStore.setState({
+			agents: [
+				managedAgentFixture({
+					id: AGENT,
+					sessionId: "session-1",
+					interactionProfile: {
+						kind: "structured_protocol",
+					} as never,
+				}),
+			],
+		});
+		expect(host(AGENT).session).toBeUndefined();
+	});
+
+	it("keeps what each agent was asked until it is forgotten", () => {
+		const ask = { sessionId: "session-1", version: "0.2.150" };
+		setAsk(AGENT, ask);
+		setAsk("agent-2", ask);
+		expect(asks()).toEqual({ [AGENT]: ask, "agent-2": ask });
+		setAsk(AGENT, null);
+		expect(useStore.getState().uiPrefs.agentUpdateAsks).toEqual({
+			"agent-2": ask,
+		});
+		setAsk("agent-2", null);
+		expect(asks()).toEqual({});
 	});
 });

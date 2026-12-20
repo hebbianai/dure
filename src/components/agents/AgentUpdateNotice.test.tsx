@@ -35,14 +35,27 @@ import {
 } from "@/test/agentFixtures";
 import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
 
+/** What each agent's Host reads as, ready unless a test says otherwise; and
+ * what agents were asked. */
+const fake = vi.hoisted(() => ({
+	resting: {} as Record<string, object>,
+	asks: {} as Record<string, object>,
+}));
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 	agentUpdateBackend: {
+		message: vi.fn(async () => true),
+		asks: () => ({ ...fake.asks }),
+		setAsk: (agentId: string, ask: object | null) => {
+			if (ask) fake.asks[agentId] = ask;
+			else delete fake.asks[agentId];
+		},
 		update: vi.fn(),
 		check: vi.fn(),
 		startAgain: vi.fn(),
-		host: () => ({
+		host: (agentId: string) => ({
+			session: agentId.replace("agent", "session"),
 			revision: "1",
-			resting: { kind: "ready", scheduled: false },
+			resting: fake.resting[agentId] ?? { kind: "ready", scheduled: false },
 		}),
 		focused: () => new Set<string>(),
 		watchHosts: () => () => {},
@@ -131,6 +144,9 @@ afterEach(() => {
 	cleanup();
 	vi.mocked(agentUpdateBackend.update).mockReset();
 	vi.mocked(agentUpdateBackend.startAgain).mockReset();
+	vi.mocked(agentUpdateBackend.message).mockClear();
+	fake.resting = {};
+	fake.asks = {};
 });
 
 describe("Update agents", () => {
@@ -226,6 +242,69 @@ describe("Update agents", () => {
 		);
 		// Builder keeps its wait; it was not asked again.
 		expect(agentUpdateBackend.update).toHaveBeenCalledTimes(2);
+	});
+
+	it("asks every agent only its background work holds to finish, once, beside Update agents", async () => {
+		seed(["Builder", "Reviewer", "Lead", "Docs"]);
+		const background = {
+			kind: "waiting",
+			reason: "agent_background_work",
+			message: "",
+		} as const;
+		const working = { activity: "working", backgroundWork: true } as const;
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				"session-0": { ...working },
+				"session-1": { ...working },
+				// Holds only scheduled tasks: not asked.
+				"session-2": { ...working, scheduledOnly: true },
+			} as never,
+		});
+		fake.resting = { "agent-0": background, "agent-1": background };
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue(background);
+		renderCorner();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		expect(
+			screen.getByRole("button", {
+				name: t("agents.update.startMany", { count: 4 }),
+			}),
+		).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.update.askMany", { count: 2 }),
+			}),
+		);
+
+		await waitFor(() =>
+			expect(screen.getAllByText(t("agents.update.state.asked"))).toHaveLength(2),
+		);
+		expect(
+			vi.mocked(agentUpdateBackend.message).mock.calls.map(([id]) => id),
+		).toEqual(["agent-0", "agent-1"]);
+		// Both were asked, and the run has them: only the others are left.
+		expect(
+			screen.queryByRole("button", { name: t("agents.update.askOne") }),
+		).toBeNull();
+		expect(
+			screen.getByRole("button", {
+				name: t("agents.update.startMany", { count: 2 }),
+			}),
+		).toBeTruthy();
+	});
+
+	it("goes on with an agent asked before the app was closed", async () => {
+		seed(["Builder"]);
+		fake.asks = { "agent-0": { sessionId: "session-0", version: "0.2.150" } };
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue({ kind: "updated" });
+		render(<AgentUpdateAutomatic />);
+		await waitFor(() =>
+			expect(agentUpdateBackend.update).toHaveBeenCalledWith(
+				expect.objectContaining({ agentId: "agent-0" }),
+			),
+		);
+		expect(agentUpdateBackend.message).not.toHaveBeenCalled();
 	});
 
 	it("offers nothing until this computer's backend runs the installed release", () => {

@@ -18,6 +18,7 @@ const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 	agent_provider_limit: "agents.update.state.usageLimit",
 	scheduled_beside_unknown: "agents.update.state.unknownWork",
 	scheduled_tasks: "agents.update.state.scheduledTasks",
+	asked_to_finish: "agents.update.state.asked",
 	account_switch_pending: "agents.update.state.accountSwitch",
 	chat_move_pending: "agents.update.state.chatMove",
 };
@@ -52,7 +53,11 @@ export function agentUpdateRowText(
 		case "updating":
 			return t("agents.update.state.updating");
 		case "updated":
-			return t("agents.update.state.updated");
+			return t(
+				state.untold
+					? "agents.update.state.updatedUntold"
+					: "agents.update.state.updated",
+			);
 		case "waiting":
 			return state.reason
 				? t(WAIT_TEXT[state.reason])
@@ -87,7 +92,8 @@ export function agentUpdatePaneText(
 	const text = agentUpdateRowText(state, versions);
 	return state.kind === "waiting" &&
 		(state.reason === "agent_working" ||
-			state.reason === "agent_background_work")
+			state.reason === "agent_background_work" ||
+			state.reason === "asked_to_finish")
 		? `${sentence(text)} ${t("agents.update.refreshNow")}`
 		: text;
 }

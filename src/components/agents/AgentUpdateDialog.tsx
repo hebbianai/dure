@@ -15,9 +15,11 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
+import { waitsForBackgroundWork } from "@/lib/agents/agentUpdate";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import {
 	type AgentUpdateRow,
+	askAgentsToFinish,
 	closeAgentUpdate,
 	goOnWithoutAgent,
 	agentUpdateRowInHand,
@@ -166,6 +168,12 @@ export function AgentUpdateDialog() {
 	const stopped =
 		rows.find((row) => row.agentId === run.stoppedAt)?.state.kind ===
 		"start_failed";
+	// Agents only their background work holds, not asked yet to end it. While
+	// the run stops at an agent it would not restart them.
+	const askable =
+		run.stoppedAt === null
+			? rows.filter((row) => waitsForBackgroundWork(row.state))
+			: [];
 	// Waiting agents are updated when they rest, but not while the run stops.
 	const waits =
 		run.stoppedAt === null && rows.some((row) => row.state.kind === "waiting");
@@ -202,6 +210,17 @@ export function AgentUpdateDialog() {
 					{stopped ? (
 						<Button type="button" variant="outline" onClick={goOnWithoutAgent}>
 							{t("agents.update.goOn")}
+						</Button>
+					) : null}
+					{askable.length > 0 ? (
+						<Button
+							type="button"
+							variant="outline"
+							onClick={() => askAgentsToFinish(askable, agentUpdateBackend)}
+						>
+							{askable.length === 1
+								? t("agents.update.askOne")
+								: t("agents.update.askMany", { count: askable.length })}
 						</Button>
 					) : null}
 					{outside.length === 0 ? (

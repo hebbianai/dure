@@ -4,15 +4,22 @@ import type {
 	AgentUpdateRowState,
 } from "@/lib/agents/agentUpdate";
 import {
+	type AgentUpdateAsk,
+	finishUpText,
+	startAgainText,
+} from "@/lib/agents/agentUpdateAsk";
+import {
 	AGENT_UPDATE_CHECK_MS,
 	AGENT_UPDATE_RETRY_MS,
 	type AgentUpdateDependencies,
 	addAgentUpdate,
+	askAgentsToFinish,
 	getAgentUpdateRun,
 	goOnWithoutAgent,
 	agentUpdateRowInHand,
 	isAgentUpdateRunning,
 	resetAgentUpdateRunForTest,
+	resumeAskedAgents,
 	startAgentAgain,
 	startAgentUpdate,
 	startAutomaticAgentUpdate,
@@ -52,8 +59,12 @@ function fakeBackend(
 ) {
 	const hosts: Record<
 		string,
-		{ revision?: string; resting: AgentUpdateRowState }
+		{ session?: string; revision?: string; resting: AgentUpdateRowState }
 	> = {};
+	const asks: Record<string, AgentUpdateAsk> = {};
+	const messages: [agentId: string, session: string, text: string][] = [];
+	/** Agents whose Host refuses a message now. */
+	const refusing = new Set<string>();
 	let wakeHosts: (() => void) | undefined;
 	let wakeTick: (() => void) | undefined;
 	let now = 1_000;
@@ -75,7 +86,20 @@ function fakeBackend(
 		startAgain: vi.fn(
 			async (): Promise<AgentUpdateRowState> => ({ kind: "updated" }),
 		),
-		host: (agentId) => hosts[agentId] ?? { revision: "1", resting: READY },
+		host: (agentId) => ({
+			session: `session-${agentId}`,
+			...(hosts[agentId] ?? { revision: "1", resting: READY }),
+		}),
+		asks: () => ({ ...asks }),
+		setAsk: (agentId, ask) => {
+			if (ask) asks[agentId] = ask;
+			else delete asks[agentId];
+		},
+		message: async (agentId, session, text) => {
+			if (refusing.has(agentId)) return false;
+			messages.push([agentId, session, text]);
+			return true;
+		},
 		focused: () => new Set(["focused"]),
 		watchHosts: (wake) => {
 			wakeHosts = wake;
@@ -95,6 +119,9 @@ function fakeBackend(
 		deps,
 		calls,
 		hosts,
+		asks,
+		messages,
+		refusing,
 		advance: (ms: number) => {
 			now += ms;
 		},
@@ -646,5 +673,219 @@ describe("Update agents after each update", () => {
 		expect(row).toEqual({ kind: "updating" });
 		expect(backend.calls).toEqual(["a", "a holds false"]);
 		expect(states()).toEqual({ a: "updated" });
+	});
+});
+
+describe("Ask to finish", () => {
+	afterEach(() => resetAgentUpdateRunForTest());
+
+	const BACKGROUND: AgentUpdateRowState = {
+		kind: "waiting",
+		reason: "agent_background_work",
+		message: "",
+	};
+	const ASKED: AgentUpdateRowState = {
+		kind: "waiting",
+		reason: "asked_to_finish",
+		message: "",
+	};
+	const rowState = (agentId: string) =>
+		getAgentUpdateRun().rows.find((row) => row.agentId === agentId)?.state;
+	const ask = { sessionId: "session-a", version: "0.2.150" };
+	const restartedOn = (session: string, revision = "1") => ({
+		session,
+		revision,
+		resting: READY,
+	});
+	/** Agent a, held by its background work until the run asks again. */
+	const busy = (...then: AgentUpdateRowState[]) => {
+		const backend = fakeBackend({ a: [BACKGROUND, ...then] });
+		backend.hosts.a = { revision: "1", resting: BACKGROUND };
+		return backend;
+	};
+
+	it("asks an agent its background work holds once, restarts it once it rests, and tells it to start again", async () => {
+		const backend = busy({ kind: "updated" });
+		askAgentsToFinish([candidate("a")], backend.deps);
+		await settled();
+		// The backend was asked first: an agent at rest needs no asking.
+		expect(backend.calls).toEqual(["a"]);
+		expect(backend.messages).toEqual([
+			["a", "session-a", finishUpText(candidate("a"))],
+		]);
+		expect(rowState("a")).toEqual(ASKED);
+		expect(backend.asks).toEqual({ a: ask });
+
+		// Asked for this release already: never again.
+		askAgentsToFinish([candidate("a")], backend.deps);
+		await settled();
+		expect(backend.messages).toHaveLength(1);
+
+		// It ended its work and rests: restarted, and its new Host is starting.
+		backend.hosts.a = { revision: "2", resting: READY };
+		vi.mocked(backend.deps.update).mockImplementationOnce(async () => {
+			backend.hosts.a = { session: "session-a2", resting: READY };
+			return { kind: "updated" };
+		});
+		backend.hostReport();
+		await settled();
+		expect(rowState("a")).toEqual({ kind: "updated" });
+		expect(backend.messages).toHaveLength(1);
+		expect(backend.watching()).toBe(true);
+
+		// At its prompt: told, and nothing is left to watch for.
+		backend.hosts.a = restartedOn("session-a2");
+		backend.hostReport();
+		await settled();
+		expect(backend.messages[1]).toEqual([
+			"a",
+			"session-a2",
+			startAgainText("0.2.150"),
+		]);
+		expect(backend.asks).toEqual({});
+		expect(backend.watching()).toBe(false);
+	});
+
+	it("restarts an agent that rests by the time it would be asked", async () => {
+		const backend = fakeBackend({});
+		askAgentsToFinish([candidate("a")], backend.deps);
+		await settled();
+		expect(states()).toEqual({ a: "updated" });
+		expect(backend.messages).toEqual([]);
+		expect(backend.asks).toEqual({});
+	});
+
+	it("asks no agent held by anything but its background work", async () => {
+		const held = [
+			"agent_working",
+			"agent_provider_limit",
+			"scheduled_beside_unknown",
+			"account_switch_pending",
+		] as const;
+		for (const reason of held) {
+			const backend = fakeBackend({
+				a: [{ kind: "waiting", reason, message: "" }],
+			});
+			backend.hosts.a = { revision: "1", resting: BACKGROUND };
+			askAgentsToFinish([candidate("a")], backend.deps);
+			await settled();
+			expect(backend.messages).toEqual([]);
+			expect(rowState("a")).toMatchObject({ reason });
+			resetAgentUpdateRunForTest();
+		}
+	});
+
+	it("doesn't count an agent as asked when a turn began or its prompt is the person's, and says why it waits now", async () => {
+		const UNSENT: AgentUpdateRowState = {
+			kind: "waiting",
+			reason: "controller_input_pending",
+			message: "",
+		};
+		const refused = busy(UNSENT);
+		refused.refusing.add("a");
+		askAgentsToFinish([candidate("a")], refused.deps);
+		await settled();
+		expect(refused.asks).toEqual({});
+		expect(refused.calls).toEqual(["a", "a"]);
+		expect(rowState("a")).toEqual(UNSENT);
+		resetAgentUpdateRunForTest();
+
+		const working = busy(WORKING);
+		working.hosts.a = { revision: "1", resting: WORKING };
+		askAgentsToFinish([candidate("a")], working.deps);
+		await settled();
+		expect(working.messages).toEqual([]);
+		expect(working.asks).toEqual({});
+		expect(rowState("a")).toEqual(WORKING);
+	});
+
+	it("says when the message after the restart was refused, and sends it once the Host reports a change", async () => {
+		const backend = busy({ kind: "updated" });
+		askAgentsToFinish([candidate("a")], backend.deps);
+		await settled();
+		backend.refusing.add("a");
+		backend.hosts.a = restartedOn("session-a2");
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.hostReport();
+		await settled();
+		expect(rowState("a")).toEqual({ kind: "updated", untold: true });
+		expect(isAgentUpdateRunning()).toBe(false);
+
+		// Nothing new from its Host: not sent again.
+		backend.refusing.clear();
+		backend.hostReport();
+		await settled();
+		expect(backend.messages).toHaveLength(1);
+
+		backend.hosts.a = restartedOn("session-a2", "2");
+		backend.hostReport();
+		await settled();
+		expect(backend.messages).toHaveLength(2);
+		expect(rowState("a")).toEqual({ kind: "updated" });
+		expect(backend.asks).toEqual({});
+	});
+
+	it("tells a restarted agent although the run stops at another", async () => {
+		const backend = fakeBackend(
+			{ a: [BACKGROUND], b: [NOT_STARTED] },
+			{ b: [NOT_STARTED] },
+		);
+		backend.hosts.a = { revision: "1", resting: BACKGROUND };
+		askAgentsToFinish([candidate("a")], backend.deps);
+		await settled();
+		startAgentUpdate([candidate("b")], backend.deps);
+		await settled();
+		expect(getAgentUpdateRun().stoppedAt).toBe("b");
+
+		// Restarted in its pane meanwhile.
+		backend.hosts.a = restartedOn("session-a2");
+		backend.hostReport();
+		await settled();
+		expect(backend.messages).toHaveLength(2);
+		expect(backend.asks).toEqual({});
+	});
+
+	it("goes on after an app restart: takes an asked agent once, asks it nothing, and tells one that restarted meanwhile", async () => {
+		const backend = busy({ kind: "refused", message: "no" });
+		backend.asks.a = ask;
+		backend.asks.b = { sessionId: "session-b", version: "0.2.150" };
+		backend.hosts.b = restartedOn("session-b2");
+		resumeAskedAgents([candidate("a"), candidate("c")], backend.deps);
+		await settled();
+		expect(backend.calls).toEqual(["a"]);
+		expect(rowState("a")).toEqual(ASKED);
+		expect(backend.messages).toEqual([
+			["b", "session-b2", startAgainText("0.2.150")],
+		]);
+		expect(backend.asks).toEqual({ a: ask });
+
+		// A row that ended isn't taken again in this app session.
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.hostReport();
+		await settled();
+		expect(states()).toEqual({ a: "refused" });
+		resumeAskedAgents([candidate("a")], backend.deps);
+		await settled();
+		expect(backend.calls).toEqual(["a", "a"]);
+	});
+
+	it("may ask again for a newer release, and names that one after the restart", async () => {
+		const backend = busy({ kind: "updated" });
+		backend.asks.a = { ...ask, version: "0.2.149" };
+		askAgentsToFinish([candidate("a")], backend.deps);
+		await settled();
+		expect(backend.messages).toHaveLength(1);
+		expect(backend.asks).toEqual({ a: ask });
+	});
+
+	it("forgets an agent that was removed or is a Chat by now", async () => {
+		const backend = fakeBackend({});
+		backend.asks.a = ask;
+		backend.hosts.a = { session: undefined, resting: READY };
+		resumeAskedAgents([], backend.deps);
+		await settled();
+		expect(backend.asks).toEqual({});
+		expect(backend.messages).toEqual([]);
+		expect(backend.watching()).toBe(false);
 	});
 });
