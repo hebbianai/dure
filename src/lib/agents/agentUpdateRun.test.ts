@@ -70,7 +70,7 @@ function fakeBackend(
 	const asks: Record<string, AgentUpdateAsk> = {};
 	const messages: (string | undefined)[][] = [];
 	/** Agents that take no message now, and why. */
-	const refusing = new Map<string, "held" | "unsent_text" | "not_sent">();
+	const refusing = new Map<string, "unsent_text" | "not_sent">();
 	let wakeHosts: (() => void) | undefined;
 	let wakeTick: (() => void) | undefined;
 	let now = 1_000;
@@ -94,6 +94,7 @@ function fakeBackend(
 		),
 		host: (agentId) => ({
 			session: `session-${agentId}`,
+			reported: true,
 			...(hosts[agentId] ?? { revision: "1", resting: READY }),
 		}),
 		asks: () => ({ ...asks }),
@@ -101,10 +102,10 @@ function fakeBackend(
 			if (ask) asks[agentId] = ask;
 			else delete asks[agentId];
 		},
-		message: async (agentId, session, text, ...started) => {
+		message: async (agentId, session, text) => {
 			const refusal = refusing.get(agentId);
 			if (refusal) return refusal;
-			messages.push([agentId, session, text, ...started]);
+			messages.push([agentId, session, text]);
 			return "sent";
 		},
 		focused: () => new Set(["focused"]),
@@ -736,7 +737,8 @@ describe("Ask to finish", () => {
 		});
 		backend.hostReport();
 		await settled();
-		expect(rowState("a")).toEqual({ kind: "updated" });
+		// Until it is told, its row says Dure tells it.
+		expect(rowState("a")).toEqual({ kind: "updated", untold: true });
 		expect(backend.messages).toHaveLength(1);
 		expect(backend.watching()).toBe(true);
 
@@ -748,7 +750,6 @@ describe("Ask to finish", () => {
 			"a",
 			"session-a2",
 			startAgainText("0.2.150"),
-			"started",
 		]);
 		expect(backend.asks).toEqual({});
 		expect(backend.watching()).toBe(false);
@@ -859,35 +860,34 @@ describe("Ask to finish", () => {
 		expect(backend.asks).toEqual({});
 	});
 
-	it("says when the Host holds the message after the restart, until the agent itself reports, and doesn't send it again", async () => {
+	it("tells a restarted agent only once it reported its own start and rests, also after another message went in first", async () => {
 		const backend = busy({ kind: "updated" });
 		askAgentsToFinish([candidate("a")], backend.deps);
 		await settled();
-		backend.refusing.set("a", "held");
-		backend.hosts.a = restartedOn("session-a2");
+		// Its start report was lost: nothing is typed into the new session.
+		backend.hosts.a = { ...restartedOn("session-a2"), reported: false };
 		backend.advance(AGENT_UPDATE_RETRY_MS);
 		backend.hostReport();
 		await settled();
 		expect(rowState("a")).toEqual({ kind: "updated", untold: true });
-
-		// A change that isn't the agent's own report, as its program's status.
-		backend.refusing.clear();
-		backend.hosts.a = restartedOn("session-a2", "2");
-		backend.hostReport();
-		await settled();
-		expect(rowState("a")).toEqual({ kind: "updated", untold: true });
+		expect(backend.messages).toHaveLength(1);
 		expect(backend.watching()).toBe(true);
 
-		// It took the message and works on it already.
-		backend.hosts.a = {
-			...restartedOn("session-a2", "3"),
-			reported: true,
-			resting: WORKING,
-		};
+		// A teammate's message went in, and the agent works on it.
+		backend.hosts.a = { ...restartedOn("session-a2", "2"), resting: WORKING };
 		backend.hostReport();
 		await settled();
-		expect(rowState("a")).toEqual({ kind: "updated" });
 		expect(backend.messages).toHaveLength(1);
+
+		backend.hosts.a = restartedOn("session-a2", "3");
+		backend.hostReport();
+		await settled();
+		expect(backend.messages[1]).toEqual([
+			"a",
+			"session-a2",
+			startAgainText("0.2.150"),
+		]);
+		expect(rowState("a")).toEqual({ kind: "updated" });
 		expect(backend.asks).toEqual({});
 	});
 
@@ -895,8 +895,7 @@ describe("Ask to finish", () => {
 		const backend = busy({ kind: "updated" });
 		askAgentsToFinish([candidate("a")], backend.deps);
 		await settled();
-		backend.refusing.set("a", "held");
-		backend.hosts.a = restartedOn("session-a2");
+		backend.hosts.a = { ...restartedOn("session-a2"), reported: false };
 		backend.advance(AGENT_UPDATE_RETRY_MS);
 		backend.hostReport();
 		await settled();
@@ -909,17 +908,16 @@ describe("Ask to finish", () => {
 		expect(backend.asks).toEqual({});
 	});
 
-	it("tells an agent that restarted once more before it took the message", async () => {
+	it("tells an agent that restarted once more before it was told", async () => {
 		const backend = busy({ kind: "updated" });
 		askAgentsToFinish([candidate("a")], backend.deps);
 		await settled();
-		backend.refusing.set("a", "held");
-		backend.hosts.a = restartedOn("session-a2");
+		backend.hosts.a = { ...restartedOn("session-a2"), reported: false };
 		backend.advance(AGENT_UPDATE_RETRY_MS);
 		backend.hostReport();
 		await settled();
+		expect(backend.messages).toHaveLength(1);
 
-		backend.refusing.clear();
 		backend.hosts.a = restartedOn("session-a3");
 		backend.hostReport();
 		await settled();
@@ -957,7 +955,7 @@ describe("Ask to finish", () => {
 		expect(isAgentUpdateRunning()).toBe(true);
 
 		await tryAgain();
-		expect(rowState("a")).toEqual({ kind: "updated" });
+		expect(rowState("a")).toEqual({ kind: "updated", untold: true });
 		expect(backend.messages).toHaveLength(1);
 	});
 
@@ -1037,7 +1035,7 @@ describe("Ask to finish", () => {
 		expect(rowState("a")).toEqual(ASKED);
 		expect(backend.messages).toEqual([
 			// Not restarted by this run, which can't say on which release.
-			["b", "session-b2", startAgainText(), "started"],
+			["b", "session-b2", startAgainText()],
 		]);
 		expect(backend.asks).toEqual({ a: ask });
 

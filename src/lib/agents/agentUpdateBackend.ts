@@ -25,7 +25,6 @@ import {
 import {
 	agentInputNotWritten,
 	sendHmuxAgentCommandInput,
-	sendHmuxInitialAgentPrompt,
 } from "@/lib/sessions/managed/managedAgentInput";
 import { ManagedAgentInputError } from "@/lib/sessions/managed/managedAgentInputError";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
@@ -202,40 +201,25 @@ function setAsk(agentId: string, ask: AgentUpdateAsk | null): void {
 }
 
 /** One guarded write, which the Host refuses at once while the prompt is the
- * person's. A session that just started may not take keys yet, so it gets the
- * message as its first prompt, which the Host keeps until the provider takes
- * it; once that is spent, as by the backend's word of its scheduled tasks or
- * by a person, the message goes in as any other, but not before the agent
- * reported its own start. A write whose answer was lost may have arrived, and
- * counts as sent: no agent hears it twice. */
+ * person's. A write whose answer was lost may have arrived, and counts as
+ * sent: no agent hears it twice. */
 async function message(
 	agentId: string,
 	session: string,
 	text: string,
-	started?: "started",
 ): Promise<AgentUpdateMessageOutcome> {
 	const agent = useStore.getState().agents.find((one) => one.id === agentId);
 	if (agent?.sessionId !== session) return "not_sent";
-	const sends = [
-		...(started ? [() => sendHmuxInitialAgentPrompt(agent, text)] : []),
-		() => sendHmuxAgentCommandInput(agent, text, true, 0),
-	];
-	let outcome: AgentUpdateMessageOutcome = "not_sent";
-	for (const send of sends) {
-		try {
-			const receipt = await send();
-			return "held" in receipt && receipt.held ? "held" : "sent";
-		} catch (error) {
-			if (!agentInputNotWritten(error)) return "sent";
-			outcome =
-				error instanceof ManagedAgentInputError &&
-				error.code === "hmux_input_draft_pending"
-					? "unsent_text"
-					: "not_sent";
-		}
-		if (!host(agentId).reported) break;
+	try {
+		await sendHmuxAgentCommandInput(agent, text, true, 0);
+		return "sent";
+	} catch (error) {
+		if (!agentInputNotWritten(error)) return "sent";
+		return error instanceof ManagedAgentInputError &&
+			error.code === "hmux_input_draft_pending"
+			? "unsent_text"
+			: "not_sent";
 	}
-	return outcome;
 }
 
 /** Agents shown in the active pane of a Space this window has mounted. */

@@ -50,14 +50,9 @@ export interface AgentUpdateRunState {
 	automaticVersion: string | null;
 }
 
-/** Whether a message went to the agent. `held`: its Host has it, and types it
- * once the agent reports its own start. Otherwise not over unsent text, or not for
+/** Whether a message went to the agent; if not, over unsent text, or for
  * another reason. */
-export type AgentUpdateMessageOutcome =
-	| "sent"
-	| "held"
-	| "unsent_text"
-	| "not_sent";
+export type AgentUpdateMessageOutcome = "sent" | "unsent_text" | "not_sent";
 
 export interface AgentUpdateDependencies {
 	/** One guarded restart: `updated`, or why not. */
@@ -85,13 +80,11 @@ export interface AgentUpdateDependencies {
 	/** Records what an agent was asked; `null` forgets it. */
 	setAsk(agentId: string, ask: AgentUpdateAsk | null): void;
 	/** Writes `text` to the agent's prompt in `session`, never into unsent
-	 * text, a question or a dialog there. The first message to a session that
-	 * just `started` waits in its Host until the provider takes it. */
+	 * text, a question or a dialog there. */
 	message(
 		agentId: string,
 		session: string,
 		text: string,
-		started?: "started",
 	): Promise<AgentUpdateMessageOutcome>;
 	/** Agents in a pane that has the focus. */
 	focused(): ReadonlySet<string>;
@@ -143,12 +136,9 @@ const takenKey = ({ agentId, toVersion }: AgentUpdateCandidate) =>
 const askRequests = new Set<string>();
 /** How often each of them was refused its restart for no known reason. */
 const refusals = new Map<string, number>();
-/** Agents that didn't get the message to start again, with their session and
- * its Host's revision then, and whether that Host `held` it. */
-const untold = new Map<
-	string,
-	{ session: string; revision: string; held: boolean }
->();
+/** Agents the message to start again didn't reach, with their session and
+ * its Host's revision then: it is sent again once either changes. */
+const untold = new Map<string, { session: string; revision: string }>();
 let driving = false;
 let stopWatching: (() => void) | undefined;
 let stopTicking: (() => void) | undefined;
@@ -196,7 +186,7 @@ function withAsk(
 		if (refused < AGENT_UPDATE_REFUSALS)
 			return { kind: "waiting", reason: "trying_again", message: "" };
 	}
-	return outcome.kind === "updated" && untold.has(agent.agentId)
+	return outcome.kind === "updated" && deps.asks()[agent.agentId]
 		? { kind: "updated", untold: true }
 		: outcome;
 }
@@ -250,9 +240,11 @@ function nextAsk(): AgentUpdateRow | undefined {
 }
 
 /** Tells each agent that was asked and has restarted since, or can't be, to
- * start its work again, once its Host reads as being at rest. A message that
- * wasn't sent is sent again when the Host reports a change; one the Host
- * holds is typed once the agent reports its own start. */
+ * start its work again, once it reported its own start in that session and
+ * its Host reads it at rest. A session that didn't report may not take keys
+ * yet, and a first prompt its Host would hold is lost unheard when anything
+ * else goes in first. A message that wasn't sent is sent again when the Host
+ * reports a change. */
 async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 	const rowOf = (agentId: string) =>
 		state.rows.find((row) => row.agentId === agentId);
@@ -261,27 +253,25 @@ async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 		const restarted = session !== ask.sessionId;
 		if (!restarted && rowOf(agentId)?.state.kind !== "refused") continue;
 		const last = untold.get(agentId);
-		const before = last?.session === session ? last : undefined;
 		// Removed, or a Chat by now: no terminal to tell.
-		let told = session === undefined || (before?.held && reported);
-		if (session !== undefined && !told) {
+		let told = session === undefined;
+		if (session !== undefined) {
 			if (
-				before?.held ||
+				!reported ||
 				revision === undefined ||
-				before?.revision === revision ||
+				(last?.session === session && last.revision === revision) ||
 				(resting.kind !== "ready" && !waitsForBackgroundWork(resting))
 			)
 				continue;
-			const outcome = restarted
-				? await deps.message(
-						agentId,
-						session,
-						startAgainText(rowOf(agentId)?.toVersion),
-						"started",
-					)
-				: await deps.message(agentId, session, notRestartedText());
+			const outcome = await deps.message(
+				agentId,
+				session,
+				restarted
+					? startAgainText(rowOf(agentId)?.toVersion)
+					: notRestartedText(),
+			);
 			told = outcome === "sent";
-			untold.set(agentId, { session, revision, held: outcome === "held" });
+			untold.set(agentId, { session, revision });
 		}
 		if (told) {
 			untold.delete(agentId);
