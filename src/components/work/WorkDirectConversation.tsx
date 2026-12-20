@@ -22,6 +22,7 @@ import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
+import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
 import {
@@ -228,6 +229,7 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 		[messages, milestones, readMark, snapshot.viewer, missing],
 	);
 	const granted = useMemo(() => grantedBetweenTwo(listed.granted), [listed.granted]);
+	const steps = useWorkAgentStepsRow(listed);
 	// Threads come with replies to one message (#2651), not before.
 	const noThread = useCallback(() => {}, []);
 	return (
@@ -243,6 +245,7 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 					onOpenThread={noThread}
 					onLatestShown={setLatest}
 					rowsAtEnd
+					extra={steps}
 				/>
 			)}
 			<TeamAgentNow listed={listed} />

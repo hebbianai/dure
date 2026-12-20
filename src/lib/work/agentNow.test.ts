@@ -48,10 +48,10 @@ describe("agentNow", () => {
 		}
 	});
 
-	it("says a session ended, and nothing for an agent at rest or one the app can't tell of", () => {
-		expect(agentNow("exited")).toEqual({ kind: "ended" });
+	it("tells an ended session from one it can't reach, and says nothing at rest", () => {
+		expect(agentNow("exited")).toEqual({ kind: "away", display: "exited" });
+		expect(agentNow("unknown")).toEqual({ kind: "away", display: "unknown" });
 		expect(agentNow("waiting")).toBeUndefined();
-		expect(agentNow("unknown")).toBeUndefined();
 	});
 });
 
