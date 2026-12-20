@@ -329,6 +329,32 @@ describe("durable Run commands", () => {
     expect(text).not.toContain("Retry after checking status");
     expect(hmux.calls.map(([subcommand]) => subcommand)).not.toContain("managed-rehost-start");
   });
+  it.each(["agent_runtime_provider_conversation_unavailable", "agent_runtime_transition_request_invalid"])(
+    "reports a restart refused for its conversation (%s) as refused, with nothing stopped and no restart now", async (code) => {
+      const f = fixture();
+      const hmux = fakeHmuxJournal();
+      const capabilities = ["agent_runtime.hibernate", "agent_runtime.hibernate.wake_after_stop.v1"];
+      const backend = { profile: { ...f.backend.profile, expected: { capabilities } } };
+      f.requestBackend.mockImplementation(async (_profile, request) => {
+        if (request.operation === "agent_spawn.list") return { result: f.page };
+        if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime, backend: { capabilities } };
+        if (request.operation === "agent_runtime.hibernate") {
+          throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
+        }
+        throw new Error(`Unexpected operation: ${request.operation}`);
+      });
+      const refused = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+        opts: { rest: ["resume", f.entry.name], confirmRestart: true }, command: "hmux", run: hmux.run });
+      expect(refused).toMatchObject({ ok: false, recovery: { state: "refused", backendExecution: "refused",
+        publication: "unchanged", error: { remoteCode: code } } });
+      expect(runsCommandExitCode(refused)).toBe(2);
+      const text = formatRunsCommand(refused);
+      expect(text).toContain("Dure didn't restart this Agent.");
+      expect(text).toContain("Nothing was stopped.");
+      expect(text).not.toContain("Restart now");
+      expect(text).not.toContain("Retry after checking status");
+      expect(hmux.calls.map(([subcommand]) => subcommand)).not.toContain("managed-rehost-start");
+    });
   it("does not report a restart as finished while Hmux still applies the confirmed rehost", async () => {
     const f = fixture();
     const source = f.runtime.receipt.authority.authority;

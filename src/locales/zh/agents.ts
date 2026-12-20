@@ -767,6 +767,8 @@ export const agents: Record<string, string> = {
 	"agents.update.state.usageLimit": "已达到使用上限。下一回合结束后更新。",
 	"agents.update.state.refused": "未更新：{message} 它继续在 {version} 上运行。",
 	"agents.update.state.notUpdated": "未更新。它继续在 {version} 上运行。",
+	"agents.update.state.conversationUnknown": "Dure 无法确定它正在运行哪个对话，重新启动可能会丢失该对话。",
+	"agents.update.state.waitsToRestart": "等待直到可以重新启动。",
 	"agents.update.state.startFailed": "已停止，但未能在 {version} 上启动。",
 	"agents.update.state.checking": "Dure 暂时还无法确认它是否已重新启动。",
 	"agents.update.startAgain": "重新启动",

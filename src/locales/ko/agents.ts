@@ -766,6 +766,8 @@ export const agents: Record<string, string> = {
 	"agents.update.state.usageLimit": "사용 한도에 도달했습니다. 다음 턴이 끝나면 업데이트합니다.",
 	"agents.update.state.refused": "업데이트하지 않음: {message} {version}에서 계속 실행됩니다.",
 	"agents.update.state.notUpdated": "업데이트하지 않음. {version}에서 계속 실행됩니다.",
+	"agents.update.state.conversationUnknown": "Dure가 이 에이전트가 어떤 대화를 실행 중인지 알 수 없어, 다시 시작하면 대화를 잃을 수 있습니다.",
+	"agents.update.state.waitsToRestart": "다시 시작할 수 있을 때까지 기다립니다.",
 	"agents.update.state.startFailed": "멈췄지만 {version}에서 시작하지 못했습니다.",
 	"agents.update.state.checking": "다시 시작됐는지 Dure가 아직 확인하지 못했습니다.",
 	"agents.update.startAgain": "다시 시작",

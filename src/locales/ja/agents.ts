@@ -767,6 +767,8 @@ export const agents: Record<string, string> = {
 	"agents.update.state.usageLimit": "使用上限に達しています。次のターンの後に更新します。",
 	"agents.update.state.refused": "更新されませんでした: {message} {version} のまま動き続けます。",
 	"agents.update.state.notUpdated": "更新されませんでした。{version} のまま動き続けます。",
+	"agents.update.state.conversationUnknown": "Dure はこのエージェントが実行中の会話を特定できないため、再起動すると会話が失われるおそれがあります。",
+	"agents.update.state.waitsToRestart": "再起動できるようになるまで待ちます。",
 	"agents.update.state.startFailed": "停止しましたが、{version} で起動しませんでした。",
 	"agents.update.state.checking": "再起動したかどうか、Dure はまだ確認できていません。",
 	"agents.update.startAgain": "もう一度起動",

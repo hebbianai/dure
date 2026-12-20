@@ -767,6 +767,8 @@ export const agents: Record<string, string> = {
 	"agents.update.state.usageLimit": "Atingiu o limite de uso. Atualiza depois do próximo turno.",
 	"agents.update.state.refused": "Não atualizado: {message} Continua rodando no {version}.",
 	"agents.update.state.notUpdated": "Não atualizado. Continua rodando no {version}.",
+	"agents.update.state.conversationUnknown": "O Dure não consegue saber qual conversa ele executa, então reiniciá-lo poderia perdê-la.",
+	"agents.update.state.waitsToRestart": "Espera até poder reiniciar.",
 	"agents.update.state.startFailed": "Parou, mas não iniciou no {version}.",
 	"agents.update.state.checking": "O Dure ainda não consegue ver se ele reiniciou.",
 	"agents.update.startAgain": "Iniciar de novo",

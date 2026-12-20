@@ -668,7 +668,7 @@ jobs:
     permissions:
       actions: read
       contents: read
-      pull-requests: read # the hosted macOS turn reads the urgent label
+      pull-requests: read # the hosted macOS turn reads the switch label
     uses: ./.github/workflows/release-launch-check.yml
     with:
       assets_artifact: release-assets-${{ needs.version.outputs.tag }}
