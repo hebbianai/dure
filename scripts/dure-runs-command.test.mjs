@@ -1944,6 +1944,25 @@ describe("Run account switching", () => {
   });
 
   it.each([
+    ["hmux_managed_conversation_writer_conflict", "Another session claimed this conversation, and Dure saw no sign " +
+      "that it let it go. Only one session may write a conversation at a time."],
+  ])("says that another session holds the conversation when %s kept the session (#2880)", async (reasonCode, why) => {
+    const f = accountFixture("claude");
+    const transitions = keptThenAdmitted(f, [reasonCode]);
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", execution: "refused", error: {
+      remoteCode: "agent_runtime_source_retained", reasonCode,
+      message: `${why} This session was kept running as it was. Nothing was stopped or changed. Once the other ` +
+        "session has ended, make the change again as a new request: repeating this one only repeats this answer." } } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
+    expect(text).not.toContain("The switch may have happened");
+  });
+
+  it.each([
     ["managed_provider_credential_unavailable", "The session's account can't be used on this backend: its folder is " +
       "missing from the accounts in this backend's Dure home, or the account isn't registered here."],
     ["managed_provider_credential_stale", "The session's account was registered again since the session started, " +
