@@ -39,6 +39,7 @@ import {
 } from "@/test/agentConversationClientFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { openSelect } from "@/test/select";
+import { pastedFile, pastedPicture, pastedPictureLater, webkitClipboard } from "@/test/webkitPaste";
 
 const mocks = vi.hoisted(() => ({
 	launch: {
@@ -151,30 +152,11 @@ describe("ChatComposer foreground scheduling", () => {
 	});
 });
 
-/** A picture pasted alone, such as a screenshot, as the system WebKit
- * delivers it: a file named image.png, listed only as Files. */
-function pastedPicture(arrayBuffer = async () => new TextEncoder().encode("ABC").buffer as ArrayBuffer) {
-	return {
-		clipboardData: {
-			types: ["Files"],
-			files: [{ name: "image.png", type: "image/png", size: 3, arrayBuffer }],
-		},
-	};
-}
-/** The same paste, whose bytes are read only once `finish` is called. */
-function pastedLater() {
-	let read!: () => void;
-	const bytes = new Promise<ArrayBuffer>((resolve) => {
-		read = () => resolve(new TextEncoder().encode("ABC").buffer as ArrayBuffer);
-	});
-	return { paste: pastedPicture(() => bytes), finish: () => read() };
-}
-
 describe("ChatComposer attachments", () => {
 	afterEach(() => cleanup());
 
 	it.each(["its runtime changes", "the conversation stops taking files"])("retires a pending image capture when %s", async (change) => {
-		const later = pastedLater();
+		const later = pastedPictureLater();
 		const value = session("claude");
 		const view = render(<ChatComposer session={value} disabled={false} />);
 		fireEvent.paste(screen.getByRole("textbox"), later.paste);
@@ -210,7 +192,7 @@ describe("ChatComposer attachments", () => {
 	});
 
 	it("waits for image paste before sending the draft once", async () => {
-		const later = pastedLater();
+		const later = pastedPictureLater();
 		const value = session("claude");
 		render(<ChatComposer session={value} disabled={false} />);
 		fireEvent.change(screen.getByRole("textbox"), { target: { value: "Describe" } });
@@ -220,6 +202,7 @@ describe("ChatComposer attachments", () => {
 		expect(value.send).not.toHaveBeenCalled();
 		await act(async () => { later.finish(); });
 		expect(value.send).toHaveBeenCalledTimes(1);
+		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
 		expect(value.send).toHaveBeenCalledWith(expect.stringContaining("/saved/image.png"), expect.any(Function));
 		expect(value.send).toHaveBeenCalledWith(expect.stringContaining("Describe"), expect.any(Function));
 	});
@@ -321,10 +304,7 @@ describe("ChatComposer attachments", () => {
 		render(<ChatComposer session={value} disabled={false} />);
 		const box = screen.getByRole<HTMLTextAreaElement>("textbox");
 		const paste = createEvent.paste(box, {
-			clipboardData: {
-				types: ["Files"],
-				files: [{ name: "report.pdf", type: "application/pdf", size: 2, arrayBuffer: async () => new Uint8Array([1, 2]).buffer }],
-			},
+			clipboardData: webkitClipboard({ files: [pastedFile("report.pdf", "application/pdf", [1, 2])] }),
 		});
 		fireEvent(box, paste);
 		expect(paste.defaultPrevented).toBe(true);

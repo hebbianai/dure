@@ -81,6 +81,7 @@ vi.mock("@/lib/ipc/git", async (orig) => ({
 
 import { QuickDispatchOverlay } from "@/components/agents/quickDispatch/QuickDispatchOverlay";
 import { useStore } from "@/store";
+import { pastedPicture, pastedPictureLater } from "@/test/webkitPaste";
 
 const repo: Project = {
 	id: "project-repo",
@@ -150,26 +151,6 @@ function openPermissions() {
 async function choosePermission(label: string) {
 	openPermissions();
 	fireEvent.click(await screen.findByRole("option", { name: label }));
-}
-
-/** A picture pasted alone, such as a screenshot, as the system WebKit
- * delivers it: a file named image.png, listed only as Files. */
-function pastedPicture(arrayBuffer = async () => new TextEncoder().encode("ABC").buffer as ArrayBuffer) {
-	return { clipboardData: { types: ["Files"], files: [{ name: "image.png", type: "image/png", size: 3, arrayBuffer }] } };
-}
-/** The same paste, whose bytes are read once `finish` is called, or can't
- * be read once `fail` is. */
-function pastedLater() {
-	let settle!: (bytes: ArrayBuffer | null) => void;
-	const bytes = new Promise<ArrayBuffer | null>((resolve) => { settle = resolve; }).then((read) => {
-		if (!read) throw new DOMException("The I/O read operation failed.", "NotReadableError");
-		return read;
-	});
-	return {
-		paste: pastedPicture(() => bytes),
-		finish: () => settle(new TextEncoder().encode("ABC").buffer as ArrayBuffer),
-		fail: () => settle(null),
-	};
 }
 
 describe("QuickDispatchOverlay", () => {
@@ -353,7 +334,7 @@ describe("QuickDispatchOverlay", () => {
 	});
 
 	it("waits for an in-flight image paste before dispatching text", async () => {
-		const later = pastedLater();
+		const later = pastedPictureLater();
 		mocks.saveAttachments.mockResolvedValueOnce(["/saved/image.png"]);
 		render(<QuickDispatchOverlay open onClose={vi.fn()} prefill={{ projectId: repo.id, promptText: "Describe this image", typedName: "" }} />);
 		fireEvent.paste(screen.getByRole("textbox"), later.paste);
@@ -377,7 +358,7 @@ describe("QuickDispatchOverlay", () => {
 	});
 
 	it.each(["paste", "save"])("cancels %s submission across close and reopen", async (stage) => {
-		const later = pastedLater();
+		const later = pastedPictureLater();
 		let finishSave!: (value: string[]) => void;
 		mocks.saveAttachments.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve; }));
 		const onClose = vi.fn();
@@ -499,7 +480,7 @@ describe("QuickDispatchOverlay", () => {
 	});
 
 	it.each([{ shiftKey: true }, { isComposing: true }])("does not queue modified Enter during image capture (%j)", async (modifiers) => {
-		const later = pastedLater();
+		const later = pastedPictureLater();
 		render(<QuickDispatchOverlay open onClose={vi.fn()} prefill={{ promptText: "Describe", projectId: repo.id, typedName: "" }} />);
 		fireEvent.paste(screen.getByRole("textbox"), later.paste);
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", ...modifiers });
@@ -508,7 +489,7 @@ describe("QuickDispatchOverlay", () => {
 	});
 
 	it("keeps the draft when a queued image capture cannot be read", async () => {
-		const later = pastedLater();
+		const later = pastedPictureLater();
 		render(<QuickDispatchOverlay open onClose={vi.fn()} prefill={{ promptText: "Describe", projectId: repo.id, typedName: "" }} />);
 		fireEvent.paste(screen.getByRole("textbox"), later.paste);
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
@@ -594,7 +575,7 @@ describe("QuickDispatchOverlay", () => {
 	});
 
 	it("retires a pending paste when the overlay closes before reopening", async () => {
-		const later = pastedLater();
+		const later = pastedPictureLater();
 		const onClose = vi.fn();
 		const view = render(<QuickDispatchOverlay open onClose={onClose} />);
 		fireEvent.paste(screen.getByRole("textbox"), later.paste);

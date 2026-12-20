@@ -10,7 +10,6 @@ import { useStore } from "@/store";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
 vi.mock("@/lib/ipc", () => ({
-	readClipboardImage: vi.fn(async () => null),
 	saveChatAttachments: vi.fn(async () => []),
 }));
 

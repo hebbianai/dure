@@ -35,6 +35,7 @@ import {
 } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { chooseSelectValue } from "@/test/select";
+import { pastedFile, webkitClipboard } from "@/test/webkitPaste";
 import type { Agent, Project, Space } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -1059,20 +1060,11 @@ describe("Work detail", () => {
 		const chips = () =>
 			conversation.querySelector('[data-slot="chat-composer-attachments"]')
 				?.textContent ?? "";
-		// A screenshot pasted, then a log dropped in from Finder. The system
-		// WebKit delivers a picture pasted alone as a file, listed as Files.
+		// A screenshot pasted, then a log dropped in from Finder.
 		const paste = createEvent.paste(composer, {
-			clipboardData: {
-				types: ["Files"],
-				files: [
-					{
-						name: "image.png",
-						type: "image/png",
-						size: 2,
-						arrayBuffer: async () => new Uint8Array([1, 2]).buffer,
-					},
-				],
-			},
+			clipboardData: webkitClipboard({
+				files: [pastedFile("image.png", "image/png", [1, 2])],
+			}),
 		});
 		await act(async () => {
 			fireEvent(composer, paste);
