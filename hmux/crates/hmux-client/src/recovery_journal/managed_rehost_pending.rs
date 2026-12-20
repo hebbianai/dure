@@ -17,13 +17,18 @@
 //! receipt and no resume checkpoint. When the conversation went on in another
 //! session, a recorded source stop is no reason to keep it either (#2958):
 //! the operation could only start a second writer of that conversation, or
-//! take it from its writer once that one ends. A replacement it created still
-//! keeps it. The source then resolves to `not_found` again and the operation
-//! identity is free for a fresh admission. Any other operation that recorded
-//! progress can only be finished by reconciliation.
+//! take it from its writer once that one ends. Its replacement must still be
+//! unknown to the managed create ledger, because reserving one there claims
+//! the conversation before any receipt is journaled. The source then resolves
+//! to `not_found` again and the operation identity is free for a fresh
+//! admission. Any other operation that recorded progress can only be finished
+//! by reconciliation.
 
 use super::*;
-use hmux_runtime_contract::{ManagedRehostReconcileRequest, ProviderConversationIdentitySeed};
+use hmux_runtime_contract::{
+    ManagedCreateReconcileRequest, ManagedRehostReconcileRequest, ProviderConversationIdentitySeed,
+};
+use managed_create_ledger::ManagedCreateReconcileLedgerState;
 use managed_rehost_observation::{prepared_identity, with_recovery_directory};
 
 #[cfg(test)]
@@ -73,7 +78,9 @@ pub enum ManagedRehostExpiryCause {
     Refused,
     /// Its conversation went on in another session: one writes it now, or was
     /// bound to it after the source. A record whose only progress is its
-    /// source stop goes too; one with a replacement or resume checkpoint stays.
+    /// source stop goes too, while the managed create ledger has never seen
+    /// its replacement. One that reserved or created a replacement, or has a
+    /// resume checkpoint, stays.
     ConversationWentOn,
 }
 
@@ -197,12 +204,14 @@ fn expire_pending_managed_rehost_at(
             ManagedRehostExpiryCause::Refused => {
                 !progress_checkpointed(resume_checkpoint.as_ref(), operation_checkpoint.as_ref())
             }
-            ManagedRehostExpiryCause::ConversationWentOn => {
-                resume_checkpoint.is_none()
-                    && operation_checkpoint
-                        .as_ref()
-                        .is_none_or(|checkpoint| checkpoint.replacement_receipt.is_none())
-            }
+            ManagedRehostExpiryCause::ConversationWentOn => match operation_checkpoint {
+                _ if resume_checkpoint.is_some() => false,
+                None => true,
+                Some(checkpoint) => {
+                    checkpoint.replacement_receipt.is_none()
+                        && replacement_never_reserved(discovery_root, checkpoint)
+                }
+            },
         };
         if !forfeitable {
             return Ok(ManagedRehostExpiry::ProgressCheckpointed);
@@ -216,6 +225,42 @@ fn expire_pending_managed_rehost_at(
         Ok(ManagedRehostExpiry::Expired)
     })
     .map(|expiry| expiry.unwrap_or(ManagedRehostExpiry::NotPending))
+}
+
+/// Whether the managed create ledger has no record of the journaled
+/// replacement. Continuation reserves it there, claiming the conversation,
+/// right after the source stop and before it launches; only the launch's
+/// receipt is journaled. A payload this reader can't decode, or a ledger it
+/// can't read, counts as reserved.
+fn replacement_never_reserved(
+    discovery_root: &Path,
+    checkpoint: &RecoveryOperationCheckpoint,
+) -> bool {
+    #[derive(Deserialize)]
+    struct Payload {
+        replacement: Replacement,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Replacement {
+        idempotency_key: String,
+        session_id: String,
+        workspace_id: String,
+    }
+    let Ok(Payload { replacement }) = serde_json::from_str(&checkpoint.canonical_payload) else {
+        return false;
+    };
+    let Ok(target) = ManagedCreateReconcileRequest::new(
+        replacement.idempotency_key,
+        replacement.session_id,
+        replacement.workspace_id,
+    ) else {
+        return false;
+    };
+    matches!(
+        managed_create_ledger::reconcile_identity(discovery_root, &target),
+        Ok(ManagedCreateReconcileLedgerState::NotFound)
+    )
 }
 
 /// The conversation the journaled replacement resumes. A payload that names

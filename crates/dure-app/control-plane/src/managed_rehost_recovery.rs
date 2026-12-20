@@ -25,7 +25,9 @@
 //! runs it without an Agent's name. It went on when this store has a newer
 //! terminal binding of it in another session, and then the operation is not
 //! resumed at all, or when resuming it is refused because another session
-//! writes it.
+//! writes it. One whose replacement already reached the managed create ledger
+//! is resumed as before, because that replacement holds the conversation
+//! until it finishes.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -280,7 +282,8 @@ impl fmt::Display for SweepReport {
 /// the blocking pool. Operations are handled one at a time: the journal's
 /// operation lock already serializes executors, and a sweep must not launch
 /// several providers at once on a machine that is still coming back. An
-/// operation whose conversation `records` say went on ends without running.
+/// operation whose conversation `records` say went on ends without running,
+/// unless its replacement already reached the managed create ledger.
 pub(crate) async fn sweep(
     discovery_root: PathBuf,
     resumer: Arc<dyn PendingRehostResumer>,
@@ -305,10 +308,23 @@ pub(crate) async fn sweep(
             report.deferred += 1;
             continue;
         }
-        if records.went_on(&operation).await? {
-            let expiry = expire(&discovery_root, &operation, minimum_age, WENT_ON).await?;
-            report.retire(&operation, expiry, WENT_ON, "a newer binding");
-            continue;
+        match records.went_on(&operation).await {
+            Ok(false) => {}
+            Ok(true) => {
+                let expiry = expire(&discovery_root, &operation, minimum_age, WENT_ON).await?;
+                // One that reserved or created its replacement is resumed as
+                // before: only finishing it releases what it holds.
+                if expiry != ManagedRehostExpiry::ProgressCheckpointed {
+                    report.retire(&operation, expiry, WENT_ON, "a newer binding");
+                    continue;
+                }
+            }
+            // The store is a second opinion: without it the runtime still
+            // refuses an operation whose conversation another session writes.
+            Err(error) => eprintln!(
+                "dure-control-plane: could not read where the conversation of managed rehost {} went: {error}",
+                operation.operation_id
+            ),
         }
         let outcome = {
             let resumer = Arc::clone(&resumer);

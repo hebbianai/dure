@@ -68,11 +68,9 @@ async fn bind(state: &ServiceState, agent: &str, (session, workspace): (&str, &s
 /// A rehost of `source` whose executor died after the source stopped: the
 /// shape the app reserved for the older records on 2026-12-17.
 fn strand(root: &Path, (session, workspace): (&str, &str)) {
-    let operation = format!(
-        "recovery4_{:016x}_{}",
-        OPERATIONS.fetch_add(1, Ordering::SeqCst),
-        "0".repeat(64)
-    );
+    let number = OPERATIONS.fetch_add(1, Ordering::SeqCst);
+    let operation = format!("recovery4_{number:016x}_{}", "0".repeat(64));
+    let replacement = format!("managed_rehost_{number:032x}");
     let RecoveryReservationState::Pending(mut reservation) = reserve_prepared(
         root,
         PreparedRecoveryIdentity {
@@ -86,6 +84,9 @@ fn strand(root: &Path, (session, workspace): (&str, &str)) {
             json!({
                 "request": { "operationId": operation, "confirmed": true },
                 "replacement": {
+                    "idempotencyKey": replacement,
+                    "sessionId": replacement,
+                    "workspaceId": workspace,
                     "conversationIdentity": { "providerId": "claude", "conversationId": CONVERSATION },
                 },
                 "conversationId": CONVERSATION,

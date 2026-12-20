@@ -13,6 +13,7 @@ const OPERATION_ID: &str =
 const SOURCE_SESSION: &str = "runtime-native-fixture-source";
 const WORKSPACE: &str = "workspace-fixture";
 const CONVERSATION: &str = "00000000-0000-4000-8000-000000000000";
+const REPLACEMENT: &str = "managed_rehost_00000000000000000000000000000000";
 const FIVE_MINUTES: Duration = Duration::from_secs(5 * 60);
 const ELEVEN_HOURS_MS: u64 = 11 * 60 * 60 * 1_000;
 
@@ -77,8 +78,8 @@ fn stranded_payload() -> String {
         "replacement": {
             "schema": "hmux-managed-create-v6",
             "schemaVersion": 6,
-            "idempotencyKey": "managed_rehost_00000000000000000000000000000000",
-            "sessionId": "managed_rehost_00000000000000000000000000000000",
+            "idempotencyKey": REPLACEMENT,
+            "sessionId": REPLACEMENT,
             "workspaceId": WORKSPACE,
             "providerId": "claude",
             "permissionMode": "bypass_approvals",
@@ -298,6 +299,46 @@ fn a_created_replacement_keeps_the_operation_although_its_conversation_went_on()
         .checkpoint_replacement_receipt(json!({ "kind": "managed_create_fixture" }).to_string())
         .unwrap();
     drop(reservation);
+    let pending = pending_managed_rehost_operations(root.path()).unwrap();
+
+    assert_eq!(
+        expire_for(
+            root.path(),
+            ManagedRehostExpiryCause::ConversationWentOn,
+            pending[0].created_unix_ms + ELEVEN_HOURS_MS
+        ),
+        ManagedRehostExpiry::ProgressCheckpointed
+    );
+    assert_eq!(
+        pending_managed_rehost_operations(root.path()).unwrap(),
+        pending
+    );
+    assert!(matches!(
+        resolve(root.path()),
+        ManagedRehostResolutionLookup::RetryRequired { .. }
+    ));
+}
+
+#[test]
+fn a_replacement_the_ledger_reserved_keeps_the_operation_although_its_conversation_went_on() {
+    let root = private_root();
+    let mut reservation = strand(root.path());
+    stop_source(&mut reservation);
+    drop(reservation);
+    // Continuation reserved the replacement, which claims the conversation,
+    // and died in its launch before a receipt was journaled.
+    let managed_create_ledger::ManagedCreateLedgerState::Prepared(_) =
+        managed_create_ledger::reserve(
+            root.path(),
+            WORKSPACE,
+            REPLACEMENT,
+            REPLACEMENT,
+            &request_fingerprint(&[REPLACEMENT]),
+        )
+        .unwrap()
+    else {
+        panic!("the fixture replacement must be prepared")
+    };
     let pending = pending_managed_rehost_operations(root.path()).unwrap();
 
     assert_eq!(
