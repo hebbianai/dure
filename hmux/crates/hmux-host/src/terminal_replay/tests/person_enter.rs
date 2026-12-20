@@ -111,6 +111,18 @@ impl Program {
         presses_enter(replay);
     }
 
+    /// What a message gets just after the person's Enter at its prompt: a
+    /// program that reports itself shows the Host whether that Enter settles
+    /// without the person, so the message may wait for it; elsewhere only a
+    /// report that may never come would end it.
+    fn admits_behind_an_enter(&self) -> AgentPromptAdmission {
+        if self.at_rest.is_some() {
+            AgentPromptAdmission::Pending
+        } else {
+            AgentPromptAdmission::Refused
+        }
+    }
+
     /// The person opens a panel with `/model`, which is still on screen.
     fn opens_a_panel(&self, replay: &mut TerminalReplay) {
         self.runs(replay, "/model");
@@ -702,7 +714,19 @@ fn message_arrives(
     text: &[u8],
     now: Instant,
 ) -> Option<AgentRuntimeStateProjection> {
-    assert_eq!(admission(replay), AgentPromptAdmission::Refused);
+    message_arrives_as(replay, text, now, AgentPromptAdmission::Refused)
+}
+
+/// As `message_arrives`, where the Host answers it `admitted`: one that
+/// would wait is refused all the same to a sender that may not, such as an
+/// inbox wake (`input_transaction::agent_prompt_refusal`).
+fn message_arrives_as(
+    replay: &mut TerminalReplay,
+    text: &[u8],
+    now: Instant,
+    admitted: AgentPromptAdmission,
+) -> Option<AgentRuntimeStateProjection> {
+    assert_eq!(admission(replay), admitted);
     replay
         .hold_agent_prompt_at(AgentPromptKey::of(text).into(), 1_000, now)
         .unwrap()
@@ -801,7 +825,12 @@ fn an_enter_that_opened_nothing_never_says_that_messages_wait() {
         program.runs(&mut replay, "");
         let start = Instant::now();
         for message in 0..HELD_PROMPTS_DUE_COUNT {
-            message_arrives(&mut replay, &message.to_be_bytes(), start);
+            message_arrives_as(
+                &mut replay,
+                &message.to_be_bytes(),
+                start,
+                program.admits_behind_an_enter(),
+            );
         }
         let mut now = start;
         while now < start + LONG {
@@ -819,7 +848,12 @@ fn a_turn_that_began_after_the_enter_releases_the_messages_behind_it() {
         let name = program.name;
         let mut replay = program.rests();
         program.runs(&mut replay, "do it");
-        message_arrives(&mut replay, b"message 1", Instant::now());
+        message_arrives_as(
+            &mut replay,
+            b"message 1",
+            Instant::now(),
+            program.admits_behind_an_enter(),
+        );
         // The program says so first, where it reports itself at all.
         if program.at_rest.is_some() {
             draws(&mut replay, WORKING);

@@ -1995,7 +1995,7 @@ impl WindowsServerState {
             return Ok(None);
         };
         self.agent_prompt_admission
-            .wait(wait, || {
+            .wait(wait, None, || {
                 if self.stopping.load(Ordering::Acquire) {
                     return Ok(AgentPromptAdmission::Refused);
                 }

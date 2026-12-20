@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,10 @@ struct AgentPromptAdmissionState {
     revision: u64,
     in_flight_publications: usize,
     sealed: bool,
+    /// The places of the prompts that wait in line (`PlaceInLine`), oldest
+    /// first, and the next place to give.
+    line: VecDeque<u64>,
+    next_place: u64,
 }
 
 #[derive(Default)]
@@ -51,6 +56,29 @@ pub(crate) struct AgentPromptAdmissionSignal {
 
 pub(crate) struct AgentPromptPublicationPermit<'a> {
     signal: &'a AgentPromptAdmissionSignal,
+}
+
+/// A prompt's place among the prompts that wait for the person's own Enter
+/// (`InputAdmission::waits_in_line`). The Host admits each only once those
+/// that came before it were written or gave up, so they go in in the order
+/// they came, each as its own prompt. Leaving the line, by drop, wakes the
+/// others.
+pub(crate) struct PlaceInLine<'a> {
+    signal: &'a AgentPromptAdmissionSignal,
+    place: u64,
+}
+
+impl Drop for PlaceInLine<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .signal
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.line.retain(|place| *place != self.place);
+        state.revision = state.revision.wrapping_add(1);
+        self.signal.changed.notify_all();
+    }
 }
 
 /// A sender's write of a fresh brief, which the Host counts while it lasts
@@ -111,6 +139,22 @@ impl AgentPromptAdmissionSignal {
         })
     }
 
+    /// Takes the last place in the line of prompts that wait; see
+    /// `PlaceInLine`.
+    pub(crate) fn take_place(&self) -> Result<PlaceInLine<'_>> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "agent prompt admission signal lock poisoned")?;
+        let place = state.next_place;
+        state.next_place = place.wrapping_add(1);
+        state.line.push_back(place);
+        Ok(PlaceInLine {
+            signal: self,
+            place,
+        })
+    }
+
     pub(crate) fn begin_publication(&self) -> Result<AgentPromptPublicationPermit<'_>> {
         let mut state = self
             .state
@@ -145,9 +189,12 @@ impl AgentPromptAdmissionSignal {
         Ok(())
     }
 
+    /// Waits up to `timeout` until `observe` finds the write admitted, and,
+    /// for one with a `place` in line, until those before it are gone too.
     pub(crate) fn wait(
         &self,
         timeout: Duration,
+        place: Option<&PlaceInLine<'_>>,
         mut observe: impl FnMut() -> Result<AgentPromptAdmission>,
     ) -> Result<AgentPromptWaitOutcome> {
         let deadline = Instant::now()
@@ -161,9 +208,11 @@ impl AgentPromptAdmissionSignal {
                 .revision;
             let observation_started = Instant::now();
             match observe()? {
-                AgentPromptAdmission::Eligible => {
+                AgentPromptAdmission::Eligible if self.first_in_line(place)? => {
                     return Ok(AgentPromptWaitOutcome::Ready);
                 }
+                // Admitted, but behind a prompt that came first.
+                AgentPromptAdmission::Eligible => {}
                 AgentPromptAdmission::Refused => {
                     return Ok(AgentPromptWaitOutcome::Refused);
                 }
@@ -199,6 +248,20 @@ impl AgentPromptAdmissionSignal {
             }
         }
     }
+
+    /// Whether no prompt that came before the one at `place` still waits.
+    fn first_in_line(&self, place: Option<&PlaceInLine<'_>>) -> Result<bool> {
+        let Some(place) = place else {
+            return Ok(true);
+        };
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| "agent prompt admission signal lock poisoned")?
+            .line
+            .front()
+            .is_none_or(|first| *first == place.place))
+    }
 }
 
 #[cfg(test)]
@@ -216,7 +279,7 @@ mod tests {
         let worker_eligible = Arc::clone(&eligible);
         let worker = thread::spawn(move || {
             worker_signal
-                .wait(Duration::from_secs(1), || {
+                .wait(Duration::from_secs(1), None, || {
                     Ok(if worker_eligible.load(Ordering::Acquire) {
                         AgentPromptAdmission::Eligible
                     } else {
@@ -236,7 +299,7 @@ mod tests {
         let signal = AgentPromptAdmissionSignal::default();
         assert_eq!(
             signal
-                .wait(Duration::from_millis(1), || {
+                .wait(Duration::from_millis(1), None, || {
                     Ok(AgentPromptAdmission::Pending)
                 })
                 .unwrap(),
@@ -253,7 +316,7 @@ mod tests {
         let timeout = Duration::from_millis(100);
         assert_eq!(
             signal
-                .wait(timeout, || {
+                .wait(timeout, None, || {
                     Ok(if observations.fetch_add(1, Ordering::AcqRel) == 0 {
                         // The deadline passes while this observation runs.
                         thread::sleep(timeout);
@@ -277,7 +340,7 @@ mod tests {
         let ready_at = started + RECHECK_AFTER;
         assert_eq!(
             signal
-                .wait(Duration::from_secs(60), || {
+                .wait(Duration::from_secs(60), None, || {
                     Ok(if Instant::now() >= ready_at {
                         AgentPromptAdmission::Eligible
                     } else {
@@ -288,6 +351,67 @@ mod tests {
             AgentPromptWaitOutcome::Ready
         );
         assert!(started.elapsed() < RECHECK_AFTER * 4);
+    }
+
+    /// Two prompts that wait for the person's Enter go in in the order they
+    /// came, each as its own: the later one, admitted too, waits until the
+    /// earlier one left the line, written or not.
+    #[test]
+    fn prompts_in_line_are_admitted_in_the_order_they_came() {
+        use std::sync::mpsc;
+
+        let signal = Arc::new(AgentPromptAdmissionSignal::default());
+        let first = signal.take_place().unwrap();
+        let later_signal = Arc::clone(&signal);
+        let (admitted_tx, admitted_rx) = mpsc::channel();
+        let later = thread::spawn(move || {
+            let place = later_signal.take_place().unwrap();
+            let outcome = later_signal
+                .wait(Duration::from_secs(10), Some(&place), || {
+                    Ok(AgentPromptAdmission::Eligible)
+                })
+                .unwrap();
+            admitted_tx.send(outcome).unwrap();
+        });
+
+        assert!(
+            admitted_rx
+                .recv_timeout(RECHECK_AFTER + RECHECK_AFTER / 2)
+                .is_err(),
+            "the later prompt went before the first"
+        );
+        assert_eq!(
+            signal
+                .wait(Duration::from_secs(1), Some(&first), || {
+                    Ok(AgentPromptAdmission::Eligible)
+                })
+                .unwrap(),
+            AgentPromptWaitOutcome::Ready
+        );
+        drop(first);
+        assert_eq!(
+            admitted_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            AgentPromptWaitOutcome::Ready
+        );
+        later.join().unwrap();
+        assert!(signal.state.lock().unwrap().line.is_empty());
+    }
+
+    /// A prompt kept behind another in line until its own wait ends gives up
+    /// as any wait that ran out does.
+    #[test]
+    fn a_prompt_behind_another_until_its_wait_ends_is_not_admitted() {
+        let signal = AgentPromptAdmissionSignal::default();
+        let _first = signal.take_place().unwrap();
+        let later = signal.take_place().unwrap();
+        assert_eq!(
+            signal
+                .wait(Duration::from_millis(50), Some(&later), || {
+                    Ok(AgentPromptAdmission::Eligible)
+                })
+                .unwrap(),
+            AgentPromptWaitOutcome::TimedOut
+        );
     }
 
     #[test]
