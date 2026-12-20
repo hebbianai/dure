@@ -552,7 +552,9 @@ describe("Work list", () => {
 			},
 		});
 		render(<WorkPane />);
-		const [shared, namesake] = screen.getAllByRole("region", { name: "app" });
+		// Two headings of one name say whose each is.
+		const shared = screen.getByRole("region", { name: "app · owner" });
+		const namesake = screen.getByRole("region", { name: /^app · (?!owner)/ });
 		const runsOn = t("agents.row.runsOn", { location: "Build server" });
 		expect(rowWords("on-server", shared)).toContain(runsOn);
 		expect(rowWords("coordinator", shared).join(" ")).not.toContain(

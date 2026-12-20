@@ -32,6 +32,7 @@ import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { t } from "@/lib/i18n";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
+import { repositoryNameHint } from "@/lib/spaces/repositoryNameHint";
 import { type WorkViewList, workViewList } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
@@ -147,6 +148,7 @@ export function useWorkShell(key: string): WorkShellEntry | undefined {
 export function useWorkView(): WorkView {
 	const agents = useStore((state) => state.agents);
 	const projects = useStore((state) => state.projects);
+	const sshHosts = useStore((state) => state.sshHosts);
 	const relations = useAgentRelations();
 	const dayStart = useLocalDayTick();
 	const nextUp = useNextUp(dayStart);
@@ -243,11 +245,15 @@ export function useWorkView(): WorkView {
 				resultsToday: nextUp.results.map((entry) => entry.agentId),
 				ended,
 				idle,
-				projects,
+				projects: projects.map(({ id, name }) => ({
+					id,
+					name,
+					hint: repositoryNameHint(id, projects, sshHosts),
+				})),
 				depth,
 				grouping,
 			}),
-		[agents, shells, relations, nextUp, ended, idle, projects, depth, grouping],
+		[agents, shells, relations, nextUp, ended, idle, projects, sshHosts, depth, grouping],
 	);
 	return useMemo(
 		() => ({

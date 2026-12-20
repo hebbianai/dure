@@ -21,6 +21,7 @@ import {
 	conversationTitle,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
+import { pathLastFolders } from "@/lib/files/paths";
 import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
@@ -283,12 +284,10 @@ export function useSpaces() {
 			// every registered repository keeps its last two segments. With
 			// another copy on the same computer the heading names neither folder,
 			// so the path starts with those two segments of its own.
-			const lastFolders = (path: string) =>
-				path.split("/").filter(Boolean).slice(-2).join("/");
 			const relativePath = project
 				? [
 						projectIndex.besideAnotherCopy(project.id)
-							? lastFolders(project.path)
+							? pathLastFolders(project.path)
 							: "",
 						cwd
 							.slice(project.path.length + 1)
@@ -296,7 +295,7 @@ export function useSpaces() {
 					]
 						.filter(Boolean)
 						.join("/")
-				: lastFolders(cwd);
+				: pathLastFolders(cwd);
 			const runtimeTitle = agent
 				? (conversationTitle(agent.id) ??
 					observedTitle(sessionTitle[sessionId], agent.conversationId))

@@ -236,7 +236,7 @@ describe("Spaces facet projection", () => {
 		).toEqual([{ field: "branch", value: "agent/review" }]);
 	});
 
-	it("names the server first, and unasked, where the repository is on several computers", () => {
+	it("names the server unasked where the repository is on several computers", () => {
 		const row = { ...rows[1], computer: "builder" };
 		const headings = { spaceHeading: true, showSpaces: true } as const;
 		expect(
@@ -245,8 +245,8 @@ describe("Spaces facet projection", () => {
 				groupBy: "repository",
 			}),
 		).toEqual([
-			{ field: "machine", value: "builder" },
 			{ field: "branch", value: "agent/review" },
+			{ field: "machine", value: "builder" },
 		]);
 		// Once only, with Machine chosen too, and not under a heading that
 		// names the machine already.

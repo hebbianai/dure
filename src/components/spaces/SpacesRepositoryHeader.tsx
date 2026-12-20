@@ -64,6 +64,7 @@ import {
 } from "@/lib/agents/resourceLifecycle";
 import { t } from "@/lib/i18n";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
+import { repositoryNameHint } from "@/lib/spaces/repositoryNameHint";
 import {
 	type RepositoryQuickAddTarget,
 	repositoryQuickAddTargets,
@@ -243,6 +244,8 @@ export const SpacesRepositoryHeader = memo(function SpacesRepositoryHeader({
 	const remoteHostLabel = remoteHostId
 		? sshHosts.find((host) => host.id === remoteHostId)?.name
 		: undefined;
+	const hint = repositoryNameHint(group.projectId, projects, sshHosts);
+	const headingName = hint ? `${group.label} · ${hint}` : group.label;
 	const FolderGlyph = collapsed ? Folder : FolderOpen;
 	const Heading = heading ?? (level === "group" ? "h3" : "h4");
 	const headingContent = (
@@ -263,14 +266,24 @@ export const SpacesRepositoryHeader = memo(function SpacesRepositoryHeader({
 					// −16px for the fading viewport's own trailing padding, so what
 					// follows sits 8px from the text rather than 24 (see
 					// SpacesGroupHeader).
-					"-mr-4 min-w-0 text-xs font-medium leading-[18px]",
+					!hint && "-mr-4",
+					"min-w-0 text-xs font-medium leading-[18px]",
 					sidebarSectionLabelTone(),
 				)}
 			>
 				{/* Clipped the same way the rows below are: a fade, opening on
 				    hover (SpacesGroupHeader carries the same note). */}
-				<OverflowRevealText text={group.label} />
+				<OverflowRevealText inline={Boolean(hint)} text={group.label} />
 			</span>
+			{hint && (
+				// The name gives way first: the hint tells this heading from the
+				// other one with the name.
+				<OverflowRevealText
+					inline
+					text={`· ${hint}`}
+					className="-ml-0.5 max-w-[50cqw] shrink-0 text-xs leading-[18px] text-muted-foreground"
+				/>
+			)}
 		</>
 	);
 	// Removal confirms in a dialog, not in the row: the effect spans surfaces
@@ -350,13 +363,13 @@ export const SpacesRepositoryHeader = memo(function SpacesRepositoryHeader({
 		>
 			<Heading
 				id={headingId}
-				aria-label={group.label}
+				aria-label={headingName}
 				className="flex h-full min-w-0 flex-1 items-center"
 			>
 				<button
 					ref={headingButton}
 					type="button"
-					aria-label={group.label}
+					aria-label={headingName}
 					aria-describedby={`${headingId}-details`}
 					aria-expanded={!collapsed}
 					className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm text-left focus-visible:inset-ring-1 focus-visible:inset-ring-ring focus-visible:outline-none"

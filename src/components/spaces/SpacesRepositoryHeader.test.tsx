@@ -358,6 +358,31 @@ describe("SpacesRepositoryHeader project menu", () => {
 		useStore.setState({ projects: [] });
 	});
 
+	it("says whose repository it is while another has its name", () => {
+		renderHeader(
+			"p1",
+			{
+				...PROJECT,
+				id: "p2",
+				path: "/srv/repo",
+				kind: "ssh",
+				sshHostId: "h1",
+			},
+			[
+				{
+					id: "h1",
+					name: "build-server",
+					host: "build.example.com",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
+		);
+		expect(screen.getByRole("heading", { name: "Dure · repo" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Dure · repo" })).toBeTruthy();
+	});
+
 	it("a registered project in the unopened queue (quickAdd off) has no menu", () => {
 		render(
 			<SpacesRepositoryHeader

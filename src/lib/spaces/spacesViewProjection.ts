@@ -450,15 +450,11 @@ export function visibleSpacesRowMetadata(
 	const stated = new Set(groupBy ? spacesFieldsStatedBy(groupBy) : []);
 	const selected = new Set(fields.filter((field) => !stated.has(field)));
 	const facets = spacesRowFacets(row);
-	const machine = row.computer ?? facets.machine.label;
-	const machineValue =
-		machine &&
-		(selected.has("machine") || (row.computer && !stated.has("machine")))
-			? [{ field: "machine" as const, value: machine }]
-			: [];
+	const machine =
+		row.computer && !stated.has("machine")
+			? row.computer
+			: selected.has("machine") && facets.machine.label;
 	return [
-		// It tells rows of one heading apart, so a narrow list cuts it last.
-		...(row.computer ? machineValue : []),
 		...(selected.has("environment")
 			? [{ field: "environment" as const, value: facets.environment }]
 			: []),
@@ -468,6 +464,6 @@ export function visibleSpacesRowMetadata(
 		...(selected.has("branch") && facets.branch
 			? [{ field: "branch" as const, value: facets.branch }]
 			: []),
-		...(row.computer ? [] : machineValue),
+		...(machine ? [{ field: "machine" as const, value: machine }] : []),
 	];
 }

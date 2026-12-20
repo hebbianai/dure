@@ -257,15 +257,18 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
     groupBy,
     spaceHeading,
     showSpaces,
-  }).map(({ field, value }) => ({
-    text: field === "environment" ? spacesEnvironmentLabel(value) : value,
-    mono: isMonoRowField(field),
-  }));
+  });
+  const computer = rowMetadata.find(({ field }) => field === "machine")?.value;
   const infoParts = [
-    // What the agent's recovery does on its own leads the line, whatever the
+    // What the agent's recovery does on its own comes first, whatever the
     // visible fields: the row's dot still shows the error it continues from.
     { text: agentRecoveryText(space) ?? "" },
-    ...rowMetadata,
+    ...rowMetadata
+      .filter(({ field }) => field !== "machine")
+      .map(({ field, value }) => ({
+        text: field === "environment" ? spacesEnvironmentLabel(value) : value,
+        mono: isMonoRowField(field),
+      })),
     {
       text:
         !visibleFields.includes("details") ||
@@ -276,7 +279,8 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
     },
   ].filter(({ text }) => text);
   const hasInfoLine =
-    infoParts.length > 0 || Boolean(space.hidden || space.notificationsMuted);
+    infoParts.length > 0 ||
+    Boolean(computer || space.hidden || space.notificationsMuted);
   const activityLabel = lastActivity && (
     <span className="shrink-0 font-mono text-meta text-muted-foreground">
       {lastActivity}
@@ -429,15 +433,15 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
                   opacity-60으로 흐려지는 것이 1차 신호이고 아이콘은 그 이유를
                   말해 준다. */}
               {hasInfoLine && (
-                <span className="flex h-[15px] w-full min-w-0 items-center gap-[2px]">
+                <span className="flex min-h-[15px] w-full min-w-0 items-start gap-[2px]">
                   {space.hidden && (
-                    <EyeOff className="size-3 shrink-0 text-muted-foreground" />
+                    <EyeOff className="h-[15px] w-3 shrink-0 text-muted-foreground" />
                   )}
                   {space.notificationsMuted && <AgentNotificationsMutedMarker />}
                   {/* 559:31535 — 브랜치·경로는 muted-foreground가 아니라
                       foreground 70%다. 옆의 12px 프로바이더 글리프가 더 옅어서
                       글자가 아이콘보다 앞으로 나온다(시안의 대비 순서). */}
-                  <SpacesRowInfoLine parts={infoParts} />
+                  <SpacesRowInfoLine computer={computer} parts={infoParts} />
                 </span>
               )}
             </span>
@@ -606,7 +610,6 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
   const showsDetail = visibleFields.includes("details");
   const infoParts: RowInfoPart[] = [
     { text: recoveryText },
-    { text: computer ?? "" },
     ...(!showsDetail
       ? []
       : recentActivity
@@ -620,7 +623,8 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
   );
   const toggleDetails = () => setDetailsOpen((open) => !open);
   const notificationsMuted = agentNotificationsMuted(agent);
-  const hasInfoLine = infoParts.length > 0 || notificationsMuted;
+  const hasInfoLine =
+    infoParts.length > 0 || Boolean(computer) || notificationsMuted;
   return (
     <>
       <ContextMenu>
@@ -684,15 +688,15 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
                 />
               </span>
               {hasInfoLine && (
-                <span className="flex h-[15px] min-w-0 items-center gap-[2px] text-sidebar-foreground/70">
+                <span className="flex min-h-[15px] min-w-0 items-start gap-[2px] text-sidebar-foreground/70">
                   {notificationsMuted && <AgentNotificationsMutedMarker />}
                   {/* The branch glyph labels a branch name; with nothing to name
                       (an agent at its repository root writes no path) it would
                       stand alone — owner report 2026-09-03. */}
-                  {showsDetail && detail && !recentActivity && infoParts.length === 1 && (
-                    <GitBranch className="size-[10px] shrink-0" />
+                  {showsDetail && detail && !recentActivity && !computer && infoParts.length === 1 && (
+                    <GitBranch className="h-[15px] w-[10px] shrink-0" />
                   )}
-                  <SpacesRowInfoLine parts={infoParts} />
+                  <SpacesRowInfoLine computer={computer} parts={infoParts} />
                 </span>
               )}
             </span>

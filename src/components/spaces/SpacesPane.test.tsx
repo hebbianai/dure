@@ -334,18 +334,26 @@ describe("SpacesPane repository on several computers", () => {
 		setGroupBy("repository");
 		render(<SpacesPane />);
 
-		const openGroups = screen
-			.getAllByRole("region", { name: "app" })
-			.filter((region) => within(region).queryAllByText(/Open$/).length > 0);
+		// Each heading says whose "app" it is: the one by its owner, the one
+		// without a key by its folder.
+		const openGroups = ["app · owner", "app · repo-two"].flatMap((name) =>
+			screen
+				.getAllByRole("region", { name })
+				.filter((region) => within(region).queryAllByText(/Open$/).length > 0),
+		);
 		expect(openGroups).toHaveLength(2);
 		const rowOf = (title: string) =>
 			screen.getByText(title).closest<HTMLElement>("[data-space-kind]") as HTMLElement;
 		expect(openGroups[0].contains(rowOf("Alpha Open"))).toBe(true);
 		expect(openGroups[0].contains(rowOf("Charlie Open"))).toBe(true);
 		expect(openGroups[1].contains(rowOf("Bravo Open"))).toBe(true);
-		expect(rowOf("Charlie Open").textContent).toContain("build-box");
+		expect(rowOf("Charlie Open").textContent).toContain(
+			t("agents.row.runsOn", { location: "build-box" }),
+		);
 		expect(rowOf("Alpha Open").textContent).not.toContain("build-box");
-		expect(rowOf("Uniform").textContent).toContain("gpu");
+		expect(rowOf("Uniform").textContent).toContain(
+			t("agents.row.runsOn", { location: "gpu" }),
+		);
 		useStore.setState({ sshHosts: [] });
 	});
 
@@ -483,10 +491,10 @@ describe("SpacesPane hierarchy", () => {
 		});
 		fireEvent.click(await screen.findByRole("menuitem", { name: t("spaces.locations.openLocalFolder") }));
 
-		await waitFor(() => expect(screen.getAllByRole("region", { name: "dure-internal" })).toHaveLength(2));
-		const local = screen.getAllByRole("region", { name: "dure-internal" })
-			.find((region) => within(region).queryByText(t("spaces.repository.noSessions")));
-		if (!local) throw new Error("selected folder did not appear without a session");
+		// Two headings of one name say where each is.
+		const local = await screen.findByRole("region", { name: "dure-internal · work/dure-internal" });
+		expect(screen.getByRole("region", { name: `dure-internal · ${t("common.remote")}` })).not.toBe(local);
+		expect(within(local).getByText(t("spaces.repository.noSessions"))).toBeTruthy();
 		expect(local.closest("[data-space-desktop-section]")).toBeNull();
 		expect(useStore.getState().uiPrefs.spacesViewOptions.groupBy).toBe("space");
 		expect(useStore.getState().layouts).toEqual(layouts);
