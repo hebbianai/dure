@@ -1,5 +1,3 @@
-#[cfg(feature = "terminal-state-stream")]
-use crate::connection::ConnectionRecord;
 mod create_chain;
 mod host_compatibility;
 #[cfg(unix)]
@@ -22,18 +20,14 @@ use hmux_runtime_contract::{
     ManagedStopQuiescenceFence, ManagedStopReceipt, ManagedStopReconcileRequest,
     ManagedStopRequest,
 };
-#[cfg(feature = "terminal-state-stream")]
-use hmux_runtime_contract::{
-    TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
-    TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
-};
 use hmux_session_protocol::{
     FrameBody, MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
     MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
     MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
     ManagedProviderStop, ManagedProviderStopConversationFence, ManagedProviderStopQuiescenceFence,
     ManagedProviderStopReceiptState, OperationReceiptReason,
-    PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+    PROVIDER_CONVERSATION_IDENTITY_CAPABILITY, SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
+    ScreenSnapshotProfile,
 };
 use host_compatibility::HostStopConversationAuthority;
 use std::fmt;
@@ -402,6 +396,7 @@ impl LocalSession {
         let mut optional_capabilities = vec![
             MANAGED_PROVIDER_STOP_CAPABILITY,
             MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
+            SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
         ];
         if expected_quiescence.is_some() {
             optional_capabilities.push(MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY);
@@ -412,48 +407,15 @@ impl LocalSession {
         if conversation_authority.requests_identity_projection() {
             optional_capabilities.push(PROVIDER_CONVERSATION_IDENTITY_CAPABILITY);
         }
+        // A terminal failure retires live viewport attachments, possibly
+        // between stop admission and the Host's receipt. An observer needs
+        // only the initial snapshot for legacy conversation identity.
         let options = ConnectionOptions::new(
             LocalAttachRole::Observer,
             Some(authorization_proof_reference),
         )
-        .with_optional_capabilities(&optional_capabilities);
-        #[cfg(feature = "terminal-state-stream")]
-        let options = if descriptor
-            .capabilities
-            .iter()
-            .any(|capability| capability == TERMINAL_STATE_BINARY_CAPABILITY)
-            && descriptor
-                .capabilities
-                .iter()
-                .any(|capability| capability == TERMINAL_VIEWPORT_PROJECTION_CAPABILITY)
-            && descriptor
-                .capabilities
-                .iter()
-                .any(|capability| capability == TERMINAL_VIEWPORT_MULTIPART_CAPABILITY)
-        {
-            options
-                .with_terminal_viewport_projection()
-                .with_terminal_viewport_multipart()
-        } else {
-            // The client crate's feature set says what it can consume; the
-            // discovered Host capabilities decide what this generation can
-            // serve. Rolling no-stream Hosts retain the legacy control path.
-            options
-        };
-        // The viewport is only a cheaper seed than a raw snapshot here; stop
-        // never renders it. A Host that cannot seed its viewport must still be
-        // stoppable, so attach again without the projection.
-        #[cfg(feature = "terminal-state-stream")]
-        let mut connection = match self.connect_with_options(options.clone()) {
-            Err(error)
-                if options.requests_terminal_viewport_projection()
-                    && error.is_terminal_viewport_seed_refusal() =>
-            {
-                self.connect_with_options(options.without_terminal_viewport_projection())?
-            }
-            result => result?,
-        };
-        #[cfg(not(feature = "terminal-state-stream"))]
+        .with_optional_capabilities(&optional_capabilities)
+        .with_initial_snapshot_profile(Some(ScreenSnapshotProfile::ViewportOnly));
         let mut connection = self.connect_with_options(options)?;
         if !connection.supports(MANAGED_PROVIDER_STOP_CAPABILITY) {
             return Err(ClientError::MissingCapability {
@@ -506,16 +468,6 @@ impl LocalSession {
                 return converge_after_stop_receipt_loss(catalog, descriptor, timeout, error);
             }
             connection.set_read_timeout(Some(STOP_RECEIPT_TIMEOUT.saturating_sub(elapsed)))?;
-            #[cfg(feature = "terminal-state-stream")]
-            let body = match connection.read_record() {
-                Ok(ConnectionRecord::Control(body)) => *body,
-                Ok(ConnectionRecord::TerminalState(_)) => continue,
-                Err(error) => {
-                    connection.shutdown();
-                    return converge_after_stop_receipt_loss(catalog, descriptor, timeout, error);
-                }
-            };
-            #[cfg(not(feature = "terminal-state-stream"))]
             let body = match connection.read_body() {
                 Ok(body) => body,
                 Err(error) => {
@@ -619,16 +571,6 @@ impl LocalSession {
 fn initial_provider_conversation_identity(
     connection: &crate::LocalConnection,
 ) -> Option<(&str, &str)> {
-    #[cfg(feature = "terminal-state-stream")]
-    let identity = connection
-        .initial_terminal_state()
-        .and_then(|initial| initial.provider_conversation_identity())
-        .or_else(|| {
-            connection
-                .initial_snapshot()
-                .and_then(|snapshot| snapshot.provider_conversation_identity.as_deref())
-        });
-    #[cfg(not(feature = "terminal-state-stream"))]
     let identity = connection
         .initial_snapshot()
         .and_then(|snapshot| snapshot.provider_conversation_identity.as_deref());
