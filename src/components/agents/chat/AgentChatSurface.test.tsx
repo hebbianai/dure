@@ -190,6 +190,45 @@ describe("AgentChatSurface", () => {
 		).toBeTruthy();
 	});
 
+	it("shows which connector the person reconnected or declined to", () => {
+		const answered = (decision: "allow" | "deny") => {
+			const value = session();
+			if (!value.page) throw new Error("expected a timeline page");
+			value.page.rows[0].item.body = {
+				type: "pending_answer",
+				idempotencyKey: "answer-1",
+				request: {
+					interactionSessionId: "interaction-1",
+					runtime: value.page.binding.runtime,
+					request: {
+						requestId: "reconnect-1",
+						clientMessageId: "message-1",
+						turnId: null,
+						kind: "question",
+						createdAtMs: 1,
+						payload: {
+							reconnect: {
+								connector: "GitHub",
+								url: "https://chatgpt.com/apps/github/connector_1",
+							},
+						},
+					},
+				},
+				answer: { decision },
+			};
+			return render(<AgentChatSurface session={value} />).container.textContent;
+		};
+		expect(answered("allow")).toContain(
+			t("agents.chat.answer.reconnected", { connector: "GitHub" }),
+		);
+		cleanup();
+		const declined = answered("deny");
+		expect(declined).toContain(t("agents.chat.answer.declined"));
+		expect(declined).toContain(
+			t("agents.chat.reconnect.title", { connector: "GitHub" }),
+		);
+	});
+
 	it("measures the list once its new rows are in place, never the rows before them", async () => {
 		const value = session();
 		const draw = (text: string) => (

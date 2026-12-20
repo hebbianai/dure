@@ -74,6 +74,7 @@ export function parseHeldPrompts(value: unknown): HmuxHeldPrompts | undefined {
 	return {
 		count,
 		sinceUnixMs: value.sinceUnixMs as number,
+		...(value.openedByEnter === true ? { openedByEnter: true as const } : {}),
 		...(senders ? { senders } : {}),
 	};
 }
@@ -143,7 +144,7 @@ function othersCount(held: HmuxHeldPrompts): number {
 	return Math.max(0, held.count - named);
 }
 
-/** The prompts a running agent's unsent input holds back, if any. */
+/** The prompts a running agent's person holds back with their input, if any. */
 export function heldPromptsOf(
 	runtime: Pick<HmuxAgentRuntimeState, "lifecycle" | "heldPrompts"> | undefined,
 ): HmuxHeldPrompts | undefined {

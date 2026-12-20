@@ -463,6 +463,7 @@ fn agent_runtime_state_projection_carries_the_prompts_unsent_input_holds() {
         held_prompts: Some(hmux_session_protocol::HeldAgentPromptsProjection {
             count: 3,
             since_unix_ms: 1_700_000_000_000,
+            opened_by_enter: false,
             draft: Some(hmux_session_protocol::HeldDraftProjection {
                 revision: 4,
                 preview: "unsent text".into(),
@@ -496,6 +497,25 @@ fn agent_runtime_state_projection_carries_the_prompts_unsent_input_holds() {
         }),
         "session listings carry the count and who sent the messages, never the person's \
          unsent text"
+    );
+
+    let opened = project_agent_runtime_state(AgentRuntimeStateDescriptor {
+        held_prompts: Some(hmux_session_protocol::HeldAgentPromptsProjection {
+            count: 1,
+            since_unix_ms: 1_700_000_000_000,
+            opened_by_enter: true,
+            draft: None,
+            senders: Vec::new(),
+        }),
+        ..runtime_state(AgentRuntimeAttention::None)
+    });
+    assert_eq!(
+        serde_json::to_value(opened).unwrap()["heldPrompts"],
+        serde_json::json!({
+            "count": 1,
+            "sinceUnixMs": 1_700_000_000_000_u64,
+            "openedByEnter": true,
+        })
     );
 }
 

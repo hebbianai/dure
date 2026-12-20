@@ -73,6 +73,10 @@ export function normalizeDeferredCredentialSwitchIntent(
 				Number.isSafeInteger(sourceCredentialGeneration) &&
 				sourceCredentialGeneration >= 0)
 		) ||
+		!(
+			intent.shareConversations === undefined ||
+			intent.shareConversations === true
+		) ||
 		!nonEmptyString(intent.sourceTerminalEpoch) ||
 		!(
 			intent.sourceSelectionRevision === undefined ||

@@ -12,6 +12,7 @@ import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
+import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 
 export type SessionResolution =
@@ -267,12 +268,6 @@ export interface AgentChatActionAnswer {
   /** Rust `AgentChatRefusalReason`: what the phone says in its own words instead of `detail`. */
   reason?: string | null;
 }
-
-/** The phone's answer to a pending request. */
-type AgentChatAnswer =
-  /** `shown`: with Allow, how long it holds as the card named it. `files`: it showed those outside (`dure_hub_protocol::allow`). */
-  | { kind: "permission"; allow: boolean; shown?: { scope: string; files?: true } }
-  | { kind: "question"; answers: Record<string, string> };
 
 /** A chat-owned agent, as the computer's `chat_sessions` entry names it. */
 export interface AgentChatTarget {

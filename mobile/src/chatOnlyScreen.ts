@@ -36,6 +36,7 @@ function chatOf({ source, session }: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOn
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
       act: (action) => ipc.hubAgentChatAction(source.id, target, action),
       copyText: deps.copyText,
+      openLink: deps.openLink,
       watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
     });
   }
@@ -51,6 +52,8 @@ function chatOf({ source, session }: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOn
 
 interface ChatOnlyDeps {
   readonly copyText: CopyText;
+  /** Opens a page in the system browser, and says so when it can't. */
+  readonly openLink: (url: string) => void;
   readonly holdBack: (close: () => void) => () => void;
 }
 

@@ -5,7 +5,9 @@ import {
 	PENDING_REQUEST_DISPLAY_STATE,
 	parsePendingPermissionPresentation,
 	parsePendingQuestions,
+	parsePendingReconnect,
 	permissionSaysMore,
+	presentPendingAnswer,
 	questionSaysMore,
 } from "@/lib/agents/chat/agentPendingPresentation";
 
@@ -35,6 +37,56 @@ describe("agent pending-request presentation", () => {
 			description: "Claude will read one file",
 			title: "Read file",
 		});
+	});
+
+	it("reads a connector to reconnect with the host its page is on", () => {
+		const reconnect = (url: unknown, connector: unknown = "GitHub") =>
+			parsePendingReconnect({
+				presentation: { description: "Reconnect GitHub on ChatGPT." },
+				reconnect: { connector, url },
+			});
+		expect(reconnect("https://chatgpt.com/apps/github/connector_1")).toEqual({
+			connector: "GitHub",
+			host: "chatgpt.com",
+			message: "Reconnect GitHub on ChatGPT.",
+			url: "https://chatgpt.com/apps/github/connector_1",
+		});
+		// The host is what the browser goes to, however the address is written.
+		expect(reconnect("https://chatgpt.com.example.test/apps")?.host).toBe(
+			"chatgpt.com.example.test",
+		);
+		expect(reconnect("https://сhatgpt.com/apps")?.host).toBe(
+			"xn--hatgpt-hrf.com",
+		);
+		expect(reconnect("https://chatgpt.com:8443/apps")?.host).toBe(
+			"chatgpt.com:8443",
+		);
+		for (const url of [
+			"http://chatgpt.com/apps",
+			"https://chatgpt.com@example.test/apps",
+			"https://me:secret@example.test/apps",
+			"javascript:alert(1)",
+			"file:///etc/passwd",
+			"dure://open",
+			"chatgpt.com/apps",
+			"",
+			undefined,
+			7,
+		]) {
+			expect(reconnect(url), String(url)).toBeUndefined();
+		}
+		expect(reconnect("https://chatgpt.com/apps", " ")).toBeUndefined();
+		expect(parsePendingReconnect({ input: { questions: [] } })).toBeUndefined();
+		expect(parsePendingReconnect(null)).toBeUndefined();
+	});
+
+	it("says which connector an answer was about", () => {
+		const payload = {
+			reconnect: { connector: "GitHub", url: "https://chatgpt.com/apps" },
+		};
+		expect(
+			presentPendingAnswer({ kind: "question", payload }, { decision: "allow" }),
+		).toEqual({ decision: "allow", questions: [], reconnect: "GitHub" });
 	});
 
 	it("sorts the files a request changes as the backend placed them", () => {

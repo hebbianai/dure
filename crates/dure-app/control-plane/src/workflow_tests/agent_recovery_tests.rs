@@ -475,6 +475,7 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: Some(record.target.as_ref().unwrap().execution_profile()),
             target_launch_selection: None,
         },
