@@ -1,59 +1,67 @@
-import { useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { usePaneAgentUpdate } from "@/components/agents/useAgentUpdate";
 import { Button } from "@/components/ui/button";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
+import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
+import { addAgentUpdate } from "@/lib/agents/agentUpdateRun";
+import { agentUpdatePaneText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
-import { rehostPaneOnCurrentBuild } from "@/lib/workspace/pane/paneRehost";
 
-/** The strip that heads the composer while only a rehost would open Send:
- * why, and the pane menu's own Rehost on current build, which moves the
- * agent to a Host on this build and carries its conversation over. A rehost
- * stops the step in progress, so the strip says so before it is asked for,
- * and says why in that place when one fails. */
+/** The strip that heads the composer while only a newer Host would open
+ * Send: why, and the way there. An agent on an older Dure gets "Update to
+ * <release>", which hands it to the Update agents run: the run restarts it
+ * between turns. While the run has it in hand the strip says what that row
+ * says, with no button, and one the run could not ask says why beside the
+ * button. Otherwise it names Refresh, which restarts the agent now. Only an
+ * agent on this computer has the Conversation view this strip heads. */
 export function NativeAgentRehostNotice({
 	id,
 	message,
-	source,
+	agentId,
 	paneId,
 }: {
 	/** Names the message, so the input it heads is described by it. */
 	id: string;
 	message: string;
-	/** What the rehost replaces (`managedAgentBuildRehostSource`). */
-	source: string;
-	/** The pane that presents the agent, which shows the rehost in progress. */
+	agentId: string;
+	/** The pane that presents the agent: its Refresh in progress. */
 	paneId: string;
 }) {
-	const busy = usePaneActionPending(paneId, "rehost");
-	const [failure, setFailure] = useState<string>();
-	const rehost = () => {
-		setFailure(undefined);
-		rehostPaneOnCurrentBuild(source, paneId).catch((error: unknown) =>
-			setFailure(t("workspace.rehost.failed", { error: String(error) })),
+	const refreshing = usePaneActionPending(paneId, "rehost");
+	const { offer: update, held, refused, stoppedAt } = usePaneAgentUpdate(agentId);
+	const row = held ?? refused;
+	const rowText =
+		row &&
+		agentUpdatePaneText(
+			row.state,
+			{ from: row.fromVersion, to: row.toVersion },
+			stoppedAt,
 		);
-	};
 	return (
 		<ChatAlert
-			tone={failure ? "destructive" : "neutral"}
+			tone={refused ? "destructive" : "neutral"}
 			surface="strip"
-			role={failure ? "alert" : "status"}
+			role={refused ? "alert" : "status"}
 			action={
-				<Button
-					type="button"
-					size="xs"
-					variant="attention"
-					disabled={busy}
-					onClick={rehost}
-				>
-					{t(busy ? "workspace.rehost.progress" : "workspace.rehost.action")}
-				</Button>
+				update && (
+					<Button
+						type="button"
+						size="xs"
+						variant="attention"
+						disabled={refreshing}
+						onClick={() => addAgentUpdate(update, agentUpdateBackend)}
+					>
+						{t("agents.update.paneAction", { version: update.toVersion })}
+					</Button>
+				)
 			}
 		>
 			<span id={id} data-selectable className="block">
 				{message}
 			</span>
 			<span data-selectable className="block text-muted-foreground">
-				{failure ?? t("agents.nativeChat.rehost.interrupts")}
+				{rowText ??
+					t(update ? "agents.update.betweenTurns" : "agents.update.refreshNow")}
 			</span>
 		</ChatAlert>
 	);

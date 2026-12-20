@@ -4,6 +4,7 @@
 // 옮겨졌고, 소비자는 barrel(src/lib/ipc.ts)을 통해 기존 경로를 유지한다.
 // invoke 래퍼는 이 디렉토리에만 둔다(architecture fitness 게이트가 강제).
 
+import { invokePageRead } from "./invokePageRead";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -125,7 +126,7 @@ export interface AccountLoginIdentity {
 
 /** dir 미지정(또는 빈 문자열) = 시스템 기본 로그인(canonical 홈). */
 export const accountLoginIdentity = (provider: Provider, dir?: string) =>
-	invoke<AccountLoginIdentity>("account_login_identity", { provider, dir });
+	invokePageRead<AccountLoginIdentity>("account_login_identity", { provider, dir });
 
 /** One account the app's periodic account usage check reads. A null
  * credential is the provider's default login (never Antigravity's). */
@@ -208,7 +209,7 @@ export const accountUsageProfilesSync = (
 /** Whether a provider's account readings are behind the account usage
  * check's schedule, as after the computer slept through a check. */
 export const accountUsageCheckBehind = (provider: UsageRefreshProvider) =>
-	invoke<boolean>("account_usage_check_behind", { provider });
+	invokePageRead<boolean>("account_usage_check_behind", { provider });
 
 export interface UsageRecentReport {
 	claude: import("@/lib/usage/usageMeter").ProviderUsage;
@@ -244,7 +245,7 @@ interface UsageRecentSnapshot {
 const recentUsageClient = createRecentUsageClient<
 	UsageRecentReport,
 	UsageScanTelemetry
->((refresh) => invoke<UsageRecentSnapshot>("usage_recent_snapshot", { refresh }));
+>((refresh) => invokePageRead<UsageRecentSnapshot>("usage_recent_snapshot", { refresh }));
 
 /** 5시간/24시간 사용량을 한 backend snapshot으로 공유한다. 느린 refresh가
  * 2분 poll을 넘겨도 다음 호출은 같은 in-flight 작업에 합류한다. */
@@ -256,7 +257,7 @@ export const usageRefresh = (provider: UsageRefreshProvider) =>
 /** 최근 N일 세션·턴·일별 통계 (설정 > 통계 및 사용량) — src-tauri usage_stats.
  *  스캔하는 공급자는 Rust 쪽이 정한다 (lib/usageScope.SCANNABLE_PROVIDERS). */
 export const usageStats = (days: number) =>
-	invoke<UsageStatsReport>("usage_stats", { days });
+	invokePageRead<UsageStatsReport>("usage_stats", { days });
 
 export interface UsageStatsReport {
 	claude: ProvStats;

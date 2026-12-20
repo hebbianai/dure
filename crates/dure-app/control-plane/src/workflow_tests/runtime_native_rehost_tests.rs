@@ -3927,7 +3927,7 @@ async fn admitted_native_stop_retains_source_when_hmux_already_replaced_it() {
         .unwrap();
     assert!(matches!(
         outcome,
-        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
     ));
     let recorded = state
         .store
@@ -5914,7 +5914,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
         assert!(
             matches!(
                 outcome,
-                agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+                agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
             ),
             "stop_exact returning AlreadyExited after concurrent replacement must retain source, got {outcome:?}"
         );
@@ -5982,7 +5982,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
             .unwrap();
         assert!(matches!(
             outcome,
-            agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+            agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
         ));
     }
     assert_eq!(

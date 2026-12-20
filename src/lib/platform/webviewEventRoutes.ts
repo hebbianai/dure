@@ -1,3 +1,4 @@
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
 type RouteHandler<Payload> = (payload: Payload) => void;
@@ -29,6 +30,7 @@ export class WebviewEventRoutes<Envelope, Payload> {
 		const registration = { handler };
 		const registrations = this.routes.get(routeId) ?? new Set();
 		registrations.add(registration);
+		pageWork.current.liveListeners++;
 		this.routes.set(routeId, registrations);
 		try {
 			await this.ensureNativeSubscription();
@@ -54,11 +56,16 @@ export class WebviewEventRoutes<Envelope, Payload> {
 			for (const { handler } of [...registrations]) handler(payload);
 		});
 		this.nativeSubscription = subscription;
-		void subscription.catch(() => {
-			if (this.nativeSubscription === subscription) {
-				this.nativeSubscription = undefined;
-			}
-		});
+		void subscription.then(
+			() => {
+				pageWork.current.webviewSubscriptions++;
+			},
+			() => {
+				if (this.nativeSubscription === subscription) {
+					this.nativeSubscription = undefined;
+				}
+			},
+		);
 		return subscription;
 	}
 
@@ -68,7 +75,7 @@ export class WebviewEventRoutes<Envelope, Payload> {
 	): void {
 		const registrations = this.routes.get(routeId);
 		if (!registrations) return;
-		registrations.delete(registration);
+		if (registrations.delete(registration)) pageWork.current.liveListeners--;
 		if (registrations.size === 0) this.routes.delete(routeId);
 	}
 }

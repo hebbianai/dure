@@ -172,14 +172,7 @@ pub(crate) async fn refuse_busy_structured_source(
     source: &AgentRuntimeSelectionV1,
     binding: &AgentInteractionBindingV1,
 ) -> Result<(), crate::BackendDispatchError> {
-    let Some(runtime) = state.structured_runtimes.resolve(&source.provider_id) else {
-        return Ok(());
-    };
-    let Ok(Some(reason)) = runtime
-        .source_activity(binding)
-        .await
-        .map(|activity| activity.and_then(|activity| activity.busy_reason()))
-    else {
+    let Some(reason) = structured_source_busy_reason(state, source, binding).await else {
         return Ok(());
     };
     // The binding last changed when its current provider process attached.
@@ -193,6 +186,24 @@ pub(crate) async fn refuse_busy_structured_source(
         None,
     )
     .await)
+}
+
+/// What a live Chat source's provider reports keeping it busy, when its
+/// host can say: admission refuses on it, and a stop that found the source
+/// busy names it (#2662).
+pub(crate) async fn structured_source_busy_reason(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    binding: &AgentInteractionBindingV1,
+) -> Option<AgentBusyReason> {
+    state
+        .structured_runtimes
+        .resolve(&source.provider_id)?
+        .source_activity(binding)
+        .await
+        .ok()
+        .flatten()?
+        .busy_reason()
 }
 
 async fn busy_refusal(
