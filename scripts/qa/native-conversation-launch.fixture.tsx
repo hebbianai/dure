@@ -32,7 +32,9 @@ import "@/index.css";
 // shown (`terminal`), the Conversation with no, a few or many turns, a
 // narrow pane, and a change that waits for the turn to end (`pending`),
 // also in a narrow pane. `work` and `work-pending` show the same agent in the
-// Work view, whose composer has the pills its pane publishes.
+// Work view, whose composer has the pills its pane publishes; in
+// `work-elsewhere` its pane publishes none in this window, and the pills'
+// place offers that pane.
 const scene = new URLSearchParams(location.search).get("scene") ?? "few";
 const sessionId = "fixture-session";
 const workspaceId = "fixture-workspace";
@@ -308,7 +310,9 @@ function Work() {
 }
 
 if (workView) {
-	publishAgentSessionLaunchSelection(paneId, launchSelection);
+	if (scene !== "work-elsewhere") {
+		publishAgentSessionLaunchSelection(paneId, launchSelection);
+	}
 	useWorkViewStore.getState().select(agent.id);
 }
 createRoot(document.getElementById("root") as HTMLElement).render(

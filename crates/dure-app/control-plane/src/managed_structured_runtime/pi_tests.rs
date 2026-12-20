@@ -1,5 +1,6 @@
 use super::conformance_support::*;
 use super::*;
+use crate::hmux_session_inspection::AgentBusyReason;
 use crate::timeline_bridge_test_support::{told_failure, turn_ends};
 use dure_app::*;
 use serde_json::json;
@@ -667,6 +668,11 @@ async fn exercise(
                 .start_turn(commands.as_ref(), &turn, None)
                 .await
                 .unwrap();
+            // Admission reads the running turn before any stop (#2662).
+            assert_eq!(
+                busy_reason(&manager, &binding).await,
+                Some(Some(AgentBusyReason::Working))
+            );
             let transition = admit(&store, &binding, &next, index).await;
             let error = manager.stop_replacement(&transition).await.unwrap_err();
             assert_eq!(error.kind, ErrorKind::SourceBusy);
@@ -715,6 +721,10 @@ async fn exercise(
         })
         .await
         .expect("Pi extension question must reach the common pending surface");
+        assert_eq!(
+            busy_reason(&manager, &binding).await,
+            Some(Some(AgentBusyReason::AttentionRequired))
+        );
         service
             .answer_pending(
                 commands.as_ref(),
@@ -733,6 +743,7 @@ async fn exercise(
             .unwrap();
         wait_completed(&service, &binding, &question.turn_id).await;
         assert!(page(&service, &binding).await.pending_requests.is_empty());
+        assert_eq!(busy_reason(&manager, &binding).await, Some(None));
         // Pi writes a file larger than one timeline item. Its tool call
         // fits without its input, so the turn completes on the same live
         // connection, and the reconnect below seeds it again from Pi.
@@ -851,5 +862,8 @@ impl ManagedProviderConnection for AllocationDuringDrain {
             wait_completed(&self.service, &self.binding, &self.turn).await;
             self.inner.begin_idle_drain().await
         })
+    }
+    fn activity(&self) -> crate::managed_provider_connection::ActivityFuture<'_> {
+        self.inner.activity()
     }
 }

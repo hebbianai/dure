@@ -4,6 +4,7 @@ use serde_json::json;
 use tokio::time::{Duration, timeout};
 
 use super::conformance_support::*;
+use crate::hmux_session_inspection::AgentBusyReason;
 use crate::timeline_bridge_test_support::{told_failure, turn_ends};
 
 #[test]
@@ -187,6 +188,11 @@ async fn exercise(
                 Some(AgentSpawnModelSelectionV1::parse(model).unwrap()),
                 Some(AgentSpawnEffortSelectionV1::parse(effort).unwrap()),
             );
+            // Admission reads the waiting permission before any stop (#2662).
+            assert_eq!(
+                busy_reason(&manager, &binding).await,
+                Some(Some(AgentBusyReason::AttentionRequired))
+            );
             let transition = admit(&store, &binding, &next, index).await;
             let error = manager.stop_replacement(&transition).await.unwrap_err();
             assert_eq!(error.kind, ErrorKind::SourceBusy);
@@ -214,6 +220,7 @@ async fn exercise(
                 .await
                 .unwrap();
             wait_completed(&service, &binding, &intent.turn_id).await;
+            assert_eq!(busy_reason(&manager, &binding).await, Some(None));
             manager.stop_replacement(&transition).await.unwrap();
             let stopped = advance(
                 &store,

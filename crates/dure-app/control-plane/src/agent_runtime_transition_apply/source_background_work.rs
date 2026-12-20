@@ -14,7 +14,9 @@
 //!
 //! A restart someone asked for goes ahead when such prompts are all that is
 //! pending, which is the Host's fact too: the provider said that nothing runs.
-//! The records then only name them, for the restarted conversation.
+//! The records then only name them, for the restarted conversation. A restart
+//! asked to wait for them reads the records too, for the prompts the Host
+//! doesn't report.
 
 use std::path::Path;
 
@@ -111,6 +113,49 @@ pub(crate) async fn pending_scheduled_prompts(
         scheduled_prompts_in_projects(projects, &conversation, None)
     })
     .await
+}
+
+/// Refuses a restart that waits for the prompts its conversation scheduled
+/// to run later, when the records of the account it runs on name any still
+/// pending: Claude Code brings them back as it resumes the conversation, and
+/// its Host reports plain waiting until a turn ends. The refusal names those
+/// prompts as the source's only work, from that same read, earlier processes'
+/// too. Records that can't be read hold nothing, as for an idle hibernation.
+pub(super) async fn refuse_pending_scheduled_prompts(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
+) -> Result<(), crate::BackendDispatchError> {
+    let Some(conversation) = conversation.map(str::to_owned) else {
+        return Ok(());
+    };
+    let mut scheduled = read_records(state, source, move |projects| {
+        pending_prompts_in_projects(projects, &conversation, None)
+    })
+    .await
+    .unwrap_or_default();
+    // Only what `pending_scheduled_prompts` names holds it, as for a Chat's
+    // idle hibernation.
+    scheduled.retain(|prompt| {
+        AgentRuntimeScheduledPromptV1::new(
+            prompt.id.clone(),
+            prompt.schedule.clone(),
+            prompt.recurring,
+        )
+        .is_ok()
+    });
+    if scheduled.is_empty() {
+        return Ok(());
+    }
+    scheduled.truncate(MAX_REFUSAL_BACKGROUND_ITEMS);
+    Err(source_busy(
+        AgentBusyReason::BackgroundWork,
+        Some(&SourceBackgroundWork {
+            running: BackgroundWorkList::default(),
+            scheduled,
+            scheduled_only: Some(true),
+        }),
+    ))
 }
 
 /// The one prompt a restarted Terminal conversation starts with when its
@@ -254,17 +299,26 @@ async fn read_records<T: Send + 'static>(
 }
 
 /// The pending scheduled prompts the records of one Claude conversation name.
+fn pending_prompts_in_projects(
+    projects: &Path,
+    conversation_id: &str,
+    since_unix_ms: Option<u64>,
+) -> Option<Vec<ScheduledPrompt>> {
+    if !safe_id(conversation_id) {
+        return None;
+    }
+    let (_, file) = find_claude_conversation(projects, conversation_id)?;
+    Some(read_claude_scheduled_prompts(&file, since_unix_ms))
+}
+
+/// Those prompts as the journal records them.
 fn scheduled_prompts_in_projects(
     projects: &Path,
     conversation_id: &str,
     since_unix_ms: Option<u64>,
 ) -> Option<Vec<AgentRuntimeScheduledPromptV1>> {
-    if !safe_id(conversation_id) {
-        return None;
-    }
-    let (_, file) = find_claude_conversation(projects, conversation_id)?;
     Some(
-        read_claude_scheduled_prompts(&file, since_unix_ms)
+        pending_prompts_in_projects(projects, conversation_id, since_unix_ms)?
             .into_iter()
             .filter_map(|prompt| {
                 AgentRuntimeScheduledPromptV1::new(prompt.id, prompt.schedule, prompt.recurring)

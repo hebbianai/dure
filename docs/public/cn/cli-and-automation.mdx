@@ -36,9 +36,13 @@ dure schedule --help
 智能体在自己的 Dure 终端面板中运行 `dure run` 时，新的 Run 会把该智能体记录为父级。之后调用方可以一次等待它的所有子级，而不必逐个轮询：
 
 ```sh
+dure wait --children next --json                # 等待新结果
+dure wait --children next --after CURSOR --json
+dure wait --children any --json                 # 任一子级就绪即可
 dure wait --children all --timeout 900 --json   # 所有子级都已就绪
-dure wait --children any --json                 # 第一个子级就绪
 ```
+
+循环等待时请使用 `next`。首次调用会等待第一次观察后出现的新结果。之后请将 `CURSOR` 替换为上次结果中的 `observation.cursor`，以免漏掉两次调用之间的结果。较大的历史记录使用本地缓存，请在同一个 Dure 主目录中继续。只需等待一次时可使用 `any`。如果已有子级就绪，它会立即返回。
 
 子级在完成一个回合并空闲、需要输入或批准、已退出或启动失败时视为就绪。JSON 会列出每个子级及其状态；退出码 1 表示某个已就绪的子级需要处理。`dure runs show <agent>` 显示 Run 的父级。使用 `--no-parent` 启动不关联的 Run，或用 `--parent <agent>` 将 Run 关联到同一后端上的另一个智能体。聊天运行时上的子级通过其对话跟踪。要等待某个智能体完成下一个回合，无论它在哪种运行时上，运行 `dure wait <agent-id>`。
 

@@ -156,6 +156,19 @@ summary says that the failure comes from `main`.
 [The same audit](../../.github/workflows/dependency-advisories-of-main.yml) runs on
 `main` every night and opens an issue while it fails.
 
+## Store steps
+
+The `Store steps` check compares each store's list of steps
+(`store-steps.sql`, see [store changes](../../CONTRIBUTING.md#store-changes))
+with the list on the commit the plan compared against: on a pull request the
+`main` it merges into, in the merge queue the entry ahead of it. It refuses a
+change to a step that is on that commit and a new step that is not numbered
+next, and its log names the next free number. Of two queued changes that took
+one number, Git can't merge the second, since both end the list; the check
+names the number when that pull request runs again on main. Its summary says
+for each new step whether it is `additive` or `needs the lead`, and why; that
+verdict never fails the check.
+
 ## The line for hosted macOS runners
 
 Hosted macOS runners are the account's scarcest runners, and main and release

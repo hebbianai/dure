@@ -2405,6 +2405,35 @@ mod tests {
         assert!(decode(value).source_guard().is_err());
     }
 
+    /// The fields the app sends a remote rehost, which the app's own test
+    /// checks against the same file. Any other field is refused, so a field
+    /// the app adds alone fails every rehost.
+    #[test]
+    fn remote_managed_rehost_accepts_the_shared_request_and_refuses_other_fields() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../testdata/remote-hmux-managed-rehost-command-v1.json"
+        ))
+        .unwrap();
+        let request =
+            serde_json::from_value::<RemoteHmuxManagedRehostCommand>(vector.clone()).unwrap();
+        assert_eq!(request.expected_target_build_id.as_deref(), Some("build-1"));
+        assert_eq!(request.launch_features.len(), 1);
+        assert!(request.source_guard().unwrap().is_some());
+        for nested in [false, true] {
+            let mut extra = vector.clone();
+            let object = if nested { &mut extra["target"] } else { &mut extra };
+            object
+                .as_object_mut()
+                .unwrap()
+                .insert("sourceOwnerId".into(), serde_json::json!("owner-1"));
+            let error = serde_json::from_value::<RemoteHmuxManagedRehostCommand>(extra)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(error.contains("unknown field `sourceOwnerId`"), "{error}");
+        }
+    }
+
     #[test]
     fn explicit_remote_managed_create_keeps_the_exact_conversation_seed() {
         let mut value = managed_create_json();
