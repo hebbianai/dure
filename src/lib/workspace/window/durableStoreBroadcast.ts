@@ -1,3 +1,4 @@
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { durableWriteNumbers } from "@/lib/persistence/durableWriteNumbers";
 import {
@@ -67,6 +68,7 @@ export function subscribeDurableStoreChanged(
 				(!includeCurrentWindow && payload.source === self)
 			)
 				return;
+			pageWork.counts["event.storeDelivery"]++;
 			// The notice can come before this window sees the write itself.
 			if (payload.source !== self) durableWriteNumbers.hear(store);
 			onChanged();
