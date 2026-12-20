@@ -59,9 +59,9 @@ Rename gives the Agent a name in plain words, such as "Phone messages": any lang
 spaces allowed, 1 to 60 characters. Its backend keeps it, and list and show print it
 (givenName in --json). Its worktree, branch, ID and the handle its Run started with
 (name) stay as they were and still select it. Only a person changes a name a person
-gave; from an agent's own shell the rename is that agent's. A server can't tell an
-agent's shell here from a person's, so there a rename counts as a person's. Until the
-app reads names from the backend, it goes on showing its own name for the agent.
+gave; from an agent's own shell, here or for a server's agent, the rename is that
+agent's. Until the app reads names from the backend, it goes on showing its own name
+for the agent.
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 List and show add the pull requests the backend observed on each Run's own branch
@@ -281,7 +281,7 @@ const validWaitSeconds = (value) => /^[1-9][0-9]{0,4}$/.test(value) && Number(va
 export async function collectRunsCommand({
   opts, resolveBackend, resolveAppBackend, resolveTarget, descriptor, command,
   requestBackend = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
-  presentRuntime = presentAgentRuntime, register, loadRegistry = () => ({ state: "absent", agents: [] }),
+  presentRuntime = presentAgentRuntime, register, loadRegistry = () => ({ state: "absent", agents: [] }), callerBackend,
   currentDirectory = process.cwd, signal, environment = process.env, now, pause,
   errorOutput = (text) => process.stderr.write(`${text}\n`),
 }) {
@@ -365,7 +365,7 @@ export async function collectRunsCommand({
     if (action === "rename") {
       const called = runReference({ ...base, ...owner() }).name;
       const renamed = await requestAgentRename({ backend, requestBackend, agentId: selected.agentId,
-        name: opts.rest[2], called, environment });
+        name: opts.rest[2], called, environment, loadRegistry, callerBackend });
       return renamed.error ? failure(renamed.error, owner()) : { ...base, ok: true,
         ...owner({ ...selected, givenName: renamed.name }), name: renamed.name, changed: renamed.changed, called };
     }

@@ -24,6 +24,10 @@ struct SetBodyV1 {
     /// The agent that asks, as its environment claims it. None for a person.
     #[serde(default)]
     caller: Option<CallerAgentClaimV1>,
+    /// Who asks, as a client says it where this backend can't look its
+    /// claim up: an agent on another computer. Nothing said is a person.
+    #[serde(default)]
+    by: Option<AgentNamedByV1>,
 }
 
 /// Renames the Agent, and answers with its name as kept.
@@ -41,9 +45,15 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
     let name = AgentNameInputV1::new(&body.name)
         .map_err(|_| BackendDispatchError::terminal("agent_name_invalid"))?;
     // A Session no Agent is bound to is a person in a Dure terminal pane.
-    let by = match &body.caller {
-        Some(caller) if caller.agent(state).await.is_some() => AgentNamedByV1::Agent,
-        _ => AgentNamedByV1::Person,
+    let by_agent = body.by == Some(AgentNamedByV1::Agent)
+        || match &body.caller {
+            Some(caller) => caller.agent(state).await.is_some(),
+            None => false,
+        };
+    let by = if by_agent {
+        AgentNamedByV1::Agent
+    } else {
+        AgentNamedByV1::Person
     };
     match state.store.rename_agent(&body.agent_id, &name, by).await {
         Ok(AgentRenameV1::Renamed { changed }) => {

@@ -2,6 +2,7 @@
 // backend that runs it (agent_name.v1). Its Runs list it as `givenName`.
 import { randomUUID } from "node:crypto";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
+import { callerAgent } from "./caller-agent.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { localBackend } from "./run-parent.mjs";
 
@@ -14,19 +15,31 @@ const RENAME_REFUSALS = Object.freeze({
     "Nothing was changed.",
 });
 
-/** Renames the Agent `agentId`: as the agent whose shell this is (callerClaim),
- * else as a person. That shell's Session or Agent is this computer's, so a
- * server hears no claim, as for `dure runs parent`. `called` words a refusal. */
+/** Whether an agent of this computer asks a server, which can't look up its
+ * claim: a Chat agent's tool shell, or a Session callerAgent finds an Agent
+ * in or can't say about. */
+async function agentAsks({ environment, loadRegistry, callerBackend, requestBackend }) {
+  const claim = callerClaim(environment);
+  if (!claim || claim.agentId) return Boolean(claim);
+  const caller = await callerAgent({ loadRegistry, environment, callerBackend, requestBackend });
+  return caller.agents.length > 0 || caller.unread !== undefined;
+}
+
+/** Renames the Agent `agentId`: as the agent whose shell this is, else as a
+ * person. The local backend looks the shell's claim up (callerClaim); a
+ * server, which can't, is told `by: "agent"`. `called` words a refusal. */
 export async function requestAgentRename({ backend, requestBackend, agentId, name, called,
-  environment = process.env }) {
+  environment = process.env, loadRegistry, callerBackend }) {
   const unsupported = backendCapabilityUnsupported(backend, "agent_name.v1", "keep agent names");
   if (unsupported) return { error: unsupported };
-  const caller = localBackend(backend) ? callerClaim(environment) : undefined;
+  const local = localBackend(backend);
+  const caller = local ? callerClaim(environment) : undefined;
+  const byAgent = !local && await agentAsks({ environment, loadRegistry, callerBackend, requestBackend });
   let response;
   try {
     response = await requestBackend(backend.profile, {
       requestId: randomUUID(), operation: "agent_name.set", requiredCapabilities: ["agent_name.v1"],
-      body: { schemaVersion: 1, agentId, name, ...(caller ? { caller } : {}) },
+      body: { schemaVersion: 1, agentId, name, ...(caller ? { caller } : {}), ...(byAgent ? { by: "agent" } : {}) },
     }, backend.transportOptions);
   } catch (error) {
     const refusal = RENAME_REFUSALS[error?.details?.code];

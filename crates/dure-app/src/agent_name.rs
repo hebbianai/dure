@@ -1,6 +1,8 @@
 //! An Agent's name in plain words (#1978), kept by the backend that runs it,
 //! so every client reads the same one.
 
+use serde::Deserialize;
+
 use crate::DomainStoreErrorV1;
 use crate::client_outbox::breaks_quoting;
 
@@ -9,7 +11,8 @@ pub const MAX_AGENT_NAME_CHARS: usize = 60;
 
 /// Who gave an Agent its name. A person's name is changed only by a person,
 /// so an agent cannot undo a person's choice by mistake.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum AgentNamedByV1 {
     Person,
     Agent,

@@ -117,6 +117,43 @@ async fn a_session_no_agent_is_bound_to_renames_as_a_person() {
     );
 }
 
+/// An agent on another computer can't be looked up here, so its client
+/// says who asks. Nothing said is a person.
+#[tokio::test]
+async fn a_client_says_an_agent_of_another_computer_asks() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    for agent in ["agent-a", "agent-b"] {
+        known_agent(&state, agent, "project-one").await;
+    }
+    let by_agent = |agent: &str, name: &str| json!({ "schemaVersion": 1, "agentId": agent, "name": name, "by": "agent" });
+    request(
+        &state,
+        "agent_name.set",
+        by_agent("agent-a", "Phone messages"),
+    )
+    .await
+    .unwrap();
+    rename(&state, "agent-a", "Release notes", agent_caller("agent-b"))
+        .await
+        .unwrap();
+    assert_eq!(
+        given(&state, "agent-a").await.as_deref(),
+        Some("Release notes"),
+        "an agent's name, which another agent may change"
+    );
+
+    rename(&state, "agent-b", "Docs", None).await.unwrap();
+    assert_eq!(
+        refused(request(&state, "agent_name.set", by_agent("agent-b", "Mine")).await),
+        "agent_name_named_by_person"
+    );
+    let body = json!({ "schemaVersion": 1, "agentId": "agent-b", "name": "Mine", "by": "robot" });
+    assert_eq!(
+        refused(request(&state, "agent_name.set", body).await),
+        "agent_name_request_invalid"
+    );
+}
+
 #[tokio::test]
 async fn a_rename_that_cannot_be_kept_is_refused() {
     let (_root, state, _, _) = fixture(Vec::new()).await;

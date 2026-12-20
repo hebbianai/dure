@@ -7,6 +7,9 @@ const capable = (capabilities, transport = { kind: "local" }) => ({
   profile: { id: "local", transport, expected: { capabilities } },
 });
 
+/** A Dure terminal pane a person types in. */
+const PANE = { HMUX_SESSION_ID: "session-pane", HMUX_WORKSPACE_ID: "workspace-pane" };
+
 /** A Run record as agent_spawn.list lists it, started under `handle`. */
 function runEntry(handle, agentId) {
   const receipt = succeededNativeReceipt();
@@ -47,11 +50,13 @@ function namesBackend(runs, { refuse } = {}) {
   return { requestBackend };
 }
 
-function fixture({ capabilities = ["agent_name.v1"], transport, refuse, environment = {}, runs } = {}) {
+function fixture({ capabilities = ["agent_name.v1"], transport, refuse, environment = {}, runs,
+  registry = { state: "absent", agents: [] } } = {}) {
   const backend = namesBackend(runs ?? [runEntry("codex-1", "agent-one"), runEntry("codex-2", "agent-two")],
     { refuse });
   const run = (args) => collectRunsCommand({ opts: parseRunsOptions(args), environment,
-    resolveBackend: async () => capable(capabilities, transport), requestBackend: backend.requestBackend });
+    resolveBackend: async () => capable(capabilities, transport), requestBackend: backend.requestBackend,
+    loadRegistry: () => registry, callerBackend: async () => null });
   const sent = () => backend.requestBackend.mock.calls.map(([, request]) => request)
     .filter((request) => request.operation === "agent_name.set");
   return { ...backend, run, sent };
@@ -81,15 +86,33 @@ describe("dure runs rename", () => {
     expect(formatRunsCommand(again)).toBe("서버 메시지: already its name.\nID: agent-one");
   });
 
-  it("renames as the agent inside an agent's own shell, which a server doesn't know", async () => {
-    const environment = { DURE_AGENT_ID: "agent-one" };
-    const f = fixture({ environment });
-    expect(await f.run(["rename", "codex-1", "Phone messages"])).toMatchObject({ ok: true });
-    expect(f.sent()[0].body).toEqual({ schemaVersion: 1, agentId: "agent-one", name: "Phone messages",
-      caller: { agentId: "agent-one" } });
-    const server = fixture({ environment, transport: { kind: "ssh" } });
-    await server.run(["rename", "codex-1", "Phone messages"]);
-    expect(server.sent()[0].body).toEqual({ schemaVersion: 1, agentId: "agent-one", name: "Phone messages" });
+  it("lets this computer's backend look up who asks, a plain terminal pane too", async () => {
+    for (const [environment, caller] of [
+      [{ DURE_AGENT_ID: "agent-one" }, { agentId: "agent-one" }],
+      [PANE, { session: { sessionId: "session-pane", workspaceId: "workspace-pane" } }],
+    ]) {
+      const f = fixture({ environment });
+      expect(await f.run(["rename", "codex-1", "Phone messages"])).toMatchObject({ ok: true });
+      expect(f.sent()[0].body).toEqual({ schemaVersion: 1, agentId: "agent-one", name: "Phone messages", caller });
+    }
+  });
+
+  it("tells a server, which can't look up who asks, when an agent of this computer does", async () => {
+    const registry = { state: "available",
+      agents: [{ id: "agent-lead", name: "lead", provider: "codex", sessionId: "session-lead" }] };
+    const asks = async (environment) => {
+      const server = fixture({ environment, registry, transport: { kind: "ssh" } });
+      expect(await server.run(["rename", "codex-1", "Phone messages"])).toMatchObject({ ok: true });
+      return server.sent()[0].body;
+    };
+    const named = { schemaVersion: 1, agentId: "agent-one", name: "Phone messages" };
+    // A Chat agent's tool shell, and a terminal agent's Session.
+    for (const environment of [{ DURE_AGENT_ID: "agent-lead" },
+      { HMUX_SESSION_ID: "session-lead", HMUX_WORKSPACE_ID: "workspace-lead" }]) {
+      expect(await asks(environment)).toEqual({ ...named, by: "agent" });
+    }
+    // A person: in a terminal of their own, or in a pane no agent runs in.
+    for (const environment of [{}, PANE]) expect(await asks(environment)).toEqual(named);
   });
 
   it.each([
