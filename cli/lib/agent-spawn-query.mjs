@@ -2,7 +2,7 @@ import { isProviderModelSelection, isProviderEffortSelection } from "./contracts
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
@@ -20,7 +20,7 @@ import {
 
 const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
 const DEFAULT_AGENT_SPAWN_DEADLINE_MS = 2_500;
-export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = 185_000;
+export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = BACKEND_WORKFLOW_DEADLINE_MS;
 // Preview and status are reads; apply provisions a worktree and launches a
 // provider, and its default must sit under its own cap (e4174111b raised the
 // default above the single 60s cap, refusing every apply before transport).
