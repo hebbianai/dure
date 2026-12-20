@@ -106,8 +106,10 @@ impl Origin {
     }
 }
 
-/// Where an agent is between turns and requests.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Where an agent is between turns and requests. A home's store keeps it as
+/// this JSON.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum Turn {
     /// No turn runs. What the agent does now, and the next turn nothing
     /// attributes, count under the origin it last worked under. A started
@@ -143,8 +145,11 @@ pub enum TurnCause {
     Unattributed,
 }
 
-/// Something that waits for an agent's turn to end.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Something that waits for an agent's turn to end. A home's store keeps it
+/// as this JSON: what is held is the home's own copy, since the host keeps
+/// none once it is told.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "held", rename_all = "snake_case")]
 pub enum Held {
     /// A delivery from a host.
     Team(Deliver),
@@ -292,4 +297,9 @@ pub trait HomeFacts {
 
     /// Whether it waited and was let go unread ([`HomeChange::Drop`]).
     fn dropped(&self, item: &InboxRef) -> bool;
+
+    /// Whether the host took back a delivery that waits here: its message
+    /// was deleted or swept since it was sent. It is let go unread, as its
+    /// text is no longer anyone's to read.
+    fn withdrawn(&self, deliver: &Deliver) -> bool;
 }

@@ -65,11 +65,10 @@ pub(crate) fn write(connection: &Connection, change: &Change) -> Result<(), Stor
 
 pub(crate) fn agent_principal(
     connection: &Connection,
-    owner: &PrincipalId,
     home: &HomeId,
     agent: &AgentRef,
 ) -> Found<Option<PrincipalId>> {
-    let values = [home.as_str(), agent.as_str(), owner.as_str()];
+    let values = [home.as_str(), agent.as_str()];
     sql::AGENT_PRINCIPAL.one(connection, values, id)
 }
 

@@ -19,6 +19,7 @@ import {
 	useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
+import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { type AppState, useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -151,7 +152,10 @@ export function mergeRecoveryWaits(
 		if (wait && hold) held[agentId] = hold.held;
 		// A backend that predates `kept` keeps only the Agents it pinned.
 		const keeps = report.lists.kept ?? report.lists.pinned;
-		if (keeps) kept[agentId] = keeps.includes(agentId);
+		// Nothing to keep an Agent from where recovery never moves it.
+		const agent = state.agents.find(({ id }) => id === agentId);
+		if (keeps && agent && recoveryMovesAccounts(agent.provider))
+			kept[agentId] = keeps.includes(agentId);
 		const move = report.lists.signedOutSwitches.find(
 			(entry) => entry.agentId === agentId,
 		);

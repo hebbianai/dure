@@ -1,5 +1,4 @@
-import { parseManagedRunProjectionInput } from "@/lib/cli/managedRunPresentationModel";
-import { presentManagedRunProjectionInBackground } from "@/lib/cli/managedRunBackgroundPresentation";
+import { dispatchCliBackgroundRun } from "@/lib/cli/cliBackgroundRun";
 import { resolveCliRunAccount } from "@/lib/cli/cliRunAccount";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { addAgent } from "@/lib/agents/agentRegistration";
@@ -171,17 +170,12 @@ export async function startCliServer(
         isMainWindow: () => getCurrentWebviewWindow().label === "main",
         flush: () => durableAppStorage.flush(),
       })) return;
-      if (action === "agent.run-background") {
-        if (getCurrentWebviewWindow().label !== "main" || !(await claimCliRequest(reqId))) return;
-        try {
-          const agent = await presentManagedRunProjectionInBackground(parseManagedRunProjectionInput(params));
-          await durableAppStorage.flush();
-          await completeCliRequest(reqId, {ok: true, agent: {agentId: agent.id, sessionId: agent.sessionId}}, action);
-        } catch (error) {
-          await completeCliRequest(reqId, {ok: false, error: {code: "run_background_registration_failed", message: error instanceof Error ? error.message : String(error)}}, action);
-        }
-        return;
-      }
+      if (await dispatchCliBackgroundRun(e.payload, {
+        claim: claimCliRequest,
+        complete: completeCliRequest,
+        isMainWindow: () => getCurrentWebviewWindow().label === "main",
+        flush: () => durableAppStorage.flush(),
+      })) return;
       if (action === "agent.launch-account") {
         if (!(await claimCliRequest(reqId))) return;
         try {

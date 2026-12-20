@@ -6,7 +6,7 @@ import {
 	type RecoverySettingsSnapshot,
 } from "@/lib/ipc/dureAccountRecovery";
 import { listDureBackendProfiles } from "@/lib/ipc/dureBackendProfiles";
-import { renameDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCredentialProfile";
+import { renameDureProviderCredentialProfile } from "@/lib/ipc/dureAccountNames";
 import { appHomeInfo } from "@/lib/ipc/hmux";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
@@ -18,7 +18,6 @@ import type { Provider } from "@/types";
  * stays the account's in the app alone until it is renamed. An account
  * renamed while the registry was read (`namesAtRead`) keeps its new name. */
 function syncAccountNames(
-	profileId: string,
 	provider: Provider,
 	snapshot: RecoverySettingsSnapshot,
 	namesAtRead: ReadonlyMap<string, string>,
@@ -35,10 +34,11 @@ function syncAccountNames(
 		if (namesAtRead.get(id) !== name) adopt.delete(id);
 	if (adopt.size) useStore.getState().nameAccounts(adopt);
 	for (const { account, referenceId } of handOver)
-		void renameDureProviderCredentialProfile(
-			{ providerId: provider, referenceId, name: account.name },
-			{ profileId },
-		).catch(() => {});
+		void renameDureProviderCredentialProfile({
+			providerId: provider,
+			referenceId,
+			name: account.name,
+		}).catch(() => {});
 }
 
 /**
@@ -85,7 +85,7 @@ export async function syncRegisteredAccounts(): Promise<
 			names: snapshot.names,
 			accountsRoot,
 		});
-		syncAccountNames(local.id, providers[index], snapshot, namesAtRead);
+		syncAccountNames(providers[index], snapshot, namesAtRead);
 	});
 	return snapshots;
 }

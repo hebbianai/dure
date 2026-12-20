@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+	AccountSwitchFailure,
+	sharingNotAgreed,
+} from "@/lib/agents/accountSwitchFailure";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
@@ -426,5 +430,40 @@ describe("createHubSessionAccountAnswerer", () => {
 			outcome: "refused",
 			code: "failed",
 		});
+	});
+
+	it("sends the person to the computer for an agreement the sheet can't take", async () => {
+		const refusing = async (error: Error) => {
+			const { answer, replies } = harness({
+				switchAccount: async () => {
+					throw error;
+				},
+			});
+			await answer(press("acct-spare"));
+			return replies[0];
+		};
+		expect(await refusing(sharingNotAgreed())).toMatchObject({
+			outcome: "refused",
+			detail: t("sessions.hubAccountSwitch.needsComputer"),
+		});
+		// Whatever went wrong, the phone says it as the desktop does: also that
+		// the agent has stopped.
+		for (const sentence of [
+			t("agents.accountSwitch.unchanged", {
+				reason: t("agents.accountSharing.failed.inUse"),
+			}),
+			t("agents.accountSwitch.stopped", {
+				reason: t("agents.accountSharing.failed.inUse"),
+			}),
+		]) {
+			expect(
+				await refusing(
+					new AccountSwitchFailure("agent_runtime_repair_required", sentence),
+				),
+			).toMatchObject({
+				outcome: "refused",
+				detail: t("sessions.hubAccountSwitch.failed", { error: sentence }),
+			});
+		}
 	});
 });

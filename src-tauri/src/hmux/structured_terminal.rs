@@ -1655,6 +1655,7 @@ mod tests {
             held_prompts: Some(hmux_host::local_protocol::HeldAgentPromptsProjection {
                 count: 6,
                 since_unix_ms: 1_700_000_000_000,
+                opened_by_enter: false,
                 draft: Some(hmux_host::local_protocol::HeldDraftProjection {
                     revision: 9,
                     preview: "fix the flaky test".into(),

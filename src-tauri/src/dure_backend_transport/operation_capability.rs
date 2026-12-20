@@ -40,6 +40,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
     },
+    // A restart once the stop is recorded, the one request "Update agents"
+    // sends per agent (#2694); an older backend would only stop the agent.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("wakeAfterStop").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.v1",
+    },
     // A backend that reads a gap's history also reads older history.
     BodyCapability {
         operations: &["agent_conversation.read_provider_history"],
@@ -317,6 +324,8 @@ mod tests {
                 "client_link.relay.put",
                 "client_link.relay.remove",
                 "client_link.runs",
+                "provider_credential_profile.clear_name",
+                "provider_credential_profile.rename",
                 "provider_credential_profile.servers.copy",
                 "provider_credential_profile.servers.list",
             ]
@@ -333,6 +342,8 @@ mod tests {
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",
+            "provider_credential_profile.clear_name.v1",
+            "provider_credential_profile.rename.v1",
             "provider_credential_profile.servers.v1",
         ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
@@ -532,6 +543,25 @@ mod tests {
                 &serde_json::json!({"runTemplate": {"worktree": {"kind": "dedicated"}}})
             ),
             Some("schedule.put")
+        );
+    }
+
+    #[test]
+    fn a_restart_after_the_stop_needs_the_backend_that_restarts() {
+        use super::operation_body_capability;
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({"agentId": "a", "wakeAfterStop": true})
+            ),
+            Some("agent_runtime.hibernate.wake_after_stop.v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({"agentId": "a"})
+            ),
+            Some("agent_runtime.hibernate")
         );
     }
 

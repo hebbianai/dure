@@ -58,6 +58,7 @@ function snapshot(
 		policy: null,
 		profiles: [],
 		agentRan: null,
+		ownConversations: null,
 		logins: null,
 		routeAuthority: testDureBackendRouteAuthority(
 			backend,

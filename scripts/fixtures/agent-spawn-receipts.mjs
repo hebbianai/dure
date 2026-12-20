@@ -209,6 +209,26 @@ export function succeededStructuredReceipt(spawnIntent = request()) {
   return value;
 }
 
+/** A chat Run whose provider had no usable login at launch. */
+export function loginRefusedStructuredReceipt(
+  spawnIntent = request(),
+  executionProfile = { kind: "provider_default" },
+) {
+  const value = succeededStructuredReceipt(spawnIntent);
+  const [worktreeStage, launchStage] = value.completed;
+  value.plan.request.executionProfile = executionProfile;
+  value.completed = [worktreeStage];
+  value.state = "retry_required";
+  value.recovery = {
+    kind: "retry_required",
+    stage: "structured_launch",
+    failed_attempt: 1,
+    error_code: "codex_app_server_credential_unavailable",
+    inputs: { ...launchStage.inputs, execution_profile: executionProfile },
+  };
+  return value;
+}
+
 export function succeededNativeReceipt({
   sessionId,
   launchIdempotencyKey,

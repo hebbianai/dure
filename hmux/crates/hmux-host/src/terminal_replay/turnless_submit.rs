@@ -43,13 +43,12 @@
 //! events (`provider_reports_ordered_events`), a turn the key began is
 //! reported within `REPORT_DELAY` of the program reporting it left the
 //! dialog, as it reads the key then, so an answer that none followed by then
-//! began none. So did an Enter after it that the program read in a dialog it
-//! still reported open, whatever the Host took that Enter for: after an
-//! answer, an arrow may have recalled a prompt had the dialog closed already,
-//! so the Host takes arrow and Enter for a prompt, though they answered the
-//! next dialog a program shows under the same name, with nothing reported in
-//! between (#2705). A prompt typed at the program's prompt since waits for
-//! its own report.
+//! began none. So did an arrow and Enter after it that the program read in a
+//! dialog it still reported open (`SubmittedInput::UncountedInDialog`): had
+//! the dialog closed already, the arrow may have recalled a prompt, but they
+//! answered the next dialog a program shows under the same name, with
+//! nothing reported in between (#2705). Text the Host counted, and a prompt
+//! typed at the program's prompt since, wait for their own report.
 //!
 //! Once the provider's turn ended beside background work it left, the
 //! program says it works, for that work, until it ends: no busy report tells
@@ -99,13 +98,8 @@ pub(super) enum Standing {
     /// it may never have read (`brief_submit`).
     BeforeItsPrompt(UnreadBrief),
     /// It reported a dialog open, which the Enter answered, and since when
-    /// it reports it left the dialog of the last Enter pressed into one, if
-    /// it does. Whether an Enter since arrived with no dialog reported open:
-    /// a prompt at the program's prompt.
-    InDialog {
-        left_at: Option<Instant>,
-        prompt_since: bool,
-    },
+    /// it reports it left that dialog, if it does.
+    InDialog { left_at: Option<Instant> },
     /// It worked for the background work the provider's turn left, beside
     /// the prompt (`rests_beside_its_work`). The prompt it was pressed at as
     /// in `Rested`, and the sequence of the provider's last report then: one
@@ -158,9 +152,8 @@ impl TerminalReplay {
         write: Option<SubmitWrite>,
         now: Instant,
     ) {
-        let in_dialog = self.program_reports_blocked();
-        let answers_dialog = submitted == SubmittedInput::DialogAnswer
-            && in_dialog
+        let answers_dialog = submitted != SubmittedInput::Prompt
+            && self.program_reports_blocked()
             && self.provider_reports_ordered_events();
         if self
             .pending_controller_input
@@ -179,19 +172,9 @@ impl TerminalReplay {
                     ..
                 }) => *shared = shared.take().or(pressed_at),
                 Some(SubmitNote {
-                    standing:
-                        Standing::InDialog {
-                            left_at,
-                            prompt_since,
-                        },
+                    standing: Standing::InDialog { left_at },
                     ..
-                }) => {
-                    if in_dialog {
-                        *left_at = None;
-                    } else {
-                        *prompt_since = true;
-                    }
-                }
+                }) if answers_dialog => *left_at = None,
                 None if write == Some(SubmitWrite::BriefResubmit) => {
                     self.submit_note = Some(SubmitNote {
                         busy_reports: self.program_status.busy_reports(),
@@ -213,10 +196,7 @@ impl TerminalReplay {
                 brief_at: brief.then_some(now),
             })
         } else if answers_dialog {
-            Some(Standing::InDialog {
-                left_at: None,
-                prompt_since: false,
-            })
+            Some(Standing::InDialog { left_at: None })
         } else if brief {
             Some(Standing::BeforeItsPrompt(UnreadBrief::noted(now)))
         } else if self.rests_beside_its_work() {
@@ -241,11 +221,9 @@ impl TerminalReplay {
     /// began.
     pub(super) fn answered_dialog_left(&mut self, now: Instant) {
         if let Some(SubmitNote {
-            standing:
-                Standing::InDialog {
-                    left_at: left @ None,
-                    ..
-                },
+            standing: Standing::InDialog {
+                left_at: left @ None,
+            },
             ..
         }) = &mut self.submit_note
         {
@@ -259,16 +237,14 @@ impl TerminalReplay {
     /// reported.
     pub(super) fn settle_turnless_submit(&mut self, now: Instant) {
         if let Some(SubmitNote {
-            standing:
-                Standing::InDialog {
-                    left_at: Some(left_at),
-                    prompt_since,
-                },
+            standing: Standing::InDialog {
+                left_at: Some(left_at),
+            },
             ..
         }) = &self.submit_note
         {
-            let (left_at, prompt_since) = (*left_at, *prompt_since);
-            self.settle_dialog_answer(left_at, prompt_since, now);
+            let left_at = *left_at;
+            self.settle_dialog_answer(left_at, now);
         } else {
             self.settle_submit_at_prompt(now);
         }
@@ -276,16 +252,11 @@ impl TerminalReplay {
 
     /// Ends the wait of an answer whose dialog the program left at `left_at`
     /// once no turn was reported for `REPORT_DELAY`, whatever was typed
-    /// since: text typed after it keeps its own hold. Every Enter pressed
-    /// into the dialog began no turn then; a prompt submitted at the
-    /// program's prompt since waits for its own report.
-    fn settle_dialog_answer(&mut self, left_at: Instant, prompt_since: bool, now: Instant) {
+    /// since: text typed after it keeps its own hold, and a prompt
+    /// submitted since waits for its own report.
+    fn settle_dialog_answer(&mut self, left_at: Instant, now: Instant) {
         if now.saturating_duration_since(left_at) >= REPORT_DELAY {
-            self.acknowledge_controller_submit(if prompt_since {
-                InputAcknowledgement::DialogClosed
-            } else {
-                InputAcknowledgement::NoTurnStarted
-            });
+            self.acknowledge_controller_submit(InputAcknowledgement::DialogClosed);
         }
     }
 

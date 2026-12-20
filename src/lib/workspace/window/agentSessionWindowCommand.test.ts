@@ -119,6 +119,57 @@ describe("large-view source command routing", () => {
 		stop();
 	});
 
+	it("carries the agreement to share to the window that owns the agent", async () => {
+		const backend = transport();
+		const execute = vi.fn(async () => ({
+			kind: "completed" as const,
+			conversationId: "conversation-1",
+		}));
+		const stop = subscribeAgentSessionWindowCommands(
+			execute,
+			backend,
+			() => 10,
+		);
+		await vi.waitFor(() =>
+			expect(backend.listenCommand).toHaveBeenCalledOnce(),
+		);
+
+		await expect(
+			requestAgentSessionCredentialCommand(
+				{
+					action: "switch",
+					agentId: "agent-1",
+					targetCredentialId: "account-2",
+					shareConversations: true,
+					sourceWindowLabel: "win-workspace-2",
+					sourcePaneOwnerId: "desktop-2:agent:agent-1",
+				},
+				backend,
+				() => 10,
+			),
+		).resolves.toEqual({
+			kind: "completed",
+			conversationId: "conversation-1",
+		});
+		expect(backend.emitCommand).toHaveBeenCalledWith(
+			"win-workspace-2",
+			expect.objectContaining({
+				action: "switch",
+				replyWindowLabel: "win-large-view",
+				sourcePaneOwnerId: "desktop-2:agent:agent-1",
+			}),
+		);
+		expect(execute).toHaveBeenCalledWith({
+			action: "switch",
+			agentId: "agent-1",
+			desktopId: "desktop-2",
+			panelId: "agent:agent-1",
+			targetCredentialId: "account-2",
+					shareConversations: true,
+		});
+		stop();
+	});
+
 	it("presents a fork in the exact desktop owned by the source pane", async () => {
 		const backend = transport();
 		const execute = vi.fn(async () => ({ kind: "presented" as const }));

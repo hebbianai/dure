@@ -202,20 +202,28 @@ impl TerminalReplay {
     /// for `TURNLESS_SUBMIT_SETTLE` saw it, the hold ends
     /// (`settle_person_enter`).
     pub(super) fn person_enter_sees_prompt(&self) -> bool {
-        let Some(enter) = &self.person_enter else {
-            return false;
-        };
+        self.person_enter_line_start().is_some()
+    }
+
+    /// Where the line starts at the prompt that shows again after the
+    /// person's Enter, empty or with what they typed there since.
+    fn person_enter_line_start(&self) -> Option<LineAnchor> {
+        let enter = self.person_enter.as_ref()?;
         let typed_since = self.has_unsubmitted_controller_draft();
-        self.cursor_row().is_ok_and(|row| {
-            self.line_view
-                .line_after_enter(&row, enter.pressed_at.as_ref())
-                .is_some_and(|line| typed_since || line.chars() == 0)
-        })
+        let row = self.cursor_row().ok()?;
+        self.line_view
+            .line_start_after_enter(&row, enter.pressed_at.as_ref())
+            .filter(|start| {
+                row.line_from(start)
+                    .is_some_and(|line| typed_since || line.chars() == 0)
+            })
     }
 
     /// Looks for the prompt after a person's Enter, once per periodic tick,
-    /// and ends the hold once it is back. Also notes that the program rests
-    /// now.
+    /// and ends the hold once it is back. What the keys since have typed is
+    /// read there from then on (`read_person_line`,
+    /// `end_counted_draft_gone_from_line`): one that chose something in a
+    /// panel left nothing. Also notes that the program rests now.
     pub(super) fn settle_person_enter(&mut self, now: Instant) {
         if self.person_enter.is_none() {
             return;
@@ -223,16 +231,20 @@ impl TerminalReplay {
         let rests = self
             .program_rests()
             .then(|| self.program_status.busy_reports());
-        let at_prompt = self.person_enter_sees_prompt();
+        let typed_since = self.has_unsubmitted_controller_draft();
+        let line_start = self.person_enter_line_start();
         let Some(enter) = &mut self.person_enter else {
             return;
         };
         enter.rested_after = enter.rested_after.or(rests);
         if enter
             .prompt_back
-            .seen_for(at_prompt, TURNLESS_SUBMIT_SETTLE, now)
+            .seen_for(line_start.is_some(), TURNLESS_SUBMIT_SETTLE, now)
         {
             self.person_enter = None;
+            if let Some(start) = line_start.filter(|_| typed_since) {
+                self.line_view.line_starts_at(start);
+            }
         }
     }
 }
