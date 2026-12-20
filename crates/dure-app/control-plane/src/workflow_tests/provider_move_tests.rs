@@ -368,8 +368,15 @@ async fn a_move_to_another_providers_login_keeps_the_organization_rule() {
         .await
         .unwrap_err();
         assert_eq!(
-            error.code, "agent_runtime_provider_move_other_organization",
+            error.code, "agent_runtime_transition_request_invalid",
             "{case}"
+        );
+        assert!(
+            error
+                .message
+                .starts_with("Work moves to another provider only between personal logins"),
+            "{case}: {}",
+            error.message
         );
         assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0, "{case}");
         assert!(fixture.codex.opens.lock().unwrap().is_empty(), "{case}");
@@ -400,7 +407,10 @@ async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
     .await
     .unwrap();
 
-    assert_eq!(receipt.provider_id.as_str(), "codex");
+    assert_eq!(
+        serde_json::to_value(&receipt).unwrap()["providerId"],
+        "codex"
+    );
     assert_eq!(selected_provider(state).await, "codex");
     let record = state.store.agent(&agent()).await.unwrap().unwrap();
     assert_eq!(record.provider_id.as_str(), "codex");

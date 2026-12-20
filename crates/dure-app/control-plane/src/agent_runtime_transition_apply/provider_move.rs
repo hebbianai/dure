@@ -12,6 +12,9 @@ use super::*;
 /// caller an agent names is a claim, and every process here runs as the
 /// same user. So the rule holds for every move asked of it, as it does for
 /// a move recovery makes by itself.
+///
+/// The refusals reuse the switch's codes (#2877); their messages say which
+/// rule refused.
 pub(super) async fn admit(
     state: &ServiceState,
     body: &AgentRuntimeTransitionApplyBodyV1,
@@ -30,13 +33,22 @@ pub(super) async fn admit(
         .structured_runtimes
         .resolve(target_provider)
         .is_some_and(|runtime| runtime.starts_moved_conversations());
-    if !immediate
-        || source.interaction_profile != chat
-        || body.target_interaction_profile != chat
-        || !target_runtime_moves
-    {
+    if !immediate || source.interaction_profile != chat || body.target_interaction_profile != chat {
         return Err(crate::BackendDispatchError::terminal(
-            "agent_runtime_provider_move_unsupported",
+            "agent_runtime_transition_request_invalid",
+        )
+        .with_message(
+            "Only a Chat agent moves to another provider's Chat, and only right away. \
+                     Nothing was stopped or changed.",
+        ));
+    }
+    if !target_runtime_moves {
+        return Err(crate::BackendDispatchError::terminal(
+            "agent_runtime_structured_profile_unavailable",
+        )
+        .with_message(
+            "That provider's Chat here can't take an agent from another provider yet. \
+                     Nothing was stopped or changed.",
         ));
     }
     let observed_at_ms = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
@@ -54,7 +66,12 @@ pub(super) async fn admit(
         .await;
     if !dure_app::organizations_share(source_organization.as_ref(), target_organization.as_ref()) {
         return Err(crate::BackendDispatchError::terminal(
-            "agent_runtime_provider_move_other_organization",
+            "agent_runtime_transition_request_invalid",
+        )
+        .with_message(
+            "Work moves to another provider only between personal logins: never from \
+                     a company login to a personal one or to another company, and providers \
+                     name a company differently. Nothing was stopped or changed.",
         ));
     }
     launch_selection(
@@ -65,15 +82,19 @@ pub(super) async fn admit(
         body.target_launch_selection.as_ref(),
     )
     .map_err(|code| {
-        if code == PERMISSION_UNAVAILABLE {
-            crate::BackendDispatchError::terminal(PERMISSION_UNAVAILABLE)
+        if code == PERMISSION_UNSUPPORTED {
+            crate::BackendDispatchError::terminal(PERMISSION_UNSUPPORTED).with_message(
+                "That provider has no permission mode as strict as the agent's. Nothing was \
+                 stopped or changed.",
+            )
         } else {
             code.into()
         }
     })
 }
 
-const PERMISSION_UNAVAILABLE: &str = "agent_runtime_provider_move_permission_unavailable";
+/// The provider's own refusal of a mode it doesn't have.
+const PERMISSION_UNSUPPORTED: &str = "permission_mode_unsupported";
 
 /// What the target runs: the model and effort asked for, or else the other
 /// provider's own; and the permission mode asked for, or else the source's,
@@ -115,11 +136,11 @@ fn launch_selection(
             }
             Ok(None) => return Err("agent_runtime_structured_profile_unavailable".to_owned()),
             // The next stricter mode may be one it has.
-            Err(error) if error.code.as_str() == "permission_mode_unsupported" => {}
+            Err(error) if error.code.as_str() == PERMISSION_UNSUPPORTED => {}
             Err(error) => return Err(error.code.as_str().to_owned()),
         }
     }
-    Err(PERMISSION_UNAVAILABLE.to_owned())
+    Err(PERMISSION_UNSUPPORTED.to_owned())
 }
 
 #[cfg(test)]
@@ -165,7 +186,7 @@ mod tests {
         }
         assert_eq!(
             pick(&chat, ProviderPermissionModeV1::Plan, None),
-            Err(PERMISSION_UNAVAILABLE.to_owned())
+            Err(PERMISSION_UNSUPPORTED.to_owned())
         );
         assert_eq!(
             pick(
