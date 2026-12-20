@@ -221,18 +221,15 @@ silicon Macs only, for one day.
 
 ## The label for urgent fixes
 
-The label `ci: urgent` is for a fix that a release waits for. **Only a
-maintainer sets it.** Write access is enough to set a label, so this is a
+The label `ci: urgent` marks a fix that a release or the team waits for. **Only
+a maintainer sets it.** Write access is enough to set a label, so this is a
 rule, not a permission: contributors and agents who work on a pull request ask
-for it and don't set it themselves. The public checks of a labelled pull request
-don't wait in the line and only let a release get the runners for its builds
-first. If they already stand in the line, they start again from the beginning.
-The label goes away when the pull request closes. In [a few
-cases](ci-switches.md#the-label-for-urgent-pull-requests), such
-as a fork or a conflict, a maintainer does both by hand.
+for it and don't set it themselves. The label changes nothing in CI by itself:
+the pull request's checks run, and wait for a [hosted macOS
+turn](#the-line-for-hosted-macos-runners), like those of any other.
 
-Put an urgent fix next in line in the merge queue, or any other pull request that
-can't wait:
+A maintainer puts an urgent fix next in line in the merge queue, or any other
+pull request that can't wait:
 
 ```sh
 node scripts/enqueue-pull-request.mjs <number> --next
