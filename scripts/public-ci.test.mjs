@@ -20,7 +20,7 @@ import { parse } from "yaml";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { REPLACED_ENTRY_STEP } from "./lib/main-merge-queue.mjs";
 import { MACOS_LABEL } from "./lib/pull-request-macos-checks.mjs";
-import { classifyChangedPaths, PUSH_GATE_SCOPES } from "./lib/push-gate-scope.mjs";
+import { classifyChangedPaths, onSensitiveGround, PUSH_GATE_SCOPES, SENSITIVE_GROUND } from "./lib/push-gate-scope.mjs";
 import {
   DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
   NODE_TEST_PATHS,
@@ -37,9 +37,12 @@ import {
   HOSTED_MACOS_JOBS,
   LINUX_LINTED_JOBS,
   PARTLY_MACOS_JOBS,
+  LONG_JOB_NAMES,
   planPublicCi,
+  pullRequestPasses,
   replacedEntry,
   RUST_JOB_SCOPES,
+  TRUSTED_RUN_HOURS,
 } from "./public-ci.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -183,7 +186,7 @@ describe("public CI main pushes", () => {
   it("gives the planner no actor identity, ref or credentials to exempt a push with", () => {
     const plan = workflow.jobs.plan.steps.find((step) => step.id === "plan");
     expect(Object.keys(plan.env).sort()).toEqual([
-      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA", "CI_MACOS_REQUEST", "CI_STALE_MAIN_CACHES", "CI_TIER",
+      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA", "CI_MACOS_REQUEST", "CI_PASSED_IN_PULL_REQUEST", "CI_STALE_MAIN_CACHES", "CI_TIER",
     ]);
     // Only after-merge.yml sets it. It selects what no change waited for.
     expect(plan.env.CI_TIER).toBe("${{ inputs.tier }}");
@@ -215,11 +218,13 @@ describe("public CI main pushes", () => {
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     // In the merge queue it reads whether GitHub still has the entry (#2866).
     const replaced = workflow.jobs.plan.steps.find((step) => step.name === "Stop if GitHub replaced this merge queue entry");
+    // And what its pull request's own run passed.
+    const passed = workflow.jobs.plan.steps.find((step) => step.id === "passed");
     // The only other step with the token cancels the run, in a job that checks nothing out.
     const [cancel] = workflow.jobs["stop-early"].steps;
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
-        if (![lookup, labels, cache, replaced, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
+        if (![lookup, labels, cache, replaced, passed, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
       }
     }
     expect(lookup["continue-on-error"]).toBeUndefined();
@@ -1007,6 +1012,79 @@ describe("public CI workflow wiring", () => {
     }
   });
 
+  it("gives the plan the long jobs that a merge queue entry's pull request passed in its own run", () => {
+    const steps = workflow.jobs.plan.steps;
+    const step = steps.find((candidate) => candidate.id === "passed");
+    expect(step.run).toBe("node scripts/public-ci.mjs pull-request-passes");
+    expect(step.if).toBe("github.event_name == 'merge_group'");
+    expect(step.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
+    const plan = steps.find((candidate) => candidate.id === "plan");
+    expect(steps.indexOf(step)).toBeLessThan(steps.indexOf(plan));
+    expect(plan.env.CI_PASSED_IN_PULL_REQUEST).toBe("${{ steps.passed.outputs.jobs }}");
+    // Each long job's names match its jobs in the workflow, and no other job.
+    expect(Object.keys(LONG_JOB_NAMES)).toEqual(Object.keys(LONG_JOBS));
+    const names = Object.values(workflow.jobs).flatMap((job) =>
+      job.strategy?.matrix?.part ? job.strategy.matrix.part.map((part) => job.name.replace("${{ matrix.part }}", part)) : [job.name ?? ""],
+    );
+    const owners = { runAppTests: "app", runDesktopChecks: "desktop", runHmuxChecks: "hmux" };
+    for (const [key, pattern] of Object.entries(LONG_JOB_NAMES)) {
+      const job = workflow.jobs[owners[key]];
+      const own = job.strategy?.matrix?.part ? job.strategy.matrix.part.map((part) => job.name.replace("${{ matrix.part }}", part)) : [job.name];
+      expect(names.filter((name) => pattern.test(name)), key).toEqual(own);
+    }
+  });
+
+  it("trusts a pull request's newest green run on its head from the last hours, and nothing it can't read", () => {
+    const head = "c".repeat(40);
+    const now = Date.parse("2026-12-21T12:00:00Z");
+    const hoursAgo = (hours) => new Date(now - hours * 3_600_000).toISOString();
+    const job = (name, conclusion = "success") => ({ name, conclusion });
+    const passes = ({ runs = [], jobs = {}, pull = { head: { sha: head } }, branch = `gh-readonly-queue/main/pr-77-${"0".repeat(40)}` }) =>
+      pullRequestPasses({
+        repository: "hebbianai/dure",
+        branch,
+        now,
+        api: (route) => {
+          if (route === "repos/hebbianai/dure/pulls/77") {
+            if (pull instanceof Error) throw pull;
+            return pull;
+          }
+          if (route === `repos/hebbianai/dure/actions/workflows/public-repository.yml/runs?event=pull_request&status=success&head_sha=${head}&per_page=20`) {
+            return { workflow_runs: runs };
+          }
+          const id = route.match(/\/actions\/runs\/(\d+)\/jobs\?filter=latest&per_page=100$/)?.[1];
+          if (id && jobs[id]) return { jobs: jobs[id] };
+          throw new Error(`unexpected route ${route}`);
+        },
+      }).jobs;
+    const run = (id, hours) => ({ id, head_sha: head, created_at: hoursAgo(hours), html_url: `https://example.invalid/${id}` });
+    const green = [job("App core checks (lints)"), job("App core checks (tests)"), job("App core checks (backends)"), job("Desktop checks", "skipped")];
+    expect(passes({ runs: [run(1, 30), run(2, 2)], jobs: { 2: green } })).toEqual(["runAppTests"]);
+    // The newest run counts, and every part of a long job must have passed in it.
+    expect(passes({ runs: [run(2, 2), run(3, 1)], jobs: { 2: green, 3: [job("App core checks (tests)"), job("App core checks (backends)", "failure")] } })).toEqual([]);
+    expect(passes({ runs: [run(1, TRUSTED_RUN_HOURS + 1)], jobs: { 1: green } })).toEqual([]);
+    expect(passes({ runs: [{ ...run(2, 2), head_sha: "d".repeat(40) }], jobs: { 2: green } })).toEqual([]);
+    expect(passes({ runs: [run(2, 2)], jobs: { 2: [job("App core checks (lints)")] } })).toEqual([]);
+    expect(passes({ branch: "main", runs: [run(2, 2)], jobs: { 2: green } })).toEqual([]);
+    expect(passes({ pull: new Error("HTTP 502"), runs: [run(2, 2)], jobs: { 2: green } })).toEqual([]);
+    expect(passes({ runs: [run(2, 2)], jobs: {} })).toEqual([]);
+  });
+
+  it("names, for each sensitive area, paths that still exist", () => {
+    const tracked = execFileSync("git", ["-C", repositoryRoot, "ls-files", "-z"], {
+      env: withoutLocalGitOverrides(),
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    }).split("\0");
+    for (const [area, starts] of Object.entries(SENSITIVE_GROUND)) {
+      for (const start of starts) expect(tracked.some((path) => new RegExp(`^(?:${start})`).test(path)), `${area}: ${start}`).toBe(true);
+    }
+    expect(onSensitiveGround("crates/dure-app/sqlite/src/schema/migration.rs")).toBe(true);
+    expect(onSensitiveGround("crates/dure-app/control-plane/src/agent_runtime_close.rs")).toBe(true);
+    expect(onSensitiveGround("crates/dure-app/control-plane/src/workflow_tests.rs")).toBe(false);
+    expect(onSensitiveGround("docs/maintainers/ci.md")).toBe(false);
+  });
+
   it("runs the parts of the app core gate side by side, which together are the whole gate", () => {
     const job = workflow.jobs.app;
     expect([job.needs].flat()).toEqual(["plan"]);
@@ -1734,6 +1812,28 @@ describe("public CI change planning", () => {
     expect(entry(documentation, relay)).toMatchObject({ runHmuxChecks: false, runRelayChecks: true });
     // Without the entry's base every check runs.
     expect(entry("", relay)).toMatchObject({ runHmuxChecks: true, reason: "missing-comparison" });
+  });
+
+  it("leaves out of a merge queue entry the long jobs its pull request passed, unless the change is on the sensitive ground", () => {
+    const fixture = repositoryFixture();
+    fixture.write("crates/dure-app/control-plane/src/workflow_tests.rs");
+    const plain = fixture.commit();
+    fixture.write("crates/dure-app/sqlite/src/schema/migration.rs");
+    const sensitive = fixture.commit();
+    fixture.write("crates/dure-app/control-plane/src/workflow_tests.rs", "again\n");
+    fixture.write("hmux/crates/hmux-host/src/lib.rs");
+    const elsewhere = fixture.commit();
+    const plan = (base, head, eventName, passedInPullRequest) => {
+      fixture.git("checkout", "--quiet", "--detach", head);
+      return planPublicCi({ cwd: fixture.cwd, eventName, base, head, passedInPullRequest });
+    };
+    expect(plan(fixture.base, plain, "merge_group", [])).toMatchObject({ runAppTests: true });
+    expect(plan(fixture.base, plain, "merge_group", ["runAppTests"])).toMatchObject({ runAppTests: false, runAppChecks: true });
+    expect(plan(plain, sensitive, "merge_group", ["runAppTests"])).toMatchObject({ runAppTests: true });
+    // A pull request's run never leaves them out for that reason.
+    expect(plan(fixture.base, plain, "pull_request", ["runAppTests"])).toMatchObject({ runAppTests: true });
+    // Sensitive ground of another part doesn't bring this one back.
+    expect(plan(sensitive, elsewhere, "merge_group", ["runAppTests", "runHmuxChecks"])).toMatchObject({ runAppTests: false, runHmuxChecks: true });
   });
 
   it("skips code suites for documentation and README media, including newline filenames", () => {

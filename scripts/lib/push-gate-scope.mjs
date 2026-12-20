@@ -648,6 +648,58 @@ export function suiteOwnsPath(suite, path) {
   return !isEmptyScopePath(path) && SUITE_OWNS[suite](path);
 }
 
+const CONTROL_PLANE_CODE = "crates/dure-app/control-plane/(?:src|tests)/";
+const DESKTOP_CODE = "src-tauri/src/";
+/** The ground where a mistake reaches people's data, other versions or their
+ * machines, and a later fix can't take it back (#2866), by area. A merge queue entry
+ * there runs the whole tests of the parts it touches again, even when its pull
+ * request's own run passed them. Each entry is the start of a path. */
+export const SENSITIVE_GROUND = Object.freeze({
+  "saved data and its steps": [
+    "crates/dure-app/(?:sqlite|team-sqlite)/",
+    `${CONTROL_PLANE_CODE}(?:storage_|private_record)`,
+    `${DESKTOP_CODE}(?:durable_writes|agent_registry|app_state_snapshot)`,
+  ],
+  "protocols between versions": [
+    "crates/(?:dure-hub-protocol|dure-hub-client)/",
+    "crates/dure-app/protocol/",
+    "hmux/crates/(?:hmux-session-protocol|terminal-state-protocol|hmux-runtime-contract)/",
+    `${CONTROL_PLANE_CODE}(?:capability_wire|codex_app_server_protocol)`,
+  ],
+  "sign-in and accounts": [
+    "crates/dure-app/provider-profile/",
+    "cli/lib/(?:account|login)",
+    `${CONTROL_PLANE_CODE}(?:provider_sign_in|provider_account|provider_credential|provider_login|listed_sign_ins)`,
+    `${DESKTOP_CODE}(?:accounts|login_|remote_login|remote_accounts|conversation_account|session_credentials|secrets)`,
+  ],
+  "remote access and keys": [
+    "crates/dure-relay/",
+    "crates/dure-app/(?:phone-hub|backend-client)/",
+    "hmux/crates/hmux-ssh-transport/",
+    "hmux/crates/hmux-cli/src/pairing/",
+    "mobile/src-tauri/",
+    `${CONTROL_PLANE_CODE}(?:client_link|client_outbox|host_pass|phone_hub)`,
+    `${DESKTOP_CODE}(?:ssh|remote_|mobile_pairing|hub/|server)`,
+  ],
+  "the updater": [
+    `${CONTROL_PLANE_CODE}(?:replacement|previous_backend|service_lifecycle|installation_identity|generation_lock|default_checkpoint)`,
+    `${DESKTOP_CODE}(?:dure_backend_|dure_cli_install)`,
+  ],
+  "starting and stopping sessions": [
+    "crates/dure-app/session-runtime/",
+    "crates/hebbian-bounded-process/",
+    "hmux/crates/(?:hmux-runtime|hmux-host|hmux-local-platform)/",
+    `${CONTROL_PLANE_CODE}(?:agent_spawn|agent_runtime_|agent_recovery|agent_dispatch_stop|managed_|claude_structured_runtime|claude_sdk_host|codex_connection|structured_provider|owned_process)`,
+    `${DESKTOP_CODE}(?:spawn|hmux|managed_)`,
+  ],
+});
+const SENSITIVE = new RegExp(`^(?:${Object.values(SENSITIVE_GROUND).flat().join("|")})`);
+
+/** Whether a path is on the sensitive ground (SENSITIVE_GROUND). */
+export function onSensitiveGround(path) {
+  return SENSITIVE.test(path);
+}
+
 /**
  * Whether a verified scope union needs Rust/Cargo runner setup.
  *
