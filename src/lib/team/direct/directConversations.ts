@@ -12,7 +12,7 @@ import { backendFeedRetryDelayMs } from "@/lib/agents/backendProfileFeedWatch";
 import type { OpenedConversation, WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { TeamRefused } from "@/lib/team/client/contract";
-import { type KeptPost, type KeptPosts, waitsForPerson } from "@/lib/team/client/keptPosts";
+import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
 import { spread } from "@/lib/team/client/pacing";
 import {
 	createPersonalTeamClient,
@@ -321,7 +321,7 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			const notSent = options
 				.kept(source.profile)
 				.list()
-				.filter(waitsForPerson);
+				.filter((post) => post.notSent);
 			return { source, notSent, ...list.read() };
 		});
 		const rows = held.flatMap(({ source, rows: own, notSent: posts }) => {

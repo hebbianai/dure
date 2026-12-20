@@ -47,28 +47,24 @@ describe("what the app keeps of the conversations with agents", () => {
 		expect(keptPostsOf("other").list()).toEqual([post("c-1", { body: "there" })]);
 	});
 
-	it("keeps why a post did not go out, and takes one without a reason for one that may have arrived", async () => {
+	it("keeps why a post did not go out, and looks again for one without a reason", async () => {
 		const why = { reason: "agent.incoming", untilMs: 9, retryAfterMs: 8, count: 7 };
 		const keptAs = (id: string, more: object) => ({ profile: "build", post: { ...post(id), ...more } });
 		const state = {
 			servers: {},
 			kept: {
 				a: keptAs("c-1", { notSent: why }),
-				b: keptAs("c-2", { untold: true }),
-				// From before a reason was kept, when both were told alike.
-				c: keptAs("c-3", { notSent: true }),
-				d: keptAs("c-4", { notSent: { reason: 3 } }),
-				e: keptAs("c-5", { notSent: false, untold: "yes" }),
+				// From before a reason was kept: it may have arrived.
+				b: keptAs("c-2", { notSent: true }),
+				c: keptAs("c-3", { notSent: { reason: 3 } }),
 			},
 		};
 		localStorage.setItem(KEY, JSON.stringify({ state, version: 1 }));
 		await useDirectMemory.persist.rehydrate();
 		expect(keptPostsOf("build").list()).toEqual([
 			post("c-1", { notSent: why }),
-			post("c-2", { untold: true }),
-			post("c-3", { untold: true }),
-			post("c-4", { untold: true }),
-			post("c-5"),
+			post("c-2"),
+			post("c-3"),
 		]);
 	});
 

@@ -283,7 +283,7 @@ describe("a post that got no answer", () => {
 		const stop = asked.watch(ORG, () => {});
 		await there.answers();
 		await there.answers();
-		expect(posts.list()).toEqual([kept({ untold: true })]);
+		expect(posts.list()).toEqual([kept()]);
 		expect((await asked.unsent(ORG)) as object[]).toEqual([expect.not.objectContaining({ notSent: expect.anything() })]);
 		expect(there.calls.query).toHaveBeenCalledTimes(1);
 		expect(there.calls.command).not.toHaveBeenCalled();
@@ -316,7 +316,7 @@ describe("a post that got no answer", () => {
 		for (let turn = 0; turn < 9; turn += 1) await there.answers();
 		expect(posts.list()).toEqual([kept()]);
 		for (let turn = 0; turn < 20; turn += 1) await there.answers();
-		expect(posts.list()).toEqual([kept({ untold: true })]);
+		expect(posts.list()).toEqual([kept()]);
 		expect((await asked.unsent(ORG)) as object[]).toEqual([expect.not.objectContaining({ notSent: expect.anything() })]);
 		expect(there.calls.query).toHaveBeenCalledTimes(10);
 		expect(there.calls.command).not.toHaveBeenCalled();
@@ -346,7 +346,7 @@ describe("a post that got no answer", () => {
 		await there.answers();
 		await there.answers();
 		expect(there.calls.query.mock.calls.length).toBeLessThanOrEqual(20);
-		expect(posts.list()).toEqual([kept({ untold: true })]);
+		expect(posts.list()).toEqual([kept()]);
 		expect((await asked.unsent(ORG)) as object[]).toEqual([expect.not.objectContaining({ notSent: expect.anything() })]);
 		stop();
 	});
@@ -457,8 +457,9 @@ describe("a post that got no answer", () => {
 			const asked = client(there.calls, posts);
 			if (again === "one") await asked.tryAgain(ORG, "c-1");
 			else await asked.tryAllAgain(ORG, []);
-			// It may be there: it is not told as not sent.
-			expect(posts.list()).toEqual([kept({ atMs: 5 })]);
+			// It may be there: it is not told as not sent. It is as old as the
+			// person's word to send it.
+			expect(posts.list()).toEqual([kept()]);
 			there.state.deaf = false;
 			const stop = asked.watch(ORG, () => {});
 			await there.answers();
@@ -471,11 +472,9 @@ describe("a post that got no answer", () => {
 	it("is not sent again when the person tries it and the server has it after all", async () => {
 		const there = server();
 		there.state.posted = [{ seq: 8, clientId: "c-1", body: "B, please." }];
-		for (const how of [{}, { untold: true as const }]) {
-			const posts = keeper([kept(how)]);
-			expect(await client(there.calls, posts).tryAgain(ORG, "c-1")).toBeNull();
-			expect(posts.list()).toEqual([]);
-		}
+		const posts = keeper([kept()]);
+		expect(await client(there.calls, posts).tryAgain(ORG, "c-1")).toBeNull();
+		expect(posts.list()).toEqual([]);
 		expect(there.calls.command).not.toHaveBeenCalled();
 	});
 
@@ -483,19 +482,62 @@ describe("a post that got no answer", () => {
 		const there = server();
 		there.calls.query.mockResolvedValue({ refused: { refused: "denied" } } as never);
 		there.state.posted = [{ seq: 8, clientId: "c-1", body: "B, please." }];
-		const posts = keeper([kept({ untold: true })]);
+		const posts = keeper([kept()]);
 		const asked = client(there.calls, posts);
 		// Refused, it may be there all the same: its words are not handed back.
 		for (const refused of ["busy", "denied"]) {
 			there.calls.command.mockRejectedValueOnce({ code: "team_refused", refusal: { refused } });
 			expect(await asked.tryAgain(ORG, "c-1")).toEqual({ refused: { reason: refused } });
-			expect(posts.list()).toEqual([kept({ untold: true })]);
+			expect(posts.list()).toEqual([kept()]);
+			expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", body: "B, please." }]);
 			await asked.letGo?.(ORG, "c-1");
 			expect(posts.list()).toHaveLength(1);
 		}
 		expect(await asked.tryAgain(ORG, "c-1")).toMatchObject({ reply: "posted", seq: 8 });
 		expect(there.state.posted).toHaveLength(1);
 		expect(posts.list()).toEqual([]);
+	});
+
+	it("is looked for again by a client that starts anew, also when the server wouldn't say before", async () => {
+		const there = server();
+		there.state.posted = [{ seq: 8, clientId: "c-1", body: "B, please." }];
+		there.calls.query.mockResolvedValueOnce({ refused: { refused: "denied" } } as never);
+		const posts = keeper([kept()]);
+		const stop = client(there.calls, posts).watch(ORG, () => {});
+		await there.answers();
+		await there.answers();
+		expect(posts.list()).toHaveLength(1);
+		stop();
+		const again = server();
+		again.state.posted = there.state.posted;
+		const stopAgain = client(again.calls, posts).watch(ORG, () => {});
+		await again.answers();
+		expect(posts.list()).toEqual([]);
+		stopAgain();
+	});
+
+	it("is not told as not sent by another window while the person's word sends it", async () => {
+		const there = server();
+		const posts = keeper([kept({ atMs: 5 })]);
+		let arrive = () => {};
+		const { command } = there.calls;
+		const post = command.getMockImplementation();
+		command.mockImplementationOnce((given: unknown) => new Promise((resolve) => {
+			arrive = () => resolve(post?.(given) as never);
+		}));
+		const sending = client(there.calls, posts).tryAgain(ORG, "c-1");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(command).toHaveBeenCalledTimes(1);
+		const other = client(there.calls, posts);
+		const stop = other.watch(ORG, () => {});
+		await there.answers();
+		// Sent there too, under the same id, or left alone: in no box again.
+		expect(posts.list().filter(({ notSent }) => notSent)).toEqual([]);
+		arrive();
+		await sending;
+		expect(there.state.posted).toHaveLength(1);
+		expect(posts.list()).toEqual([]);
+		stop();
 	});
 
 	it("is not sent when the person took it back while the server was asked for it", async () => {
@@ -539,7 +581,7 @@ describe("a post that got no answer", () => {
 		const again = asked.tryAgain(ORG, "c-1");
 		posts.put(kept({ atMs: 5, notSent: LATE }));
 		expect(await again).toEqual({ refused: { reason: "not_sent" } });
-		expect(posts.list()).toEqual([kept({ atMs: 5 })]);
+		expect(posts.list()).toEqual([kept()]);
 	});
 
 	it("is left to the person when the server breaks off late in every lookup", async () => {
@@ -554,7 +596,7 @@ describe("a post that got no answer", () => {
 		const asked = client(there.calls, posts);
 		const stop = asked.watch(ORG, () => {});
 		for (let turn = 0; turn < 20; turn += 1) await there.answers();
-		expect(posts.list()).toEqual([kept({ untold: true })]);
+		expect(posts.list()).toEqual([kept()]);
 		expect((await asked.unsent(ORG)) as object[]).toEqual([expect.not.objectContaining({ notSent: expect.anything() })]);
 		expect(there.calls.query).toHaveBeenCalledTimes(20);
 		stop();

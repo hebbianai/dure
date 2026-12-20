@@ -601,17 +601,6 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
-	it("tell of an answer the server won't speak about, as of one that did not go out", async () => {
-		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
-		const { made, keepers } = list({ build });
-		keepers.get("build")?.put({ conversation: "c", clientId: "c-1", body: "B, please.", after: 0, atMs: 1, untold: true });
-		made.setSources(sources("build"));
-		const stop = made.watch();
-		await settle();
-		expect(made.getState().rows[0].notSent).toBe(true);
-		stop();
-	});
-
 	it("stop telling of an answer once it is kept no more, whoever let go of it", async () => {
 		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
 		const { made, keepers, hearing } = list({ build });

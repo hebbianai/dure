@@ -70,16 +70,13 @@ export interface KeptPost {
 	/** The newest message this app had read there when it was written: it can
 	 * only stand after that. */
 	after: number;
-	/** When the person wrote it, by this computer's clock. */
+	/** When the person sent it, or said to send it again, by this computer's
+	 * clock. */
 	atMs: number;
 	/** Why it did not go out, and does not by itself any more: the host does
 	 * not have it, and it is too old or was refused. Its words wait here for
 	 * the person. */
 	notSent?: TeamNotice;
-	/** The host won't say whether it has it: it may be there, so its words are
-	 * not handed back. The person can send it again under its client id, where
-	 * it stands once. */
-	untold?: true;
 	/** One of its files can't be read here any more: it may be there whole, so
 	 * it is looked for, and never goes out without that file. */
 	incomplete?: true;
@@ -95,9 +92,6 @@ export interface KeptPosts {
 	 * the returned function is called. */
 	onChange(listener: () => void): () => void;
 }
-
-/** Whether `post` goes out only at the person's word. */
-export const waitsForPerson = ({ notSent, untold }: KeptPost): boolean => notSent !== undefined || untold === true;
 
 interface Host {
 	query(query: TeamQuery): Promise<TeamAnswer | TeamRefused>;
@@ -125,6 +119,10 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 	const sending = new Set<string>();
 	/** How often the host did not say whether it has a post. */
 	const unsaid = new Map<string, number>();
+	/** Those the host won't say that of: they may be there, so their words are
+	 * not handed back. They are not looked for again until the person says to
+	 * send them or the app starts anew; under their client ids they stand once. */
+	const untold = new Set<string>();
 	let settling: Promise<boolean> | undefined;
 
 	const inOrder = () => [...kept.list()].sort((a, b) => a.atMs - b.atMs);
@@ -144,8 +142,8 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 				return NOT_SENT;
 			}
 			if (!before || !("refused" in reply)) kept.drop(post.clientId);
-			else if (heldAs(post.clientId))
-				kept.put({ ...post, ...(before === "missing" ? { notSent: reply.refused } : { untold: true as const }) });
+			else if (before === "untold") untold.add(post.clientId);
+			else if (heldAs(post.clientId)) kept.put({ ...post, notSent: reply.refused });
 			return reply;
 		} finally {
 			sending.delete(post.clientId);
@@ -180,7 +178,8 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 		return "untold";
 	};
 
-	const open = () => inOrder().filter((post) => !waitsForPerson(post) && !sending.has(post.clientId));
+	const open = () =>
+		inOrder().filter(({ notSent, clientId }) => !notSent && !untold.has(clientId) && !sending.has(clientId));
 
 	const settleOne = async (asked: KeptPost): Promise<boolean> => {
 		const found = await lookUp(asked);
@@ -189,6 +188,10 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 		// Meanwhile the person may have taken it back, or sent it themselves.
 		const post = open().find((each) => each.clientId === asked.clientId);
 		if (!post) return false;
+		if (found === "untold") {
+			untold.add(post.clientId);
+			return false;
+		}
 		if (found === "there") {
 			kept.drop(post.clientId);
 			return true;
@@ -196,9 +199,8 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 		const age = Date.now() - post.atMs;
 		// One from a later time than now was written by a clock that was wrong.
 		const isNew = age >= 0 && age < RESEND_WITHIN_MS;
-		if (found === "untold") kept.put({ ...post, untold: true });
-		else if (isNew && !post.incomplete) return (await send(post, "missing")) !== NOT_SENT;
-		else kept.put({ ...post, notSent: post.incomplete ? FILE_GONE : NOT_CONFIRMED });
+		if (isNew && !post.incomplete) return (await send(post, "missing")) !== NOT_SENT;
+		kept.put({ ...post, notSent: post.incomplete ? FILE_GONE : NOT_CONFIRMED });
 		return true;
 	};
 
@@ -212,6 +214,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 		const found = asked && (await lookUp(asked));
 		if (found === "away") return NOT_SENT;
 		unsaid.delete(clientId);
+		untold.delete(clientId);
 		// Meanwhile the person may have taken it back.
 		const held = heldAs(clientId);
 		if (!held) return null;
@@ -219,7 +222,10 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			kept.drop(clientId);
 			return null;
 		}
-		const { notSent: _notSent, untold: _untold, ...post } = held;
+		// Its time starts anew with the person's word: no other window takes it
+		// for too old while it is on its way.
+		const { notSent: _notSent, ...rest } = held;
+		const post: KeptPost = { ...rest, atMs: Date.now() };
 		if (post.incomplete) {
 			if (found !== "missing") return NOT_SENT;
 			kept.put({ ...post, notSent: FILE_GONE });

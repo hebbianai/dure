@@ -38,7 +38,8 @@ type DirectMemory = {
 
 const keyOf = (profile: string, clientId: string) => `${profile} ${clientId}`;
 
-/** Why a post did not go out. */
+/** Why a post did not go out. Without a reason, as from before one was kept,
+ * it may have arrived: it is looked for again. */
 function readNotSent(value: unknown): TeamNotice | undefined {
 	const doc = asRecord(value);
 	if (!doc || typeof doc.reason !== "string") return undefined;
@@ -59,8 +60,6 @@ function readPost(value: unknown): KeptPost | undefined {
 	const answers = readAnswers(doc.answers);
 	const attachments = each(doc.attachments, readAttachment);
 	const notSent = readNotSent(doc.notSent);
-	// Without a reason, as from before one was kept, it may have arrived.
-	const untold = !notSent && (doc.untold === true || !!doc.notSent);
 	const lostOne = Array.isArray(doc.attachments) && attachments.length < doc.attachments.length;
 	return {
 		conversation: doc.conversation,
@@ -72,7 +71,6 @@ function readPost(value: unknown): KeptPost | undefined {
 		after: doc.after,
 		atMs: doc.atMs,
 		...(notSent ? { notSent } : {}),
-		...(untold ? { untold } : {}),
 		...(doc.incomplete === true || lostOne ? { incomplete: true as const } : {}),
 	};
 }
