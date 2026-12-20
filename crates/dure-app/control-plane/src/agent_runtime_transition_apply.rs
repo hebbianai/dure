@@ -1050,22 +1050,15 @@ fn validate_source_observation(
     Ok(())
 }
 
-/// Whether a fresh start may take this native source: its Host says no typed
-/// text waits unsent there. A fresh start keeps nothing of the session, so
-/// unsent text, or a Host that can't say, keeps the source running.
-fn fresh_restart_input(inspection: &HmuxSessionInspection) -> Result<(), AgentBusyReason> {
-    match inspection.controller_input_pending {
-        Some(false) => Ok(()),
-        Some(true) => Err(AgentBusyReason::InputPending),
-        None => Err(AgentBusyReason::StateUnavailable),
-    }
-}
-
 /// A restart whose target starts fresh: admission let a source with no
 /// conversation defer its target only for that.
-fn restarts_fresh(transition: &AgentRuntimeTransitionRecordV1) -> bool {
+fn is_fresh_restart(transition: &AgentRuntimeTransitionRecordV1) -> bool {
     transition.deferred_target.is_some()
-        && transition.intent.provider_conversation_ref.as_option().is_none()
+        && transition
+            .intent
+            .provider_conversation_ref
+            .as_option()
+            .is_none()
 }
 
 /// The conversation an exact native source runs now. Its Host verifies the

@@ -63,6 +63,20 @@ fn assert_same_launch(before: &AgentRuntimeSelectionV1, after: &AgentRuntimeSele
     );
 }
 
+/// The launch names no conversation to resume, in its plan or its arguments.
+fn assert_starts_fresh(launch: &WorkflowSessionLaunchRequestV1) {
+    assert_eq!(launch.provider_conversation_ref, None);
+    assert!(launch.provider_resume.is_none(), "{launch:?}");
+    assert!(
+        !launch
+            .provider_arguments
+            .iter()
+            .any(|argument| argument.contains("resume")),
+        "{:?}",
+        launch.provider_arguments
+    );
+}
+
 fn without_conversation(receipt: &Value) -> bool {
     receipt
         .get("providerConversationRef")
@@ -97,8 +111,7 @@ async fn runtime_restart_starts_an_agent_never_given_a_message_fresh_uses_real_h
     RealHmux::assert_exited(&original).await;
     let requests = hmux.requests();
     assert_eq!(requests.len(), 2, "one stop, one fresh start");
-    assert_eq!(requests[1].provider_conversation_ref, None);
-    assert!(requests[1].provider_arguments.is_empty(), "nothing resumed");
+    assert_starts_fresh(&requests[1]);
     assert_eq!(requests[1].provider_id, source.provider_id);
     assert_eq!(requests[1].permission_mode, before.permission_mode);
     assert_same_launch(&before, &selection(&state, &agent_id).await);
@@ -139,6 +152,8 @@ async fn runtime_restart_keeps_an_agent_something_was_said_to_uses_real_hmux() {
 
     // Each is refused before anything stops: (agent, how it differs from one
     // never given a message, the restart asked for, the refusal, its reason).
+    // One busy before its first turn ends waits like any busy Agent: it has
+    // a conversation or nothing said once that settles.
     type Said = fn(&RealHmux, &WorkflowSessionGenerationV1);
     let cases: [(&str, Said, bool, &str, Option<&str>); 5] = [
         (
@@ -192,8 +207,8 @@ async fn runtime_restart_keeps_an_agent_something_was_said_to_uses_real_hmux() {
                 );
             },
             true,
-            "agent_runtime_provider_conversation_unavailable",
-            None,
+            "agent_runtime_source_busy",
+            Some("agent_working"),
         ),
         (
             "asking-update-agent",
@@ -207,8 +222,8 @@ async fn runtime_restart_keeps_an_agent_something_was_said_to_uses_real_hmux() {
                 );
             },
             true,
-            "agent_runtime_provider_conversation_unavailable",
-            None,
+            "agent_runtime_source_busy",
+            Some("agent_attention_required"),
         ),
         // A hibernation that doesn't wake after its stop still has nothing
         // to wake, so it is refused as before.
@@ -334,8 +349,7 @@ async fn runtime_restart_cut_off_after_its_stop_starts_fresh_on_recovery_uses_re
         3,
         "the source, the cut-off start, the fresh one"
     );
-    assert_eq!(requests[2].provider_conversation_ref, None);
-    assert!(requests[2].provider_arguments.is_empty(), "nothing resumed");
+    assert_starts_fresh(&requests[2]);
     let after = inspect(&state, &agent_id).await;
     assert!(without_conversation(&after["receipt"]), "{after}");
     assert_same_launch(&before, &selection(&state, &agent_id).await);
@@ -343,6 +357,88 @@ async fn runtime_restart_cut_off_after_its_stop_starts_fresh_on_recovery_uses_re
         &state,
         "stop",
         "cut-update-close",
+        json!({ "schemaVersion": 1, "agentId": agent_id }),
+    )
+    .await
+    .unwrap();
+}
+
+/// A restart cut off between its Host's stop and the stop's record, as by a
+/// backend that quit there, starts the Agent fresh too once a backend is
+/// back: its provider is gone, and every look before showed nothing said.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run the deferred runtime control-plane smoke"]
+async fn runtime_restart_cut_off_during_its_stop_starts_fresh_on_recovery_uses_real_hmux() {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    write_fixture_executable(
+        root.path().join("codex-fixture"),
+        "#!/bin/sh\nexec sleep 300\n",
+    );
+    let hmux = RealHmux::install(root, &mut state);
+    make_fixture_mutation_authority(&mut state);
+    let (agent_id, source) = never_given_a_message(&state, &hmux, "stopping-update-agent").await;
+    let original = hmux.session(&source);
+    let before = selection(&state, &agent_id).await;
+
+    // The restart as admission records it, its stop not yet recorded.
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+        selection: stable,
+        authority,
+    } = crate::agent_runtime_projection::read_locked(&state, &agent_id)
+        .await
+        .unwrap()
+    else {
+        panic!("stable source required")
+    };
+    let intent = AgentRuntimeTransitionIntentV1 {
+        schema_version: 1,
+        operation_id: OperationIdV1::new("runtime-transition-stopping-update").unwrap(),
+        idempotency_key: "runtime-attempt-stopping-update".into(),
+        source: *stable.clone(),
+        source_authority: *authority,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::fresh(),
+        target_interaction_profile: stable.interaction_profile,
+        target_execution_profile: stable.execution_profile.clone(),
+        target_launch_selection: None,
+        workspace_move: None,
+        requested_at_ms: stable.updated_at_ms + 1,
+        pending_scheduled_prompts: None,
+    };
+    crate::agent_runtime_checkout::ensure(&state, &intent.source, &intent.source_authority)
+        .await
+        .unwrap();
+    state
+        .store
+        .admit_agent_runtime_transition_waking_after_stop(&intent)
+        .await
+        .unwrap();
+    // Its stop went through, and the backend quit before recording it.
+    hmux.stop(&source);
+    RealHmux::assert_exited(&original).await;
+
+    state.store = Arc::new(
+        SqliteDomainStore::open(hmux.root.join("domain.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let state = Arc::new(state);
+    let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(&state)));
+    let stable = eventually(async || inspect(&state, &agent_id).await["state"] == "stable").await;
+    recovery.abort();
+    let _ = recovery.await;
+    stable.expect("recovery starts the Agent whose stop it never recorded");
+
+    let requests = hmux.requests();
+    assert_eq!(requests.len(), 2, "the source and the fresh one");
+    assert_starts_fresh(&requests[1]);
+    let after = inspect(&state, &agent_id).await;
+    assert!(without_conversation(&after["receipt"]), "{after}");
+    assert_same_launch(&before, &selection(&state, &agent_id).await);
+    call(
+        &state,
+        "stop",
+        "stopping-update-close",
         json!({ "schemaVersion": 1, "agentId": agent_id }),
     )
     .await

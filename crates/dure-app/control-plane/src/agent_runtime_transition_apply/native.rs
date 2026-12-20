@@ -21,8 +21,8 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     HmuxSessionInspection, RuntimeWorkspaceError, ServiceState, TargetStartFailure, advance,
-    clock_at_least, fresh_restart_input, inspect_native_source, quiescent_stop_identity,
-    restarts_fresh, runtime_workspace, stop_identity, store_error, validate_source_observation,
+    clock_at_least, inspect_native_source, is_fresh_restart, quiescent_stop_identity,
+    runtime_workspace, stop_identity, store_error, validate_source_observation,
 };
 use crate::agent_runtime_stop_boundary::SourceStopFailure;
 use crate::hmux_session_inspection::HmuxSessionInspectionFailure;
@@ -194,26 +194,38 @@ pub(super) async fn stop_source(
     finish_source_stop(state, transition, authority).await
 }
 
-/// What each look at a live source must show before the stop may end it:
-/// the conversation the transition plans for, and for a restart that starts
-/// fresh, no typed text left unsent since admission saw none. A first message
-/// sent meanwhile gives the source a turn or a conversation, so it no longer
-/// matches the fresh plan. Either way the source keeps running.
+/// What each look at a source must show before the stop may end it: the
+/// conversation the transition plans for, and for a restart that starts
+/// fresh, still nothing more it would lose (`fresh_start_refusal`). A first
+/// message sent meanwhile gives the source a turn or a conversation, so it
+/// no longer matches the fresh plan. Either way the source keeps running.
+/// A fresh restart's source that has exited, as its own stop leaves it when
+/// a backend quit before recording that stop, is stopped as long as its Host
+/// still shows nothing said there.
 fn admit_stop(
     transition: &AgentRuntimeTransitionRecordV1,
     inspection: &HmuxSessionInspection,
 ) -> Result<(), SourceStopFailure> {
+    let fresh = is_fresh_restart(transition);
+    if fresh
+        && inspection.is_exited_exact()
+        && inspection.provider_id == transition.intent.source.provider_id.as_str()
+        && inspection.before_first_turn()
+    {
+        return Ok(());
+    }
     validate_source_observation(
         &transition.intent.source,
         &transition.intent.provider_conversation_ref,
         inspection,
     )
     .map_err(|_| SourceStopFailure::SourceRetained(None))?;
-    if restarts_fresh(transition) {
-        fresh_restart_input(inspection)
-            .map_err(|reason| SourceStopFailure::SourceRetained(Some(reason.code().to_owned())))?;
+    match inspection.fresh_start_refusal() {
+        Some(reason) if fresh => Err(SourceStopFailure::SourceRetained(Some(
+            reason.code().to_owned(),
+        ))),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Advances a stopped source. Re-check first: if Hmux replaced the source
@@ -238,7 +250,10 @@ async fn finish_source_stop(
 /// A source whose Host does not answer shows neither its conversation nor its
 /// idle state. Only a switch that recorded the conversation it continues may
 /// stop it, and only once its provider is provably gone; anything else stays
-/// unreachable, as an inspection would leave it.
+/// unreachable, as an inspection would leave it. A restart that starts fresh
+/// may too: every look before its stop showed nothing said, and the provider
+/// being gone, as its own stop leaves it when a backend quit before recording
+/// that stop, leaves nothing a fresh start would lose.
 async fn stop_unreachable_source(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
@@ -251,6 +266,7 @@ async fn stop_unreachable_source(
         .provider_conversation_ref
         .as_option()
         .is_none()
+        && !is_fresh_restart(transition)
     {
         return Err(ExactStopFailure::Unreachable(
             "this switch recorded no conversation to continue".into(),

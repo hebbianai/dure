@@ -590,6 +590,9 @@ async fn exited_identity_unknown_source_is_terminal_without_mutating_the_selecti
 enum FreshRestartScenario {
     /// An older Host that can't say whether text waits unsent.
     InputUnknown,
+    /// A provider that never reported from its process, so its turns aren't
+    /// counted.
+    NotReported,
     /// Text typed between admission and the stop.
     TypedAfterAdmission,
     /// A first message sent between admission and the stop.
@@ -654,6 +657,7 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
             "activity": "waiting",
             "attention": "none",
             "attention_id": null,
+            "source": "provider_event",
             "turn_completed_count": "0"
         },
         "controllerInputPending": false,
@@ -666,6 +670,10 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
                 .as_object_mut()
                 .unwrap()
                 .remove("controllerInputPending");
+            later = inspection.clone();
+        }
+        FreshRestartScenario::NotReported => {
+            inspection["agentRuntimeState"]["source"] = json!("process_lifecycle");
             later = inspection.clone();
         }
         FreshRestartScenario::TypedAfterAdmission => {
@@ -731,7 +739,7 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
         .as_ref()
         .and_then(|details| details["reasonCode"].as_str());
     match scenario {
-        FreshRestartScenario::InputUnknown => {
+        FreshRestartScenario::InputUnknown | FreshRestartScenario::NotReported => {
             assert_eq!(
                 (refused.code.as_str(), reason),
                 ("agent_runtime_source_busy", Some("agent_state_unavailable"))
@@ -788,6 +796,11 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
 #[tokio::test]
 async fn a_fresh_restart_waits_for_a_host_that_can_say_nothing_is_typed() {
     exercise_fresh_restart(FreshRestartScenario::InputUnknown).await;
+}
+
+#[tokio::test]
+async fn a_fresh_restart_waits_for_the_providers_own_report() {
+    exercise_fresh_restart(FreshRestartScenario::NotReported).await;
 }
 
 #[tokio::test]

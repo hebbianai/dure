@@ -321,6 +321,19 @@ pub(super) async fn load_or_admit_with_activation(
                 if body.only_if_ended && !inspection.is_exited_exact() {
                     return Err(source_not_ended());
                 }
+                // An Agent busy before its first turn ends, such as in that
+                // turn or at a question its program asks first, has a
+                // conversation or nothing said once it settles. A restart that
+                // wakes after its stop waits for that, as for any busy source,
+                // instead of being refused for good for having none yet.
+                if activation.wakes_after_stop()
+                    && authority.binding.provider_conversation_id.is_none()
+                    && inspection.before_first_turn()
+                    && !inspection.is_exited_exact()
+                    && !inspection.is_stop_boundary()
+                {
+                    return Err(source_busy_refusal(state, &source, &inspection, None).await);
+                }
                 let (authority, provider_conversation_ref) =
                     converge_native_provider_conversation(state, &source, authority, &inspection)
                         .await?;
@@ -403,11 +416,14 @@ pub(super) async fn load_or_admit_with_activation(
                 }
                 // The conversation check above admits no conversation only
                 // where nothing was ever said: no turn, idle, nothing held.
-                // A restart then starts the Agent fresh, which would drop
-                // text typed and not sent, so its Host must say there is none.
+                // A restart then starts the Agent fresh, which keeps nothing
+                // of the session, so its Host must also say what else it
+                // would lose (`fresh_start_refusal`).
                 if activation.wakes_after_stop() && provider_conversation_ref.as_option().is_none()
                 {
-                    fresh_restart_input(&inspection).map_err(|reason| source_busy(reason, None))?;
+                    if let Some(reason) = inspection.fresh_start_refusal() {
+                        return Err(source_busy(reason, None));
+                    }
                     restarts_fresh = true;
                 }
                 (
