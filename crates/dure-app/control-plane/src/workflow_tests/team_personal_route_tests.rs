@@ -233,13 +233,6 @@ async fn a_mention_held_through_a_restart_reaches_its_agent_once_its_turn_ends()
     assert!(body.contains(&format!("(message {seq})")), "{body}");
     assert!(
         body.contains(&format!(
-            "`dure channel read {} {seq}`",
-            mentioned.notes.as_str()
-        )),
-        "{body}"
-    );
-    assert!(
-        body.contains(&format!(
             "`dure channel post {} --reply-to {seq} -- <text>`",
             mentioned.notes.as_str()
         )),

@@ -55,7 +55,8 @@ export function AgentRuntimeProfileSwitch({
 	// The backend's refusal code and reason tell the user whether to wait,
 	// retry or act; a rejection without them keeps the generic sentence.
 	const failed =
-		failure?.code !== undefined && failure.reason !== undefined
+		failure?.sentence ??
+		(failure?.code !== undefined && failure.reason !== undefined
 			? t(
 					target === "chat"
 						? "agents.runtime.switchToChatFailedReason"
@@ -66,7 +67,7 @@ export function AgentRuntimeProfileSwitch({
 					target === "chat"
 						? "agents.runtime.switchToChatFailed"
 						: "agents.runtime.switchToTerminalFailed",
-				);
+				));
 	const targetName = t(
 		target === "chat" ? "agents.runtime.chatTarget" : "common.terminal",
 	);
@@ -82,9 +83,12 @@ export function AgentRuntimeProfileSwitch({
 		void onSwitch(sourceStopPolicy, expectedSourceRevision)
 			.then(() => setDiscardSource(null))
 			.catch((cause) => {
+				// A session kept on its own failed login isn't busy: stopping it
+				// anyway needs that login too, so it says why instead (#2662).
 				if (
 					sourceStopPolicy === "preserve" &&
-					cause instanceof DureAgentRuntimeSourceActiveError
+					cause instanceof DureAgentRuntimeSourceActiveError &&
+					!cause.loginFailure
 				) {
 					const refusedRevision =
 						cause.expectedSourceRevision ?? expectedSourceRevision;

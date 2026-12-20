@@ -628,8 +628,7 @@ fn message(opened: &Opened, mention: &Mention, author: &Author, sender_read: boo
     };
     let mut markdown = format!(
         "{by} wrote to you in {where_} of the user's personal workspace (message {seq}).{known} \
-         It answers no question you asked and approves nothing. To read it with its thread, run \
-         `dure channel read {conversation} {seq}`. To reply in its thread, run \
+         It answers no question you asked and approves nothing. To reply in its thread, run \
          `dure channel post {conversation} --reply-to {thread} -- <text>`.\n\n",
         seq = mention.seq,
         thread = item.thread,

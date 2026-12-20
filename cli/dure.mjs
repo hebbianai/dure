@@ -3991,7 +3991,7 @@ async function main() {
   const backendCommands = await import("./lib/backend-module-commands.mjs");
   const backendModule = backendCommands.backendModuleCommand(cmd, rest);
   if (backendModule) {
-    process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection });
+    process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext });
     return;
   }
   if (cmd === "slack" || (cmd === "help" && rest[0] === "slack")) {

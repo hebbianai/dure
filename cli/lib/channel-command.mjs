@@ -2,8 +2,6 @@ import { randomUUID } from "node:crypto";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { readThread, threadJson, threadText } from "./channel-read.mjs";
-import { agentDisplayName, matchingAgents } from "./client-registry.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
 // `dure channel`: the channels of the person's personal workspace, on the
@@ -20,9 +18,8 @@ const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const CHANNEL_HELP = `dure channel — talk with your agents in your personal workspace (Beta)
 
   dure channel list [--backend ID] [--json]
-  dure channel post CHANNEL TEXT... [--reply-to N] [--mention AGENT]...
-                    [--request-id KEY] [--backend ID] [--json]
-  dure channel read CHANNEL N [--backend ID] [--json]
+  dure channel post CHANNEL TEXT... [--reply-to N] [--request-id KEY]
+                    [--backend ID] [--json]
 
 Your personal workspace is kept by the backend that runs your agents. Only you
 and the agents of that backend you add come in. Turn it on, make channels and
@@ -32,14 +29,9 @@ Run in an agent's own shell or terminal, a command speaks as that agent, which
 must have been added; anywhere else it speaks as you. list shows the channels
 the speaker reads. CHANNEL is a channel's name, with or without #, or its id.
 After a lone --, the rest is TEXT, even what looks like an option. --reply-to N
-posts in the thread of message N. --mention AGENT names an agent, found as every
-dure command finds it (its name, project/name or ID); it gets the message when
-its turn ends. A post sent again with the same --request-id is posted once by
-the same speaker; a post that may not have gone through says its request id.
-
-read shows message N with its thread: the thread's first message, its newest
-replies and N, each cut short. It marks the channel read up to N for the
-speaker.
+posts in the thread of message N. A post sent again with the same --request-id
+is posted once by the same speaker; a post that may not have gone through says
+its request id.
 
 Exit status: 0 done, 2 refused or failed.`;
 
@@ -49,11 +41,8 @@ function usage(message) {
 
 const VALUE_FLAGS = {
   list: new Set(["--backend"]),
-  post: new Set(["--backend", "--reply-to", "--request-id", "--mention"]),
-  read: new Set(["--backend"]),
+  post: new Set(["--backend", "--reply-to", "--request-id"]),
 };
-/** The options that may be given more than once, each value kept. */
-const REPEATED = new Set(["--mention"]);
 
 /** What `dure channel ARGS` asks for. A usage error throws. */
 export function parseChannelCommand(args) {
@@ -84,12 +73,8 @@ export function parseChannelCommand(args) {
         throw usage(`${argument} needs a value.`);
       }
       const key = argument.slice(2);
-      if (REPEATED.has(argument)) {
-        options[key] = [...(options[key] ?? []), value];
-      } else {
-        if (Object.hasOwn(options, key)) throw usage(`${argument} was given twice.`);
-        options[key] = value;
-      }
+      if (Object.hasOwn(options, key)) throw usage(`${argument} was given twice.`);
+      options[key] = value;
       index += 1;
       continue;
     }
@@ -101,24 +86,15 @@ export function parseChannelCommand(args) {
     if (positional.length > 0) throw usage("dure channel list takes no channel.");
     return parsed;
   }
-  if (action === "read") {
-    const [channel, seq, ...more] = positional;
-    if (!channel) throw usage("Name the channel to read in.");
-    if (seq === undefined || more.length > 0 || !messageNumber(seq)) {
-      throw usage("dure channel read needs the number of one message after the channel.");
-    }
-    return { ...parsed, channel, seq: Number(seq) };
-  }
   const [channel, ...words] = positional;
   const text = words.join(" ");
   if (!channel) throw usage("Name the channel to post in.");
   if (!text.trim()) throw usage("Write what to post.");
   const replyTo = options["reply-to"];
-  if (replyTo !== undefined && !messageNumber(replyTo)) {
+  if (replyTo !== undefined && !(/^\d+$/u.test(replyTo) && Number(replyTo) >= 1 &&
+      Number.isSafeInteger(Number(replyTo)))) {
     throw usage("--reply-to needs the number of a message.");
   }
-  const mentions = options.mention ?? [];
-  if (mentions.some((name) => !name.trim())) throw usage("--mention needs an agent's name.");
   const requestId = options["request-id"];
   if (requestId !== undefined && !REQUEST_ID.test(requestId)) {
     throw usage("--request-id takes up to 128 letters, digits and . _ : -, starting with a letter or digit.");
@@ -128,14 +104,8 @@ export function parseChannelCommand(args) {
     channel,
     text,
     ...(replyTo === undefined ? {} : { replyTo: Number(replyTo) }),
-    ...(mentions.length === 0 ? {} : { mentions }),
     ...(requestId === undefined ? {} : { requestId }),
   };
-}
-
-/** Whether `text` is the number of a message: 1 or more. */
-function messageNumber(text) {
-  return /^\d+$/u.test(text) && Number(text) >= 1 && Number.isSafeInteger(Number(text));
 }
 
 /** Runs `dure channel ...` and returns its exit status. */
@@ -148,7 +118,6 @@ export async function runChannelCommand(
     errorOutput = (text) => process.stderr.write(`${text}\n`),
     environment = process.env,
     newRequestId = () => `cli-${randomUUID()}`,
-    loadRegistry = () => ({ agents: [] }),
   },
 ) {
   const command = parseChannelCommand(args);
@@ -175,14 +144,6 @@ export async function runChannelCommand(
     };
     const ask = (query) => send("team.personal_query", "query", query);
     const run = (change) => send("team.personal_command", "command", change);
-    // Which agents of this backend are in, by their IDs and principals. The
-    // person's own question: it names no speaker.
-    const agentsIn = async (asked) => {
-      const body = { schemaVersion: 1, agents: [], principals: [], ...asked };
-      const request = { operation: "team.personal_agents", body, requiredCapabilities: [TEAM_CAPABILITY] };
-      const answer = (await requestBackend(backend.profile, request, backend.transportOptions)).result;
-      return Array.isArray(answer?.agents) ? answer.agents : [];
-    };
     if (command.action === "list") {
       const listed = await channels(ask);
       if (listed.refused) return refused(listed.refused, command, { output, errorOutput });
@@ -199,41 +160,12 @@ export async function runChannelCommand(
         { output, errorOutput },
       );
     }
-    if (command.action === "read") {
-      const asked = async (query) => decided(await ask(query));
-      const thread = await readThread(asked, found.conversation.id, command.seq);
-      if (thread.refused) return refused(thread.refused, command, { output, errorOutput });
-      const channelName = found.conversation.name ?? found.conversation.id;
-      if (thread.missing) {
-        return refused(
-          { code: "message_unknown", message: `There is no message ${command.seq} in #${channelName}.` },
-          command,
-          { output, errorOutput },
-        );
-      }
-      const names = await authorNames(thread.messages, { agentsIn, loadRegistry, speaker });
-      if (command.json) {
-        output(JSON.stringify({
-          channel: channelJson({ conversation: found.conversation }),
-          ...threadJson(thread, names.nameOf, names.agentOf),
-        }));
-      } else {
-        output(threadText(channelName, thread, names.nameOf));
-      }
-      // Read, so the mention it was is answered for the speaker.
-      const marked = decided(await run({ do: "mark_read", conversation: found.conversation.id, seq: command.seq }));
-      if (marked.refused) return refused(marked.refused, command, { output, errorOutput });
-      return 0;
-    }
-    const named = await mentioned(command.mentions ?? [], { agentsIn, loadRegistry });
-    if (named.refused) return refused(named.refused, command, { output, errorOutput });
     sent = true;
     const posted = await run({
       do: "post",
       conversation: found.conversation.id,
       ...(command.replyTo === undefined ? {} : { thread: command.replyTo }),
       body: command.text,
-      ...(named.principals.length === 0 ? {} : { mentions: named.principals }),
       clientId: requestId,
     });
     const answer = decided(posted);
@@ -263,57 +195,6 @@ export async function runChannelCommand(
     }
     return 2;
   }
-}
-
-/** The principals of the agents `names` name, found as every dure command
- * finds an agent, or why not. Nothing is posted when one isn't found. */
-async function mentioned(names, { agentsIn, loadRegistry }) {
-  if (names.length === 0) return { principals: [] };
-  const registry = loadRegistry();
-  const chosen = [];
-  for (const name of names) {
-    const matches = matchingAgents(registry, name);
-    if (matches.length === 0) {
-      return { refused: { code: "agent_unknown", message: `No agent ${name}. dure ls lists them.` } };
-    }
-    if (matches.length > 1) {
-      return {
-        refused: {
-          code: "agent_ambiguous",
-          message: `${name} names ${matches.length} agents. Name one as project/name, or by its ID.`,
-        },
-      };
-    }
-    chosen.push({ name, agentId: matches[0].id });
-  }
-  const agents = [...new Set(chosen.map(({ agentId }) => agentId))];
-  const found = new Map((await agentsIn({ agents })).map((agent) => [agent.agentId, agent.principal]));
-  const outside = chosen.find(({ agentId }) => !found.has(agentId));
-  if (outside) {
-    return {
-      refused: {
-        code: "agent_not_added",
-        message: `${outside.name} is not in your personal workspace. Add it in the app's Channels view.`,
-      },
-    };
-  }
-  return { principals: [...new Set(chosen.map(({ agentId }) => found.get(agentId)))] };
-}
-
-/** Who wrote each message, by name: an agent as the app's list names it, and
- * the person as "you", or "the user" to an agent. */
-async function authorNames(messages, { agentsIn, loadRegistry, speaker }) {
-  const principals = [...new Set(messages.map((message) => message.author))];
-  const agents = new Map((await agentsIn({ principals })).map((agent) => [agent.principal, agent.agentId]));
-  const listed = agents.size > 0 ? loadRegistry().agents ?? [] : [];
-  const agentOf = (principal) => agents.get(principal);
-  const nameOf = (principal) => {
-    const agentId = agents.get(principal);
-    if (agentId === undefined) return speaker ? "the user" : "you";
-    const agent = listed.find((it) => it.id === agentId);
-    return agent ? agentDisplayName(agent) : agentId;
-  };
-  return { nameOf, agentOf };
 }
 
 /** The agents a post named and didn't reach, and the limits that stopped it. */
@@ -404,8 +285,6 @@ function refusalText({ code, why, atHome }) {
       return "That channel is not there any more. dure channel list shows the channels.";
     case "unknown_message":
       return "There is no message with that number to reply to.";
-    case "mention_outside":
-      return "An agent it names is not in that channel. Add it there in the app's Channels view.";
     case "client_id_reused":
       return "That --request-id was already used for a post in another channel. Choose another.";
     case "denied":

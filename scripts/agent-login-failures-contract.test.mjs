@@ -1,0 +1,13 @@
+import { expect, test } from "vitest";
+import { AGENT_BUSY_REASONS } from "../cli/lib/contracts/agent-busy-reasons.mjs";
+import { AGENT_LOGIN_FAILURES } from "../cli/lib/contracts/agent-login-failures.mjs";
+
+// The backend keeps a session whose own login failed with these reason
+// codes. Rust reads the same module, so the list, the CLI's words and the
+// desktop app's can't drift apart (#2662).
+
+test("a session kept for its own login is never kept for a busy reason", () => {
+  expect(AGENT_LOGIN_FAILURES.length).toBeGreaterThan(0);
+  expect(new Set(AGENT_LOGIN_FAILURES).size).toBe(AGENT_LOGIN_FAILURES.length);
+  for (const reason of AGENT_LOGIN_FAILURES) expect(AGENT_BUSY_REASONS, reason).not.toContain(reason);
+});
