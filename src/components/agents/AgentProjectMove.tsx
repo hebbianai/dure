@@ -163,7 +163,7 @@ export function AgentProjectMove({
 									void run(async () => {
 										const status = await prepared?.status(plan);
 										setRepairAvailable(status === "repair_required");
-										if (status === "not_submitted") {
+										if (status === "not_changed") {
 											setPlan(undefined);
 											setAttempted(false);
 											setPrepared(undefined);
