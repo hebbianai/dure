@@ -10,8 +10,7 @@
 //
 //  * Hidden by display, not opacity. An invisible-but-laid-out cluster would
 //    permanently truncate the repository name to make room for buttons nobody
-//    is looking at — the same reason AgentItemRow's menu slot toggles `hidden`
-//    (SidebarItems.tsx). At rest the name gets the whole row.
+//    is looking at. At rest the name gets the whole row.
 //  * The agent buttons drop one at a time as the sidebar narrows (container
 //    queries below), so the name keeps roughly 90px whatever the width.
 //    Whatever drops out is still in the '+' menu, which never drops.
@@ -28,7 +27,7 @@ import {
 	type RepositoryQuickAddTarget,
 } from "@/lib/spaces/repositoryQuickAdd";
 import { cn } from "@/lib/utils";
-import { PROVIDERS, type Provider } from "@/types";
+import { PROVIDERS, type Provider, type SshHostConfig } from "@/types";
 
 /** Width at which each button starts fitting, measured on the rows container
  *  the pane already declares (`@container/space-open-rows`, SpacesPane).
@@ -85,27 +84,32 @@ export interface SpacesRepositoryActionHandlers {
 }
 
 export const SpacesRepositoryActions = memo(function SpacesRepositoryActions({
-	target,
+	targets,
+	sshHosts,
 	onAddTerminal,
 	onAddAgent,
 	onAddAgentWithOptions,
 }: {
-	target: RepositoryQuickAddTarget;
+	/** Where a session can start, at least one. With several, only the '+'
+	 *  menu offers anything: it asks which computer first. */
+	targets: readonly RepositoryQuickAddTarget[];
+	sshHosts: readonly SshHostConfig[];
 } & SpacesRepositoryActionHandlers) {
 	const { available, quick } = useQuickStartProviders(
 		INLINE_QUICK_ADD_PROVIDER_LIMIT,
 	);
+	const only = targets.length === 1 ? targets[0] : undefined;
 	const [busy, setBusy] = useState(false);
 
 	const startAgent = useCallback(
-		(provider: Provider) => {
+		(target: RepositoryQuickAddTarget, provider: Provider) => {
 			// A start already in flight owns the next agent name for this
 			// repository; a second one would race it onto the same name.
 			if (busy) return;
 			setBusy(true);
 			void onAddAgent(target, provider).finally(() => setBusy(false));
 		},
-		[busy, onAddAgent, target],
+		[busy, onAddAgent],
 	);
 
 	return (
@@ -131,7 +135,7 @@ export const SpacesRepositoryActions = memo(function SpacesRepositoryActions({
 				busy && "flex",
 			)}
 		>
-			<IconButton
+			{only && <IconButton
 				title={t("common.openTerminal")}
 				// 14px, the IconButton default: an outline glyph like the folder
 				// and the '+' on either side of it, so it weighs the same as they
@@ -148,12 +152,12 @@ export const SpacesRepositoryActions = memo(function SpacesRepositoryActions({
 				)}
 				onClick={(event) => {
 					event.stopPropagation();
-					onAddTerminal(target);
+					onAddTerminal(only);
 				}}
 			>
 				<TerminalGlyph />
-			</IconButton>
-			{quick.map((provider, index) => (
+			</IconButton>}
+			{only && quick.map((provider, index) => (
 				<IconButton
 					key={provider}
 					title={t("spaces.repository.startWith", {
@@ -169,7 +173,7 @@ export const SpacesRepositoryActions = memo(function SpacesRepositoryActions({
 					)}
 					onClick={(event) => {
 						event.stopPropagation();
-						startAgent(provider);
+						startAgent(only, provider);
 					}}
 				>
 					{/* 14px, the same as the folder, the terminal and the '+' on this
@@ -183,7 +187,8 @@ export const SpacesRepositoryActions = memo(function SpacesRepositoryActions({
 				</IconButton>
 			))}
 			<SpacesRepositoryAddMenu
-				target={target}
+				targets={targets}
+				sshHosts={sshHosts}
 				providers={available}
 				busy={busy}
 				onAddTerminal={onAddTerminal}

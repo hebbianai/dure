@@ -115,17 +115,6 @@ describe("Hmux standalone Agent pane promotion", () => {
       preferredName: "hmux-codex",
       terminalEnvironment: {},
       projects,
-      detected: {
-        "project-1": [
-          {
-            path: "/repo/.worktrees/hmux-codex",
-            branch: "agent/hmux-codex",
-            isMain: false,
-            claudeSessions: 0,
-            codexSessions: 1,
-          },
-        ],
-      },
       agents: [],
     });
     const replay = resolveHmuxManagedAgentPromotion({
@@ -138,14 +127,12 @@ describe("Hmux standalone Agent pane promotion", () => {
       preferredName: "hmux-codex",
       terminalEnvironment: {},
       projects,
-      detected: {},
       agents: [],
     });
 
     expect(first).toMatchObject({
       agentName: "hmux-codex",
       projectId: "project-1",
-      branch: "agent/hmux-codex",
       sourcePanelId,
     });
     expect(replay.agentId).toBe(first.agentId);
@@ -164,24 +151,12 @@ describe("Hmux standalone Agent pane promotion", () => {
       preferredName: "legacy-claude",
       terminalEnvironment: {},
       projects,
-      detected: {
-        "project-1": [
-          {
-            path: "/repo/.worktrees/legacy-claude",
-            branch: "agent/legacy-claude",
-            isMain: false,
-            claudeSessions: 1,
-            codexSessions: 0,
-          },
-        ],
-      },
       agents: [],
     });
 
     expect(resolved).toMatchObject({
       agentName: "legacy-claude",
       projectId: "project-1",
-      branch: "agent/legacy-claude",
       sourcePanelId: "term:term-legacy",
     });
   });
@@ -209,7 +184,6 @@ describe("Hmux standalone Agent pane promotion", () => {
         preferredName: "hmux-codex",
         terminalEnvironment: {},
         projects,
-        detected: {},
         agents: [unrelated],
       }),
     ).toThrow(/name conflict/);
@@ -240,7 +214,6 @@ describe("Hmux standalone Agent pane promotion", () => {
         preferredName: "hmux-codex",
         terminalEnvironment: {},
         projects,
-        detected: {},
         agents: [existing],
       }),
     ).toMatchObject({

@@ -4,7 +4,7 @@ import { registerAgentDurably } from "./durableAgentRegistration";
 
 /** Registration coordinates the store and its durable projection; store
  * construction must not depend on the operation that rehydrates it. */
-export const { addAgent, adoptAgent } = createAgentRegistrationActions(
+export const { addAgent } = createAgentRegistrationActions(
 	useStore.setState,
 	useStore.getState,
 	registerAgentDurably,
