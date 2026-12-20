@@ -1531,6 +1531,59 @@ where
         bridge.activity().await
     }
 
+    /// Whether `binding`'s exact live runtime takes a pick of its model and
+    /// effort with its next turn. `false` when this backend hasn't attached
+    /// it, or its slot is busy launching or stopping.
+    async fn takes_turn_settings(&self, binding: &AgentInteractionBindingV1) -> bool {
+        let Some(slot) = self
+            .slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .map(Arc::clone)
+        else {
+            return false;
+        };
+        let Ok(active) = slot.try_lock() else {
+            return false;
+        };
+        active.as_ref().is_some_and(|runtime| {
+            runtime.binding.same_runtime_authority(binding) && runtime.bridge.takes_turn_settings()
+        })
+    }
+
+    /// Starts every later turn of `binding`'s exact live runtime with
+    /// `settings`, which it then runs with: a later attach of the same
+    /// runtime expects the committed selection. Only the model and effort
+    /// change in place.
+    async fn take_turn_settings(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        settings: &ProviderTurnSettings,
+    ) -> bool {
+        let Some(slot) = self
+            .slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .map(Arc::clone)
+        else {
+            return false;
+        };
+        let mut active = slot.lock().await;
+        let Some(runtime) = active.as_mut() else {
+            return false;
+        };
+        if !runtime.binding.same_runtime_authority(binding)
+            || runtime.settings.permission_mode != settings.permission_mode
+            || !runtime.bridge.take_turn_settings(settings)
+        {
+            return false;
+        }
+        runtime.settings = settings.clone();
+        true
+    }
+
     /// The Session ID the managed create checkpoint of `binding`'s exact
     /// runtime gives its relay, whether or not this manager has attached it.
     fn recorded_relay_session(&self, binding: &AgentInteractionBindingV1) -> Option<String> {

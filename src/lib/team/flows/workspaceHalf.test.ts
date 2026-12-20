@@ -249,6 +249,7 @@ describe("createWorkspaceHalf", () => {
 				{ organization: "org-old", because: "silent", sinceMs: 1_000 },
 				{ organization: "org-moved", because: "hosted_elsewhere" },
 				{ organization: "org-odd", because: "silent" },
+				{ organization: "org-far", because: "silent", sinceMs: 8.64e15 + 1 },
 				{ organization: "org-new", because: "something_newer" },
 				"org-bare",
 				7,

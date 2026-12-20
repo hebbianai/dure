@@ -1046,8 +1046,16 @@ describe("useAgentPanelState", () => {
 		);
 	});
 
-	it("keeps an explicit launch action busy when hydration resolves first", async () => {
-		const agent = structuredAgent("agent-launch-hydration-race");
+	it.each([
+		{ kind: "restart", options: undefined, inFlight: {} },
+		// A pick the runtime takes from its next turn says so while it is sent (#2718).
+		{ kind: "in-place", options: { inPlace: true }, inFlight: { switchingInPlace: true } },
+	])("keeps an explicit $kind launch action busy when hydration resolves first", async ({
+		kind,
+		options,
+		inFlight,
+	}) => {
+		const agent = structuredAgent(`agent-launch-hydration-race-${kind}`);
 		const source = structuredReceipt(agent.id);
 		const targetLaunchSelection = {
 			model: "gpt-5.6-sol",
@@ -1080,6 +1088,8 @@ describe("useAgentPanelState", () => {
 		act(() => {
 			panel.result.current.launchSelection.switchSelection(
 				() => targetLaunchSelection,
+				undefined,
+				options,
 			);
 		});
 		await waitFor(() => expect(mocks.transition).toHaveBeenCalledOnce());
@@ -1088,7 +1098,13 @@ describe("useAgentPanelState", () => {
 		expect(panel.result.current.launchSelection).toMatchObject({
 			loaded: true,
 			switching: true,
+			...inFlight,
 		});
+		if (!options) {
+			expect(panel.result.current.launchSelection).not.toHaveProperty(
+				"switchingInPlace",
+			);
+		}
 
 		await act(async () =>
 			resolveTransition({
@@ -1103,6 +1119,9 @@ describe("useAgentPanelState", () => {
 				switching: false,
 			});
 		});
+		expect(panel.result.current.launchSelection).not.toHaveProperty(
+			"switchingInPlace",
+		);
 	});
 
 	it("ignores a stale Chat hydration response after Terminal commits", async () => {

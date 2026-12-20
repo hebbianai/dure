@@ -20,12 +20,6 @@ on:
         default: full
         type: choice
         options: [full, emergency-0.2]
-      macos_runner:
-        description: Where the macOS jobs run; github-hosted needs the APPLE_CERTIFICATE secrets in macos-release
-        required: false
-        default: self-hosted
-        type: choice
-        options: [self-hosted, github-hosted]
 
 concurrency:
   group: official-macos-release
@@ -54,30 +48,7 @@ jobs:
       # main's version lines are still behind it (#1598).
       published_version: ${{ steps.admission.outputs.published }}
       source_ref: ${{ steps.admission.outputs.sourceRef }}
-      macos_runner: ${{ steps.runner.outputs.labels }}
-      linux_signing_runner: ${{ steps.runner.outputs.linux_signing_labels }}
     steps:
-      # One place maps the input to runs-on for host-preflight, verification,
-      # build and linux-sign. A dispatch without the input keeps the restricted
-      # self-hosted group; the hosted runner is opt-in. Linux signing needs no
-      # macOS: on the self-hosted group it stays on the signing host, so the
-      # updater key reaches no other machine, and a hosted release signs on a
-      # hosted Linux VM, as disposable as the hosted macOS VM that already gets
-      # the key for the build, instead of queueing for another hosted macOS
-      # runner (#836).
-      - name: Select the macOS runner
-        id: runner
-        env:
-          MACOS_RUNNER: ${{ inputs.macos_runner }}
-        run: |
-          case "${MACOS_RUNNER:-self-hosted}" in
-            github-hosted) labels='"macos-15"' linux_signing='"ubuntu-24.04"' ;;
-            self-hosted) labels='{"group":"dure-release","labels":["self-hosted","macOS","ARM64","dure-release"]}' linux_signing="$labels" ;;
-            *) echo "unknown macOS runner: $MACOS_RUNNER" >&2; exit 1 ;;
-          esac
-          echo "labels=$labels" >> "$GITHUB_OUTPUT"
-          echo "linux_signing_labels=$linux_signing" >> "$GITHUB_OUTPUT"
-          echo "macOS release jobs run on the ${MACOS_RUNNER:-self-hosted} runner." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -147,12 +118,9 @@ jobs:
   verification:
     needs: [source, candidate]
     if: inputs.verification == 'full'
-    # A self-hosted group must be restricted to this workflow on
-    # refs/heads/main. Never attach the public PR workflow or a maintainer's
-    # daily-driver host.
-    runs-on: ${{ fromJSON(needs.source.outputs.macos_runner) }}
+    runs-on: macos-15
     environment: macos-release
-    # Three hours of verification plus up to 25 minutes waiting for the host.
+    # Three hours of verification, with room for the setup.
     timeout-minutes: 210
     env:
       HEBBIAN_CI_TARGET_PROFILE: verify
@@ -161,12 +129,11 @@ jobs:
       # secrets after the tag exists. Refuse now, while the version is unused,
       # when they are missing. Only their presence is evaluated here.
       - name: Require the hosted signing certificate
-        if: runner.environment == 'github-hosted'
         env:
           CERTIFICATE_CONFIGURED: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
         run: |
           test "$CERTIFICATE_CONFIGURED" = true || {
-            echo '::error::APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD are not configured in the macos-release environment. Add them, or dispatch again without macos_runner=github-hosted to use the self-hosted runner.'
+            echo '::error::APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD must be configured in the macos-release environment.'
             exit 1
           }
       - name: Isolate release tool state
@@ -191,21 +158,6 @@ jobs:
         env:
           DURE_RELEASE_ENTITLEMENTS: ${{ vars.DURE_RELEASE_ENTITLEMENTS }}
         run: node scripts/check-macos-provisioning.mjs --switch-only
-      # From here until the release-host job the release leases its signing
-      # host, so storage-admitted builds and the host's other runners wait
-      # instead of competing with it; its own builds carry the lease (#836).
-      # Each signing-host job refreshes it to cover itself and the next gap.
-      - name: Hold the release host lease
-        if: runner.environment != 'github-hosted'
-        run: node scripts/release-host-lease.mjs hold --ttl-minutes 270
-      # Before hours of verification on the signing host, wait up to 25
-      # minutes for the load to drop under the one at which the later DMG step
-      # fails (#308), then refuse it while the version is still unused (#836).
-      # A hosted VM is never shared, and its boot alone exceeds this load.
-      - name: Wait for, or refuse, an overloaded host
-        if: runner.environment != 'github-hosted'
-        timeout-minutes: 30
-        run: node scripts/check-release-host.mjs --max-load-per-core 16 --wait-minutes 25
       - name: Isolate Cargo home
         env:
           CARGO_HOME: ${{ runner.temp }}/hebbian-cargo-home
@@ -222,12 +174,10 @@ jobs:
       # A fresh VM has no cached Ghostty VT proof, and the proof builder
       # compiles with its reviewed Rust baseline.
       - name: Install the Ghostty VT proof toolchain
-        if: runner.environment == 'github-hosted'
         run: rustup toolchain install 1.85.0 --profile minimal
       # Tauri's beforeBuildCommand and the push gates call `pnpm` directly; a
       # hosted VM has no global pnpm, only Corepack.
       - name: Enable the pinned package manager
-        if: runner.environment == 'github-hosted'
         # A release of a commit from before this script only enables it.
         run: node scripts/ci-prepare-pnpm.mjs || corepack enable
       - name: Lease isolated verification target
@@ -258,28 +208,25 @@ jobs:
         if: always()
         run: sh scripts/manage-ci-cargo-target.sh release
 
-  # Without full verification nothing reaches the signing host before the tag.
-  # Approve signing and admit the build's storage first, so a cancelled
-  # approval, a full volume or a missing hosted certificate does not burn a
-  # version. No credentials here.
+  # Without full verification nothing runs on a macOS runner before the tag.
+  # Approve signing first, so a cancelled approval or a missing hosted
+  # certificate does not burn a version. No credentials here.
   host-preflight:
     needs: [source, candidate]
     if: inputs.verification == 'emergency-0.2'
-    runs-on: ${{ fromJSON(needs.source.outputs.macos_runner) }}
+    runs-on: macos-15
     environment: macos-release
-    # Up to 25 minutes each for the load and for the storage, plus the checks.
     timeout-minutes: 60
     steps:
       # The hosted build imports the Developer ID certificate from these
       # secrets after the tag exists. Refuse now, while the version is unused,
       # when they are missing. Only their presence is evaluated here.
       - name: Require the hosted signing certificate
-        if: runner.environment == 'github-hosted'
         env:
           CERTIFICATE_CONFIGURED: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
         run: |
           test "$CERTIFICATE_CONFIGURED" = true || {
-            echo '::error::APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD are not configured in the macos-release environment. Add them, or dispatch again without macos_runner=github-hosted to use the self-hosted runner.'
+            echo '::error::APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD must be configured in the macos-release environment.'
             exit 1
           }
       - name: Isolate release tool state
@@ -303,24 +250,6 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           osascript -e 'tell application "Finder" to get version'
-      # From here until the release-host job the release leases this host
-      # (see the verification job).
-      - name: Hold the release host lease
-        if: runner.environment != 'github-hosted'
-        run: node scripts/release-host-lease.mjs hold --ttl-minutes 120
-      # Wait up to 25 minutes for the load at which the DMG step fails (#308)
-      # to drop, and for the build's storage, then refuse while the version is
-      # still unused (#836). A disposable hosted VM shares neither its load nor
-      # its volume (its boot alone exceeds this load), so both checks apply to
-      # a self-hosted host only.
-      - name: Wait for, or refuse, an overloaded host
-        if: runner.environment != 'github-hosted'
-        timeout-minutes: 30
-        run: node scripts/check-release-host.mjs --max-load-per-core 16 --wait-minutes 25
-      - name: Admit the signed build's storage without building
-        if: runner.environment != 'github-hosted'
-        timeout-minutes: 30
-        run: node scripts/run-with-build-storage.mjs --wait-minutes 25 full -- true
 
   version:
     needs: [source, candidate, verification, host-preflight]
@@ -379,7 +308,7 @@ jobs:
   build:
     needs: [source, version]
     if: always() && !cancelled() && needs.source.result == 'success' && needs.version.result == 'success'
-    runs-on: ${{ fromJSON(needs.source.outputs.macos_runner) }}
+    runs-on: macos-15
     environment: macos-release
     timeout-minutes: 480
     outputs:
@@ -412,9 +341,6 @@ jobs:
         env:
           TAG: ${{ needs.version.outputs.tag }}
         run: node ../scripts/verify-release-state.mjs "$TAG"
-      - name: Refresh the release host lease
-        if: runner.environment != 'github-hosted'
-        run: node ../scripts/release-host-lease.mjs hold --ttl-minutes 600
       - name: Isolate Cargo home
         env:
           CARGO_HOME: ${{ runner.temp }}/hebbian-cargo-home
@@ -430,20 +356,17 @@ jobs:
       # A fresh VM has no cached Ghostty VT proof, and the proof builder
       # compiles with its reviewed Rust baseline.
       - name: Install the Ghostty VT proof toolchain
-        if: runner.environment == 'github-hosted'
         run: rustup toolchain install 1.85.0 --profile minimal
       # Tauri's beforeBuildCommand and the push gates call `pnpm` directly; a
       # hosted VM has no global pnpm, only Corepack.
       - name: Enable the pinned package manager
-        if: runner.environment == 'github-hosted'
         run: node ../scripts/ci-prepare-pnpm.mjs
       - name: Install pinned dependencies
         run: corepack pnpm install --frozen-lockfile
       # A disposable hosted runner has no signing identity: import it into a
       # keychain owned by this job, from the protected workflow checkout. Only
-      # this step sees the certificate; a self-hosted host keeps its own.
+      # this step sees the certificate.
       - name: Import the signing certificate into a job keychain
-        if: runner.environment == 'github-hosted'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -524,7 +447,7 @@ jobs:
           retention-days: 14
       # Nothing after the DMG signs, so the job keychain goes first.
       - name: Remove the job keychain
-        if: always() && runner.environment == 'github-hosted'
+        if: always()
         continue-on-error: true
         run: sh ../scripts/manage-hosted-signing-keychain.sh remove
       - name: Verify compiled telemetry configuration
@@ -605,9 +528,10 @@ jobs:
     if: >-
       always() && !cancelled() && needs.source.result == 'success' &&
       needs.version.result == 'success' && needs.linux-packages.result == 'success'
-    # The signing host itself on the self-hosted group, a hosted Linux VM for a
-    # hosted release (see the source job's runner selection).
-    runs-on: ${{ fromJSON(needs.source.outputs.linux_signing_runner) }}
+    # Signing needs no macOS. A hosted Linux VM is as disposable as the hosted
+    # macOS VM that already gets the key for the build, and signing there does
+    # not queue for another hosted macOS runner (#836).
+    runs-on: ubuntu-24.04
     environment: macos-release
     # Two bounded download attempts, the install, signing and the upload.
     timeout-minutes: 60
@@ -636,19 +560,14 @@ jobs:
         env:
           TAG: ${{ needs.version.outputs.tag }}
         run: node ../scripts/verify-release-state.mjs "$TAG"
-      - name: Refresh the release host lease
-        if: runner.environment != 'github-hosted'
-        run: node ../scripts/release-host-lease.mjs hold --ttl-minutes 75
       - name: Enable the pinned package manager
-        if: runner.environment == 'github-hosted'
         run: node ../scripts/ci-prepare-pnpm.mjs
       - name: Install the pinned Tauri CLI
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      # The self-hosted signing host's download speed swings from 77 KB/s to
-      # 4 MB/s, and one stalled download used the job's whole two hours
-      # (v0.2.70, #836). Both
-      # architectures download in parallel, about 3 minutes when healthy, within
-      # 10 minutes and with one retry, which rewrites any partial file. The
+      # One stalled download once used the job's whole two hours (v0.2.70,
+      # #836). Both architectures download in parallel, about 3 minutes when
+      # healthy, within 10 minutes and with one retry, which rewrites any
+      # partial file. The
       # action fails on an archive digest mismatch, and signing first checks
       # that exactly this version's packages arrived as nonempty files.
       - name: Download the Linux packages
@@ -693,26 +612,6 @@ jobs:
           else
             echo 'No release checkout from this job to clean'
           fi
-
-  # However the run ended, hand the signing host back once nothing of this
-  # release runs there any more. A lease that is never released (a lost
-  # runner) expires on its own.
-  release-host:
-    needs: [source, verification, host-preflight, build, linux-sign]
-    if: always() && needs.source.result == 'success' && inputs.macos_runner != 'github-hosted'
-    runs-on: ${{ fromJSON(needs.source.outputs.macos_runner) }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Release the release host lease
-        run: node scripts/release-host-lease.mjs release
 
   # The final app starts on every macOS version hosted runners offer, from a
   # fresh DMG install and as an update from the release people have now. An
@@ -812,7 +711,7 @@ jobs:
   # every step is bounded below the job timeout and cannot fail the job. Its
   # own wait for a Linux runner can delay the run's completion by that long.
   queue-wait:
-    needs: [source, candidate, verification, host-preflight, version, build, launch, launch-report, linux-packages, linux-sign, release-host, draft]
+    needs: [source, candidate, verification, host-preflight, version, build, launch, launch-report, linux-packages, linux-sign, draft]
     if: always() && github.repository == 'hebbianai/dure'
     continue-on-error: true
     runs-on: ubuntu-24.04

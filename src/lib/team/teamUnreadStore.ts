@@ -4,6 +4,9 @@ import { create } from "zustand";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
 import { nextCountChange, teamUnreadCount } from "@/lib/team/teamUnread";
 
+/** The longest a timer waits; a longer delay overflows and fires at once. */
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
 export const useTeamUnread = create<{ count: number }>(() => ({ count: 0 }));
 
 /** Keeps `useTeamUnread` on what `store` holds, counted again also when a
@@ -19,7 +22,9 @@ export function publishTeamUnread(store: TeamClientStore): () => void {
 		clearTimeout(muteEnds);
 		const next = nextCountChange(state, now);
 		muteEnds =
-			next === undefined ? undefined : setTimeout(publish, next - now);
+			next === undefined
+				? undefined
+				: setTimeout(publish, Math.min(next - now, LONGEST_TIMER_MS));
 	};
 	publish();
 	const stop = store.subscribe(publish);
