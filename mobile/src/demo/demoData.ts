@@ -261,7 +261,7 @@ export function toProbeSession(hub: DemoHub, session: DemoSession, now: number):
     terminal_epoch: `epoch-${session.id}`,
     capabilities: ready ? ["terminal_viewport_wheel_v1"] : [],
     ready,
-    box_id: hub.box.id,
+    box_id: "this-laptop",
     box_label: hub.box.label,
     presentation: {
       projectId: session.project.toLowerCase(),
@@ -269,8 +269,6 @@ export function toProbeSession(hub: DemoHub, session: DemoSession, now: number):
       kind: session.kind,
       provider: session.provider,
       cwd: session.cwd,
-      hostId: hub.box.id,
-      hostLabel: hub.box.label,
       detail: session.detail,
       detailSource: "activity",
       activityAt: now - session.agoMinutes * MINUTE,
