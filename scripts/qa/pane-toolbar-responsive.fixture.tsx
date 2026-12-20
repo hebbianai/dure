@@ -2,9 +2,13 @@ import { createRoot } from "react-dom/client";
 import { useState } from "react";
 import { DockviewReact, type DockviewApi } from "dockview-react";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
-import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
+import {
+	AgentLaunchSelectionSurfaceControls,
+	useAgentLaunchSelectionOwner,
+} from "@/components/agents/AgentLaunchSelectionControls";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFrame";
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
@@ -96,6 +100,15 @@ function ToolbarPane() {
 	const [chat, setChat] = useState(false);
 	const launch = useLaunch("fixture-toolbar");
 	const presentation = useAgentLaunchControlsPresentation(launch);
+	// The pane owns its pills, as a terminal pane does.
+	const pills = useAgentLaunchSelectionOwner({
+		provider: "codex",
+		runtime: "terminal",
+		launch,
+		busy: false,
+		catalog: codexModelCatalog,
+		catalogSource,
+	});
 	return (
 		<div className="h-full bg-surface-pane" data-toolbar-fixture-pane>
 			<AgentPanelToolbarFrame agent={agent} hmux presentFork={noop}>
@@ -114,14 +127,13 @@ function ToolbarPane() {
 					onCopyToHost={noop}
 					onManageAccounts={noop}
 				/>
-				<AgentLaunchSelectionControls
-					provider="codex"
-					launch={launch}
-					busy={false}
-					catalog={codexModelCatalog}
-					catalogSource={catalogSource}
-					presentation={presentation}
-				/>
+				{pills && (
+					<AgentLaunchSelectionSurfaceControls
+						surface={pills}
+						busy={false}
+						presentation={presentation}
+					/>
+				)}
 				<AgentRuntimeProfileSwitch
 					target={chat ? "terminal" : "chat"}
 					onSwitch={async () => {
@@ -202,12 +214,18 @@ const chatSession: AgentChatSessionView = {
 
 function ChatPane() {
 	const launch = useLaunch("fixture-chat", "skip_permissions");
+	// The pane owns the pills its composer shows (#2718).
+	const { launchSelection: pills } = useChatLaunchSelectionOwner(chatSession, {
+		agentId: chatSession.draftIdentity.agentId,
+		launch,
+		catalogSource,
+		busy: false,
+	});
 	return (
 		<div className="h-full" data-chat-fixture-pane>
 			<AgentChatSurface
 				session={chatSession}
-				launchSelection={launch}
-				catalogSource={catalogSource}
+				launchSelection={pills}
 				typography={{ fontSize: 13, lineHeight: 1.5 }}
 			/>
 		</div>
