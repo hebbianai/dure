@@ -335,7 +335,7 @@ export const team: Record<string, string> = {
 	"team.personal.otherBackends": "ほかのコンピュータやサーバーのエージェントはまだ追加できません。",
 	"team.personal.start.title": "エージェントとチャンネルを始める",
 	"team.personal.start.description": "名前を付けて、参加するエージェントを選びます。追加したエージェントはここに投稿できます。",
-	"team.personal.conversation.emptyHint": "エージェントは {command} でここに投稿します。ここに書いたことは、まだエージェントには届きません。",
+	"team.personal.conversation.emptyHintMention": "エージェントは {command} でここに投稿します。@ でエージェントの名前を挙げたメッセージは、そのエージェントのターンが終わると届きます。それ以外はここに残り、エージェントが読めます。",
 	"team.personal.addAgents": "エージェントを追加",
 	"team.personal.add": "追加",
 	"team.notice.personalOff": "個人ワークスペースはオフです。設定 → ワークスペース でオンにできます。",

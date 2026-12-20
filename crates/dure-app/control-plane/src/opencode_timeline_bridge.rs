@@ -11,7 +11,10 @@ use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandErrorV1 as CommandError,
     AgentProviderCommandFuture, AgentProviderCommands,
 };
-use crate::managed_provider_connection::{AttachedProviderConnection, ManagedProviderConnection};
+use crate::hmux_session_inspection::AgentActivityEvidence;
+use crate::managed_provider_connection::{
+    ActivityFuture, AttachedProviderConnection, ManagedProviderConnection,
+};
 use crate::opencode_session_client::{
     OpenCodeEvents, OpenCodeSessionClient, PendingKind, SessionId,
 };
@@ -301,6 +304,21 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
         Ok(())
     }
 
+    /// What OpenCode is doing: busy while Dure runs a turn there or
+    /// OpenCode reports the session busy, and a permission or question that
+    /// turn waits on names why. A request left after its turn holds nothing
+    /// back. Its idle drain refuses on this and admission reads it, so the
+    /// two agree (#2662). `None` when OpenCode's status can't be read.
+    async fn activity_evidence(&self, projection: &Projection) -> Option<AgentActivityEvidence> {
+        let working =
+            projection.turns.running.is_some() || self.client.is_busy(&self.session).await.ok()?;
+        Some(AgentActivityEvidence {
+            working,
+            attention_required: working && !projection.pending.is_empty(),
+            ..AgentActivityEvidence::default()
+        })
+    }
+
     fn exact_binding(&self, binding: &AgentInteractionBindingV1) -> Result<(), CommandError> {
         if !self.connected.load(Ordering::SeqCst)
             || !self.binding.same_runtime_authority(binding)
@@ -322,16 +340,19 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for OpenCodeTime
         Box::pin(async move {
             let projection = self.projection.lock().await;
             self.accepting.store(false, Ordering::SeqCst);
-            projection.turns.running.is_none()
-                && self
-                    .client
-                    .is_busy(&self.session)
-                    .await
-                    .is_ok_and(|busy| !busy)
+            self.activity_evidence(&projection)
+                .await
+                .is_some_and(|activity| !activity.working)
         })
     }
     fn cancel_drain(&self) {
         self.accepting.store(true, Ordering::SeqCst);
+    }
+    fn activity(&self) -> ActivityFuture<'_> {
+        Box::pin(async move {
+            let projection = self.projection.lock().await;
+            self.activity_evidence(&projection).await
+        })
     }
 }
 

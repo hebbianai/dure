@@ -40,6 +40,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
     },
+    // A restart that waits for an agent's scheduled tasks, as the automatic
+    // "Update agents" run asks; an older backend refuses the field. Before
+    // `wakeAfterStop`, which the same body carries: the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("scheduledWorkHolds").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1",
+    },
     // A restart once the stop is recorded, the one request "Update agents"
     // sends per agent (#2694); an older backend would only stop the agent.
     BodyCapability {
@@ -562,6 +570,15 @@ mod tests {
                 &serde_json::json!({"agentId": "a"})
             ),
             Some("agent_runtime.hibernate")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({
+                    "agentId": "a", "wakeAfterStop": true, "scheduledWorkHolds": true
+                })
+            ),
+            Some("agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1")
         );
     }
 

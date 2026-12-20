@@ -837,6 +837,34 @@ refuses a list longer than its own limit.
   the oldest public `hmux` (v0.2.29) against this build's Hosts; it is ignored
   by default and its header says how to build that `hmux`.
 
+### Store changes
+
+The app's store (`crates/dure-app/sqlite`) and a team's store
+(`crates/dure-app/team-sqlite`) change one numbered step at a time. Each lists
+its steps in `store-steps.sql` beside its crate: the SQL every step runs, oldest
+first.
+
+- A new step goes at the end and takes the number after main's newest. In the
+  app's store it is one more arm of `initialize_or_migrate` in
+  `sqlite/src/schema.rs`, whose statements `CURRENT_SCHEMA_STATEMENTS` also
+  gets, and the `CURRENT_STORE_*_VERSION` constants in
+  `crates/dure-app/src/domain_store.rs` take its number. In a team's store it is
+  one more entry of `MIGRATIONS` in `team-sqlite/src/file.rs`.
+- A step that is on main never changes, moves or goes away. A change to what it
+  made is another step.
+- Each store's `store_steps` test fails while its list and its code differ, and
+  prints the sections the list lacks. `pnpm store:write` runs both tests and
+  writes the lists.
+- `pnpm store:check` compares the lists with the fetched upstream main and names
+  the next free number. It says whether each new step is `additive` (a new
+  table, an index that can't refuse rows already stored, a new column that
+  SQLite adds whatever rows the table holds) or `needs the lead`, and why. CI
+  runs it on every pull request and in the merge queue, against what the change
+  merges into. `DURE_STORE_STEPS_BASE` names another commit to compare with.
+- Two changes that take one number both add to the end of the list, so the
+  merge queue can't merge the second. Once its author merges main, the check
+  names the number its step takes instead.
+
 ## Branches and releases
 
 Dure follows [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow):
@@ -940,7 +968,7 @@ first wait for a maintainer's approval ([step 6](#your-first-pull-request)).
 | Suites `pnpm gate:scope` lists | Job of the public checks | On your pull request | Say in the pull request |
 | --- | --- | --- | --- |
 | None | Documentation checks | Runs | That you previewed the Markdown |
-| `verify:push:frontend`, `verify:push:all-js:checks`, `verify:push:design-coverage`, `verify:push:tooling`, `verify:push:qa-tooling`, `verify:push:script-tests`, `verify:push:mobile-web` | Frontend checks, Script checks, Mobile web checks, Dependency advisories | Runs | The commands you ran |
+| `verify:push:frontend`, `verify:push:all-js:checks`, `verify:push:design-coverage`, `verify:push:tooling`, `verify:push:qa-tooling`, `verify:push:script-tests`, `verify:push:mobile-web` | Store steps, Frontend checks, Script checks, Mobile web checks, Dependency advisories | Runs | The commands you ran |
 | `verify:push:app-core` | App core checks | Runs | The commands you ran |
 | `verify:push:relay` | Relay checks | Runs | The commands you ran |
 | `verify:push:hub-protocol`, `verify:push:hub-client`, `verify:push:team-qa` | Shared protocol | Runs on Linux and Windows; on macOS in the merge queue | The commands you ran |

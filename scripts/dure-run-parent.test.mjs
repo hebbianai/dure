@@ -1,3 +1,6 @@
+import { existsSync, mkdtempDisposableSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY,
@@ -480,7 +483,7 @@ describe("dure wait --children", () => {
   it("parses the children target", () => {
     expect(parseWaitArguments(["--children", "any", "session-lead", "--workspace", "workspace-lead"]))
       .toMatchObject({ subject: "children", childrenMode: "any", query: "session-lead", workspaceId: "workspace-lead" });
-    expect(() => parseWaitArguments(["--children", "some"])).toThrow(/--children all/);
+    expect(() => parseWaitArguments(["--children", "some"])).toThrow(/--children next, any or all/);
     expect(() => parseWaitArguments(["--children", "all", "--workspace", "w"])).toThrow(/--workspace/);
     expect(() => parseWaitArguments(["--children", "all", "--operation-id", "spawn-1"])).toThrow(/exactly one/);
   });
@@ -830,6 +833,63 @@ describe("dure wait --children next", () => {
   const finished = (name, sequence) => chat(name, { state: "turn_completed", turnCompletedSequence: sequence });
   const working = (name, sequence) => chat(name, { state: "working", turnCompletedSequence: sequence });
   const cursorOf = (marks) => `c1.${Buffer.from(JSON.stringify(marks)).toString("base64url")}`;
+
+  it("resumes a large legacy history with a fixed-size cursor and notices only new exits", async (t) => {
+    const home = mkdtempDisposableSync(join(tmpdir(), "children-wait-"));
+    t.onTestFinished(() => home.remove());
+    const environment = { ...CALLER_ENV, DURE_HOME: home.path };
+    const exited = Array.from({ length: 1000 }, (_, index) => reported(String(index), { state: "exited" }));
+    const legacy = cursorOf(Object.fromEntries(exited.slice(0, 100).map((child) =>
+      [child.operationId, ["~exited/" + child.sessionId]])));
+    const resume = (cursor, children) =>
+      waitOnReported(["next", "--after", cursor], [children], { environment }).result;
+
+    const quiet = await resume(legacy, exited.slice(0, 100));
+    expect(quiet.exitCode).toBe(124);
+    const first = quiet.observation.cursor;
+    expect(first).toMatch(/^c2\.[a-f0-9]{64}$/u);
+    const more = await resume(first, exited);
+    expect(more.exitCode).toBe(0);
+    expect(more.observation.cursor).toHaveLength(first.length);
+    expect((await resume(more.observation.cursor, exited)).exitCode).toBe(124);
+    expect((await resume(first, exited.slice(0, 100))).exitCode).toBe(124);
+    expect(await resume("c2." + "0".repeat(64), exited)).toMatchObject({
+      exitCode: 2, error: { code: "wait_cursor_unavailable" },
+    });
+  });
+
+  it("retires week-old snapshots on write but keeps one a wait just resumed", async (t) => {
+    const home = mkdtempDisposableSync(join(tmpdir(), "children-wait-"));
+    t.onTestFinished(() => home.remove());
+    const environment = { ...CALLER_ENV, DURE_HOME: home.path };
+    const exited = Array.from({ length: 32 }, (_, index) => reported(String(index), { state: "exited" }));
+    const snapshot = async (children) => {
+      const { observation } = await waitOnReported("any", [children], { environment }).result;
+      const file = join(home.path, "cache", "children-wait", observation.cursor.slice(3) + ".json");
+      return { file, cursor: observation.cursor };
+    };
+    const stale = await snapshot(exited.slice(0, 16));
+    const active = await snapshot(exited.slice(0, 24));
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    for (const { file } of [active, stale]) utimesSync(file, old, old);
+    const report = await waitOnReported(["next", "--after", active.cursor], [exited], { environment }).result;
+    expect(report.exitCode).toBe(0);
+    expect(existsSync(stale.file)).toBe(false);
+    expect(existsSync(active.file)).toBe(true);
+  });
+
+  it("does not print a cursor too long to resume when the cache is unavailable", async (t) => {
+    const home = mkdtempDisposableSync(join(tmpdir(), "children-wait-"));
+    t.onTestFinished(() => home.remove());
+    writeFileSync(join(home.path, "cache"), "not a directory");
+    const environment = { ...CALLER_ENV, DURE_HOME: home.path };
+    const exited = Array.from({ length: 1000 }, (_, index) => reported("worker-" + index, { state: "exited" }));
+    const report = await waitOnReported("any", [exited], { environment }).result;
+    expect(report).toMatchObject({
+      exitCode: 0, observation: { cursor: null }, diagnostic: { code: "wait_cursor_unavailable" },
+    });
+    expect(report.observation.children).toHaveLength(1000);
+  });
 
   it("waits past a child that stays settled, where any returns at once, until a child settles anew", async () => {
     const any = waitOnReported("any", [[finished("a", "5"), working("b", "2")]]);
