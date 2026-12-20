@@ -1,9 +1,12 @@
-//! One reader for the documents a computer answers a phone with. Each names its
-//! version in a field of its own.
+//! Reads the documents a computer answers a phone with: the version first, then
+//! the rest. Each names its version in a field of its own.
+//!
+//! The greeting has a reader of its own (`hello.rs`): both sides read one, and
+//! one that is closed without a word means that the phone is refused.
 
 use crate::frame::{self, FrameError};
-use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
+use serde::de::{DeserializeOwned, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde_json::Value;
 use std::io::Read;
 
 /// One kind of document, as this build speaks it.
@@ -27,12 +30,9 @@ impl Document {
         limit: usize,
     ) -> Result<T, DocumentError> {
         let payload = frame::read_bytes(reader, limit)?;
-        let fields: Map<String, Value> =
-            serde_json::from_slice(&payload).map_err(|_| FrameError::Malformed(self.unreadable))?;
-        let found = fields
-            .get(self.field)
-            .and_then(Value::as_u64)
-            .and_then(|version| u16::try_from(version).ok())
+        let found = serde_json::Deserializer::from_slice(&payload)
+            .deserialize_map(VersionIn(self.field))
+            .map_err(|_| FrameError::Malformed(self.unreadable))?
             .ok_or(FrameError::Malformed("Missing version"))?;
         if found != self.version {
             return Err(DocumentError::UnsupportedVersion {
@@ -41,6 +41,30 @@ impl Document {
             });
         }
         Ok(serde_json::from_slice(&payload).map_err(|_| FrameError::Malformed(self.unreadable))?)
+    }
+}
+
+/// Finds the version in this field. The other fields are passed over, not kept:
+/// a document can be megabytes, and another version may hold anything.
+struct VersionIn(&'static str);
+
+impl<'de> Visitor<'de> for VersionIn {
+    type Value = Option<u16>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a document with a version")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
+        let mut version = None;
+        while let Some(name) = fields.next_key::<String>()? {
+            if name == self.0 {
+                version = fields.next_value::<Value>()?.as_u64();
+            } else {
+                fields.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(version.and_then(|version| u16::try_from(version).ok()))
     }
 }
 
@@ -92,6 +116,18 @@ mod tests {
     fn read(document: &Value) -> Result<Note, DocumentError> {
         let framed = frame::encode(document, 1024).unwrap();
         NOTE.read(&mut framed.as_slice(), 1024)
+    }
+
+    /// A field this build doesn't know is passed over, however deep it goes.
+    #[test]
+    fn a_field_of_a_later_build_is_passed_over() {
+        let deep = format!("{}{}", "[".repeat(500), "]".repeat(500));
+        let document = format!(r#"{{"later":{deep},"note_version":2,"text":"hi"}}"#);
+        let framed = frame::encode_bytes(document.as_bytes(), 2048).unwrap();
+        assert_eq!(
+            NOTE.read(&mut framed.as_slice(), 2048),
+            Ok(Note { text: "hi".into() })
+        );
     }
 
     /// The version is judged before the rest, so a document of another version

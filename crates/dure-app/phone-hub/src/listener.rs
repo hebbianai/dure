@@ -343,7 +343,7 @@ mod tests {
 
         assert_eq!(
             read_hello(&mut pipe, &devices).unwrap_err(),
-            HandshakeError::Malformed("본문을 다 읽지 못했습니다")
+            HandshakeError::Malformed("The document did not arrive whole")
         );
     }
 
