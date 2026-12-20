@@ -54,6 +54,7 @@ const INLINE: Renderers<ContentInline> = {
 	code: (node) => <code>{node.text}</code>,
 	strong: (node, context) => <strong>{inlines(node.children, context)}</strong>,
 	emphasis: (node, context) => <em>{inlines(node.children, context)}</em>,
+	strike: (node, context) => <del>{inlines(node.children, context)}</del>,
 	link: (node, context) => (
 		<TeamExternalLink href={node.href}>{inlines(node.children, context)}</TeamExternalLink>
 	),
@@ -77,8 +78,16 @@ const INLINE: Renderers<ContentInline> = {
 	},
 };
 
+/** A heading keeps its level for the outline; `.prose-message` gives the
+ * six of them three sizes that fit a message. */
+const HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
+
 const BLOCK: Renderers<ContentBlock> = {
 	paragraph: (node, context) => <p>{inlines(node.children, context)}</p>,
+	heading: (node, context) => {
+		const Heading = HEADINGS[Math.min(Math.max(node.level, 1), 6) - 1];
+		return <Heading>{inlines(node.children, context)}</Heading>;
+	},
 	code_block: (node) => (
 		<CopyableCodeBlock copyText={() => node.text}>
 			<code data-language={node.language}>{node.text}</code>
@@ -95,6 +104,35 @@ const BLOCK: Renderers<ContentBlock> = {
 			</List>
 		);
 	},
+	// `.prose-terminal` lets a table scroll sideways inside the message
+	// rather than widen it.
+	table: (node, context) => (
+		<table>
+			<thead>
+				<tr>
+					{node.head.map((cell, column) => (
+						<th key={`${column}`} style={{ textAlign: node.align[column] ?? undefined }}>
+							{inlines(cell, context)}
+						</th>
+					))}
+				</tr>
+			</thead>
+			{node.rows.length > 0 && (
+				<tbody>
+					{node.rows.map((row, index) => (
+						<tr key={`${index}`}>
+							{row.map((cell, column) => (
+								<td key={`${column}`} style={{ textAlign: node.align[column] ?? undefined }}>
+									{inlines(cell, context)}
+								</td>
+							))}
+						</tr>
+					))}
+				</tbody>
+			)}
+		</table>
+	),
+	rule: () => <hr />,
 };
 
 /** The transcript's own type: `.prose-terminal` pins an unlayered size that
@@ -127,7 +165,7 @@ export const TeamMessageContent = memo(function TeamMessageContent({
 			data-selectable
 			lang={messageLang(body)}
 			className={cn(
-				"prose-terminal prose-flush max-w-none min-w-0 break-words text-foreground",
+				"prose-terminal prose-flush prose-message max-w-none min-w-0 break-words text-foreground",
 				className,
 			)}
 			style={INHERIT_TYPE}
