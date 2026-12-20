@@ -85,6 +85,17 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # A merge queue run whose entry GitHub replaced or removed stops here, before
+      # its jobs take machines that the entries in the queue wait for (#2866). The
+      # plan fails, so every job below is skipped and the required result fails for
+      # a commit that nothing waits for. merge-queue-cleanup.yml cancels the runs of
+      # entries replaced later. When GitHub can't be read, the run goes on.
+      - name: Stop if GitHub replaced this merge queue entry
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_HEAD_SHA: ${{ github.sha }}
+        run: node scripts/public-ci.mjs replaced
       # Pushes and dispatches, also on a tag or another branch, check from the
       # newest earlier main commit that a successful run checked. When GitHub
       # can't be read, nothing counts as checked, so the base never moves past an
@@ -1017,9 +1028,10 @@ jobs:
     # The jobs that compile, check types and lint. In the merge queue, once one of
     # them failed, the rest of the run only holds up the entries behind it: the
     # run is cancelled, and the required result below fails at once (#2866). A pull
-    # request's run goes on, so that its author sees everything that fails.
-    needs: [frontend-types, linux-lints, app-lints, windows]
-    if: ${{ github.event_name == 'merge_group' && failure() }}
+    # request's run goes on, so that its author sees everything that fails. A run
+    # whose plan stopped it has nothing left to cancel.
+    needs: [plan, frontend-types, linux-lints, app-lints, windows]
+    if: ${{ github.event_name == 'merge_group' && failure() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:

@@ -47,7 +47,7 @@ import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { cacheHashes, externalLockEntries, readMainCaches, removeReplacedCopies } from "./lib/main-caches.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
-import { mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
+import { entryReplaced, mergeQueueEntryBase, queueBranchCommits } from "./lib/main-merge-queue.mjs";
 import { isReleaseTag } from "./lib/public-release-contract.mjs";
 import { howToAskForMacosChecks, macosRequest } from "./lib/pull-request-macos-checks.mjs";
 import { replaceVersion, VERSION_FILES } from "./lib/release-version.mjs";
@@ -408,6 +408,25 @@ export function requirePublicCiSuccess(environment) {
   }
 }
 
+/** Whether a merge queue run stops before its jobs fan out, because GitHub replaced or
+ * removed its entry and nothing waits for its result (#2866), and why. When GitHub
+ * can't be read the run goes on: a look that couldn't be made has found nothing, and
+ * merge-queue-cleanup.yml looks again. */
+export function replacedEntry({ api, repository, entry }) {
+  try {
+    if (!entryReplaced({ api, repository, entry, branches: queueBranchCommits({ api, repository }) })) {
+      return { stop: false, reason: "This entry is still in the merge queue, or already on main." };
+    }
+  } catch (error) {
+    return { stop: false, reason: `Could not tell whether this entry is still in the merge queue, so its checks go on: ${error.message}` };
+  }
+  return {
+    stop: true,
+    reason: "GitHub replaced or removed this merge queue entry, so nothing waits for its checks, and they stop here. " +
+      "A pull request that is still queued is checked by the run of its new entry.",
+  };
+}
+
 function main() {
   const [command, ...extra] = process.argv.slice(2);
   if (extra.length > 0) throw new Error("Unexpected public CI arguments");
@@ -500,11 +519,17 @@ function main() {
     const hashes = cacheHashes({ cwd: process.cwd() });
     appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(hashes).map(([name, hash]) => `${name}=${hash}\n`).join(""));
     console.log(JSON.stringify(hashes));
+  } else if (command === "replaced") {
+    const { GITHUB_REPOSITORY: repository, CI_HEAD_SHA: entry } = process.env;
+    if (!repository || !entry) throw new Error("GITHUB_REPOSITORY and CI_HEAD_SHA are required");
+    const { stop, reason } = replacedEntry({ api: gitHubApi, repository, entry });
+    console.log(stop ? `::error::${reason}` : reason);
+    if (stop) process.exitCode = 1;
   } else if (command === "check") {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|macos-in-queue|plan|push-base|main-caches|trim-caches|cache-keys|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|macos-in-queue|plan|push-base|main-caches|trim-caches|cache-keys|replaced|check>");
   }
 }
 

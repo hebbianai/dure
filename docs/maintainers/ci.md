@@ -301,7 +301,9 @@ dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the
 [merge queue cleanup](../../.github/workflows/merge-queue-cleanup.yml) then cancels the
-old ones, which nothing waits for. It also removes the copies of `main`'s caches
+old ones, which nothing waits for. A run whose entry was replaced before its
+plan job started stops in that job, before its other jobs take machines: the
+cleanup waits for a machine like any other job. It also removes the copies of `main`'s caches
 that a newer copy of the same cache replaced, so that they don't push the ones in
 use out of GitHub's room for a repository's caches. It has a
 [switch](ci-switches.md) as well.

@@ -37,6 +37,7 @@ import {
   LINUX_LINTED_JOBS,
   PARTLY_MACOS_JOBS,
   planPublicCi,
+  replacedEntry,
   RUST_JOB_SCOPES,
 } from "./public-ci.mjs";
 
@@ -211,11 +212,13 @@ describe("public CI main pushes", () => {
       CI_LAST_RUN_SHA: "${{ steps.push-base.outputs.last-run }}",
     });
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
+    // In the merge queue it reads whether GitHub still has the entry (#2866).
+    const replaced = workflow.jobs.plan.steps.find((step) => step.name === "Stop if GitHub replaced this merge queue entry");
     // The only other step with the token cancels the run, in a job that checks nothing out.
     const [cancel] = workflow.jobs["stop-early"].steps;
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
-        if (![lookup, labels, cache, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
+        if (![lookup, labels, cache, replaced, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
       }
     }
     expect(lookup["continue-on-error"]).toBeUndefined();
@@ -894,15 +897,21 @@ describe("public CI workflow wiring", () => {
 
   it("stops a merge queue run once a job that compiles failed, from a job that runs none of the change's code", () => {
     const job = workflow.jobs["stop-early"];
-    expect(job.needs).toEqual(["frontend-types", "linux-lints", "app-lints", "windows"]);
+    expect(job.needs).toEqual(["plan", "frontend-types", "linux-lints", "app-lints", "windows"]);
     // It waits for no test: each of these jobs only compiles, checks types and lints.
     for (const name of job.needs)
       expect(workflow.jobs[name].steps.filter((step) => /\btest:(?!coverage)|:tests?\b(?!.*coverage)|cargo test/.test(step.run ?? "")).map((step) => step.run), name)
         .toEqual(name === "frontend-types" ? ["pnpm design:coverage:test"] : []);
-    const runs = (eventName, failed) =>
-      runInNewContext(job.if.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), { github: { event_name: eventName }, failure: () => failed });
+    const runs = (eventName, failed, plan = "success") =>
+      runInNewContext(job.if.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
+        github: { event_name: eventName },
+        failure: () => failed,
+        needs: { plan: { result: plan } },
+      });
     expect(runs("merge_group", true)).toBe(true);
     expect(runs("merge_group", false)).toBe(false);
+    // A plan that stopped a replaced entry left no job running.
+    expect(runs("merge_group", true, "failure")).toBe(false);
     // An author sees everything that fails, and main's runs are evidence.
     for (const eventName of ["pull_request", "push", "workflow_dispatch"]) expect(runs(eventName, true), eventName).toBe(false);
     // Only this job may write, and it checks nothing out.
@@ -916,6 +925,49 @@ describe("public CI workflow wiring", () => {
     ]);
     const writers = Object.entries(workflow.jobs).filter(([, other]) => Object.values(other.permissions ?? {}).includes("write"));
     expect(writers.map(([name]) => name)).toEqual(["stop-early"]);
+  });
+
+  it("stops a merge queue run before it fans out, once GitHub replaced its entry", () => {
+    const steps = workflow.jobs.plan.steps;
+    const step = steps.find((candidate) => candidate.name === "Stop if GitHub replaced this merge queue entry");
+    expect(step.run).toBe("node scripts/public-ci.mjs replaced");
+    expect(step.if).toBe("github.event_name == 'merge_group'");
+    expect(step.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
+    expect(step["continue-on-error"]).toBeUndefined();
+    // Before the plan's own work: when it fails, every job below is skipped.
+    expect(steps.indexOf(step)).toBeLessThan(steps.findIndex((candidate) => candidate.id === "plan"));
+    expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
+  });
+
+  it("tells a replaced entry from one still queued or on main, and lets the run go on when GitHub can't be read", () => {
+    const entry = "a".repeat(40);
+    const other = "b".repeat(40);
+    const verdict = ({ branches, compared }) =>
+      replacedEntry({
+        repository: "hebbianai/dure",
+        entry,
+        api: (route) => {
+          if (route === "repos/hebbianai/dure/git/matching-refs/heads/gh-readonly-queue/main/?per_page=100") {
+            if (branches instanceof Error) throw branches;
+            return branches.map((sha) => ({ object: { sha } }));
+          }
+          if (route === `repos/hebbianai/dure/compare/${entry}...main`) {
+            if (compared instanceof Error) throw compared;
+            return { status: compared };
+          }
+          throw new Error(`unexpected route ${route}`);
+        },
+      });
+    expect(verdict({ branches: [other, entry] }).stop).toBe(false);
+    expect(verdict({ branches: [other], compared: "diverged" }).stop).toBe(true);
+    expect(verdict({ branches: [], compared: "behind" }).stop).toBe(true);
+    // An entry that landed has no branch either.
+    for (const status of ["ahead", "identical"]) expect(verdict({ branches: [], compared: status }).stop, status).toBe(false);
+    for (const unreadable of [{ branches: new Error("HTTP 502") }, { branches: {}, compared: "diverged" }, { branches: [], compared: new Error("timed out") }]) {
+      const { stop, reason } = verdict(unreadable);
+      expect(stop).toBe(false);
+      expect(reason).toMatch(/^Could not tell whether this entry is still in the merge queue, so its checks go on: /);
+    }
   });
 
   it("runs the parts of the app core gate side by side, which together are the whole gate", () => {
