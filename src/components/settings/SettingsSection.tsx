@@ -2,6 +2,9 @@
 // 시안 2524:64419(일반)에서 처음 나왔고 2524:60682(터미널)이 같은 문법을 쓴다.
 // FlatRow(카드 안 행)와 달리 카드가 없는 페이지를 전제한다.
 
+import type { settingsEnglishTranslations } from "@/locales/en/settings";
+import { Switch } from "@/components/ui/switch";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /** 섹션 — 작은 라벨 하나와 행들. 첫 섹션만 hairline 없이 시작한다.
@@ -59,7 +62,7 @@ export function SettingRow({
   children?: React.ReactNode;
 }) {
   return (
-    <div className={cn("flex w-full gap-3", align === "center" ? "items-center" : "items-start")}>
+    <div data-setting={title} className={cn("flex w-full gap-3", align === "center" ? "items-center" : "items-start")}>
       <div className="flex min-w-px flex-1 flex-col gap-1.5">
         <span className="flex items-center gap-1.5 text-sm leading-none font-medium text-foreground">
           {leading}
@@ -69,5 +72,23 @@ export function SettingRow({
       </div>
       {children && <div className="shrink-0">{children}</div>}
     </div>
+  );
+}
+
+type SwitchName<K> = K extends `settings.${infer Name}.title`
+  ? `settings.${Name}.desc` extends keyof typeof settingsEnglishTranslations ? Name : never
+  : never;
+
+/** The visible label is also the search target and the switch's accessible name. */
+export function SettingSwitch({ name, checked, onChange }: {
+  name: SwitchName<keyof typeof settingsEnglishTranslations>;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  const title = t(`settings.${name}.title`);
+  return (
+    <SettingRow title={title} desc={t(`settings.${name}.desc`)}>
+      <Switch checked={checked} aria-label={title} onCheckedChange={onChange} />
+    </SettingRow>
   );
 }

@@ -12,8 +12,9 @@ vi.mock("@/components/settings/AccountsPage", () => ({
   AccountsPage: () => <div>Accounts</div>,
 }));
 
-vi.mock("@/components/settings/GeneralPage", () => ({
-  GeneralPage: () => <div>General page body</div>,
+vi.mock("@/components/settings/GeneralPage", async (load) => ({
+  ...await load<typeof import("./GeneralPage")>(),
+  AgentSettings: () => <div>Agent settings</div>,
 }));
 
 const space = vi.hoisted(() => ({
@@ -37,12 +38,12 @@ afterEach(() => {
 });
 
 describe("SettingsDialog", () => {
-  it("opens on the General page by default, not Accounts", () => {
+  it("opens on appearance and language without reading accounts", () => {
     // 첫 방문 랜딩은 가장 단순한 페이지여야 한다(철학 불변조건 11: 간결한
     // 기본값). Accounts는 설정 중 가장 복잡한 표면이라 기본 랜딩으로 부적합.
     render(<SettingsDialog onClose={vi.fn()} />);
 
-    expect(screen.getByText("General page body")).toBeTruthy();
+    expect(screen.getByText(t("settings.general.language.title"))).toBeTruthy();
     expect(screen.queryByText("Accounts")).toBeNull();
   });
 
@@ -50,6 +51,39 @@ describe("SettingsDialog", () => {
     render(<SettingsDialog onClose={vi.fn()} initialPage="accounts" />);
 
     expect(screen.getByText("Accounts")).toBeTruthy();
+  });
+
+  it("finds folded settings from Basic and opens the matching section only on Enter", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    expect(screen.getByRole("tab", { name: t("settings.nav.phone") })).toBeTruthy();
+    fireEvent.change(input, { target: { value: t("settings.accounts.rename") } });
+    expect(screen.queryByText("Accounts")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText("Accounts").closest("details")?.open).toBe(true);
+    expect(screen.getByRole("tab", { name: t("common.agent"), selected: true })).toBeTruthy();
+  });
+
+  it("focuses the actual setting even when searching from another page", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    const title = t("settings.terminal.copyOnSelect.title");
+    fireEvent.change(input, { target: { value: title } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(document.activeElement?.getAttribute("data-setting")).toBe(title);
+  });
+
+  it("explains a Beta-only match without changing the user's mode", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    const label = t("settings.terminal.finalResponseOnly.title");
+    fireEvent.change(input, { target: { value: label } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText(t("settings.nav.beta", { label }))).toBeTruthy();
+    const title = t("settings.general.interfaceMode.title");
+    fireEvent.click(screen.getByRole("button", { name: title }));
+    expect(document.activeElement?.getAttribute("data-setting")).toBe(title);
+    expect(useStore.getState().uiPrefs.interfaceMode).not.toBe("pro");
   });
 
   it("keeps the close control in a fixed header above the scrolling page", () => {
@@ -73,13 +107,13 @@ describe("SettingsDialog", () => {
   it("lists Workspaces only where the team's source is mounted", () => {
     const workspaces = t("team.flows.settings.title");
     render(<SettingsDialog onClose={vi.fn()} />);
-    expect(screen.getByRole("tab", { name: t("settings.common.general") })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: t("settings.nav.appearance") })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: workspaces })).toBeNull();
     cleanup();
 
     // Opened on it without the source, Settings lands where it always does.
     render(<SettingsDialog onClose={vi.fn()} initialPage="workspaces" />);
-    expect(screen.getByText("General page body")).toBeTruthy();
+    expect(screen.getByText(t("settings.general.language.title"))).toBeTruthy();
     cleanup();
 
     const snapshot: TeamFlowsSnapshot = {
@@ -111,12 +145,13 @@ describe("SettingsDialog", () => {
     expect(space.lookPersonal).toHaveBeenCalledTimes(1);
   });
 
-  it("lists Workspaces where the backend has the personal workspace's switch, without team chat", () => {
+  it("keeps the personal switch without listing a team page when no team is offered", () => {
     const listed = () => screen.queryByRole("tab", { name: t("team.flows.settings.title") });
     for (const on of [false, true]) {
       space.personal = { offered: true, on };
       render(<SettingsDialog onClose={vi.fn()} />);
-      expect(listed()).toBeTruthy();
+      expect(listed()).toBeNull();
+      expect(screen.getByRole("switch", { name: t("team.personal.title") })).toBeTruthy();
       cleanup();
     }
     // A backend from before it, or one that hasn't said yet: nothing to turn.

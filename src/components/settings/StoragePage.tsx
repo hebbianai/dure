@@ -75,10 +75,7 @@ export function StoragePage() {
 
 	return (
 		<div>
-			<PageTitle
-				title={t("settings.storage.title")}
-				desc={t("settings.storage.description")}
-			/>
+			<PageTitle title={t("settings.storage.title")} />
 			{error ? (
 				<ErrorText className="pt-8">{error}</ErrorText>
 			) : !info ? (

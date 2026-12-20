@@ -286,7 +286,7 @@ function useSwitchRequest(
  * this computer's agents post: its own, off until they turn it on, and
  * apart from team chat's. Off, what is in it is kept for when it is on
  * again, so turning it off asks nothing. */
-function PersonalSpaceSwitch({ on, unavailable }: { on: boolean; unavailable: boolean }) {
+export function PersonalSpaceSwitch({ on, unavailable }: { on: boolean; unavailable: boolean }) {
 	const { busy, notice, wanted, turn } = useSwitchRequest(on, (next) => personalSpace.turn(next));
 	const title = t("team.personal.title");
 	return (
