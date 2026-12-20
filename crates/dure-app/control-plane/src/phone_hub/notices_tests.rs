@@ -275,10 +275,7 @@ async fn an_app_that_never_answers_costs_three_seconds_and_is_named_so() {
     let (_silent, _events) = notices.join().unwrap();
     let started = tokio::time::Instant::now();
     let told = notices.tell(&event("n.1"));
-    assert_eq!(
-        notices.desktop(told).await,
-        DesktopReceipt::not_sent("no_answer")
-    );
+    assert_eq!(notices.desktop(told).await, DesktopReceipt::unconfirmed());
     assert_eq!(started.elapsed(), RECEIPT_WAIT);
 }
 

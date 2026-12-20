@@ -34,7 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dure_app::{AgentIdV1, DomainStore};
 use dure_hub_protocol::notice::{
-    NoticeTextRefusal, check_kept_notice_text, check_notice_text, check_server_name,
+    NoticeTextRefusal, check_kept_notice_text, check_notice_text, check_server_name, is_notice_id,
 };
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
@@ -66,8 +66,6 @@ pub(crate) const FEATURE: &str = "notices.v1";
 const TOPIC: &str = "phone_hub.notices";
 /// A notice's text is at most this long before its code points are counted.
 const MAX_TEXT_BYTES: usize = 1_120;
-/// The longest id a relayed notice or its key may have.
-const MAX_ID_BYTES: usize = 64;
 const MAX_SUBSCRIBERS: usize = 8;
 /// The notices a subscriber may fall behind; past them it is sent none and
 /// not waited for.
@@ -296,6 +294,15 @@ impl DesktopReceipt {
         }
     }
 
+    /// An app was told and has not said what it did with the notice: it may
+    /// have shown it, or may still.
+    fn unconfirmed() -> Self {
+        Self {
+            status: "unconfirmed".into(),
+            reason: Some("no_answer".into()),
+        }
+    }
+
     /// The receipt as the backend repeats it: a status or reason outside
     /// today's set is a failed dispatch.
     fn closed(self) -> Self {
@@ -457,8 +464,8 @@ impl Notices {
     }
 
     /// The best of what the apps `told` answered within [`RECEIPT_WAIT`]: one
-    /// that showed it first. `no_app` when no app was told, `no_answer` when
-    /// none answered.
+    /// that showed it first. `not_sent` when no app was told, `unconfirmed`
+    /// when none answered.
     async fn desktop(&self, told: Option<Told<'_>>) -> DesktopReceipt {
         let Some(mut told) = told else {
             return DesktopReceipt::not_sent("no_app");
@@ -475,7 +482,7 @@ impl Notices {
             .find(|answer| answer.status == "shown")
             .or_else(|| answers.first())
             .cloned()
-            .unwrap_or_else(|| DesktopReceipt::not_sent("no_answer"))
+            .unwrap_or_else(DesktopReceipt::unconfirmed)
     }
 
     fn receipt(&self, request: ReceiptRequest) {
@@ -772,11 +779,6 @@ fn unsupported() -> BackendDispatchError {
     BackendDispatchError::from("backend_operation_unsupported")
 }
 
-/// An id in the push-id alphabet, as a notice or a key must be.
-fn valid_id(id: &str) -> bool {
-    id.len() <= MAX_ID_BYTES && PushId::try_from(id.to_string()).is_ok()
-}
-
 /// Answer one of [`OPERATIONS`].
 pub(crate) async fn dispatch(
     state: &ServiceState,
@@ -948,7 +950,8 @@ async fn relay(
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
     check_server_name(&origin.server).map_err(|refusal| invalid(refusal_name(refusal)))?;
-    if !valid_id(&origin.notice) || origin.key.as_deref().is_some_and(|key| !valid_id(key)) {
+    if !is_notice_id(&origin.notice) || origin.key.as_deref().is_some_and(|key| !is_notice_id(key))
+    {
         return Err(invalid("origin"));
     }
     if let Some(key) = &origin.key
