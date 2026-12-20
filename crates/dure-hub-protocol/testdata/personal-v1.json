@@ -21,7 +21,15 @@
     },
     { "read": "timeline", "conversation": "cnv-0b", "range": "latest", "limit": 50 },
     { "read": "timeline", "conversation": "cnv-0b", "range": { "before": 9 }, "limit": 50 },
-    { "read": "timeline", "conversation": "cnv-0b", "range": { "after": 9 }, "limit": 50 }
+    { "read": "timeline", "conversation": "cnv-0b", "range": { "after": 9 }, "limit": 50 },
+    {
+      "read": "file",
+      "conversation": "cnv-0b",
+      "seq": 9,
+      "attachment": "att-0c",
+      "offset": 0,
+      "limit": 2097152
+    }
   ],
   "refused_queries": [
     { "read": "conversations", "limit": 50 },
@@ -34,6 +42,26 @@
     { "read": "recent", "limit": 50 },
     { "read": "timeline", "conversation": "cnv-0b", "range": "everything", "limit": 50 },
     { "read": "timeline", "range": "latest", "limit": 50 },
+    { "read": "file", "conversation": "cnv-0b", "attachment": "att-0c", "offset": 0, "limit": 1 },
+    { "read": "file", "conversation": "cnv-0b", "seq": 9, "attachment": "att-0c", "limit": 1 },
+    {
+      "read": "file",
+      "conversation": "cnv-0b",
+      "seq": 9,
+      "attachment": "att-0c",
+      "offset": -1,
+      "limit": 1
+    },
+    {
+      "read": "file",
+      "conversation": "cnv-0b",
+      "seq": 9,
+      "attachment": "att-0c",
+      "offset": 0,
+      "limit": 1,
+      "agent": { "agentId": "agent-login" }
+    },
+    { "read": "file", "path": "/etc/hosts", "offset": 0, "limit": 1 },
     { "limit": 50 },
     []
   ],

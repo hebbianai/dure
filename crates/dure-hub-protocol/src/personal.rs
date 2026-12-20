@@ -19,7 +19,9 @@
 //!
 //! The result of a question is the backend's own document, as the desktop's
 //! client reads it too. The hub carries it and reads nothing in it, so a field
-//! the backend adds reaches the phone without a change here.
+//! the backend adds reaches the phone without a change here. A file's bytes are
+//! the one exception: the hub joins the backend's small pieces, because each
+//! question of a phone is a connection of its own.
 //!
 //! # When a phone may ask
 //!
@@ -43,6 +45,12 @@ pub const MAX_PERSONAL_ASK_BYTES: usize = MAX_TEAM_REQUEST_BYTES;
 
 /// The largest answer: a page of the workspace.
 pub const MAX_PERSONAL_ANSWER_BYTES: usize = MAX_TEAM_PAGE_BYTES;
+
+/// The most bytes of a file one answer brings, however many a phone asks for:
+/// in base64, with the file's own description, they fit one answer.
+pub const MAX_FILE_PART_BYTES: u32 = 2 * 1024 * 1024;
+const _: () =
+    assert!((MAX_FILE_PART_BYTES as usize).div_ceil(3) * 4 + 4 * 1024 <= MAX_PERSONAL_ANSWER_BYTES);
 
 /// What the catalog says where this computer serves its agents' messages to
 /// its phones.
@@ -82,6 +90,15 @@ pub enum PersonalQuery {
     Timeline {
         conversation: String,
         range: PersonalRange,
+        limit: u32,
+    },
+    /// The bytes of a file that the message `seq` carries, from `offset` on.
+    File {
+        conversation: String,
+        seq: u64,
+        attachment: String,
+        offset: u64,
+        /// At most [`MAX_FILE_PART_BYTES`] come, whatever it says.
         limit: u32,
     },
 }

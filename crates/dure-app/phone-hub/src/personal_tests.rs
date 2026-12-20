@@ -125,6 +125,12 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
         "do": "post", "conversation": "cnv-1", "body": "B, please.", "clientId": "c-1", "readThrough": 9,
     });
     let read = json!({ "do": "mark_read", "conversation": "cnv-1", "seq": 9 });
+    let file = json!({ "conversation": "cnv-1", "seq": 9, "attachment": "att-1", "offset": 7, "limit": 5 });
+    let with = |name: &str, value: Value| {
+        let mut document = file.clone();
+        document[name] = value;
+        document
+    };
     let cases = [
         (
             query(BOX_ID),
@@ -137,6 +143,12 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
             timeline.clone(),
             "team.personal_query",
             json!({ "schemaVersion": 1, "query": timeline }),
+        ),
+        (
+            query(BOX_ID),
+            with("read", "file".into()),
+            "team.personal_file",
+            with("schemaVersion", 1.into()),
         ),
         (
             command(BOX_ID),
@@ -164,6 +176,131 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
         let asked = (operation.into(), body, writes);
         assert_eq!(backend.asked(), [asked], "{document}");
     }
+}
+
+/// A backend that keeps one file and gives it in pieces, as the real one does.
+struct Keeps {
+    file: Vec<u8>,
+    /// What each request asked for: from where, and how much.
+    asked: Mutex<Vec<(u64, u64)>>,
+}
+
+const PIECE: usize = 128 * 1024;
+
+fn piece_of(file: &[u8], offset: u64, limit: usize) -> Value {
+    let rest = &file[usize::try_from(offset).unwrap().min(file.len())..];
+    let bytes = &rest[..rest.len().min(limit).min(PIECE)];
+    json!({
+        "schemaVersion": 1,
+        "file": { "id": "att-1", "name": "plan.pdf", "bytes": file.len() },
+        "data": STANDARD.encode(bytes),
+        "more": bytes.len() < rest.len(),
+    })
+}
+
+impl PersonalBackend for Keeps {
+    fn request(
+        &self,
+        operation: &str,
+        body: Value,
+        _: Duration,
+        _: Asks<'_>,
+    ) -> Result<Value, BackendFailure> {
+        assert_eq!(operation, "team.personal_file");
+        let [offset, limit] = ["offset", "limit"].map(|name| body[name].as_u64().unwrap());
+        self.asked.lock().unwrap().push((offset, limit));
+        let limit = usize::try_from(limit).unwrap();
+        Ok(piece_of(&self.file, offset, limit))
+    }
+
+    fn changes(&self, _: Duration) -> Result<ChatChanges, BackendFailure> {
+        Err(failure("team_not_hosted"))
+    }
+}
+
+/// One answer brings many of the backend's pieces, and never more than
+/// [`MAX_FILE_PART_BYTES`], whatever a phone asks for. The answers together are
+/// the file.
+#[test]
+fn a_file_comes_in_few_answers_of_many_pieces() {
+    let most = MAX_FILE_PART_BYTES as usize;
+    let file: Vec<u8> = (0..2 * most + 5).map(|at| (at % 251) as u8).collect();
+    let backend = Arc::new(Keeps {
+        file: file.clone(),
+        asked: Mutex::default(),
+    });
+    let hub = {
+        let backend = Arc::clone(&backend);
+        TestHub::start(move |services| services.serving_personal(backend))
+    };
+    let mut came: Vec<u8> = Vec::new();
+    for (bytes, more) in [(most, true), (most, true), (5, false)] {
+        let part = json!({
+            "read": "file", "conversation": "cnv-1", "seq": 9, "attachment": "att-1",
+            "offset": came.len(), "limit": u32::MAX,
+        });
+        let PersonalOutcome::Result(answer) = answered(&hub, query(BOX_ID), &part).outcome else {
+            panic!("no answer from {}", came.len());
+        };
+        let data = STANDARD.decode(answer["data"].as_str().unwrap()).unwrap();
+        assert_eq!((data.len(), &answer["more"]), (bytes, &json!(more)));
+        assert_eq!(answer["file"]["name"], "plan.pdf");
+        came.extend(data);
+    }
+    assert!(came == file, "the answers are not the file");
+    let asked = backend.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2 * most / PIECE + 1);
+    assert!(asked.iter().all(|(_, limit)| *limit <= most as u64));
+}
+
+/// Where a piece is missing, refused or none of that file, the answer ends with
+/// the bytes before it and says that more follow.
+#[test]
+fn a_file_ends_where_the_next_piece_does_not_follow() {
+    let file = vec![7; 4 * PIECE];
+    let changed = |name: &str, value: Value| {
+        let mut piece = piece_of(&file, 2 * PIECE as u64, PIECE);
+        piece[name] = value;
+        Ok(piece)
+    };
+    let too_much = STANDARD.encode(vec![7; 3 * PIECE]);
+    for third in [
+        Err(failure("backend_request_deadline_exceeded")),
+        Ok(json!({ "schemaVersion": 1, "refused": { "refused": "not_found" } })),
+        changed("file", json!({ "id": "att-2" })),
+        changed("data", "not base64".into()),
+        changed("data", "".into()),
+        changed("data", too_much.into()),
+    ] {
+        let mut asked = Vec::new();
+        let answer = joined(0, 4 * PIECE as u32, |offset, limit| {
+            asked.push(offset);
+            match asked.len() {
+                3 => third.clone(),
+                _ => Ok(piece_of(&file, offset, limit)),
+            }
+        })
+        .unwrap();
+        let data = STANDARD.decode(answer["data"].as_str().unwrap()).unwrap();
+        assert_eq!(data.len(), 2 * PIECE, "{third:?}");
+        assert_eq!(answer["more"], true, "{third:?}");
+        assert_eq!(asked, [0, PIECE as u64, 2 * PIECE as u64], "{third:?}");
+    }
+}
+
+/// A refusal of the file is the phone's answer as the backend wrote it.
+#[test]
+fn a_refused_file_is_answered_with_the_refusal() {
+    let refusal =
+        json!({ "schemaVersion": 1, "refused": { "refused": "not_found" }, "more": true });
+    let mut asked = 0;
+    let answer = joined(0, 9, |_, _| {
+        asked += 1;
+        Ok(refusal.clone())
+    });
+    assert_eq!((answer.unwrap(), asked), (refusal, 1));
+    let failed = joined(0, 9, |_, _| Err(failure("team_not_hosted")));
+    assert_eq!(failed.unwrap_err().code, "team_not_hosted");
 }
 
 /// What a phone may not ask reaches nobody: not what the wire refuses, not a
