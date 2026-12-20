@@ -1,0 +1,225 @@
+use dure_app::{
+    AgentRecordV1, CURRENT_STORE_SCHEMA_VERSION, DomainStore, OperationIdV1, ProjectIdV1,
+    ProjectRecordV1, ProviderIdV1, WorkspaceIdV1, WorkspaceRecordV1,
+};
+use tempfile::TempDir;
+
+use super::*;
+
+const PERSON: AgentNamedByV1 = AgentNamedByV1::Person;
+const AGENT: AgentNamedByV1 = AgentNamedByV1::Agent;
+
+fn agent(id: &str) -> AgentIdV1 {
+    AgentIdV1::new(id).unwrap()
+}
+
+fn record(id: &str, display_name: &str, updated_at_ms: i64) -> AgentRecordV1 {
+    AgentRecordV1 {
+        agent_id: agent(id),
+        workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+        provider_id: ProviderIdV1::new("codex").unwrap(),
+        display_name: display_name.into(),
+        created_at_ms: 1,
+        updated_at_ms,
+    }
+}
+
+/// A store that knows the Agents `agent-a` and `agent-b`, each under the
+/// handle it was started with.
+async fn store(root: &TempDir) -> SqliteDomainStore {
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: "/workspace/project".into(),
+            display_name: "Project".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: "/workspace/project".into(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    for id in ["agent-a", "agent-b"] {
+        store.upsert_agent(&record(id, id, 1)).await.unwrap();
+    }
+    store
+}
+
+async fn rename(
+    store: &SqliteDomainStore,
+    id: &str,
+    to: &str,
+    by: AgentNamedByV1,
+) -> AgentRenameV1 {
+    store
+        .rename_agent(&agent(id), &AgentNameInputV1::new(to).unwrap(), by)
+        .await
+        .unwrap()
+}
+
+/// The name somebody gave the Agent, and who.
+async fn held(store: &SqliteDomainStore, id: &str) -> (Option<String>, Option<String>) {
+    sqlx::query_as("SELECT given_name, named_by FROM agents WHERE agent_id = ?1")
+        .bind(id)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap()
+}
+
+fn named(name: &str, by: AgentNamedByV1) -> (Option<String>, Option<String>) {
+    (Some(name.into()), Some(by.as_str().into()))
+}
+
+const NOBODY: (Option<String>, Option<String>) = (None, None);
+
+#[tokio::test]
+async fn a_rename_holds_and_a_repeated_one_changes_nothing() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    let both = [agent("agent-b"), agent("agent-a"), agent("agent-unknown")];
+    assert!(
+        store.given_agent_names(&both).await.unwrap().is_empty(),
+        "nobody gave the handles the Agents were started with"
+    );
+    for changed in [true, false] {
+        assert_eq!(
+            rename(&store, "agent-a", " 서버 메시지 ", PERSON).await,
+            AgentRenameV1::Renamed { changed }
+        );
+    }
+    assert_eq!(
+        store.given_agent_names(&both).await.unwrap(),
+        [(agent("agent-a"), "서버 메시지".to_owned())]
+    );
+    assert_eq!(held(&store, "agent-b").await, NOBODY);
+    assert!(store.given_agent_names(&[]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_never_changes_a_name_a_person_gave() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    assert_eq!(
+        rename(&store, "agent-a", "Phone messages", AGENT).await,
+        AgentRenameV1::Renamed { changed: true },
+        "nobody gave the handle"
+    );
+    assert_eq!(
+        rename(&store, "agent-a", "Phone messages", PERSON).await,
+        AgentRenameV1::Renamed { changed: false },
+        "the same words, now a person's"
+    );
+    assert_eq!(
+        rename(&store, "agent-a", "Something else", AGENT).await,
+        AgentRenameV1::NamedByPerson
+    );
+    assert_eq!(
+        held(&store, "agent-a").await,
+        named("Phone messages", PERSON)
+    );
+    assert_eq!(
+        rename(&store, "agent-a", "Release notes", PERSON).await,
+        AgentRenameV1::Renamed { changed: true }
+    );
+}
+
+/// A launch retry and the app's session binding register the Agent again
+/// under the name they know: its display name, which other computers address
+/// it by, follows them as before, and the given name stands.
+#[tokio::test]
+async fn a_given_name_stands_when_the_agent_is_registered_again() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    rename(&store, "agent-a", "Phone messages", PERSON).await;
+    store
+        .upsert_agent(&record("agent-a", "Named in the app", 3))
+        .await
+        .unwrap();
+    assert_eq!(
+        held(&store, "agent-a").await,
+        named("Phone messages", PERSON)
+    );
+    let record = store.agent(&agent("agent-a")).await.unwrap().unwrap();
+    assert_eq!(record.display_name, "Named in the app");
+    assert_eq!(record.updated_at_ms, 3);
+}
+
+#[tokio::test]
+async fn a_removed_agent_keeps_its_name_and_takes_no_new_one() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    rename(&store, "agent-a", "Phone messages", PERSON).await;
+    // The stopped close a removal leaves before its cleanup finishes; this
+    // test reads no more of its record than whether it finished.
+    sqlx::query(
+        "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+        journal_revision, record_json, removal_json, created_at_ms, updated_at_ms) \
+        VALUES ('remove-a', 'remove-a', 'agent-a', 'stopped', 2, '{}', '{}', 1, 1)",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    let operation = OperationIdV1::new("remove-a").unwrap();
+    store
+        .finish_agent_runtime_removal(&operation, 30)
+        .await
+        .unwrap();
+    assert_eq!(
+        held(&store, "agent-a").await,
+        named("Phone messages", PERSON)
+    );
+    for id in ["agent-a", "agent-unknown"] {
+        assert!(matches!(
+            store
+                .rename_agent(&agent(id), &AgentNameInputV1::new("Later").unwrap(), PERSON)
+                .await,
+            Err(DomainStoreErrorV1::NotFound { .. })
+        ));
+    }
+}
+
+/// A store from before names gains who gave them. Its Agents keep the names
+/// they were registered under, which nobody gave.
+#[tokio::test]
+async fn schema_eighty_eight_gains_who_named_each_agent() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("store.sqlite");
+    let store = store(&root).await;
+    let mut connection = store.pool.acquire().await.unwrap();
+    for statement in [
+        "ALTER TABLE agents DROP COLUMN named_by",
+        "ALTER TABLE agents DROP COLUMN given_name",
+        "UPDATE store_metadata SET schema_version = 88, min_reader_version = 88, \
+        min_writer_version = 88",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+    drop(connection);
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        migrated.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(held(&migrated, "agent-a").await, NOBODY);
+    assert_eq!(
+        rename(&migrated, "agent-a", "Phone messages", PERSON).await,
+        AgentRenameV1::Renamed { changed: true }
+    );
+}
