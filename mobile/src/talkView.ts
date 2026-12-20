@@ -31,6 +31,7 @@ import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./launch";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
 import type { Answer, Draft, Kept } from "./personalKept";
+import { drawParts, partsAround, type TextPart } from "./textParts";
 
 /** How many messages one read asks for. */
 const PAGE = 50;
@@ -156,16 +157,17 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** What stands under a message: the time after the last of several said
 	 * together, and what became of the person's words. */
-	function caption(message: TeamMessage, last: boolean): string {
+	function caption(message: TeamMessage, last: boolean): readonly TextPart[] {
 		const delivery = message.deliveries?.[0];
 		const state =
 			delivery?.state === "waiting"
-				? t("talk.waiting", { agent: agentName })
+				? "talk.waiting"
 				: delivery?.state === "undelivered"
-					? t(UNDELIVERED_TEXT.get(delivery.reason) ?? "talk.undelivered.other", { agent: agentName })
+					? (UNDELIVERED_TEXT.get(delivery.reason) ?? "talk.undelivered.other")
 					: undefined;
-		const time = last || state ? formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs) : undefined;
-		return [time, state].filter((part) => part !== undefined).join(" · ");
+		if (!last && !state) return [];
+		const time = formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs);
+		return state ? [{ text: `${time} · ` }, ...partsAround(state, "agent", agentName)] : [{ text: time }];
 	}
 
 	function logRow(item: TimelineRow, next: TimelineRow | undefined): LogRow | undefined {
@@ -199,7 +201,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
 						if (undelivered) drawn.classList.add("talk__row--undelivered");
-						return meta ? withMeta(drawn, meta) : drawn;
+						if (meta.length === 0) return drawn;
+						const line = element("span");
+						line.append(...drawParts(meta));
+						return withMeta(drawn, line);
 					},
 				};
 			}

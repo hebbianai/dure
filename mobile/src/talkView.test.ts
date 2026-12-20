@@ -307,6 +307,10 @@ describe("talkView", () => {
 			t("talk.undelivered.removed", { agent: "login-fix" }),
 			t("talk.undelivered.other", { agent: "login-fix" }),
 		]);
+		// Each line may wrap before the agent's name, and not inside it.
+		const whole = [...host.querySelectorAll(".chat__meta .text-whole")].map((each) => each.textContent);
+		expect(whole).toHaveLength(3);
+		for (const name of whole) expect(name).toContain("login-fix");
 	});
 
 	it("shows what was read last, and how old it is, while the computer can't be reached", async () => {
