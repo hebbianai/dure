@@ -83,7 +83,7 @@ discarded after the job and shares its volume with no other build. A
 [Build and install a local app](../../CONTRIBUTING.md#build-and-install-a-local-app)),
 but well above what the release build uses.
 The build job leaves its outputs in place: the VM is discarded with them, after
-its [compiled dependencies](#compiled-dependencies) are saved from its Cargo
+its [compiled dependencies](#compiled-dependencies) are packed from its Cargo
 targets.
 The hosted version job uses its scoped `GITHUB_TOKEN` to create only the release
 branch/tag and request exact-tag CI; it does not need a private-repository deploy
@@ -530,21 +530,29 @@ gh workflow run linux-desktop.yml --repo hebbianai/dure --ref main
 ## Compiled dependencies
 
 On a hosted runner the signed macOS build is most of a release, and most of
-that build is compiling Rust (#836, #2866). The macOS build, the Linux supply
-and each Linux package therefore start from the third-party crates the last
-release compiled with the same dependencies, through the pinned
-`Swatinem/rust-cache` action under keys that begin with `v0-release`. The key
-leaves version numbers out, so a release compiles only Dure's own crates again;
-a change to a lockfile, a manifest's dependencies or a toolchain compiles what
-changed and keeps a new copy.
+that build is compiling Rust (#836, #2866). A release of `main` therefore hands
+the third-party crates it compiled to the next release of `main`
+(`scripts/release-dependencies.mjs`). The macOS build, the Linux supply and each
+Linux package keep their Cargo outputs of crates from a registry or a git
+repository as a `release-dependencies-…` artifact of their run, for 14 days.
+The same job of the next release starts from the newest one. Cargo then
+compiles the release's own crates, which change with every version, and the
+dependencies that changed. An output that no release compiled again for 14 days
+is left out, so versions that an update or a toolchain change replaced leave
+the artifact.
 
-Only a release whose source is `main` itself saves a copy, and only when it
-built without one under its exact key. Pull requests, the merge queue, other
-branches and a release of another source only read it. To start from nothing, delete the copies and dispatch again:
+The artifact never passes through a cache: any job that runs on `main` can
+write the repository's caches, and only the jobs of a release run write its
+artifacts. A release uses only an artifact of a `release.yml` dispatch on
+`main` whose workflow commit is in protected `main`'s history. A release of
+another source neither uses nor keeps one. Without one, or when any of these
+steps fails, Cargo compiles every crate, as before. To start from nothing,
+delete the newest artifacts and dispatch again:
 
 ```sh
-gh cache list --repo hebbianai/dure --key v0-release
-gh cache delete --repo hebbianai/dure <key>
+gh api 'repos/hebbianai/dure/actions/artifacts?name=release-dependencies-macos' \
+  --jq '.artifacts[] | "\(.id) run \(.workflow_run.id)"'
+gh api -X DELETE repos/hebbianai/dure/actions/artifacts/<id>
 ```
 
 ## Homebrew cask

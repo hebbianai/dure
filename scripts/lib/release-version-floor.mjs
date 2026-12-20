@@ -95,23 +95,35 @@ function* candidateRuns(tag, tagCommit, { read, repository }) {
   }
 }
 
-/** Why the run `runId`, whose record names the tag, did not verifiably reserve it. */
-function runRefusal({ runId, record, tagCommit, read, repository, sourceSha, workflowSha }) {
-  const run = read(`repos/${repository}/actions/runs/${runId}`);
+/**
+ * Why the workflow run `run`, as GitHub lists it, is not a release.yml
+ * dispatch on protected main, or null when it is. `workflowSha` is the
+ * protected main commit the asking release runs from.
+ */
+export function mainReleaseRunRefusal(run, { read, repository, workflowSha }) {
   if (
     run?.repository?.full_name !== repository ||
-    String(run.id) !== runId ||
     run.path !== ".github/workflows/release.yml" ||
     run.event !== "workflow_dispatch" ||
     run.head_branch !== "main" ||
-    run.head_sha !== record.workflowSha
+    !/^[0-9a-f]{40}$/.test(run.head_sha ?? "")
   )
     return "its run is not a release.yml dispatch on main";
   // A run's branch name alone can be a tag's: its workflow commit must be in
   // the history of the protected main this release runs from.
-  const workflow = read(`repos/${repository}/compare/${record.workflowSha}...${workflowSha}`);
+  const workflow = read(`repos/${repository}/compare/${run.head_sha}...${workflowSha}`);
   if (!["ahead", "identical"].includes(workflow?.status))
     return "its run's workflow is not in protected main's history";
+  return null;
+}
+
+/** Why the run `runId`, whose record names the tag, did not verifiably reserve it. */
+function runRefusal({ runId, record, tagCommit, read, repository, sourceSha, workflowSha }) {
+  const run = read(`repos/${repository}/actions/runs/${runId}`);
+  if (String(run?.id) !== runId || run.head_sha !== record.workflowSha)
+    return "its run is not a release.yml dispatch on main";
+  const why = mainReleaseRunRefusal(run, { read, repository, workflowSha });
+  if (why !== null) return why;
   for (const actor of new Set([run.actor?.login, run.triggering_actor?.login])) {
     const permission =
       typeof actor === "string" && /^[a-z\d-]+$/i.test(actor)
