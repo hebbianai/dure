@@ -1,15 +1,17 @@
 //! The personal workspace's route (#2651): what its channels say to an
-//! agent of this backend reaches the agent's inbox, once, and never in the
-//! middle of a turn.
+//! agent of this backend reaches the agent's inbox, once. What the person
+//! or their own agents say waits for no turn (#2973): the inbox takes it
+//! while the agent works, and announces it as any Message.
 //!
 //! The home rules decide ([`crate::team::Opened::plan_delivery`],
 //! [`crate::team::Opened::plan_turn`]); this follows the agents' turns and
 //! hands on what the rules give each agent. A mention goes to the agent's
 //! inbox before anything of the decision is kept, under IDs its delivery
 //! names, so a backend that stops in between hands on the same again and
-//! the inbox takes it once. A mention for an agent whose turn runs waits at
-//! the home, on disk before the host hears so, until a reading of the
-//! agent's runtime says the turn ended.
+//! the inbox takes it once. Anyone else's mention for an agent whose turn
+//! runs waits at the home, on disk before the host hears so, until a reading
+//! of the agent's runtime says the turn ended. Background work reads as a
+//! turn that goes on: a Host reports it alike during a turn and after one.
 //!
 //! One route runs while this backend hosts. It reads the turns of the
 //! agents something waits for, more rarely while nothing moves, and wakes

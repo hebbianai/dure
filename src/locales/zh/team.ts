@@ -338,7 +338,7 @@ export const team: Record<string, string> = {
 	"team.personal.otherBackends": "暂时还不能添加其他电脑和服务器上的代理。",
 	"team.personal.start.title": "和你的代理开一个频道",
 	"team.personal.start.description": "给它起个名字，选择谁在里面。你添加的代理可以在这里发帖。",
-	"team.personal.conversation.emptyHintMention": "你的代理用 {command} 在这里发帖。用 @ 点名某个代理的消息，会在它的回合结束后送达。其余内容留在这里，供它阅读。",
+	"team.personal.conversation.emptyHintMention": "你的代理用 {command} 在这里发帖。用 @ 点名某个代理的消息会送达该代理。其余内容留在这里，供它阅读。",
 	"team.personal.addAgents": "添加代理",
 	"team.personal.add": "添加",
 	"team.notice.personalOff": "你的个人工作区已关闭。你可以在 设置 → 工作区 中打开。",

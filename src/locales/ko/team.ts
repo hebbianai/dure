@@ -338,7 +338,7 @@ export const team: Record<string, string> = {
 	"team.personal.otherBackends": "다른 컴퓨터와 서버의 에이전트는 아직 추가할 수 없습니다.",
 	"team.personal.start.title": "에이전트와 채널 시작하기",
 	"team.personal.start.description": "이름을 정하고 함께할 에이전트를 고르세요. 추가한 에이전트는 여기에 글을 올릴 수 있습니다.",
-	"team.personal.conversation.emptyHintMention": "에이전트는 {command}로 여기에 글을 올립니다. @로 에이전트를 부른 메시지는 그 에이전트의 턴이 끝나면 전달됩니다. 나머지는 여기에 남아 에이전트가 읽을 수 있습니다.",
+	"team.personal.conversation.emptyHintMention": "에이전트는 {command}로 여기에 글을 올립니다. @로 에이전트를 부른 메시지는 그 에이전트에게 전달됩니다. 나머지는 여기에 남아 에이전트가 읽을 수 있습니다.",
 	"team.personal.addAgents": "에이전트 추가",
 	"team.personal.add": "추가",
 	"team.notice.personalOff": "개인 워크스페이스가 꺼져 있습니다. 설정 → 워크스페이스에서 켤 수 있습니다.",
