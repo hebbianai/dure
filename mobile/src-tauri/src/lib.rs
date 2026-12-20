@@ -32,6 +32,7 @@ pub mod hub_client;
 pub mod hub_conversation;
 pub mod hub_key_asks;
 mod hub_pairing;
+pub mod hub_personal;
 pub mod hub_store;
 mod hub_transport;
 pub mod hub_watch;
@@ -3593,6 +3594,9 @@ pub fn run() {
             hub_conversation::hub_agent_chat_action,
             hub_watch::hub_agent_chat_watch,
             hub_watch::hub_conversation_watch,
+            hub_watch::hub_personal_watch,
+            hub_personal::hub_personal_query,
+            hub_personal::hub_personal_command,
             hub_watch::hub_unwatch,
             hub_conversation::hub_agent_approval_answer,
             hub_key_asks::hub_ssh_key_answer,
