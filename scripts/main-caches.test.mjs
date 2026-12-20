@@ -151,9 +151,10 @@ test.each([
 });
 
 test("names every Rust cache that only main keeps, with one cache family for each job", () => {
+  // A job that only restores another's copy (save-if: false) keeps none.
   const families = Object.entries(workflow.jobs).flatMap(([name, { steps = [] }]) =>
     steps
-      .filter((step) => step.uses?.startsWith("Swatinem/rust-cache@") && step.with?.["shared-key"])
+      .filter((step) => step.uses?.startsWith("Swatinem/rust-cache@") && step.with?.["shared-key"] && step.with["save-if"] !== false)
       .map((step) => [step.with["shared-key"].replace("-${{ matrix.os }}", ""), planKey(name)]),
   );
   expect(families.sort()).toEqual(

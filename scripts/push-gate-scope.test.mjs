@@ -527,6 +527,31 @@ describe("push-gate-scope", () => {
     }
   });
 
+  it("names what the phone hub's real-Hmux tests cover themselves, each of which selects their job (#2346)", () => {
+    for (const [path, owned] of [
+      ["crates/dure-app/phone-hub/src/server.rs", true],
+      ["crates/dure-app/control-plane/src/phone_hub.rs", true],
+      ["crates/dure-app/control-plane/src/phone_hub/test_support.rs", true],
+      ["crates/dure-app/control-plane/src/phone_hub_tests.rs", true],
+      ["crates/dure-app/control-plane/src/workflow_tests/real_hmux.rs", true],
+      ["crates/dure-app/control-plane/src/workflow_tests/runtime_transition_hmux_tests/phone_hub_native_tests.rs", true],
+      // The real-Hmux harness they start their providers and read states with.
+      ["crates/dure-app/control-plane/src/workflow_tests/runtime_transition_hmux_tests.rs", true],
+      ["crates/dure-app/control-plane/src/workflow_tests/runtime_transition_hmux_tests/state_reporter.rs", true],
+      ["hmux/crates/hmux-cli/src/main.rs", true],
+      ["hmux/crates/hmux-runtime/src/main.rs", true],
+      // What they only link or reach, such as the fixture every workflow test shares.
+      ["crates/dure-app/control-plane/src/agents.rs", false],
+      ["crates/dure-app/control-plane/src/workflow_tests.rs", false],
+      ["crates/dure-relay/src/lib.rs", false],
+      ["hmux/crates/hmux-client/src/lib.rs", false],
+      ["hmux/README.md", false],
+    ]) {
+      expect(suiteOwnsPath("phone-hub-hmux", path), path).toBe(owned);
+      if (owned) expect(classifyChangedPaths([path]), path).toEqual(expect.arrayContaining([path.startsWith("hmux/") ? "hmux-core" : "app-core"]));
+    }
+  });
+
   it("maps mobile web and Rust trees independently", () => {
     expect(classifyChangedPaths(["mobile/src/App.tsx"])).toEqual(["mobile-web"]);
     expect(classifyChangedPaths(["mobile/src-tauri/src/lib.rs"])).toEqual(["mobile-rust"]);

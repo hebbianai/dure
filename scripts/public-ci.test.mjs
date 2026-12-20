@@ -65,6 +65,7 @@ const codeResults = {
   APP_RESULT: "RUN_APP_TESTS",
   DESKTOP_RESULT: "RUN_DESKTOP_CHECKS",
   RELAY_RESULT: "RUN_RELAY_CHECKS",
+  PHONE_HUB_HMUX_RESULT: "RUN_PHONE_HUB_HMUX_TESTS",
 };
 const fixtures = [];
 // Evaluates a GitHub expression as JavaScript, with GitHub's null-safe property
@@ -136,6 +137,7 @@ function results(
     mobileRust = runCodeChecks,
     windows = desktop,
     sampler = runCodeChecks,
+    phoneHubHmux = runCodeChecks,
     macosInQueue = false,
     linuxLints = runCodeChecks,
   } = {},
@@ -154,6 +156,7 @@ function results(
     RUN_APP_TESTS: app,
     RUN_DESKTOP_CHECKS: desktop,
     RUN_RELAY_CHECKS: relay,
+    RUN_PHONE_HUB_HMUX_TESTS: phoneHubHmux,
   };
   return {
     PLAN_RESULT: "success",
@@ -962,6 +965,39 @@ describe("public CI workflow wiring", () => {
     expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
   });
 
+  it("serves a phone from real Hmux with no app in a long job of its own, on main's app core cache (#2346)", () => {
+    const job = workflow.jobs["phone-hub-hmux"];
+    expect([job.needs].flat()).toEqual(["plan"]);
+    expect(job.if).toBe("${{ needs.plan.outputs.run_phone_hub_hmux_tests == 'true' }}");
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(job["timeout-minutes"]).toBeLessThanOrEqual(20);
+    // A change waits for it only when it touches the files these tests cover.
+    expect(LONG_JOBS.runPhoneHubHmuxTests).toBe("phone-hub-hmux");
+    // It restores the copy the app core tests keep on main, and keeps none itself.
+    const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    expect(cache.with).toEqual({ workspaces: "crates/dure-app\n", "shared-key": "app-core", "save-if": false });
+    const toolchain = job.steps.findIndex((step) => step.run === "rustup show active-toolchain");
+    expect(toolchain).toBeGreaterThan(-1);
+    expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
+    // The tests start the Hmux this job builds, under the Hmux test guardian.
+    const [build, serve] = job.steps.slice(-2);
+    expect(build.run).toBe("cargo build --locked --manifest-path hmux/Cargo.toml -p hmux-cli -p hmux-runtime");
+    expect(serve.env).toEqual({
+      DURE_QA_HMUX_BIN: "${{ github.workspace }}/hmux/target/debug/hmux",
+      DURE_QA_HMUX_RUNTIME: "${{ github.workspace }}/hmux/target/debug/hmux-runtime",
+    });
+    // The command a person runs on their computer, under the Hmux test guardian.
+    expect(serve.run).toBe("pnpm test:hmux-phone-hub-native");
+    expect(packageScripts["test:hmux-phone-hub-native"]).toBe(
+      "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs phone_hub_native_tests::",
+    );
+    // The name still selects the ignored tests that serve a phone with no app.
+    const tests = "crates/dure-app/control-plane/src/workflow_tests/runtime_transition_hmux_tests";
+    expect(readFileSync(resolve(repositoryRoot, `${tests}.rs`), "utf8")).toMatch(/^mod phone_hub_native_tests;$/m);
+    const native = readFileSync(resolve(repositoryRoot, `${tests}/phone_hub_native_tests.rs`), "utf8");
+    expect(native).toMatch(/#\[ignore[^\]]*\]\s*(#\[[^\]]*\]\s*)*async fn phone_hub_serves_a_phone_from_real_hmux_with_no_app\(/);
+  });
+
   const planOutput = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
   const partlyMacos = [
     ["shared-protocol", "runSharedProtocolChecks", ["ubuntu-24.04", "windows-2025", "macos-15"]],
@@ -1543,6 +1579,7 @@ describe("public CI required result", () => {
       mobileRust: false,
       windows: false,
       sampler: false,
+      phoneHubHmux: false,
     };
     for (const selected of [null, ...Object.keys(none)]) {
       const plan = selected ? { ...none, [selected]: true } : none;
@@ -1559,6 +1596,7 @@ describe("public CI required result", () => {
         "MOBILE_RUST_RESULT",
         "WINDOWS_RESULT",
         "SAMPLER_RESULT",
+        "PHONE_HUB_HMUX_RESULT",
         "MACOS_TURN_RESULT",
         "LINUX_LINTS_RESULT",
       ]) {
@@ -1736,19 +1774,25 @@ describe("public CI change planning", () => {
     };
     const all = Object.keys(LONG_JOBS);
     for (const [path, before, after] of [
-      ["crates/dure-app/team/src/lib.rs", ["runAppTests"], ["runAppTests", "runDesktopChecks"]],
+      ["crates/dure-app/team/src/lib.rs", ["runAppTests"], ["runAppTests", "runDesktopChecks", "runPhoneHubHmuxTests"]],
       ["src-tauri/src/forge.rs", ["runDesktopChecks"], ["runDesktopChecks"]],
       ["src-tauri/tauri.conf.json", ["runDesktopChecks"], ["runDesktopChecks"]],
-      ["crates/dure-app/presence/src/macos.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
+      ["crates/dure-app/presence/src/macos.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks", "runPhoneHubHmuxTests"]],
       // Hmux and the app core link it, too.
       ["crates/hebbian-process-sampler/src/os.rs", ["runDesktopChecks"], all],
       ["hmux/crates/hmux-client/src/lib.rs", ["runHmuxChecks"], all],
       // Files outside a part that its tests start, read or compile in.
-      ["cli/lib/accounts-command.mjs", ["runAppTests"], ["runAppTests"]],
-      ["cli/lib/managed-rehost-status.mjs", ["runAppTests", "runHmuxChecks"], ["runAppTests", "runHmuxChecks"]],
-      ["src-tauri/resources/managed-claude-hook.py", ["runDesktopChecks", "runHmuxChecks"], ["runDesktopChecks", "runHmuxChecks"]],
-      ["src-tauri/src/dure_backend_transport/operations.json", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
-      ["mobile/push-service/service.mjs", ["runAppTests"], ["runAppTests", "runDesktopChecks"]],
+      ["cli/lib/accounts-command.mjs", ["runAppTests"], ["runAppTests", "runPhoneHubHmuxTests"]],
+      ["cli/lib/managed-rehost-status.mjs", ["runAppTests", "runHmuxChecks"], ["runAppTests", "runHmuxChecks", "runPhoneHubHmuxTests"]],
+      ["src-tauri/resources/managed-claude-hook.py", ["runDesktopChecks", "runHmuxChecks"], ["runDesktopChecks", "runHmuxChecks", "runPhoneHubHmuxTests"]],
+      ["src-tauri/src/dure_backend_transport/operations.json", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks", "runPhoneHubHmuxTests"]],
+      ["mobile/push-service/service.mjs", ["runAppTests"], ["runAppTests", "runDesktopChecks", "runPhoneHubHmuxTests"]],
+      // The phone hub, its real-Hmux tests and the Hmux programs they start (#2346).
+      ["crates/dure-app/phone-hub/src/lib.rs", ["runAppTests", "runPhoneHubHmuxTests"], ["runAppTests", "runDesktopChecks", "runPhoneHubHmuxTests"]],
+      ["crates/dure-app/control-plane/src/phone_hub/test_support.rs", ["runAppTests", "runPhoneHubHmuxTests"], ["runAppTests", "runDesktopChecks", "runPhoneHubHmuxTests"]],
+      // No other part links the runtime: they start it.
+      ["hmux/crates/hmux-runtime/src/main.rs", ["runHmuxChecks", "runPhoneHubHmuxTests"], ["runHmuxChecks", "runPhoneHubHmuxTests"]],
+      ["crates/dure-app/control-plane/src/agents.rs", ["runAppTests"], ["runAppTests", "runDesktopChecks", "runPhoneHubHmuxTests"]],
       ["crates/dure-hub-protocol/src/lib.rs", ["runAppTests"], all],
       ["package.json", [], all],
       [".github/workflows/public-repository.yml", [], all],
@@ -2197,7 +2241,7 @@ describe("public CI change planning", () => {
     expect(readFileSync(output, "utf8")).toBe(
       "run_code_checks=false\nrun_hmux_checks=false\nrun_app_checks=false\nrun_app_tests=false\nrun_desktop_checks=false\nrun_relay_checks=false\n" +
         "run_shared_protocol_checks=false\nrun_mobile_rust_checks=false\nrun_windows_checks=false\nrun_sampler_checks=false\n" +
-        "run_macos_turn=false\nmacos_in_queue=false\n" +
+        "run_phone_hub_hmux_tests=false\nrun_macos_turn=false\nmacos_in_queue=false\n" +
         "run_linux_lints=false\n" +
         `comparison_base=${fixture.base}\n`,
     );

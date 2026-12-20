@@ -1,9 +1,9 @@
 name: After the merge
 
 # The checks that take longer than a change should wait (#2866): the tests of app
-# core, Hmux and the desktop app. A change waits only for those that cover its files
-# themselves (LONG_JOBS in scripts/public-ci.mjs). Those it only reaches, through a
-# dependency or a shared file, run here, on main.
+# core, Hmux and the desktop app, and the phone hub's with real Hmux. A change waits
+# only for those that cover its files themselves (LONG_JOBS in scripts/public-ci.mjs).
+# Those it only reaches, through a dependency or a shared file, run here, on main.
 #
 # A run covers every commit since the last one that passed here. One runs and one
 # waits, and a newer push replaces the one that waits. Nothing waits for this run:
