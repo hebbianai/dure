@@ -21,11 +21,11 @@ pub(crate) trait ManagedProviderConnection: AgentProviderCommands {
 
     /// What the provider is doing now, read without draining, so an
     /// idle-only transition refuses a busy source before admission with the
-    /// reason it shows (#2662). `None` when the connection can't say: its
-    /// idle drain still refuses a busy source when the stop comes.
-    fn activity(&self) -> ActivityFuture<'_> {
-        Box::pin(async { None })
-    }
+    /// reason it shows (#2662). Each provider computes this in one place
+    /// that its [`Self::begin_idle_drain`] refuses on too, so admission and
+    /// the stop agree. `None` when the provider can't answer now: its idle
+    /// drain then refuses when the stop comes.
+    fn activity(&self) -> ActivityFuture<'_>;
 
     /// The provider process of this attached connection has just started,
     /// where an attach may also find one that runs since an earlier backend.

@@ -1017,9 +1017,11 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
 
     let socket_path = root.path().join("bridge.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
+    let (close, closed) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let _socket = accept_async(stream).await.unwrap();
+        let _ = closed.await;
     });
     let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
@@ -1086,7 +1088,16 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
     );
     assert_eq!(manager.source_activity(&binding).await, None);
     drop(busy);
+
+    // A provider whose connection is gone can't end the turn it recorded.
+    close.send(()).unwrap();
     server.await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while bridge.is_connected() {
+        assert!(Instant::now() < deadline, "the bridge saw its socket close");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(manager.source_activity(&binding).await, None);
 }
 
 #[tokio::test]

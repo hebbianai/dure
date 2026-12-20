@@ -1488,8 +1488,9 @@ where
     }
 
     /// What the provider of `binding`'s exact live runtime reports doing.
-    /// `None` when this backend hasn't attached it, as after a restart, or
-    /// its slot is busy launching or stopping: the idle-only stop decides.
+    /// `None` when this backend hasn't attached it, as after a restart, its
+    /// slot is busy launching or stopping, or its connection is gone, which
+    /// leaves a turn it recorded unended: the idle-only stop decides.
     async fn source_activity(
         &self,
         binding: &AgentInteractionBindingV1,
@@ -1508,6 +1509,9 @@ where
                 .same_runtime_authority(binding)
                 .then(|| Arc::clone(&runtime.bridge))?
         };
+        if !bridge.is_connected() {
+            return None;
+        }
         bridge.activity().await
     }
 
