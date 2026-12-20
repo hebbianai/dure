@@ -204,8 +204,9 @@ function setAsk(agentId: string, ask: AgentUpdateAsk | null): void {
  * person's. A session that just started may not take keys yet, so it gets the
  * message as its first prompt, which the Host keeps until the provider takes
  * it; once that is spent, as by the backend's word of its scheduled tasks or
- * by a person, the message goes in as any other. A write whose answer was
- * lost may have arrived, and counts as sent: no agent hears it twice. */
+ * by a person, the message goes in as any other, but not before the agent
+ * reported its own start. A write whose answer was lost may have arrived, and
+ * counts as sent: no agent hears it twice. */
 async function message(
 	agentId: string,
 	session: string,
@@ -221,8 +222,8 @@ async function message(
 	let outcome: AgentUpdateMessageOutcome = "not_sent";
 	for (const send of sends) {
 		try {
-			await send();
-			return "sent";
+			const receipt = await send();
+			return "held" in receipt && receipt.held ? "held" : "sent";
 		} catch (error) {
 			if (!agentInputNotWritten(error)) return "sent";
 			outcome =
@@ -231,6 +232,8 @@ async function message(
 					? "unsent_text"
 					: "not_sent";
 		}
+		const runtime = useStore.getState().sessionAgentRuntimeState[session];
+		if (runtime?.source !== "provider_event") break;
 	}
 	return outcome;
 }

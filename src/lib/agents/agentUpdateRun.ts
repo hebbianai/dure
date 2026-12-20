@@ -49,9 +49,14 @@ export interface AgentUpdateRunState {
 	automaticVersion: string | null;
 }
 
-/** Whether a message went to the agent: not over unsent text, or not for
+/** Whether a message went to the agent. `held`: its Host has it, and types it
+ * at the agent's next report. Otherwise not over unsent text, or not for
  * another reason. */
-export type AgentUpdateMessageOutcome = "sent" | "unsent_text" | "not_sent";
+export type AgentUpdateMessageOutcome =
+	| "sent"
+	| "held"
+	| "unsent_text"
+	| "not_sent";
 
 export interface AgentUpdateDependencies {
 	/** One guarded restart: `updated`, or why not. */
@@ -130,9 +135,13 @@ const takenKey = ({ agentId, toVersion }: AgentUpdateCandidate) =>
 /** Agents the person wants asked to end their background work, until the run
  * has asked them. */
 const askRequests = new Set<string>();
-/** Restarted agents whose message to start again was refused, with their
- * Host's revision then: it is sent again once the Host reports a change. */
-const untold = new Map<string, string>();
+/** Restarted agents that didn't get the message to start again, with their
+ * session and its Host's revision then. Once the Host reports a change, the
+ * message is sent again, or typed by a Host that `held` it. */
+const untold = new Map<
+	string,
+	{ session: string; revision?: string; held: boolean }
+>();
 let driving = false;
 let stopWatching: (() => void) | undefined;
 let stopTicking: (() => void) | undefined;
@@ -158,17 +167,23 @@ function setRow(agentId: string, rowState: AgentUpdateRowState): void {
 }
 
 /** What a row says of `outcome`, beside what the agent was asked: background
- * work it was asked to end, or a restart it wasn't told of. */
+ * work it was asked to end, or a restart it wasn't told of. A refused restart
+ * ends a row, but not this one's: the agent ends its work for the restart, so
+ * the run tries it again. */
 function withAsk(
 	deps: AgentUpdateDependencies,
 	agent: AgentUpdateCandidate,
 	outcome: AgentUpdateRowState,
 ): AgentUpdateRowState {
-	if (
-		waitsForBackgroundWork(outcome) &&
-		askedFor(deps.asks()[agent.agentId], agent)
-	)
+	const asked = askedFor(deps.asks()[agent.agentId], agent);
+	if (waitsForBackgroundWork(outcome) && asked)
 		return { kind: "waiting", reason: "asked_to_finish", message: "" };
+	if (
+		outcome.kind === "refused" &&
+		(asked || askRequests.has(agent.agentId)) &&
+		deps.host(agent.agentId).session === agent.sessionId
+	)
+		return { kind: "waiting", reason: null, message: outcome.message };
 	return outcome.kind === "updated" && untold.has(agent.agentId)
 		? { kind: "updated", untold: true }
 		: outcome;
@@ -206,15 +221,16 @@ async function askToFinish(
 }
 
 /** The next agent to ask: one the person wants asked, that the backend holds
- * back for its background work. One with unsent text is asked later; any
- * other request is done with. */
+ * back for its background work. One with unsent text, or that the backend
+ * gave no known reason for, is asked later; any other request is done with. */
 function nextAsk(): AgentUpdateRow | undefined {
 	for (const agentId of askRequests) {
 		const row = state.rows.find((one) => one.agentId === agentId);
 		if (row && waitsForBackgroundWork(row.state)) return row;
 		if (
 			row?.state.kind !== "waiting" ||
-			row.state.reason !== "controller_input_pending"
+			(row.state.reason !== null &&
+				row.state.reason !== "controller_input_pending")
 		)
 			askRequests.delete(agentId);
 	}
@@ -233,26 +249,35 @@ async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 			deps.setAsk(agentId, null);
 			continue;
 		}
+		const last = untold.get(agentId);
+		const before = last?.session === session ? last : undefined;
 		if (
 			revision === undefined ||
-			untold.get(agentId) === revision ||
+			before?.revision === revision ||
 			(resting.kind !== "ready" && !waitsForBackgroundWork(resting))
 		)
 			continue;
 		const version = state.rows.find(
 			(row) => row.agentId === agentId,
 		)?.toVersion;
-		const outcome = await deps.message(
-			agentId,
-			session,
-			startAgainText(version),
-			"started",
-		);
+		const outcome = before?.held
+			? "sent"
+			: await deps.message(
+					agentId,
+					session,
+					startAgainText(version),
+					"started",
+				);
 		if (outcome === "sent") {
 			untold.delete(agentId);
 			deps.setAsk(agentId, null);
 		} else {
-			untold.set(agentId, revision);
+			const held = outcome === "held";
+			untold.set(agentId, {
+				session,
+				revision: held ? deps.host(agentId).revision : revision,
+				held,
+			});
 		}
 		const row = state.rows.find((one) => one.agentId === agentId);
 		if (row?.state.kind === "updated")
@@ -341,7 +366,7 @@ async function lookAgain(deps: AgentUpdateDependencies): Promise<void> {
 		if (current?.state !== looked || startAgainRequests.has(agentId)) continue;
 		// A red row stays red until a look says something sure.
 		if (looked.kind === "start_failed" && outcome.kind === "checking") continue;
-		settleRow(deps, agentId, outcome);
+		settleRow(deps, agentId, withAsk(deps, row, outcome));
 	}
 }
 

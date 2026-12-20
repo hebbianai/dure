@@ -6,6 +6,7 @@ import {
 	type DureAgentRuntimeProjectionInspectResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { ManagedAgentInputError } from "@/lib/sessions/managed/managedAgentInputError";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { useStore } from "@/store";
@@ -410,32 +411,61 @@ describe("a message to an agent", () => {
 		}
 	});
 
+	const reportedBy = (source: HmuxAgentRuntimeState["source"]) =>
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				"session-1": {
+					terminalEpoch: "epoch-1",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "none",
+					source,
+				},
+			},
+		});
+
+	it("types nothing into a session whose agent hasn't reported its start, when the first prompt is refused", async () => {
+		reportedBy("process_lifecycle");
+		mocks.sendFirst.mockRejectedValue(failed("not_written"));
+		await expect(message(AGENT, "session-1", "hello", "started")).resolves.toBe(
+			"not_sent",
+		);
+		expect(mocks.send).not.toHaveBeenCalled();
+	});
+
 	it("is a started session's first prompt, and goes in as any other once that is spent", async () => {
 		const agent = useStore.getState().agents[0];
+		reportedBy("provider_event");
 		// Written, kept by the Host until the provider takes it, or lost.
+		mocks.sendFirst.mockResolvedValueOnce({});
+		await expect(message(AGENT, "session-1", "hello", "started")).resolves.toBe(
+			"sent",
+		);
 		mocks.sendFirst.mockResolvedValueOnce({ held: true });
-		await expect(
-			message(AGENT, "session-1", "hello", "started"),
-		).resolves.toBe("sent");
+		await expect(message(AGENT, "session-1", "hello", "started")).resolves.toBe(
+			"held",
+		);
 		expect(mocks.sendFirst).toHaveBeenCalledWith(agent, "hello");
 		mocks.sendFirst.mockRejectedValueOnce(failed("unknown"));
-		await expect(
-			message(AGENT, "session-1", "hello", "started"),
-		).resolves.toBe("sent");
+		await expect(message(AGENT, "session-1", "hello", "started")).resolves.toBe(
+			"sent",
+		);
 		expect(mocks.send).not.toHaveBeenCalled();
 
 		mocks.sendFirst.mockRejectedValue(failed("not_written"));
 		mocks.send.mockResolvedValueOnce({});
-		await expect(
-			message(AGENT, "session-1", "hello", "started"),
-		).resolves.toBe("sent");
+		await expect(message(AGENT, "session-1", "hello", "started")).resolves.toBe(
+			"sent",
+		);
 		expect(mocks.send).toHaveBeenCalledWith(agent, "hello", true, 0);
 		mocks.send.mockRejectedValueOnce(
 			failed("not_written", "hmux_input_draft_pending"),
 		);
-		await expect(
-			message(AGENT, "session-1", "hello", "started"),
-		).resolves.toBe("unsent_text");
+		await expect(message(AGENT, "session-1", "hello", "started")).resolves.toBe(
+			"unsent_text",
+		);
 	});
 
 	it("names no session for a Chat or a removed agent", () => {
