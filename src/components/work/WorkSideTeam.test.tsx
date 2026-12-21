@@ -16,7 +16,6 @@ import type { ForgeReviewAnswer } from "@/lib/ipc/diffReview";
 import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
-import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { workTeamGithubCache } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
@@ -136,7 +135,6 @@ describe("WorkSideTeam", () => {
 		mocks.ghIssueSummaries.mockReset();
 		mocks.agentPullRequest.mockReset();
 		mocks.openExternalUrl.mockReset();
-		useWorkSideStore.setState({ open: true, tab: "team" });
 		useWorkConversationStore.setState({ selected: null, all: false });
 		useAgentAttention.setState({
 			displayStates: {
@@ -172,7 +170,6 @@ describe("WorkSideTeam", () => {
 	afterEach(() => {
 		cleanup();
 		workTeamGithubCache.clear();
-		useWorkSideStore.setState({ open: false, tab: "work" });
 		useWorkConversationStore.setState({ selected: null, all: false });
 	});
 
@@ -181,7 +178,12 @@ describe("WorkSideTeam", () => {
 
 		const { rerender } = render(
 			<TooltipProvider>
-				<WorkSide agent={lead} onClose={() => {}} />
+				<WorkSide
+					agent={lead}
+					tab="team"
+					onSelectTab={() => {}}
+					onClose={() => {}}
+				/>
 			</TooltipProvider>,
 		);
 		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
@@ -192,7 +194,12 @@ describe("WorkSideTeam", () => {
 
 		rerender(
 			<TooltipProvider>
-				<WorkSide agent={workerA} onClose={() => {}} />
+				<WorkSide
+					agent={workerA}
+					tab="team"
+					onSelectTab={() => {}}
+					onClose={() => {}}
+				/>
 			</TooltipProvider>,
 		);
 		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
@@ -284,7 +291,12 @@ describe("WorkSideTeam", () => {
 
 		render(
 			<TooltipProvider>
-				<WorkSide agent={lead} onClose={() => {}} />
+				<WorkSide
+					agent={lead}
+					tab="team"
+					onSelectTab={() => {}}
+					onClose={() => {}}
+				/>
 			</TooltipProvider>,
 		);
 
