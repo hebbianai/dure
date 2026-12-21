@@ -108,6 +108,12 @@ describe("projectStructuredRunAgent", () => {
 		expect(projectStructuredRunAgent(state(), run, project).agent.runParent).toBeUndefined();
 	});
 
+	it("keeps when the Run started on the Agent it records, and no time where none is given", () => {
+		const made = projectStructuredRunAgent(state(), run, project, undefined, undefined, 1_700_000_000_000);
+		expect(made.agent.startedAtMs).toBe(1_700_000_000_000);
+		expect(Object.keys(projectStructuredRunAgent(state(), run, project).agent)).not.toContain("startedAtMs");
+	});
+
 	it("converges the same interaction and preserves its pinned credential", () => {
 		const credentialRun: DureStructuredAgentRunResultV1 = {
 			...run,
