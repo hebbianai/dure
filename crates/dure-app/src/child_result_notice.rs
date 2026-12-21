@@ -78,6 +78,19 @@ impl ChildResultNoticeV1 {
         self.heard_part = Some(pending);
     }
 
+    /// An outcome that counts as heard without being sent in a Chat notice
+    /// (already delivered on its own, read in a terminal, or old news). It
+    /// records no notice in `heard_part`, so stopping a turn that carried
+    /// another child's notice never brings it back (#2425).
+    pub fn hear_without_notice(&mut self, marker: String, outcome: ChildOutcomeV1) {
+        self.pending = None;
+        if outcome == ChildOutcomeV1::TurnCompleted {
+            self.heard_turn = Some(marker.clone());
+        }
+        self.heard = Some(marker);
+        self.heard_part = None;
+    }
+
     /// The outcome one of these notices gave the parent was dropped before
     /// the parent read it, so it waits again, unless a newer one waits.
     /// Returns whether it does.
@@ -352,6 +365,24 @@ mod tests {
         assert_eq!(pending.input_id.as_str(), format!("{steered}-dropped"));
         assert_eq!(pending.marker, "input_required:epoch:1:attention-2");
         assert_eq!(record.heard.as_deref(), Some("turn_completed:epoch:1"));
+    }
+
+    #[test]
+    fn an_outcome_heard_without_a_notice_is_never_unheard_when_a_steer_drops() {
+        let mut record = notice(Some(pending("Your child Run **work-5** needs input.")));
+        let steered = AgentClientMessageIdV1::new("child-results-1").unwrap();
+        record.hear_pending();
+        assert!(record.heard_part.is_some());
+
+        record.hear_without_notice(
+            "turn_completed:epoch:2".into(),
+            ChildOutcomeV1::TurnCompleted,
+        );
+        assert_eq!(record.heard.as_deref(), Some("turn_completed:epoch:2"));
+        assert_eq!(record.heard_turn.as_deref(), Some("turn_completed:epoch:2"));
+        assert_eq!(record.pending, None);
+        assert_eq!(record.heard_part, None);
+        assert!(!record.unhear(std::slice::from_ref(&steered)));
     }
 
     fn waiting(name: &str, outcome: ChildOutcomeV1) -> ChildResultNoticeV1 {
