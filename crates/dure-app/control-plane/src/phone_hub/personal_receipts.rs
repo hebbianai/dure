@@ -1,13 +1,10 @@
 //! Per-message progress from the existing inbox, input effects and replies.
 //! Nothing here records another delivery or read state.
-use dure_app::{AgentIdV1, AgentTurnEffectStateV1};
 use dure_team::host::{MessagePage, MessageReceipt, MessageStatus};
 
-use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::Opened;
 use crate::{BackendDispatchError, ServiceState};
 
-use super::personal_delivery::read_chat_input;
 use super::personal_ops::personal_error;
 use super::personal_route::mention_ids;
 
@@ -37,11 +34,6 @@ pub(super) async fn annotate(
         .message_deliveries(conversation, seqs.clone())
         .await
         .map_err(personal_error)?;
-    let agent_id = AgentIdV1::new(reply.agent.as_str()).map_err(unreadable)?;
-    let binding = match child_runtime(state, &agent_id).await {
-        Ok(ChildRuntime::Chat(binding)) => Some(binding),
-        _ => None,
-    };
     for seq in seqs {
         let mut status = if seq <= reply.answered {
             MessageStatus::Answered
@@ -67,15 +59,9 @@ pub(super) async fn annotate(
                 }) {
                     status = MessageStatus::Read;
                 }
-                if let Some(binding) = &binding {
-                    let progress = read_chat_input(state, binding, &ids.input_id).await?;
-                    if progress.effect.is_some_and(|effect| {
-                        effect.state == AgentTurnEffectStateV1::Accepted
-                            && effect.intent.runtime == binding.runtime
-                    }) {
-                        status = MessageStatus::Read;
-                    }
-                }
+                // Chat acceptance may still mean queued inside the provider.
+                // Completed inputs advance the agent's existing read mark;
+                // this projection never promotes acceptance alone to Read.
             }
         }
         page.receipts.push(MessageReceipt { seq, status });
