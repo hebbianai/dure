@@ -19,13 +19,26 @@ describe("queue runner admission in every workflow", () => {
     let guarded = 0;
     for (const [file, workflow] of Object.entries(workflows)) {
       for (const [name, job] of Object.entries(workflow.jobs)) {
-        if (job.uses) continue;
+        if (job.uses) {
+          // Every reusable workflow must be part of this scan. An external
+          // workflow could otherwise introduce an unchecked runner selector.
+          expect(job.uses).toMatch(/^\.\/\.github\/workflows\/[^/]+\.ya?ml$/);
+          expect(workflows[job.uses.split("/").at(-1)]).toBeDefined();
+          continue;
+        }
         const value = job["runs-on"];
         const context = `${file}: ${name}`;
         if ([route, matrixRoute].includes(value)) {
           guarded++;
           expect(job.container, context).toBeUndefined();
           expect(job.services, context).toBeUndefined();
+          if (value === matrixRoute) {
+            const matrix = job.strategy.matrix;
+            const choices = [...matrix.os, ...(matrix.include ?? []).map((entry) => entry.os).filter(Boolean)];
+            // The fallback is matrix.os, so an added self-hosted label in the
+            // matrix must fail even though the expression itself is guarded.
+            expect(choices.every(hosted), context).toBe(true);
+          }
           continue;
         }
         if (hosted(value)) continue;
