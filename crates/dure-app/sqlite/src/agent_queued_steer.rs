@@ -70,6 +70,7 @@ pub(crate) async fn prepare(
         None => {
             crate::remote_message_notices::notice_on(&mut tx, session, &intent.client_message_id)
                 .await?
+                .filter(|notice| notice.kind != dure_app::AgentNoticeKindV1::Unknown)
         }
     };
     record_state_on(
@@ -80,7 +81,7 @@ pub(crate) async fn prepare(
         at_ms,
     )
     .await?;
-    let prepared = record_steer_intent_on(&mut tx, &intent, notice).await?;
+    let prepared = record_steer_intent_on(&mut tx, &intent, notice.as_ref()).await?;
     tx.commit()
         .await
         .map_err(|error| map_sqlx("prepare_queued_steer", error))?;
@@ -199,14 +200,16 @@ pub(crate) async fn requeue_refused_on(
         .await?;
     }
     if let AgentTimelineItemBodyV1::Notice { notice, .. } = body
-        && notice.kind == dure_app::AgentNoticeKindV1::RemoteMessage
-        && let Some(from) = notice.sender
+        && matches!(
+            notice.kind,
+            dure_app::AgentNoticeKindV1::RemoteMessage | dure_app::AgentNoticeKindV1::AccountMove
+        )
     {
         crate::remote_message_notices::put_on(
             connection,
             &queued.interaction_session_id,
             &queued.client_message_id,
-            &from,
+            &notice,
         )
         .await?;
     }

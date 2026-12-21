@@ -26,9 +26,10 @@ describe("a message's files", () => {
 	const query = vi.fn<(query: PersonalQuery) => Promise<PersonalOutcome>>();
 	const show = vi.fn<(file: ReceivedFile) => Promise<void>>();
 	const changed = vi.fn();
+	const copyText = vi.fn(async () => true);
 
 	const filesOf = () =>
-		createTalkFiles({ conversation: "cnv-1", computer: "Laptop", query, show, changed });
+		createTalkFiles({ conversation: "cnv-1", computer: "Laptop", query, show, changed, copyText });
 	/** A computer that keeps `bytes` as `file`, `most` of them an answer. */
 	const keeping = (file: TeamAttachment, bytes: Uint8Array, most = 2 * MIB) =>
 		query.mockImplementation(async (asked) => {
@@ -37,10 +38,15 @@ describe("a message's files", () => {
 			const more = asked.offset + part.length < bytes.length;
 			return { result: { schemaVersion: 1, file, data: bytesToBase64(part), more } };
 		});
-	const chipOf = (chip: HTMLElement | undefined) => ({
-		button: chip as HTMLButtonElement,
-		detail: () => chip?.querySelector(".chat__file-detail")?.textContent,
-	});
+	/** A file's chip: the item itself, or the one a text file holds until its
+	 * first lines are there. */
+	const chipOf = (item: HTMLElement | undefined) => {
+		const chip = item?.matches("button") ? item : (item?.querySelector("button") ?? undefined);
+		return {
+			button: chip as HTMLButtonElement,
+			detail: () => chip?.querySelector(".chat__file-detail")?.textContent,
+		};
+	};
 	const tap = async (chip: { button: HTMLButtonElement }) => {
 		chip.button.click();
 		await vi.waitFor(() => expect(chip.button.getAttribute("aria-busy")).toBe("false"));
@@ -59,7 +65,7 @@ describe("a message's files", () => {
 		const shot = attached("att-2", "shot.png", "image/png", bytesOf(9, PNG));
 		const large = { ...attached("att-3", "poster.png", "image/png", PLAN), bytes: MAX_CHAT_IMAGE_BYTES + 1 };
 		const drawing = attached("att-4", "flow.svg", "image/svg+xml", bytesOf(2048));
-		const unnamed = attached("att-5", "LICENSE", "text/plain", bytesOf(12));
+		const unnamed = attached("att-5", "LICENSE", "application/octet-stream", bytesOf(12));
 		const files = filesOf();
 		const all = message(plan, shot, large, drawing, unnamed);
 		expect(files.pictures(all)).toEqual([
@@ -257,5 +263,72 @@ describe("a message's files", () => {
 		if (!other) throw new Error("no picture");
 		expect(await files.ask("cnv-1", other)).toEqual({ outcome: "unavailable" });
 		expect(await files.ask("cnv-1", { record: 9, index: 0 })).toEqual({ outcome: "unavailable" });
+	});
+
+	describe("a text file", () => {
+		const encode = (text: string) => new TextEncoder().encode(text);
+		const lines = (count: number) => Array.from({ length: count }, (_, at) => `line ${at + 1}`).join("\n");
+		const card = async (item: HTMLElement) => {
+			await vi.waitFor(() => expect(item.querySelector(".chat__text")).not.toBeNull());
+			return item.querySelector(".chat__text") as HTMLElement;
+		};
+
+		it("shows its first lines under its chip, read in one question of 64 KB", async () => {
+			const bytes = encode(lines(30));
+			const log = attached("att-6", "build.log", "text/plain", bytes);
+			keeping(log, bytes);
+			const files = filesOf();
+			const shown = await card(files.others(message(log))[0]);
+			expect(query).toHaveBeenCalledTimes(1);
+			expect(query).toHaveBeenCalledWith({ read: "file", conversation: "cnv-1", seq: 4, attachment: "att-6", offset: 0, limit: 64 * 1024 });
+			const pre = shown.querySelector(".chat__text-pre")?.textContent;
+			expect(pre).toContain("line 6");
+			expect(pre).not.toContain("line 7");
+			expect(changed).toHaveBeenCalled();
+			// Drawn again, it is the card at once, read no more.
+			expect(files.others(message(log))[0].classList.contains("chat__text")).toBe(true);
+			expect(query).toHaveBeenCalledTimes(1);
+		});
+
+		it("reads Markdown as the chat does, and HTML as the text it is", async () => {
+			const notes = encode("# Plan\n\n**Ship** it.\n\n<b>raw</b> <script>alert(1)</script>\n");
+			const file = attached("att-7", "notes.md", "text/plain", notes);
+			keeping(file, notes);
+			const shown = await card(filesOf().others(message(file))[0]);
+			const body = shown.querySelector(".chat__text-lines") as HTMLElement;
+			expect([...body.querySelectorAll("strong")].map((each) => each.textContent)).toContain("Ship");
+			expect(body.querySelector("script, b")).toBeNull();
+			expect(body.textContent).toContain("<script>alert(1)</script>");
+			expect(shown.querySelector(".chat__text-more")).toBeNull();
+		});
+
+		it("has Show more where there is more, which opens all of it in the phone's viewer", async () => {
+			const bytes = encode(lines(30));
+			const log = attached("att-8", "build.log", "text/plain", bytes);
+			keeping(log, bytes);
+			const shown = await card(filesOf().others(message(log))[0]);
+			(shown.querySelector(".chat__text-more") as HTMLButtonElement).click();
+			await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+			expect(show).toHaveBeenCalledWith({ name: "build.log", mediaType: "text/plain", dataB64: bytesToBase64(bytes) });
+		});
+
+		it("stays a chip where its first bytes are not text, or cannot be read", async () => {
+			const binary = attached("att-9", "data.txt", "text/plain", bytesOf(40));
+			keeping(binary, bytesOf(40));
+			const item = filesOf().others(message(binary))[0];
+			await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(item.querySelector(".chat__text")).toBeNull();
+			expect(item.querySelector(".chat__file-name")?.textContent).toBe("data.txt");
+			query.mockReset().mockResolvedValue({ failed: "unavailable" } as PersonalOutcome);
+			const away = attached("att-10", "away.md", "text/plain", encode("# Away"));
+			const files = filesOf();
+			files.others(message(away));
+			await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			// A computer away is asked again the next time the file is drawn.
+			files.others(message(away));
+			expect(query).toHaveBeenCalledTimes(2);
+		});
 	});
 });

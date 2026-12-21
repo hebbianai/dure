@@ -1,22 +1,29 @@
 /**
- * Dure's notice a chat message is (#2012, #1799), as the paired computer
- * sends it beside the message (Rust `AgentChatItemNotice`,
+ * Dure's notice a chat message is (#2012, #1799, #2790), as the paired
+ * computer sends it beside the message (Rust `AgentChatItemNotice`,
  * `dure_hub_protocol::agent_chat`): what became of a Chat lead's child Runs,
- * or who a message from an agent on another backend is from. The phone takes
- * it with the app's own bounds, and a kind or shape it doesn't know as none:
- * the message then shows as it did before notices crossed.
+ * who a message from an agent on another backend is from, or the move to
+ * another account that continues a stopped turn. The phone takes it with the
+ * app's own bounds. A kind or shape it doesn't know reads by its summary, the
+ * computer's one English sentence, and without one as none: the message then
+ * shows as it did before notices crossed.
  */
 
 import type {
   AgentNoticeSenderV1,
   ChildOutcomeV1,
 } from "@/lib/agents/chat/agentConversationTypes";
+import { token } from "@/lib/agents/chat/agentConversationGuards";
 import {
   CHILD_OUTCOMES,
   MAX_NOTICE_PARTS,
   noticePartName,
   parseNoticeSender,
 } from "@/lib/agents/chat/agentNoticeContract";
+import {
+  parseTurnFailureReason,
+  type TurnFailureReason,
+} from "@/lib/agents/chat/turnFailureReason";
 import { asRecord as record, hasOnlyKeys } from "@/lib/payloadGuards";
 
 /** One child Run's part: the name it was started under, and what became of it. */
@@ -27,16 +34,33 @@ interface AgentChatNoticePart {
 
 export type AgentChatItemNotice =
   | { readonly kind: "child_results"; readonly parts: readonly AgentChatNoticePart[] }
-  | { readonly kind: "remote_message"; readonly sender: AgentNoticeSenderV1 };
+  | { readonly kind: "remote_message"; readonly sender: AgentNoticeSenderV1 }
+  | { readonly kind: "account_move"; readonly stoppedBy?: TurnFailureReason }
+  | { readonly kind: "other"; readonly summary: string };
 
 /** The notice the computer sent beside a message, or `undefined`. */
 export function chatItemNotice(value: unknown): AgentChatItemNotice | undefined {
   const notice = record(value);
-  if (notice?.kind === "child_results") return childResults(notice);
-  if (notice?.kind === "remote_message") {
+  if (!notice) return undefined;
+  const known = knownNotice(notice);
+  // A summary is one line of at most 512 bytes, as the computer bounds it.
+  if (known || !token(notice.summary)) return known;
+  return { kind: "other", summary: notice.summary };
+}
+
+function knownNotice(notice: Record<string, unknown>): AgentChatItemNotice | undefined {
+  if (notice.kind === "child_results") return childResults(notice);
+  if (notice.kind === "remote_message") {
     if (!hasOnlyKeys(notice, ["kind", "sender"])) return undefined;
     const sender = remoteSender(notice.sender);
     return sender && { kind: "remote_message", sender };
+  }
+  if (notice.kind === "account_move") {
+    if (!hasOnlyKeys(notice, ["kind", "stopped_by", "summary"])) return undefined;
+    const stoppedBy = parseTurnFailureReason(
+      typeof notice.stopped_by === "string" ? notice.stopped_by : undefined,
+    );
+    return { kind: "account_move", ...(stoppedBy ? { stoppedBy } : {}) };
   }
   return undefined;
 }

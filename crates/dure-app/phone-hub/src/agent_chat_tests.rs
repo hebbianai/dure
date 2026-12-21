@@ -528,9 +528,10 @@ fn an_agent_without_a_chat_is_not_found() {
 }
 
 /// Dure's notices cross as the messages they are, with the notice beside
-/// them (#2012, #1799): a child's results by name and outcome token, and who a
-/// remote message is from. An older phone ignores the notice and shows the
-/// message as it did.
+/// them (#2012, #1799, #2790): a child's results by name and outcome token,
+/// who a remote message is from, an account move by why its turn had stopped,
+/// and a later kind by its summary. An older phone ignores the notice and
+/// shows the message as it did.
 #[test]
 fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
     let framed =
@@ -558,6 +559,25 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
                 "profileId": "build-box", "agentId": "agent-remote-1", "name": "claude-3",
             }},
         }, "markdown": framed})
+        ),
+        row(
+            6,
+            json!({"type": "notice", "notice": {
+            "kind": "account_move",
+            "parts": [],
+            "revision": "account-move",
+            "stoppedBy": "usage_limit",
+            "summary": "Moved to another account after a usage limit. The agent continues.",
+        }, "markdown": "Your previous turn stopped at a usage limit."})
+        ),
+        row(
+            7,
+            json!({"type": "notice", "notice": {
+            "kind": "a_later_kind",
+            "parts": [],
+            "revision": "later-1",
+            "summary": "Something a later Dure says.",
+        }, "markdown": "Later."})
         ),
     ]);
     // The remote message waits for a turn to take it up, as the person's
@@ -613,6 +633,22 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
                     },
                 },
             ),
+            message(
+                6,
+                "Your previous turn stopped at a usage limit.",
+                AgentChatItemNotice::AccountMove {
+                    stopped_by: Some("usage_limit".to_string()),
+                    summary: "Moved to another account after a usage limit. The agent continues."
+                        .to_string(),
+                },
+            ),
+            message(
+                7,
+                "Later.",
+                AgentChatItemNotice::Other {
+                    summary: "Something a later Dure says.".to_string(),
+                },
+            ),
         ]
     );
     // On the wire: the message an older phone reads, the notice beside it.
@@ -629,15 +665,17 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
 
 #[test]
 fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
-    for kind in ["remote_message", "child_results"] {
+    for kind in ["remote_message", "child_results", "account_move"] {
         let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
         let mut notice = row(
             4,
             json!({
                 "type": "notice", "notice": if kind == "remote_message" {
                     json!({"kind": kind, "parts": [], "revision": "remote-message", "sender": {"label": "builder"}})
-                } else {
+                } else if kind == "child_results" {
                     json!({"kind": kind, "parts": [{"name": "builder", "outcome": "turn_completed"}], "revision": "child-result"})
+                } else {
+                    serde_json::to_value(dure_app::AgentNoticeV1::account_move(dure_app::AgentTurnFailureReasonV1::UsageLimit)).unwrap()
                 }, "markdown": "The build is green."
             }),
         );
@@ -672,6 +710,7 @@ fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
             (kind, shown_notice),
             ("remote_message", AgentChatItemNotice::RemoteMessage { .. })
                 | ("child_results", AgentChatItemNotice::ChildResults { .. })
+                | ("account_move", AgentChatItemNotice::AccountMove { .. })
         ));
 
         let waiting = shown(

@@ -6,8 +6,21 @@ use dure_app::{
 use sqlx::Row as _;
 
 #[tokio::test]
-async fn a_refused_drain_keeps_only_the_original_person_mark_and_sender() {
-    for person in [false, true] {
+async fn a_refused_drain_keeps_origin_and_notice_through_retry_and_recovery() {
+    let from = AgentNoticeSenderV1 {
+        label: "build agent".into(),
+        remote: None,
+    };
+    for (person, notice) in [
+        (true, None),
+        (false, Some(AgentNoticeV1::remote_message(from))),
+        (
+            false,
+            Some(AgentNoticeV1::account_move(
+                dure_app::AgentTurnFailureReasonV1::UsageLimit,
+            )),
+        ),
+    ] {
         let root = TempDir::new().unwrap();
         let store = provision(&root.path().join("refused-drain.sqlite")).await;
         store
@@ -15,15 +28,11 @@ async fn a_refused_drain_keeps_only_the_original_person_mark_and_sender() {
             .await
             .unwrap();
         let input = queued_input(1);
-        let from = AgentNoticeSenderV1 {
-            label: "build agent".into(),
-            remote: None,
-        };
         store
             .enqueue_agent_turn_from(
                 &input,
                 person.then_some(AgentInputOriginV1::Person),
-                (!person).then_some(&from),
+                notice.as_ref(),
             )
             .await
             .unwrap();
@@ -48,10 +57,20 @@ async fn a_refused_drain_keeps_only_the_original_person_mark_and_sender() {
         assert_eq!(page.queued_inputs.inputs.len(), 1);
         let fallback = &page.queued_inputs.inputs[0];
         assert_eq!(fallback.client_message_id.as_str(), "queued-input-1-queued");
-        assert_eq!(
-            fallback.notice,
-            (!person).then(|| AgentNoticeV1::remote_message(from))
-        );
+        assert_eq!(fallback.notice, notice);
+        for at in [205, 210] {
+            let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            crate::agent_queued_steer::requeue_refused_on(
+                &mut tx,
+                &interaction_binding(),
+                &prepared,
+                at,
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        assert_eq!(tail(&store).await, page, "retry changes no row or cursor");
         let marked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_person_inputs")
             .fetch_one(&store.pool)
             .await
@@ -76,6 +95,36 @@ async fn a_refused_drain_keeps_only_the_original_person_mark_and_sender() {
             .unwrap()
             .unwrap();
         assert_eq!(next.intent.client_message_id, second.client_message_id);
+        store
+            .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+                schema_version: 1,
+                interaction_session_id: input.interaction_session_id.clone(),
+                expected_binding_revision: 1,
+                source: runtime(1),
+                source_execution_profile: interaction_binding().execution_profile,
+                target: runtime(2),
+                target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                provider_conversation_ref: Some("conversation-1".into()),
+                replaced_at_ms: 250,
+                target_provider_id: None,
+            })
+            .await
+            .unwrap();
+        let recovered = store
+            .prepare_queued_agent_turn(&input.interaction_session_id, &runtime(2), 300)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            recovered.intent.client_message_id,
+            fallback.client_message_id
+        );
+        assert_eq!(recovered.intent.input, input.input);
+        if let Some(expected) = &notice {
+            assert!(tail(&store).await.rows.iter().any(|row|
+                row.item.client_message_id.as_ref() == Some(&fallback.client_message_id)
+                && matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. } if notice == expected)));
+        }
     }
 }
 
@@ -166,5 +215,38 @@ async fn the_drain_selects_one_input_through_existing_indexes() {
     assert!(
         !details.iter().any(|line| line.starts_with("SCAN ")),
         "{details:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_later_notice_kind_drains_its_words_without_writing_that_kind_back() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("future-notice-drain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    sqlx::query("INSERT INTO remote_message_notices (interaction_session_id, client_message_id, record_json) VALUES (?1, ?2, ?3)")
+        .bind(input.interaction_session_id.as_str())
+        .bind(input.client_message_id.as_str())
+        .bind(json!({"kind": "later_kind", "parts": [], "revision": "later", "summary": "A notice from a later Dure."}).to_string())
+        .execute(&store.pool).await.unwrap();
+    let taken = store
+        .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(taken.intent.input, input.input);
+    let page = tail(&store).await;
+    assert!(page.queued_inputs.inputs.is_empty());
+    let row = page
+        .rows
+        .iter()
+        .find(|row| row.cursor == taken.timeline_cursor)
+        .unwrap();
+    assert!(
+        matches!(&row.item.body, AgentTimelineItemBodyV1::Message { markdown, .. } if markdown == &input.input)
     );
 }

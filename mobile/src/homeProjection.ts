@@ -771,7 +771,7 @@ function foldGroup(group: Omit<HomeGroup, "folds">): HomeGroup {
 export function projectHome(
 	model: Pick<
 		CensusModel,
-		"census" | "hubs" | "layout" | "held" | "arranged" | "rests" | "seenResults" | "sentReadMarks" | "said"
+		"census" | "hubs" | "layout" | "held" | "arranged" | "rests" | "seenResults" | "sentReadMarks" | "said" | "firstTalk"
 	>,
 	options: SpacesViewOptions,
 	now: number,
@@ -818,7 +818,7 @@ export function projectHome(
 		filteredOut: rows.length === 0 && universe.rows.length > 0,
 		needsYou: needsYou(universe.rows),
 		keyAsks: keyAskCards(model.hubs),
-		talks: homeTalks(model.said ?? [], universe.rows),
+		talks: homeTalks(model.said ?? [], universe.rows, model.firstTalk),
 		finished: recentlyFinished(universe.rows, now, model.seenResults, model.sentReadMarks),
 	};
 }

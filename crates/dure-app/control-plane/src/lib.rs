@@ -5,6 +5,7 @@
 compile_error!("dure-control-plane builds only for Unix targets");
 
 pub mod acp_connection_driver;
+mod acp_timeline_bridge;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
 pub mod agent_conversation;

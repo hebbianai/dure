@@ -9,7 +9,7 @@ use super::*;
 #[path = "child_result_refused_tests.rs"]
 mod refused;
 
-fn notice(run: &str, pending: Option<&str>) -> ChildResultNoticeV1 {
+pub(super) fn notice(run: &str, pending: Option<&str>) -> ChildResultNoticeV1 {
     ChildResultNoticeV1 {
         schema_version: 1,
         operation_id: OperationIdV1::new(run).unwrap(),

@@ -331,6 +331,7 @@ export const team: Record<string, string> = {
 	"team.notice.uploadLost": "文件没有完整送达。请重新发送。",
 	"team.attachment.opening": "正在打开…",
 	"team.attachment.notOpened": "无法打开",
+	"team.attachment.showMore": "显示更多",
 	"team.notice.fileGone": "这条消息的一个文件已经不在了。",
 	"team.notice.noRoom": "那里的存储空间不足。",
 	"team.notice.tooManyFiles": "一条消息最多可带 10 个文件。",
@@ -404,4 +405,7 @@ export const team: Record<string, string> = {
 	"team.alert.summary": "{conversations} 个对话中有 {count} 条新消息",
 	"team.alert.summaryMore": "还有 {count} 条",
 	"team.rail.unread": "{count} 条未读",
+	"team.message.receipt.sent": "已发送",
+	"team.message.receipt.read": "已读",
+	"team.message.receipt.answered": "已回复",
 };

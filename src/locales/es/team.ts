@@ -331,6 +331,7 @@ export const team: Record<string, string> = {
 	"team.notice.uploadLost": "El archivo no llegó completo. Envíalo de nuevo.",
 	"team.attachment.opening": "Abriendo…",
 	"team.attachment.notOpened": "No se pudo abrir",
+	"team.attachment.showMore": "Mostrar más",
 	"team.notice.fileGone": "Un archivo de este mensaje ya no está allí.",
 	"team.notice.noRoom": "Allí no queda espacio suficiente.",
 	"team.notice.tooManyFiles": "Un mensaje puede llevar hasta 10 archivos.",
@@ -404,4 +405,7 @@ export const team: Record<string, string> = {
 	"team.alert.summary": "{count} mensajes nuevos en {conversations} conversaciones",
 	"team.alert.summaryMore": "{count} más",
 	"team.rail.unread": "{count} sin leer",
+	"team.message.receipt.sent": "Enviado",
+	"team.message.receipt.read": "Leído",
+	"team.message.receipt.answered": "Respondido",
 };

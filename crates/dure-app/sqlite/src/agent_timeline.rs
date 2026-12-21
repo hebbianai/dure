@@ -2070,6 +2070,9 @@ pub(crate) async fn append_item_on(
     item: &AgentTimelineItemDraftV1,
 ) -> Result<bool, DomainStoreErrorV1> {
     item.validate()?;
+    if let AgentTimelineItemBodyV1::Notice { notice, .. } = &item.body {
+        notice.validate_written()?;
+    }
     if let Some(row) = sqlx::query(
         r#"
         SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id,
@@ -2847,14 +2850,13 @@ pub(crate) async fn record_steer_intent(
     pool: &SqlitePool,
     intent: &AgentStartTurnIntentV1,
     origin: Option<dure_app::AgentInputOriginV1>,
-    from: Option<&dure_app::AgentNoticeSenderV1>,
+    notice: Option<&dure_app::AgentNoticeV1>,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     intent.validate()?;
     let mut connection = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
-    let notice = from.cloned().map(dure_app::AgentNoticeV1::remote_message);
     let result = record_steer_intent_on(&mut connection, intent, notice).await?;
     if result.newly_prepared {
         crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
@@ -2871,7 +2873,7 @@ pub(crate) async fn record_steer_intent(
 pub(crate) async fn record_steer_intent_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
-    notice: Option<dure_app::AgentNoticeV1>,
+    notice: Option<&dure_app::AgentNoticeV1>,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     if let Some(mut receipt) = turn_effect_on(
         connection,
@@ -2910,14 +2912,12 @@ pub(crate) async fn record_steer_intent_on(
             reason: "the steering target is no longer the active turn".into(),
         });
     }
+    // The row is checked as any notice is when it is appended.
     let body = match notice {
-        Some(notice) => {
-            notice.validate()?;
-            AgentTimelineItemBodyV1::Notice {
-                notice,
-                markdown: intent.input.clone(),
-            }
-        }
+        Some(notice) => AgentTimelineItemBodyV1::Notice {
+            notice: notice.clone(),
+            markdown: intent.input.clone(),
+        },
         None => crate::child_result_notices::input_body_on(connection, intent).await?,
     };
     let user = AgentTimelineItemDraftV1 {
@@ -3193,7 +3193,7 @@ async fn complete_turn_effect_on(
         crate::agent_queued_steer::requeue_refused_on(
             connection,
             &binding,
-            &receipt,
+            &receipt.intent,
             completion.updated_at_ms,
         )
         .await?;

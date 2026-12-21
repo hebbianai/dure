@@ -1160,7 +1160,7 @@ describe("a compaction in a Chat agent's conversation", () => {
 });
 
 describe("waiting inputs", () => {
-	it.each(["remote_message", "child_results"] as const)("shows a %s steer once when its live delta is followed by a queued fallback", (kind) => {
+	it.each(["remote_message", "child_results", "account_move"] as const)("shows a %s steer once when its live delta is followed by a queued fallback", (kind) => {
 		const notice = row(1);
 		notice.item.clientMessageId = "remote-1";
 		notice.item.body = {
@@ -1169,11 +1169,11 @@ describe("waiting inputs", () => {
 				kind,
 				revision: "remote-message",
 				sender: { label: "builder" },
-			} : {
+			} : kind === "child_results" ? {
 				kind,
 				revision: "child-result",
 				parts: [{ agentId: null, name: "builder", outcome: "turn_completed" }],
-			},
+			} : { kind, revision: "account-move", stoppedBy: "usage_limit" },
 			markdown: "The build is green.",
 		};
 		expect(projectAgentChatTranscript([notice])).toHaveLength(1);
