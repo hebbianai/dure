@@ -27,6 +27,9 @@ function copyBuildWrappers(scripts) {
     "build-hmux-product-runtime.sh",
     "with-hmux-build-environment.sh",
     "lib/native-build-slot.mjs",
+    "lib/build-storage-host.mjs",
+    "lib/disk-space.mjs",
+    "lib/dure-home.mjs",
     "lib/background-cpu-priority.mjs",
     "native/native-build-slot.py",
   ]) {

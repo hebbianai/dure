@@ -108,9 +108,7 @@ export function useAgentUpdatingLine(
 	const paneTo = useRef<string | null>(null);
 	paneTo.current = rehosting ? (offer?.toVersion ?? paneTo.current) : null;
 	const version = runTo !== null && ended ? runTo : paneTo.current;
-	return version === null
-		? null
-		: t("agents.update.paneUpdating", { version });
+	return version === null ? null : t("agents.update.paneUpdating", { version });
 }
 
 /** What `agentId`'s pane offers to move it to the installed Dure: its
@@ -259,18 +257,19 @@ export function useAgentUpdateAutomaticSwitch(): {
 	};
 }
 
-/** While "Update agents after each update" is on and the backend can wait
- * for scheduled tasks, the run takes each agent on an older Dure by itself,
- * once per app session. The main window runs this once. */
+/** The run takes the agents on an older Dure that were asked to end their
+ * background work, and every one while "Update agents after each update" is
+ * on and the backend can wait for scheduled tasks. The main window runs this
+ * once. */
 export function useAutomaticAgentUpdate(): void {
 	const [on] = useAgentUpdateAutomatic();
 	const supported = useAutomaticAgentUpdateSupport();
+	const all = on && supported === true;
 	const older = useOlderAgents();
-	useEffect(() => {
-		if (on && supported === true) {
-			startAutomaticAgentUpdate(older, agentUpdateBackend);
-		}
-	}, [on, supported, older]);
+	useEffect(
+		() => startAutomaticAgentUpdate(older, agentUpdateBackend, all),
+		[all, older],
+	);
 }
 
 /** The version the card was answered "Not now" for, and how to answer it. */

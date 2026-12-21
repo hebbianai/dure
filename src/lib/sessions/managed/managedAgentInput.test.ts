@@ -35,6 +35,7 @@ vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
 
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
+	agentInputNotWritten,
 	executeExactHmuxInput,
 	executeManagedAgentInput,
 	MAX_MANAGED_AGENT_INPUT_BYTES,
@@ -589,6 +590,26 @@ describe("managed agent external input", () => {
 		);
 		expect(mocks.resolveRemoteHmuxStandaloneController).not.toHaveBeenCalled();
 		expect(mocks.remoteHmuxCommandInput).not.toHaveBeenCalled();
+	});
+
+	it("guards a write to an Agent when its caller asks, and says whether a failed one wrote nothing", async () => {
+		const agent = managedAgent();
+		mocks.commandInput.mockRejectedValueOnce({
+			code: "hmux_input_draft_pending",
+			message: "held",
+			deliveryState: "not_written",
+		});
+		const refused = await sendHmuxAgentCommandInput(
+			agent,
+			"finish up",
+			true,
+			0,
+		).catch((error: unknown) => error);
+		expect(mocks.commandInput).toHaveBeenCalledWith(
+			expect.objectContaining({ text: "finish up", draftGuardWaitMs: 0 }),
+		);
+		expect(agentInputNotWritten(refused)).toBe(true);
+		expect(agentInputNotWritten(new Error("lost"))).toBe(false);
 	});
 
 	it("forwards the CLI draft guard to the exact local write", async () => {

@@ -7,7 +7,6 @@
   },
   "concreteProviderBranch": {
     "src/components/agents/ProviderLogo.tsx": 1,
-    "src/lib/cli/cliServer.ts": 3,
     "src/lib/agents/providers.ts": 1
   },
   "concreteRuntimeBranch": {

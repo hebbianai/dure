@@ -395,7 +395,7 @@ async fn handle_thread_attach(
         let ClientRequestKind::ThreadLaunch(pending) = &route.kind else {
             continue;
         };
-        if pending == &intent {
+        if intent.joins(pending) {
             route.connection_id = connection_id;
             route.downstream_id = downstream_id;
             return Ok(true);

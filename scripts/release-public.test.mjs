@@ -274,6 +274,8 @@ function toolingAfterCrateRename(value) {
     fs.cpSync(path.resolve(directory), path.join(tooling, directory), { recursive: true });
   }
   fs.copyFileSync(script, path.join(tooling, "scripts/release-public.mjs"));
+  // A Beta reads where main's checks reach as main's runs do.
+  fs.copyFileSync(path.resolve("scripts/public-ci.mjs"), path.join(tooling, "scripts/public-ci.mjs"));
   const inventory = path.join(tooling, RELEASE_CARGO_INVENTORY_PATH);
   const renamed = fs
     .readFileSync(inventory, "utf8")
@@ -888,6 +890,122 @@ describe("preflight for a commit that landed through the merge queue", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`release_exact_ci_required: ${value.sourceSha}`);
     expect(writes(value)).toEqual([]);
+  });
+});
+
+describe("a Beta starts once main's checks reached its commit, not on a run of every suite (#2866)", () => {
+  // The successful public runs GitHub lists, as public-ci.mjs reads them.
+  const listed = (event, branch) =>
+    `repos/hebbianai/dure/actions/workflows/public-repository.yml/runs?event=${event}&status=success&per_page=100${branch ? `&branch=${branch}` : ""}`;
+  const done = (head_sha, head_branch, event) => ({ head_sha, head_branch, event, status: "completed", conclusion: "success" });
+  const checks = ({ main = [], queue = [] } = {}) => ({
+    [listed("push", "main")]: { workflow_runs: main.map((sha) => done(sha, "main", "push")) },
+    [listed("workflow_dispatch", "main")]: { workflow_runs: [] },
+    [listed("merge_group")]: {
+      workflow_runs: queue.map(([sha, base]) => done(sha, `gh-readonly-queue/main/pr-2866-${base}`, "merge_group")),
+    },
+  });
+  // main: green (v0.2.28's source, tagged here as its tag), first, head; main's
+  // runs on the last two failed, as every other run of the fixture does.
+  const beta = ({ changing } = {}) => {
+    const value = fixture({ remoteVersion: false });
+    value.env.RELEASE_VERIFICATION = "beta";
+    const commit = (message) => {
+      value.git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", message);
+      return value.git("rev-parse", "HEAD");
+    };
+    const green = value.sourceSha;
+    value.git("tag", "v0.2.28", green);
+    if (changing) {
+      fs.mkdirSync(path.dirname(path.join(value.repo, changing)), { recursive: true });
+      fs.writeFileSync(path.join(value.repo, changing), "// changed\n");
+      value.git("add", changing);
+    }
+    const first = commit("first");
+    const head = commit("head");
+    value.env.GITHUB_SHA = head;
+    value.change({ ciConclusion: "failure" });
+    return { value, green, first, head };
+  };
+
+  test("starts once the queue checked every commit above main's newest green run", () => {
+    const { value, green, first, head } = beta();
+    value.change({ routes: checks({ main: [green], queue: [[first, green], [head, first]] }) });
+    success(value.run(script, "preflight"));
+    expect(value.calls().some((args) => args[0] === "run" && args[1] === "list")).toBe(false);
+    expect(writes(value)).toEqual([]);
+  });
+
+  test("waits for main's run on a commit put on main outside the queue, or on one above it", () => {
+    const { value, green, first, head } = beta();
+    value.change({ routes: checks({ main: [green], queue: [[head, first]] }) });
+    const result = value.run(script, "preflight");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`release_beta_ci_required: ${head} (main's checks reach ${green})`);
+    expect(writes(value)).toEqual([]);
+    value.change({ routes: checks({ main: [green, first], queue: [[head, first]] }) });
+    success(value.run(script, "preflight"));
+    value.change({ routes: checks({ main: [head] }) });
+    success(value.run(script, "preflight"));
+    // A commit main's checks don't reach, as on another branch, passes on a run of every suite.
+    value.change({ routes: checks({ main: [green] }), ciConclusions: { [head]: "success" } });
+    success(value.run(script, "preflight"));
+  });
+
+  test("waits for main's run of every suite when the checks themselves changed since the version it follows", () => {
+    const { value, green, first, head } = beta({ changing: "scripts/public-ci.mjs" });
+    value.change({ routes: checks({ main: [green], queue: [[first, green], [head, first]] }) });
+    const result = value.run(script, "preflight");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      `release_beta_ci_required: ${head} (the checks changed since v0.2.28: scripts/public-ci.mjs); release_exact_ci_required: ${head}`,
+    );
+    expect(writes(value)).toEqual([]);
+    value.change({ ciConclusions: { [head]: "success" } });
+    success(value.run(script, "preflight"));
+    // Without the tag it can't tell, so it waits for that run too.
+    value.git("tag", "-d", "v0.2.28");
+    value.change({ ciConclusions: {} });
+    expect(value.run(script, "preflight").stderr).toContain(`(what changed since v0.2.28 is unreadable)`);
+  });
+
+  test("refuses without a green run of main within reach, and when GitHub can't be read", () => {
+    const { value, first, head } = beta();
+    value.change({ routes: checks({ queue: [[first, value.sourceSha], [head, first]] }) });
+    expect(value.run(script, "preflight").stderr).toContain(
+      `release_beta_ci_required: ${head} (no successful run of main within reach)`,
+    );
+    value.change({ routes: { ...checks(), [listed("merge_group")]: 502 } });
+    expect(value.run(script, "preflight").status).toBe(1);
+    expect(writes(value)).toEqual([]);
+  });
+
+  test("publishes without waiting for its tag's run; a full version waits for it", () => {
+    const value = fixture();
+    // The release run that selected it, and skipped the full regression.
+    value.change({
+      actualVerification: "skipped",
+      selection: {
+        schemaVersion: 1,
+        runId: "239",
+        sourceRef: "main",
+        workflowSha: value.sourceSha,
+        sourceSha: value.sourceSha,
+        tag: "v0.2.29",
+        verification: "beta",
+      },
+    });
+    success(value.run(script, "stage", "v0.2.29", value.original, value.sourceSha, "beta"));
+    // Its source job checked the source and workflow commits; lists of recent runs aren't read again.
+    value.change({ ciConclusion: "failure" });
+    success(value.run(script, "verify", "v0.2.29"));
+    expect(value.calls().some((args) => args[0] === "api" && args[1].includes("/actions/workflows/"))).toBe(false);
+    expect(value.calls().some((args) => args[0] === "run" && args[1] === "list")).toBe(false);
+
+    const full = fixture();
+    success(stage(full));
+    full.change({ ciConclusions: { [full.tagSha]: "failure" } });
+    expect(full.run(script, "verify", "v0.2.29").stderr).toContain(`release_exact_ci_required: ${full.tagSha}`);
   });
 });
 

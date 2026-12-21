@@ -65,28 +65,15 @@ pub(crate) struct AgentSpawnExecution<'a> {
 pub(crate) type ProviderStatePreparationFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ProviderStateEnvironment, String>> + Send + 'a>>;
 
-/// A refused launch preparation as a spawn's error: a check a person can do
-/// something about, with what to do, or else the credential error's code. Those
-/// include blocked shared links, a login kept in the account folder and
-/// settings files that can't be read or written.
+/// A refused launch preparation as a spawn's error: the check a person can do
+/// something about, with what to do, or else the credential error's code.
 pub(super) fn spawn_preparation_error(
     failure: &crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
 ) -> String {
-    let detail = failure.detail.as_deref().unwrap_or_default();
-    const CHECKS: &[&str] = &[
-        "credential_overlay_wrong_type: ",
-        "credential_overlay_wrong_target: ",
-        "credential_overlay_source_untrusted: ",
-        "credential_overlay_io: inspect ",
-        "provider_account_login_",
-        "credential_overlay_unwritable: ",
-        "credential_overlay_home_unreadable: ",
-    ];
-    CHECKS
-        .iter()
-        // The account may stand in front of the check.
-        .find_map(|check| detail.find(check).map(|at| detail[at..].to_string()))
-        .unwrap_or_else(|| failure.error.code().to_string())
+    failure
+        .public_check()
+        .unwrap_or_else(|| failure.error.code())
+        .to_string()
 }
 
 pub(crate) type WorkspaceTrustFuture<'a> =
