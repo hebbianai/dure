@@ -70,11 +70,20 @@ createRoot(document.getElementById("root") as HTMLElement).render(
 	</div>,
 );
 
-/** Scrolls the short window to the box's end once it is drawn. */
+/** Keeps the short window scrolled to the box's end. The box goes on growing
+ * after its first frame (its words wrap, its files and the list arrive), and
+ * a single scroll made then stopped short of the end, so the end is taken
+ * again each time the frame's content changes size. */
 const toEnd = () => {
 	const frame = document.querySelector<HTMLElement>('[data-slot="quick-message-frame"]');
-	if (frame && frame.scrollHeight > frame.clientHeight) frame.scrollTop = frame.scrollHeight;
-	else requestAnimationFrame(toEnd);
+	const content = frame?.firstElementChild;
+	if (!frame || !content) {
+		requestAnimationFrame(toEnd);
+		return;
+	}
+	new ResizeObserver(() => {
+		frame.scrollTop = frame.scrollHeight;
+	}).observe(content);
 };
 
 if (scene === "picker") {
@@ -86,9 +95,7 @@ if (scene === "picker") {
 			return;
 		}
 		button.click();
-		if (short) requestAnimationFrame(toEnd);
 	};
 	requestAnimationFrame(open);
-} else if (short) {
-	requestAnimationFrame(toEnd);
 }
+if (short) requestAnimationFrame(toEnd);
