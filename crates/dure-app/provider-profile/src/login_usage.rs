@@ -164,8 +164,9 @@ pub struct LoginUsageV1 {
     pub group_windows: Vec<GroupUsageWindowV1>,
     /// Every group of models the reading names, in name order, also those
     /// whose windows reset since: which group limits a model is decided over
-    /// all of them, as the app does.
-    #[serde(skip)]
+    /// all of them, here and in the app, so the names fit to show are served.
+    /// Left out when empty, as for every provider but Antigravity.
+    #[serde(serialize_with = "shown_names", skip_serializing_if = "Vec::is_empty")]
     pub quota_groups: Vec<String>,
     /// Left out when empty, as for every provider but Codex.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -405,6 +406,10 @@ fn shown_group_windows<S: Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.collect_seq(windows.iter().filter(|window| window.is_shown()))
+}
+
+fn shown_names<S: Serializer>(names: &[String], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(names.iter().filter(|name| shown_model_name(name)))
 }
 
 fn shown_reset_windows<S: Serializer>(

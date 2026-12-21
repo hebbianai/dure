@@ -668,11 +668,12 @@ describe("the Antigravity usage view", () => {
 	const antigravity = (
 		snapshots: AccountUsageCheck[],
 		account: { id: string } | null = { id: "acc-g" },
+		logins = [quotas],
 	) =>
 		usageSurface("antigravity").view({
 			u5: report({
 				antigravityAccountSnapshots: snapshots,
-				antigravityLogins: [quotas],
+				antigravityLogins: logins,
 			}),
 			u24: null,
 			working: 1,
@@ -712,24 +713,27 @@ describe("the Antigravity usage view", () => {
 	});
 
 	it.each([
-		["a reading", check(), t("usage.source.checkedAgo", { ago: "2 min" })],
+		["a reading", check(), [quotas], t("usage.source.checkedAgo", { ago: "2 min" })],
 		[
 			"a check that failed since",
 			check({ attemptedAt: NOW, error: "antigravity_usage_timeout" }),
+			[quotas],
 			t("usage.source.accountCheckFailedKeepLast", { ago: "2 min" }),
 		],
 		[
 			"a check that never succeeded",
 			check({ capturedAt: null, error: "antigravity_usage_timeout" }),
+			[],
 			t("usage.status.checkFailed"),
 		],
 		[
 			"no check yet",
 			check({ credentialId: "acc-other" }),
+			[],
 			t("usage.status.noneObserved"),
 		],
-	])("says where the numbers came from after %s", (_, snapshot, notice) => {
-		expect(antigravity([snapshot]).notices).toEqual([notice]);
+	])("says where the numbers came from after %s", (_, snapshot, logins, notice) => {
+		expect(antigravity([snapshot], { id: "acc-g" }, logins).notices).toEqual([notice]);
 	});
 
 	it("says that the person's own login is not read instead of borrowing an account's quotas", () => {
