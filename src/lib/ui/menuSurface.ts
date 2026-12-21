@@ -49,6 +49,13 @@ export const MENU_GLASS_FILL_CLASS =
  *  (design/SOUL.md section 4). The glass above stays every other menu's. */
 export const OPAQUE_SURFACE_CLASS = "bg-glass-pane backdrop-blur-none"
 
+/** The edge of a surface floating on its own over another app, such as the
+ *  quick message box and its recipient list (#3098): over a dark app its
+ *  shadow is lost, so in dark its border is --glass-edge, the lightest edge
+ *  of the glass tokens, which the settings dialog draws over anything. Light
+ *  keeps the hairline. */
+export const FLOATING_DARK_EDGE_CLASS = "dark:border-glass-edge"
+
 export const MENU_SURFACE_CLASS =
   `rounded-lg border border-glass-menu-hairline ${MENU_GLASS_FILL_CLASS} p-1 text-popover-foreground shadow-menu`
 

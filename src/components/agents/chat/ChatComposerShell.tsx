@@ -7,7 +7,7 @@ import { t } from "@/lib/i18n";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { composingKey } from "@/lib/ui/imeComposition";
-import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
+import { FLOATING_DARK_EDGE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
 
 type ChatComposerInputProps = Omit<
@@ -36,8 +36,8 @@ export const CHAT_COMPOSER_INSET = "px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb
 export const CHAT_COMPOSER_BOX = `flex flex-col gap-0.5 rounded-xl px-2 py-1.5 backdrop-blur-xl @2xl/chat:rounded-2xl @2xl/chat:px-2.5 ${CHAT_GLASS_SURFACE}`;
 /** The same box on its own over any app (the quick message box, #3098):
  * nothing of the app is behind it to show through, so it is the pane's
- * opaque surface, lifted as a menu is. */
-const CHAT_COMPOSER_FLOATING_BOX = `flex flex-col gap-0.5 rounded-2xl border border-glass-hairline px-2.5 py-1.5 shadow-menu ${OPAQUE_SURFACE_CLASS}`;
+ * opaque surface, lifted as a menu is, with a lighter edge in dark. */
+const CHAT_COMPOSER_FLOATING_BOX = `flex flex-col gap-0.5 rounded-2xl border border-glass-hairline px-2.5 py-1.5 shadow-menu ${FLOATING_DARK_EDGE_CLASS} ${OPAQUE_SURFACE_CLASS}`;
 
 export function ChatComposerShell({
 	onSubmit,
