@@ -805,4 +805,9 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "Mettre à jour les agents après chaque mise à jour",
 	"agents.update.auto.desc": "Après une mise à jour de Dure, les agents redémarrent sur la nouvelle version dès qu’ils sont au repos. Un agent qui a des tâches planifiées, du texte non envoyé ou une question vous attend.",
 	"agents.update.auto.needsBackend": "Nécessite un backend Dure plus récent sur cet ordinateur.",
+	"agents.update.askOne": "Demander à 1 de terminer",
+	"agents.update.askMany": "Demander à {count} de terminer",
+	"agents.update.state.asked": "Invité à terminer son travail en arrière-plan. Attend qu’il le fasse.",
+	"agents.update.state.tryingAgain": "Redémarrage refusé. Nouvel essai en cours.",
+	"agents.update.state.updatedUntold": "Mis à jour. Dure lui dit de reprendre son travail en arrière-plan.",
 };

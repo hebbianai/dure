@@ -805,4 +805,9 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "업데이트할 때마다 에이전트도 업데이트",
 	"agents.update.auto.desc": "Dure를 업데이트하면 에이전트는 쉬는 때에 새 릴리스로 다시 시작합니다. 예약된 작업, 보내지 않은 텍스트, 질문이 있는 에이전트는 직접 처리할 때까지 기다립니다.",
 	"agents.update.auto.needsBackend": "이 컴퓨터에 더 새로운 Dure 백엔드가 필요합니다.",
+	"agents.update.askOne": "1개에 마무리 요청",
+	"agents.update.askMany": "{count}개에 마무리 요청",
+	"agents.update.state.asked": "백그라운드 작업을 끝내 달라고 요청했습니다. 끝낼 때까지 기다립니다.",
+	"agents.update.state.tryingAgain": "다시 시작이 거부되었습니다. 다시 시도합니다.",
+	"agents.update.state.updatedUntold": "업데이트됨. Dure가 백그라운드 작업을 다시 시작하라고 알려 줍니다.",
 };

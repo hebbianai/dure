@@ -806,4 +806,9 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "每次更新后也更新代理",
 	"agents.update.auto.desc": "Dure 更新后，代理会在空闲时于新版本上重启。有计划任务、未发送文本或问题的代理会等你处理。",
 	"agents.update.auto.needsBackend": "需要这台电脑上更新的 Dure 后端。",
+	"agents.update.askOne": "请 1 个代理收尾",
+	"agents.update.askMany": "请 {count} 个代理收尾",
+	"agents.update.state.asked": "已请它结束后台工作，正在等它结束。",
+	"agents.update.state.tryingAgain": "重新启动被拒绝，正在重试。",
+	"agents.update.state.updatedUntold": "已更新。Dure 会告诉它重新开始后台工作。",
 };

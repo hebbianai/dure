@@ -806,4 +806,9 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "Actualizar los agentes tras cada actualización",
 	"agents.update.auto.desc": "Cuando Dure se actualiza, los agentes se reinician en la nueva versión en cuanto descansan. Un agente con tareas programadas, texto sin enviar o una pregunta te espera.",
 	"agents.update.auto.needsBackend": "Necesita un backend de Dure más reciente en este equipo.",
+	"agents.update.askOne": "Pedir a 1 que termine",
+	"agents.update.askMany": "Pedir a {count} que terminen",
+	"agents.update.state.asked": "Se le pidió que termine su trabajo en segundo plano. Espera a que lo haga.",
+	"agents.update.state.tryingAgain": "Reinicio rechazado. Se vuelve a intentar.",
+	"agents.update.state.updatedUntold": "Actualizado. Dure le dice que reanude su trabajo en segundo plano.",
 };

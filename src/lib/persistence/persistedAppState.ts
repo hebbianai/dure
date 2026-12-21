@@ -1,4 +1,5 @@
 import { type AgentChatSubmission, normalizeAgentChatSubmissions } from "@/lib/agents/chat/agentChatSubmission";
+import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 // 영속 슬라이스와 그 정규화 — store에서 추출(god-file 다이어트).
 //
@@ -254,6 +255,9 @@ function normalizeCanonicalPersistedState(
   if (!isDureBackendProfileIdV1(uiPrefs.slackTeamProfileId)) delete uiPrefs.slackTeamProfileId;
   if (typeof uiPrefs.agentUpdateNotNow !== "string") delete uiPrefs.agentUpdateNotNow;
   if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
+  const agentUpdateAsks = normalizeAgentUpdateAsks(uiPrefs.agentUpdateAsks);
+  if (agentUpdateAsks) uiPrefs.agentUpdateAsks = agentUpdateAsks;
+  else delete uiPrefs.agentUpdateAsks;
   uiPrefs.terminalLineHeight = normalizeTerminalLineHeight(uiPrefs.terminalLineHeight);
   uiPrefs.spacesViewOptions = normalizeSpacesViewOptions(
     uiPrefs.spacesViewOptions,

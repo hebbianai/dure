@@ -203,6 +203,10 @@ describe("legacy provider permission authority migration", () => {
 
 describe("migratePersistedState — v8 인터페이스 모드", () => {
   it("does not synthesize a new Pro preference for pre-v8 state", () => {
+    const ask = { sessionId: "s1", version: "0.2.150" };
+    const asked = { a: ask, b: "s1" };
+    expect(normalizePersistedState({ uiPrefs: { agentUpdateAsks: asked } }).uiPrefs.agentUpdateAsks).toEqual({ a: ask });
+    expect(normalizePersistedState({ uiPrefs: { agentUpdateAsks: {} } }).uiPrefs).not.toHaveProperty("agentUpdateAsks");
     const state = migratePersistedState({ uiPrefs: { tabOrder: "manual" } }, 7);
     expect(state.uiPrefs.interfaceMode).toBe("basic");
   });

@@ -7,6 +7,7 @@ import {
   DEFAULT_SESSIONS_VIEW_OPTIONS,
   type SessionsViewOptions,
 } from "@/lib/sessions/sessionsViewOptions";
+import type { AgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 import type { Provider } from "@/types";
 import type { QuickCommand } from "@/lib/workspace/pane/quickCommands";
 import type { RailViewMarks } from "@/lib/sidebar/railViews";
@@ -60,6 +61,9 @@ export interface UiPrefs {
   /** "Update agents after each update": after Dure updates, the main window
    *  restarts agents on an older Dure once they rest. Off unless set. */
   agentUpdateAutomatic?: boolean;
+  /** The agents Update agents asked to end their background work and hasn't
+   *  told yet that they restarted. Written by its run alone. */
+  agentUpdateAsks?: AgentUpdateAsks;
   /** diff 창 좌측 파일 목록 패널 폭(px). 창을 다시 열어도 유지된다 — 매번
    *  다시 끌게 만들면 조절 기능이 없는 것과 크게 다르지 않다. */
   diffFileListWidth: number;
@@ -179,6 +183,7 @@ export const UI_PREFS_KEYS = [
   "onboardingDismissed",
   "agentUpdateNotNow",
   "agentUpdateAutomatic",
+  "agentUpdateAsks",
   "diffFileListWidth",
   "usageScanProviders",
   "usageScanDays",
