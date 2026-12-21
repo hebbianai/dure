@@ -3994,7 +3994,6 @@ fn identical_session_ids_in_distinct_discovery_roots_keep_distinct_endpoints() {
 }
 
 #[test]
-#[ignore = "fails on the shipping terminal core: #3241"]
 fn explicit_resume_replacement_preserves_the_source_tombstone() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
@@ -4757,7 +4756,19 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
-#[ignore = "fails on the shipping terminal core: #3241"]
+#[ignore = "launched as the deterministic provider by the structured runtime crossing smoke"]
+fn runtime_crossing_fixture_provider() {
+    use std::io::Write as _;
+
+    print!("RUNTIME_CROSSING_READY");
+    std::io::stdout().flush().unwrap();
+    loop {
+        std::thread::park();
+    }
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
 fn structured_input_receipt_crosses_a_live_runtime_projection() {
     fn read_runtime_projection(
         surface: &mut TerminalSurfaceAttachment,
@@ -4793,6 +4804,8 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
     }
 
     let state = tempfile::tempdir().unwrap();
+    let fake_agent = state.path().join("codex-runtime-crossing");
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &fake_agent).unwrap();
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
@@ -4806,9 +4819,11 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
                 PermissionMode::Default,
                 &cwd,
                 vec![
-                    "/bin/sh".into(),
-                    "-c".into(),
-                    "printf RUNTIME_CROSSING_READY; sleep 30".into(),
+                    fake_agent.to_string_lossy().into_owned(),
+                    "--ignored".into(),
+                    "--exact".into(),
+                    "runtime_crossing_fixture_provider".into(),
+                    "--nocapture".into(),
                 ],
                 24,
                 80,
@@ -4822,34 +4837,41 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
         .unwrap();
     wait_for_screen_text(created.session(), &["RUNTIME_CROSSING_READY"]);
 
+    // A provider that has not reported turns yet establishes ProcessLifecycle
+    // Waiting; controller submit then emits a live ControllerInput Working
+    // projection on the wire ahead of its InputReceipt.
+    let catalog = LocalSessionCatalog::new(&discovery_root);
+    let selector = SessionSelector::new(
+        "runtime-crossing-target",
+        Some("workspace-runtime-crossing".into()),
+    );
+    let lifecycle_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let observer =
+            LocalSessionObserver::connect(&catalog, &selector, ObserverAttachOptions::default())
+                .unwrap();
+        let observed = observer
+            .attachment()
+            .initial_snapshot
+            .agent_runtime_state
+            .as_ref()
+            .is_some_and(|runtime| {
+                runtime.source == hmux_client::AgentRuntimeStateSource::ProcessLifecycle
+                    && runtime.activity == hmux_client::AgentRuntimeActivity::Waiting
+            });
+        observer.detach().unwrap();
+        if observed {
+            break;
+        }
+        assert!(
+            Instant::now() < lifecycle_deadline,
+            "provider process lifecycle did not establish initial runtime state"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
     let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
         .with_discovery_root(&discovery_root);
-    let report = reporter
-        .report_agent_state(
-            ManagedAttachRequest::new("runtime-crossing-target", "workspace-runtime-crossing")
-                .unwrap(),
-            AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: false,
-                activity: hmux_client::AgentRuntimeActivity::Waiting,
-                attention: hmux_client::AgentRuntimeAttention::None,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: None,
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                resolved_startup_gate: None,
-                turn_failure: None,
-            },
-        )
-        .unwrap();
-    assert_eq!(report, AgentStateReportOutcome::Applied);
 
     let connection = created
         .session()
@@ -4862,7 +4884,7 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
     let initial_runtime = surface.initial_agent_runtime_state().unwrap();
     assert_eq!(
         initial_runtime.source,
-        hmux_client::AgentRuntimeStateSource::ProviderEvent
+        hmux_client::AgentRuntimeStateSource::ProcessLifecycle
     );
     assert_eq!(
         initial_runtime.activity,
