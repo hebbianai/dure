@@ -1250,6 +1250,87 @@ fn managed_rehost_replaces_an_exact_source_that_exited_before_admission() {
 }
 
 #[test]
+fn managed_rehost_refuses_an_older_record_whose_conversation_went_on_before_stopping_it() {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&discovery_root);
+    // Each session writes the conversation until its trigger file appears.
+    let session = |suffix: &str| {
+        let marker = state.path().join(format!("{suffix}-replacement"));
+        let trigger = state.path().join(format!("{suffix}-exit"));
+        let created = creator
+            .create(rehostable_create_request_for_conversation(
+                &cwd,
+                &marker,
+                suffix,
+                "went-on",
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "while [ ! -e \"$1\" ]; do sleep 0.05; done".into(),
+                    "--".into(),
+                    trigger.to_string_lossy().into_owned(),
+                ],
+            ))
+            .unwrap();
+        let source = created.session().descriptor().clone();
+        fs::write(&trigger, b"exit").unwrap();
+        wait_for_exited(&discovery_root, &source.session_id, &source.workspace_id);
+        (source, marker)
+    };
+    // The older record wrote the conversation first; it went on in a newer
+    // one. Both Hosts are gone, as after a reboot.
+    let (older, older_marker) = session("went-on-older");
+    let (newer, newer_marker) = session("went-on-newer");
+    let rehoster = ManagedSessionRehoster::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root);
+    let rehost = |operation: &str, source: &hmux_client::SessionDescriptor| {
+        rehoster.rehost(
+            exact_managed_rehost_request(operation, source, true)
+                .with_expected_conversation_id("conversation-went-on")
+                .unwrap(),
+        )
+    };
+
+    let error = rehost("went-on-older-operation", &older)
+        .expect_err("an older record must not take back a conversation that went on");
+
+    assert_eq!(
+        error.code(),
+        "hmux_managed_rehost_target_conflict",
+        "{error}"
+    );
+    assert!(
+        hmux_client::refused_for_conversation_writer(&error),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("{}/{}", newer.workspace_id, newer.session_id)),
+        "the refusal names the session that wrote it last: {error}"
+    );
+    let pending =
+        hmux_client::recovery_journal::pending_managed_rehost_operations(&discovery_root).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].source_session_id, older.session_id);
+    assert!(
+        !pending[0].progress_checkpointed,
+        "the older record's source is not stopped"
+    );
+    assert!(!older_marker.exists(), "no replacement started");
+
+    // The record that holds the conversation comes back.
+    let receipt = rehost("went-on-newer-operation", &newer)
+        .expect("the record that wrote the conversation last is rehosted");
+    assert_eq!(receipt.conversation_id(), Some("conversation-went-on"));
+    wait_for_file_content(&newer_marker, b"conversation-went-on");
+    stop_ready_managed_test_sessions(&discovery_root, &cwd);
+}
+
+#[test]
 fn managed_rehost_replaces_an_exact_source_retired_by_an_earlier_stop() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
@@ -8463,7 +8544,19 @@ fn rehostable_create_request_with_command(
     suffix: &str,
     command: Vec<String>,
 ) -> ManagedCreateRequest {
-    let conversation_id = format!("conversation-{suffix}");
+    rehostable_create_request_for_conversation(cwd, replacement_marker, suffix, suffix, command)
+}
+
+/// A rehostable session on `conversation-{conversation_suffix}`, which several
+/// sessions may write one after another.
+fn rehostable_create_request_for_conversation(
+    cwd: &std::path::Path,
+    replacement_marker: &std::path::Path,
+    suffix: &str,
+    conversation_suffix: &str,
+    command: Vec<String>,
+) -> ManagedCreateRequest {
+    let conversation_id = format!("conversation-{conversation_suffix}");
     ManagedCreateRequest::new(
         format!("rehost-source-create-{suffix}"),
         format!("rehost-source-{suffix}"),

@@ -323,6 +323,7 @@ fn continue_state(
         validate_live_source(&source_discovery_root, &prepared)?;
         validate_socket_owner_recovery(&source_discovery_root, &prepared.request)?;
         ensure_replacement_host_capabilities(&prepared.replacement)?;
+        refuse_if_conversation_went_on(discovery_root, &prepared)?;
         let receipt =
             match stop_managed_provider_at(&source_discovery_root, prepared.request.source()) {
                 Ok(receipt) => receipt,
@@ -1873,6 +1874,49 @@ fn map_abandoned_replacement_retirement_error(
             ManagedRehostError::unknown(message)
         }
     }
+}
+
+/// A rehost continues its source's conversation. When another session wrote
+/// that conversation last, live or not, it went on there and the source is an
+/// older record of it: replacing the source would take the conversation back
+/// into that record once the other writer is gone (#2958). The refusal comes
+/// before the source stops, so nothing is stopped and the reservation records
+/// no progress.
+fn refuse_if_conversation_went_on(
+    discovery_root: &Path,
+    prepared: &PreparedManagedRehost,
+) -> std::result::Result<(), ManagedRehostError> {
+    let Some(conversation) = prepared.replacement.conversation_identity() else {
+        return Ok(());
+    };
+    let writer = managed_create_ledger::conversation_last_writer(discovery_root, conversation)
+        .map_err(|error| {
+            ManagedRehostError::refused("hmux_managed_rehost_target_conflict", error)
+        })?;
+    let Some(writer) = writer else {
+        return Ok(());
+    };
+    let source = prepared.request.source();
+    let is = |workspace_id: &str, session_id: &str| {
+        writer.workspace_id() == workspace_id && writer.session_id() == session_id
+    };
+    if is(source.workspace_id(), source.session_id())
+        || is(
+            prepared.replacement.workspace_id(),
+            prepared.replacement.session_id(),
+        )
+    {
+        return Ok(());
+    }
+    Err(ManagedRehostError::refused(
+        "hmux_managed_rehost_target_conflict",
+        managed_create_ledger::ManagedCreateAdmissionError::ConversationWriterConflict {
+            provider_id: conversation.provider_id().to_string(),
+            owner_workspace_id: writer.workspace_id().to_string(),
+            owner_session_id: writer.session_id().to_string(),
+        }
+        .to_string(),
+    ))
 }
 
 fn preflight_replacement(

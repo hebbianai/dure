@@ -5542,6 +5542,37 @@ pub fn conversation_writer_holder(
         .transpose()
 }
 
+/// The session that wrote this exact conversation last: the claim's owner, or
+/// once that owner exited, the one create it hands the conversation to or
+/// continues it into. Unlike [`conversation_writer_holder`], an owner that
+/// exited without a successor still counts: no session wrote the
+/// conversation after it. `None` when no managed create ever claimed it.
+pub fn conversation_last_writer(
+    discovery_root: &Path,
+    identity: &ProviderConversationIdentitySeed,
+) -> Result<Option<ManagedCreateReconcileRequest>, String> {
+    let Some(directory) = existing_ledger_directory(discovery_root)? else {
+        return Ok(None);
+    };
+    let admission = begin_conversation_writer_admission(&directory, identity)?;
+    let Some(claim) = admission.claim() else {
+        return Ok(None);
+    };
+    let writer = if conversation_writer_owner_is_released(discovery_root, &directory, claim)? {
+        conversation_writer_successor_owner(&directory, claim)?
+            .unwrap_or_else(|| claim.owner.clone())
+    } else {
+        claim.owner.clone()
+    };
+    ManagedCreateReconcileRequest::new(
+        writer.idempotency_key,
+        writer.session_id,
+        writer.workspace_id,
+    )
+    .map(Some)
+    .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))
+}
+
 /// The private ledger directory, when one was ever created; never creates it.
 fn existing_ledger_directory(discovery_root: &Path) -> Result<Option<PathBuf>, String> {
     let directory = discovery_root.join(LEDGER_DIRECTORY);
