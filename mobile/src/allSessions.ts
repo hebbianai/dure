@@ -159,13 +159,6 @@ interface UnifiedGroup {
 
 export interface UnifiedListing {
   readonly groups: UnifiedGroup[];
-  /**
-   * 살아 있는데 사이드바에 자리가 없어 그리지 않은 세션의 수.
-   *
-   * 안 그리는 것은 소유자 결정이지만(2026-08-12), 몇 개인지 아무 데도 안 적으면
-   * 사용자는 세션이 사라졌다고 읽는다.
-   */
-  readonly hidden: number;
 }
 
 /**
@@ -276,6 +269,8 @@ export interface HubSessions extends ListedBoxes {
   readonly keyAsks?: readonly HubKeyAsk[];
   /** The computer serves what its agents say to the person (`personalCommands.ts`). */
   readonly personal?: true;
+  /** It takes what the person chose or filled in for an agent's question there. */
+  readonly personalAnswers?: true;
   /** For a full Host's own hub, the account it runs as (#2247). */
   readonly account?: HostAccount | null;
 }
@@ -486,7 +481,6 @@ export function buildUnifiedListing(
   const byDesktop = new Map<string, UnifiedRow[]>();
   const byHost = new Map<string, { holder: Holder; rows: UnifiedRow[] }>();
   const seen = new Set<string>();
-  let hidden = 0;
 
   const place = (source: UnifiedSource): void => {
     const key = rowKey(source);
@@ -514,9 +508,8 @@ export function buildUnifiedListing(
       byHost.set(holder.hubId, host);
       return;
     }
-    // 자리가 없거나, 자리는 있는데 그 데스크탑이 순서에 없다(노트북 화면이 방금
-    // 지운 데스크탑이다). 어느 쪽이든 폰이 되살릴 자리가 아니다.
-    hidden += 1;
+    // No seat, or a seat in a desktop the order no longer has (the laptop just
+    // deleted it): either way not a place the phone brings back.
   };
 
   for (const source of preferredSources(input, accounts)) place(source);
@@ -548,18 +541,18 @@ export function buildUnifiedListing(
   );
   for (const host of hosts) groups.push({ label: host.holder.label, rows: host.rows });
 
-  return { groups, hidden };
+  return { groups };
 }
 
 
 /**
- * 이 폰이 이름을 댈 수 있는 모든 세션 — 노트북이 자리를 publish 했든 안 했든.
+ * The sessions a computer has said a branch for, for the session header and
+ * the source control screen: one reader, so the two never disagree.
  *
- * `buildUnifiedListing`은 사이드바 자리가 있는 세션만 통과시킨다. 그건 홈 화면이
- * 데스크탑 탭을 세우기 위한 규칙이고, 자리가 없으면 홈은 `flattenRows`로 떨어져
- * 평평한 목록을 그린다. 그 두 갈래를 화면마다 다시 쓰면 한 화면은 세션을 알고
- * 다른 화면은 모르는 상태가 된다 — 실제로 인박스 화면이 그랬다: 레이아웃이 없는
- * 동안 "세션 열기"가 홈에서는 나오고 인박스에서는 나오지 않았다.
+ * A branch is said only of a seat, so when a sidebar seats any session these
+ * are the seated ones; a session no Space seats has no branch to lose. With no
+ * seat at all, every row. Home's rows, which stand every session whatever its
+ * Space (#3089), are `homeRows`.
  */
 export function allSessionRows(
   input: ListingInput & { readonly layout: HubLayout },

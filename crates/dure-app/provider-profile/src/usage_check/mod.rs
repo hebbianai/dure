@@ -1,8 +1,10 @@
-//! The account usage check: what it reads for each account and keeps in the
-//! Dure home, shared by the desktop app and a backend that holds logins of
-//! its own (#3202).
+//! The account usage check: when it reads each account, what it reads and
+//! what it keeps in the Dure home, shared by the desktop app and a backend
+//! that holds logins of its own (#3202).
 
 pub mod claude;
+pub mod claude_reader;
+pub mod collector;
 mod snapshot;
 mod stored_login;
 

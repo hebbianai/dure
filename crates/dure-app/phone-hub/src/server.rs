@@ -34,6 +34,7 @@ use super::session_account;
 use super::start_agent;
 use super::terminal_width::TerminalWidths;
 use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::personal::PersonalFailure;
 use dure_hub_protocol::watch::{self, Changes, Ender, WatchPace, WatchSignal};
 use hmux_client::{SessionDescriptor, SessionLifecycle};
 use std::path::PathBuf;
@@ -128,7 +129,10 @@ pub(super) struct ServedHub<'a> {
     /// The side that keeps what this box's agents say to the person: its
     /// backend. None: it keeps nothing, and a phone's question reads as
     /// unknown.
-    pub personal: Option<&'a dyn super::personal::PersonalBackend>,
+    pub personal: Option<&'a Arc<dyn super::personal::PersonalBackend>>,
+    /// The way to the messages servers keep: the open app. None: no server's
+    /// are served.
+    pub server_messages: Option<&'a Arc<super::screen_link::server_messages::ServerLink>>,
     pub terminal_widths: Option<&'a Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in. None opens no folder.
     pub home: Option<&'a std::path::Path>,
@@ -162,6 +166,41 @@ impl ServedHub<'_> {
             conversation::BoxRoute::Unknown
         }
     }
+
+    /// Who keeps what the agents of `box_id` say to the person (#2824): this
+    /// box's own backend, given as `own`, or a server's. One of its own that
+    /// keeps nothing yet is not asked, since a question would make it a place to
+    /// keep it in. Any other box goes to the app, which alone knows which
+    /// servers have a backend: the layout names some only by their sessions.
+    pub(super) fn messages_of(
+        &self,
+        own: &Arc<dyn super::personal::PersonalBackend>,
+        box_id: &str,
+    ) -> Result<Arc<dyn super::personal::PersonalBackend>, PersonalFailure> {
+        match self.box_route(box_id) {
+            conversation::BoxRoute::Local if own.has_any() => Ok(Arc::clone(own)),
+            conversation::BoxRoute::Local => Err(PersonalFailure::RemoteUnsupported),
+            conversation::BoxRoute::Remote | conversation::BoxRoute::Unknown => {
+                let servers = self
+                    .server_messages
+                    .ok_or(PersonalFailure::RemoteUnsupported)?;
+                Ok(Arc::new(
+                    super::screen_link::server_messages::ScreenMessages::new(
+                        Arc::clone(servers),
+                        box_id,
+                    ),
+                ))
+            }
+        }
+    }
+
+    /// Whether a phone may ask for messages here: this box's own, or those of
+    /// servers, which the open app asks. Said also while the app is closed, so
+    /// a phone keeps what it read of a server and says it can't be reached.
+    pub(super) fn has_messages(&self) -> bool {
+        self.personal
+            .is_some_and(|own| own.has_any() || self.server_messages.is_some())
+    }
 }
 
 #[derive(Clone)]
@@ -193,6 +232,7 @@ pub struct HubServices {
     pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
     /// The side that keeps what this box's agents say to the person.
     pub(crate) personal: Option<Arc<dyn super::personal::PersonalBackend>>,
+    pub(crate) server_messages: Option<Arc<super::screen_link::server_messages::ServerLink>>,
     pub(crate) terminal_widths: Option<Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in.
     pub(crate) home: Option<PathBuf>,
@@ -246,6 +286,7 @@ impl HubServices {
             conversations: None,
             agent_chats: None,
             personal: None,
+            server_messages: None,
             agent_spawn: None,
             terminal_widths: None,
             home: None,
@@ -291,7 +332,8 @@ impl HubServices {
             agent_mutes: self.agent_mutes.as_deref(),
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
-            personal: self.personal.as_deref(),
+            personal: self.personal.as_ref(),
+            server_messages: self.server_messages.as_ref(),
             agent_spawn: self.agent_spawn.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
             home: self.home.as_deref(),
@@ -477,6 +519,16 @@ impl HubServices {
     #[must_use]
     pub fn serving_personal(mut self, personal: Arc<dyn super::personal::PersonalBackend>) -> Self {
         self.personal = Some(personal);
+        self
+    }
+
+    /// Let them also read and answer what agents on servers say, which the app
+    /// attached to `link` reaches.
+    #[must_use]
+    pub fn serving_server_messages(mut self, link: &Arc<super::screen_link::hub::HubLink>) -> Self {
+        self.server_messages = Some(Arc::new(
+            super::screen_link::server_messages::ServerLink::new(Arc::clone(link)),
+        ));
         self
     }
 
@@ -1157,6 +1209,22 @@ const UNPLACED_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a list waits for what recovery does for the agents.
 const RECOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// This box's sessions as they stand: one whose manifest still says ready
+/// though the box proves its Host and provider gone ended without a record,
+/// and goes to a phone ended, as the desktop shows it. Its row is then left
+/// to Search, as the desktop's Work list leaves it, and no seat is found for it.
+fn ended_where_gone(
+    mut sessions: Vec<SessionDescriptor>,
+    local: &dyn LocalBox,
+) -> Vec<SessionDescriptor> {
+    for session in &mut sessions {
+        if session.lifecycle == SessionLifecycle::Ready && local.session_processes_gone(session) {
+            session.lifecycle = SessionLifecycle::Exited;
+        }
+    }
+    sessions
+}
+
 impl LocalSessions {
     /// Seat this box's running agents that `layout` does not (`seats.rs`).
     /// A layout no screen published stays unpublished: the phone keeps the
@@ -1237,7 +1305,10 @@ impl CatalogSource for LocalSessions {
                     let agents = rows.agents();
                     scope.spawn(move || reads.marks(&agents, super::agent_read::MARKS_BUDGET))
                 });
-            let census = self.local.census(std::time::Duration::from_millis(1_500));
+            let census = self
+                .local
+                .census(std::time::Duration::from_millis(1_500))
+                .map(|sessions| ended_where_gone(sessions, self.local.as_ref()));
             let names = self.seat_unplaced(
                 &mut layout,
                 census.as_deref().unwrap_or_default(),
@@ -1672,6 +1743,8 @@ mod tests {
     /// was asked.
     struct Census {
         sessions: Vec<hmux_client::SessionDescriptor>,
+        /// The sessions whose Host and provider this box proves gone.
+        gone: Vec<&'static str>,
         chats: ListedChats,
         asked: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     }
@@ -1690,6 +1763,10 @@ mod tests {
 
         fn process_started_unix_ms(&self, _: u32) -> Option<u64> {
             None
+        }
+
+        fn session_processes_gone(&self, session: &hmux_client::SessionDescriptor) -> bool {
+            self.gone.contains(&session.session_id.as_str())
         }
     }
 
@@ -1746,7 +1823,9 @@ mod tests {
                 session("session-placed", SessionLifecycle::Ready),
                 session("session-new", SessionLifecycle::Ready),
                 session("session-ended", SessionLifecycle::Exited),
+                session("session-gone", SessionLifecycle::Ready),
             ],
+            gone: vec!["session-gone"],
             chats: ListedChats {
                 agents: vec![chat("agent-chat", Some("Plan the release"))],
                 unread: None,
@@ -1862,7 +1941,7 @@ mod tests {
             "an exited row is not asked about"
         );
         assert_eq!(catalog.layout, None);
-        assert_eq!(catalog.sessions.len(), 3);
+        assert_eq!(catalog.sessions.len(), 4);
         let entry = |session_id: &str| {
             catalog
                 .sessions
@@ -1885,6 +1964,37 @@ mod tests {
         assert_eq!(
             catalog.chat_sessions[0].display_title.as_deref(),
             Some("Started while closed: agent-chat")
+        );
+    }
+
+    /// A session whose manifest still says ready though the box proves its
+    /// Host and provider gone, as every one is after its computer restarts,
+    /// goes to a phone ended, as the desktop shows it: it offers what an ended
+    /// session offers, and no seat is looked for. One the box can't prove gone
+    /// goes as its manifest says.
+    #[test]
+    fn a_running_session_whose_processes_are_proven_gone_goes_as_ended() {
+        let (census, catalog) = census_of(SidebarLayout::default());
+        let entry = |session_id: &str| {
+            catalog
+                .sessions
+                .iter()
+                .find(|entry| entry.session_id == session_id)
+                .unwrap()
+        };
+        assert_eq!(entry("session-gone").lifecycle, "exited");
+        assert_eq!(entry("session-new").lifecycle, "ready");
+        let mut gone = entry("session-gone").clone();
+        gone.session_id = "session-ended".into();
+        assert_eq!(&gone, entry("session-ended"));
+        assert!(
+            census
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(sessions, _)| !sessions.contains(&"session-gone".to_string())),
+            "no seat is looked for an ended session"
         );
     }
 

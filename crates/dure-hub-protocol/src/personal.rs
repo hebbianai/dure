@@ -27,7 +27,9 @@
 //! # When a phone may ask
 //!
 //! Only where the catalog says so ([`HubPersonal`]). An older computer says
-//! nothing, and reads each kind as `Unsupported`.
+//! nothing, and reads each kind as `Unsupported`. A computer that takes what
+//! the person chose or filled in for an agent's question says that too, and
+//! the phone offers the choices only there.
 
 use crate::frame::{self, FrameError};
 use crate::team::{MAX_TEAM_PAGE_BYTES, MAX_TEAM_REQUEST_BYTES};
@@ -66,13 +68,25 @@ const _: () =
 pub struct HubPersonal {
     /// The version its answers have ([`HUB_PERSONAL_VERSION`]).
     pub version: u16,
+    /// It takes what the person chose or filled in for an agent's question
+    /// (`answers` on [`PersonalCommand::Post`]). A computer from before says
+    /// nothing, read as false, and the phone asks for its update before the
+    /// person answers. Phones from before read the version alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers: bool,
 }
 
 impl HubPersonal {
     /// What this build serves.
     pub const SERVED: Self = Self {
         version: HUB_PERSONAL_VERSION,
+        answers: true,
     };
+
+    /// Whether a phone of this build reads what it serves.
+    pub const fn readable(&self) -> bool {
+        self.version == HUB_PERSONAL_VERSION
+    }
 }
 
 /// One question. A question this build doesn't know, or one with a field it
@@ -163,6 +177,11 @@ pub enum PersonalCommand {
         /// The files it carries, by the ids their uploads gave.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<String>,
+        /// The message it answers, and what the person chose or filled in for
+        /// that message's question. The backend checks it against the
+        /// question; the hub reads nothing in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answers: Option<PersonalAnswers>,
     },
     /// Everything up to `seq` was read.
     MarkRead { conversation: String, seq: u64 },
@@ -185,6 +204,38 @@ pub enum PersonalCommand {
     UploadEnd { upload: String },
     /// Let go of one that will not end.
     UploadCancel { upload: String },
+}
+
+/// The message an answer answers (#2651), as the backend's own post takes it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PersonalAnswers {
+    pub seq: u64,
+    /// What was chosen or filled in for its question. Words alone are a
+    /// plain post.
+    pub value: PersonalAnswerValue,
+}
+
+/// What the person chose or filled in. A phone never says a secret was given:
+/// only the backend that holds one says so (#2843). Any other kind is refused.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PersonalAnswerValue {
+    Select { option_ids: Vec<String> },
+    Fields { values: Vec<PersonalFieldValue> },
+}
+
+/// One field as the person filled it in.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PersonalFieldValue {
+    pub id: String,
+    pub value: String,
 }
 
 impl PersonalCommand {
@@ -502,6 +553,7 @@ mod tests {
                 client_id: "p".repeat(128),
                 read_through: Some(u64::MAX),
                 attachments: vec!["a".repeat(128); 10],
+                answers: None,
             };
             let framed = encode_command(&command).expect("fits");
             assert_eq!(read_command(&mut framed.as_slice()).unwrap(), command);
@@ -520,6 +572,15 @@ mod tests {
         let mut catalog: HubCatalog = serde_json::from_value(vector["catalog"].clone()).unwrap();
         assert_eq!(catalog.personal, Some(HubPersonal::SERVED));
         assert_eq!(serde_json::to_value(&catalog).unwrap(), vector["catalog"]);
+        // A computer from before answers says only its version.
+        let before: HubCatalog =
+            serde_json::from_value(vector["catalog_before_answers"].clone()).unwrap();
+        let served = before.personal.expect("served");
+        assert!(served.readable() && !served.answers, "{served:?}");
+        assert_eq!(
+            serde_json::to_value(&before).unwrap(),
+            vector["catalog_before_answers"]
+        );
         let older: OlderCatalog = serde_json::from_value(vector["catalog"].clone()).unwrap();
         assert_eq!(
             older.hub_catalog_version,

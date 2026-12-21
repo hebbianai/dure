@@ -126,8 +126,7 @@ mod runtime_transition_noop_tests;
 mod runtime_transition_repair_tests;
 mod runtime_transition_resume_tests;
 mod schedule_runtime_tests;
-mod slack_connector_tests;
-mod slack_spawn_smoke;
+mod secret_tests;
 mod spawn_children_tests;
 mod spawn_destination_tests;
 mod spawn_parent_agent_tests;
@@ -139,6 +138,7 @@ mod team_personal_files_tests;
 mod team_personal_phone_tests;
 mod team_personal_route_tests;
 mod team_personal_tests;
+mod terminal_inbox_tests;
 mod work_claim_tests;
 
 #[derive(Clone)]
@@ -1541,12 +1541,6 @@ async fn fixture_with_source_launch_authority(
             ensure_backend_root(root.path()).unwrap().durable(),
         )
         .unwrap(),
-        slack: crate::slack_connector::SlackConnectorService::new(
-            ensure_backend_root(root.path()).unwrap().durable(),
-            root.path(),
-            root.path().join("dure.mjs"),
-            hmux_identity.clone(),
-        ),
         browser: crate::browser_service::BrowserService::new(
             ensure_backend_root(root.path()).unwrap(),
             &descriptor.generation,
@@ -1587,6 +1581,7 @@ async fn fixture_with_source_launch_authority(
         )),
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
+        typed_messages: crate::agent_inbox::TypedMessages::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
@@ -1855,14 +1850,6 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         FakePromptActivityObserver::new(vec![ActivityOutcome::Observed("9")]);
     let reopened = ServiceState {
         scope_id: state.scope_id.clone(),
-        slack: crate::slack_connector::SlackConnectorService::new(
-            ensure_backend_root(database_path.parent().unwrap())
-                .unwrap()
-                .durable(),
-            database_path.parent().unwrap(),
-            database_path.parent().unwrap().join("dure.mjs"),
-            state.hmux_identity.clone(),
-        ),
         browser: crate::browser_service::BrowserService::new(
             ensure_backend_root(database_path.parent().unwrap()).unwrap(),
             &state.descriptor.generation,
@@ -1892,6 +1879,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         )),
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
+        typed_messages: crate::agent_inbox::TypedMessages::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),

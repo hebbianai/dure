@@ -98,6 +98,22 @@ describe("Linux desktop configuration boundary", () => {
     expect(privateApiDependencies).toHaveLength(1);
     expect(macosDependencies).not.toContain("tauri =");
   });
+
+  // `tauri build` writes the configuration's allowlist features into every
+  // `tauri` dependency line before its beforeBuildCommand, so a line without
+  // them changes Cargo.toml and the Dure CLI staging refuses the checkout.
+  test("names the allowlist feature on every tauri dependency line, as tauri build writes it", () => {
+    const tauriLines = read("src-tauri/Cargo.toml")
+      .split(/\n(?=\[)/)
+      .filter((section) => /^\[(?:target\.[^\]]*\.)?dependencies\]/.test(section))
+      .flatMap((section) => section.split("\n").filter((line) => line.startsWith("tauri = ")));
+
+    expect(common.app.macOSPrivateApi).toBe(true);
+    expect(tauriLines.length).toBeGreaterThan(1);
+    for (const line of tauriLines) {
+      expect(line).toMatch(/features = \[[^\]]*"macos-private-api"/);
+    }
+  });
 });
 
 describe("Linux desktop build gate", () => {

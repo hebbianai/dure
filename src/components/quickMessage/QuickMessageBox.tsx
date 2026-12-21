@@ -1,0 +1,259 @@
+import { Paperclip } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
+import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { ChatComposerSendButton, ChatComposerShell } from "@/components/agents/chat/ChatComposerShell";
+import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
+import { useAreaFileDrops } from "@/components/files/FileDropArea";
+import { QuickMessageQuote, QuickMessageTo } from "@/components/quickMessage/QuickMessageParts";
+import { QuickMessagePicker } from "@/components/quickMessage/QuickMessagePicker";
+import type { QuickMessageSession } from "@/components/quickMessage/useQuickMessageMirror";
+import { TeamNoticeText } from "@/components/team/TeamNotice";
+import { IconButton } from "@/components/ui/icon-button";
+import { t } from "@/lib/i18n";
+import { mirrorFiles, mirrorSending, mirrorWaits } from "@/lib/quickMessage/quickMessageMirror";
+import type { QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
+import { composingKey } from "@/lib/ui/imeComposition";
+
+/** A file chip: by its id once the box named it, with its bytes only on the
+ * way to the main window. */
+interface QuickChip {
+	id?: string;
+	fileName: string;
+	mediaType: string;
+	bytes: number;
+	dataB64?: string;
+}
+
+/** The quick message box (#3098): Work's box for one recipient, drawn in a
+ * window of its own. The words are typed here at once and kept by the main
+ * window, which sends them as Work's box does; this only shows its state
+ * and tells it what the person did. */
+export function QuickMessageBox({
+	session,
+	shown = 0,
+	opening = false,
+}: {
+	session: QuickMessageSession;
+	/** Counts the times the box was shown: each takes the focus. */
+	shown?: number;
+	/** The main window has not answered for a while. */
+	opening?: boolean;
+}) {
+	const { mirror, state } = session;
+	const [picking, setPicking] = useState(false);
+	const [attachError, setAttachError] = useState<string>();
+	const field = useRef<HTMLTextAreaElement>(null);
+	const fileInput = useRef<HTMLInputElement>(null);
+	const recipient = state?.recipients.find((each) => each.id === mirror.to);
+	const draft = mirror.to !== null && state?.chosen === mirror.to ? state.draft : null;
+	const sending = draft?.sending === true;
+	// While the words are on their way, what goes with them stays as shown,
+	// and so does whom they go to.
+	const locked = mirrorSending(mirror, state);
+	const readOnly = !state || !recipient || mirrorWaits(mirror) || sending;
+	const chips: QuickChip[] = mirrorFiles(mirror, draft?.files ?? []);
+	const pickerShown = state !== undefined && !locked && (picking || mirror.to === null);
+
+	const attachments = usePromptAttachments<QuickChip>({
+		attachments: chips,
+		setAttachments: (next) => {
+			const now = typeof next === "function" ? next(chips) : next;
+			session.attach(
+				now.flatMap(({ dataB64, fileName, mediaType, bytes }, at) =>
+					dataB64 === undefined || chips.includes(now[at] as QuickChip) ? [] : [{ fileName, mediaType, bytes, dataB64 }],
+				),
+			);
+			for (const chip of chips) {
+				if (chip.id !== undefined && !now.includes(chip)) session.detach(chip.id);
+			}
+		},
+		scope: recipient?.files && !locked ? recipient.id : null,
+		unavailable: recipient && !recipient.files ? t("team.notice.noFiles") : undefined,
+		onError: setAttachError,
+		onAttach: () => setAttachError(undefined),
+		onReadyToSubmit: () => send(),
+		keep: (payload, file) => ({ ...payload, mediaType: file.type, bytes: file.size }),
+	});
+	useAreaFileDrops(
+		recipient?.files && !locked
+			? (dropped) => {
+					field.current?.focus();
+					attachments.take(dropped);
+				}
+			: undefined,
+	);
+
+	const send = () => {
+		const now = session.latest();
+		if (readOnly || now.to === null) return;
+		// A file still being read goes with it: this comes back once it is in.
+		if (attachments.deferSubmit()) return;
+		// Files the box shows count, the main window's and its own on their way.
+		if (!now.body.trim() && (draft?.files.length ?? 0) + now.files.length === 0) return;
+		setPicking(false);
+		session.send();
+	};
+	const pick = (chosen: QuickRecipient) => {
+		if (chosen.kind === "opensInDure") return session.tell({ kind: "openInDure", id: chosen.id });
+		setPicking(false);
+		setAttachError(undefined);
+		if (chosen.id !== session.latest().to) session.choose(chosen.id);
+		field.current?.focus();
+	};
+
+	// Shown, the box takes the keys: the field, or the list while nobody is
+	// chosen, which takes them itself.
+	useEffect(() => {
+		if (shown > 0 && mirror.to !== null) field.current?.focus();
+	}, [shown, mirror.to]);
+	// Esc anywhere the field or the list did not take it closes the list,
+	// then the box; one that ends an input method's composition is its own.
+	const keys = useRef({ hide: session.hide, closeList: undefined as (() => void) | undefined });
+	keys.current = { hide: session.hide, closeList: picking && mirror.to !== null ? () => setPicking(false) : undefined };
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== "Escape" || event.defaultPrevented || composingKey(event)) return;
+			event.preventDefault();
+			const { hide, closeList } = keys.current;
+			if (closeList) closeList();
+			else hide();
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, []);
+	// Its file picker closed, with files or with none, the field takes the
+	// keys again: the press that opened it left them on the paperclip.
+	useEffect(() => {
+		const picker = fileInput.current;
+		const back = () => field.current?.focus();
+		picker?.addEventListener("change", back);
+		picker?.addEventListener("cancel", back);
+		return () => {
+			picker?.removeEventListener("change", back);
+			picker?.removeEventListener("cancel", back);
+		};
+	}, []);
+
+	const to = mirror.to;
+	const quote = draft?.quote;
+	const named = recipient ? t("team.composer.placeholder", { name: recipient.name }) : t("team.composer.placeholderUnnamed");
+	return (
+		<div data-slot="quick-message" className="flex flex-col gap-1.5">
+			<ChatComposerShell
+				floating
+				onSubmit={send}
+				notices={
+					<>
+						{opening && !state && (
+							<p role="status" className="m-0 px-2 pb-1.5 text-meta text-muted-foreground">
+								{t("app.quickMessage.opening")}
+							</p>
+						)}
+						{attachError && (
+							<ChatAlert
+								tone="warn"
+								role="status"
+								className="mb-2"
+								dismiss={{ label: t("common.close"), onClick: () => setAttachError(undefined) }}
+							>
+								{attachError}
+							</ChatAlert>
+						)}
+						{draft?.notice && to !== null && (
+							<ChatAlert
+								tone="warn"
+								role="alert"
+								className="mb-2"
+								dismiss={{ label: t("common.close"), onClick: () => session.tell({ kind: "dismiss", to }) }}
+							>
+								<TeamNoticeText notice={draft.notice} />
+							</ChatAlert>
+						)}
+					</>
+				}
+				to={
+					<QuickMessageTo
+						recipient={recipient}
+						open={pickerShown}
+						disabled={!state || locked}
+						onToggle={() => setPicking(!(pickerShown && to !== null))}
+					/>
+				}
+				header={
+					<>
+						{quote && to !== null && (
+							<QuickMessageQuote
+								quote={quote}
+								onGo={() => session.tell({ kind: "openInDure", id: to })}
+								onDrop={locked ? undefined : () => session.tell({ kind: "unquote", to })}
+							/>
+						)}
+						<ChatComposerAttachments attachments={chips} onRemove={locked ? undefined : attachments.remove} />
+					</>
+				}
+				input={{
+					ref: field,
+					value: mirror.body,
+					placeholder: named,
+					"aria-label": named,
+					// Read-only, not disabled, while it waits: the focus stays.
+					readOnly,
+					"aria-busy": sending || undefined,
+					onValueChange: (body) => {
+						if (!readOnly) session.write(body);
+					},
+					onKeyDown: (event) => {
+						// Tab goes to the list of whom to write to.
+						if (event.key !== "Tab" || event.shiftKey || !state || locked) return;
+						if (composingKey(event.nativeEvent)) return;
+						event.preventDefault();
+						setPicking(true);
+					},
+					...attachments.inputProps,
+				}}
+				controls={
+					recipient?.files && (
+						<IconButton
+							title={t("team.composer.attach")}
+							disabled={locked}
+							onClick={() => fileInput.current?.click()}
+						>
+							<Paperclip aria-hidden="true" />
+						</IconButton>
+					)
+				}
+				action={
+					<ChatComposerSendButton
+						label={t("agents.chat.send")}
+						disabled={readOnly || (!mirror.body.trim() && chips.length === 0)}
+					/>
+				}
+			/>
+			<input
+				ref={fileInput}
+				type="file"
+				multiple
+				hidden
+				onChange={(event) => {
+					attachments.take([...(event.currentTarget.files ?? [])]);
+					event.currentTarget.value = "";
+				}}
+			/>
+			{pickerShown && state && (
+				<QuickMessagePicker
+					recipients={state.recipients}
+					chosen={to}
+					focusKey={shown}
+					onPick={pick}
+					onNewAgent={() => session.tell({ kind: "newAgent" })}
+					onClose={() => {
+						if (to === null) return session.hide();
+						setPicking(false);
+						field.current?.focus();
+					}}
+				/>
+			)}
+		</div>
+	);
+}

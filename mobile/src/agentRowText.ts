@@ -2,14 +2,13 @@
  * The phone's words for the shared agent row (`@/lib/agents/agentRowModel`).
  *
  * The row model decides what a row says, as semantic values: why a person is
- * needed, the agents above it, what it manages. This file turns them into this
- * app's copy, as the desktop's `AgentRow` turns them into its own. A status or
- * a count never gets a second meaning here.
+ * needed, why it is held. This file turns them into this app's copy, as the
+ * desktop's `AgentRow` turns them into its own. A status or a count never gets
+ * a second meaning here.
  */
 
 import type {
 	AgentRecoveryNote,
-	AgentRowManagedSummary,
 	AgentRowStatus,
 } from "@/lib/agents/agentRowModel";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
@@ -59,26 +58,6 @@ export function needsPersonParts(status: NeedsPersonStatus, server?: string): Te
 	const template = server ? NEEDS_PERSON_ON_SERVER_TEXT[status.kind] : undefined;
 	if (!server || !template) return [{ text: needsPersonText(status) }];
 	return partsAround(template, "server", server);
-}
-
-/** The agents above this one, outermost first, on one line. */
-export function agentPathText(path: readonly string[]): string {
-	return path.join(" › ");
-}
-
-/** What the agent manages over its whole subtree; zero counts say nothing. */
-export function managedText(managed: AgentRowManagedSummary): string {
-	return [
-		t("home.row.manages", { n: managed.count }),
-		managed.needsPerson > 0
-			? t("home.row.managedNeedYou", { n: managed.needsPerson })
-			: undefined,
-		managed.working > 0
-			? t("home.row.managedWorking", { n: managed.working })
-			: undefined,
-	]
-		.filter((part): part is string => part !== undefined)
-		.join(" · ");
 }
 
 const HELD_TEXT: Readonly<

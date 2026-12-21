@@ -1793,7 +1793,6 @@ function writeAgentSpawnReport(report, opts, formatters) {
   process.exitCode = formatters.agentSpawnQueryExitCode(report);
 }
 
-
 /** Whether any of the parent flags a new Run takes is given. */
 function hasRunParentOptions(opts) {
   return opts.parent !== undefined || opts.parentWorkspace !== undefined || opts.noParent === true;
@@ -3339,7 +3338,6 @@ function cmdSkills(opts) {
 
 // ---------- 진입점 ----------
 
-
 async function cmdInstall(opts) {
   if (!opts.global || opts.rest.length !== 0) {
     fail("Usage: dure install --global [--json]");
@@ -3812,22 +3810,6 @@ async function main() {
     process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection });
     return;
   }
-  if (cmd === "slack" || (cmd === "help" && rest[0] === "slack")) {
-    const { runSlackCommand } = await import("./lib/slack-command.mjs");
-    try {
-      await runSlackCommand(cmd === "help" ? ["--help"] : rest, {
-        resolveBackend: backendProfileQueryContext,
-        presentRun: async ({ message: _message, ...run }) => {
-          const { presentAgentRunRuntime } = await import("./lib/run-presentation.mjs");
-          return presentAgentRunRuntime({ ...run, target: { state: "background", windowLabel: "main" }, descriptor: loadServer() });
-        },
-      });
-    } catch {
-      process.stderr.write("Slack connector could not start or continue. Check the local configuration, backend and Slack app connection.\n");
-      process.exitCode = 2;
-    }
-    return;
-  }
   if (cmd === "github" || (cmd === "help" && rest[0] === "github")) {
     const { runGithubShareCommand } = await import("./lib/github-share-command.mjs");
     return runGithubShareCommand(cmd === "help" ? ["--help"] : rest);
@@ -3955,9 +3937,9 @@ async function main() {
     }
     return;
   }
-  if (cmd === "notify" || (cmd === "help" && rest[0] === "notify")) {
-    const { runNotifyCommand } = await import("./lib/notify-command.mjs");
-    process.exitCode = await runNotifyCommand(cmd === "help" ? ["--help"] : rest, { loadDescriptor: loadServer });
+  if (cmd === "notify" || cmd === "secret" || (cmd === "help" && ["notify", "secret"].includes(rest[0]))) {
+    const [name, args] = cmd === "help" ? [rest[0], ["--help"]] : [cmd, rest];
+    process.exitCode = name === "secret" ? await (await import("./lib/secret-run-command.mjs")).runSecretCommand(args) : await (await import("./lib/notify-command.mjs")).runNotifyCommand(args, { loadDescriptor: loadServer });
     return;
   }
   if (cmd === "send" || (cmd === "help" && rest[0] === "send")) {

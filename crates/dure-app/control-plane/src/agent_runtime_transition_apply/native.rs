@@ -901,6 +901,12 @@ pub(super) async fn start_target(
         .map_err(|failure| {
             preserve_prepared_replacement(failure, replacement_authority.as_ref())
         })?;
+    // The agent's new Host, for who may fetch what the person gives its
+    // commands (#2843).
+    state.credential_aware_workflow_launcher.give_started_host(
+        transition.intent.source.agent_id.as_str(),
+        &launch_receipt.session,
+    );
     finish_target_start(
         state,
         transition,

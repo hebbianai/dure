@@ -214,6 +214,11 @@ impl ManagedBackendCoordinatorHandle {
     }
 
     #[cfg(test)]
+    pub(crate) fn startup_failed_for_test(&self) {
+        self.publish(Phase::StartupFailed("backend_start_failed"));
+    }
+
+    #[cfg(test)]
     pub(crate) fn backend_ready(&self) {
         self.publish(Phase::Ready(None, 0));
     }
@@ -286,6 +291,27 @@ impl ManagedBackendCoordinatorHandle {
         while phases.changed().await.is_ok() {
             if matches!(*phases.borrow_and_update(), Phase::Ready(..)) {
                 ready();
+            }
+        }
+    }
+
+    /// Call `usable` each time the backend can be used, now too if it can:
+    /// with its profile once it is ready (none for a backend the app does not
+    /// manage), and with none once its start failed. Ends with the
+    /// coordinator.
+    pub(crate) async fn each_time_usable(&self, usable: impl Fn(Option<&BackendProfile>)) {
+        let mut phases = self.0.phase.subscribe();
+        loop {
+            let now = match &*phases.borrow_and_update() {
+                Phase::Ready(profile, _) => Some(profile.clone()),
+                Phase::StartupFailed(_) => Some(None),
+                Phase::Starting | Phase::Recovering(_) => None,
+            };
+            if let Some(profile) = now {
+                usable(profile.as_ref());
+            }
+            if phases.changed().await.is_err() {
+                return;
             }
         }
     }

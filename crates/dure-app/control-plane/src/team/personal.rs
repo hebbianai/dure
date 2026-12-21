@@ -40,6 +40,7 @@ mod direct;
 mod files;
 mod replies;
 mod route;
+mod secret;
 mod stretch;
 
 pub(crate) use direct::Said;

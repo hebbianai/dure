@@ -14,7 +14,6 @@ import { READ_DEADLINE_MS } from "@/lib/work/conversationWait";
 
 const held = vi.hoisted(() => ({ list: undefined as unknown }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => held.list }));
-vi.mock("@/components/work/WorkDetail", () => ({ WorkDetailColumn: () => null }));
 // Every row, as a window tall enough for them shows them.
 vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
 	AgentChatVirtualTimeline: ({ items }: { items: { key: string; content: ReactNode }[] }) => (
@@ -109,7 +108,7 @@ function listOf(there: ReturnType<typeof server>): DirectConversations {
 		status: () => there.status(),
 		calls: () => there.calls,
 		openWith: async () => ({ refused: { reason: "unsupported" } }),
-		kept: () => ({ list: () => [], put: () => {}, drop: () => {}, onChange: () => () => {} }),
+		kept: () => ({ list: () => [], put: () => {}, drop: () => {}, onChange: () => () => {}, alone: (work) => work() }),
 		onKept: () => () => {},
 		personName: "You",
 		shown: () => {},

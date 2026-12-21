@@ -8,7 +8,8 @@ use std::sync::Weak;
 use dure_team::conversation::beginning;
 
 use super::child_result_delivery_tests::{ChatConversation, chat_coordinator};
-use super::native_session_lookup_tests::seed_native_owner;
+use super::dispatch_stop_tests::run_git;
+use super::native_session_lookup_tests::{seed_native_agent, seed_native_owner};
 use super::*;
 use crate::phone_hub::notices::{self, Notices};
 
@@ -16,7 +17,7 @@ const LEAD: &str = "lead-agent";
 const WORKSPACE: &str = "lead-workspace";
 
 /// A backend whose notices are on, as every build's are, not hosting yet.
-async fn backend() -> (TempDir, ServiceState) {
+pub(super) async fn backend() -> (TempDir, ServiceState) {
     let (root, mut state) = goal_runtime_fixture().await;
     state.phone_hub.notices = Notices::new(root.path(), true);
     // A notice waits for its receipts in one request slot while the receipts
@@ -26,7 +27,7 @@ async fn backend() -> (TempDir, ServiceState) {
 }
 
 /// A backend that hosts its personal workspace, as each does.
-async fn hosting() -> (TempDir, Arc<ServiceState>) {
+pub(super) async fn hosting() -> (TempDir, Arc<ServiceState>) {
     let (root, state) = backend().await;
     state.phone_hub.host(Weak::new()).await.unwrap();
     (root, Arc::new(state))
@@ -41,7 +42,7 @@ fn from(agent: &str, text: &str) -> Value {
 }
 
 /// One of the personal workspace's operations, as a client sends it.
-async fn personal(
+pub(super) async fn personal(
     state: &ServiceState,
     operation: &str,
     body: Value,
@@ -63,7 +64,7 @@ async fn recent(state: &ServiceState) -> Value {
     answered["answer"]["with"].clone()
 }
 
-async fn timeline(state: &ServiceState, conversation: &Value) -> Vec<Value> {
+pub(super) async fn timeline(state: &ServiceState, conversation: &Value) -> Vec<Value> {
     let body = json!({
         "schemaVersion": 1,
         "query": { "read": "timeline", "conversation": conversation, "range": "latest", "limit": 50 },
@@ -696,7 +697,7 @@ async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
     let messages = timeline(&state, &kept["conversation"]).await;
 
     // The host's own rules for a question decide: a single choice, and a
-    // secret, which no client draws a card for yet.
+    // secret, which only `dure secret run` asks for.
     let single = json!({
         "response": {
             "kind": "select",
@@ -716,7 +717,7 @@ async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
     });
     for (ask, why) in [
         (single, "not_2_to_6_options"),
-        (secret, "no_secret_card_yet"),
+        (secret, "by_dure_secret_run"),
     ] {
         let mut asking = from(LEAD, "Which way?");
         asking["ask"] = ask;
@@ -739,6 +740,181 @@ async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
         not_an_agent["error"]["details"]["reason"], "ask",
         "{not_an_agent}"
     );
+}
+
+/// What the person decided for a project holds back a question asked there
+/// until its agent read it (#2846). The backend names the project, from
+/// where the agent runs, and the agent names the newest decision it read.
+/// Nothing is held for an agent that names none, as one from before does,
+/// nor for a question that asks leave.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_waits_until_its_agent_read_what_the_person_decided() {
+    let (root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    seed_native_agent(&state, "older-agent", "older-session", WORKSPACE, None).await;
+    // Where the agents run: a folder outside Git is its own project.
+    let folder = root.path().join("site");
+    std::fs::create_dir(&folder).unwrap();
+    runs_in(&state, &folder).await;
+    let project = std::fs::canonicalize(&folder).unwrap();
+    let choice = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Start fresh" }, { "id": "2", "label": "Keep going" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+        "project": "/somewhere/else/.git",
+    });
+    let asking = |read: Option<u64>, ask: &Value| {
+        let mut asking = from(LEAD, "Which way?");
+        asking["ask"] = ask.clone();
+        if let Some(read) = read {
+            asking["decisionsRead"] = json!(read);
+        }
+        asking
+    };
+    let first = notify(&state, asking(Some(0), &choice)).await;
+    let kept = first["result"]["kept"].clone();
+    assert_ne!(kept, Value::Null, "nothing was decided yet: {first}");
+    let conversation = kept["conversation"].clone();
+    let messages = timeline(&state, &conversation).await;
+    let asked = messages
+        .iter()
+        .find(|message| message["seq"] == kept["seq"]);
+    let named = &asked.expect("the question is kept")["ask"]["project"];
+    assert_eq!(
+        *named,
+        json!(project.to_string_lossy()),
+        "the backend names it, not the request"
+    );
+
+    let answer = json!({
+        "schemaVersion": 1,
+        "command": {
+            "do": "post", "conversation": conversation, "body": "", "clientId": "a-1",
+            "answers": { "seq": kept["seq"], "value": { "kind": "select", "optionIds": ["1"] } },
+        },
+    });
+    personal(&state, "team.personal_command", answer)
+        .await
+        .unwrap();
+    let keep = json!({
+        "schemaVersion": 1,
+        "command": { "do": "keep_decision", "conversation": conversation, "seq": kept["seq"] },
+    });
+    let decided = personal(&state, "team.personal_command", keep)
+        .await
+        .unwrap();
+    assert_eq!(decided["reply"], json!({ "reply": "decided", "number": 1 }));
+    let before = timeline(&state, &conversation).await.len();
+
+    let held = notify(&state, asking(Some(0), &choice)).await;
+    let result = &held["result"];
+    assert_eq!(result["status"], "held", "{held}");
+    assert_eq!(result["held"]["newest"], 1);
+    assert_eq!(result["held"]["since"], 0);
+    let decision = &result["held"]["decisions"][0];
+    assert_eq!(decision["question"], "Which way?");
+    assert_eq!(decision["answer"], "Start fresh");
+    assert_eq!(
+        timeline(&state, &conversation).await.len(),
+        before,
+        "nothing is kept"
+    );
+
+    let read = notify(&state, asking(Some(1), &choice)).await;
+    assert_ne!(read["result"]["kept"], Value::Null, "it read them: {read}");
+    let mut leave = choice.clone();
+    leave["permission"] = json!(true);
+    let permission = notify(&state, asking(Some(0), &leave)).await;
+    assert_ne!(permission["result"]["kept"], Value::Null, "{permission}");
+
+    // An agent from before names nothing it read, and its question goes.
+    let mut older = from("older-agent", "Which way?");
+    older["ask"] = choice.clone();
+    let older = notify(&state, older).await;
+    assert_ne!(older["result"]["kept"], Value::Null, "{older}");
+
+    // An agent's own post names no project: only this backend does.
+    let own = json!({
+        "schemaVersion": 1,
+        "command": {
+            "do": "post", "conversation": conversation, "body": "And now?", "clientId": "own-1",
+            "ask": choice,
+        },
+        "agent": { "agentId": LEAD },
+    });
+    let posted = personal(&state, "team.personal_command", own)
+        .await
+        .unwrap();
+    let seq = posted["reply"]["seq"].clone();
+    let messages = timeline(&state, &conversation).await;
+    let own = messages.iter().find(|message| message["seq"] == seq);
+    assert_eq!(own.expect("posted")["ask"].get("project"), None);
+}
+
+/// Has the agents seeded by `seed_native_owner` run in `folder`.
+async fn runs_in(state: &ServiceState, folder: &Path) {
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("lookup-workspace").unwrap(),
+            project_id: ProjectIdV1::new("lookup-project").unwrap(),
+            root_path: folder.to_string_lossy().into_owned(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 2,
+        })
+        .await
+        .unwrap();
+}
+
+/// A question's project (#2846) is the Git directory its repository's
+/// worktrees share, also for an agent in a folder deep inside it. A folder
+/// whose name the host can't keep names none, and its question goes out as
+/// ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_s_project_is_its_repository_and_one_without_a_name_goes_out() {
+    let (root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let repository = root.path().join("mono");
+    let inside = repository.join("apps").join("web");
+    std::fs::create_dir_all(&inside).unwrap();
+    run_git(&repository, &["init", "--initial-branch=main"]);
+    let unnamed = root.path().join("notes ");
+    std::fs::create_dir(&unnamed).unwrap();
+    let choice = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Squash" }, { "id": "2", "label": "Merge" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+    });
+    let mut asking = from(LEAD, "Squash or merge?");
+    asking["ask"] = choice;
+    asking["decisionsRead"] = json!(0);
+    let git = std::fs::canonicalize(repository.join(".git")).unwrap();
+    for (folder, project) in [
+        (&inside, json!(git.to_string_lossy())),
+        (&unnamed, Value::Null),
+    ] {
+        runs_in(&state, folder).await;
+        let answer = notify(&state, asking.clone()).await;
+        let kept = &answer["result"]["kept"];
+        assert_ne!(*kept, Value::Null, "{answer}");
+        let messages = timeline(&state, &kept["conversation"]).await;
+        let asked = messages
+            .iter()
+            .find(|message| message["seq"] == kept["seq"]);
+        let ask = &asked.expect("the question is kept")["ask"];
+        assert_eq!(
+            ask.get("project").cloned().unwrap_or(Value::Null),
+            project,
+            "{ask}"
+        );
+    }
 }
 
 /// An agent's notice exposes per-step backend timings, keeps steady-state

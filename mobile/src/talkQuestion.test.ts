@@ -1,0 +1,329 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import { t } from "./i18n";
+import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "./personalCommands";
+import type { QuestionDraft } from "./talkQuestion";
+import { createTalkView, type TalkController, type TalkViewOptions } from "./talkView";
+
+const AT = new Date(2026, 11, 22, 9, 30).getTime();
+const AGENT = "prn-agent";
+
+const row: TeamRecentConversation = {
+	conversation: "cnv-1",
+	kind: "dm",
+	with: [{ principal: AGENT, kind: "agent", agentId: "agent-login", name: "login-fix" }],
+	newest: { seq: 2, atMs: AT, author: AGENT, text: "A or B?", files: 0 },
+	unread: 1,
+	asking: 1,
+	lastReadSeq: 1,
+};
+
+const message = (seq: number, body: string, more: object = {}) => ({
+	id: `m-${seq}`,
+	conversation: "cnv-1",
+	seq,
+	author: AGENT,
+	body,
+	createdAtMs: AT + seq * 1_000,
+	...more,
+});
+const mine = (seq: number, body: string, more: object = {}) => message(seq, body, { author: "prn-me", ...more });
+const page = (...messages: object[]): PersonalOutcome => ({
+	result: { answer: { answer: "messages", with: { messages, more: false } } },
+});
+const POSTED: PersonalOutcome = { result: { reply: { reply: "posted", seq: 3 } } };
+
+const option = (id: string, label: string) => ({ id, label });
+const choice = (most = 1) => ({
+	kind: "select",
+	options: [option("o1", "Keep the old login"), option("o2", "Move to the new one"), option("o3", "Ask me later")],
+	minSelections: 1,
+	maxSelections: most,
+});
+const form = { kind: "fields", fields: [{ id: "branch", label: "Which branch?" }, { id: "note", label: "Anything else?" }] };
+const asking = (response: object, state = "open", more: object = {}) =>
+	message(2, "Which way?", { ask: { response, state, ...more } });
+
+const settle = async () => {
+	for (let turn = 0; turn < 40; turn += 1) await Promise.resolve();
+};
+
+describe("talkQuestion", () => {
+	const query = vi.fn<(query: PersonalQuery) => Promise<PersonalOutcome>>();
+	const command = vi.fn<(command: PersonalCommand) => Promise<PersonalOutcome>>();
+	let host: HTMLElement;
+	let view: TalkController | undefined;
+	let names = 0;
+
+	const open = async (options: Partial<TalkViewOptions> = {}) => {
+		view = createTalkView({
+			row,
+			computer: "Laptop",
+			query,
+			command,
+			keep: () => {},
+			draft: { read: () => undefined, write: () => {} },
+			copyText: async () => true,
+			showFile: async () => {},
+			now: () => AT + 60_000,
+			answerId: () => {
+				names += 1;
+				return `answer-${names}`;
+			},
+			...options,
+		});
+		view.mount(host);
+		view.setVisible(true);
+		await settle();
+	};
+	const card = () => host.querySelector<HTMLElement>(".talk-question")!;
+	const options = () => [...card().querySelectorAll<HTMLElement>(".talk-question__option, .talk-question__line")];
+	/** Drawn as chips, which look pressable, or as plain lines. */
+	const chips = () => card().querySelectorAll(".agent-chat__option").length;
+	const pick = async (label: string) => {
+		options().find((each) => each.textContent === label)!.click();
+		await settle();
+	};
+	const send = () => card().querySelector<HTMLButtonElement>(".talk-question__send")!;
+	const note = () => card().querySelector(".talk-question__note")?.textContent;
+	const posts = () => command.mock.calls.map(([each]) => each).filter((each) => each.do === "post");
+	const type = (index: number, text: string) => {
+		const input = card().querySelectorAll("input")[index]!;
+		input.value = text;
+		input.dispatchEvent(new Event("input"));
+	};
+
+	beforeEach(() => {
+		names = 0;
+		query.mockReset().mockResolvedValue(page(mine(1, "Fix the login."), asking(choice())));
+		command.mockReset().mockResolvedValue(POSTED);
+		host = document.body.appendChild(document.createElement("div"));
+	});
+
+	afterEach(() => {
+		view?.dispose();
+		view = undefined;
+		host.remove();
+	});
+
+	it("answers a single choice with one tap, then shows it chosen once the computer settled it", async () => {
+		await open();
+		expect(options().map((each) => each.tagName)).toEqual(["BUTTON", "BUTTON", "BUTTON"]);
+		expect(card().querySelector(".talk-question__send")).toBeNull();
+		query.mockResolvedValue(
+			page(
+				mine(1, "Fix the login."),
+				asking(choice(), "answered", { settledBy: 3 }),
+				mine(3, "", { answers: { seq: 2, value: { kind: "select", optionIds: ["o2"] } } }),
+			),
+		);
+		await pick("Move to the new one");
+		expect(posts()).toEqual([
+			{
+				do: "post",
+				conversation: "cnv-1",
+				body: "",
+				clientId: "answer-1",
+				answers: { seq: 2, value: { kind: "select", optionIds: ["o2"] } },
+			},
+		]);
+		// Nothing left to press, and what was chosen is marked.
+		expect(card().querySelector("button")).toBeNull();
+		const chosen = options().filter((each) => each.getAttribute("aria-current") === "true");
+		expect(chosen.map((each) => each.textContent)).toEqual(["Move to the new one"]);
+		expect(chosen[0]!.querySelector(".glyph")).not.toBeNull();
+		// The others step back.
+		expect(card().querySelector(".talk-question__options--settled")).not.toBeNull();
+		expect(options().filter((each) => each.querySelector(".glyph"))).toEqual(chosen);
+	});
+
+	it("sends several choices together, in the question's order, once enough are chosen", async () => {
+		query.mockResolvedValue(page(asking(choice(2))));
+		await open();
+		expect(send().disabled).toBe(true);
+		await pick("Ask me later");
+		const pressed = options().find((each) => each.textContent === "Ask me later")!;
+		expect(pressed.getAttribute("aria-pressed")).toBe("true");
+		// The check the settled card wears; shown only while pressed.
+		expect(pressed.querySelector(".glyph")).not.toBeNull();
+		await pick("Keep the old login");
+		// The same button, changed in place.
+		expect(options()).toContain(pressed);
+		expect(send().disabled).toBe(false);
+		send().click();
+		await settle();
+		expect(posts()[0]).toMatchObject({ answers: { seq: 2, value: { kind: "select", optionIds: ["o1", "o3"] } } });
+	});
+
+	it("sends the fields as filled in, each trimmed, once one is", async () => {
+		query.mockResolvedValue(page(asking(form)));
+		await open();
+		expect(send().disabled).toBe(true);
+		type(0, "  main ");
+		expect(send().disabled).toBe(false);
+		send().click();
+		await settle();
+		expect(posts()[0]).toMatchObject({
+			body: "",
+			answers: { seq: 2, value: { kind: "fields", values: [{ id: "branch", value: "main" }, { id: "note", value: "" }] } },
+		});
+	});
+
+	it("keeps what is typed in a field, and the keyboard, while a read draws its row again", async () => {
+		query.mockResolvedValue(page(asking(form)));
+		await open();
+		type(0, "release");
+		const input = card().querySelector("input")!;
+		input.focus();
+		// The agent says more: the question's time moves to the newer message.
+		query.mockResolvedValue(page(asking(form), message(3, "Take your time.")));
+		view!.told();
+		await settle();
+		expect(card().querySelector("input")).toBe(input);
+		expect(input.value).toBe("release");
+		expect(document.activeElement).toBe(input);
+	});
+
+	it("keeps what was chosen and typed after the person leaves the conversation and comes back", async () => {
+		const questionDrafts = new Map<number, QuestionDraft>();
+		query.mockResolvedValue(page(asking(form)));
+		await open({ questionDrafts });
+		type(1, "after lunch");
+		view!.dispose();
+		await open({ questionDrafts });
+		expect([...card().querySelectorAll("input")].map((input) => input.value)).toEqual(["", "after lunch"]);
+	});
+
+	it("sends an unconfirmed answer under its name after the person comes back", async () => {
+		const questionDrafts = new Map<number, QuestionDraft>();
+		await open({ questionDrafts });
+		command.mockResolvedValueOnce({ failed: "unavailable" });
+		await pick("Keep the old login");
+		view!.dispose();
+		await open({ questionDrafts });
+		expect(note()).toBe(t("talk.question.unconfirmed", { computer: "Laptop" }));
+		await pick("Keep the old login");
+		expect(posts().map((each) => each.do === "post" && each.clientId)).toEqual(["answer-1", "answer-1"]);
+	});
+
+	it("waits until the computer says it takes answers, and then takes them", async () => {
+		let unanswered: { readonly why?: string } | undefined = {};
+		await open({ unanswered: () => unanswered });
+		expect(options().map((each) => each.tagName)).toEqual(["LI", "LI", "LI"]);
+		expect(note()).toBeUndefined();
+		unanswered = undefined;
+		view!.asked();
+		expect(options().map((each) => each.tagName)).toEqual(["BUTTON", "BUTTON", "BUTTON"]);
+		unanswered = { why: "talk.question.update" };
+		view!.asked();
+		expect(note()).toBe(t("talk.question.update", { computer: "Laptop" }));
+	});
+
+	it("shows what a field holds where nothing can be filled in", async () => {
+		const suggested = { ...form, fields: [{ ...form.fields[0]!, value: "main" }, form.fields[1]!] };
+		query.mockResolvedValue(page(asking(suggested)));
+		await open({ unanswered: () => ({ why: "talk.question.server" }) });
+		expect([...card().querySelectorAll(".talk-question__value")].map((each) => each.textContent)).toEqual(["main"]);
+	});
+
+	it.each([
+		["an older computer", "talk.question.update"],
+		["a server", "talk.question.server"],
+	])("shows the choices of %s without anything to press, and why", async (_, unanswered) => {
+		await open({ unanswered: () => ({ why: unanswered }) });
+		expect(options().map((each) => each.tagName)).toEqual(["LI", "LI", "LI"]);
+		expect(card().querySelector("button, input")).toBeNull();
+		expect(chips()).toBe(0);
+		expect(note()).toBe(t(unanswered, { computer: "Laptop" }));
+	});
+
+	it("keeps what was chosen when the computer refuses the whole answer, and says to update it", async () => {
+		command.mockResolvedValue({ failed: "invalid_request" });
+		await open();
+		await pick("Keep the old login");
+		expect(card().querySelector("button")).toBeNull();
+		const chosen = options().filter((each) => each.getAttribute("aria-current") === "true");
+		expect(chosen.map((each) => each.textContent)).toEqual(["Keep the old login"]);
+		expect(chosen[0]!.querySelector(".glyph")).not.toBeNull();
+		expect(chips()).toBe(0);
+		expect(note()).toBe(t("talk.question.update", { computer: "Laptop" }));
+	});
+
+	it("keeps what was typed when the computer refuses the whole answer", async () => {
+		query.mockResolvedValue(page(asking(form)));
+		command.mockResolvedValue({ failed: "invalid_request" });
+		await open();
+		type(0, "main");
+		type(1, "after lunch");
+		send().click();
+		await settle();
+		const values = [...card().querySelectorAll(".talk-question__value")].map((each) => each.textContent);
+		expect(values).toEqual(["main", "after lunch"]);
+		expect(note()).toBe(t("talk.question.update", { computer: "Laptop" }));
+	});
+
+	it("sends an unconfirmed answer again under its name, and a new one under a new name", async () => {
+		// After what it showed was marked read.
+		await open();
+		command.mockResolvedValueOnce({ failed: "unavailable" });
+		await pick("Keep the old login");
+		expect(note()).toBe(t("talk.question.unconfirmed", { computer: "Laptop" }));
+		command.mockResolvedValueOnce({ failed: "unavailable" });
+		await pick("Keep the old login");
+		await pick("Ask me later");
+		expect(posts().map((each) => each.do === "post" && each.clientId)).toEqual(["answer-1", "answer-1", "answer-2"]);
+	});
+
+	it("says nothing more of an unconfirmed answer once a read shows it taken", async () => {
+		await open();
+		command.mockResolvedValueOnce({ failed: "unavailable" });
+		await pick("Keep the old login");
+		const chose = { seq: 2, value: { kind: "select", optionIds: ["o1"] } };
+		query.mockResolvedValue(
+			page(asking(choice(), "answered", { settledBy: 3 }), mine(3, "Keep the old login", { answers: chose })),
+		);
+		view!.told();
+		await settle();
+		expect(note()).toBeUndefined();
+		expect(card().querySelector(".glyph")).not.toBeNull();
+	});
+
+	it("says nothing more of an answer another device gave first, and reads the conversation again", async () => {
+		command.mockResolvedValue({ result: { schemaVersion: 1, refused: { refused: "invalid_answer", why: "settled" } } });
+		await open();
+		const reads = query.mock.calls.length;
+		await pick("Keep the old login");
+		expect(note()).toBeUndefined();
+		expect(query.mock.calls.length).toBeGreaterThan(reads);
+	});
+
+	it("says when the computer can't be reached and keeps the choice to send again", async () => {
+		await open();
+		command.mockRejectedValueOnce(new Error("offline"));
+		await pick("Keep the old login");
+		expect(note()).toBe(t("talk.question.unreachable", { computer: "Laptop" }));
+		expect(options()[0]!.getAttribute("aria-pressed")).toBe("true");
+		await pick("Keep the old login");
+		expect(posts().map((each) => each.do === "post" && each.clientId)).toEqual(["answer-1", "answer-2"]);
+	});
+
+	it.each([
+		["withdrawn", {}, "team.question.withdrawn"],
+		["passed", {}, "team.question.passed"],
+		["answered", { settledBy: 3 }, "team.question.answeredInWords"],
+	])("says a question %s is settled, with nothing to press", async (state, more, key) => {
+		query.mockResolvedValue(page(asking(choice(), state, more), mine(3, "The new one, please.")));
+		await open();
+		expect(card().querySelector("button")).toBeNull();
+		expect(chips()).toBe(0);
+		expect(note()).toBe(t(key));
+	});
+
+	it("says a newer Dure answers a form this phone can't draw, and draws no card for words alone", async () => {
+		query.mockResolvedValue(page(asking({ kind: "a_later_kind" }), message(3, "And this?", { ask: { state: "open" } })));
+		await open();
+		const cards = host.querySelectorAll(".talk-question");
+		expect(cards).toHaveLength(1);
+		expect(cards[0]!.textContent).toBe(t("team.question.newerDure"));
+	});
+});

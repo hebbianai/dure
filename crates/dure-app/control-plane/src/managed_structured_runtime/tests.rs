@@ -53,9 +53,6 @@ mod runtime_scale_launch;
 #[path = "runtime_scale_roles.rs"]
 mod runtime_scale_roles;
 
-#[path = "slack_conversation_smoke.rs"]
-mod slack_conversation_smoke;
-
 #[path = "goal_conversation_smoke.rs"]
 mod goal_conversation_smoke;
 

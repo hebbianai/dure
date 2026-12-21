@@ -22,6 +22,8 @@ interface Agent {
 	readonly pinned?: boolean;
 	readonly manager?: string;
 	readonly ended?: boolean;
+	/** Its provider exited on its own, as its Host recorded. */
+	readonly crashed?: boolean;
 	readonly detail?: string;
 	/** An approval the computer carried, answered from the phone or not. */
 	readonly approval?: { readonly tool: string; readonly summary: string; readonly answer: boolean };
@@ -194,6 +196,31 @@ const AGENTS: readonly Agent[] = [
 		project: "web",
 		ended: true,
 	},
+	// Long ago, as an old computer still lists them: one exited on its own,
+	// and one whose Host died after its last word, an error, which the
+	// computer sends as ended once it proves that Host gone. Neither waits
+	// for the person.
+	{
+		id: "managed-b07e",
+		name: "managed_b07e3d6a41",
+		provider: "claude",
+		hub: "studio",
+		minutes: 2 * 24 * 60,
+		state: "exited",
+		project: "atlas",
+		ended: true,
+		crashed: true,
+	},
+	{
+		id: "managed-5f2a",
+		name: "managed_5f2a9c81d3",
+		provider: "codex",
+		hub: "laptop",
+		minutes: 3 * 24 * 60,
+		state: "error",
+		project: "web",
+		ended: true,
+	},
 ];
 
 const COMPUTERS = { laptop: "MacBook Pro", studio: "Studio" } as const;
@@ -216,6 +243,15 @@ function session(agent: Agent, now: number): HubProbeSession {
 		box_id: "this-laptop",
 		box_label: COMPUTERS[agent.hub],
 		...(agent.approval?.answer ? { approval_answer: true } : {}),
+		...(agent.crashed
+			? {
+					failure: {
+						code: "provider_exited",
+						terminal_epoch: "t",
+						occurred_unix_ms: String(now - agent.minutes * MINUTE),
+					},
+				}
+			: {}),
 		presentation: {
 			agentId: agent.id,
 			kind: "agent",

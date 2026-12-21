@@ -118,10 +118,11 @@ pub(super) async fn serve(
                 super::personal_delivery::annotate(state, &opened, page).await?;
                 super::personal_receipts::annotate(state, &opened, page).await?;
             }
-            Ok(decided(
+            let answer = decided(
                 asked,
                 |answer| json!({ "schemaVersion": 1, "answer": answer }),
-            ))
+            );
+            Ok(for_reader(answer, given))
         }
         COMMAND => {
             let request: CommandRequest = parse(body)?;
@@ -140,7 +141,13 @@ pub(super) async fn serve(
                 }
                 _ => None,
             };
-            let ran = match opened.run(&home, who, request.command).await {
+            let mut command = request.command;
+            // Only this backend names the project a question is asked for,
+            // from where its agent runs (#2846): an agent's own is not taken.
+            if let (Who::Agent(_), Command::Post { ask: Some(ask), .. }) = (&who, &mut command) {
+                ask.project = None;
+            }
+            let ran = match opened.run(&home, who, command).await {
                 Ok(ran) => ran,
                 Err(error) => return Err(personal_error(error)),
             };
@@ -170,10 +177,13 @@ pub(super) async fn serve(
                 }
             };
             match watched {
-                Ok(watched) => Ok(decided(
-                    watched,
-                    |answer| json!({ "schemaVersion": 1, "answer": answer }),
-                )),
+                Ok(watched) => {
+                    let answer = decided(
+                        watched,
+                        |answer| json!({ "schemaVersion": 1, "answer": answer }),
+                    );
+                    Ok(for_reader(answer, given))
+                }
                 Err(error) => Err(personal_error(error)),
             }
         }
@@ -436,6 +446,15 @@ pub(super) async fn removed(
 }
 
 /// What a request came to. A refusal is an answer, not a failure.
+/// What a reader is sent: a phone, which can't draw a secret's card, gets
+/// each without it (#2843). Its message's words stay.
+fn for_reader(mut answer: Value, given: Option<&Arc<PersonalWorkspace>>) -> Value {
+    if given.is_some() {
+        super::personal_secret::without_secret_cards(&mut answer);
+    }
+    answer
+}
+
 pub(super) fn decided<T>(decided: Decided<T>, done: impl FnOnce(T) -> Value) -> Value {
     match decided {
         Decided::Done(done_with) => done(done_with),

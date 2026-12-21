@@ -8,8 +8,8 @@
  */
 
 import { Channel } from "@tauri-apps/api/core";
-import { OWN_BOX } from "./hostListing";
 import { invoke } from "./invokeCommand";
+import { placeOf } from "./personalPlaces";
 import type {
   AgentChatTarget,
   ConversationCursor,
@@ -62,11 +62,13 @@ export const watchCommands = {
 
   /**
    * Be told when an agent says something to the person, or they read it on
-   * another screen (`PersonalWatchV1`). Asked only where the computer's
-   * listing says `personal`.
+   * another screen (`PersonalWatchV1`), at a place (`personalPlaces.ts`).
+   * Asked only where the computer's listing says `personal`.
    */
-  hubPersonalWatch: (hubId: string, onNotice: (notice: WatchNotice) => void) =>
-    openWatch("hub_personal_watch", { id: hubId, boxId: OWN_BOX }, onNotice),
+  hubPersonalWatch: (place: string, onNotice: (notice: WatchNotice) => void) => {
+    const { hubId, boxId } = placeOf(place);
+    return openWatch("hub_personal_watch", { id: hubId, boxId }, onNotice);
+  },
 
   /**
    * Follow a server session's transcript while its chat is shown and the

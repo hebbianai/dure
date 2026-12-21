@@ -3571,6 +3571,45 @@ describe("Closed Agents", () => {
     expect(accountSwitch.error.message).toContain("close is still in progress");
     expect(f.requestBackend.mock.calls.map((call) => call[1].operation)).not.toContain("agent_runtime.transition");
   });
+
+  it("says a restart refused while a change records its new session goes on by itself, as resume does (#3243)", async () => {
+    const f = closedFixture();
+    const answer = f.requestBackend.getMockImplementation();
+    const recording = { schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId, operationId: "move-operation",
+      stage: "target_started", journalRevision: 3, projectionContext: f.runtime.projectionContext,
+      targetInteractionProfile: "native_cli", targetExecutionProfile: { kind: "provider_default" } };
+    let refused = false;
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.transition") {
+        refused = true;
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_transition_conflict", disposition: "terminal" } });
+      }
+      if (refused && request.operation === "agent_runtime.projection.inspect") return { result: recording };
+      return answer(profile, request);
+    });
+    const resume = { ...f, opts: { rest: ["resume", f.entry.name], confirmRestart: true } };
+    const report = await collectRunsCommand(resume);
+    const underWay = "A runtime change (operation move-operation) is recording this Agent's new session. " +
+      `Dure goes on with it by itself; dure runtime get ${f.entry.agentId} shows when it is done.`;
+    expect(report).toMatchObject({ ok: false, error: { code: "rehost_native_source_unavailable" } });
+    expect(report.error.message).toContain(underWay);
+    expect(report.recovery.state).toBeUndefined();
+    expect(runsCommandExitCode(report)).toBe(2);
+    const text = formatRunsCommand(report);
+    // Text names the Agent as the person selected it.
+    expect(text).toContain(underWay.replace(f.entry.agentId, f.entry.name));
+    expect(text).not.toContain("backend unconfirmed");
+    expect(text).not.toContain("Retry");
+    expect(operations(f).filter((operation) => operation === "agent_runtime.transition")).toHaveLength(1);
+
+    // A resume that reads the change before it switches refuses the same way.
+    const first = await collectRunsCommand(resume);
+    expect(first.recovery).toEqual(report.recovery);
+    expect(runsCommandExitCode(first)).toBe(2);
+    expect(formatRunsCommand(first)).toBe(text);
+    expect(operations(f).filter((operation) => operation === "agent_runtime.transition")).toHaveLength(1);
+  });
 });
 
 describe("Unfinished runtime changes", () => {

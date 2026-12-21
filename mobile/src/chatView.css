@@ -1075,6 +1075,7 @@ html[data-keyboard="on"] .chat__composer {
 
 .chat__approval[hidden],
 .chat__approval-summary[hidden],
+.chat__approval-reason[hidden],
 .chat__approval-problem[hidden],
 .chat__approval-elsewhere[hidden] {
   display: none;
@@ -1099,6 +1100,13 @@ html[data-keyboard="on"] .chat__composer {
 .chat__approval-problem,
 .chat__approval-elsewhere {
   margin: 6px 0 0;
+}
+
+/* Why the agent asks, read right under what it asks. */
+.chat__approval-reason {
+  margin: 6px 0 0;
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
+  overflow-wrap: anywhere;
 }
 
 .chat__approval-actions {
