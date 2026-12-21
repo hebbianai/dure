@@ -22,7 +22,7 @@ const CONVERSATION_WRITER = new RegExp("^hmux_managed_rehost_target_conflict: " 
   "([^/\\s]+)/(\\S+)$");
 
 /** The session a native refusal says writes the conversation now, or undefined. */
-export function conversationWriter(native) {
+function conversationWriter(native) {
   if (native?.code !== "hmux_managed_rehost_target_conflict") return undefined;
   const [, workspaceId, sessionId] = CONVERSATION_WRITER.exec(native.message ?? "") ?? [];
   return sessionId ? { sessionId, workspaceId } : undefined;
