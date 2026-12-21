@@ -234,6 +234,14 @@ computer (`agent_manager.servers.v1`): only this computer keeps that, and it
 only changes where the agent is listed. Its Run keeps the parent it was started
 with, which `dure wait --children` and child result Messages follow.
 
+`dure runs rename AGENT "NAME"` gives an agent a name in plain words, in any
+language and up to 60 characters. The backend keeps it (`agent_name.v1`), and
+`dure runs list` and `dure runs show` print it. Its worktree, branch, handle
+and Agent ID stay as they were, and the handle and ID still select it. Only a
+person changes a name a person gave; a rename from an agent's own shell is that
+agent's. Until the app reads names from the backend, it goes on showing its own
+name.
+
 ```sh
 dure run --worktree fix-12 "fix #12"
 dure run --worktree fix-13 "fix #13"
@@ -594,11 +602,12 @@ workflows its records show still running (kind, id and description; at most
 cron jobs still pending (id, schedule and `recurring`). Wait for that work,
 then run the same retry command; never force-stop a source to change accounts.
 Cron jobs and wakeups alone do not hold a Terminal session's switch, so do not
-delete them first. Claude Code usually brings cron jobs back when it resumes; a
-pending ScheduleWakeup does not come back. The resumed conversation is told the
-jobs' ids and schedules: check CronList and create only what is missing. Where a
-refusal lists only cron jobs (a Chat session, or an older session Host), delete
-them inside the session (CronDelete with the id) and create them again after.
+delete them first. Claude Code usually brings cron jobs back when it resumes,
+but drops a pending ScheduleWakeup. The resumed conversation is told the jobs'
+ids and schedules, to check CronList and create only what is missing, and is
+given the ScheduleWakeup call that sets its wakeup again, with the time left.
+Where a refusal lists only cron jobs (a Chat session, or an older session Host),
+delete them inside the session (CronDelete with the id) and create them again after.
 In a Terminal session, exiting Claude Code stops background tasks, and "Move to
 background and exit" keeps the conversation running without a pane on the old
 account.
@@ -722,6 +731,11 @@ files and original launch provenance are preserved. It does not migrate hosts.
 An apply refused before anything stopped because the source was busy, kept or
 changed since the preview reports `state: "refused"` and returns only
 `continuation.preview`: that plan is spent, so preview again.
+When an apply's refusal doesn't say whether the move began, as for a login
+that can't be used, the CLI reads the Agent's runtime once: `state: "refused"`
+with the same `continuation.apply` means nothing changed, and `state: "waiting"`
+means the move is under way and finishes on its own. Only `state: "unconfirmed"`
+leaves it open; then keep the exact plan.
 
 A live source requires a preview of its exact idle revision and output position.
 Any activity after preview refuses the move; preview again only after the source
@@ -1637,7 +1651,13 @@ agent's pane, it is titled "Message from a command" and is shown but not kept.
 ```sh
 dure notify "Release v1.4 is published"
 dure notify "I need your decision on the schema migration; the options are in my pane" --json
+dure notify "The chart you asked for" --file ./chart.png
 ```
+
+`--file PATH` sends a file with your message, up to 10 of them, each a file
+you can read of at most 32 MiB; the person opens it in your conversation. A file
+the person sends you comes with their message as a path on this computer: open
+it there.
 
 Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are

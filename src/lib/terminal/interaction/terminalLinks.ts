@@ -7,7 +7,7 @@ import type {
 	TerminalRow,
 	TerminalTables,
 } from "@/contracts/terminalStateProtocol";
-import { isMachineLocalUrl } from "@/lib/browser/browserAddress";
+import { isWebAddress, sshHostOfLocalAddress } from "@/lib/browser/browserAddress";
 import {
 	type FileLocationContext,
 	hasFileExtension,
@@ -61,6 +61,8 @@ const URL_PATTERN = /https?:\/\/[^\s"'`<>]+/gi;
 /** Characters that end a path token: whitespace, quotes, angle brackets,
  * pipes and `=` (as in `--config=path`). */
 const PATH_BOUNDARY = /[\s"'`<>|=]/;
+/** The runs of text PATH_BOUNDARY separates. */
+const TOKEN = /[^\s"'`<>|=]+/g;
 const TRAILING_PUNCTUATION = ".,;:!?";
 const CLOSERS: Readonly<Record<string, string>> = {
 	")": "(",
@@ -68,6 +70,9 @@ const CLOSERS: Readonly<Record<string, string>> = {
 	"}": "{",
 };
 const LEADING_OPENERS = "([{";
+/** Letters of another script right after a file's name or line: a Korean or
+ * Japanese particle, as in `review.md에` or `src/a.ts:3에서`. */
+const PARTICLE = /([A-Za-z0-9)])[^ -~]+$/;
 const MARKDOWN_LINK_SEAM = "](";
 /** `path:line[:col]` or the `path(line[,col])` form TypeScript prints. The
  * suffix must end the token or precede another `:` (grep's `path:12:text`). */
@@ -90,6 +95,24 @@ export function terminalTextLinkAt(
 		}
 	}
 	return pathLinkAt(text, index);
+}
+
+/** A file path that text names, as `terminalTextLinkAt` finds it. */
+export type TextPathLink = Extract<TerminalTextLink, { kind: "path" }>;
+
+/** Every file path `text` names, in order, by the rule a click in a terminal
+ * follows; a web address is none. One pass over the text's tokens. */
+export function textPathLinks(text: string): TextPathLink[] {
+	const urls = Array.from(text.matchAll(URL_PATTERN), ({ index = 0, 0: url }) => [index, index + url.length]);
+	const links: TextPathLink[] = [];
+	for (const { index = 0, 0: token } of text.matchAll(TOKEN)) {
+		const end = index + token.length;
+		const first = end - token.replace(/^[([{]+/, "").length;
+		if (first === end || urls.some(([from, to]) => from < end && to > index)) continue;
+		const link = pathLinkAt(text, first);
+		if (link?.kind === "path") links.push(link);
+	}
+	return links;
 }
 
 /** Reads the logical line under one viewport cell and returns the link it
@@ -179,16 +202,13 @@ export function terminalLinkDestination(
 	options: { readonly external: boolean },
 ): TerminalLinkDestination | null {
 	if (link.kind === "url") {
-		if (!isHttpUrl(link.url)) return null;
+		if (!isWebAddress(link.url)) return null;
 		// `localhost` printed on an SSH Host names that Host, not this computer.
-		return context.backend.source === "ssh" &&
-			!options.external &&
-			isMachineLocalUrl(link.url)
-			? {
-					kind: "host_browser",
-					url: link.url,
-					hostId: context.backend.hostId,
-				}
+		const hostId = options.external
+			? undefined
+			: sshHostOfLocalAddress(link.url, context.backend);
+		return hostId
+			? { kind: "host_browser", url: link.url, hostId }
 			: { kind: "external_url", url: link.url };
 	}
 	const file = locatedFile(link, context);
@@ -253,6 +273,8 @@ function pathLinkAt(text: string, index: number): TerminalTextLink | null {
 		tokenStart += 1;
 	}
 	token = token.slice(0, trimmedEnd(token));
+	const named = token.replace(PARTICLE, "$1");
+	if (LOCATION_SUFFIX.test(named) || hasFileExtension(named)) token = named;
 	if (!token) return null;
 	const located = LOCATION_SUFFIX.exec(token);
 	const path = located ? (located[1] ?? "") : token;
@@ -319,13 +341,4 @@ function count(text: string, character: string): number {
 	let total = 0;
 	for (const current of text) if (current === character) total += 1;
 	return total;
-}
-
-function isHttpUrl(value: string): boolean {
-	try {
-		const protocol = new URL(value).protocol;
-		return protocol === "http:" || protocol === "https:";
-	} catch {
-		return false;
-	}
 }

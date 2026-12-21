@@ -3,6 +3,7 @@ import {
 	isLoopbackUrl,
 	isMachineLocalUrl,
 	normalizeBrowserAddress,
+	sshHostOfLocalAddress,
 } from "./browserAddress";
 
 describe("browser addresses", () => {
@@ -43,5 +44,14 @@ describe("browser addresses", () => {
 	])("does not treat %s as machine-local", (address) => {
 		expect(isLoopbackUrl(address)).toBe(false);
 		expect(isMachineLocalUrl(address)).toBe(false);
+	});
+
+	it("names the SSH Host a machine-local address belongs to, and no Host on this computer", () => {
+		const host = { source: "ssh", hostId: "host-a" } as const;
+		for (const address of ["http://localhost:5173/", "http://0.0.0.0:8000/"]) {
+			expect(sshHostOfLocalAddress(address, { source: "local" })).toBeUndefined();
+			expect(sshHostOfLocalAddress(address, host)).toBe("host-a");
+		}
+		expect(sshHostOfLocalAddress("https://example.com/", host)).toBeUndefined();
 	});
 });

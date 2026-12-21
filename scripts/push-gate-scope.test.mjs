@@ -4,11 +4,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { moduleImportClosure } from "./lib/module-import-closure.mjs";
 import {
-  PUSH_GATE_SCOPES,
   classifyChangedPaths,
   classifyNullDelimitedGitDiff,
   gitDiffNameOnlyArgs,
   parseNullDelimitedGitPaths,
+  PUSH_GATE_SCOPES,
+  suiteOwnsPath,
   verificationScopesRequireHeavyRuntime,
   verificationScopesRequireRootNodeDependencies,
 } from "./lib/push-gate-scope.mjs";
@@ -120,10 +121,10 @@ describe("push-gate-scope", () => {
         "frontend",
       ]);
     }
-    // The CLI's SSH reference tests read the backend client's vectors.
+    // The CLI's SSH tests and Hmux's SSH route test read the backend client's vectors.
     expect(
       classifyChangedPaths(["crates/dure-app/backend-client/testdata/ssh-reference-failures.json"]),
-    ).toEqual(["app-core", "desktop", "frontend", "script-tests"]);
+    ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "script-tests"]);
     // The CLI's notify test reads the notice rules' table.
     expect(
       classifyChangedPaths(["crates/dure-hub-protocol/testdata/notice-text-v1.json"]),
@@ -489,6 +490,40 @@ describe("push-gate-scope", () => {
         "desktop",
         "hmux-core",
       ]);
+    }
+  });
+
+  it("names the suites whose tests cover a path themselves, each of which the path selects", () => {
+    const suites = ["app-core", "desktop", "hmux-core"];
+    for (const [path, owners] of [
+      ["crates/dure-app/team/src/lib.rs", ["app-core"]],
+      ["crates/dure-app/presence/src/lib.rs", ["app-core", "desktop"]],
+      ["crates/hebbian-process-sampler/src/lib.rs", ["desktop"]],
+      ["crates/hebbian-bounded-process/src/lib.rs", []],
+      ["crates/dure-hub-protocol/src/lib.rs", ["app-core"]],
+      ["mobile/push-service/service.mjs", ["app-core"]],
+      ["src-tauri/src/lib.rs", ["desktop"]],
+      ["src-tauri/src/plugin_bundled_package/slack.rs", ["app-core", "desktop"]],
+      ["src-tauri/resources/managed-claude-hook.py", ["desktop", "hmux-core"]],
+      ["scripts/qa/fixtures/claude-background-work.json", ["app-core"]],
+      ["hmux/crates/hmux-client/src/lib.rs", ["hmux-core"]],
+      ["cli/dure.mjs", ["app-core"]],
+      ["cli/lib/control-plane-build-identity.json", ["app-core"]],
+      ["cli/lib/backend-capability-limit.json", ["app-core"]],
+      ["cli/lib/mcp-memory-worker.sha256", ["app-core"]],
+      ["plugins/beads/dure-plugin.json", ["app-core", "desktop"]],
+      ["crates/dure-app/backend-client/testdata/profile-ssh-options.json", ["app-core", "hmux-core"]],
+      ["cli/lib/managed-rehost-status.mjs", ["app-core", "hmux-core"]],
+      // The CLI's own tests, documents and shared inputs belong to none of them.
+      ["cli/lib/provider-launch-selection.test.mjs", []],
+      ["cli/lib/ssh-command.d.mts", []],
+      ["hmux/README.md", []],
+      ["hmux/docs/notes.md", []],
+      ["package.json", []],
+      [".github/workflows/public-repository.yml", []],
+    ]) {
+      expect(suites.filter((suite) => suiteOwnsPath(suite, path)), path).toEqual(owners);
+      expect(classifyChangedPaths([path]), path).toEqual(expect.arrayContaining(owners));
     }
   });
 

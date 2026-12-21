@@ -16,12 +16,12 @@ import type { NativeAgentTranscriptSource } from "../../../cli/lib/agent-transcr
  * with older history loading on request. The window's read for the
  * conversation's owner (`nativeTranscriptReads`) is read whole when the
  * refresh cursor moves (a new conversation or terminal generation, a turn
- * the Host completed, work starting or stopping). While the Agent works and
- * the view is on screen (its pane is the shown tab of an active Space, and
- * the window is not hidden) it also follows what the provider writes: each
- * change the desktop reports on the transcript's file reads what was
- * appended. Neither runs on a timer. `page` is undefined before the first
- * read and null when the transcript cannot be projected. */
+ * the Host completed, work starting or stopping). While the Host says the
+ * provider works and the view is on screen (its pane is the shown tab of an
+ * active Space, and the window is not hidden) it also follows what the
+ * provider writes: each change the desktop reports on the transcript's file
+ * reads what was appended. Neither runs on a timer. `page` is undefined
+ * before the first read and null when the transcript cannot be projected. */
 export function useNativeAgentTranscriptPage({
 	source,
 	ownerKey,
@@ -29,6 +29,7 @@ export function useNativeAgentTranscriptPage({
 	terminalEpoch,
 	turnCompletedCount,
 	working,
+	busy,
 	shown = true,
 	pending,
 }: {
@@ -41,6 +42,9 @@ export function useNativeAgentTranscriptPage({
 	terminalEpoch: string | undefined;
 	turnCompletedCount: string | undefined;
 	working: boolean;
+	/** The Host's `activity` is working, also for work a finished turn left:
+	 * a queued message can run as a turn the Host sees no start of. */
+	busy: boolean;
 	/** The surface is the shown one where it lives (a pane's visible tab). */
 	shown?: boolean;
 	/** The sent prompts the transcript has not shown yet, in order. */
@@ -65,7 +69,7 @@ export function useNativeAgentTranscriptPage({
 	}, [ownerKey, provider, conversationId, cursor, turnCompletedCount]);
 
 	const visible = useWorkspaceVisible();
-	const following = working && shown && visible;
+	const following = (working || busy) && shown && visible;
 	useEffect(() => {
 		if (!following) return;
 		return nativeTranscriptReads.follow(ownerKey, { provider, conversationId });

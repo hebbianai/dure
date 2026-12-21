@@ -126,9 +126,11 @@
 		"phone_hub.withdraw_code": "phone_hub.v1",
 		"team.personal_agents": "team.v1",
 		"team.personal_command": "team.v1",
+		"team.personal_file": "team.v1",
 		"team.personal_open": "team.v1",
 		"team.personal_query": "team.v1",
 		"team.personal_switch": "team.v1",
+		"team.personal_upload": "team.v1",
 		"team.personal_watch": "team.v1",
 		"team.status": "team.v1"
 	}

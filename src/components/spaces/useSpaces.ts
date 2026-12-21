@@ -380,6 +380,7 @@ export function useSpaces() {
 								workspaceId: space.hmuxIdentity?.workspaceId,
 								provider,
 								displayState,
+								busy: sessionRuntime?.activity === "working",
 								cwd,
 							},
 							projects,

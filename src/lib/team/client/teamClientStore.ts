@@ -298,13 +298,7 @@ export function createTeamClientStore(
 						asked.read !== "people" &&
 						conflictBegan(held, "checked" in answer ? answer.checked : undefined),
 				};
-				// A place read here that the answer has not caught up with stays.
-				return marks
-					.shown(organization)
-					.reduce(
-						(next, [conversation, seq]) => withReadMark(next, conversation, seq),
-						replayEvents(taken, since),
-					);
+				return keepShown(organization, replayEvents(taken, since));
 			});
 			if (due) enqueue(organization, due);
 			if (asked.read === "people" && answer.answer === "people") {
@@ -563,7 +557,7 @@ export function createTeamClientStore(
 				watch.found = [...watch.found, { at: watch.received, checked: watched.checked }].slice(-RECENT);
 			}
 			const before = state.workspaces.get(organization);
-			update(organization, (held) => applyWatched(held, watched));
+			update(organization, (held) => keepShown(organization, applyWatched(held, watched)));
 			const after = state.workspaces.get(organization);
 			// What is due is judged against what was held before the batch:
 			// a conversation the list did not know yet, a root it holds.
@@ -576,9 +570,11 @@ export function createTeamClientStore(
 				for (const listener of watchedListeners) listener({ organization, before, watched, after });
 			}
 		});
+		const unhear = client.onUnsent?.(organization, () => void unsent.heard(organization));
 		watch.stop = () => {
 			watch.stopped = true;
 			unwatch();
+			unhear?.();
 		};
 	};
 
@@ -648,6 +644,11 @@ export function createTeamClientStore(
 		intervalMs: options.readMarkMs ?? READ_MARK_MS,
 		maxRetryMs: MAX_RETRY_MS,
 	});
+	/** `held` with each place shown read here, by the person here or told by
+	 * another store: an answer or news that has not caught up with it does
+	 * not undo it. */
+	const keepShown = (organization: OrganizationId, held: WorkspaceState): WorkspaceState =>
+		marks.shown(organization).reduce((next, [conversation, seq]) => withReadMark(next, conversation, seq), held);
 	const relist = (organization: OrganizationId) => enqueue(organization, { conversations: true, people: false, roots: [] });
 	const relists = createRelists(relist, options.relistMs ?? RELIST_MS, options.relistMs ?? OPENED_MS);
 
@@ -665,8 +666,8 @@ export function createTeamClientStore(
 				watchedListeners.delete(listener);
 			};
 		},
-		/** Reads who is in the organization again. */
-		readPeople: people.read,
+		/** Reads who is in again as after a watch that told of a change. */
+		readPeople: (organization: OrganizationId) => enqueue(organization, { conversations: false, people: true, roots: [] }),
 		/** Hears each place the person read in this store's window. */
 		observeReadMarks(listener: (mark: ReadMark) => void) {
 			readListeners.add(listener);
@@ -676,8 +677,10 @@ export function createTeamClientStore(
 		},
 		/** The person read up to `seq` somewhere else, such as another window:
 		 * shown here, and told to the host by whoever read it. */
-		heardReadMark: ({ organization, conversation, seq }: ReadMark) =>
-			update(organization, (held) => withReadMark(held, conversation, seq)),
+		heardReadMark: ({ organization, conversation, seq }: ReadMark) => {
+			marks.heard(organization, conversation, seq);
+			update(organization, (held) => withReadMark(held, conversation, seq));
+		},
 		/** Reads every joined workspace and starts watching each. */
 		async start() {
 			running = true;
