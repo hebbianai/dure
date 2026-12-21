@@ -128,14 +128,14 @@ When many agents build on one machine, `dure storage` shows the free space of th
 
 ```sh
 dure storage
-dure storage --project ID --all
+dure storage --project app --all
 dure storage reclaim
 dure storage reclaim --yes
 ```
 
 Each worktree is marked with its state: in use and by which agents, uncommitted changes, locked, not created by Dure, or reclaimable. A worktree Dure created for a Run is reclaimable when no session uses it, it has no uncommitted or untracked changes, Git hasn't locked it, and its commits are on a branch; `merged` means its branch is already on the default branch. `dure storage reclaim` lists these worktrees and removes nothing; `--yes` removes them with `git worktree remove` after checking each one again. Branches and commits are kept, so a worktree can be created again. Worktrees Dure didn't create are never removed. Nothing is measured in the background.
 
-Measuring reads every build-output folder, so it can take minutes on a large host. When the time runs out, `dure storage` shows what it measured, marks a size it didn't finish reading with `≥`, and prints the command that measures each remaining project alone. `dure projects list` shows the IDs that `--project` takes.
+Measuring reads every build-output folder, so it can take minutes on a large host. When the time runs out, `dure storage` shows what it measured, marks a size it didn't finish reading with `≥`, and prints the command that measures each remaining project alone. `--project` takes a project's name or ID, or the first 6 or more characters of an ID that `dure projects list` shows short.
 
 When a volume holding your projects runs low on space, or its free space falls fast, Dure sends one message per episode to the agent that started each still-running Run in those projects, not to the agents it started. Dure only checks the volume's free space for this; it doesn't measure folders in the background.
 
