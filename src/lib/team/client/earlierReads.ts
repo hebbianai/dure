@@ -4,7 +4,7 @@ import type { TeamAnswer, TeamRefused } from "@/lib/team/client/contract";
 import type { ConversationId, OrganizationId, TeamOutcome } from "@/lib/team/teamModel";
 
 /** `came` says whether any message did; a refusal says why none could. */
-export type EarlierRead = TeamOutcome<{ came: boolean }>;
+type EarlierRead = TeamOutcome<{ came: boolean }>;
 
 /** `oldest` gives the number of the first message held; `read` reads the page
  * before it into what is held. Who asks while a read is under way gets its

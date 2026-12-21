@@ -397,10 +397,10 @@ export function createTeamClientStore(
 		state.workspaces.get(organization)?.moreMembers.get(conversation),
 	);
 	const people = createPeopleReads(askHost, retryMs);
+	/** Reads the messages before the oldest one held. */
 	const older = createEarlierReads(
 		(organization, conversation) => state.workspaces.get(organization)?.timelines.get(conversation)?.messages[0]?.seq,
-		(organization, conversation, range) =>
-			read(organization, { read: "timeline", conversation, range, limit: PAGE }, { read: "timeline", conversation, range }),
+		(organization, conversation, range) => read(organization, { read: "timeline", conversation, range, limit: PAGE }, { read: "timeline", conversation, range }),
 	);
 	/** Everything the workspace shows, read from the start: on joining it,
 	 * and after a watch gap. Not reached when the host could not be
@@ -884,7 +884,6 @@ export function createTeamClientStore(
 			}
 			return known() ?? refused;
 		},
-		/** Reads the messages before the oldest one held (`createEarlierReads`). */
 		older,
 		send,
 		takeDown,
