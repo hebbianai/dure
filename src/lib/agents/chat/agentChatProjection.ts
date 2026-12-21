@@ -449,6 +449,7 @@ function standaloneBlocks(
  * the hooks that don't run now (`currentSkippedHooksRow`). */
 export function projectAgentChatTranscript(
 	rows: readonly AgentTimelineRowV1[],
+	queued: readonly { clientMessageId: string }[] = [],
 ): AgentChatTranscriptBlock[] {
 	const blocks: AgentChatTranscriptBlock[] = [];
 	let active: PendingTurn | undefined;
@@ -472,8 +473,30 @@ export function projectAgentChatTranscript(
 	// The /compact a summary holds shows as that summary's row.
 	const summarized = summarizedPrompt(rows);
 	const skippedHooks = currentSkippedHooksRow(rows);
+	// The backend's refused-steer queue ID represents these same words.
+	// Keep the failed journal row, but show its fallback only once, also
+	// after that fallback leaves the queue and its state row remains.
+	const requeued = new Set(
+		[
+			...rows.flatMap(({ item }) =>
+				item.body.type === "queued_input" && item.clientMessageId
+					? [item.clientMessageId]
+					: [],
+			),
+			...queued.map((input) => input.clientMessageId),
+		].flatMap((id) =>
+			id.endsWith("-queued") ? [id.slice(0, -"-queued".length)] : [],
+		),
+	);
 	for (const row of rows) {
 		const body = row.item.body;
+		if (
+			body.type === "notice" &&
+			body.notice.kind === "remote_message" &&
+			row.item.clientMessageId &&
+			requeued.has(row.item.clientMessageId)
+		)
+			continue;
 		// Codex may say which hooks it skips while its first turn runs: that row
 		// stands before the turn, and never splits it.
 		if (row === skippedHooks) {
