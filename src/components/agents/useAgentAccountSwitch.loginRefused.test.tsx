@@ -1,0 +1,136 @@
+// @vitest-environment jsdom
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
+import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
+import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
+import { t } from "@/lib/i18n";
+import { DureAgentRuntimeChangeRefusal } from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { useStore } from "@/store";
+import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import type { AccountProfile, Project } from "@/types";
+
+const switchRuntime = vi.hoisted(() => vi.fn());
+// The runtime action's own tests read the runtime after a refusal; here it
+// answers as it does once that read found the agent as it was.
+vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
+	switchAgentRuntimeCredential: switchRuntime,
+}));
+const get = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ipc/dureAccountRecovery", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureAccountRecovery")>()),
+	createAccountRecoveryClient: () => ({ get }),
+}));
+// Automatic recovery's switch in the same menu has its own tests.
+vi.mock("@/components/agents/RecoveryPinMenuItem", () => ({
+	RecoveryPinMenuItem: () => null,
+}));
+
+const accounts = ["home", "work"].map(
+	(id): AccountProfile => ({
+		id,
+		provider: "codex",
+		name: id === "home" ? "Home" : "Work",
+		dir: `/accounts/codex-${id}`,
+	}),
+);
+const binding = { ...managedBindingFixture(), credentialId: "home" };
+const agent = agentFixture({
+	id: "agent-codex",
+	provider: "codex",
+	projectId: "project-1",
+	conversationId: "conversation-1",
+	runtimeBinding: binding,
+});
+// The pane's switch, as the Agent's own pane runs it.
+const port = {
+	switch: (accountId: string | null) =>
+		requestAgentCredentialTransition({
+			agentId: agent.id,
+			targetCredentialId: accountId,
+			sourcePanelId: `agent:${agent.id}`,
+		}),
+	applyPending: vi.fn(),
+	cancelPending: vi.fn(),
+};
+
+function Control() {
+	const { switcher, dialog } = useAgentAccountSwitch({
+		agent,
+		binding,
+		port,
+		transitioning: false,
+		setTransitioning: () => {},
+	});
+	return (
+		<>
+			{switcher && <AgentCredentialSwitcher {...switcher} />}
+			{dialog}
+		</>
+	);
+}
+
+const openMenu = () =>
+	fireEvent.pointerDown(screen.getByRole("button"), {
+		button: 0,
+		ctrlKey: false,
+		pointerType: "mouse",
+	});
+
+describe("a switch whose new account's login the backend refused (#2662)", () => {
+	beforeEach(() => {
+		get.mockReset().mockResolvedValue({
+			ownConversations: [],
+			profiles: [],
+			policy: null,
+		});
+		switchRuntime.mockReset();
+		useStore.setState({
+			agents: [agent],
+			accounts,
+			projects: [
+				{ id: "project-1", path: "/work/app", kind: "local" } as Project,
+			],
+			sessionAgentRuntimeState: {},
+		});
+	});
+	afterEach(cleanup);
+
+	it.each([
+		"provider_credential_profile_unavailable",
+		"provider_credential_profile_stale_generation",
+	])("says why and that nothing changed in the menu (%s)", async (code) => {
+		switchRuntime.mockRejectedValue(
+			new DureAgentRuntimeChangeRefusal(
+				new DureBackendRequestError(code, code, {
+					kind: "operation",
+					disposition: "retry_same",
+				}),
+			),
+		);
+		render(<Control />);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
+		await waitFor(() =>
+			expect(screen.getByRole("button").textContent).toContain(
+				t("agents.account.switchFailed"),
+			),
+		);
+		expect(switchRuntime).toHaveBeenCalledOnce();
+		openMenu();
+		const menu = await screen.findByRole("menu");
+		expect(menu.textContent).toContain(
+			t("agents.accountSwitch.unchanged", {
+				reason: t("agents.chat.runtimeRepair.signInCause"),
+			}),
+		);
+		expect(menu.textContent).not.toContain(code);
+	});
+});

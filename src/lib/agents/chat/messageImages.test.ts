@@ -105,7 +105,10 @@ describe("presentUserMessage", () => {
 			key: expect.any(String),
 			source: { kind: "chat_attachment", path: "/attachments/s1/1-shot.png" },
 			fileName: "1-shot.png",
+			// A file here: the viewer can show it in Finder (#3114).
+			path: "/attachments/s1/1-shot.png",
 		});
+		expect(message.images[0].path).toBeUndefined();
 	});
 
 	it("keys each image by its exact source", () => {

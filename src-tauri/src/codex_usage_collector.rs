@@ -25,10 +25,10 @@ const MAX_MARKETPLACE_STAGING_SWEEP: usize = 256;
 /// The login App Server signs in with, in the profile's CODEX_HOME.
 const CODEX_AUTH_FILE: &str = "auth.json";
 /// The profile holds no login. The account listing marks it signed out.
-const NOT_SIGNED_IN: &str = "codex_usage_not_signed_in";
+const NOT_SIGNED_IN: &str = dure_provider_profile::login_usage::CODEX_NOT_SIGNED_IN;
 /// The profile holds a login App Server cannot use: Codex can no longer
 /// refresh its token. The account listing marks it signed out too.
-const LOGIN_EXPIRED: &str = "codex_usage_login_expired";
+const LOGIN_EXPIRED: &str = dure_provider_profile::login_usage::CODEX_LOGIN_EXPIRED;
 /// App Server could not read the limits, for no reason it named.
 const UNAVAILABLE: &str = "codex_usage_unavailable";
 const AMBIENT_PROVIDER_AUTH_ENVIRONMENT: [&str; 7] = [
@@ -55,7 +55,7 @@ pub(crate) struct CodexUsageContext {
 
 impl AccountUsageReader for CodexUsage {
     const PROVIDER: &'static str = "codex";
-    const CACHE_FILE_NAME: &'static str = "codex-usage-snapshots.json";
+    const CACHE_FILE_NAME: &'static str = dure_provider_profile::login_usage::CODEX_USAGE_CHECK;
     const HOME_UNAVAILABLE: &'static str = "codex_usage_home_unavailable";
     const CREDENTIAL_UNAVAILABLE: &'static str = "codex_usage_credential_unavailable";
     /// App Server answers a read it could not make with an error this probe

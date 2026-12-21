@@ -46,7 +46,7 @@ export function mergeQueueEntryPullRequest(branch) {
 const QUEUE_STATE = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      id state headRefOid isMergeQueueEnabled
+      id state headRefOid isMergeQueueEnabled mergeable
       mergeCommit { oid }
       mergeQueueEntry { state position headCommit { oid } }
       timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
@@ -69,6 +69,10 @@ export const lastQueueRemoval = (pull) => pull.timelineItems.nodes.at(-1) ?? nul
 
 /** The state of an entry that no run checks yet. Every other state is further on. */
 export const WAITING_ENTRY = "QUEUED";
+
+/** The state of an entry that conflicts with main or with an entry ahead of it.
+ * Only the pull request's own `mergeable` tells which: CONFLICTING is main. */
+export const UNMERGEABLE_ENTRY = "UNMERGEABLE";
 
 const QUEUE_ENTRIES = `query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
