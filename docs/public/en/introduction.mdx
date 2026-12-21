@@ -1,15 +1,47 @@
 ---
 title: "What is Dure?"
-description: "Dure is an agent development environment (ADE) for AI coding agents. Run Claude Code and Codex in parallel with Git worktrees, SSH projects and code review."
+description: "Dure is an open-source app for working with AI coding agents. Run Claude Code, Codex and other agents on all your accounts in one place; they report to you on your Mac and your iPhone."
 ---
 
 import { ProductFigure } from "/snippets/app-capture.jsx";
 
-[Dure](https://www.dureai.dev/) is an agent development environment (ADE): a workspace for you and your AI coding agents. Run agents across projects and SSH hosts, keep their conversations and files close, and decide what to keep or change.
+[Dure](https://www.dureai.dev/) is an open-source app for working with AI coding agents. You lead: you set the goal and decide what to keep. Your agents do the work with their own tools and report back to you.
 
-You set the goal and success criteria. Agents do the work with their native tools. Dure brings the sessions, working context and review surfaces together.
+Claude Code, Codex, Gemini CLI and other agents run in one place, on the accounts you already have. Run as many as you like. When one finishes, finds something or needs you, it comes to you, on your Mac and on your iPhone.
 
 Dure is a workspace, not a coding model or a provider subscription. It works with native coding-agent CLIs such as Claude Code and Codex. Keep your existing provider accounts; subscriptions and usage charges remain separate from Dure. See [supported agents](/en/providers) for each provider's capabilities.
+
+## What you see first
+
+Dure opens in **Work**: one list of every agent you run, whatever its provider and wherever it runs. Agents that wait for you come first, then the newest messages. A count marks what you haven't read.
+
+Select an agent to open your conversation with it. Its messages, its files and your answers are there, and one line under its last message says what it is doing now. An agent that hasn't written to you yet is in the list too.
+
+The bar on the left switches between Work and **Spaces**, where the panes are.
+
+## How an agent reaches you
+
+An agent writes to you with one command:
+
+```sh
+dure notify "The price import is done. Three rows were rejected." --file ./report.md
+```
+
+Dure keeps the message in your conversation with that agent and shows a notification on your desktop. Your paired phone gets it too when its notifications are set to **All**. A message can carry up to 10 files: pictures show in the conversation, and other files open in Dure with a click.
+
+Agents find the command in the guide that comes with the `dure` CLI. You can also ask for it in a task: "Tell me with `dure notify` when the tests pass."
+
+When an agent needs an approval or asks a question in its own session, its row moves to the top of Work and says so.
+
+## How you answer
+
+Write in the box under the conversation. Your answer reaches the agent even while it is busy, and the agent replies in the same conversation. Attach files with the paperclip, a drop or a paste.
+
+For an approval or a question in the agent's own session, choose **Show its work**: the session opens beside the conversation, and you answer there. Away from your desk, [your phone](/en/settings#use-dure-from-your-phone) names the agent and what it needs. Approve once or always allow, or reply in its session.
+
+## Where Spaces fits
+
+Work is where agents talk to you. **Spaces** is where you watch and steer the work itself: each agent's terminal or chat in a pane, split and arranged across desktops and windows, with files, diffs and a shell beside it. Open an agent there when you want to read its session, [review its changes](/en/review-and-feedback) line by line or run a check yourself.
 
 <Frame caption="Six example panes: two Codex agents, two Claude Code agents, Pi and a terminal.">
   <ProductFigure scene="workspace" locale="en" label="Six example panes: two Codex agents, two Claude Code agents, Pi and a terminal." />

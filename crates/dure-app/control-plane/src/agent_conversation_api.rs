@@ -133,6 +133,13 @@ pub enum AgentConversationApiErrorV1 {
     /// The provider history the read named could not be read: its
     /// transcript, or the credential profile holding it, is gone or changed.
     HistoryUnavailable,
+    /// The runtime's own login was registered again since the session
+    /// started (#2662). It answers as `Conflict` always did, with the
+    /// runtime's code beside it for the clients' words.
+    LoginStale(String),
+    /// The runtime's own login can't be used (#2662). It answers as
+    /// `RuntimeUnavailable` always did, with the runtime's code beside it.
+    LoginUnavailable(String),
 }
 
 impl AgentConversationApiErrorV1 {
@@ -146,6 +153,8 @@ impl AgentConversationApiErrorV1 {
             Self::ProviderFailed(_) => "agent_conversation_provider_failed",
             Self::StoreFailed => "agent_conversation_store_failed",
             Self::HistoryUnavailable => "agent_conversation_history_unavailable",
+            Self::LoginStale(_) => "agent_conversation_conflict",
+            Self::LoginUnavailable(_) => "agent_conversation_runtime_unavailable",
         }
     }
 }

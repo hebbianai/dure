@@ -121,13 +121,17 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 		return keptForWriter(this.requestError);
 	}
 
-	/** The session was busy: refused before admission, or kept by a stop
-	 * that found it busy (#2662). A later idle moment can admit the same
-	 * change; a session kept for another cause can't be waited out. */
-	get sourceBusy(): boolean {
-		return isSourceBusyRefusal(
-			this.requestError.code,
-			this.requestError.details?.reasonCode,
+	/** A later idle moment can admit the same change: the session was busy,
+	 * refused before admission or kept by a stop that found it busy, or the
+	 * stop kept it without naming a cause, as when it changed between the
+	 * look and the stop (#2662, #2877). A session kept for a cause it names
+	 * can't be waited out. */
+	get waitable(): boolean {
+		const { code, details } = this.requestError;
+		return (
+			isSourceBusyRefusal(code, details?.reasonCode) ||
+			(code === "agent_runtime_source_retained" &&
+				typeof details?.reasonCode !== "string")
 		);
 	}
 }

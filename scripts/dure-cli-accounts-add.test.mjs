@@ -135,7 +135,7 @@ test("add --json gives the page, code and expiry while it waits, then the result
   assert.deepEqual(result, { schemaVersion: 1, kind: "dure.accounts.add", complete: true,
     stage: "signed_in", backend: "vm", providerId: "codex", accountId: "codex-work", newlyRegistered: true,
     account: { referenceId: "codex-work", aliasReferenceIds: [], credentialGeneration: "credential-v2-new",
-      name: null, profileName: null, signedIn: true, usage: null, organization: null, agentRan: null } });
+      name: null, profileName: null, signedIn: true, usage: null, organization: null, agentRan: null, recoveryListed: null } });
 });
 
 /** A Claude sign-in as the backend keeps it: a read waits for the next

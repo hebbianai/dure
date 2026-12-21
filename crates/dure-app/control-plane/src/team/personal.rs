@@ -35,6 +35,7 @@ use dure_team::policy::{Attested, Context};
 use dure_team::principal::OrganizationKind;
 use dure_team_sqlite::{HomeRecords, Ports, Staged, StoreError, Stored, TeamStore};
 
+mod delivery;
 mod direct;
 mod files;
 mod route;
@@ -537,6 +538,7 @@ impl Opened {
         wait: Duration,
     ) -> Result<Decided<Answer>, PersonalError> {
         let until = Instant::now() + wait;
+        let began = self.wake.count();
         loop {
             // Read before asking, so that what is logged while the page is
             // read wakes the wait below.
@@ -548,7 +550,15 @@ impl Opened {
             let who = Who::Person {
                 present: BTreeSet::new(),
             };
-            let asked = self.ask(home, who, query).await?;
+            let mut asked = self.ask(home, who, query).await?;
+            // Delivery settlement changes the page's wait lines without
+            // adding a message event. A watch must still invalidate it.
+            if self.wake.count() != began
+                && let Decided::Done(Answer::Watched(watched)) = &mut asked
+                && watched.events.is_empty()
+            {
+                watched.gap = true;
+            }
             let quiet = matches!(
                 &asked,
                 Decided::Done(Answer::Watched(watched)) if !watched.gap && watched.events.is_empty()

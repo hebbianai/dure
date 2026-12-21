@@ -1127,6 +1127,80 @@ describe("TranscriptContents", () => {
 		);
 	});
 
+	it("steps through the conversation's pictures across its messages with the arrows and keys", async () => {
+		const bytes: Record<number, { mime: string; dataB64: string }[]> = {
+			60: [
+				{ mime: "image/png", dataB64: "b25l" },
+				{ mime: "image/png", dataB64: "dHdv" },
+			],
+			61: [{ mime: "image/png", dataB64: "dGhyZWU=" }],
+		};
+		mocks.readProviderTranscriptImages
+			.mockReset()
+			.mockImplementation(async (_provider: string, _conversation: string, record: number) => bytes[record]);
+		// Three pictures in two messages.
+		const source = pastedImagePage("[Image #1] [Image #2] first", [1, 2], 60);
+		const first = source.rows[0]!;
+		source.rows.push({
+			cursor: { ...first.cursor, sequence: first.cursor.sequence + 1 },
+			item: {
+				...first.item,
+				itemId: `${first.item.itemId}-second`,
+				body: {
+					type: "message",
+					role: "user",
+					markdown: "[Image #3] second",
+					images: [
+						{
+							source: {
+								kind: "provider_transcript",
+								provider: "claude",
+								conversationId: "conversation-1",
+								record: 61,
+								index: 0,
+							},
+							pasteId: 3,
+						},
+					],
+				},
+			},
+		});
+		const view = render(
+			<TranscriptContents page={source} loadingOlder={false} onLoadOlder={async () => {}} />,
+		);
+		revealAttachments();
+		fireEvent.click(await view.findByRole("button", { name: openLabel(2) }));
+		const viewer = await view.findByRole("dialog");
+		const shown = () => viewer.querySelector("img")?.getAttribute("src");
+		const position = () => viewer.querySelector('[data-slot="picture-position"]')?.textContent;
+		const at = (index: number) => t("agents.chat.image.position", { index, count: 3 });
+		const arrow = (side: "previous" | "next") =>
+			view.queryByRole("button", { name: t(`agents.chat.image.${side}`) });
+		await waitFor(() => expect(shown()).toBe("data:image/png;base64,dHdv"));
+		expect(position()).toBe(at(2));
+
+		// The arrow steps into the next message; the last has none after it.
+		fireEvent.click(arrow("next")!);
+		await waitFor(() => expect(shown()).toBe("data:image/png;base64,dGhyZWU="));
+		expect(position()).toBe(at(3));
+		expect(arrow("next")).toBeNull();
+		expect(arrow("previous")).toBeTruthy();
+
+		// Left steps back, and stops at the first, which has no arrow before it.
+		fireEvent.keyDown(viewer, { key: "ArrowLeft" });
+		await waitFor(() => expect(position()).toBe(at(2)));
+		fireEvent.keyDown(viewer, { key: "ArrowLeft" });
+		await waitFor(() => expect(shown()).toBe("data:image/png;base64,b25l"));
+		expect(position()).toBe(at(1));
+		expect(arrow("previous")).toBeNull();
+		fireEvent.keyDown(viewer, { key: "ArrowLeft" });
+		expect(position()).toBe(at(1));
+		fireEvent.keyDown(viewer, { key: "ArrowRight" });
+		await waitFor(() => expect(position()).toBe(at(2)));
+		fireEvent.click(arrow("previous")!);
+		await waitFor(() => expect(position()).toBe(at(1)));
+	});
+
 	it("wraps several pasted images as one row and counts those that cannot show in one line", async () => {
 		mocks.readProviderTranscriptImages
 			.mockReset()

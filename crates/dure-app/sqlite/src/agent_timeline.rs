@@ -2843,7 +2843,7 @@ pub(crate) async fn record_steer_intent(
 
 /// A steer joins the RUNNING turn: one durable user row under the active
 /// turn's id, no TurnStarted lifecycle row, same idempotent effect tracking.
-async fn record_steer_intent_on(
+pub(crate) async fn record_steer_intent_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
@@ -3153,6 +3153,15 @@ async fn complete_turn_effect_on(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
+    if completion.state == AgentTurnEffectStateV1::Failed {
+        crate::agent_queued_steer::requeue_refused_on(
+            connection,
+            &binding,
+            &receipt.intent,
+            completion.updated_at_ms,
+        )
+        .await?;
+    }
     turn_effect_on(
         connection,
         &completion.interaction_session_id,

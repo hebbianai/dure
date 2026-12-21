@@ -1,9 +1,11 @@
 import { Paperclip, TriangleAlert } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
-import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
+import { WorkListHead } from "@/components/work/WorkListHead";
+import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
+import { useWorkFound } from "@/components/work/useWorkFound";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { dayLabel } from "@/lib/team/teamTime";
@@ -13,7 +15,8 @@ import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
 /** The new Work screen's list (#2651): one row for each agent the person
- * works with, what waits for them first. */
+ * works with, what waits for them first. While they search, every agent
+ * and conversation that matches, with nothing folded away. */
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
 	const all = useWorkConversationStore((state) => state.all);
@@ -21,26 +24,31 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const select = useWorkConversationStore((state) => state.select);
 	// Times say "Yesterday" from midnight on.
 	useLocalDayTick();
-	const rows = all ? list.rows : list.rows.slice(0, list.shown);
+	const found = useWorkFound(list);
+	const rows = found ?? (all ? list.rows : list.rows.slice(0, list.shown));
 	return (
 		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
-			<SectionHeaderRow as="h2" className="shrink-0" label={t("work.title")} />
-			{list.rows.length === 0 ? (
-				<p className="px-3 py-2 text-meta text-muted-foreground">{t("work.list.empty")}</p>
+			<WorkListHead />
+			{rows.length === 0 ? (
+				<p className="px-3 py-2 text-meta text-muted-foreground">
+					{t(found ? "work.conversations.noMatches" : "work.list.empty")}
+				</p>
 			) : (
 				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pb-3">
 					<ul className="flex flex-col gap-px px-1.5">
 						{rows.map((row) => (
 							<li key={row.key}>
-								<WorkConversationRow
-									row={row}
-									selected={row.key === list.selected?.key}
-									onSelect={() => select(row.key)}
-								/>
+								<WorkRowMenu row={row}>
+									<WorkConversationRow
+										row={row}
+										selected={row.key === list.selected?.key}
+										onSelect={() => select(row.key)}
+									/>
+								</WorkRowMenu>
 							</li>
 						))}
 					</ul>
-					{!all && list.shown < list.rows.length && (
+					{!found && !all && list.shown < list.rows.length && (
 						<button
 							type="button"
 							className="mx-1.5 mt-1 rounded-md px-2 py-1 text-left text-meta text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground"

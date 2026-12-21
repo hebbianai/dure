@@ -17,6 +17,8 @@ fn post(client: &str, body: &str) -> Command {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: ClientId::new(client).unwrap(),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
@@ -1130,6 +1132,8 @@ fn a_kept_post_tells_its_words_and_whom_it_mentions() {
         mentions: vec![PrincipalId::new(OWNER).unwrap()],
         attachments,
         client_id,
+        ask: None,
+        answers: None,
         signed,
     };
     assert!(not_sent(client.send_change(kept, command, None, None, 5)));

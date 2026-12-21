@@ -11,7 +11,6 @@ export const AGENT_BUSY_REASONS = Object.freeze([
   "agent_attention_required",
   "controller_input_pending",
   "agent_observation_changed",
-  "agent_provider_limit",
 ]);
 
 const BUSY = new Set(AGENT_BUSY_REASONS);
