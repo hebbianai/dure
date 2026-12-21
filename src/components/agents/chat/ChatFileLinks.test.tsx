@@ -7,18 +7,24 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { ChatSystemText } from "@/components/agents/chat/ChatSystemRow";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
 import { openFileViewer } from "@/lib/files/fileViewerPane";
+import { presentLocalFile } from "@/lib/files/localFilePresentation";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
 
 vi.mock("@/lib/files/fileViewerPane", () => ({ openFileViewer: vi.fn() }));
+vi.mock("@/lib/files/localFilePresentation", () => ({
+	presentLocalFile: vi.fn(async () => ({})),
+}));
 vi.mock("@/lib/platform/externalOpen", () => ({ openExternalUrl: vi.fn() }));
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
@@ -32,10 +38,10 @@ function agentIn(projectId: string, worktreePath: string) {
 	return { id: "agent-1", projectId, worktreePath } as Agent;
 }
 
-function transcript(agent: Agent, markdown: string, desktopId?: string) {
+function transcript(agent: Agent, markdown: string | ReactNode, desktopId?: string) {
 	const content = (
 		<ChatFileLinks agent={agent}>
-			<ChatMarkdown markdown={markdown} />
+			{typeof markdown === "string" ? <ChatMarkdown markdown={markdown} /> : markdown}
 		</ChatFileLinks>
 	);
 	return desktopId === undefined ? (
@@ -132,9 +138,106 @@ describe("files an agent links in Chat", () => {
 		);
 	});
 
+	it("opens a path the agent writes in its words or in backticks", async () => {
+		render(
+			transcript(
+				agentIn("here", "/repo"),
+				"The whole review is in /home/me/briefs/review.md, the fix in `src/app.ts:12`.",
+				"space-1",
+			),
+		);
+		fireEvent.click(
+			screen.getByRole("button", { name: "/home/me/briefs/review.md" }),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "src/app.ts:12" }));
+		await waitFor(() => expect(openFileViewer).toHaveBeenCalledTimes(2));
+		expect(openFileViewer).toHaveBeenNthCalledWith(1, "space-1", {
+			path: "/home/me/briefs/review.md",
+			source: "local",
+		});
+		expect(openFileViewer).toHaveBeenNthCalledWith(2, "space-1", {
+			path: "/repo/src/app.ts",
+			source: "local",
+			reveal: { line: 12 },
+		});
+		// The path stays words a person can select and copy.
+		expect(screen.getByText("/home/me/briefs/review.md").tagName).toBe("SPAN");
+	});
+
+	it("keeps names in the words, code blocks and paths that place nothing as text", () => {
+		render(
+			transcript(
+				{ id: "agent-1", projectId: "here" } as Agent,
+				"Built with Node.js, e.g. in src/app.ts.\n\n```\ncat /home/me/a.md\n```",
+				"space-1",
+			),
+		);
+		// A relative path with no folder of the agent's to read it from. The
+		// one button is the code block's own copy button.
+		expect(document.querySelectorAll("button[aria-labelledby]")).toHaveLength(
+			0,
+		);
+		expect(screen.getAllByRole("button")).toHaveLength(1);
+		expect(screen.getByText(/cat \/home\/me\/a\.md/)).toBeTruthy();
+	});
+
+	it("opens a file of this computer in the file window where there is no Space, as in Work", async () => {
+		const agent = {
+			...agentIn("here", "/repo"),
+			sessionId: "session-1",
+		} as Agent;
+		render(
+			transcript(agent, "Done: `docs/report.md:12` and [notes](~/notes.md)."),
+		);
+		// At its line, as in a Space.
+		fireEvent.click(screen.getByRole("button", { name: "docs/report.md:12" }));
+		fireEvent.click(screen.getByRole("button", { name: "notes" }));
+		await waitFor(() => expect(presentLocalFile).toHaveBeenCalledTimes(2));
+		expect(presentLocalFile).toHaveBeenNthCalledWith(
+			1,
+			"/repo/docs/report.md",
+			"session-1",
+			{ reveal: { line: 12 } },
+		);
+		expect(presentLocalFile).toHaveBeenNthCalledWith(
+			2,
+			"/Users/me/notes.md",
+			"session-1",
+			{ reveal: undefined },
+		);
+		expect(openFileViewer).not.toHaveBeenCalled();
+	});
+
+	it("opens a file the person sent from its name, where the paths open", async () => {
+		// A name may end as a line would: it is still the whole name.
+		const kept = "/Users/me/.dure/chat-attachments/a1/standup 50%#2 10:30";
+		const sent = (
+			<ChatMessageFiles align="start" files={[{ fileName: "standup 50%#2 10:30", path: kept }]} />
+		);
+		const agent = { ...agentIn("here", "/repo"), sessionId: "session-1" } as Agent;
+		const view = render(transcript(agent, sent));
+		fireEvent.click(screen.getByRole("button", { name: "standup 50%#2 10:30" }));
+		await waitFor(() =>
+			expect(presentLocalFile).toHaveBeenCalledExactlyOnceWith(kept, "session-1", { reveal: undefined }),
+		);
+		view.rerender(transcript(agent, sent, "space-1"));
+		fireEvent.click(screen.getByRole("button", { name: "standup 50%#2 10:30" }));
+		await waitFor(() =>
+			expect(openFileViewer).toHaveBeenCalledExactlyOnceWith("space-1", {
+				path: kept,
+				source: "local",
+			}),
+		);
+		// The file window reads only this computer's files.
+		view.rerender(transcript(agentIn("there", "/srv"), sent));
+		expect(screen.queryByRole("button")).toBeNull();
+		expect(screen.getByText("standup 50%#2 10:30")).toBeTruthy();
+	});
+
 	it("shows plain text where the file can't open", () => {
-		const link = "[report](/srv/out/report.csv)";
-		// No Space to open it in, as in the agent's large window.
+		const link = "[report](/srv/out/report.csv) and /srv/out/log.txt";
+		// No Space to open it in, and the file window reads only this
+		// computer's files.
 		const view = render(transcript(agentIn("there", "/srv"), link));
 		expect(screen.queryByRole("button")).toBeNull();
 		// No known computer to read it from.

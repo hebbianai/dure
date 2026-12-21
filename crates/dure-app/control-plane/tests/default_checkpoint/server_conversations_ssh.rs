@@ -3,6 +3,8 @@
 //! When the connection ends after an answer left and before the server's word
 //! on it came back, the computer can't know whether it arrived. It finds it
 //! there by its client ID, and the same answer sent again stands there once.
+//! A file goes there the same way, in parts, and is read back through the
+//! message that carries it.
 //!
 //! The server is a backend of this build behind a private `sshd` on loopback,
 //! and this test is the computer, as in `host_hub_ssh`. Linux only.
@@ -13,6 +15,8 @@ use super::client_link_ssh::{
 };
 use super::host_hub_ssh::over_ssh;
 use super::*;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 
 const PROFILE: &str = "build-box";
 const AGENT: &str = "agent-builder";
@@ -66,6 +70,58 @@ fn bind_session(runtime: &tokio::runtime::Runtime, root: &Path) {
     });
 }
 
+/// Sent again from its beginning under the same client ID, as after a break,
+/// a file is there once.
+fn a_file_goes_there_and_back<E: std::fmt::Debug>(
+    ask_over: impl Fn(&str, Value) -> Result<Value, E>,
+    conversation: &Value,
+) {
+    const PART: usize = 128 * 1024;
+    let bytes: Vec<u8> = (0..PART + 5).map(|at| (at % 251) as u8).collect();
+    let upload = |step: Value| ask_over("team.personal_upload", step).unwrap();
+    let send = || {
+        let begun = upload(json!({
+            "do": "begin", "conversation": conversation, "name": "plan.bin", "clientId": "file-1",
+            "bytes": bytes.len(), "sha256": format!("{:x}", Sha256::digest(&bytes)),
+        }));
+        let id = &begun["upload"];
+        for (at, part) in bytes.chunks(PART).enumerate() {
+            let offset = at * PART;
+            let data = STANDARD.encode(part);
+            let taken =
+                upload(json!({ "do": "part", "upload": id, "offset": offset, "data": data }));
+            assert_eq!(taken["received"], offset + part.len(), "{taken}");
+        }
+        upload(json!({ "do": "end", "upload": id }))["reply"]["attachment"].clone()
+    };
+    let file = send();
+    assert!(file.is_string(), "{file}");
+    assert_eq!(send(), file);
+
+    let post = json!({ "command": {
+        "do": "post", "conversation": conversation, "body": "The plan.", "mentions": [],
+        "clientId": "press-2", "attachments": [file],
+    } });
+    let posted = ask_over("team.personal_command", post).unwrap();
+    let mut back = Vec::new();
+    loop {
+        let part = ask_over(
+            "team.personal_file",
+            json!({
+                "conversation": conversation, "seq": posted["reply"]["seq"], "attachment": file,
+                "offset": back.len(), "limit": PART,
+            }),
+        )
+        .unwrap();
+        assert_eq!(part["file"]["name"], "plan.bin", "{}", part["file"]);
+        back.extend(STANDARD.decode(part["data"].as_str().unwrap()).unwrap());
+        if part["more"] == false {
+            break;
+        }
+    }
+    assert_eq!(back, bytes);
+}
+
 #[test]
 fn an_answer_whose_connection_ended_before_its_reply_is_found_there_and_stands_once() {
     let temporary = tempfile::Builder::new()
@@ -113,7 +169,7 @@ fn an_answer_whose_connection_ended_before_its_reply_is_found_there_and_stands_o
         ask_over("team.status", json!({})).ok()
     });
     let offered = status["personal"]["features"].as_array().unwrap();
-    for feature in ["kept_notices.v1", "conversations.recent.v1"] {
+    for feature in ["kept_notices.v1", "conversations.recent.v1", "files.v1"] {
         assert!(offered.contains(&json!(feature)), "{status}");
     }
     assert_eq!(status["personal"]["organizationId"], Value::Null);
@@ -163,6 +219,8 @@ fn an_answer_whose_connection_ended_before_its_reply_is_found_there_and_stands_o
     assert_eq!(again["reply"]["seq"], message["seq"], "{again}");
     let found = ask_over("team.personal_query", after).unwrap();
     assert_eq!(carrying(&found, "press-1"), [message]);
+
+    a_file_goes_there_and_back(ask_over, conversation);
 
     for root in [&server, &computer] {
         kill_backend(root);

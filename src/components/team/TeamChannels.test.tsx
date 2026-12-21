@@ -13,6 +13,7 @@ import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
+import { LINE_STAYS_MS } from "@/lib/team/readingLine";
 import {
 	conversationKey,
 	type TeamChannelsActions,
@@ -49,13 +50,24 @@ const layout = vi.hoisted(() => ({ conversationShown: true }));
 vi.mock("@/components/common/useElementShown", () => ({
 	useElementShown: () => layout.conversationShown,
 }));
+// Whether the window has the person's focus is as `focus` says.
+const focus = vi.hoisted(() => ({
+	focused: true,
+	listener: undefined as ((focused: boolean) => void) | undefined,
+}));
 vi.mock("@/lib/workspace/window/currentWindowFocus", () => ({
-	currentWindowIsFocused: () => true,
-	subscribeCurrentWindowFocus: () => () => {},
+	currentWindowIsFocused: () => focus.focused,
+	subscribeCurrentWindowFocus: (listener: (focused: boolean) => void) => {
+		focus.listener = listener;
+		return () => {
+			focus.listener = undefined;
+		};
+	},
 }));
 
 afterEach(() => {
 	cleanup();
+	focus.focused = true;
 	vi.clearAllMocks();
 	useComposerDrafts.setState(useComposerDrafts.getInitialState(), true);
 });
@@ -215,6 +227,95 @@ describe("what the conversation tells every window it shows", () => {
 	});
 });
 
+describe("what is new in an open conversation (#2970)", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		useChannelsView.setState(useChannelsView.getInitialState(), true);
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		timeline.atEnd = true;
+	});
+
+	const newLine = () => screen.queryByText(t("team.timeline.new"));
+	/** The snapshot once Ray wrote message `seq` in the open conversation. */
+	const arrived = (live: TeamChannelsSnapshot, seq: number): TeamChannelsSnapshot => ({
+		...live,
+		conversations: new Map(
+			[...live.conversations].map(([organization, listed]) => [
+				organization,
+				listed.map((each) => ({ ...each, conversation: { ...each.conversation, lastSeq: seq } })),
+			]),
+		),
+		messages: new Map([
+			[C, [...(live.messages.get(C) ?? []), message({ id: `c:${seq}`, seq, author: "ray", body: `news ${seq}` })]],
+		]),
+	});
+	function opened() {
+		const live = snapshot();
+		const given = actions();
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: given }}>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const shown = render(view(live));
+		return { live, given, show: (value: TeamChannelsSnapshot) => shown.rerender(view(value)) };
+	}
+
+	it("puts no line over a message that arrives while the person sees the end, and reads it", () => {
+		const { live, given, show } = opened();
+		show(arrived(live, 3));
+		expect(screen.getByText("news 3")).toBeTruthy();
+		expect(newLine()).toBeNull();
+		expect(given.markRead).toHaveBeenLastCalledWith(C, 3);
+	});
+
+	it("keeps what arrives while the window is behind another unread, with the line over it until the person was back at the end a moment", () => {
+		const { live, given, show } = opened();
+		act(() => focus.listener?.(false));
+		show(arrived(live, 3));
+		expect(newLine()).toBeTruthy();
+		expect(given.markRead).not.toHaveBeenCalled();
+		act(() => focus.listener?.(true));
+		expect(given.markRead).toHaveBeenLastCalledWith(C, 3);
+		expect(newLine()).toBeTruthy();
+		act(() => vi.advanceTimersByTime(LINE_STAYS_MS));
+		expect(newLine()).toBeNull();
+	});
+
+	it("keeps what arrives while the timeline is scrolled up unread, with the line over it", () => {
+		const { live, given, show } = opened();
+		timeline.atEnd = false;
+		show(live);
+		show(arrived(live, 3));
+		expect(newLine()).toBeTruthy();
+		expect(given.markRead).not.toHaveBeenCalled();
+		act(() => vi.advanceTimersByTime(LINE_STAYS_MS));
+		expect(newLine()).toBeTruthy();
+		timeline.atEnd = true;
+		show(arrived(live, 3));
+		expect(given.markRead).toHaveBeenLastCalledWith(C, 3);
+		act(() => vi.advanceTimersByTime(LINE_STAYS_MS));
+		expect(newLine()).toBeNull();
+	});
+
+	it("reads a reply that arrives at the end of the thread the person reads, also where the thread hides the conversation", () => {
+		layout.conversationShown = false;
+		try {
+			const { live, given, show } = opened();
+			act(() => useChannelsView.getState().openPanel({ kind: "thread", conversation: C, root: 1 }));
+			expect(given.markRead).not.toHaveBeenCalled();
+			const reply = arrived(live, 3);
+			const [, , last] = reply.messages.get(C) ?? [];
+			show({ ...reply, messages: new Map([[C, [...(live.messages.get(C) ?? []), { ...last, threadRoot: 1 }]]]) });
+			expect(given.markRead).toHaveBeenLastCalledWith(C, 3);
+		} finally {
+			layout.conversationShown = true;
+		}
+	});
+});
+
 describe("TeamMessageContent", () => {
 	it("never interprets a teammate's markup as HTML", () => {
 		const { container } = render(
@@ -240,6 +341,46 @@ describe("TeamMessageContent", () => {
 		expect(container.querySelector("[href], a")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "spec" }));
 		expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/spec");
+	});
+
+	it("draws an agent's headings, list, command, table and rule as Chat does (#3014)", () => {
+		const fence = "```";
+		const { container } = render(
+			<TeamMessageContent
+				body={[
+					"## Sign-in needed",
+					"1. Open Terminal.",
+					"2. Paste this:",
+					"",
+					`${fence}sh`,
+					"gh auth login",
+					fence,
+					"",
+					"| Step | State |",
+					"| --- | ---: |",
+					"| Sign | ~~done~~ <b>waiting</b> |",
+					"",
+					"---",
+					"####### seven",
+				].join("\n")}
+				mentions={[]}
+				viewer="mina"
+			/>,
+		);
+		expect(screen.getByRole("heading", { level: 2, name: "Sign-in needed" })).toBeTruthy();
+		expect([...container.querySelectorAll("ol > li")].map((item) => item.textContent)).toEqual([
+			"Open Terminal.",
+			"Paste this:",
+		]);
+		expect(container.querySelector("pre code")?.textContent).toBe("gh auth login");
+		expect(screen.getByRole("button", { name: t("common.copyCode") })).toBeTruthy();
+		expect([...container.querySelectorAll("th")].map((cell) => cell.textContent)).toEqual(["Step", "State"]);
+		const state = container.querySelector("td:last-child") as HTMLElement;
+		expect(state.style.textAlign).toBe("right");
+		expect(state.querySelector(":scope > .prose-cell > del")?.textContent).toBe("done");
+		expect(state.querySelector("b")).toBeNull();
+		expect(container.querySelector("hr")).not.toBeNull();
+		expect(container.querySelector("p:last-child")?.textContent).toBe("####### seven");
 	});
 
 	it("marks a mention only for a principal the message names", () => {
@@ -835,8 +976,8 @@ describe("the Channels view", () => {
 			id: "c:3",
 			seq: 3,
 			author: "theo",
-			question: {
-				answerers: "members",
+			ask: {
+				state: "open",
 				response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "a", label: "This one" }] },
 			},
 		});
@@ -1000,8 +1141,8 @@ describe("the Channels view", () => {
 			seq: 3,
 			author: "theo",
 			body: "Which one?",
-			question: {
-				answerers: "members",
+			ask: {
+				state: "open",
 				response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "a", label: "This one" }] },
 			},
 		});

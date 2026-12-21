@@ -470,6 +470,9 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "No se pudieron compartir las conversaciones ({code}).",
 	"agents.accountSwitch.unfinished": "No se pudo completar el cambio de cuenta.",
 	"agents.accountSwitch.stateUnknown": "Dure aún no puede saber si el agente está inactivo, porque no ha informado de nada desde que se inició. Envíale un mensaje y cambia de cuenta cuando haya respondido.",
+	"agents.accountSwitch.accountFolder":
+		"La carpeta de la cuenta nueva ya tiene {entries} donde Dure enlaza lo compartido. Saca esos elementos de la carpeta y vuelve a cambiar de cuenta.",
+	"agents.accountSwitch.moreEntries": "{count} más",
 	"agents.accountSwitch.unchanged": "{reason} No se cambió nada.",
 	"agents.accountSwitch.stopped": "{reason} El agente se ha detenido. Al reanudarlo, vuelve con su cuenta anterior.",
 	"agents.accountSharing.oldFolders": "Los inicios de sesión y los permisos de los proyectos siguen en sus cuentas. Las carpetas antiguas quedan como estaban:",
@@ -803,4 +806,9 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "Actualizar los agentes tras cada actualización",
 	"agents.update.auto.desc": "Cuando Dure se actualiza, los agentes se reinician en la nueva versión en cuanto descansan. Un agente con tareas programadas, texto sin enviar o una pregunta te espera.",
 	"agents.update.auto.needsBackend": "Necesita un backend de Dure más reciente en este equipo.",
+	"agents.update.askOne": "Pedir a 1 que termine",
+	"agents.update.askMany": "Pedir a {count} que terminen",
+	"agents.update.state.asked": "Se le pidió que termine su trabajo en segundo plano. Espera a que lo haga.",
+	"agents.update.state.tryingAgain": "Reinicio rechazado. Se vuelve a intentar.",
+	"agents.update.state.updatedUntold": "Actualizado. Dure le dice que reanude su trabajo en segundo plano.",
 };

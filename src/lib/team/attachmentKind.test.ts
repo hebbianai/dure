@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inlineImage, showsInline } from "@/lib/team/attachmentKind";
+import { fileKindLabel, inlineImage, showsInline } from "@/lib/team/attachmentKind";
 
 const b64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
 const PNG = b64([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
@@ -35,5 +35,15 @@ describe("inline images", () => {
 			expect(showsInline({ mediaType }), mediaType).toBe(false);
 			expect(inlineImage({ mediaType }, BMP), mediaType).toBeUndefined();
 		}
+	});
+});
+
+describe("a file's kind on its chip", () => {
+	it("is its extension as people read it, and none without a short one", () => {
+		expect(fileKindLabel("report.pdf")).toBe("PDF");
+		expect(fileKindLabel("notes.v2.md")).toBe("MD");
+		expect(fileKindLabel("Makefile")).toBeUndefined();
+		expect(fileKindLabel(".env")).toBeUndefined();
+		expect(fileKindLabel("archive.backup-old")).toBeUndefined();
 	});
 });

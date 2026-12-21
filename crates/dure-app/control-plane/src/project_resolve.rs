@@ -18,7 +18,7 @@ pub(crate) async fn resolve(
     if body.schema_version != 1 || !valid_project_path(&body.path) {
         return Err("backend_projects_request_invalid".into());
     }
-    let catalog = projects_catalog(state).await?;
+    let catalog = projects_catalog_before_effects(state).await?;
     // A containing registration also selects the Run's root. Return that root
     // explicitly so a caller cannot mistake a nested folder for the Run cwd.
     let project = catalog.project_for_path(&body.path);

@@ -85,6 +85,23 @@ export function waitingProgramStatusNotice(
 	return notice?.kind === "error" ? undefined : notice;
 }
 
+/** What a running program reports it is doing, for a surface away from its
+ * terminal that names it as the program's: its own words, without
+ * formatting characters. Nothing once it reports anything but work, nor,
+ * as for a wait, from a snapshot no live stream supports. */
+export function workingProgramMessage(
+	runtime: Pick<HmuxAgentRuntimeState, "lifecycle" | "programStatus"> | undefined,
+	observed: boolean | undefined,
+): string | undefined {
+	if (
+		observed === false ||
+		runtime?.lifecycle !== "running" ||
+		runtime.programStatus?.state !== "working"
+	)
+		return undefined;
+	return runtime.programStatus.message?.replace(FORMATTING, "") || undefined;
+}
+
 /** Whether a program's message reads as words for its person rather than a
  * label for its state. Programs report both: "Which branch?" or "approve
  * Bash: ./scripts/build.sh" say something, while "dialog open" only names

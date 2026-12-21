@@ -471,6 +471,9 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "无法共享对话（{code}）。",
 	"agents.accountSwitch.unfinished": "账户切换未能完成。",
 	"agents.accountSwitch.stateUnknown": "代理启动后还没有报告任何状态，Dure 无法判断它是否空闲。请给它发一条消息，等它回答后再切换。",
+	"agents.accountSwitch.accountFolder":
+		"新账户的文件夹里有自己的 {entries}，占用了 Dure 链接共享内容的位置。把它们移出该文件夹，然后再切换一次。",
+	"agents.accountSwitch.moreEntries": "另外 {count} 项",
 	"agents.accountSwitch.unchanged": "{reason}未做任何更改。",
 	"agents.accountSwitch.stopped": "{reason}代理已停止。恢复后，它会回到之前的账户。",
 	"agents.accountSharing.oldFolders": "登录信息和项目权限仍留在各自的账户中。旧文件夹保持原样：",
@@ -803,4 +806,9 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "每次更新后也更新代理",
 	"agents.update.auto.desc": "Dure 更新后，代理会在空闲时于新版本上重启。有计划任务、未发送文本或问题的代理会等你处理。",
 	"agents.update.auto.needsBackend": "需要这台电脑上更新的 Dure 后端。",
+	"agents.update.askOne": "请 1 个代理收尾",
+	"agents.update.askMany": "请 {count} 个代理收尾",
+	"agents.update.state.asked": "已请它结束后台工作，正在等它结束。",
+	"agents.update.state.tryingAgain": "重新启动被拒绝，正在重试。",
+	"agents.update.state.updatedUntold": "已更新。Dure 会告诉它重新开始后台工作。",
 };

@@ -1,6 +1,6 @@
 {
   "hostReadingsVersion": 1,
-  "about": "Each case is one agent's readings in order, each in the Host's shape (AgentRuntimeStateProjection). due is the episode the alert rule is due to tell (#1246 S3); shows is what the agent's row shows (#1246 S4): the catalog's display state, the flags beside it, and dated, whether a turn moved since the reading before. A case with signOutMove is recovery's record of an expired sign-in it moves, and a step's signOutAgeMs how long that sign-out was seen; such a case pins only shows, since the alert watch reads recovery itself. Read by crates/dure-app/phone-hub/src/attention_tests.rs, row_state_tests.rs, crates/dure-app/control-plane/src/phone_hub/watch_tests.rs and src/lib/agents/hostReadings.test.ts. desktopDiffers says why the desktop's notifier tells something else in that case. chatCases are chat agents, which have no Host (#1246 S4 PR 5): each step is the backend feed's activity record (AgentActivityV1) and the committed rows of the agent's timeline, newest last, and shows the catalog's display state and activityAt, the time of the newest row that marks activity. Rows still streaming and requests still open, which only the desktop counts, are left out. Read by row_state_tests.rs and src/lib/agents/hostReadings.test.ts.",
+  "about": "Each case is one agent's readings in order, each in the Host's shape (AgentRuntimeStateProjection). due is the episode the alert rule is due to tell (#1246 S3); shows is what the agent's row shows (#1246 S4): the catalog's display state, the flags beside it, and dated, whether a turn moved since the reading before. A reading with background_work is a turn that ended while work its provider started runs or is scheduled: it is over and reads waiting, as dure ls reads it (waiting+background). A case with signOutMove is recovery's record of an expired sign-in it moves, and a step's signOutAgeMs how long that sign-out was seen; such a case pins only shows, since the alert watch reads recovery itself. Read by crates/dure-app/phone-hub/src/attention_tests.rs, row_state_tests.rs, crates/dure-app/control-plane/src/phone_hub/watch_tests.rs and src/lib/agents/hostReadings.test.ts. desktopDiffers says why the desktop's notifier tells something else in that case. chatCases are chat agents, which have no Host (#1246 S4 PR 5): each step is the backend feed's activity record (AgentActivityV1) and the committed rows of the agent's timeline, newest last, and shows the catalog's display state and activityAt, the time of the newest row that marks activity. Rows still streaming and requests still open, which only the desktop counts, are left out. Read by row_state_tests.rs and src/lib/agents/hostReadings.test.ts.",
   "cases": [
     {
       "name": "an approval is told once",
@@ -787,6 +787,202 @@
           "shows": {
             "displayState": "waiting",
             "dated": false
+          },
+          "due": null
+        }
+      ]
+    },
+    {
+      "name": "a turn that leaves a shell running is over",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "working",
+            "dated": true
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event",
+            "background_work": true
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": true
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "4",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event",
+            "background_work": true
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "5",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "working",
+            "dated": true
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "6",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "1"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": true
+          },
+          "due": {
+            "kind": "turnFinished",
+            "id": "turn:1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a turn that leaves only a scheduled prompt is over",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "working",
+            "dated": true
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event",
+            "background_work": true,
+            "scheduled_only": true
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": true
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "4",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "working",
+            "dated": true
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "5",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event",
+            "background_work": true,
+            "scheduled_only": true
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": true
           },
           "due": null
         }

@@ -1,3 +1,4 @@
+import { sha256Hex } from "@/lib/platform/sha256";
 import { asRecord } from "@/lib/payloadGuards";
 import { bytesToBase64 } from "@/lib/platform/base64";
 import { parseBrowserPage, sameBrowserPage } from "./browserResourceContract";
@@ -67,13 +68,9 @@ export async function downloadBrowserImage(
 			bytes[offset + i] = chunk.charCodeAt(i);
 		offset += chunk.length;
 	}
-	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+	const sha256 = await sha256Hex(bytes);
 	signal?.throwIfAborted();
-	if (
-		Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
-			"",
-		) !== artifact.sha256
-	)
+	if (sha256 !== artifact.sha256)
 		throw new Error("browser_artifact_digest_mismatch");
 	return bytesToBase64(bytes);
 }

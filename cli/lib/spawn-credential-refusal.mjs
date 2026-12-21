@@ -1,10 +1,12 @@
 // What `dure run` says when an agent didn't start because of its account, and
 // what to do.
 import { hostSignInCommand } from "./accounts-by-hand.mjs";
+import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 
 // The backend refused the request: the login of a provider that keeps it in
 // the account's folder, settings files that can't be written, or a mistake in
-// the provider's own. The backend names no folder.
+// the provider's own. A backend that names no entries of the folder's own
+// gets this advice.
 const BLOCKED_LINK = "The account folder has its own files, folders or links where Dure shares provider state. " +
   "Registering the same folder again won't clear the conflict. Leave it intact if a session uses it. " +
   "Sign in separately with dure accounts add PROVIDER --name NEW_NAME on the same backend. " +
@@ -30,15 +32,18 @@ const ACCOUNT_REFUSALS = {
     "start the provider with it. Remove the account with dure accounts remove and add it again.",
 };
 
-/** Only reviewed codes select advice. The remote message stays private. */
-export function accountRefusal(code) {
-  return Object.hasOwn(ACCOUNT_REFUSALS, code) ? { message: ACCOUNT_REFUSALS[code] } : undefined;
+/** Only reviewed codes select advice. The remote `message` stays private,
+ * but for the entries of the account folder that block its shared links,
+ * which a start names as a switch does (#1319, #2733). */
+export function accountRefusal(code, message) {
+  if (!Object.hasOwn(ACCOUNT_REFUSALS, code)) return undefined;
+  return { message: accountFolderSentence({ code, message }) ?? ACCOUNT_REFUSALS[code] };
 }
 
 /** The text for a spawn request the backend refused with `error`. */
 export function spawnUnavailableText(error) {
   const code = error.remoteCode ?? error.code;
-  const said = accountRefusal(code)?.message ?? error.message;
+  const said = accountRefusal(code, error.message)?.message ?? error.message;
   return `Dure agent spawn unavailable: ${code}${said ? `\n${said}` : ""}`;
 }
 

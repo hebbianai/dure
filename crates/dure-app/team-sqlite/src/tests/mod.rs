@@ -8,6 +8,7 @@ mod keys;
 mod agents;
 mod differential;
 mod file;
+mod files;
 mod flood;
 mod home;
 mod kept;

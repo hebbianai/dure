@@ -169,6 +169,14 @@ export function parseAgentRuntimeRepairIntent(
   required: { readonly agentId: string; readonly operationId: string; readonly expectedJournalRevision: number },
 ): { readonly sourceSelectionRevision: number; readonly sourceInteractionProfile: RuntimeInteractionProfile } | undefined;
 
+export type AgentRuntimeChangeOutcome = "under_way" | "repair_required" | "completed" | "not_changed" | "unknown";
+export interface AgentRuntimeChange {
+  readonly sourceRevision: number;
+  ours(transition: Record<string, unknown>): boolean;
+  done(stable: RuntimeTransitionEnvelope): boolean;
+}
+export function agentRuntimeChangeOutcome(value: unknown, change: AgentRuntimeChange): AgentRuntimeChangeOutcome;
+
 export function agentRuntimeRestartableClosedSource(
   value: unknown,
 ): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile } | undefined;

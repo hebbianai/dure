@@ -120,6 +120,15 @@ describe("files added to a draft", () => {
     expect(
       draftFilesToAdd([payload("big.bin", half)], [payload("big2.bin", half)]),
     ).toHaveLength(1);
+    // A file sent already, which goes again as it is, counts by its size.
+    expect(() =>
+      draftFilesToAdd([{ fileName: "sent.bin", bytes: half }], [payload("big2.bin", half + 1)]),
+    ).toThrow(
+      expect.objectContaining({ code: "total_too_large" }) as unknown as Error,
+    );
+    // A file that says its size counts by it, whatever it holds besides.
+    const kept = { ...payload("photo.png"), mediaType: "image/png", bytes: 3 };
+    expect(draftFilesToAdd([kept], [kept])).toEqual([{ ...kept, fileName: "photo-2.png" }]);
   });
 
   it("names each added file apart from the draft's others, since a remote save refuses two with one name", () => {

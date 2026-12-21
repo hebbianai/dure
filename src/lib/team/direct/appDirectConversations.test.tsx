@@ -151,7 +151,7 @@ describe("this window's list of conversations with agents", () => {
 
 	it("stops telling of an unsent answer once it is kept no more", async () => {
 		rememberServer("build");
-		keptPostsOf("build").put({ conversation: "c", clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: true });
+		keptPostsOf("build").put({ conversation: "c", clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: { reason: "not_confirmed" } });
 		const hook = shown();
 		const told = () => hook.result.current.sources.flatMap(({ notSent }) => notSent.map(({ clientId }) => clientId));
 		await vi.waitFor(() => expect(told()).toEqual(["c-1"]));
