@@ -25,6 +25,7 @@ pub struct FinalTurn {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub inputs: Vec<InputOrigin>,
+    pub inputs_complete: bool,
     pub response: Option<String>,
 }
 
@@ -58,9 +59,27 @@ pub(crate) struct Collector {
     started_at: Option<String>,
     completed: Option<FinalTurn>,
     last_finished: Option<FinalTurn>,
+    inputs_complete: bool,
+    after_completion: bool,
 }
 
 impl Collector {
+    pub(crate) fn new(from_start: bool) -> Self {
+        Self {
+            inputs_complete: from_start,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn unread_record(&mut self) {
+        self.inputs_complete = false;
+        self.after_completion = false;
+        self.completed = None;
+        self.turn_key = None;
+        self.inputs.clear();
+        self.started_at = None;
+    }
+
     pub(crate) fn record(
         &mut self,
         provider: &str,
@@ -87,11 +106,13 @@ impl Collector {
             }
             _ => None,
         };
-        if started || (input.is_some() && self.completed.is_some()) {
+        if started || (input.is_some() && self.after_completion) {
             self.inputs.clear();
             self.started_at = timestamp(value);
             self.turn_key = None;
             self.completed = None;
+            self.inputs_complete = true;
+            self.after_completion = false;
         }
         if self.turn_key.is_none() {
             self.turn_key = payload
@@ -121,9 +142,11 @@ impl Collector {
                 self.inputs.push(input);
             } else if self.inputs.len() == 255 {
                 self.inputs.push(InputOrigin::Provider);
+                self.inputs_complete = false;
             }
         }
         if ended(provider, value) {
+            self.after_completion = true;
             // A provider can record both a final message and its turn's
             // completion. They describe one turn with the same inputs.
             let Some(key) = self.turn_key.clone() else {
@@ -135,6 +158,7 @@ impl Collector {
                 started_at: self.started_at.clone(),
                 finished_at: timestamp(value),
                 inputs: self.inputs.clone(),
+                inputs_complete: self.inputs_complete,
                 response: provider_final_response(provider, value)
                     .filter(|text| !text.trim().is_empty())
                     .or_else(|| {
@@ -169,7 +193,7 @@ mod tests {
     use serde_json::json;
 
     fn collect(records: Vec<Value>) -> Option<FinalTurn> {
-        let mut collector = Collector::default();
+        let mut collector = Collector::new(true);
         for (index, value) in records.iter().enumerate() {
             collector.record("claude", value, index as u64, crate::claude_turn);
         }
@@ -182,6 +206,32 @@ mod tests {
 
     fn done(id: &str, text: &str) -> Value {
         json!({"type":"assistant", "uuid":id, "timestamp":"2026-12-21T01:00:05Z", "message":{"content":text,"stop_reason":"end_turn"}})
+    }
+
+    #[test]
+    fn a_partial_window_needs_a_turn_boundary_before_its_inputs_are_complete() {
+        let mut collector = Collector::new(false);
+        collector.record(
+            "claude",
+            &input("steered into an earlier turn"),
+            90,
+            crate::claude_turn,
+        );
+        collector.record(
+            "claude",
+            &done("partial", "Partial context"),
+            100,
+            crate::claude_turn,
+        );
+        assert!(!collector.last_finished.as_ref().unwrap().inputs_complete);
+        collector.record("claude", &input("a new turn"), 110, crate::claude_turn);
+        collector.record(
+            "claude",
+            &done("complete", "Complete context"),
+            120,
+            crate::claude_turn,
+        );
+        assert!(collector.finish().unwrap().inputs_complete);
     }
 
     #[test]
