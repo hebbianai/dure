@@ -1135,8 +1135,14 @@ describe("네이티브 플러그인 흉내", () => {
 
 let disposeApp: (() => void) | undefined;
 afterEach(() => {
+  // A terminal's field polls its caret while it is focused, and a poll left
+  // running past the last test fires after the file's document is gone. Leave
+  // the field, as a person would, and say the selection changed: a field the
+  // screen has already re-rendered away lets go of its poll on that.
+  (document.activeElement as HTMLElement | null)?.blur();
   disposeApp?.();
   disposeApp = undefined;
+  document.dispatchEvent(new Event("selectionchange"));
 });
 
 async function launch(): Promise<HTMLElement> {
