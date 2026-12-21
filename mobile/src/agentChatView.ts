@@ -67,7 +67,7 @@ import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
-import { newActionId } from "./launch";
+import { newActionId } from "./actionId";
 import { keepReadingCards } from "./requestCardsScroll";
 import { createRequestPresses } from "./requestPress";
 import { parseSkippedHooks } from "@/lib/agents/chat/skippedHooks";
@@ -90,7 +90,7 @@ export interface AgentChatViewOptions {
   readonly idlePollMs?: number;
   /** The first wait before watching again (`rewatchDelay`). */
   readonly rewatchMs?: number;
-  /** Names each press (`launch.newActionId`). */
+  /** Names each press (`actionId.newActionId`). */
   readonly actionId?: () => string;
 }
 

@@ -11,6 +11,27 @@ use crate::row;
 use crate::statement::{self as sql, ALL, meter};
 use crate::store::TeamStore;
 
+#[tokio::test]
+async fn the_latest_reply_walks_the_existing_conversation_sequence_index() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let steps = store
+        .with(|harbor| sql::LAST_MESSAGE_BY.plan(&harbor.connection))
+        .await
+        .unwrap();
+    assert!(
+        steps.iter().any(|step| step
+            .contains("SEARCH message USING INDEX sqlite_autoindex_message_2 (conversation=?)")),
+        "{steps:?}"
+    );
+    assert!(
+        !steps
+            .iter()
+            .any(|step| step.contains("SCAN") || step.contains("TEMP B-TREE")),
+        "{steps:?}"
+    );
+}
+
 /// Every statement finds its rows by an index and gets them in order from
 /// it. One that read a whole table, or sorted what it read, would cost more
 /// with every message ever sent.
