@@ -34,6 +34,9 @@ export function useStartCurrentBackend(offered: string | undefined) {
 	const starting =
 		usePreviousBackendStore(({ shown }) => shown.startingCurrent) ||
 		state.phase === "starting";
+	const updatingData = usePreviousBackendStore(
+		({ shown }) => shown.updatingData,
+	);
 	const app = state.phase === "idle" ? offered : state.app;
 	const start = async () => {
 		if (!app || starting) return;
@@ -63,6 +66,7 @@ export function useStartCurrentBackend(offered: string | undefined) {
 		/** The release still to start; undefined where none is, or it runs. */
 		app: state.phase === "started" ? undefined : app,
 		starting,
+		updatingData,
 		started: state.phase === "started",
 		/** What the start came to, in place of the failure it followed. */
 		notice,

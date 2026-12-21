@@ -3,6 +3,7 @@ import type { EnglishTranslationDictionary } from "@/lib/settings/englishTransla
 /** Copy shared by multiple product surfaces. */
 export const commonEnglishTranslations = {
 	"common.backend.thisComputer": "This computer",
+	"common.backend.updatingData": "Updating your data…",
 
 	"common.closePane": "Close pane",
 	"common.accountSwitchAfterFirstMessage": "You can switch accounts after the first message starts the conversation.",
