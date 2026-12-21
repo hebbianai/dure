@@ -41,10 +41,8 @@ import { openWorkConversation } from "@/lib/work/openWorkConversation";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
-import { workPreviewOn } from "@/lib/work/workPreview";
 import { readWorkConversationList, readWorkRowName } from "@/lib/work/workRows";
 import { repositoryProject } from "@/lib/work/workSections";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { type DesktopPlatform, detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 import { useStore } from "@/store";
@@ -191,12 +189,10 @@ async function openMenuBarTarget(target: MenuBarTarget): Promise<void> {
 	const sidebar = useWindowSidebarStore.getState();
 	switch (target.kind) {
 		case "conversation":
-			// It brings the window forward and opens the conversation in Work,
-			// or in Channels while Work shows the old screen.
+			// It brings the window forward and opens the conversation in Work.
 			if (target.place) return openWorkConversation(target.place);
 			await bringWindowForward();
-			if (workPreviewOn()) useWorkConversationStore.getState().select(target.key);
-			else if (target.agentId !== undefined) useWorkViewStore.getState().select(target.agentId);
+			useWorkConversationStore.getState().select(target.key);
 			// As a conversation opens: a folded sidebar stays folded.
 			sidebar.setTab("work");
 			return;
