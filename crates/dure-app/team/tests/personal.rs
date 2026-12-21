@@ -54,6 +54,8 @@ fn post(body: &str, id: &str) -> Command {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: client(id),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
@@ -67,6 +69,8 @@ fn naming(named: &PrincipalId, id: &str) -> Command {
         mentions: vec![named.clone()],
         attachments: Vec::new(),
         client_id: client(id),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
@@ -334,6 +338,8 @@ fn an_agent_and_its_person_send_each_other_files_in_their_conversation() {
         mentions: Vec::new(),
         attachments: vec![file],
         client_id: client(id),
+        ask: None,
+        answers: None,
         signed: None,
     };
     let fetch = |seq: u64, file: &AttachmentId| Query::Attachment {

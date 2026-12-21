@@ -21,8 +21,8 @@ Claude Code, Codex, Gemini CLI 등 모든 에이전트와 모든 계정을 한�
 
 <a href="https://docs.dureai.dev/ko/introduction">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../public/images/work-dark.png" />
-    <img src="../public/images/work-light.png" alt="Dure의 작업 화면: 다섯 종류의 에이전트가 한 목록에 있고, 그중 하나와 나눈 대화와 Claude 계정별 한도 사용량 목록이 보입니다" width="960" />
+    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
+    <img src="media/work-light.png" alt="Dure의 작업 화면: 다섯 종류의 에이전트가 한 목록에 있고, 그중 하나와 나눈 대화와 Claude 계정별 한도 사용량 목록이 보입니다" width="960" />
   </picture>
 </a>
 
@@ -108,7 +108,7 @@ Claude Code, Codex, OpenCode, Pi는 설치된 런타임이 지원할 때 구조�
 | macOS · Apple Silicon | [공식 다운로드](https://www.dureai.dev/download/mac/) |
 | Windows | 소스 공개 · 네이티브 데스크톱 검증과 공개 설치 파일은 준비 단계 |
 | Linux · x86_64, arm64 | 공개 베타: AppImage나 Debian 패키지를 [다운로드](https://www.dureai.dev/ko/download/#linux)하면 앱에서 업데이트됩니다. [Linux에 설치](https://docs.dureai.dev/ko/install#linux에-설치) · [제한](https://docs.dureai.dev/ko/install#linux-베타의-제한) |
-| iOS | 소스 공개 · 기기 검증과 공식 배포는 준비 단계 |
+| iOS | [App Store](https://apps.apple.com/app/id6813029287) (iPhone · macOS 앱과 페어링해 사용) |
 | Android · ARM64 | [APK 프리뷰 다운로드](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 이상. 에뮬레이터 검증 완료 · 실제 기기 미검증 |
 
 소스 빌드와 검증 범위는 다음 안내를 참고하세요: [플랫폼별 개발 안내](../../CONTRIBUTING.md#platforms).

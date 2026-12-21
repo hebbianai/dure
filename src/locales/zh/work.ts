@@ -39,6 +39,8 @@ export const work: Record<string, string> = {
 	"work.backgroundWork.readOnly": "只读。需要查看和引导的并行工作，请让代理用 dure run 启动。",
 	"work.preview.on": "已开启新的工作界面。",
 	"work.preview.off": "已关闭新的工作界面。",
+	"work.conversations.search": "搜索代理",
+	"work.conversations.noMatches": "没有匹配的代理",
 	"work.conversations.showAll": "全部显示 · {count}",
 	"work.conversations.yours": "你：{text}",
 	"work.conversations.files": "有文件",

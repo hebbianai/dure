@@ -21,8 +21,8 @@ Lancez-en autant que vous voulez. Ils viennent à vous, sur votre Mac et sur vot
 
 <a href="https://docs.dureai.dev/en/introduction">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../public/images/work-dark.png" />
-    <img src="../public/images/work-light.png" alt="L'écran Travail de Dure : des agents de cinq sortes dans une même liste, une conversation avec l'un d'eux et la liste des comptes Claude avec la part utilisée de chaque limite" width="960" />
+    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
+    <img src="media/work-light.png" alt="L'écran Travail de Dure : des agents de cinq sortes dans une même liste, une conversation avec l'un d'eux et la liste des comptes Claude avec la part utilisée de chaque limite" width="960" />
   </picture>
 </a>
 
@@ -108,7 +108,7 @@ Claude Code, Codex, OpenCode et Pi disposent d'intégrations de chat structuré 
 | macOS · Apple Silicon | [Téléchargement officiel](https://www.dureai.dev/download/mac/) |
 | Windows | Code disponible ; validation native de bureau et installateur public en attente. |
 | Linux · x86_64, arm64 | Bêta publique : [téléchargez](https://www.dureai.dev/download/#linux) le paquet AppImage ou Debian, mis à jour depuis l’application. [Installer sous Linux](https://docs.dureai.dev/en/install#install-on-linux) · [limites](https://docs.dureai.dev/en/install#linux-beta-limits) |
-| iOS | Code disponible ; validation sur appareil et distribution officielle en attente. |
+| iOS | [App Store](https://apps.apple.com/app/id6813029287) (iPhone ; se jumelle avec l’app macOS). |
 | Android · ARM64 | [Télécharger l’APK en préversion](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 ou version ultérieure. Testé sur émulateur ; validation sur appareil physique en attente. |
 
 Pour compiler les sources et consulter la couverture de vérification, voir le [guide de développement par plateforme](../../CONTRIBUTING.md#platforms).

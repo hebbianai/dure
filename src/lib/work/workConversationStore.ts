@@ -27,15 +27,20 @@ interface WorkConversationSelection {
 	opening: WorkOpening | null;
 	/** Everything shows, not only what waits and a few more. */
 	all: boolean;
+	/** What the person searches the list for; null while search is closed. */
+	query: string | null;
 	select(key: string): void;
 	open(place: WorkConversationPlace): void;
 	showAll(): void;
+	/** Searches for `query`; null closes search. */
+	search(query: string | null): void;
 }
 
 export const useWorkConversationStore = create<WorkConversationSelection>()((set, get) => ({
 	selected: null,
 	opening: null,
 	all: false,
+	query: null,
 	select: (selected) => set({ selected, opening: null }),
 	open: ({ organization, conversation }) => {
 		const opening = { organization, conversation, fresh: true };
@@ -45,4 +50,5 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 		}, OPENING_FRESH_MS);
 	},
 	showAll: () => set({ all: true }),
+	search: (query) => set({ query }),
 }));
