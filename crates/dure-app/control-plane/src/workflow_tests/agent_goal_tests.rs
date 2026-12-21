@@ -1264,6 +1264,85 @@ async fn startup_readiness_does_not_fail_or_admit_a_goal_before_its_runtime_is_r
     assert_eq!(commands.calls.lock().unwrap()["goal-a"].len(), 2);
 }
 
+/// A provider that exits on every start never takes the goal's next turn,
+/// and only the preparation of that turn read the stop its conversation
+/// recorded, so the goal asked for a relaunch for as long as it stayed active
+/// (#3306). Without a provider it reads the stop itself: here the end row of a
+/// conversation whose new runtimes stopped starting.
+#[tokio::test]
+async fn a_goal_without_a_provider_stops_on_its_conversations_stop_and_asks_for_no_relaunch() {
+    let (_root, state, commands) = goal_fixture(None, false).await;
+    let id = AgentIdV1::new("goal-a").unwrap();
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .agent_conversation_runtimes
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    put(&state, "goal-a", 0, "active").await;
+    let sequence = commands
+        .service
+        .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+        .await
+        .unwrap()
+        .committed_through_sequence
+        + 1;
+    commands
+        .service
+        .commit_provider_event(&AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            event: AgentProviderEventIdentityV1 {
+                runtime: binding.runtime.clone(),
+                sequence,
+            },
+            source_fingerprint: "starts-failed".into(),
+            recorded_at_ms: now_ms().unwrap(),
+            mutations: vec![AgentTimelineMutationV1::Append {
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new("starts-failed").unwrap(),
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    created_at_ms: now_ms().unwrap(),
+                    body: AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::SessionExited,
+                        detail: Some(json!({ "reason": "runtime_start_failed" }).to_string()),
+                    },
+                },
+            }],
+        })
+        .await
+        .unwrap();
+    let relaunch_asked = async || {
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            state.agent_runtime_recovery_wake.notified(),
+        )
+        .await
+        .is_ok()
+    };
+    // Whatever the setup asked for is answered before the goal's step.
+    relaunch_asked().await;
+
+    let goal = state.store.agent_goal(&id).await.unwrap().unwrap();
+    crate::agent_goal::advance(&state, &goal).await.unwrap();
+
+    let stopped = state.store.agent_goal(&id).await.unwrap().unwrap();
+    assert_eq!(stopped.status, AgentGoalStatusV1::Failed);
+    assert_eq!(stopped.detail.as_deref(), Some("session_exited"));
+    assert_eq!(stopped.revision, goal.revision + 1);
+    assert!(
+        !relaunch_asked().await,
+        "a goal its conversation stopped asked for a relaunch"
+    );
+    assert!(commands.calls.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn goal_changes_invalidate_the_existing_conversation_without_a_new_timeline_row() {
     use crate::agent_conversation::AgentConversationNotificationKindV1;

@@ -4353,6 +4353,9 @@ async fn dispatch_authorized(
                 .iter()
                 .any(|capability| {
                     capability == agent_start::CAPABILITY
+                        || (capability == "agent_spawn.cloud_antigravity.v1"
+                            && request.body["providerId"] == "antigravity"
+                            && request.body["worktree"]["kind"] == "cloud")
                         || (capability == "agent_spawn.cloud_claude.v1"
                             && request.body["providerId"] == "claude"
                             && request.body["worktree"]["kind"] == "cloud")

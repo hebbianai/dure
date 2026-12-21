@@ -26,9 +26,12 @@
 //!
 //! Listing also exposes every rehost that ran to its receipt and is still
 //! journaled, so a supervisor can publish one whose client ended before it
-//! told the store (#2958).
+//! told the store, and every edge a completed rehost made, so it can tell a
+//! session's predecessors from the sessions it was not rehosted from (#2958).
 
 use super::*;
+use std::collections::BTreeMap;
+
 use hmux_runtime_contract::{
     ManagedCreateReconcileRequest, ManagedRehostReconcileRequest, ProviderConversationIdentitySeed,
 };
@@ -98,6 +101,80 @@ impl CompletedManagedRehostOperation {
         let since = self.completed_unix_ms.unwrap_or(self.created_unix_ms);
         Duration::from_millis(now_unix_ms.saturating_sub(since))
     }
+}
+
+/// The session one completed managed rehost stopped, and the one it created.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedRehostEdge {
+    pub source_session_id: String,
+    pub source_workspace_id: String,
+    pub target_session_id: String,
+    pub target_workspace_id: String,
+}
+
+/// Every completed managed rehost edge one discovery root knows of: those in
+/// the permanent successor index, which journal GC never outruns, and
+/// completions it has not indexed yet. A read transaction under the shared
+/// admission lock; a missing journal has none.
+pub fn managed_rehost_edges(discovery_root: &Path) -> Result<Vec<ManagedRehostEdge>, String> {
+    let directory = discovery_root.join(".recovery");
+    match fs::symlink_metadata(&directory) {
+        Ok(_) => validate_existing_private_directory(&directory)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("hmux_recovery_journal_invalid: directory is unreadable".into()),
+    }
+    let file = open_private_lock(&directory.join(ADMISSION_LOCK_NAME))?;
+    FileExt::lock_shared(&file)
+        .map_err(|_| "hmux_recovery_journal_failed: read admission lock failed".to_string())?;
+    let _admission = RecoveryLock { file };
+    let mut edges = BTreeMap::new();
+    for resolution in super::managed_rehost_successor_index::edges(&directory)? {
+        let (source, target) = (
+            resolution.source_generation(),
+            resolution.current_generation(),
+        );
+        let edge = ManagedRehostEdge {
+            source_session_id: source.session_id().to_owned(),
+            source_workspace_id: source.workspace_id().to_owned(),
+            target_session_id: target.session_id().to_owned(),
+            target_workspace_id: target.workspace_id().to_owned(),
+        };
+        let key = (
+            edge.source_workspace_id.clone(),
+            edge.source_session_id.clone(),
+        );
+        edges.insert(key, edge);
+    }
+    for entry in scan_journal(&directory, true)? {
+        let Some(record) = entry.record else { continue };
+        if record.action != MANAGED_REHOST_RECOVERY_ACTION {
+            continue;
+        }
+        let RecoveryRecordState::Completed {
+            target_session_id,
+            target_workspace_id,
+            outcome,
+            ..
+        } = record.state
+        else {
+            continue;
+        };
+        if outcome != "rehosted" {
+            continue;
+        }
+        let key = (
+            record.source_workspace_id.clone(),
+            record.source_session_id.clone(),
+        );
+        edges.entry(key).or_insert(ManagedRehostEdge {
+            source_session_id: record.source_session_id,
+            source_workspace_id: record.source_workspace_id,
+            target_session_id,
+            target_workspace_id,
+        });
+    }
+    Ok(edges.into_values().collect())
 }
 
 /// Every journaled managed rehost in one discovery root, each list oldest

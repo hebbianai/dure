@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UsageRecentReport } from "@/lib/ipc";
-import { claudeLogin } from "@/test/claudeLoginUsageFixture";
+import { servedLogin, withCodexLogins } from "@/test/loginUsageFixture";
 
 const {
 	addPanel,
@@ -267,7 +267,7 @@ describe("AccountsPage", () => {
 			activeAccounts: { codex: "acc-hebbian98" },
 		});
 		useRecentUsageMock.mockReturnValue({
-			u5: {
+			u5: withCodexLogins({
 				claude: emptyUsage(),
 				codex: emptyUsage(),
 				codexAccounts: [],
@@ -305,7 +305,7 @@ describe("AccountsPage", () => {
 						],
 					},
 				],
-			},
+			}),
 			u24: null,
 			collector: null,
 			setCollector: vi.fn(),
@@ -316,7 +316,7 @@ describe("AccountsPage", () => {
 		const scope = within(codexSection as HTMLElement);
 		expect(scope.getByText("7%")).toBeTruthy();
 		expect(scope.getByText("18%")).toBeTruthy();
-		expect(scope.getByText(/3일 후 재설정|resets in 3d/i)).toBeTruthy();
+		expect(scope.getByText(/3일 후 재설정|resets in 3 days/i)).toBeTruthy();
 	});
 
 	it("shows each Antigravity account's groups of models, and no usage line for the person's own login", () => {
@@ -432,7 +432,7 @@ describe("AccountsPage", () => {
 					},
 				],
 				claudeLogins: [
-					claudeLogin("acc-work", {
+					servedLogin("acc-work", {
 						capturedAt: nowSec - 60,
 						weekly: { usedPercent: 31, resetsAt: nowSec + 3 * 86_400 },
 						modelWeekly: [
@@ -490,7 +490,7 @@ describe("AccountsPage", () => {
 					},
 				],
 				claudeLogins: [
-					claudeLogin("acc-idle", {
+					servedLogin("acc-idle", {
 						capturedAt,
 						resetWindows: [
 							{ kind: "weekly", resetAt },

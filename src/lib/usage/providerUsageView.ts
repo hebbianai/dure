@@ -15,12 +15,12 @@ import {
 	loginResetWindows,
 	loginSeparateMeters,
 	providerAccountMeter,
+	withCodexCheck,
 } from "@/lib/usage/accountUsageMeter";
 import { usageProviderName } from "@/lib/usage/accountUsageProfiles";
 import {
 	accountLoginUsage,
 	accountSnapshotForCredential,
-	applyCodexSnapshot,
 	type ResetWindow,
 	shownResetWindows,
 	type UncheckedUsage,
@@ -42,6 +42,7 @@ import {
 	uncheckedUsageNote,
 	usageDurationLabel,
 	usageResetLabel,
+	withInlineReset,
 } from "@/lib/usage/usageLabels";
 import {
 	type CodexMeter,
@@ -106,9 +107,6 @@ export interface UsageViewInput {
 
 const resetIn = (duration: string | null) =>
 	usageResetLabel(usageDurationLabel(duration));
-
-const withInlineReset = (line: string, reset: string | null) =>
-	reset ? `${line} ${t("usage.reset.inlineDotted", { reset })}` : line;
 
 const presentNotices = (notices: readonly (string | null)[]) =>
 	notices.filter((notice): notice is string => notice != null);
@@ -488,7 +486,11 @@ function codexFacts(
 		u5.codexAccountSnapshots,
 		credentialId,
 	);
-	const usage = applyCodexSnapshot(resolved.usage, snapshot);
+	const usage = withCodexCheck(
+		resolved.usage,
+		accountLoginUsage(u5.codexLogins, credentialId),
+		nowSec,
+	);
 	return {
 		scoped: resolved.scoped,
 		observedOnly: Boolean(resolved.observedOnly),
@@ -538,7 +540,7 @@ function codexTip(facts: CodexFacts, working: number): string {
 
 function codexNotices(facts: CodexFacts, nowSec: number): string[] {
 	const { snapshot } = facts;
-	const ago = fmtAgo(snapshot?.capturedAt, nowSec) ?? "—";
+	const ago = usageDurationLabel(fmtAgo(snapshot?.capturedAt, nowSec)) ?? "—";
 	const source = snapshot?.capturedAt
 		? snapshot.error
 			? t("usage.source.appServerFailedKeepLast", { ago })
@@ -664,9 +666,10 @@ const USAGE_SURFACES: Record<UsageRefreshProvider, UsageSurface> = {
 				u5.codexAccountSnapshots,
 				id,
 			);
+			const credits = accountLoginUsage(u5.codexLogins, id)?.credits ?? null;
 			return [
 				codexResetCreditsLabel(snapshot, nowSec),
-				codexCreditsLabel(snapshot, nowSec, reached),
+				codexCreditsLabel(snapshot, credits, nowSec, reached),
 			];
 		},
 	},

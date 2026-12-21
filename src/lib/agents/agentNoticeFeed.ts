@@ -25,6 +25,7 @@ import {
 import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { currentHubAlertRules } from "@/lib/hub/alertRules";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
+import { t } from "@/lib/i18n";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import { resolveDureBackendSshHost } from "@/lib/ipc/dureBackendRoute";
@@ -285,8 +286,14 @@ export async function showBackendNotice(
 			: relayToPhones(profileId, server, agentId, notice, dependencies);
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
+	const count = notice.summaryCount;
+	const body = count === undefined
+		? notice.text
+		: count === 1
+			? t("notifications.agentMessage.summaryOne")
+			: t("notifications.agentMessage.summaryMany", { count });
 	const desktop = await dependencies
-		.notify(agentId, "message", notice.text, {
+		.notify(agentId, "message", body, {
 			eventId: `notify:${notice.id}`,
 			...(server === null ? {} : { server }),
 			...(notice.kept ? { kept: notice.kept } : {}),

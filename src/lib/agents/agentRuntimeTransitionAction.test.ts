@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { agentRuntimeProjectionContext } from "@/test/dureAgentRuntimeFixtures";
 
 const mocks = vi.hoisted(() => ({
+	createClient: vi.fn(),
 	inspect: vi.fn(),
 	inspectTransitionIntent: vi.fn(),
 	transition: vi.fn(),
@@ -14,11 +15,14 @@ vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => {
 	const { inspectChangeOver } = await import("@/test/dureAgentRuntimeFixtures");
 	return {
 		...(await original<object>()),
-		createDureAgentRuntimeClient: () => ({
-			...mocks,
-			inspectExact: mocks.inspect,
-			inspectChange: inspectChangeOver(mocks.inspect),
-		}),
+		createDureAgentRuntimeClient: (options?: { profileId?: string }) => {
+			mocks.createClient(options);
+			return {
+				...mocks,
+				inspectExact: mocks.inspect,
+				inspectChange: inspectChangeOver(mocks.inspect),
+			};
+		},
 	};
 });
 vi.mock("@/lib/ipc/dureBackend", async (original) => ({
@@ -37,6 +41,7 @@ vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", async (original) => ({
 		Object.assign(mocks.prepare, { targetCredentialId: "work" }),
 }));
 
+import { AmbiguousAgentRuntimeTargetError } from "@/lib/agents/agentBackendProfile";
 import { DureAgentRuntimeChangeRefusal } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
@@ -579,5 +584,171 @@ describe("reading a parked change afresh", () => {
 		expect(useStore.getState().agentRuntimeRepair["agent-1"]?.change).toBe(
 			"unknown",
 		);
+	});
+});
+
+describe("transitionAgentRuntime with two hosts sharing an agent ID", () => {
+	const remoteAuthority = testDureBackendRouteAuthority(
+		"ssh-dev",
+		"backend-remote-1",
+		"ssh-dev",
+	);
+	const localProject = {
+		id: "project-local",
+		name: "Local",
+		path: "/repo",
+		kind: "local" as const,
+		isRepo: true,
+	};
+	const remoteProject = {
+		id: "project-remote",
+		name: "Remote",
+		path: "/srv/repo",
+		kind: "ssh" as const,
+		sshHostId: "ssh-dev",
+		isRepo: true,
+	};
+	const localAgent = agentFixture({
+		id: "agent-1",
+		provider: "claude",
+		projectId: localProject.id,
+		sessionId: "sess-local",
+		runtimeBinding: managedBindingFixture({
+			source: "local",
+			hostId: "local",
+			backendProfileId: "local",
+			sessionId: "sess-local",
+		}),
+	});
+	const remoteAgent = agentFixture({
+		id: "agent-1",
+		provider: "claude",
+		projectId: remoteProject.id,
+		sessionId: "sess-remote",
+		runtimeBinding: {
+			schemaVersion: 1,
+			runtime: "hmux_managed_v1",
+			source: "ssh",
+			hostId: "ssh-dev",
+			backendProfileId: "ssh-dev",
+			sessionId: "sess-remote",
+			workspaceId: "ws-remote",
+			createIdempotencyKey: "create-remote-1",
+			commandBridgeNonce: "nonce-remote-1",
+		},
+	});
+
+	beforeEach(() => {
+		useStore.setState({
+			agents: [localAgent, remoteAgent],
+			projects: [localProject, remoteProject],
+		});
+		const remoteStable = {
+			state: "stable" as const,
+			agentId: "agent-1",
+			interactionProfile: "native_cli" as const,
+			executionProfile: { kind: "provider_default" as const },
+			selectionRevision: 2,
+			sessionId: "sess-remote",
+			providerConversationRef: null,
+			launchSelection: {
+				model: "claude-opus-4-6",
+				effort: "high",
+				permissionMode: "default" as const,
+			},
+			backend: { id: "ssh-dev", generation: "backend-remote-1" },
+			backendProfileId: "ssh-dev",
+			routeAuthority: remoteAuthority,
+		};
+		mocks.inspect.mockResolvedValue(remoteStable);
+		mocks.transition.mockResolvedValue({
+			...remoteStable,
+			selectionRevision: 3,
+			launchSelection: {
+				model: "claude-sonnet-4-6",
+				effort: "high",
+				permissionMode: "default" as const,
+			},
+		});
+		mocks.project.mockReturnValue({
+			ownerKey: "remote-owner",
+			routeAuthority: remoteAuthority,
+			selectionRevision: 2,
+			launchSelection: remoteStable.launchSelection,
+		});
+	});
+
+	it("reaches only the remote backend when backendProfileId matches the remote agent", async () => {
+		await transitionAgentRuntime({
+			agentId: "agent-1",
+			backendProfileId: "ssh-dev",
+			expectedRouteAuthority: remoteAuthority,
+			targetInteractionProfile: "preserve",
+			targetLaunchSelectionUpdate: (source) => ({
+				...source,
+				model: "claude-sonnet-4-6",
+			}),
+		});
+
+		expect(mocks.createClient).toHaveBeenCalledWith({ profileId: "ssh-dev" });
+		expect(mocks.createClient).not.toHaveBeenCalledWith({ profileId: "local" });
+		expect(mocks.transition).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentId: "agent-1",
+				routeAuthority: remoteAuthority,
+				targetLaunchSelection: expect.objectContaining({
+					model: "claude-sonnet-4-6",
+				}),
+			}),
+		);
+		expect(mocks.project).toHaveBeenCalledWith(
+			"agent-1",
+			expect.objectContaining({ backendProfileId: "ssh-dev" }),
+			"ssh-dev",
+		);
+	});
+
+	it("declines an ambiguous bare ID without inspecting or mutating either host", async () => {
+		await expect(
+			transitionAgentRuntime({
+				agentId: "agent-1",
+				targetInteractionProfile: "preserve",
+				targetLaunchSelectionUpdate: (source) => ({
+					...source,
+					model: "claude-sonnet-4-6",
+				}),
+			}),
+		).rejects.toThrow(AmbiguousAgentRuntimeTargetError);
+
+		expect(mocks.inspect).not.toHaveBeenCalled();
+		expect(mocks.transition).not.toHaveBeenCalled();
+		expect(mocks.project).not.toHaveBeenCalled();
+	});
+
+	it("declines when two records share both agent ID and backend profile", async () => {
+		useStore.setState({
+			agents: [
+				localAgent,
+				remoteAgent,
+				{ ...remoteAgent, sessionId: "sess-remote-2" },
+			],
+			projects: [localProject, remoteProject],
+		});
+
+		await expect(
+			transitionAgentRuntime({
+				agentId: "agent-1",
+				backendProfileId: "ssh-dev",
+				targetInteractionProfile: "preserve",
+				targetLaunchSelectionUpdate: (source) => ({
+					...source,
+					model: "claude-sonnet-4-6",
+				}),
+			}),
+		).rejects.toThrow(AmbiguousAgentRuntimeTargetError);
+
+		expect(mocks.inspect).not.toHaveBeenCalled();
+		expect(mocks.transition).not.toHaveBeenCalled();
+		expect(mocks.project).not.toHaveBeenCalled();
 	});
 });

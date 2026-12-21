@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { RUN_HELP, RUN_MESSAGE_OPTIONS } from "./lib/agent-run-help.mjs";
-import { validCloudEnvironment } from "./lib/contracts/agent-spawn-worktree.mjs";
 import { readRunPromptFile } from "./lib/run-prompt.mjs";
 // dure — Dure 에이전트를 외부(터미널/스크립트)에서 제어하는 CLI.
 // Legacy agent control commands may read the app's ~/.dure/agents.json
@@ -1936,16 +1935,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   }
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
   if (opts.cloud) {
-    if (!["codex", "claude"].includes(providerId)) fail("--cloud supports Codex and Claude. Use --provider codex or --provider claude.", 2);
-    if (providerId === "claude" && opts.environmentId !== undefined) fail("--env selects a Codex Cloud environment. Omit it for Claude.", 2);
-    if (opts.environmentId !== undefined && !validCloudEnvironment(providerId, opts.environmentId)) {
-      fail("Pass the complete published environment ID to --env or omit it for Default.", 2);
-    }
-    if (opts.worktreeSpecified || opts.setupCommand !== undefined || opts.runtime === "terminal" ||
-        opts.sendDelivery !== undefined || opts.permissionOverride !== undefined || opts.skipPermissions ||
-        opts.model !== undefined || opts.effort !== undefined) {
-      fail("Cloud agents use chat. Remove worktree, setup, permission, model, effort, terminal and inbox options.", 2);
-    }
+    const { cloudRunProblem } = await import("./lib/agent-start-query.mjs");
+    const problem = cloudRunProblem(providerId, opts);
+    if (problem) fail(problem, 2);
   }
   const leadRun =
     opts.lead === true || opts.mergePolicy !== undefined
@@ -3966,8 +3958,6 @@ async function main() {
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
         return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender, notAgent: opts.notAgent });
       },
-      sendDelivery: async (agent, backend) => (await import("./lib/send-delivery.mjs"))
-        .sendTargetDelivery({ target: agent, backend }),
       fail,
     });
   }

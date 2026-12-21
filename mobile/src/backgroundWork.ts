@@ -7,7 +7,7 @@ import {
   backgroundWorkTally,
   formatBackgroundWorkElapsed,
 } from "@/lib/agents/backgroundWorkRows";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { relativeTime } from "./relativeTime";
 
 /**
@@ -146,7 +146,7 @@ function row(item: BackgroundWorkItem, times: BackgroundWorkTimes, nowMs: number
     when:
       atUnixMs === undefined
         ? t("chat.backgroundWork.runningFor", {
-            elapsed: formatBackgroundWorkElapsed(nowMs - item.started_unix_ms),
+            elapsed: formatBackgroundWorkElapsed(nowMs - item.started_unix_ms, currentLanguage()),
           })
         : t(WHEN_COPY[status], { age: relativeTime(atUnixMs, nowMs) }),
   };

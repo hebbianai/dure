@@ -6,7 +6,7 @@ import {
 	formatBackgroundWorkElapsed,
 } from "@/lib/agents/backgroundWorkRows";
 import type { ProviderConversationSubagent } from "@/lib/agents/providerConversationDiscovery";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import type {
 	BackgroundWorkItem,
 	BackgroundWorkKind,
@@ -121,7 +121,7 @@ export function backgroundWorkRows(
 			label: item.label || t(KIND_COPY[item.kind]),
 			progress: steps ? Math.min(1, steps.done / steps.total) : null,
 			steps: steps ? `${steps.done}/${steps.total}` : null,
-			elapsed: formatBackgroundWorkElapsed(nowMs - item.startedUnixMs),
+			elapsed: formatBackgroundWorkElapsed(nowMs - item.startedUnixMs, currentLang()),
 			tokens: item.tokens == null ? null : formatTokens(item.tokens),
 		};
 	});
@@ -172,7 +172,7 @@ function sessionWorkRow(
 		when:
 			atUnixMs === undefined
 				? t("work.backgroundWork.runningFor", {
-						elapsed: formatBackgroundWorkElapsed(nowMs - item.startedUnixMs),
+						elapsed: formatBackgroundWorkElapsed(nowMs - item.startedUnixMs, currentLang()),
 					})
 				: t(WHEN_COPY[status], { age: formatRelativeAge(atUnixMs, nowMs) }),
 	};

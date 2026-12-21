@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { reportManagedHook } from "./managed-hook-report.mjs";
+import { reportManagedHook, stopFailureLimit } from "./managed-hook-report.mjs";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
 const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
@@ -57,6 +57,7 @@ export function normalizeOpenClaudeReport(input, environment, directory) {
   let activity = "waiting";
   let attention = "none";
   let completionId;
+  let turnFailure;
   switch (input.hook_event_name) {
     case "SessionStart":
       // Compaction starts a new session record inside a running turn.
@@ -82,7 +83,10 @@ export function normalizeOpenClaudeReport(input, environment, directory) {
       if (subagent) return;
       const turn = readTurn(record);
       if (turn) writeTurn(record, { ...turn, open: false });
-      if (input.hook_event_name === "StopFailure") attention = "error";
+      if (input.hook_event_name === "StopFailure") {
+        attention = "error";
+        turnFailure = stopFailureLimit(input.error);
+      }
       // A replayed Stop keeps its turn's id, so the Host counts it once.
       else completionId = turn?.id ?? "";
       break;
@@ -100,6 +104,7 @@ export function normalizeOpenClaudeReport(input, environment, directory) {
       request_id: randomUUID(), identity_only: false, activity, attention, turn_completed: completed,
       ...(activity === "working" ? { working_ttl_ms: "86400000" } : {}),
       ...(completionId ? { turn_completion_id: completionId } : {}),
+      ...(turnFailure ? { turn_failure: turnFailure } : {}),
     },
   };
 }
