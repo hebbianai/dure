@@ -516,3 +516,53 @@ fn migration_backups_summary_counts_only_this_stores_backups() {
         }
     );
 }
+
+#[tokio::test]
+async fn needs_schema_upgrade_reports_older_stores_even_during_wal_write_transaction() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(STORE);
+
+    // Missing and empty files need no upgrade.
+    assert!(!SqliteDomainStore::needs_schema_upgrade(&path).await);
+    std::fs::write(&path, b"").unwrap();
+    assert!(!SqliteDomainStore::needs_schema_upgrade(&path).await);
+    std::fs::remove_file(&path).unwrap();
+
+    // An older v89 store reports an upgrade is needed, even while a migration
+    // holds a WAL BEGIN IMMEDIATE write transaction.
+    seed_v89_store(&path, 10).await;
+    assert!(SqliteDomainStore::needs_schema_upgrade(&path).await);
+
+    let mut writer = SqliteConnection::connect_with(&writable_connect_options(&path))
+        .await
+        .unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut writer)
+        .await
+        .unwrap();
+    assert!(
+        SqliteDomainStore::needs_schema_upgrade(&path).await,
+        "read-only probe must observe older committed schema while a WAL migration transaction is active"
+    );
+    sqlx::query("ROLLBACK").execute(&mut writer).await.unwrap();
+    writer.close().await.unwrap();
+
+    // Once upgraded to the current schema, needs_schema_upgrade returns false.
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert!(!SqliteDomainStore::needs_schema_upgrade(&path).await);
+    store.close().await;
+
+    // A schema newer than this host is not reported as needing an upgrade.
+    let mut connection = SqliteConnection::connect_with(&writable_connect_options(&path))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE store_metadata SET schema_version = ?1, min_reader_version = ?1, min_writer_version = ?1 WHERE singleton = 1",
+    )
+    .bind(CURRENT_STORE_SCHEMA_VERSION + 1)
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    connection.close().await.unwrap();
+    assert!(!SqliteDomainStore::needs_schema_upgrade(&path).await);
+}

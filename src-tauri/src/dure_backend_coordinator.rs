@@ -19,6 +19,11 @@ use crate::dure_cli_install::{BackendReconcileError, ReconciledBackendAuthority}
 const STABLE_RESET_AFTER: Duration = Duration::from_secs(30);
 const RECOVERY_JOIN_TIMEOUT: Duration = Duration::from_secs(45);
 const RETRY_DELAYS: [u64; 6] = [1, 2, 4, 8, 16, 30];
+/// After this much time starting or recovering while the local store schema
+/// is still older than the current version, windows show "Updating your data"
+/// instead of a generic connecting or starting indicator (#3171).
+const UPDATING_DATA_AFTER: Duration = Duration::from_secs(5);
+const UPDATING_DATA_POLL: Duration = Duration::from_secs(1);
 /// When the releases nothing uses are cleaned up after the app's start, each
 /// counted from the one before. The panes come back first, and a backend an
 /// update replaced has ended by then. On a Mac the first cleanup sets releases
@@ -595,6 +600,75 @@ where
     }
 }
 
+#[derive(Clone, Copy)]
+struct UpgradeWatchTiming {
+    after: Duration,
+    poll: Duration,
+}
+
+impl Default for UpgradeWatchTiming {
+    fn default() -> Self {
+        Self {
+            after: UPDATING_DATA_AFTER,
+            poll: UPDATING_DATA_POLL,
+        }
+    }
+}
+
+/// Aborts the background store-upgrade watcher once startup or recovery ends.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn local_store_needs_upgrade() -> bool {
+    let Ok((app_root, _)) = crate::app_home::app_root_resolution() else {
+        return false;
+    };
+    dure_app_sqlite::SqliteDomainStore::needs_schema_upgrade(
+        app_root.join("backend").join("application-state.sqlite3"),
+    )
+    .await
+}
+
+/// Watches the local store while startup or recovery is in progress. Once the
+/// operation has lasted past `timing.after` and the store still has an older
+/// schema version, sets `shown.updating_data` through the coordinator's single
+/// state lock and keeps it across readiness retries until the store finishes
+/// upgrading or the backend becomes ready.
+fn watch_store_upgrade<Probe, ProbeFut>(
+    handle: &ManagedBackendCoordinatorHandle,
+    timing: UpgradeWatchTiming,
+    mut needs_upgrade: Probe,
+) -> AbortOnDrop
+where
+    Probe: FnMut() -> ProbeFut + Send + 'static,
+    ProbeFut: std::future::Future<Output = bool> + Send,
+{
+    let handle = handle.clone();
+    AbortOnDrop(tokio::spawn(async move {
+        tokio::time::sleep(timing.after).await;
+        loop {
+            let upgrading = needs_upgrade().await;
+            let keep_watching = handle.update(|tracked| {
+                if matches!(tracked.phase, Phase::Ready(..)) {
+                    return false;
+                }
+                tracked.shown.updating_data =
+                    upgrading && !tracked.shown.older_backend_blocks_startup();
+                true
+            });
+            if !keep_watching {
+                break;
+            }
+            tokio::time::sleep(timing.poll).await;
+        }
+    }))
+}
+
 async fn prepare_and_publish_startup<F, Fut, After, AfterFut>(
     handle: &ManagedBackendCoordinatorHandle,
     failures: &mut u32,
@@ -607,7 +681,38 @@ async fn prepare_and_publish_startup<F, Fut, After, AfterFut>(
     After: FnMut(u64) -> AfterFut,
     AfterFut: std::future::Future<Output = ()>,
 {
-    let startup = reconcile_until(handle, None, failures, attempt, after_failure).await;
+    prepare_and_publish_startup_with_upgrade_watch(
+        handle,
+        failures,
+        attempt,
+        after_failure,
+        on_ready,
+        UpgradeWatchTiming::default(),
+        local_store_needs_upgrade,
+    )
+    .await;
+}
+
+async fn prepare_and_publish_startup_with_upgrade_watch<F, Fut, After, AfterFut, Probe, ProbeFut>(
+    handle: &ManagedBackendCoordinatorHandle,
+    failures: &mut u32,
+    attempt: F,
+    after_failure: After,
+    on_ready: impl FnOnce(),
+    timing: UpgradeWatchTiming,
+    needs_upgrade: Probe,
+) where
+    F: FnMut(Option<BackendProfile>) -> Fut,
+    Fut: std::future::Future<Output = Result<ReconciledBackendAuthority, BackendReconcileError>>,
+    After: FnMut(u64) -> AfterFut,
+    AfterFut: std::future::Future<Output = ()>,
+    Probe: FnMut() -> ProbeFut + Send + 'static,
+    ProbeFut: std::future::Future<Output = bool> + Send,
+{
+    let startup = {
+        let _watching = watch_store_upgrade(handle, timing, needs_upgrade);
+        reconcile_until(handle, None, failures, attempt, after_failure).await
+    };
     // CLI preparation (including automatic downgrade protection) completed.
     // Publish app descriptors/hooks only now, once, off the UI setup thread.
     on_ready();
@@ -649,7 +754,7 @@ async fn serve<F, Fut, After, AfterFut>(
     authority: BackendProfile,
     start_current: Option<oneshot::Sender<Result<(), String>>>,
     failures: &mut u32,
-    mut attempt: F,
+    attempt: F,
     after_failure: After,
 ) -> ReconciledBackendAuthority
 where
@@ -658,6 +763,39 @@ where
     After: FnMut(u64) -> AfterFut,
     AfterFut: std::future::Future<Output = ()>,
 {
+    serve_with_upgrade_watch(
+        handle,
+        authority,
+        start_current,
+        failures,
+        attempt,
+        after_failure,
+        UpgradeWatchTiming::default(),
+        local_store_needs_upgrade,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_with_upgrade_watch<F, Fut, After, AfterFut, Probe, ProbeFut>(
+    handle: &ManagedBackendCoordinatorHandle,
+    authority: BackendProfile,
+    start_current: Option<oneshot::Sender<Result<(), String>>>,
+    failures: &mut u32,
+    mut attempt: F,
+    after_failure: After,
+    timing: UpgradeWatchTiming,
+    needs_upgrade: Probe,
+) -> ReconciledBackendAuthority
+where
+    F: FnMut(Option<BackendProfile>) -> Fut,
+    Fut: std::future::Future<Output = Result<ReconciledBackendAuthority, BackendReconcileError>>,
+    After: FnMut(u64) -> AfterFut,
+    AfterFut: std::future::Future<Output = ()>,
+    Probe: FnMut() -> ProbeFut + Send + 'static,
+    ProbeFut: std::future::Future<Output = bool> + Send,
+{
+    let _watching = watch_store_upgrade(handle, timing, needs_upgrade);
     if let Some(done) = start_current {
         handle.update(Tracked::begin_attempt);
         let started = attempt(None).await;
@@ -1005,5 +1143,285 @@ mod tests {
                 .await
                 .expect("a usable backend was not told");
         }
+    }
+
+    #[tokio::test]
+    async fn fast_startup_does_not_announce_updating_data() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (handle, _requests) = coordinator_channel(Phase::Starting);
+        let probes = Arc::new(AtomicUsize::new(0));
+        let (tell, mut told) = mpsc::unbounded_channel();
+        handle.tell_each_change(move |shown| {
+            let _ = tell.send(shown.updating_data);
+        });
+        let probe_count = probes.clone();
+        let mut failures = 0;
+        prepare_and_publish_startup_with_upgrade_watch(
+            &handle,
+            &mut failures,
+            |_| async {
+                Ok(ReconciledBackendAuthority {
+                    managed_authority: None,
+                })
+            },
+            |_| async {},
+            || {},
+            UpgradeWatchTiming {
+                after: Duration::from_secs(5),
+                poll: Duration::from_millis(20),
+            },
+            move || {
+                probe_count.fetch_add(1, Ordering::SeqCst);
+                async { true }
+            },
+        )
+        .await;
+        assert!(!handle.tracked().shown.updating_data);
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert!(told.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn slow_store_upgrade_sets_updating_data_retains_it_across_retries_and_clears_on_ready() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (handle, _requests) = coordinator_channel(Phase::Starting);
+        let upgrading = Arc::new(AtomicBool::new(true));
+        let (tell, mut told) = mpsc::unbounded_channel();
+        handle.tell_each_change(move |shown| {
+            let _ = tell.send(shown.updating_data);
+        });
+
+        let (attempt1_gate_tx, attempt1_gate_rx) = oneshot::channel::<()>();
+        let (attempt2_started_tx, attempt2_started_rx) = oneshot::channel::<()>();
+        let (attempt2_gate_tx, attempt2_gate_rx) = oneshot::channel::<()>();
+
+        let worker_handle = handle.clone();
+        let worker_upgrading = upgrading.clone();
+        let worker = tokio::spawn(async move {
+            let mut attempt1_gate_rx = Some(attempt1_gate_rx);
+            let mut attempt2_started_tx = Some(attempt2_started_tx);
+            let mut attempt2_gate_rx = Some(attempt2_gate_rx);
+            let mut failures = 0;
+            let look_handle = worker_handle.clone();
+            prepare_and_publish_startup_with_upgrade_watch(
+                &worker_handle,
+                &mut failures,
+                |_| {
+                    let first = attempt1_gate_rx.take();
+                    let second_started = if first.is_none() {
+                        attempt2_started_tx.take()
+                    } else {
+                        None
+                    };
+                    let second_gate = if first.is_none() {
+                        attempt2_gate_rx.take()
+                    } else {
+                        None
+                    };
+                    async move {
+                        if let Some(gate) = first {
+                            gate.await.unwrap();
+                            return Err(BackendReconcileError {
+                                code: "backend_reconcile_failed",
+                                message: "timed out waiting for backend readiness".into(),
+                            });
+                        }
+                        if let Some(started) = second_started {
+                            let _ = started.send(());
+                        }
+                        if let Some(gate) = second_gate {
+                            gate.await.unwrap();
+                        }
+                        Ok(ReconciledBackendAuthority {
+                            managed_authority: None,
+                        })
+                    }
+                },
+                |attempt| {
+                    let look_handle = look_handle.clone();
+                    async move {
+                        // Simulates CLI's `dure backend previous` after the 15s readiness timeout.
+                        look_handle.look(Some(attempt), || Ok(None)).await;
+                        // Skip the retry backoff sleep in the test once we observed the failure.
+                        look_handle.0.retry.notify_one();
+                    }
+                },
+                || {},
+                UpgradeWatchTiming {
+                    after: Duration::from_millis(25),
+                    poll: Duration::from_millis(15),
+                },
+                move || {
+                    let still_upgrading = worker_upgrading.load(Ordering::SeqCst);
+                    async move { still_upgrading }
+                },
+            )
+            .await;
+        });
+
+        // After the threshold, windows hear updatingData = true.
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), told.recv())
+                .await
+                .expect("watcher should announce updating_data"),
+            Some(true)
+        );
+
+        // Attempt 1 fails (like the CLI's 15-second readiness timeout), runs
+        // after_failure, and retries as Attempt 2. updating_data must stay true
+        // with no flicker across the retry.
+        attempt1_gate_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), attempt2_started_rx)
+            .await
+            .expect("attempt 2 should start after readiness timeout")
+            .unwrap();
+        assert!(handle.tracked().shown.updating_data);
+        assert!(
+            told.try_recv().is_err(),
+            "updating_data must remain steady across readiness retries"
+        );
+
+        // Migration commits and Attempt 2 succeeds -> Ready clears updating_data.
+        upgrading.store(false, Ordering::SeqCst);
+        attempt2_gate_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), worker)
+            .await
+            .expect("startup should complete")
+            .unwrap();
+        assert!(!handle.tracked().shown.updating_data);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), told.recv())
+                .await
+                .expect("ready should clear updating_data"),
+            Some(false)
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_startup_without_schema_upgrade_never_sets_updating_data() {
+        let (handle, _requests) = coordinator_channel(Phase::Starting);
+        let (gate_tx, gate_rx) = oneshot::channel::<()>();
+        let (probed_tx, probed_rx) = oneshot::channel::<()>();
+        let worker_handle = handle.clone();
+        let worker = tokio::spawn(async move {
+            let mut gate_rx = Some(gate_rx);
+            let mut probed_tx = Some(probed_tx);
+            let mut failures = 0;
+            prepare_and_publish_startup_with_upgrade_watch(
+                &worker_handle,
+                &mut failures,
+                |_| {
+                    let gate = gate_rx.take();
+                    async move {
+                        if let Some(gate) = gate {
+                            gate.await.unwrap();
+                        }
+                        Ok(ReconciledBackendAuthority {
+                            managed_authority: None,
+                        })
+                    }
+                },
+                |_| async {},
+                || {},
+                UpgradeWatchTiming {
+                    after: Duration::from_millis(20),
+                    poll: Duration::from_millis(15),
+                },
+                move || {
+                    if let Some(probed) = probed_tx.take() {
+                        let _ = probed.send(());
+                    }
+                    async { false }
+                },
+            )
+            .await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(3), probed_rx)
+            .await
+            .expect("watcher should probe the store after threshold")
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!handle.tracked().shown.updating_data);
+
+        gate_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), worker)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!handle.tracked().shown.updating_data);
+    }
+
+    #[tokio::test]
+    async fn start_current_with_slow_store_upgrade_sets_updating_data_and_clears_on_ready() {
+        let older = local_backend("older-upgrade");
+        let current = local_backend("current-upgrade");
+        let (handle, mut requests) = ManagedBackendCoordinatorHandle::ready_for_test(older);
+        let (tell, mut told) = mpsc::unbounded_channel();
+        handle.tell_each_change(move |shown| {
+            let _ = tell.send((shown.starting_current, shown.updating_data));
+        });
+
+        let asked = handle.clone();
+        let asking = tokio::spawn(async move { asked.start_current().await });
+        let Request {
+            ticket,
+            start_current,
+        } = requests.recv().await.unwrap();
+        assert_eq!(told.recv().await, Some((true, false)));
+
+        let (gate_tx, gate_rx) = oneshot::channel::<()>();
+        let serve_handle = handle.clone();
+        let current_profile = current.clone();
+        let serving = tokio::spawn(async move {
+            let mut gate_rx = Some(gate_rx);
+            let mut failures = 0;
+            serve_with_upgrade_watch(
+                &serve_handle,
+                ticket.authority,
+                start_current,
+                &mut failures,
+                |_| {
+                    let gate = gate_rx.take();
+                    let current_profile = current_profile.clone();
+                    async move {
+                        if let Some(gate) = gate {
+                            gate.await.unwrap();
+                        }
+                        Ok(reconciled(&current_profile))
+                    }
+                },
+                |_| async {},
+                UpgradeWatchTiming {
+                    after: Duration::from_millis(25),
+                    poll: Duration::from_millis(15),
+                },
+                || async { true },
+            )
+            .await
+        });
+
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), told.recv())
+                .await
+                .expect("slow start_current upgrade should set updating_data"),
+            Some((true, true))
+        );
+
+        gate_tx.send(()).unwrap();
+        let served = tokio::time::timeout(Duration::from_secs(3), serving)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(asking.await.unwrap().is_ok());
+        handle.publish(Phase::Ready(served.managed_authority, 1));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), told.recv())
+                .await
+                .expect("ready should clear both flags"),
+            Some((false, false))
+        );
     }
 }
