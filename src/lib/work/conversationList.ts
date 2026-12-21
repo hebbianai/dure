@@ -38,6 +38,8 @@ export interface ListDirect extends TeamRecentConversation {
 	key: string;
 	/** The backend that keeps it. */
 	source: { profile: string };
+	/** Words the person sent that did not go out; the desktop keeps these. */
+	notSent?: boolean;
 }
 
 /** One row: an agent, its conversation with the person, or both. */
