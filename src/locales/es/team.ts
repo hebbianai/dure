@@ -97,6 +97,7 @@ export const team: Record<string, string> = {
 	"team.composer.attach": "Adjuntar archivos",
 	"team.composer.mention": "Mencionar a alguien",
 	"team.composer.mentionsLabel": "Personas y agentes",
+	"team.composer.filesLabel": "Archivos del proyecto",
 	"team.composer.warning.ownerOnly": "{agent} solo acepta menciones de su propietario, así que no recibirá este mensaje.",
 	"team.composer.warning.noMentions": "{agent} no acepta menciones, así que no recibirá este mensaje.",
 	"team.composer.warning.offline": "{agent} no está en ejecución. Recibirá este mensaje si se inicia en las próximas 24 horas.",

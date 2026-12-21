@@ -97,6 +97,7 @@ export const team: Record<string, string> = {
 	"team.composer.attach": "파일 첨부",
 	"team.composer.mention": "멘션하기",
 	"team.composer.mentionsLabel": "사람과 에이전트",
+	"team.composer.filesLabel": "프로젝트 파일",
 	"team.composer.warning.ownerOnly": "{agent} 에이전트는 소유자의 멘션만 받으므로 이 메시지를 받지 못합니다.",
 	"team.composer.warning.noMentions": "{agent} 에이전트는 멘션을 받지 않으므로 이 메시지를 받지 못합니다.",
 	"team.composer.warning.offline": "{agent} 에이전트가 실행 중이 아닙니다. 24시간 안에 시작하면 이 메시지를 받습니다.",
