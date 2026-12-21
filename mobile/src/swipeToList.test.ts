@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { HOLD_MS, HOLD_SLOP } from "./holdDrag";
 import { SWIPE_OPEN_PX, swipeIntent, swipeOpens, swipeOpensList } from "./swipeToList";
 
 /** A touch event of one finger at (`x`, `y`), `at` ms into the gesture. */
@@ -17,6 +18,7 @@ function touch(target: EventTarget, type: string, x: number, y: number, at: numb
 function drag(target: EventTarget, dx: number, dy: number, ms: number, x = 20): void {
 	touch(target, "touchstart", x, 100, 0);
 	touch(target, "touchmove", x + dx / 2, 100 + dy / 2, ms / 2);
+	touch(target, "touchmove", x + dx, 100 + dy, ms);
 	touch(target, "touchend", x + dx, 100 + dy, ms);
 }
 
@@ -31,11 +33,16 @@ function page() {
 }
 
 describe("swipeIntent and swipeOpens", () => {
-	it("waits for a few pixels, then calls only a clearly rightward drag a swipe", () => {
-		expect(swipeIntent(5, 2)).toBe("undecided");
-		expect(swipeIntent(30, 10)).toBe("swipe");
-		expect(swipeIntent(30, 20)).toBe("other");
-		expect(swipeIntent(-30, 0)).toBe("other");
+	it("waits for the hold's slop, then calls only a clearly rightward drag a swipe", () => {
+		expect(swipeIntent(HOLD_SLOP, 2, 50)).toBe("undecided");
+		expect(swipeIntent(30, 10, 50)).toBe("swipe");
+		expect(swipeIntent(30, 20, 50)).toBe("other");
+		expect(swipeIntent(-30, 0, 50)).toBe("other");
+	});
+
+	it("leaves a finger that rested as long as a hold to the hold", () => {
+		expect(swipeIntent(2, 0, HOLD_MS)).toBe("other");
+		expect(swipeIntent(30, 0, HOLD_MS)).toBe("other");
 	});
 
 	it("opens past its distance, or on a flick", () => {
@@ -59,6 +66,26 @@ describe("swipeOpensList", () => {
 		drag(inner, 40, 4, 400);
 		drag(inner, -90, 4, 300, 200);
 		expect(open).not.toHaveBeenCalled();
+	});
+
+	it("leaves a hold that then drags right to the hold, as it moves the terminal's cursor", () => {
+		const { inner, open } = page();
+		touch(inner, "touchstart", 20, 100, 0);
+		touch(inner, "touchmove", 22, 100, HOLD_MS + 50);
+		touch(inner, "touchmove", 120, 100, HOLD_MS + 200);
+		touch(inner, "touchend", 120, 100, HOLD_MS + 200);
+		expect(open).not.toHaveBeenCalled();
+	});
+
+	it("reads how far the finger went from its moves, as a lift may carry no position", () => {
+		const { inner, open } = page();
+		touch(inner, "touchstart", 20, 100, 0);
+		touch(inner, "touchmove", 60, 102, 100);
+		touch(inner, "touchmove", 110, 104, 200);
+		const lift = new Event("touchend", { bubbles: true });
+		Object.defineProperty(lift, "timeStamp", { value: 220 });
+		inner.dispatchEvent(lift);
+		expect(open).toHaveBeenCalledOnce();
 	});
 
 	it("leaves a drag to a field, and to a block that scrolls across and is not at its start", () => {

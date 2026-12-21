@@ -4,6 +4,7 @@ import { createAlertTaps } from "./alertTaps";
 import { alertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation } from "./lastConversation";
 import { projectWork, type WorkSearch } from "./workList";
+import { countListBack } from "./listBack";
 import { swipeOpensList } from "./swipeToList";
 import { preserveHomeScroll } from "./homeScroll";
 import {
@@ -1069,8 +1070,8 @@ export function startApp(root: HTMLElement): () => void {
     return { ...state.hubSessions, [hub.id]: hubListing(hub, probe) };
   }
 
-  const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" ||
-    Boolean(view.querySelector(".workspace__list")?.getClientRects().length)) && !state.computersSheet &&
+  const listBeside = () => Boolean(view.querySelector(".workspace__list")?.getClientRects().length);
+  const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.computersSheet &&
     !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.workSearch && !state.opening &&
     document.visibilityState !== "hidden";
   /**
@@ -1083,6 +1084,8 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     writeState(patch);
+    const open = state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen;
+    if ("returnTo" in open && open.returnTo) for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, listWaiting(open.returnTo, open));
     if (!visible) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
@@ -1498,7 +1501,7 @@ export function startApp(root: HTMLElement): () => void {
       case "agent-chat":
       case "talk": {
         const { returnTo } = state.screen, back = nativeBack.bind(() => setState({ screen: returnTo }));
-        detail.append(swipeOpensList(chatOnly.render(state.screen, back, listWaiting(returnTo)), toList(returnTo) ? back : undefined));
+        detail.append(swipeOpensList(chatOnly.render(state.screen, back, listWaiting(returnTo, state.screen)), swipeToList(returnTo, back)));
         break;
       }
     }
@@ -2039,9 +2042,10 @@ export function startApp(root: HTMLElement): () => void {
     });
   }
 
-  /** Where a conversation's back opens the Work list: it counts the rows that wait elsewhere, and a swipe right opens it. */
+  /** A back to the Work list counts what waits besides `open`; a swipe right opens it unless the list shows beside or a drawer is open. */
   const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
-  const listWaiting = (to: Screen) => (toList(to) ? waitingElsewhere(projectWork(homeListing(), Date.now()).list, conversationOf(state.screen)) : 0);
+  const listWaiting = (to: Screen, open: Screen) => (toList(to) ? waitingElsewhere(projectWork(homeListing(), Date.now()).list, conversationOf(open)) : 0);
+  const swipeToList = (to: Screen, back: () => void) => (toList(to) ? () => { if (!listBeside() && (state.screen.kind !== "terminal" || state.panel === "none")) back(); } : undefined);
 
   /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):
    * a menu over a row of a machine that stopped answering must still find that row, or it would close. */
@@ -4102,7 +4106,7 @@ export function startApp(root: HTMLElement): () => void {
     return swipeOpensList(renderSessionScreen(
       {
         machineLabel: source.label,
-        waiting: listWaiting(returnTo),
+        waiting: listWaiting(returnTo, screenState),
         trail: sessionTrail(session.session_id),
         branch: currentBranch(session.session_id),
         ...(screenState.watchReason === undefined ? {} : { watchReason: screenState.watchReason }),
@@ -4208,7 +4212,7 @@ export function startApp(root: HTMLElement): () => void {
           void loadChanges(screen);
         },
       },
-    ), toList(returnTo) ? back : undefined);
+    ), swipeToList(returnTo, back));
   }
 
   /** Put the reset question away, optionally alongside the answer to it. */
