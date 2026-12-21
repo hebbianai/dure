@@ -344,7 +344,7 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 		expect(screen.queryByText(/phone_hub_not_hosted/)).toBeNull();
 	});
 
-	it("offers nothing while nothing serves the phones, and reads the list once the backend does", async () => {
+	it("says it is getting the connection ready while nothing serves the phones, and reads the list once the backend does", async () => {
 		let publish: (state: HubHostState) => void = () => {};
 		onHubHostState.mockImplementationOnce(async (callback) => {
 			publish = callback;
@@ -359,9 +359,11 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 		expect(screen.queryByText("앱을 받고 페어링하세요.")).toBeNull();
 		expect(screen.queryByText("Dure 백엔드에서 폰 목록을 읽지 못했습니다.")).toBeNull();
 		expect(screen.queryByText(/isn't ready yet/)).toBeNull();
+		expect(screen.getByText("휴대폰 연결을 준비하고 있습니다…")).toBeTruthy();
 		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
 		act(() => publish(backend));
 		expect(await screen.findByText("내 폰")).toBeTruthy();
+		expect(screen.queryByText("휴대폰 연결을 준비하고 있습니다…")).toBeNull();
 	});
 
 	it.each([
@@ -425,11 +427,12 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 
 		expect(
 			await screen.findByText(
-				"이 컴퓨터의 폰 연결이 꺼져 있습니다: 연결을 Dure 백엔드로 옮기는 작업이 끝나지 않았습니다.",
+				"이 컴퓨터에서 휴대폰 연결이 꺼져 있습니다: 연결을 옮기는 작업이 끝나지 않았습니다.",
 			),
 		).toBeTruthy();
 		expect(screen.queryByText("내 폰")).toBeNull();
 		expect(screen.queryByText("앱을 받고 페어링하세요.")).toBeNull();
+		expect(screen.queryByText("휴대폰 연결을 준비하고 있습니다…")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
 		await waitFor(() => expect(hubHostAct).toHaveBeenCalledWith("try_again"));
 	});

@@ -136,12 +136,12 @@ describe("mobilePageBody", () => {
 	const read = { stage: undefined, loaded: true, deviceCount: 0, readFailed: false };
 	const backend: HubHostState = { route: "backend", notice: null };
 
-	it("offers nothing while nothing serves the phones", () => {
+	it("offers nothing but the waiting line while nothing serves the phones", () => {
 		for (const stage of [undefined, "install", "pair"] as const) {
 			for (const readFailed of [false, true]) {
 				expect(
 					mobilePageBody({ ...read, host: WAITING_HOST, stage, readFailed, deviceCount: 2 }),
-				).toBe("loading");
+				).toBe("waiting");
 			}
 		}
 	});

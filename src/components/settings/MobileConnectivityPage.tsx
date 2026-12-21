@@ -23,7 +23,8 @@
  * none (#1246). A failed read shows the failure instead of the wizard. When
  * phones cannot connect at all, one notice stands in for the three states
  * (`PhoneConnectionNotice`). While nothing serves them yet, the page offers
- * nothing. `mobilePageBody` decides which.
+ * nothing and says it is getting the connection ready. `mobilePageBody`
+ * decides which.
  */
 
 import { ArrowRight, TriangleAlert } from "lucide-react";
@@ -391,10 +392,16 @@ export function MobileConnectivityPage({
 				)}
 			</PageTitle>
 			{host.notice && <PhoneConnectionNotice notice={host.notice} />}
-			{body !== "notice" && body !== "readFailed" && body !== "loading" && (error ?? readError) && (
+			{body !== "notice" &&
+				body !== "readFailed" &&
+				body !== "loading" &&
+				body !== "waiting" &&
+				(error ?? readError) && (
 				<ErrorText className="text-sm">{error ?? readError}</ErrorText>
 			)}
-			{body === "notice" || body === "loading" ? null : body === "readFailed" ? (
+			{body === "notice" || body === "loading" ? null : body === "waiting" ? (
+				<p className="text-sm text-muted-foreground">{t("settings.mobile.connection.waiting")}</p>
+			) : body === "readFailed" ? (
 				<MobileNotice
 					sentence={t("settings.mobile.devices.readFailed")}
 					details={readError}
@@ -443,13 +450,13 @@ export function MobileConnectivityPage({
 			    depend on it, also while nothing serves this computer's phones. */}
 			{SERVER_PHONES_SINCE !== undefined &&
 				body !== "pair" &&
-				(body !== "loading" || host.route === "waiting") && (
+				body !== "loading" && (
 				<ServerPhones
 					servers={servers}
 					// A code names this computer's own hub, which has to serve first:
 					// the notice above says how, or it is not ready yet.
 					onPair={
-						body === "notice" || host.route === "waiting" ? undefined : setPairingServer
+						body === "notice" || body === "waiting" ? undefined : setPairingServer
 					}
 					onShowBackend={onShowBackend}
 				/>

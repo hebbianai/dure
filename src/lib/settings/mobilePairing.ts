@@ -179,14 +179,21 @@ export type MobileStage = "install" | "pair";
  * - `loading`: the list has not been read yet, or nothing serves the phones
  *   yet.
  */
-export type MobilePageBody = MobileStage | "devices" | "notice" | "readFailed" | "loading";
+export type MobilePageBody =
+	| MobileStage
+	| "devices"
+	| "notice"
+	| "readFailed"
+	| "loading"
+	| "waiting";
 
 /**
  * The page body for what the host task published and what the device read
  * returned (#1246, design v2 4.6).
  *
- * While nothing serves the phones, nothing is offered: a pairing then could
- * give the backend a second identity. An empty list from a failed read would
+ * While nothing serves the phones (`waiting`), nothing is offered: a pairing
+ * then could give the backend a second identity. The page says it is getting
+ * the connection ready for as long as that lasts; a failure is a notice. An empty list from a failed read would
  * invite pairing a phone that is still paired, so the failure is what the
  * page shows.
  */
@@ -204,7 +211,7 @@ export function mobilePageBody({
 	readFailed: boolean;
 }): MobilePageBody {
 	if (host.notice) return "notice";
-	if (host.route === "waiting") return "loading";
+	if (host.route === "waiting") return "waiting";
 	if (stage === "pair") return "pair";
 	if (!loaded) return "loading";
 	if (stage) return stage;
