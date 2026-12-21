@@ -8,6 +8,8 @@ import {
 	sampleDotField,
 } from "./logoDotField";
 
+const APPEARANCE_MS = 6000;
+
 /** The existing boot/website dot animation, shared by the app's empty views. */
 export function installLogoDotCanvas(
 	canvas: HTMLCanvasElement,
@@ -17,6 +19,8 @@ export function installLogoDotCanvas(
 		paused?: boolean;
 		/** A coarser, stronger field keeps the same mark legible in a small view. */
 		compact?: boolean;
+		/** Empty views play one pulse and retain their last frame. */
+		playOnce?: boolean;
 	} = {},
 ) {
 	const doc = canvas.ownerDocument;
@@ -52,7 +56,10 @@ export function installLogoDotCanvas(
 		const out = createDotFrame(dots.length);
 		let ink = win.getComputedStyle(canvas).color;
 		let ticks = 0;
-		let nextPulseAt = now() + 600;
+		const startedAt = now();
+		let renderedAt = startedAt;
+		let finished = false;
+		let nextPulseAt = startedAt + 600;
 		const paint = (t: number) => {
 			context.clearRect(0, 0, size, size);
 			context.fillStyle = ink;
@@ -72,9 +79,16 @@ export function installLogoDotCanvas(
 			context.globalAlpha = 1;
 		};
 		const tick = (t: number) => {
-			if (disposed || paused || doc.hidden || reduced()) return;
+			if (disposed || paused || doc.hidden || reduced() || finished) return;
+			if (options.playOnce && t - startedAt >= APPEARANCE_MS) {
+				finished = true;
+				return;
+			}
 			if (ticks++ % 30 === 0) ink = win.getComputedStyle(canvas).color;
 			nextPulseAt = advancePulses(pulses, dots, t, nextPulseAt, size);
+			if (options.playOnce && pulses.length > 0)
+				nextPulseAt = Number.POSITIVE_INFINITY;
+			renderedAt = t;
 			paint(t / 1000);
 			frame = win.requestAnimationFrame(tick);
 		};
@@ -83,8 +97,10 @@ export function installLogoDotCanvas(
 			if (disposed) return;
 			ink = win.getComputedStyle(canvas).color;
 			if (reduced()) pulses.length = 0;
-			paint(reduced() ? 0 : now() / 1000);
-			if (!paused && !doc.hidden && !reduced())
+			if (options.playOnce && now() - startedAt >= APPEARANCE_MS)
+				finished = true;
+			paint(reduced() ? 0 : (finished ? renderedAt : now()) / 1000);
+			if (!finished && !paused && !doc.hidden && !reduced())
 				frame = win.requestAnimationFrame(tick);
 		};
 		restart();

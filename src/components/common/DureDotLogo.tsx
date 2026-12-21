@@ -3,7 +3,7 @@ import { EndlessMotion } from "@/components/ui/endless-motion";
 import { cn } from "@/lib/utils";
 import { installLogoDotCanvas } from "@/lib/workspace/boot/logoDotCanvas";
 
-/** The boot logo's existing motion, resting with the rest of the window. */
+/** The boot logo's existing motion, once per appearance, then still. */
 export function DureDotLogo({ className }: { className?: string }) {
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const field = useRef<ReturnType<typeof installLogoDotCanvas> | null>(null);
@@ -13,6 +13,7 @@ export function DureDotLogo({ className }: { className?: string }) {
 		const installed = installLogoDotCanvas(canvas.current, {
 			paused: true,
 			compact: true,
+			playOnce: true,
 		});
 		field.current = installed;
 		return () => {

@@ -6,6 +6,7 @@ import { DOT_FIELD } from "./logoDotField";
 let image: HTMLImageElement | undefined;
 let handle: ReturnType<typeof installLogoDotCanvas> | undefined;
 let nextFrame = 0;
+let clockMs = 1000;
 const frames = new Map<number, FrameRequestCallback>();
 let media: EventTarget & { matches: boolean };
 const paint = {
@@ -23,6 +24,7 @@ beforeEach(() => {
 	image = undefined;
 	frames.clear();
 	nextFrame = 0;
+	clockMs = 1000;
 	vi.clearAllMocks();
 	const coverage = new Uint8ClampedArray(DOT_FIELD.size * DOT_FIELD.size * 4);
 	coverage[(7 * DOT_FIELD.size + 7) * 4 + 3] = 255;
@@ -57,10 +59,14 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-function open(paused = false) {
+function open(paused = false, playOnce = false) {
 	const canvas = document.createElement("canvas");
 	document.body.append(canvas);
-	handle = installLogoDotCanvas(canvas, { now: () => 1000, paused });
+	handle = installLogoDotCanvas(canvas, {
+		now: () => clockMs,
+		paused,
+		playOnce,
+	});
 	image?.dispatchEvent(new Event("load"));
 	return handle;
 }
@@ -95,6 +101,26 @@ describe("the shared dotted-logo renderer", () => {
 		expect(frames.size).toBe(0);
 		media.dispatchEvent(new Event("change"));
 		expect(frames.size).toBe(0);
+	});
+	it("rests after one appearance and only a newly opened view plays it again", () => {
+		const installed = open(false, true);
+		for (clockMs = 1000; clockMs < 20000 && frames.size; clockMs += 16) {
+			const queued = [...frames.values()];
+			frames.clear();
+			for (const callback of queued) callback(clockMs);
+		}
+		expect(paint.clearRect.mock.calls.length).toBeGreaterThan(2);
+		expect(frames.size).toBe(0);
+		const requested = nextFrame;
+		installed.setPaused(true);
+		clockMs += 10000;
+		installed.setPaused(false);
+		document.dispatchEvent(new Event("visibilitychange"));
+		expect(frames.size).toBe(0);
+		expect(nextFrame).toBe(requested);
+		installed.dispose();
+		open(false, true);
+		expect(frames.size).toBe(1);
 	});
 	it("ignores an image that finishes loading after its view is gone", () => {
 		const canvas = document.createElement("canvas");
