@@ -229,8 +229,6 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.more": "更多",
 	"agents.chat.image.copy": "复制图片",
 	"agents.chat.image.saveFailed": "无法保存图片",
-	"agents.chat.file.more": "更多",
-	"agents.chat.file.saveFailed": "无法保存文件",
 	"agents.chat.queuedHint": "当前回合结束后发送",
 	"agents.chat.queuedUntilRunning": "此会话再次运行后发送",
 	"agents.chat.queuedRemove": "删除排队消息",

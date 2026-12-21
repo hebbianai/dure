@@ -15,6 +15,8 @@ export const files: Record<string, string> = {
 		"Les options de cette commande SSH ne peuvent pas être réutilisées de façon sûre pour coller des fichiers. Ouvrez la destination via la connexion SSH de Dure.",
 	"files.transfer.sshTransferUnsupported":
 		"Impossible d’envoyer le fichier au serveur : Dure pour Windows ne peut pas encore le faire dans un terminal qui exécute SSH. Copiez-le autrement, par exemple avec scp.",
+	"files.message.more": "Plus",
+	"files.message.saveFailed": "Impossible d’enregistrer le fichier",
 	"files.reveal.finder": "Afficher dans le Finder",
 	"files.reveal.explorer": "Afficher dans l’Explorateur",
 	"files.reveal.folder": "Afficher dans le dossier",

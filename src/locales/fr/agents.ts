@@ -228,8 +228,6 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.more": "Plus",
 	"agents.chat.image.copy": "Copier l’image",
 	"agents.chat.image.saveFailed": "Impossible d’enregistrer l’image",
-	"agents.chat.file.more": "Plus",
-	"agents.chat.file.saveFailed": "Impossible d’enregistrer le fichier",
 	"agents.chat.queuedHint": "Envoyé à la fin du tour en cours",
 	"agents.chat.queuedUntilRunning": "Envoyé quand cette session tournera de nouveau",
 	"agents.chat.queuedRemove": "Supprimer le message en attente",

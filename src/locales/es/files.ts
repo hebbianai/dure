@@ -15,6 +15,8 @@ export const files: Record<string, string> = {
 		"Las opciones de este comando SSH no se pueden reutilizar de forma segura para pegar archivos. Abre el destino mediante la conexión SSH de Dure.",
 	"files.transfer.sshTransferUnsupported":
 		"No se pudo enviar el archivo al servidor: Dure para Windows todavía no puede hacerlo en un terminal que ejecuta SSH. Cópialo allí de otra forma, por ejemplo con scp.",
+	"files.message.more": "Más",
+	"files.message.saveFailed": "No se pudo guardar el archivo",
 	"files.reveal.finder": "Mostrar en Finder",
 	"files.reveal.explorer": "Mostrar en el Explorador",
 	"files.reveal.folder": "Mostrar en la carpeta",

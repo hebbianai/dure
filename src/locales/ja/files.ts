@@ -15,6 +15,8 @@ export const files: Record<string, string> = {
 		"この SSH コマンドのオプションは、ファイルの貼り付けで安全に再利用できません。Dure の SSH 接続で接続先を開いてください。",
 	"files.transfer.sshTransferUnsupported":
 		"ファイルをサーバーに送信できませんでした。Windows 版 Dure は SSH を実行中のターミナルからはまだファイルを送信できないため、scp など別の方法でサーバーにコピーしてください。",
+	"files.message.more": "その他",
+	"files.message.saveFailed": "ファイルを保存できませんでした",
 	"files.reveal.finder": "Finderで表示",
 	"files.reveal.explorer": "エクスプローラーで表示",
 	"files.reveal.folder": "フォルダーで表示",

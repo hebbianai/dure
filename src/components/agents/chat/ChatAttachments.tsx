@@ -107,7 +107,7 @@ export function MessageFileChip({ file }: { file: MessageFile }) {
 		file
 			.read()
 			.then((dataB64) => saveMessageFile(file.fileName, dataB64))
-			.catch(() => showErrorToast(t("agents.chat.file.saveFailed")));
+			.catch(() => showErrorToast(t("files.message.saveFailed")));
 	};
 	const items = [
 		{ key: "save", label: t("common.save"), run: save },
@@ -131,7 +131,7 @@ export function MessageFileChip({ file }: { file: MessageFile }) {
 								{more.length > 0 && (
 									<DropdownMenu>
 										<DropdownMenuTrigger asChild>
-											<IconButton title={t("agents.chat.file.more")} className="size-4">
+											<IconButton title={t("files.message.more")} className="size-4">
 												<Ellipsis aria-hidden="true" />
 											</IconButton>
 										</DropdownMenuTrigger>
