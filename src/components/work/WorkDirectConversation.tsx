@@ -19,9 +19,10 @@ import { flushSync } from "react-dom";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
+import { useAgentRevealTargets } from "@/components/agents/useNextUp";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
-import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { useFollowConversationInWork } from "@/components/sessions/useFollowConversation";
 import {
 	TeamChannelsProvider,
 	useOptionalTeamChannels,
@@ -39,13 +40,15 @@ import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
+import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
+import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
-import { WorkDetailColumn } from "@/components/work/WorkDetail";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
@@ -71,6 +74,8 @@ import { conversationKey, conversationOf, type TeamListedConversation, type Team
 import { timelineRows } from "@/lib/team/timelineRows";
 import { grantedBetweenTwo, withAppAgents, withBackend, withParties } from "@/lib/work/directConversationView";
 import { useWorkSideStore, type WorkSidePreviewTarget } from "@/lib/work/workSideStore";
+import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
+import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
@@ -86,11 +91,10 @@ export function WorkDirectConversation({
 	/** The conversation asked for is still read. */
 	reading?: boolean;
 }) {
-	const dayStart = useLocalDayTick();
 	const name = useRowName(row);
 	if (!row) return reading ? <WorkConversationWait /> : <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent;
-	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} profile={agent.profile} name={name} dayStart={dayStart} />;
+	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} profile={agent.profile} name={name} />;
 	return <ConversationArea row={row} name={name} />;
 }
 
@@ -101,30 +105,31 @@ function NotWrittenYet({
 	agent,
 	profile,
 	name,
-	dayStart,
 }: {
 	row: WorkRow;
 	agent: Agent;
 	profile: string;
 	name: string;
-	dayStart: number;
 }) {
 	const { runtime } = useNativeAgentResponseState(agent);
 	const fileContext = useWorkAgentFileContext(agent);
 	// Judged from what is known at mount, so a moment without the runtime's
 	// state doesn't swap one box for the other.
 	if (nativeConversationViewAvailability(agent, runtime).offered) {
-		return (
-			<div className="flex min-h-0 min-w-0 flex-1">
-				<AgentWork agentId={agent.id} dayStart={dayStart} />
-			</div>
-		);
+		return <AgentWork row={row} agent={agent} name={name} />;
 	}
 	return (
 		<ConversationArea row={row} name={name}>
 			<WorkWriteFirst profile={profile} agentId={agent.id} name={name} fileContext={fileContext} />
 		</ConversationArea>
 	);
+}
+
+/** Mounted per Agent so a continuation noticed after this row opened moves
+ * the selection along to it. */
+function WorkConversationFollow({ agent }: { agent: Agent }) {
+	useFollowConversationInWork(agent);
+	return null;
 }
 
 /** The conversation's place: its head, the conversation under it (or
@@ -170,7 +175,11 @@ function ConversationArea({
 	);
 	return (
 		<WorkConversationArea openWork={showWork}>
-			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
+			{agent && <WorkConversationFollow key={agent.id} agent={agent} />}
+			<section
+				data-work-agent={agent?.id}
+				className="flex min-h-0 min-w-0 flex-1 flex-col"
+			>
 				<WorkConversationHead
 					row={row}
 					name={name}
@@ -221,10 +230,62 @@ function ConversationArea({
 	);
 }
 
-/** The agent's work as the Work view's detail shows it, on its own. */
-function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number }) {
+/** An agent whose native conversation shows directly in Work before it has
+ * written to the person: its head, its editable session, and the right side
+ * when asked (About or Team). */
+function AgentWork({
+	row,
+	agent,
+	name,
+}: {
+	row: WorkRow;
+	agent: Agent;
+	name: string;
+}) {
+	const side = useWorkSideStore((state) => state.byRow.get(row.key));
+	const openSideTab = useWorkSideStore((state) => state.openTab);
+	const closeSide = useWorkSideStore((state) => state.close);
+	const headRef = useRef<HTMLElement>(null);
+	const agentIds = useMemo(() => [agent.id], [agent.id]);
+	const target = useAgentRevealTargets(agentIds).get(agent.id);
+	const pane = target?.kind === "pane" ? target : undefined;
+	const launchPaneId = useAgentLaunchPaneId(agent.id, pane?.panelId);
+	const paneOwnerId = pane ? `${pane.desktopId}:${pane.panelId}` : undefined;
+	const openLargeWindow = agentSessionWindowTarget(agent)
+		? () => void openAgentSessionWindow(agent.id, name, paneOwnerId)
+		: undefined;
 	return (
-		<WorkDetailColumn column={{ key: agentId, kind: "agent", pinned: false, selected: false }} alone dayStart={dayStart} />
+		<WorkConversationArea>
+			<WorkConversationFollow key={agent.id} agent={agent} />
+			<section
+				data-work-agent={agent.id}
+				className="flex min-h-0 min-w-0 flex-1 flex-col"
+			>
+				<WorkConversationHead
+					row={row}
+					name={name}
+					headRef={headRef}
+					onOpenAbout={() => openSideTab(row.key, "about")}
+					onOpenTeam={() => openSideTab(row.key, "team")}
+				/>
+				<WorkBackgroundWork agent={agent} />
+				<WorkConversation
+					agent={agent}
+					paneId={pane?.panelId}
+					launchPaneId={launchPaneId}
+					onOpenLargeWindow={openLargeWindow}
+				/>
+			</section>
+			{side?.open && (
+				<WorkSide
+					key={row.key}
+					agent={agent}
+					tab={side.tab}
+					onSelectTab={(tab) => openSideTab(row.key, tab)}
+					onClose={() => closeSide(row.key)}
+				/>
+			)}
+		</WorkConversationArea>
 	);
 }
 

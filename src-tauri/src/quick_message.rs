@@ -131,10 +131,12 @@ impl QuickMessage {
     }
 
     /// Whether the box lost the focus only now, to the system taking the
-    /// keyboard for the shortcut ([`GRAB_BLUR`]).
+    /// keyboard for the shortcut ([`GRAB_BLUR`]). Read once: the press that
+    /// reads it has spent it, so the next press shows the box this one hid.
     fn focus_just_taken(&self) -> bool {
+        let blurred = lock(&self.blurred).take();
         cfg!(all(unix, not(target_os = "macos")))
-            && lock(&self.blurred).is_some_and(|at| at.elapsed() < GRAB_BLUR)
+            && blurred.is_some_and(|at| at.elapsed() < GRAB_BLUR)
     }
 
     /// Notes the app in front, as the hidden box is about to come forward
@@ -849,6 +851,20 @@ mod tests {
         // press closes it, and does not show it again.
         assert_eq!(shows(false, false, true), Shown::Focused);
         assert_eq!(pressed(shows(false, false, true), true), Press::Hide);
+    }
+
+    #[test]
+    fn a_press_spends_the_focus_it_found_just_taken() {
+        let state = QuickMessage::default();
+        *lock(&state.blurred) = Some(Instant::now());
+        // Only X11 takes the keyboard for the shortcut.
+        assert_eq!(
+            state.focus_just_taken(),
+            cfg!(all(unix, not(target_os = "macos")))
+        );
+        // A second press right after finds the box the first one hid, and
+        // shows it.
+        assert!(!state.focus_just_taken());
     }
 
     #[test]

@@ -67,6 +67,7 @@ const codeResults = {
   SAMPLER_RESULT: "RUN_SAMPLER_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
+  HMUX_LINUX_RESULT: "RUN_HMUX_CHECKS",
   APP_LINTS_RESULT: "RUN_APP_CHECKS",
   APP_RESULT: "RUN_APP_TESTS",
   DESKTOP_RESULT: "RUN_DESKTOP_CHECKS",
@@ -251,9 +252,16 @@ describe("public CI main pushes", () => {
 
   it("keeps the lookup a step, because a skipped job also skips the jobs below it", () => {
     // Jobs whose condition has no status function wait on every job above them,
-    // so a lookup job skipped on pull requests would skip their checks too.
+    // so a lookup job skipped on pull requests would skip their checks too. It
+    // skips only for a closed pull request, whose run checks nothing (#2866).
     expect(workflow.jobs.plan.needs).toBeUndefined();
-    expect(workflow.jobs.plan.if).toBeUndefined();
+    expect(workflow.jobs.plan.if).toBe("${{ github.event.action != 'closed' }}");
+    const plans = (event_name, action) => evaluateExpression(workflow.jobs.plan.if, { github: { event_name, event: { action } } });
+    for (const action of ["opened", "synchronize", "reopened"]) expect(plans("pull_request", action), action).toBe(true);
+    for (const [event_name, action] of [["merge_group", "checks_requested"], ["push"], ["workflow_dispatch"], ["schedule"]]) {
+      expect(plans(event_name, action), event_name).toBe(true);
+    }
+    expect(plans("pull_request", "closed")).toBe(false);
   });
 
   it("looks up the base for every push and dispatch, never for a pull request or a merge queue entry", () => {
@@ -387,9 +395,9 @@ describe("public CI main pushes", () => {
 });
 
 describe("public CI required result admission", () => {
-  const admitted = (name, outputs, { eventName = "push", cancelled = false } = {}) =>
+  const admitted = (name, outputs, { eventName = "push", action, cancelled = false } = {}) =>
     runInNewContext(workflow.jobs[name].if.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
-      github: { event_name: eventName },
+      github: { event_name: eventName, event: { action } },
       needs: { plan: { outputs } },
       always: () => true,
       cancelled: () => cancelled,
@@ -411,6 +419,69 @@ describe("public CI required result admission", () => {
     }
     for (const eventName of ["push", "workflow_dispatch"]) {
       expect(admitted("public-repository", {}, { eventName, cancelled: true }), eventName).toBe(false);
+    }
+  });
+
+  it("reports nothing for a closed pull request, whose run checks nothing (#2866)", () => {
+    for (const cancelled of [false, true]) {
+      expect(admitted("public-repository", {}, { eventName: "pull_request", action: "closed", cancelled })).toBe(false);
+    }
+    for (const action of ["opened", "synchronize", "reopened"]) {
+      expect(admitted("public-repository", {}, { eventName: "pull_request", action, cancelled: true }), action).toBe(true);
+    }
+  });
+});
+
+describe("a pull request that closes (#2866)", () => {
+  // GitHub leaves a pull request's runs going when it merges or closes; they
+  // would still take their turn for hosted macOS runners. A run started by the
+  // close joins the pull request's concurrency group, which cancels the one still
+  // going, and itself runs no job.
+  const pullRequestWorkflows = ["public-repository.yml", "windows-desktop.yml", "linux-desktop.yml"].map((file) => [
+    file,
+    parse(readFileSync(resolve(repositoryRoot, ".github/workflows", file), "utf8")),
+  ]);
+  const github = (action) => ({
+    event_name: "pull_request",
+    event: { action, pull_request: { number: 7, user: { login: "contributor" } } },
+    repository: "hebbianai/dure",
+    ref_name: "7/merge",
+    run_id: action === "closed" ? "2" : "1",
+    run_attempt: "1",
+  });
+
+  it.each(pullRequestWorkflows)("%s starts on a close as well, in the pull request's own group", (file, pullRequestWorkflow) => {
+    expect(pullRequestWorkflow.on.pull_request.types).toEqual(["opened", "synchronize", "reopened", "closed"]);
+    const { group, "cancel-in-progress": cancels } = pullRequestWorkflow.concurrency;
+    // The group is text with expressions in it.
+    const groupOf = (action) =>
+      group.replace(/\$\{\{(.*?)\}\}/g, (_, source) => String(evaluateExpression(source.trim(), { github: github(action), inputs: {} })));
+    expect(groupOf("closed")).toBe(groupOf("synchronize"));
+    expect(groupOf("closed")).toMatch(/-7$/);
+    expect(evaluateExpression(cancels, { github: github("closed") })).toBe(true);
+  });
+
+  it.each(pullRequestWorkflows)("%s runs no job for a close", (file, pullRequestWorkflow) => {
+    // Every job either needs another one, which GitHub then skips as well, or
+    // has a condition that is false for a close.
+    const skipped = new Proxy({}, { get: () => ({ result: "skipped", outputs: new Proxy({}, { get: () => "" }) }) });
+    for (const [name, job] of Object.entries(pullRequestWorkflow.jobs)) {
+      const statusFunction = /\b(?:always|cancelled|failure|success)\(\)/.test(String(job.if ?? ""));
+      if (job.needs && !statusFunction) continue;
+      expect(job.if, `${file} ${name}`).toBeDefined();
+      for (const cancelled of [false, true]) {
+        const context = {
+          github: github("closed"),
+          inputs: {},
+          needs: skipped,
+          vars: {},
+          always: () => true,
+          cancelled: () => cancelled,
+          failure: () => false,
+          success: () => false,
+        };
+        expect(evaluateExpression(job.if, context), `${file} ${name}`).toBe(false);
+      }
     }
   });
 });
@@ -924,7 +995,8 @@ describe("public CI workflow wiring", () => {
   });
 
   it.each([
-    ["hmux", "run_hmux_checks", "verify:push:hmux-core", "hmux -> target"],
+    ["hmux", "run_hmux_checks", "hmux:verify:ci", "hmux -> target"],
+    ["hmux-linux", "run_hmux_checks", "hmux:test:workspace", "hmux -> target"],
     ["desktop", "run_desktop_checks", "desktop:verify:ci", "src-tauri\n"],
     ["relay", "run_relay_checks", "relay:verify", "crates/dure-relay -> target"],
   ])("runs the existing %s workspace gate when its plan output selects it", (name, output, gate, workspace) => {
@@ -935,12 +1007,12 @@ describe("public CI workflow wiring", () => {
     // Not when a run after the merge stopped waiting for its turn (#2866).
     const stopped = macosTurn.length > 0 ? " && needs.macos-turn.outputs.stop == ''" : "";
     expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true'${stopped} }}`);
-    // The desktop job checks its stand-in, keeps a cache and tests the process
-    // sampler on macOS after the gate; the others end with it.
+    // The desktop job checks its stand-ins and tests the process sampler on
+    // macOS after the gate; the others end with it.
     const gateAt = job.steps.findIndex((step) => step.run === `pnpm ${gate}`);
     expect(job.steps.slice(gateAt + 1).map((step) => step.name)).toEqual(
       name === "desktop"
-        ? ["Check that no check ran the stand-in", "Keep the Hmux runtime build's dependencies", "Test and lint the process sampler on macOS"]
+        ? ["Check that no check ran the stand-in", "Test and lint the process sampler on macOS"]
         : [],
     );
     expect(packageScripts[gate]).toBeTypeOf("string");
@@ -1474,9 +1546,8 @@ describe("public CI workflow wiring", () => {
     expect(toolchain.targets).toContain("x86_64-pc-windows-msvc");
   });
 
-  it("checks the desktop app in CI with the local gate's commands, staging the Hmux runtime alone", () => {
+  it("checks the desktop app in CI with the local gate's commands that need its Mac, and names where the others run", () => {
     const local = packageScripts["verify:push:desktop"].split(" && ");
-    expect(local).toContain("pnpm hmux:runtime:stage:dev");
     // CI builds the dure crate's tests without debug info. On the 3-core macOS
     // runner that took its unit-test build from 251 s to 147 s (#1598). Panic
     // messages keep their file and line; only backtraces of dure frames lose
@@ -1485,22 +1556,39 @@ describe("public CI workflow wiring", () => {
     const desktopTests = "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime";
     // cargo test builds every unit with the test profile.
     const withoutDebugInfo = "--config profile.test.package.dure.debug=false";
-    expect(local).toContain(desktopTests);
+    const vitest = "pnpm vitest run scripts/linux-desktop-contract.test.mjs src/lib/workspace/window/windows.test.ts";
+    const backendClient = "cargo test --locked --manifest-path crates/dure-app/backend-client/Cargo.toml";
+    const lints = "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime -- -D warnings";
+    // Each command the desktop job leaves out, and why that loses no check.
+    const elsewhere = {
+      // The script checks run every scripts/ test file in their two projects, the
+      // frontend checks every src/ one.
+      [vitest]: () => {
+        const scripts = workflow.jobs["scripts-vitest"];
+        expect(scripts.strategy.matrix.project).toEqual(["scripts", "scripts-slow"]);
+        expect(scripts.steps.some((step) => step.run?.includes("vitest run --project ${{ matrix.project }}"))).toBe(true);
+        expect(packageScripts["test:src"]).toBe("vitest run --project src");
+      },
+      // No desktop test runs the Hmux programs; stand-ins take their files.
+      "pnpm hmux:runtime:stage:dev": () => {},
+      // The app core job tests the backend client with the rest of its workspace.
+      [backendClient]: () => {
+        expect(parseToml(readFileSync(resolve(repositoryRoot, "crates/dure-app/Cargo.toml"), "utf8")).workspace.members).toContain("backend-client");
+      },
+      // The Linux lints run both (their own test compares the commands).
+      [lints]: () => expect(workflow.jobs["linux-lints"].steps.at(-1).run).toBe("sh scripts/ci-rust-linux-lints.sh"),
+      "pnpm desktop:windows": () => expect(workflow.jobs["linux-lints"].steps.at(-1).run).toBe("sh scripts/ci-rust-linux-lints.sh"),
+    };
+    expect(local).toEqual(expect.arrayContaining([desktopTests, ...Object.keys(elsewhere)]));
+    for (const check of Object.values(elsewhere)) check();
     expect(packageScripts["desktop:verify:ci"].split(" && ")).toEqual(
-      local.map((command) =>
-        command === "pnpm hmux:runtime:stage:dev"
-          ? "pnpm hmux:runtime:stage:dev:runtime-only"
-          : command === desktopTests
-            ? `${desktopTests} ${withoutDebugInfo}`
-            : command,
-      ),
-    );
-    expect(packageScripts["hmux:runtime:stage:dev:runtime-only"]).toBe(
-      `HMUX_STAGE_RUNTIME_ONLY=1 ${packageScripts["hmux:runtime:stage:dev"]}`,
+      local
+        .filter((command) => !Object.hasOwn(elsewhere, command))
+        .map((command) => (command === desktopTests ? `${desktopTests} ${withoutDebugInfo}` : command)),
     );
   });
 
-  it("stands in for the Hmux CLI in the desktop job, and fails once a check ran it", () => {
+  it("stands in for both Hmux programs in the desktop job, and fails once a check ran one", () => {
     const { steps } = workflow.jobs.desktop;
     const standIn = steps.findIndex((step) => step.id === "stand-in");
     const gate = steps.findIndex((step) => step.run === "pnpm desktop:verify:ci");
@@ -1536,15 +1624,18 @@ describe("public CI workflow wiring", () => {
     const runs = readFileSync(githubEnv, "utf8").match(/^HMUX_STAND_IN_RUNS=(.+)$/m)[1];
     const checked = { ...environment, HMUX_STAND_IN_RUNS: runs };
     expect(run(steps[check], checked).status).toBe(0);
-    // Only the CLI: the runtime is staged for real.
+    // Every program tauri-build copies into the app.
     const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
     expect(bundle.externalBin.toSorted()).toEqual(["binaries/hmux", "binaries/hmux-runtime"]);
     const triple = spawnSync("rustc", ["-vV"], { encoding: "utf8" }).stdout.match(/^host: (.+)$/m)[1];
-    expect(existsSync(join(cwd, `src-tauri/binaries/hmux-runtime-${triple}`))).toBe(false);
-    expect(spawnSync(join(cwd, `src-tauri/binaries/hmux-${triple}`)).status).toBe(97);
-    const failed = run(steps[check], checked);
+    expect(spawnSync(join(cwd, `src-tauri/binaries/hmux-runtime-${triple}`)).status).toBe(97);
+    let failed = run(steps[check], checked);
     expect(failed.status).toBe(1);
-    expect(failed.stdout).toContain("ran the stand-in for hmux.");
+    expect(failed.stdout).toContain("ran the stand-in for hmux-runtime.");
+    expect(spawnSync(join(cwd, `src-tauri/binaries/hmux-${triple}`)).status).toBe(97);
+    failed = run(steps[check], checked);
+    expect(failed.status).toBe(1);
+    expect(failed.stdout).toContain("ran the stand-in for hmux hmux-runtime.");
     expect(run(steps[check], { ...environment, HMUX_STAND_IN_RUNS: join(cwd, "missing") }).status).not.toBe(0);
   });
 
@@ -1577,9 +1668,7 @@ describe("public CI workflow wiring", () => {
     expect(fork).not.toContain("gh workflow run");
   });
 
-  // The desktop gate stages the product Hmux runtime sidecar, which links the
-  // same exact-pin Ghostty core as the Hmux suite.
-  it.each(["hmux", "desktop"])("prepares the pinned Ghostty proof for %s on the only host that can build it", (name) => {
+  it.each(["hmux"])("prepares the pinned Ghostty proof for %s on the only host that can build it", (name) => {
     const job = workflow.jobs[name];
     expect(job["runs-on"]).toBe("macos-15");
     const proof = job.steps.findIndex((step) => step.run?.includes("ensure-ghostty-vt-proof.mjs"));
@@ -1589,7 +1678,7 @@ describe("public CI workflow wiring", () => {
     expect(hostedRunner(workflow.jobs.app)).toBe("ubuntu-24.04");
   });
 
-  it.each(["hmux", "desktop"])("restores the pinned Ghostty build inputs for %s from the Actions cache before preparing the proof", (name) => {
+  it.each(["hmux"])("restores the pinned Ghostty build inputs for %s from the Actions cache before preparing the proof", (name) => {
     // The inputs are hash-checked by ensure-ghostty-vt-proof.mjs on every run, so
     // a cached copy saves an anonymous release download without trusting the cache.
     const job = workflow.jobs[name];
@@ -1602,7 +1691,7 @@ describe("public CI workflow wiring", () => {
     expect(job.steps[cache].with.key).toContain("hmux-ghostty-vt-provenance-v2");
   });
 
-  it.each(["hmux", "desktop"])("takes the finished Ghostty proof for %s from main's cache, and keeps one only on main", (name) => {
+  it.each(["hmux"])("takes the finished Ghostty proof for %s from main's cache, and keeps one only on main", (name) => {
     const { steps } = workflow.jobs[name];
     const at = (match) => steps.findIndex((step) => match.test(step.uses ?? step.run ?? ""));
     const [restore, inputs, build, save] = [/cache\/restore@/, /^actions\/cache@/, /ensure-ghostty-vt-proof/, /cache\/save@/].map(at);
@@ -1637,11 +1726,11 @@ describe("public CI workflow wiring", () => {
     expect(runs(steps[inputs], "refs/heads/main", "")).toBe(true);
   });
 
-  it("uses one cache of the finished Ghostty proof for both jobs", () => {
-    const proof = (step) => /cache\/(?:restore|save)@/.test(step.uses ?? "") && /ghostty-proof|hmux-ghostty-vt-proof/.test(step.with.key);
-    const cached = ["hmux", "desktop"].map((name) => workflow.jobs[name].steps.filter(proof));
-    expect(cached[0]).toHaveLength(2);
-    expect(cached[1]).toEqual(cached[0]);
+  it("builds the desktop app's tests without the Ghostty core, which only the Hmux checks prepare", () => {
+    const ghostty = (job) => job.steps.filter((step) => /ghostty/i.test(`${step.name ?? ""} ${step.run ?? ""} ${JSON.stringify(step.with ?? {})}`));
+    expect(ghostty(workflow.jobs.hmux).length).toBeGreaterThan(0);
+    expect(ghostty(workflow.jobs.desktop)).toEqual([]);
+    expect(ghostty(workflow.jobs["hmux-linux"])).toEqual([]);
   });
 });
 
@@ -1814,6 +1903,7 @@ describe("public CI required result", () => {
       expect(result.status, `${JSON.stringify(plan)}: ${result.stderr}`).toBe(0);
       for (const key of [
         "HMUX_RESULT",
+        "HMUX_LINUX_RESULT",
         "APP_LINTS_RESULT",
         "APP_RESULT",
         "DESKTOP_RESULT",
@@ -2612,9 +2702,8 @@ describe("Rust job inputs", () => {
   const cargoBuilds = (commands) =>
     commands.flatMap((command) => command.split(/&&|\n/)).filter((command) => CARGO_BUILD.test(command));
   // Each Rust job's plan key, the cargo commands its steps and their package
-  // scripts spell out, and the manifests those name. Not what a script file they
-  // start builds: the desktop job stages the Hmux runtime that way, from crates
-  // whose own checks are the Hmux job's.
+  // scripts spell out, and the manifests those name, not what a script file they
+  // start builds.
   // A step that names the matrix part runs once for each.
   const runsOf = (job) =>
     job.steps.flatMap(({ run = "" }) =>

@@ -34,7 +34,6 @@ const list = vi.hoisted(() => {
 	};
 });
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => list }));
-vi.mock("@/components/work/WorkDetail", () => ({ WorkDetailColumn: () => null }));
 
 const originalAgents = useStore.getState().agents;
 afterEach(() => {

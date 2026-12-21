@@ -5,7 +5,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { createScheduleClient } from "@/lib/ipc/dureSchedule";
-import { createSlackConnectorClient } from "@/lib/ipc/slackConnector";
 import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { usePluginsEnabled } from "@/lib/plugins/usePluginPermissionWorkspace";
@@ -28,22 +27,9 @@ async function hasSchedule(): Promise<boolean> {
 	return (await createScheduleClient().list()).schedules.length > 0;
 }
 
-/** Whether a Slack mention has brought Dure Tag a task, on the server its
- * pane reads. */
-async function hasTagTask(): Promise<boolean> {
-	const profileId = useStore.getState().uiPrefs.slackTeamProfileId;
-	const client = createSlackConnectorClient({ profileId });
-	const { connections, authority } = await client.list();
-	for (const connection of connections) {
-		const tasks = await client.tasks(connection.config.teamId, authority);
-		if (tasks.length > 0) return true;
-	}
-	return false;
-}
-
 /** Asks, while `asking`, whether a view whose items live on the backend has
  * one: once now, and again each time the window comes back, since items come
- * while the app runs (a Slack mention, a schedule an agent made). A failed
+ * while the app runs (such as a schedule an agent made). A failed
  * read finds nothing: the view stays in "More". */
 function useFound(asking: boolean, find: () => Promise<boolean>): boolean {
 	const [found, setFound] = useState(false);
@@ -137,12 +123,10 @@ export function useRailViews({
 	const asking = (id: RailViewId) => main && available(id) && !marks[id];
 	const server = useStore((state) => state.sshHosts.length > 0);
 	const schedule = useFound(asking("automations"), hasSchedule);
-	const task = useFound(asking("tag"), hasTagTask);
 	const content: Partial<Record<RailViewId, boolean>> = {
 		channels,
 		ssh: server,
 		automations: schedule,
-		tag: task,
 		// A plugin the person added, not one that comes with Dure.
 		extension: pluginContainers.some(
 			(contribution) => contribution.plugin.distribution === "installed",

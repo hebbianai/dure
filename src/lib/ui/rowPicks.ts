@@ -14,17 +14,8 @@ export interface RowAt {
 	readonly at?: number;
 }
 
-export interface RowPicks {
-	readonly keys: ReadonlySet<string>;
-	/** The row a Shift-click ranges from: the last row clicked plainly or with
-	 * Cmd/Ctrl. */
-	readonly anchor: RowAt | null;
-}
-
-export const NO_ROW_PICKS: RowPicks = { keys: new Set(), anchor: null };
-
 /** What a click on a row does. */
-export type RowClick = "plain" | "toggle" | "range";
+type RowClick = "plain" | "toggle" | "range";
 
 interface ClickModifiers {
 	readonly metaKey: boolean;
@@ -91,26 +82,6 @@ export function rowAnchorAfterClick(
 	click: RowClick,
 ): RowAt | null {
 	return click === "range" ? anchor : clicked;
-}
-
-/** The picks after a click on `clicked` among the rows as drawn. */
-export function rowPicksAfterClick(
-	picks: RowPicks,
-	clicked: RowAt,
-	click: RowClick,
-	drawn: readonly string[],
-): RowPicks {
-	const keys = rowKeysAfterClick(
-		picks.keys,
-		picks.anchor,
-		clicked,
-		click,
-		drawn,
-	);
-	const anchor = rowAnchorAfterClick(picks.anchor, clicked, click);
-	return keys === picks.keys && anchor === picks.anchor
-		? picks
-		: { keys, anchor };
 }
 
 /** The picked keys still on screen: a row folded away, filtered out or gone

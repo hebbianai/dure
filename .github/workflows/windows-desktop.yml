@@ -16,6 +16,10 @@ on:
         type: string
   pull_request:
     branches: [main]
+    # Closing also starts a run: in the pull request's concurrency group below, it
+    # cancels the run still going, which GitHub leaves going otherwise and which
+    # would take its turn for hosted macOS runners (#2866). It skips every job.
+    types: [opened, synchronize, reopened, closed]
     paths:
       - .cargo/config.toml
       - .github/workflows/windows-desktop.yml
@@ -61,8 +65,9 @@ jobs:
   # skips every job below a skipped one, however far below.
   plan:
     name: Decide whether to build
+    # A closed pull request's run builds nothing: every job below needs this one.
     if: >-
-      ${{ github.event.pull_request.user.login != 'dependabot[bot]' &&
+      ${{ github.event.action != 'closed' && github.event.pull_request.user.login != 'dependabot[bot]' &&
       (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
