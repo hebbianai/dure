@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: Reviewed source in this repository (branch, tag or full SHA); main freezes the dispatch commit
+        description: "Reviewed source in this repository (branch, tag or full SHA); main: a Beta builds main's newest checked commit, a full version the dispatch commit"
         required: false
         default: main
         type: string
@@ -48,10 +48,9 @@ jobs:
       # main's version lines are still behind it (#1598).
       published_version: ${{ steps.admission.outputs.published }}
       source_ref: ${{ steps.admission.outputs.sourceRef }}
-      # Only a release of main itself, whose source is the workflow commit,
-      # hands its compiled dependencies on (#2866). Commit IDs compare exactly,
-      # where GitHub compares a ref name without regard to case.
-      release_of_main: ${{ steps.admission.outputs.sourceSha == github.sha }}
+      # Only a release of main itself, whose source is a first-parent commit of
+      # its workflow commit, hands its compiled dependencies on (#2866).
+      release_of_main: ${{ steps.admission.outputs.releaseOfMain == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
