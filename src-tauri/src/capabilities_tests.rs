@@ -35,8 +35,9 @@ fn no_capability_file_names_a_page_outside_the_app() {
 }
 
 /// The quick message box runs the app's page on the parts of Tauri's core a
-/// page with events needs, without the menus and the tray, and no page holds
-/// a system-wide shortcut: only the app's own commands do.
+/// page with events needs, without the menus and the tray, and may take the
+/// focus back for its own window after its file picker. No page holds a
+/// system-wide shortcut: only the app's own commands do.
 #[test]
 fn the_quick_message_box_has_tauris_core_without_menus_and_no_page_holds_a_shortcut() {
     let capabilities: serde_json::Map<String, Value> =
@@ -53,7 +54,8 @@ fn the_quick_message_box_has_tauris_core_without_menus_and_no_page_holds_a_short
             "core:event:default",
             "core:path:default",
             "core:webview:default",
-            "core:window:default"
+            "core:window:default",
+            "core:window:allow-set-focus"
         ])
     );
     for (name, capability) in &capabilities {
