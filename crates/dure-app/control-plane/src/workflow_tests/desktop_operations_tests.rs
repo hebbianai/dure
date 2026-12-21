@@ -48,3 +48,30 @@ async fn this_backend_has_every_operation_the_desktop_sends() {
     }
     assert!(sent > 80, "{sent}");
 }
+
+/// Dure Tag's names, retired in #2969. An app or CLI from before then may
+/// still ask for them, so they never come back with another meaning: this
+/// backend advertises neither, and refuses the Slack operation as it refuses
+/// any capability it doesn't have.
+#[tokio::test]
+async fn dure_tags_retired_names_are_refused_and_never_advertised() {
+    for retired in ["plugin.slack", "slack.connector.v1"] {
+        assert!(
+            !control_plane_capabilities()
+                .iter()
+                .any(|name| name == retired),
+            "{retired}"
+        );
+    }
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let mut request = orchestration_backend_request(&state, "desktop-dure-tag", "", Value::Null);
+    request.operation = "slack.connector".into();
+    request.expected.required_capabilities = vec!["slack.connector.v1".into()];
+    request.body = json!({ "schemaVersion": 1, "kind": "list" });
+    let refused = dispatch(&state, &request)
+        .await
+        .err()
+        .map(|error| error.code);
+    assert_eq!(refused.as_deref(), Some("backend_expectation_mismatch"));
+}

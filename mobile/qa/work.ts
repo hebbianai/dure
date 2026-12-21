@@ -5,19 +5,30 @@
  *   as the app opens on the last conversation;
  * - `first`: the list alone, as on a phone with no conversation yet;
  * - `search`: Search open, with `&search=<words>` typed and
- *   `&scope=waiting|working|pinned` taken.
+ *   `&scope=waiting|working|pinned` taken;
+ * - `servers`: the list at what agents on two servers the laptop reaches
+ *   said (#2824), one of them with a long name;
+ * - `computers`: the computers sheet over the list, a server the laptop
+ *   brings not answering since an hour ago (#2824), `&away=<name>` its name,
+ *   or with `&down=laptop` the laptop itself not answering, and so its servers;
+ * - `some`: the list with that server not answering, as the foot says it;
+ * - `open`: login-fix's conversation itself, its back counting what waits on the list.
  * The page lays the list out as `app.ts` does, in the same workspace.
  */
 import "../src/styles.css";
 import "./device.css";
-import { recentKey } from "@/lib/team/recentConversations";
+import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import { renderAgentChatScreen } from "../src/agentChatView";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
+import { footComputers, renderComputersSheet, sheetComputers } from "../src/computersSheetView";
 import { element } from "../src/dom";
 import { t } from "../src/i18n";
+import { incomingWaits, renderIncoming } from "../src/incomingBanner";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
-import { drawerParts } from "../src/workDrawer";
+import { placeId } from "../src/personalPlaces";
+import { drawerParts, waitingElsewhere } from "../src/workDrawer";
+import { projectWork, workItemName, workItems } from "../src/workList";
 import { applyQaLanguage } from "./language";
 import { OPEN_TALK, workFixture } from "./workFixture";
 
@@ -26,11 +37,49 @@ applyQaLanguage(query);
 watchTextSize();
 const ko = document.documentElement.lang === "ko";
 const scene = query.get("scene") ?? "list";
+/** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
+const alone = scene === "open" || scene === "incoming" || scene === "incoming-plain";
 const now = Date.now();
 const MINUTE = 60_000;
 const scope = query.get("scope");
+/** What an agent on a server said, as the laptop reaches it. */
+function onServer(box: string, label: string, agent: string, minutes: number, words: string): RecentSource {
+	const row = {
+		conversation: `cnv-${agent}`,
+		kind: "dm" as const,
+		with: [{ principal: `prn-${agent}`, kind: "agent" as const, agentId: agent, name: agent }],
+		newest: { seq: 4, atMs: now - minutes * MINUTE, author: `prn-${agent}`, text: words, files: 0 },
+		unread: 0,
+		asking: 0,
+		lastReadSeq: 4,
+	};
+	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
+}
+const fixture = workFixture(ko, now);
+const servers = [
+	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
+	onServer("gpu", "gpu-runner-eu-west-1.corp.example", "index-rebuild", 5, ko ? "검색 인덱스를 다시 만들었어요." : "Rebuilt the search index."),
+];
+/** The computers sheet's rows: the laptop with its two servers, one of which
+ * stopped answering an hour ago, and the studio. */
+const sheet = sheetComputers({
+	hubs: [
+		{ id: "laptop", box_label: "MacBook Pro", endpoint: "", relay_offered: false },
+		{ id: "studio", box_label: "Studio", endpoint: "", relay_offered: false },
+	],
+	hubSessions: { laptop: { reachable: query.get("down") !== "laptop" }, studio: { reachable: true } },
+	servers: [],
+	hostChecks: {},
+	places: [
+		{ id: servers[0].id, label: servers[0].label, reachable: true, readAtMs: now },
+		{ id: placeId("laptop", "gpu"), label: query.get("away") ?? "gpu-01", reachable: false, readAtMs: now - 64 * MINUTE },
+	],
+});
+/** The conversation the list stands over. */
+const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
 let model: CensusModel = {
-	...workFixture(ko, now),
+	...fixture,
+	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
 	...(scene === "first" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
 	...(scene === "search"
 		? {
@@ -40,6 +89,7 @@ let model: CensusModel = {
 				},
 			}
 		: {}),
+	...(scene === "computers" || scene === "some" ? { computers: footComputers(sheet) } : {}),
 };
 
 /** login-fix's conversation, which the list stands over. */
@@ -83,9 +133,21 @@ function conversation(): HTMLElement {
 		showFile: async () => {},
 	});
 	const page = renderAgentChatScreen(
-		{ title: OPEN_TALK.agent, machine: "web · MacBook Pro" },
+		{ title: OPEN_TALK.agent, machine: "web · MacBook Pro", waiting: waitingElsewhere(projectWork(model).list, open) },
 		{ back: () => {}, chat: (container) => view.mount(container), work: () => {} },
 	);
+	// Open, it reads its messages; under the list it stays as it was drawn.
+	if (alone) view.setVisible(true);
+	// A message from another conversation, over this one (`incomingBanner.ts`).
+	const items = workItems(projectWork(model).list).filter((item) => item.talk && item.waits && item.talk.key !== open.talk);
+	const came =
+		scene === "incoming-plain"
+			? workItems(projectWork(model).list).find((item) => item.talk && workItemName(item) === "docs lead" && !incomingWaits(item))
+			: (items.find((item) => workItemName(item) === "atlas lead") ?? items[0]);
+	if (alone && scene !== "open" && came) {
+		// Drawn as it arrives: at the time of its message.
+		page.querySelector(".session__header")?.after(renderIncoming(came, came.talk?.row.newest.atMs ?? now, { open: () => {}, dismiss: () => {} }));
+	}
 	return page;
 }
 
@@ -97,7 +159,8 @@ const actions: CensusActions = {
 	answerKey: () => {},
 	pair: () => {},
 	settings: () => {},
-	add: () => {},
+	computers: () => {},
+	startNew: () => {},
 	refresh: () => {},
 	hold: () => {},
 	openLink: () => {},
@@ -114,6 +177,15 @@ const actions: CensusActions = {
 
 function draw(): void {
 	const view = element("div", "view");
+	if (alone) {
+		const workspace = element("div", "workspace workspace--detail");
+		const detail = element("div", "workspace__detail");
+		detail.append(conversation());
+		workspace.append(detail);
+		view.append(workspace);
+		root.replaceChildren(view);
+		return;
+	}
 	const under = scene !== "first";
 	const workspace = element("div", under ? "workspace workspace--drawer" : "workspace");
 	const sidebar = element("aside", "workspace__list");
@@ -129,6 +201,9 @@ function draw(): void {
 		workspace.append(parts.peek);
 	}
 	view.append(workspace);
+	if (scene === "computers") view.append(renderComputersSheet(sheet, { dismiss: () => {}, pair: () => {}, addHost: () => {} }, now));
 	root.replaceChildren(view);
 }
 draw();
+// The servers' rows sort below the pinned and the waiting: the shot starts at them.
+if (scene === "servers") root.querySelector(".work-row__where")?.closest(".work-row")?.scrollIntoView({ block: "center" });

@@ -1,4 +1,8 @@
 import { CHAT_ATTACHMENTS_UNAVAILABLE } from "@/lib/agents/chat/chatAttachmentTarget";
+import { remoteCloudSession } from "../../../cli/lib/contracts/remote-cloud.mjs";
+import { claudeCloudSession } from "../../../cli/lib/contracts/claude-cloud.mjs";
+import { Button } from "@/components/ui/button";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { cloudProvider } from "@/lib/work/cloudPlace";
 import { type ReactNode, useEffect, useState } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
@@ -112,8 +116,12 @@ function WorkChatConversation({
 	const session = useAgentChatSession(agent.id, profile);
 	const cloud =
 		session.page?.place?.kind === "cloud" && cloudProvider(agent.provider);
+	const hosted = claudeCloudSession(session.page?.place, session.page);
+	const remote = remoteCloudSession(session.page?.place, session.page);
+	const resultLink = hosted?.result;
 	const lostThread = Boolean(
 		cloud &&
+			!remote &&
 			session.page &&
 			!session.page.activeTurn &&
 			!session.page.binding.providerConversationRef,
@@ -153,7 +161,29 @@ function WorkChatConversation({
 				<AgentChatPendingAnswer session={session} pending={pending} />
 			)}
 		>
-			{cloud && (
+			{remote ? (
+				<p role="status" className="px-3 py-1 text-meta text-muted-foreground">
+					{remote.projectName && <span>{remote.projectName} · </span>}
+					{t(`work.cloud.remote.${remote.status}`)}
+				</p>
+			) : hosted ? (
+				<div className="flex flex-wrap items-center gap-x-2 px-3 py-1 text-meta text-muted-foreground">
+					<span role="status">
+						{hosted.status === "working"
+							? t(hosted.delivery === "queued" ? "work.cloud.claudeQueued" : "work.cloud.claudeWorking")
+							: t("work.cloud.claudeSent")}
+					</span>
+					<Button type="button" variant="link" size="xs" className="px-0" onClick={() => void openExternalUrl(hosted.url)}>
+						{t("work.cloud.claudeOpen")}
+					</Button>
+					{resultLink && (
+						<Button type="button" variant="link" size="xs" className="px-0" onClick={() => void openExternalUrl(resultLink)}>
+							{t("work.cloud.claudeResult")}
+						</Button>
+					)}
+					<span>{t("work.cloud.claudeStop")}</span>
+				</div>
+			) : cloud && (
 				<p className="px-3 py-1 text-meta text-muted-foreground">
 					{t("work.cloud.runsOn", { name: cloud.name })}
 				</p>

@@ -173,7 +173,10 @@ beforeEach(() => {
 	);
 });
 afterEach(() => {
+	// Let go of the terminal fields' caret polls, as app.test.ts does.
+	(document.activeElement as HTMLElement | null)?.blur();
 	dispose?.();
+	document.dispatchEvent(new Event("selectionchange"));
 	vi.useRealTimers();
 	vi.restoreAllMocks();
 });

@@ -169,6 +169,7 @@ function results(
   return {
     PLAN_RESULT: "success",
     DOCUMENTATION_RESULT: "success",
+    GIVE_WAY_RESULT: "skipped",
     ...Object.fromEntries(Object.entries(plans).map(([key, value]) => [key, String(value)])),
     ...Object.fromEntries(
       Object.entries(codeResults).map(([key, plan]) => [key, plans[plan] ? "success" : "skipped"]),
@@ -236,11 +237,13 @@ describe("public CI main pushes", () => {
     const replaced = workflow.jobs.plan.steps.find((step) => step.name === "Stop if GitHub replaced this merge queue entry");
     // And what its pull request's own run passed.
     const passed = workflow.jobs.plan.steps.find((step) => step.id === "passed");
-    // The only other step with the token cancels the run, in a job that checks nothing out.
+    // The only other steps with the token cancel the run, in jobs that check nothing out:
+    // a merge queue run that can't compile, and a run after the merge that gave way (#2866).
     const [cancel] = workflow.jobs["stop-early"].steps;
+    const [cancelAfterMerge] = workflow.jobs["give-way"].steps;
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
-        if (![lookup, labels, cache, giveWay, replaced, passed, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
+        if (![lookup, labels, cache, giveWay, replaced, passed, cancel, cancelAfterMerge].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
       }
     }
     expect(lookup["continue-on-error"]).toBeUndefined();
@@ -248,9 +251,16 @@ describe("public CI main pushes", () => {
 
   it("keeps the lookup a step, because a skipped job also skips the jobs below it", () => {
     // Jobs whose condition has no status function wait on every job above them,
-    // so a lookup job skipped on pull requests would skip their checks too.
+    // so a lookup job skipped on pull requests would skip their checks too. It
+    // skips only for a closed pull request, whose run checks nothing (#2866).
     expect(workflow.jobs.plan.needs).toBeUndefined();
-    expect(workflow.jobs.plan.if).toBeUndefined();
+    expect(workflow.jobs.plan.if).toBe("${{ github.event.action != 'closed' }}");
+    const plans = (event_name, action) => evaluateExpression(workflow.jobs.plan.if, { github: { event_name, event: { action } } });
+    for (const action of ["opened", "synchronize", "reopened"]) expect(plans("pull_request", action), action).toBe(true);
+    for (const [event_name, action] of [["merge_group", "checks_requested"], ["push"], ["workflow_dispatch"], ["schedule"]]) {
+      expect(plans(event_name, action), event_name).toBe(true);
+    }
+    expect(plans("pull_request", "closed")).toBe(false);
   });
 
   it("looks up the base for every push and dispatch, never for a pull request or a merge queue entry", () => {
@@ -384,9 +394,9 @@ describe("public CI main pushes", () => {
 });
 
 describe("public CI required result admission", () => {
-  const admitted = (name, outputs, { eventName = "push", cancelled = false } = {}) =>
+  const admitted = (name, outputs, { eventName = "push", action, cancelled = false } = {}) =>
     runInNewContext(workflow.jobs[name].if.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
-      github: { event_name: eventName },
+      github: { event_name: eventName, event: { action } },
       needs: { plan: { outputs } },
       always: () => true,
       cancelled: () => cancelled,
@@ -408,6 +418,69 @@ describe("public CI required result admission", () => {
     }
     for (const eventName of ["push", "workflow_dispatch"]) {
       expect(admitted("public-repository", {}, { eventName, cancelled: true }), eventName).toBe(false);
+    }
+  });
+
+  it("reports nothing for a closed pull request, whose run checks nothing (#2866)", () => {
+    for (const cancelled of [false, true]) {
+      expect(admitted("public-repository", {}, { eventName: "pull_request", action: "closed", cancelled })).toBe(false);
+    }
+    for (const action of ["opened", "synchronize", "reopened"]) {
+      expect(admitted("public-repository", {}, { eventName: "pull_request", action, cancelled: true }), action).toBe(true);
+    }
+  });
+});
+
+describe("a pull request that closes (#2866)", () => {
+  // GitHub leaves a pull request's runs going when it merges or closes; they
+  // would still take their turn for hosted macOS runners. A run started by the
+  // close joins the pull request's concurrency group, which cancels the one still
+  // going, and itself runs no job.
+  const pullRequestWorkflows = ["public-repository.yml", "windows-desktop.yml", "linux-desktop.yml"].map((file) => [
+    file,
+    parse(readFileSync(resolve(repositoryRoot, ".github/workflows", file), "utf8")),
+  ]);
+  const github = (action) => ({
+    event_name: "pull_request",
+    event: { action, pull_request: { number: 7, user: { login: "contributor" } } },
+    repository: "hebbianai/dure",
+    ref_name: "7/merge",
+    run_id: action === "closed" ? "2" : "1",
+    run_attempt: "1",
+  });
+
+  it.each(pullRequestWorkflows)("%s starts on a close as well, in the pull request's own group", (file, pullRequestWorkflow) => {
+    expect(pullRequestWorkflow.on.pull_request.types).toEqual(["opened", "synchronize", "reopened", "closed"]);
+    const { group, "cancel-in-progress": cancels } = pullRequestWorkflow.concurrency;
+    // The group is text with expressions in it.
+    const groupOf = (action) =>
+      group.replace(/\$\{\{(.*?)\}\}/g, (_, source) => String(evaluateExpression(source.trim(), { github: github(action), inputs: {} })));
+    expect(groupOf("closed")).toBe(groupOf("synchronize"));
+    expect(groupOf("closed")).toMatch(/-7$/);
+    expect(evaluateExpression(cancels, { github: github("closed") })).toBe(true);
+  });
+
+  it.each(pullRequestWorkflows)("%s runs no job for a close", (file, pullRequestWorkflow) => {
+    // Every job either needs another one, which GitHub then skips as well, or
+    // has a condition that is false for a close.
+    const skipped = new Proxy({}, { get: () => ({ result: "skipped", outputs: new Proxy({}, { get: () => "" }) }) });
+    for (const [name, job] of Object.entries(pullRequestWorkflow.jobs)) {
+      const statusFunction = /\b(?:always|cancelled|failure|success)\(\)/.test(String(job.if ?? ""));
+      if (job.needs && !statusFunction) continue;
+      expect(job.if, `${file} ${name}`).toBeDefined();
+      for (const cancelled of [false, true]) {
+        const context = {
+          github: github("closed"),
+          inputs: {},
+          needs: skipped,
+          vars: {},
+          always: () => true,
+          cancelled: () => cancelled,
+          failure: () => false,
+          success: () => false,
+        };
+        expect(evaluateExpression(job.if, context), `${file} ${name}`).toBe(false);
+      }
     }
   });
 });
@@ -929,7 +1002,9 @@ describe("public CI workflow wiring", () => {
     // Hosted macOS jobs also wait their turn (hosted-macos-turn.test.mjs).
     const macosTurn = job["runs-on"].startsWith("macos-") ? ["macos-turn"] : [];
     expect([job.needs].flat()).toEqual(["plan", ...macosTurn]);
-    expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true' }}`);
+    // Not when a run after the merge stopped waiting for its turn (#2866).
+    const stopped = macosTurn.length > 0 ? " && needs.macos-turn.outputs.stop == ''" : "";
+    expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true'${stopped} }}`);
     // The desktop job checks its stand-in, keeps a cache and tests the process
     // sampler on macOS after the gate; the others end with it.
     const gateAt = job.steps.findIndex((step) => step.run === `pnpm ${gate}`);
@@ -975,8 +1050,9 @@ describe("public CI workflow wiring", () => {
         run: 'gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"',
       },
     ]);
+    // The other writer cancels a run after the merge that gave way (hosted-macos-turn.test.mjs).
     const writers = Object.entries(workflow.jobs).filter(([, other]) => Object.values(other.permissions ?? {}).includes("write"));
-    expect(writers.map(([name]) => name)).toEqual(["stop-early"]);
+    expect(writers.map(([name]) => name)).toEqual(["give-way", "stop-early"]);
   });
 
   it("stops a merge queue run before it fans out, once GitHub replaced its entry", () => {
@@ -1214,15 +1290,17 @@ describe("public CI workflow wiring", () => {
     const job = workflow.jobs[name];
     // It runs without a turn when its macOS part is left to the merge queue, but
     // never past a turn that failed, or in a cancelled run.
-    const runs = (selected, planned, result, cancelled = false) =>
+    const runs = (selected, planned, result, cancelled = false, stop = "") =>
       evaluateExpression(job.if, {
         cancelled: () => cancelled,
         needs: {
           plan: { outputs: { [planOutput(key)]: selected, run_macos_turn: planned } },
-          "macos-turn": { result },
+          "macos-turn": { result, outputs: { stop } },
         },
       });
     expect(runs("true", "true", "success")).toBe(true);
+    // Not after a run after the merge stopped waiting for its turn (#2866).
+    for (const stop of ["failed", "gave-way"]) expect(runs("true", "true", "success", false, stop), stop).toBe(false);
     expect(runs("true", "false", "skipped")).toBe(true);
     for (const result of ["failure", "cancelled", "skipped"]) expect(runs("true", "true", result), result).toBe(false);
     expect(runs("true", "false", "skipped", true)).toBe(false);
@@ -1241,13 +1319,14 @@ describe("public CI workflow wiring", () => {
     expect(workflow.jobs["macos-turn"].if).toBe("${{ needs.plan.outputs.run_macos_turn == 'true' }}");
     // Every job that needs the turn is one the plan counts for it. Otherwise its
     // skipped turn would skip it too, and the required result would fail.
+    // give-way reads only the turn's `stop`, and checks nothing.
     const needTurn = Object.entries(workflow.jobs)
-      .filter(([name, job]) => name !== "public-repository" && [job.needs].flat().includes("macos-turn"))
+      .filter(([name, job]) => !["public-repository", "give-way"].includes(name) && [job.needs].flat().includes("macos-turn"))
       .map(([, job]) => job.if.match(/outputs\.(\w+) == 'true'/)[1]);
     expect(needTurn.sort()).toEqual(HOSTED_MACOS_JOBS.map(planOutput).sort());
     // The others run on macOS alone, so a pull request can leave them out whole.
     for (const [name, job] of Object.entries(workflow.jobs)) {
-      if (name === "public-repository" || ![job.needs].flat().includes("macos-turn")) continue;
+      if (["public-repository", "give-way"].includes(name) || ![job.needs].flat().includes("macos-turn")) continue;
       const key = HOSTED_MACOS_JOBS.find((selected) => job.if.includes(`outputs.${planOutput(selected)} ==`));
       expect(/^macos-/.test(job["runs-on"]), name).toBe(!PARTLY_MACOS_JOBS.includes(key));
     }
@@ -1743,6 +1822,12 @@ describe("public CI required result", () => {
       }
     },
   );
+
+  it("never accepts a run after the merge that gave way, whatever its other results (#2866)", () => {
+    for (const status of ["success", "failure", "cancelled", ""]) {
+      expect(runRequiredCheck({ ...results(true), GIVE_WAY_RESULT: status }).status, status).toBe(1);
+    }
+  });
 
   it.each(Object.keys(codeResults))("never accepts a failed, cancelled or missing %s", (key) => {
     for (const runCodeChecks of [true, false]) {
@@ -2541,7 +2626,7 @@ describe("public CI change planning", () => {
       "scripts/lib/pull-request-macos-checks.mjs",
       "scripts/lib/push-gate-scope.mjs",
       "scripts/lib/public-release-contract.mjs",
-      "scripts/lib/beta-release-metadata.mjs",
+      "scripts/lib/release-feed.mjs",
       "scripts/lib/release-candidate.mjs",
       "scripts/lib/release-cargo-workspaces.json",
       "scripts/lib/release-gate.mjs",

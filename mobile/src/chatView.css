@@ -344,6 +344,84 @@
   font: 400 calc(13 * var(--type))/1.539 var(--font-mono);
 }
 
+/* The rest of what an agent writes, as the one message parser reads it
+   (`chatMessageRow.ts`): headings at three sizes from the message's own, a
+   quote, a rule, struck words, links out to the web, and tables. */
+.chat__heading {
+  margin: 0;
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+h1.chat__heading {
+  font-size: 1.2em;
+}
+
+h2.chat__heading {
+  font-size: 1.1em;
+}
+
+/* A block that sets its own margins still keeps the gap between a message's
+   blocks above it; a heading keeps a wider one. */
+.chat__bubble > * + :is(.chat__list-block, .chat__quote) {
+  margin-top: 8px;
+}
+
+.chat__bubble > * + .chat__heading {
+  margin-top: 14px;
+}
+
+.chat__quote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--glass-edge);
+  color: var(--muted-foreground);
+}
+
+.chat__quote > * + * {
+  margin-top: 8px;
+}
+
+.chat__rule {
+  height: 0;
+  margin: 12px 0 4px;
+  border: 0;
+  border-top: 1px solid var(--glass-edge);
+}
+
+/* A table scrolls sideways inside the message rather than widen it, and its
+   columns keep their natural widths: each cell's words sit in a box as wide
+   as they are, up to about 40 characters, so only a long cell wraps. */
+.chat__table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.chat__table table {
+  border-collapse: collapse;
+  font: 400 calc(14 * var(--type))/1.429 var(--font-ui);
+}
+
+.chat__table th,
+.chat__table td {
+  padding: 6px 10px;
+  border: 1px solid var(--glass-edge);
+  text-align: start;
+  vertical-align: top;
+}
+
+.chat__table th {
+  background: var(--surface-sunken);
+  font-weight: 600;
+}
+
+.chat__cell {
+  display: inline-block;
+  width: max-content;
+  max-width: 40ch;
+}
+
 /* Where the provider summarized the conversation (`chatSummaryRow.ts`), in both chats: one quiet
    line, as the desktop chat draws it, as tall as the chat's other small
    presses. Opened, the summary reads below it behind a hairline. */
@@ -997,6 +1075,7 @@ html[data-keyboard="on"] .chat__composer {
 
 .chat__approval[hidden],
 .chat__approval-summary[hidden],
+.chat__approval-reason[hidden],
 .chat__approval-problem[hidden],
 .chat__approval-elsewhere[hidden] {
   display: none;
@@ -1021,6 +1100,13 @@ html[data-keyboard="on"] .chat__composer {
 .chat__approval-problem,
 .chat__approval-elsewhere {
   margin: 6px 0 0;
+}
+
+/* Why the agent asks, read right under what it asks. */
+.chat__approval-reason {
+  margin: 6px 0 0;
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
+  overflow-wrap: anywhere;
 }
 
 .chat__approval-actions {

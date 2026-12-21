@@ -113,9 +113,21 @@ beforeEach(() => {
 });
 
 describe("New's shared start adapter", () => {
-	it.each([undefined, "ws~asenvcfg_qa"])(
-		"sends one cloud start and verifies its receipt (%s)",
-		async (environmentId) => {
+	it("refuses a remote project on the shipped build before a backend call", async () => {
+		const sent = request({
+			provider: "antigravity",
+			accountId: "remote",
+			folderPath: "/repo",
+			cloud: { kind: "cloud", environmentId: "project_A" },
+		});
+		await expect(startNewAgent(sent)).rejects.toThrow(t("work.new.backendRequired"));
+		expect(fixture.credential).not.toHaveBeenCalled();
+		expect(fixture.request).not.toHaveBeenCalled();
+		expect(readNewAgentAttempt()).toBeNull();
+	});
+	it.each([["codex", undefined], ["codex", "ws~asenvcfg_qa"], ["claude", undefined]] as const)(
+		"sends one %s cloud start and verifies its receipt (%s)",
+		async (provider, environmentId) => {
 			const cloud = { kind: "cloud" as const, environmentId };
 			const executionProfile = {
 				kind: "credential_reference",
@@ -129,7 +141,7 @@ describe("New's shared start adapter", () => {
 						...response().result.receipt.plan,
 						request: {
 							agentName: "review-3",
-							providerId: "codex",
+							providerId: provider,
 							worktree: cloud,
 							executionProfile,
 						},
@@ -137,10 +149,10 @@ describe("New's shared start adapter", () => {
 					},
 				}),
 			);
-			const sent = request({ cloud, accountId: "codex-personal" });
+			const sent = request({ cloud, provider, folderPath: "/repo", accountId: "codex-personal" });
 			const result = await startNewAgent(sent);
 			expect(result.place).toBe(
-				t("work.cloud.runsOn", { name: "Codex Cloud" }),
+				t("work.cloud.runsOn", { name: provider === "claude" ? "Claude Cloud" : "Codex Cloud" }),
 			);
 			expect(fixture.request).toHaveBeenCalledExactlyOnceWith(
 				"agent_spawn.start",
@@ -164,6 +176,7 @@ describe("New's shared start adapter", () => {
 		for (const patch of [
 			{ cloud, hostId: "server" },
 			{ cloud, provider: "claude" as const },
+			{ cloud: { ...cloud, environmentId: "asenvcfg_qa" }, provider: "claude" as const, folderPath: "/repo" },
 			{
 				cloud,
 				files: [

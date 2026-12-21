@@ -8,7 +8,8 @@ use std::sync::Weak;
 use dure_team::conversation::beginning;
 
 use super::child_result_delivery_tests::{ChatConversation, chat_coordinator};
-use super::native_session_lookup_tests::seed_native_owner;
+use super::dispatch_stop_tests::run_git;
+use super::native_session_lookup_tests::{seed_native_agent, seed_native_owner};
 use super::*;
 use crate::phone_hub::notices::{self, Notices};
 
@@ -225,10 +226,84 @@ async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() 
     }
 }
 
+#[tokio::test]
+async fn the_101st_notice_alerts_once_for_work_and_the_next_sender_joins_the_summary() {
+    let (root, state) = backend().await;
+    let state = Arc::new(state);
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+    for agent in [LEAD, "agent-two"] {
+        seed_native_owner(&state, agent, &format!("{agent}-session"), WORKSPACE).await;
+    }
+    let today = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .date_naive()
+        .to_string();
+    let day = root.path().join(notices::DAY_FILE);
+    let almost = json!({ "version": 1, "date": today, "count": notices::DAY_LIMIT - 1 });
+    crate::private_record::write(&day, &almost).unwrap();
+    let last = notify(&state, from(LEAD, "Starting")).await;
+    assert_eq!(last["result"].get("summary"), None);
+    let (subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+    let app = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move {
+            let event = events.recv().await.unwrap();
+            let receipt = json!({
+                "schemaVersion": 1,
+                "notice": event.id,
+                "subscriber": subscriber,
+                "desktop": { "status": "shown" },
+            });
+            request_over_test_connection(state, notices::RECEIPT, "phone_hub.v1", receipt).await;
+            (event, events)
+        }
+    });
+    let first = notify(&state, from(LEAD, "Ready for review")).await;
+    let sent = &first["result"];
+    assert_eq!(sent["alerted"], true, "{first}");
+    assert_eq!(sent["kept"]["seq"], 2);
+    assert_eq!(sent["summary"]["count"], 1);
+    assert_eq!(sent["summary"]["pending"], false);
+    let (event, mut events) = app.await.unwrap();
+    assert_eq!(event.text, "1 new message in Work");
+    assert_eq!(event.summary_count, Some(1));
+    assert_eq!(sent["shown"], event.text);
+    assert_eq!(sent["kept"], event.kept.unwrap().json());
+    assert_eq!(sent["notice"], event.id);
+    assert_eq!(event.sender.unwrap().agent_id.as_str(), LEAD);
+
+    let second = notify(&state, from("agent-two", "Tests passed")).await;
+    let held = &second["result"];
+    assert_eq!(held["status"], "kept", "{second}");
+    assert_eq!(held["desktop"]["reason"], "computer_limit");
+    assert_eq!(held["summary"]["pending"], true);
+    assert_eq!(held["summary"]["count"], 1);
+    assert_eq!(
+        held["summary"]["atMs"].as_u64().unwrap(),
+        sent["summary"]["atMs"].as_u64().unwrap() + 600_000
+    );
+    assert!(events.try_recv().is_err());
+    for (result, text) in [(sent, "Ready for review"), (held, "Tests passed")] {
+        let messages = timeline(&state, &result["kept"]["conversation"]).await;
+        assert_eq!(messages.last().unwrap()["body"], text);
+    }
+
+    // Even without another arrival the promised summary actually goes.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(600)).await;
+    let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+        .await
+        .expect("the summary timer fired")
+        .unwrap();
+    assert_eq!(event.text, "1 new message in Work");
+    assert_eq!(event.id, held["notice"]);
+    assert_eq!(event.kept.unwrap().json(), held["kept"]);
+    assert!(events.try_recv().is_err());
+}
+
 /// The person wrote to an agent and waits for its answer (#3151): its first
 /// three messages since alert past this computer's spent day, and spend
-/// none of it. Its next one, and another agent's, are kept without an
-/// alert, and their answers say the day held them and until when.
+/// none of it. Another agent starts a summary and the fourth joins the
+/// next one. Their answers still name the day limit.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     use super::team_personal_tests::{command, post};
@@ -249,7 +324,8 @@ async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     let unasked = notify(&state, from("agent-two", "Done with the tests.")).await;
     let held = &unasked["result"];
     assert_eq!(held["status"], "kept", "{unasked}");
-    assert_eq!(held["desktop"]["reason"], "computer_limit", "{unasked}");
+    assert_eq!(held["desktop"]["reason"], "no_app", "{unasked}");
+    assert_eq!(held["summary"]["count"], 1);
     assert_eq!(held["computerLimit"]["limit"], "day", "{unasked}");
     assert_eq!(held["computerLimit"]["most"], 100, "{unasked}");
     let until_midnight = held["computerLimit"]["againInMs"].as_u64().unwrap();
@@ -266,6 +342,7 @@ async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     assert_eq!(answer["status"], "kept", "{checking}");
     assert_eq!(answer["desktop"]["reason"], "no_app", "{checking}");
     assert_eq!(answer.get("computerLimit"), None, "{checking}");
+    assert_eq!(answer.get("summary"), None, "{checking}");
     // Its second and third say more, as the agent itself.
     for (index, text) in ["The second one.", "It ships today."].iter().enumerate() {
         let said = post(&conversation, text, &format!("c-more-{index}"));
@@ -275,6 +352,7 @@ async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     assert_eq!(fourth["result"]["status"], "kept", "{fourth}");
     assert_eq!(fourth["result"]["desktop"]["reason"], "computer_limit");
     assert_eq!(fourth["result"]["computerLimit"]["limit"], "day");
+    assert_eq!(fourth["result"]["summary"]["pending"], true);
     let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
     assert!(day.contains("\"count\":100"), "{day}");
     let messages = timeline(&state, &json!(conversation)).await;
@@ -662,6 +740,181 @@ async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
         not_an_agent["error"]["details"]["reason"], "ask",
         "{not_an_agent}"
     );
+}
+
+/// What the person decided for a project holds back a question asked there
+/// until its agent read it (#2846). The backend names the project, from
+/// where the agent runs, and the agent names the newest decision it read.
+/// Nothing is held for an agent that names none, as one from before does,
+/// nor for a question that asks leave.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_waits_until_its_agent_read_what_the_person_decided() {
+    let (root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    seed_native_agent(&state, "older-agent", "older-session", WORKSPACE, None).await;
+    // Where the agents run: a folder outside Git is its own project.
+    let folder = root.path().join("site");
+    std::fs::create_dir(&folder).unwrap();
+    runs_in(&state, &folder).await;
+    let project = std::fs::canonicalize(&folder).unwrap();
+    let choice = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Start fresh" }, { "id": "2", "label": "Keep going" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+        "project": "/somewhere/else/.git",
+    });
+    let asking = |read: Option<u64>, ask: &Value| {
+        let mut asking = from(LEAD, "Which way?");
+        asking["ask"] = ask.clone();
+        if let Some(read) = read {
+            asking["decisionsRead"] = json!(read);
+        }
+        asking
+    };
+    let first = notify(&state, asking(Some(0), &choice)).await;
+    let kept = first["result"]["kept"].clone();
+    assert_ne!(kept, Value::Null, "nothing was decided yet: {first}");
+    let conversation = kept["conversation"].clone();
+    let messages = timeline(&state, &conversation).await;
+    let asked = messages
+        .iter()
+        .find(|message| message["seq"] == kept["seq"]);
+    let named = &asked.expect("the question is kept")["ask"]["project"];
+    assert_eq!(
+        *named,
+        json!(project.to_string_lossy()),
+        "the backend names it, not the request"
+    );
+
+    let answer = json!({
+        "schemaVersion": 1,
+        "command": {
+            "do": "post", "conversation": conversation, "body": "", "clientId": "a-1",
+            "answers": { "seq": kept["seq"], "value": { "kind": "select", "optionIds": ["1"] } },
+        },
+    });
+    personal(&state, "team.personal_command", answer)
+        .await
+        .unwrap();
+    let keep = json!({
+        "schemaVersion": 1,
+        "command": { "do": "keep_decision", "conversation": conversation, "seq": kept["seq"] },
+    });
+    let decided = personal(&state, "team.personal_command", keep)
+        .await
+        .unwrap();
+    assert_eq!(decided["reply"], json!({ "reply": "decided", "number": 1 }));
+    let before = timeline(&state, &conversation).await.len();
+
+    let held = notify(&state, asking(Some(0), &choice)).await;
+    let result = &held["result"];
+    assert_eq!(result["status"], "held", "{held}");
+    assert_eq!(result["held"]["newest"], 1);
+    assert_eq!(result["held"]["since"], 0);
+    let decision = &result["held"]["decisions"][0];
+    assert_eq!(decision["question"], "Which way?");
+    assert_eq!(decision["answer"], "Start fresh");
+    assert_eq!(
+        timeline(&state, &conversation).await.len(),
+        before,
+        "nothing is kept"
+    );
+
+    let read = notify(&state, asking(Some(1), &choice)).await;
+    assert_ne!(read["result"]["kept"], Value::Null, "it read them: {read}");
+    let mut leave = choice.clone();
+    leave["permission"] = json!(true);
+    let permission = notify(&state, asking(Some(0), &leave)).await;
+    assert_ne!(permission["result"]["kept"], Value::Null, "{permission}");
+
+    // An agent from before names nothing it read, and its question goes.
+    let mut older = from("older-agent", "Which way?");
+    older["ask"] = choice.clone();
+    let older = notify(&state, older).await;
+    assert_ne!(older["result"]["kept"], Value::Null, "{older}");
+
+    // An agent's own post names no project: only this backend does.
+    let own = json!({
+        "schemaVersion": 1,
+        "command": {
+            "do": "post", "conversation": conversation, "body": "And now?", "clientId": "own-1",
+            "ask": choice,
+        },
+        "agent": { "agentId": LEAD },
+    });
+    let posted = personal(&state, "team.personal_command", own)
+        .await
+        .unwrap();
+    let seq = posted["reply"]["seq"].clone();
+    let messages = timeline(&state, &conversation).await;
+    let own = messages.iter().find(|message| message["seq"] == seq);
+    assert_eq!(own.expect("posted")["ask"].get("project"), None);
+}
+
+/// Has the agents seeded by `seed_native_owner` run in `folder`.
+async fn runs_in(state: &ServiceState, folder: &Path) {
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("lookup-workspace").unwrap(),
+            project_id: ProjectIdV1::new("lookup-project").unwrap(),
+            root_path: folder.to_string_lossy().into_owned(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 2,
+        })
+        .await
+        .unwrap();
+}
+
+/// A question's project (#2846) is the Git directory its repository's
+/// worktrees share, also for an agent in a folder deep inside it. A folder
+/// whose name the host can't keep names none, and its question goes out as
+/// ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_s_project_is_its_repository_and_one_without_a_name_goes_out() {
+    let (root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let repository = root.path().join("mono");
+    let inside = repository.join("apps").join("web");
+    std::fs::create_dir_all(&inside).unwrap();
+    run_git(&repository, &["init", "--initial-branch=main"]);
+    let unnamed = root.path().join("notes ");
+    std::fs::create_dir(&unnamed).unwrap();
+    let choice = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Squash" }, { "id": "2", "label": "Merge" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+    });
+    let mut asking = from(LEAD, "Squash or merge?");
+    asking["ask"] = choice;
+    asking["decisionsRead"] = json!(0);
+    let git = std::fs::canonicalize(repository.join(".git")).unwrap();
+    for (folder, project) in [
+        (&inside, json!(git.to_string_lossy())),
+        (&unnamed, Value::Null),
+    ] {
+        runs_in(&state, folder).await;
+        let answer = notify(&state, asking.clone()).await;
+        let kept = &answer["result"]["kept"];
+        assert_ne!(*kept, Value::Null, "{answer}");
+        let messages = timeline(&state, &kept["conversation"]).await;
+        let asked = messages
+            .iter()
+            .find(|message| message["seq"] == kept["seq"]);
+        let ask = &asked.expect("the question is kept")["ask"];
+        assert_eq!(
+            ask.get("project").cloned().unwrap_or(Value::Null),
+            project,
+            "{ask}"
+        );
+    }
 }
 
 /// An agent's notice exposes per-step backend timings, keeps steady-state

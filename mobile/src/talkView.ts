@@ -38,6 +38,7 @@ import { type ComposerItem, type ComposerProblem, createComposerPictures, pictur
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./actionId";
+import { keepReadingCards } from "./requestCardsScroll";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
@@ -54,6 +55,9 @@ export interface TalkViewOptions {
 	readonly row: TeamRecentConversation;
 	/** What the person calls the computer that keeps it. */
 	readonly computer: string;
+	/** Whether files go with an answer, and open from a message: not yet on a
+	 *  server's conversation. */
+	readonly files?: boolean;
 	readonly query: (query: PersonalQuery) => Promise<PersonalOutcome>;
 	readonly command: (command: PersonalCommand) => Promise<PersonalOutcome>;
 	/** What was read of it last, from before. */
@@ -72,6 +76,9 @@ export interface TalkViewOptions {
 	readonly now?: () => number;
 	/** Names an answer (`actionId.newActionId`). */
 	readonly answerId?: () => string;
+	/** What the agent asks the person now, drawn above the box (#3113), or
+	 * nothing. Asked again on `asked`. */
+	readonly asks?: () => HTMLElement | undefined;
 }
 
 export interface TalkController {
@@ -80,6 +87,10 @@ export interface TalkController {
 	setVisible(visible: boolean): void;
 	/** Its computer told of a change, or can be reached again, or no longer. */
 	told(): void;
+	/** What its agent asks may have changed (`asks`). */
+	asked(): void;
+	/** Whether its agent works now, as home's row for it says. */
+	agentWorks(works: boolean): void;
 	/** Settles once the answer on its way went, or didn't. None: none is. */
 	sent(): Promise<void> | undefined;
 	dispose(): void;
@@ -156,6 +167,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let readAtMs = pages && options.kept?.readAtMs;
 	/** The last read did not go through. */
 	let stale = false;
+	/** Its agent works now. */
+	let works = false;
 	/** The read under way, and the one asked for meanwhile. */
 	let reading: Promise<void> | undefined;
 	let next: Promise<void> | undefined;
@@ -196,7 +209,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** Stands for the composer where the agent takes no more messages. */
 	const closed = agent?.here === false ? element("div", "chat__closed talk__closed") : undefined;
 	const picker = createComposerPictures({
-		offered: true,
+		offered: options.files !== false,
 		files: { most: MOST_FILES, maxBytes: MAX_FILE_BYTES },
 		changed: () => edited(),
 		refused: (added) => {
@@ -205,9 +218,13 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 	});
 	const uploads = createTalkUploads(options.command, row.conversation);
+	/** What the agent asks the person, between the messages and the box. */
+	const asks = element("ul", "talk__asks");
+	asks.hidden = true;
 	const frame = createChatFrame({
 		className: "talk",
 		top: older,
+		aboveComposer: [asks],
 		composerTray: picker.tray,
 		...(picker.attach ? { composerLeading: [picker.attach] } : {}),
 		...(closed ? { closed } : {}),
@@ -382,6 +399,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (!stale) parts.push(loader(12));
 			const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
 			parts.push(element("span", undefined, said));
+		} else if (works && !stale) {
+			// Under the last message, as an agent's own chat says it; what a
+			// computer that can't be reached said last is not said of now.
+			parts.push(loader(12), element("span", undefined, t("chat.status.working")));
 		}
 		status.replaceChildren(...parts);
 		status.hidden = parts.length === 0;
@@ -647,6 +668,18 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	input.value = left?.text ?? "";
 	picker.restore(left?.items ?? []);
 	paint();
+	paintAsks();
+
+	/** Draws what the agent asks again only where it changed, so a button
+	 * under the finger, or under a screen reader's focus, stays the one there. */
+	function paintAsks(): void {
+		const card = options.asks?.();
+		if (card?.outerHTML === asks.firstElementChild?.outerHTML) return;
+		keepReadingCards(asks, () => {
+			asks.replaceChildren(...(card ? [card] : []));
+			asks.hidden = !card;
+		});
+	}
 
 	return {
 		mount(container) {
@@ -661,6 +694,13 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		told() {
 			if (visible) void refresh();
+		},
+		asked: paintAsks,
+		agentWorks(now) {
+			if (works === now) return;
+			works = now;
+			paintStatus();
+			frame.followEnd();
 		},
 		sent: () => sent,
 		dispose() {

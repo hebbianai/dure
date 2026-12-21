@@ -1195,6 +1195,106 @@ test("a Beta draft's notes say it had the short check and that the full regressi
   expect(body).toContain('"verification":"beta"');
 });
 
+describe("promoting to Stable (#2865)", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const feedOf = (entry) => entry && JSON.parse(Buffer.from(entry.content, "base64"));
+  /** A published release of `verification`, on Beta for `age` milliseconds. */
+  function published(verification = "full", age = DAY + 60_000) {
+    const value = fixture();
+    success(value.run(script, "stage", "v0.2.29", value.original, value.sourceSha, verification));
+    if (verification !== "full") {
+      const { sourceSha, workflowSha } = value.state();
+      value.change({
+        actualVerification: "skipped",
+        selection: { schemaVersion: 1, runId: "239", sourceRef: "main", workflowSha: workflowSha ?? sourceSha, sourceSha, tag: "v0.2.29", verification },
+      });
+    }
+    value.change({ publishedAt: new Date(Date.now() - age).toISOString() });
+    success(value.run(script, "publish", "v0.2.29"));
+    return value;
+  }
+
+  test("moves the Stable feed to the same signed files as the Beta feed, and nothing else", () => {
+    const value = published();
+    const beta = value.state().previous;
+    const assets = value.state().release.assets;
+    // The raw cache reads the feed this first promotion creates as missing at first.
+    value.change({ stableCached404: 2 });
+    success(value.run(script, "stable", "v0.2.29"));
+    expect(value.state().stableCached404).toBe(0);
+    const stable = feedOf(value.state().stablePrevious);
+    expect(stable).toEqual({ ...feedOf(beta), channel: "stable" });
+    expect(value.state().previous).toEqual(beta);
+    expect(value.state().release.assets).toEqual(assets);
+    // Running it again finds the feed already there and writes nothing.
+    const before = writes(value).length;
+    success(value.run(script, "stable", "v0.2.29"));
+    expect(writes(value)).toHaveLength(before);
+  });
+
+  test("a Beta release publishes to the Beta feed, and Stable refuses it without the full regression", () => {
+    const value = published("beta");
+    expect(feedOf(value.state().previous).version).toBe("0.2.29");
+    const before = writes(value).length;
+    expect(value.run(script, "stable", "v0.2.29").stderr).toContain(
+      "stable_requires_full_regression: v0.2.29 was released with verification=beta",
+    );
+    expect(value.state().stablePrevious).toBeUndefined();
+    expect(writes(value)).toHaveLength(before);
+  });
+
+  test.each([
+    ["a version on Beta for less than a day", { age: DAY - 60_000 }, "stable_needs_a_day_on_beta"],
+    [
+      "an open serious report",
+      { stableBlockers: [{ number: 4242 }, { number: 4243, pull_request: {} }] },
+      "stable_blocked_by_open_reports: #4242 labelled blocks:stable",
+    ],
+  ])("refuses %s and writes nothing", (_name, { age, ...change }, refusal) => {
+    const value = published("full", age);
+    value.change(change);
+    const before = writes(value).length;
+    expect(value.run(script, "stable", "v0.2.29").stderr).toContain(refusal);
+    expect(value.state().stablePrevious).toBeUndefined();
+    expect(writes(value)).toHaveLength(before);
+  });
+
+  test("refuses a version the Beta feed never offered, as when publishing stopped before it", () => {
+    const value = published();
+    value.change({ previous: value.state().originalPrevious });
+    const before = writes(value).length;
+    expect(value.run(script, "stable", "v0.2.29").stderr).toMatch(
+      /stable_not_on_beta: the Beta feed offers [\d.]+, so v0\.2\.29 has not been on Beta/,
+    );
+    expect(value.state().stablePrevious).toBeUndefined();
+    expect(writes(value)).toHaveLength(before);
+  });
+
+  test("refuses a draft, which has not been on Beta", () => {
+    const value = fixture();
+    success(stage(value));
+    expect(value.run(script, "stable", "v0.2.29").stderr).toContain("stable_requires_public_release");
+    expect(value.state().stablePrevious).toBeUndefined();
+  });
+
+  test("never moves the Stable feed back to an older version", () => {
+    const value = published();
+    success(value.run(script, "stable", "v0.2.29"));
+    const newer = Buffer.from(
+      Buffer.from(value.state().stablePrevious.content, "base64").toString().replaceAll("0.2.29", "0.2.30"),
+    );
+    value.change({
+      stablePrevious: {
+        ...value.state().stablePrevious,
+        content: newer.toString("base64"),
+        sha: createHash("sha1").update(`blob ${newer.length}\0`).update(newer).digest("hex"),
+      },
+    });
+    expect(value.run(script, "stable", "v0.2.29").stderr).toContain("stable_metadata_downgrade_refused");
+    expect(feedOf(value.state().stablePrevious).version).toBe("0.2.30");
+  });
+});
+
 describe("compatibility notes", () => {
   const note =
     "An agent session or app older than 0.2.94 stops reaching this backend until it is restarted or updated.";

@@ -18,6 +18,12 @@ use serde_json::{Value, json};
 
 use super::{AgentConversationApi, AgentConversationApiErrorV1, InputState, refused_steer_requeue};
 
+// Losing a provider's acknowledgment does not prove it rejected the
+// message. Never submit it again under the fallback queue ID.
+pub(super) fn unconfirmed(receipt: &dure_app::AgentTurnEffectReceiptV1) -> bool {
+    dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref())
+}
+
 /// Where one input stands for [`AgentConversationApi::deliver_client_input`].
 enum Standing {
     /// The record that answers where it went.
@@ -114,6 +120,7 @@ where
         // under this ID is never queued under its second one.
         let steer_refused = matches!(&kept, AgentInputReceiptV1::Turn { receipt }
             if receipt.state == AgentTurnEffectStateV1::Failed
+                && !unconfirmed(receipt)
                 && receipt.intent.turn_id != intent.turn_id
                 && receipt.intent.input == intent.input);
         if !steer_refused {
@@ -150,10 +157,21 @@ where
                 }
             },
             AgentInputReceiptV1::Turn { receipt } => match receipt.state {
+                AgentTurnEffectStateV1::Accepted
+                    if receipt
+                        .provider_receipt
+                        .as_ref()
+                        .is_some_and(|r| r["delivery"] == "queued") =>
+                {
+                    AgentInputDeliveryV1::Queued
+                }
                 AgentTurnEffectStateV1::Accepted if receipt.intent.turn_id == intent.turn_id => {
                     AgentInputDeliveryV1::Started
                 }
                 AgentTurnEffectStateV1::Accepted => AgentInputDeliveryV1::Steered,
+                AgentTurnEffectStateV1::Failed if unconfirmed(receipt) => {
+                    AgentInputDeliveryV1::Unconfirmed
+                }
                 AgentTurnEffectStateV1::Failed => AgentInputDeliveryV1::Refused,
                 AgentTurnEffectStateV1::Prepared | AgentTurnEffectStateV1::Uncertain => {
                     AgentInputDeliveryV1::Unconfirmed

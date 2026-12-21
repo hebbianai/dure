@@ -1,6 +1,8 @@
 /** The phone's closed adapter for agent_spawn.start.v1; no launch fallback. */
 export const NEW_CAPABILITY = "agent_spawn.start.v1";
 export const NEW_DRAFT_KEY = "dure.phone.new.v1";
+/** The provider New last started an agent with, by computer. */
+const NEW_PROVIDERS_KEY = "dure.phone.new.providers.v1";
 const NEW_REQUEST_LIMIT = 256 * 1024;
 
 export type NewPlace =
@@ -148,6 +150,84 @@ export function freezeNew(draft: NewDraft, key: string): NewAttempt {
 		throw new Error("new.tooLarge");
 	}
 	return { hubId, input, uncertain: false };
+}
+
+const RUN_SETTINGS = [
+	"providerId",
+	"executionProfile",
+	"model",
+	"effort",
+	"permissionOverride",
+] as const;
+type RunSetting = (typeof RUN_SETTINGS)[number];
+
+/** The run settings `draft` sets apart from the computer's own defaults, provider first. */
+export function changedRunSettings(
+	draft: NewDraft,
+	defaults: NewOffer["defaults"],
+): RunSetting[] {
+	return RUN_SETTINGS.filter(
+		(key) =>
+			draft[key] !== undefined &&
+			JSON.stringify(draft[key]) !== JSON.stringify(defaults[key]),
+	);
+}
+
+/**
+ * The provider a New starts with, so Send never waits on a choice: the one New
+ * last used on this computer, else the computer's default, else the first it
+ * offers. Undefined only when the computer offers none.
+ */
+export function preselectProvider(
+	offer: NewOffer,
+	lastUsed: string | undefined,
+): string | undefined {
+	const offered = offer.providers.some(
+		({ providerId }) => providerId === lastUsed,
+	);
+	return (
+		(offered ? lastUsed : undefined) ??
+		offer.defaults.providerId ??
+		offer.providers[0]?.providerId
+	);
+}
+
+function readProviders(
+	storage: Pick<Storage, "getItem">,
+): Record<string, unknown> {
+	try {
+		const kept: unknown = JSON.parse(
+			storage.getItem(NEW_PROVIDERS_KEY) ?? "{}",
+		);
+		return kept && typeof kept === "object" && !Array.isArray(kept)
+			? (kept as Record<string, unknown>)
+			: {};
+	} catch {
+		return {};
+	}
+}
+
+export function lastNewProvider(
+	storage: Pick<Storage, "getItem">,
+	hubId: string,
+): string | undefined {
+	const providerId = readProviders(storage)[hubId];
+	return typeof providerId === "string" ? providerId : undefined;
+}
+
+export function rememberNewProvider(
+	storage: Pick<Storage, "getItem" | "setItem">,
+	hubId: string,
+	providerId: string,
+): void {
+	try {
+		storage.setItem(
+			NEW_PROVIDERS_KEY,
+			JSON.stringify({ ...readProviders(storage), [hubId]: providerId }),
+		);
+	} catch {
+		// Only a preference: the next New starts from the computer's default.
+	}
 }
 
 export function currentLead(

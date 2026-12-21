@@ -1,6 +1,7 @@
 use super::*;
 use sqlx::Connection;
 
+mod additive;
 #[cfg(test)]
 mod old_stores;
 #[cfg(test)]
@@ -137,17 +138,24 @@ async fn migrate_change(
     let marker = match existing_marker {
         Some(marker) => {
             backup.resume(&marker.backup_path);
-            marker
+            validate_migration_marker(&marker, from_version, to_version)?;
+            if !is_recoverable_backup(&marker.backup_path) {
+                return Err(interrupted_migration_error(&marker));
+            }
+            Some(marker)
         }
-        None => {
+        None if additive::step_needs_backup(from_version, to_version, &change) => {
             let backup_path = backup.take(pool, from_version).await?;
-            record_migration_marker(pool, &backup_path, from_version, to_version).await?
+            let marker =
+                record_migration_marker(pool, &backup_path, from_version, to_version).await?;
+            validate_migration_marker(&marker, from_version, to_version)?;
+            if !is_recoverable_backup(&marker.backup_path) {
+                return Err(interrupted_migration_error(&marker));
+            }
+            Some(marker)
         }
+        None => None,
     };
-    validate_migration_marker(&marker, from_version, to_version)?;
-    if !is_recoverable_backup(&marker.backup_path) {
-        return Err(interrupted_migration_error(&marker));
-    }
 
     let mut connection = pool
         .acquire()
@@ -170,17 +178,35 @@ async fn migrate_change(
         if migration_step_is_already_complete(&metadata, to_version) {
             return Ok(());
         }
-        let current_marker =
-            metadata
-                .migration
-                .ok_or_else(|| DomainStoreErrorV1::InterruptedMigration {
-                    from_version,
-                    to_version,
-                    backup_name: marker.backup_path.display().to_string(),
-                })?;
-        validate_migration_marker(&current_marker, from_version, to_version)?;
-        if !is_recoverable_backup(&current_marker.backup_path) {
-            return Err(interrupted_migration_error(&current_marker));
+        match &marker {
+            Some(marker) => {
+                let current_marker =
+                    metadata
+                        .migration
+                        .ok_or_else(|| DomainStoreErrorV1::InterruptedMigration {
+                            from_version,
+                            to_version,
+                            backup_name: marker.backup_path.display().to_string(),
+                        })?;
+                validate_migration_marker(&current_marker, from_version, to_version)?;
+                if !is_recoverable_backup(&current_marker.backup_path) {
+                    return Err(interrupted_migration_error(&current_marker));
+                }
+            }
+            None => {
+                if let Some(current_marker) = metadata.migration {
+                    return Err(interrupted_migration_error(&current_marker));
+                }
+                if metadata.schema_info.schema_version != from_version {
+                    return Err(DomainStoreErrorV1::Compatibility {
+                        code: "migration_source_changed",
+                        detail: format!(
+                            "expected schema {from_version} before migration, found {}",
+                            metadata.schema_info.schema_version
+                        ),
+                    });
+                }
+            }
         }
 
         execute_statements(&mut connection, change.statements, operation).await?;
@@ -193,6 +219,7 @@ async fn migrate_change(
         {
             return Err(storage("migration_foreign_key_violation", operation));
         }
+        let min_version = additive::min_compatible_version(to_version);
         sqlx::query(
             r#"
             UPDATE store_metadata SET
@@ -206,8 +233,8 @@ async fn migrate_change(
             "#,
         )
         .bind(i64::from(to_version))
-        .bind(i64::from(if to_version >= 53 { 53_u32 } else { 1_u32 }))
-        .bind(i64::from(if to_version >= 53 { 53_u32 } else { 1_u32 }))
+        .bind(i64::from(min_version))
+        .bind(i64::from(min_version))
         .execute(&mut connection)
         .await
         .map_err(|error| map_sqlx(operation, error))?;

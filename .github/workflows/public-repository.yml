@@ -3,6 +3,10 @@ name: Public repository
 on:
   pull_request:
     branches: [main]
+    # Closing also starts a run: in the pull request's concurrency group below, it
+    # cancels the run still going, which GitHub leaves going otherwise and which
+    # would take its turn for hosted macOS runners (#2866). It skips every job.
+    types: [opened, synchronize, reopened, closed]
   # Each entry of main's merge queue, on the commit the queue then puts on main.
   # The queue waits for this workflow's required result on that commit (#1598).
   merge_group:
@@ -47,7 +51,9 @@ concurrency:
 jobs:
   plan:
     name: Select public checks
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    # A closed pull request's run checks nothing: every job below needs this one.
+    if: ${{ github.event.action != 'closed' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     # Up to 15 minutes of giving way on a pull request, then the plan.
     timeout-minutes: ${{ github.event_name == 'pull_request' && 25 || 5 }}
     # Pull request runs plan in three lanes, by the last digit of their number,
@@ -196,7 +202,7 @@ jobs:
     # A push or dispatch checks whitespace from its push base, so a replaced
     # run's range is checked too.
     needs: plan
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -238,7 +244,7 @@ jobs:
     name: Store steps
     needs: plan
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -263,7 +269,7 @@ jobs:
     name: Frontend checks (types and lint)
     needs: plan
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -313,7 +319,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -344,7 +350,7 @@ jobs:
       fail-fast: false
       matrix:
         project: [scripts, scripts-slow]
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && (matrix.project == 'scripts-slow' && 'dure-queue-light' || 'dure-queue-v3') || 'ubuntu-24.04' }}
     # The test step keeps the 15-minute bound and measures only the tests.
     # Setup steps have their own bounds inside this one.
     timeout-minutes: 40
@@ -411,7 +417,7 @@ jobs:
           - launch and processes
           - app deploy
           - deadlines
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     # Every file has its own limit, which measures only the test. Setup has one,
     # too, so slow provisioning fails setup, never a deadline.
     timeout-minutes: 45
@@ -441,7 +447,7 @@ jobs:
     name: Mobile web checks
     needs: plan
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -466,7 +472,8 @@ jobs:
   # release asks for one first (#2866). The matrix's other runners wait with them.
   # A change that needs no hosted macOS job skips the turn, and other runs then
   # know from its result that this one needs none (the name is TURN_JOB_NAME in
-  # scripts/lib/hosted-macos-line.mjs).
+  # scripts/lib/hosted-macos-line.mjs). A run after the merge can stop waiting
+  # without a turn (its `stop` output): its hosted macOS jobs are then skipped.
   macos-turn:
     name: Hosted macOS turn
     needs: plan
@@ -483,7 +490,7 @@ jobs:
     name: macOS checks run in the merge queue
     needs: plan
     if: ${{ needs.plan.outputs.macos_in_queue == 'true' }}
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -513,7 +520,7 @@ jobs:
     name: Rust lints on Linux
     needs: plan
     if: ${{ needs.plan.outputs.run_linux_lints == 'true' }}
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -546,7 +553,7 @@ jobs:
     # GitHub would then skip this job as well if the condition had no status
     # function.
     if: >-
-      ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' && !cancelled() &&
+      ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' && !cancelled() && needs.macos-turn.outputs.stop == '' &&
       needs.macos-turn.result == (needs.plan.outputs.run_macos_turn == 'true' && 'success' || 'skipped') }}
     strategy:
       fail-fast: false
@@ -554,7 +561,7 @@ jobs:
         os: [ubuntu-24.04, windows-2025, macos-15]
         exclude:
           - os: ${{ needs.plan.outputs.run_macos_turn == 'true' && 'none' || 'macos-15' }}
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -615,7 +622,7 @@ jobs:
     name: Phone Rust checks (${{ matrix.os }})
     needs: [plan, macos-turn]
     if: >-
-      ${{ needs.plan.outputs.run_mobile_rust_checks == 'true' && !cancelled() &&
+      ${{ needs.plan.outputs.run_mobile_rust_checks == 'true' && !cancelled() && needs.macos-turn.outputs.stop == '' &&
       needs.macos-turn.result == (needs.plan.outputs.run_macos_turn == 'true' && 'success' || 'skipped') }}
     strategy:
       fail-fast: false
@@ -623,7 +630,7 @@ jobs:
         os: [ubuntu-24.04, macos-15]
         exclude:
           - os: ${{ needs.plan.outputs.run_macos_turn == 'true' && 'none' || 'macos-15' }}
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -740,7 +747,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-24.04]
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || matrix.os }}
     # One of its tests waits 31 seconds by design. It keeps no Rust cache: its
     # lockfile has 31 small packages.
     timeout-minutes: 15
@@ -766,7 +773,7 @@ jobs:
   hmux:
     name: Hmux checks
     needs: [plan, macos-turn]
-    if: ${{ needs.plan.outputs.run_hmux_checks == 'true' }}
+    if: ${{ needs.plan.outputs.run_hmux_checks == 'true' && needs.macos-turn.outputs.stop == '' }}
     # The terminal-state tests link the exact-pin Ghostty core for macOS, which
     # only a Mac prepares and runs. Its lints also run in `linux-lints`.
     runs-on: macos-15
@@ -849,7 +856,7 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.run_app_checks == 'true' }}
     # They take under five minutes without a Rust cache.
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -883,7 +890,7 @@ jobs:
         part: [tests, control-plane, backends, backend-replacement, backend-links]
     # Only this part compiles the control plane's library test harness. It
     # exceeds 6 GiB before linking, even with incremental compilation off.
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (matrix.part == 'control-plane' && 'dure-queue-large' || 'dure-queue-v3') || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && (matrix.part == 'control-plane' && 'dure-queue-large' || 'dure-queue-v3') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -930,7 +937,7 @@ jobs:
   desktop:
     name: Desktop checks
     needs: [plan, macos-turn]
-    if: ${{ needs.plan.outputs.run_desktop_checks == 'true' }}
+    if: ${{ needs.plan.outputs.run_desktop_checks == 'true' && needs.macos-turn.outputs.stop == '' }}
     # The gate stages the product Hmux runtime sidecar the desktop crate
     # bundles, and that build links the exact-pin Ghostty core, so it runs on
     # the same host as the Hmux checks.
@@ -1070,7 +1077,7 @@ jobs:
     # The relay ships only as a Linux container (crates/dure-relay/Dockerfile).
     # The desktop job already builds its library on macOS for the hub dialer's
     # tests; this job runs the relay's own tests and lints.
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1106,6 +1113,23 @@ jobs:
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
     uses: ./.github/workflows/dependency-advisories.yml
 
+  # A run after the merge whose turn has waited an hour while a newer push's run
+  # waits behind it ends here, cancelled: the newer one checks every commit since
+  # the last run that passed, these among them, and nothing is reported (#2866).
+  give-way:
+    name: Give way to a newer run after the merge
+    needs: macos-turn
+    if: ${{ inputs.tier == 'after-merge' && needs.macos-turn.outputs.stop == 'gave-way' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write # cancel this run; no code of the change runs here
+    steps:
+      - name: Cancel this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+
   stop-early:
     name: Stop a change that does not compile
     # The jobs that compile, check types and lint. In the merge queue, once one of
@@ -1115,7 +1139,7 @@ jobs:
     # whose plan stopped it has nothing left to cancel.
     needs: [plan, frontend-types, linux-lints, app-lints, windows]
     if: ${{ github.event_name == 'merge_group' && failure() && needs.plan.result == 'success' }}
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:
       actions: write # cancel this run; no code of the change runs here
@@ -1137,6 +1161,7 @@ jobs:
       - scripts-grouped
       - mobile-web
       - macos-turn
+      - give-way
       - macos-in-queue
       - linux-lints
       - shared-protocol
@@ -1151,9 +1176,10 @@ jobs:
       - dependency-advisories
     # A cancelled pull request or merge queue run still fails this required
     # check, because GitHub counts a skipped one as passed. A cancelled push or
-    # dispatch run stays cancelled instead of reporting a failure.
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || !cancelled() }}
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    # dispatch run stays cancelled instead of reporting a failure. A closed pull
+    # request's run reports nothing: nothing waits for its result.
+    if: ${{ github.event.action != 'closed' && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || !cancelled()) }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1190,6 +1216,7 @@ jobs:
           SCRIPTS_GROUPED_RESULT: ${{ needs.scripts-grouped.result }}
           MOBILE_WEB_RESULT: ${{ needs.mobile-web.result }}
           MACOS_TURN_RESULT: ${{ needs.macos-turn.result }}
+          GIVE_WAY_RESULT: ${{ needs.give-way.result }}
           MACOS_IN_QUEUE_RESULT: ${{ needs.macos-in-queue.result }}
           LINUX_LINTS_RESULT: ${{ needs.linux-lints.result }}
           SHARED_PROTOCOL_RESULT: ${{ needs.shared-protocol.result }}

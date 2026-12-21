@@ -2,13 +2,13 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
 import { webviewStorageOptions } from "@/lib/ipc/core";
+import { openWorkForQa } from "@/lib/qa/openWorkForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import {
 	useWindowSidebarStore,
 	windowMainView,
 } from "@/lib/sidebar/windowSidebarStore";
-import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import {
 	getDockview,
@@ -110,10 +110,14 @@ interface Started {
  * the Work view's selection, with the large window's hold on the pane. */
 function windowFacts(started: Started, source: AgentSessionSource) {
 	const api = getDockview(started.spaceId);
+	const rawSelected = useWorkConversationStore.getState().selected;
+	const selected = rawSelected?.includes("\n")
+		? rawSelected.slice(rawSelected.indexOf("\n") + 1)
+		: rawSelected;
 	return {
 		view: windowMainView(),
 		activeSpaceId: useStore.getState().activeSpaceId,
-		selected: useWorkViewStore.getState().selected,
+		selected,
 		largeWindowHoldsPane: agentSessionSourceIsOpen(started.agentId, source),
 		proxyShown:
 			document.querySelector("[data-agent-session-window-proxy]") !== null,
@@ -252,11 +256,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		// Each theme starts from the same place: the Work view in front of
 		// the Space that was shown, the lead selected.
 		useStore.getState().setActiveSpace(shownSpaceId, "mount");
-		useWindowSidebarStore.getState().setTab("work");
-		useWorkViewStore.setState({
-			...WORK_VIEW_DEFAULT,
-			selected: started.agentId,
-		});
+		openWorkForQa(started.agentId);
 		await holdTheme(theme);
 		await settle(`The ${theme} Work view did not settle`, () => {
 			const current = facts();
@@ -265,7 +265,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 				current.view === "work" &&
 				current.selected === started.agentId &&
 				document.querySelector(
-					`[data-work-column="${CSS.escape(started.agentId)}"]`,
+					`[data-work-agent="${CSS.escape(started.agentId)}"]`,
 				) !== null
 			);
 		});

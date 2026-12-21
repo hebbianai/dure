@@ -59,13 +59,6 @@ export const RAIL_VIEWS = [
 		keywords: ["channels", "team"],
 		needsTeamSpace: true,
 	},
-	// With the first task a Slack mention brought in.
-	{
-		id: "tag",
-		rule: "content",
-		label: () => t("tag.title"),
-		keywords: ["tag", "slack", "mentions"],
-	},
 	// The id is the persisted key of the panel that became Sessions.
 	{
 		id: "recovery",
@@ -93,7 +86,7 @@ export const RAIL_VIEWS = [
 		label: () => t("common.sourceControl"),
 		keywords: ["source control", "git", "changes"],
 	},
-	// With the first schedule. Dure Tag stays in Basic; Automations needs Pro.
+	// With the first schedule. Automations needs Pro.
 	{
 		id: "automations",
 		rule: "content",

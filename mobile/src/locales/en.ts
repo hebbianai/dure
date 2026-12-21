@@ -1,7 +1,9 @@
 /** Canonical English copy. New messages use semantic IDs; legacy source keys remain supported. */
 export const en: Record<string, string> = {
   "new.runBlocked": "The note is saved, but the run needs attention. Check its recovery on the computer, then check again here.",
-  "new.chooseProvider": "Choose a provider in Run to send this note.",
+  "new.chooseProvider": "Choose a provider…",
+  "new.defaultSettings": "default settings",
+  "new.reportsTo": "reports to {name}",
   "new.project": "Project",
   "new.providerDefault": "Provider default",
   "new.account.signed_out": "Signed out",
@@ -9,7 +11,7 @@ export const en: Record<string, string> = {
   "new.chooseThisFolder": "Choose {folder}",
   "new.chooseAFolder": "Choose folder",
   "new.title": "New",
-  "new.placeholder": "Write a note to start a new agent…",
+  "new.placeholder": "Message a new agent",
   "new.send": "Send",
   "new.to": "To New agent · {place}",
   "new.named": "named {name}",
@@ -46,7 +48,6 @@ export const en: Record<string, string> = {
   "new.permission.require_approvals": "Ask for approval",
   "new.permission.auto_edit": "Allow edits",
   "new.permission.bypass_approvals": "Full access",
-  "new.entryHint": "Start with a note",
 
   "terminal.enableInput": "Enable input",
   "terminal.reconnectNow": "Reconnect now",
@@ -71,6 +72,8 @@ export const en: Record<string, string> = {
   "notifications.push.messageBody": "An agent sent you a message.",
   "notifications.push.commandMessageBody": "A command sent you a message.",
   "notifications.push.messageVia": "via {server}",
+  "notifications.push.summaryOne": "1 new message in Work",
+  "notifications.push.summaryMany": "{count} new messages in Work",
   "notifications.push.setupBody": "Dure alerts are on for this iPhone.",
   "notifications.push.description": "Receive approvals, finished turns and agents' messages even when Dure is closed. The paired computer must be running Dure.",
   "notifications.push.syncing": "Updating push notifications…",
@@ -160,9 +163,6 @@ export const en: Record<string, string> = {
   "account.usage.separate": "{percent}% of the {name} limit used",
   "account.usage.another": "{percent}% of another limit used",
   "account.noAgentRanYet": "No agent has run on this account through Dure yet",
-  "account.duration.days": "{count}d",
-  "account.duration.hours": "{count}h",
-  "account.duration.minutes": "{count}m",
   "account.confirm.title": "Restart on {account}?",
   "account.confirm.description": "The session restarts on {account} and continues the same conversation. If a turn is running, the switch waits until it ends.",
   "account.confirm.action": "Restart",
@@ -190,12 +190,6 @@ export const en: Record<string, string> = {
   "agentSetting.refused.applyFailed": "The computer could not change the setting. Try again.",
   "agentSetting.refused.screenSilent": "The computer did not answer in time. Try again.",
   "agentSetting.refused.unknown": "The computer did not change the setting.",
-  "spaces.group.updatedLastSevenDays": "Last 7 days",
-  "spaces.group.updatedOlder": "Older",
-  "spaces.group.updatedToday": "Today",
-  "spaces.group.updatedYesterday": "Yesterday",
-  "spaces.pane.environmentLocal": "Local",
-  "spaces.pane.environmentSsh": "SSH",
   "terminal.input": "Terminal input",
   "terminal.chrome.scrollToBottom": "Scroll to bottom",
   "terminal.chrome.contentReduced": "This screen has too much detail to show in full, so some colors and links are missing. The terminal is still running.",
@@ -287,14 +281,6 @@ export const en: Record<string, string> = {
   "{computer}의 세션이 이 폰의 목록에서 사라집니다. 이 컴퓨터가 넣어 준 SSH 호스트와 노트북의 기기 목록은 그대로입니다.":
     "{computer}'s sessions leave this phone's list. The SSH hosts it installed and the laptop's device list are untouched.",
 
-  // 세션 목록
-  "조회 중…": "Listing…",
-  "서버의 `hmux mobile-gateway`에 세션 목록을 요청해 찾습니다.":
-    "Asks the server's `hmux mobile-gateway` for its session catalog.",
-  "이 서버에 세션이 없습니다": "This server is running no sessions",
-  "읽기 전용으로 연결": "Attach read-only",
-  "연결할 수 없음": "Not attachable",
-
   // 터미널
   "읽기 전용({role}) — 입력은 전달되지 않습니다":
     "Read-only ({role}) — keystrokes are not sent",
@@ -374,13 +360,6 @@ export const en: Record<string, string> = {
   "링크를 열지 못했습니다: {message}": "Could not open the link: {message}",
   "세션 없음": "No sessions",
   "뒤로": "Back",
-  "다시 조회": "Look again",
-  "아직 조회하지 않았습니다": "Not looked up yet",
-  "전체": "All",
-  "활성": "Live",
-  "종료": "Ended",
-  "{filter}에 해당하는 세션이 없습니다": "No sessions match {filter}",
-  "전체 {total}개 중 0개": "0 of {total}",
 
   // 컴퓨터(허브)
   컴퓨터: "Computers",
@@ -447,7 +426,6 @@ export const en: Record<string, string> = {
   "표시할 세션 없음": "No sessions to show",
   "{hub}에 연결됨.": "Connected to {hub}.",
   "+를 눌러 에이전트를 시작하세요.": "Press + to start an agent.",
-  추가: "Add",
   "SSH 호스트 추가": "Add an SSH host",
   // 홈 목록의 길게 누르기 메뉴와 연결 실패 카드 (Figma 3356:85254 / 85402 / 85606)
   "세션 열기": "Open session",
@@ -483,7 +461,6 @@ export const en: Record<string, string> = {
   // 세션 화면과 키 트레이 (Figma dure-UI 2829:75893 / 2863:75522)
   보내기: "Send",
   "최근 명령": "Recent commands",
-  "다른 세션": "Other sessions",
   최근: "Recent",
   "이 폰에서 보낸 명령이 아직 없습니다": "Nothing has been sent from this phone yet",
   "최근 명령 지우기": "Clear recent commands",
@@ -492,7 +469,6 @@ export const en: Record<string, string> = {
     "{count} command(s) sent from this phone will be deleted. Sessions are not affected.",
   지우기: "Clear",
   "명령 {count}개": "{count} commands",
-  "열 수 있는 다른 세션이 없습니다": "There is no other session to open",
 
   // 키 스트립 화면 (Figma dure-UI 3272:85021)
   "키 스트립": "Key strip",
@@ -573,7 +549,6 @@ export const en: Record<string, string> = {
   "커밋에 포함됨": "Included",
 
   "새로 만들기": "New",
-  "새 에이전트": "New agent",
   "짝지은 컴퓨터가 없습니다": "No paired computer",
 
 
@@ -692,6 +667,7 @@ export const en: Record<string, string> = {
   "home.phoneUpdate.empty": "Sessions appear here once Dure on this phone is updated.",
   "settings.update.available": "Update available",
   "settings.privacyPolicy": "Privacy policy",
+  "work.row.other": "Other",
   "work.search": "Search",
   "work.search.clear": "Clear search",
   "work.search.scopes": "Search in",
@@ -711,7 +687,11 @@ export const en: Record<string, string> = {
   "work.foot.someComputers": "{n} of {of} computers connected",
   "work.foot.computers.one": "1 computer connected",
   "work.foot.computers.other": "{n} computers connected",
+  "work.foot.cantReach": "Can't reach {name}",
+  "computers.asOf": "Messages as of {time}",
   "work.peek": "Back to {name}",
+  "work.back.waiting": "Back, {n} waiting",
+  "work.incoming.dismiss": "Dismiss",
   "home.needsYou.approval": "Waiting for your approval",
   "home.needsYou.input": "Waiting for your answer",
   "notification.signedOut.body": "{session} is signed out",
@@ -742,6 +722,7 @@ export const en: Record<string, string> = {
   "talk.file.update": "Update Dure on {computer} to open files here.",
   "talk.file.gone": "This file is no longer there.",
   "talk.file.noApp": "No app on this phone opens this file.",
+  "talk.file.server": "Files from {computer} don't open on this phone yet.",
   "talk.file.notOpened": "Couldn't open this file. Tap to try again.",
   "talk.file.showMore": "Show more",
   "talk.gone": "{agent} was removed and takes no messages.",
@@ -759,9 +740,6 @@ export const en: Record<string, string> = {
   "talk.refused.arrived": "Your earlier message arrived after all. Check it before you send this one.",
   "talk.refused.tooLong": "Your message is too long.",
   "talk.refused.other": "{computer} didn't take your message.",
-  "home.row.manages": "Manages {n}",
-  "home.row.managedNeedYou": "{n} need you",
-  "home.row.managedWorking": "{n} working",
   "home.row.continuesAt": "Continues at {time}",
   "home.row.heldOtherOrganization": "Waiting until {time} on {account} (no other account in its organization)",
   "home.row.heldPinned": "Waiting until {time} on {account}",

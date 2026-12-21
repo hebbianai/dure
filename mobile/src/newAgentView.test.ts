@@ -51,33 +51,111 @@ beforeEach(() => {
 	localStorage.clear();
 	document.body.replaceChildren();
 });
+const runLine = (root: HTMLElement) =>
+	root.querySelector<HTMLButtonElement>(".new-agent__run")!;
+function choose(root: HTMLElement, label: string): void {
+	const row = [
+		...root.querySelectorAll<HTMLButtonElement>(".new-agent__choice"),
+	].find((node) => node.textContent?.startsWith(label));
+	expect(row, label).toBeDefined();
+	row?.click();
+}
+
 describe("phone New", () => {
-	it("requires a provider choice when the backend has no selected provider", async () => {
+	it("puts the caret in the note field as it opens", async () => {
+		const { input } = setup();
+		expect(document.activeElement).toBe(input());
+		await settle();
+		expect(document.activeElement).toBe(input());
+	});
+	it("keeps only the note and Send in the field, with who and how on lines above it", async () => {
+		const { root } = setup();
+		await settle();
+		const field = root.querySelector(".chat__field")!;
+		expect([...field.children].map((node) => node.className)).toEqual([
+			"chat__input",
+			"chat__send",
+		]);
+		expect(field.contains(runLine(root))).toBe(false);
+		expect(field.contains(root.querySelector(".new-agent__to"))).toBe(false);
+	});
+	it("reads once when everything follows the computer's defaults, then names only what differs", async () => {
+		const { root } = setup();
+		await settle();
+		expect(runLine(root).textContent).toBe(
+			`Laptop · ${t("new.defaultSettings")}`,
+		);
+		expect(root.textContent).not.toContain(t("new.inherited"));
+		runLine(root).click();
+		expect(
+			root.querySelector('[role="dialog"]')?.getAttribute("aria-label"),
+		).toBe(t("new.run"));
+		choose(root, t("new.model"));
+		choose(root, "Sonnet");
+		await settle();
+		expect(runLine(root).textContent).toBe("Laptop · Sonnet");
+	});
+	it("preselects the first offered provider when the computer names none, so Send works", async () => {
 		const { root, write, send, ports } = setup({
 			offer: async () => answered({ ...newOffer, defaults: {} }),
 		});
 		await settle();
-		write("Choose explicitly");
-		expect(send().disabled).toBe(true);
-		root.querySelector<HTMLButtonElement>(".new-agent__run")?.click();
-		const choose = (label: string) => {
-			const row = [
-				...root.querySelectorAll<HTMLButtonElement>(".new-agent__choice"),
-			].find((node) => node.textContent?.startsWith(label));
-			expect(row, label).toBeDefined();
-			row?.click();
-		};
-		choose(t("new.provider"));
-		choose("Codex");
-		await settle();
-		expect(readNew(localStorage)?.draft.providerId).toBe("codex");
+		expect(runLine(root).textContent).toBe("Laptop · Claude Code");
+		expect(root.textContent).not.toContain(t("new.chooseProvider"));
+		write("Start right away");
 		expect(send().disabled).toBe(false);
 		send().click();
 		await settle();
 		expect(ports.start).toHaveBeenCalledWith(
 			"computer",
+			expect.objectContaining({ providerId: "claude" }),
+		);
+	});
+	it("preselects the provider New last used on that computer", async () => {
+		const first = setup();
+		await settle();
+		runLine(first.root).click();
+		choose(first.root, t("new.provider"));
+		choose(first.root, "Codex");
+		await settle();
+		expect(runLine(first.root).textContent).toBe("Laptop · Codex");
+		first.write("First start");
+		first.send().click();
+		await settle();
+		expect(first.ports.start).toHaveBeenCalledWith(
+			"computer",
 			expect.objectContaining({ providerId: "codex" }),
 		);
+		document.body.replaceChildren();
+		const second = setup();
+		await settle();
+		expect(readNew(localStorage)?.draft.providerId).toBe("codex");
+		expect(runLine(second.root).textContent).toBe("Laptop · Codex");
+		second.write("Second start");
+		second.send().click();
+		await settle();
+		expect(second.ports.start).toHaveBeenCalledWith(
+			"computer",
+			expect.objectContaining({ providerId: "codex" }),
+		);
+	});
+	it("makes the run line the action when the computer offers no provider", async () => {
+		const { root, write, send, ports } = setup({
+			offer: async () =>
+				answered({ ...newOffer, providers: [], defaults: {} }),
+		});
+		await settle();
+		write("Nothing to run on");
+		const line = runLine(root);
+		expect(line.textContent).toBe(`Laptop · ${t("new.chooseProvider")}`);
+		expect(line.classList.contains("new-agent__run--action")).toBe(true);
+		expect(root.textContent?.split(t("new.chooseProvider"))).toHaveLength(2);
+		expect(send().disabled).toBe(true);
+		line.click();
+		expect(
+			root.querySelector('[role="dialog"]')?.getAttribute("aria-label"),
+		).toBe(t("new.run"));
+		expect(ports.start).not.toHaveBeenCalled();
 	});
 	it("offers Name until a name is chosen and edits it without replacing the shared box", async () => {
 		const { root, input, write, send, ports } = setup();

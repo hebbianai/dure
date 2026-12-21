@@ -1252,3 +1252,61 @@ fn a_clients_frame_over_its_bound_does_not_reach_the_gate() {
         assert_eq!(*asked.lock().unwrap(), reached, "{kind:?} after {before}");
     }
 }
+
+/// When a client pipelines extra frames while the host writes `revoked` and
+/// closes, the host drains those unread bytes before shutting down so the
+/// client still reads `revoked` and a clean close across repeated attempts.
+#[test]
+fn a_refusal_survives_pipelined_client_bytes_when_closing() {
+    let hosted = Hosted::start(|method, _| match method {
+        "open" => Reply::Refused(REFUSED.to_vec()),
+        other => panic!("{other} after a refusal"),
+    });
+    let pipelined = frame::encode_bytes(QUERY, MAX_TEAM_REQUEST_BYTES).expect("encodes");
+
+    for attempt in 0..50 {
+        let mut tls = hosted.session();
+        greet(&mut tls, TeamKind::Query);
+        hello::read_ack(&mut tls).unwrap_or_else(|err| panic!("attempt {attempt} ack: {err:?}"));
+        // Pipeline frames immediately after ack while the host is already
+        // writing `revoked` and closing the session.
+        for _ in 0..3 {
+            let _ = tls.write_all(&pipelined);
+        }
+        let _ = tls.flush();
+        let refused = frame::read_bytes(&mut tls, MAX_TEAM_REQUEST_BYTES)
+            .unwrap_or_else(|err| panic!("attempt {attempt} refused: {err:?}"));
+        assert_eq!(refused, REFUSED, "attempt {attempt}");
+        assert_eq!(end_of(&mut tls), End::InOrder, "attempt {attempt}");
+    }
+}
+
+/// The close-drain helper must not hang if a peer keeps writing or stays open
+/// indefinitely after the host sends `close_notify`.
+#[test]
+fn close_drain_is_bounded_by_bytes_and_timeout() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
+    let address = listener.local_addr().expect("bound");
+    let writer = std::thread::spawn(move || {
+        let mut peer = TcpStream::connect(address).expect("connected");
+        let chunk = [b'x'; 4096];
+        while peer.write_all(&chunk).is_ok() {}
+    });
+    let (mut server, _) = listener.accept().expect("accepted");
+    let started = Instant::now();
+    drain_after_close_notify(&mut server, Duration::from_secs(5), 8 * 1024);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "drain did not stop at its byte bound"
+    );
+    drop(server);
+    writer.join().expect("writer finished");
+
+    let _idle_peer = TcpStream::connect(address).expect("connected");
+    let (mut server, _) = listener.accept().expect("accepted");
+    let started = Instant::now();
+    drain_after_close_notify(&mut server, Duration::from_millis(80), 8 * 1024);
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(60), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}

@@ -7,9 +7,10 @@ import type { RecentSource } from "@/lib/team/recentConversations";
 
 const MINUTE = 60_000;
 
-/** `one`, `few` (3), `many` (12 that wait among 40), or `old`: one computer
- * can't be reached. */
-export type TalksScenario = "none" | "one" | "few" | "many" | "old";
+/** `one`, `few` (3), `many` (12 that wait among 40), `old`: one computer
+ * can't be reached, or `servers`: two servers the computer asks too, one of
+ * them out of reach. */
+export type TalksScenario = "none" | "one" | "few" | "many" | "old" | "servers";
 
 const SAID: readonly (readonly [string, string, number])[] = [
 	["login-fix", "Two ways to fix the login bug. A keeps the old tokens for a week, B is simpler but signs everyone out once. Which one?", 0],
@@ -39,7 +40,7 @@ export function talksFixture(
 	agents: readonly string[],
 	now = Date.now(),
 ): readonly RecentSource[] {
-	const [count, waiting] = { none: [0, 0], one: [1, 1], few: [3, 2], many: [40, 12], old: [4, 1] }[scenario];
+	const [count, waiting] = { none: [0, 0], one: [1, 1], few: [3, 2], many: [40, 12], old: [4, 1], servers: [6, 2] }[scenario];
 	const rows = Array.from({ length: count }, (_, index) => row(index, index < waiting, now, agents[index]));
 	const source = (id: string, label: string, reachable: boolean, of: readonly TeamRecentConversation[]): RecentSource => ({
 		id,
@@ -49,6 +50,12 @@ export function talksFixture(
 		rows: of,
 	});
 	if (count === 0) return [];
+	if (scenario === "servers")
+		return [
+			source("laptop", "MacBook Pro", true, rows.filter((_, index) => index % 3 === 0)),
+			source('["laptop","build"]', "build-01", true, rows.filter((_, index) => index % 3 === 1)),
+			source('["laptop","gpu"]', "gpu-01", false, rows.filter((_, index) => index % 3 === 2)),
+		];
 	if (scenario !== "old") return [source("laptop", "MacBook Pro", true, rows)];
 	return [
 		source("laptop", "MacBook Pro", true, rows.filter((_, index) => index % 2 === 0)),

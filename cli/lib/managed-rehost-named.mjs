@@ -4,7 +4,7 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { collectManagedRehostCommand } from "./managed-rehost-command.mjs";
 import {
   BACKEND_RECOVERY, collectManagedRehostPreview, formatManagedRecoveryCommands, formatNameCandidates,
-  formatRecoveryOutcome, managedRehostFinishCommand, restartNowLines,
+  formatRecoveryOutcome, managedRehostFinishCommand, nativeSourceUnavailable, restartNowLines,
 } from "./managed-rehost-preview.mjs";
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
@@ -13,6 +13,53 @@ import { collectAgentRuntimeCommand, restartRefusedBeforeStop, wakeAgentRuntime 
 import { recoverAgentConversation } from "./agent-conversation-recover.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
 import { isSourceBusyRefusal, resumeLoginSteps } from "./runtime-source-busy.mjs";
+import { sessionHolder } from "./conversation-holders.mjs";
+import { conversationHolderSteps } from "./run-recovery.mjs";
+
+/** Hmux's refusal of a rehost because another session wrote the conversation
+ * after this Agent's: its writer claim names that session (#2958). */
+const CONVERSATION_WRITER = new RegExp("^hmux_managed_rehost_target_conflict: " +
+  "hmux_managed_conversation_writer_conflict: provider \\S+ conversation is already reserved by managed session " +
+  "([^/\\s]+)/(\\S+)$");
+
+/** The session a native refusal says writes the conversation now, or undefined. */
+function conversationWriter(native) {
+  if (native?.code !== "hmux_managed_rehost_target_conflict") return undefined;
+  const [, workspaceId, sessionId] = CONVERSATION_WRITER.exec(native.message ?? "") ?? [];
+  return sessionId ? { sessionId, workspaceId } : undefined;
+}
+
+/** What a refused Resume says about the session that has its conversation,
+ * and its Agent when one is named. */
+function heldElsewhereMessage(writer, holder) {
+  const session = `session ${writer.workspaceId}/${writer.sessionId}`;
+  const wrote = "wrote it after this Agent's, so Hmux started nothing here.";
+  if (!holder) {
+    return `Another ${session} wrote this conversation after this Agent's, so Hmux started nothing here. ` +
+      "Find the Agent bound to it with dure ls.";
+  }
+  const agent = `Agent ${holder.agentId}`;
+  if (holder.state === "running") {
+    return `${agent} runs this conversation now: its ${session} ${wrote} Open that Agent, below, to continue there.`;
+  }
+  return holder.state === "ended"
+    ? `${agent} has this conversation now: its ${session} ${wrote} Its session ended; resume that Agent instead, below.`
+    : `${agent} has this conversation now: its ${session} ${wrote} Hmux didn't say whether that session still runs: ` +
+      "check it, below, before you resume that Agent.";
+}
+
+/** A Resume Hmux refused because the conversation went on elsewhere, leading
+ * to the Agent that has it (`heldBy`) when one can be named. Asking again,
+ * or finishing the operation Hmux kept, is refused the same way; the
+ * backend's sweep ends that operation (#3008). */
+async function leadToConversationHolder(outcome, { except, backend, requestBackend = performBackendProfileRequest, command, run }) {
+  if (!outcome.writer) return outcome;
+  // Naming the holder is a courtesy: a lookup that fails names nobody.
+  const holder = await sessionHolder({ session: outcome.writer, except, backend, requestBackend, native: { command, run } })
+    .catch(() => undefined);
+  return { ...outcome, ...(holder ? { heldBy: holder } : {}),
+    error: { ...outcome.error, message: heldElsewhereMessage(outcome.writer, holder) } };
+}
 
 const MANAGED_REHOST_RUNNING_GUIDANCE =
   "Hmux is still applying this rehost; nothing new was submitted. Run Finish to wait for it again and publish it once, or check Status until it reports completed, then run Publish once. Do not start another operation.";
@@ -44,8 +91,14 @@ async function completeManagedRehost({
     operationId, confirmRestart, expectedConversationId, requireHostAbsent, command, run, settle,
   });
   if (!execution.ok) {
-    return { ok: false, state: "unknown", nativeExecution: "unknown",
-      publication: "not_requested", error: execution.error };
+    // Hmux's definite answer that the conversation went on elsewhere: no
+    // replacement started, and asking again changes nothing.
+    const writer = conversationWriter(execution.error.native);
+    return writer
+      ? { ok: false, state: "refused", nativeExecution: "refused", publication: "not_requested", writer,
+        error: execution.error }
+      : { ok: false, state: "unknown", nativeExecution: "unknown", publication: "not_requested",
+        error: execution.error };
   }
   if (execution.state === "running") {
     // Until publication the Agent's binding still names the retired source,
@@ -145,6 +198,19 @@ export async function collectManagedRehostNamed({
     });
     // The restart's own target did not start: the backend parked it again.
     if (report.error?.remoteCode === "agent_runtime_repair_required") return parkedRestart(prepared, report.error);
+    // A change under way refuses the switch, as a move whose commit has not
+    // recorded its new session yet (#3243). Its outcome is not unknown: the
+    // runtime shows the change, and the resume refuses as it does for that
+    // runtime before any switch.
+    if (report.error?.remoteCode === "agent_runtime_transition_conflict") {
+      const current = await collectAgentRuntimeCommand({ args: ["get", prepared.agentId],
+        resolveBackend: async () => backend, requestBackend });
+      if (current.ok && current.result.state === "transitioning") {
+        const { schemaVersion, name, nativeExecution } = prepared;
+        return { schemaVersion, name, nativeExecution, ok: false, error: nativeSourceUnavailable(current.result),
+          agentId: prepared.agentId, observation: current.result, publication: "not_requested" };
+      }
+    }
     const receipt = report.ok ? report.result.receipt : undefined;
     if (!receipt || receipt.authority?.interactionProfile !== targetInteractionProfile ||
         receipt.selectionRevision <= expectedSourceRevision) {
@@ -202,14 +268,17 @@ export async function collectManagedRehostNamed({
     // A gone Host cannot report its conversation; Hmux proves its absence first.
     expectedConversationId, ...(sourceHost === "absent" ? { requireHostAbsent: true } : {}),
     command, run, settle, backend, requestBackend,
-  });
+  }).then((outcome) => leadToConversationHolder(outcome,
+    { except: prepared.agentId, backend, requestBackend, command, run }));
   // Hmux holds this operation now: Finish waits on exactly it and publishes once.
   const held = outcome.state === "running" || (outcome.state === "completed" && !outcome.ok);
+  // A held operation refused for a later writer has nothing left to finish.
+  const { finish: _finish, ...unfinished } = prepared.continuation;
   return {
     ...prepared, ...outcome,
     ...(held ? { continuation: { ...prepared.continuation, finish: managedRehostFinishCommand({
       agentId: prepared.agentId, operationId, sourceSessionId, sourceWorkspaceId, backendId: backend.profile.id,
-    }) } } : {}),
+    }) } } : outcome.writer ? { continuation: unfinished } : {}),
   };
 }
 
@@ -253,7 +322,7 @@ export async function collectManagedRehostFinish({
   const outcome = await completeManagedRehost({
     action: "retry", agentId, operationId, sourceSessionId, sourceWorkspaceId, confirmRestart: true,
     command, run, settle, backend, requestBackend,
-  });
+  }).then((outcome) => leadToConversationHolder(outcome, { except: agentId, backend, requestBackend, command, run }));
   return { ...base, ...outcome };
 }
 
@@ -276,7 +345,7 @@ export async function runManagedRehostFinish(opts, resolveBackend, command) {
       : report.state === "running"
         ? `${label}: rehost still running (operation ${report.operationId})\n${MANAGED_REHOST_RUNNING_GUIDANCE}`
         : `${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Restart is not finished"}`,
-    ...(report.state === "refused" ? [] : [
+    ...(report.state === "refused" ? conversationHolderSteps(report.heldBy, opts.backend) : [
       `Native execution: ${report.nativeExecution}. Binding publication: ${report.publication}.`,
       ...(report.publicationError
         ? ["Publication is unconfirmed. Retry publication only; the native rehost already completed."]
@@ -327,8 +396,9 @@ export function formatManagedRehostNamed(report, backendId) {
     // The backend answered that nothing started; its request would only replay that.
     // A Resume refused for its own login has no restart now that could help.
     ...(report.state === "failed" ? [] : report.state === "refused"
-      ? (report.continuation?.restartNow ? restartNowLines(report.continuation)
-        : resumeLoginSteps(report.error, { selector: report.agentId, backendId }))
+      ? (report.writer ? conversationHolderSteps(report.heldBy, backendId)
+        : report.continuation?.restartNow ? restartNowLines(report.continuation)
+          : resumeLoginSteps(report.error, { selector: report.agentId, backendId }))
       : formatManagedRecoveryCommands(report.continuation)),
   ];
   return (label !== report.agentId ? withAgentId(lines, { agentId: report.agentId }) : lines).join("\n");

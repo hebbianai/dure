@@ -475,31 +475,25 @@ async fn exercise_no_recipe_native_source(
     recovery.abort();
     let _ = recovery.await;
 
-    let parked = restarted
-        .store
-        .agent_runtime_transition(&operation_id)
-        .await
-        .unwrap()
-        .unwrap();
-    agent_runtime_transition_apply::repair(
+    agent_runtime_transition_apply::apply(
         &restarted,
         "fresh-corrected-supersede",
-        agent_runtime_transition_apply::AgentRuntimeRepairApplyBodyV1 {
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
             schema_version: 1,
             agent_id: agent_id.clone(),
-            operation_id,
-            expected_journal_revision: parked.journal_revision,
-            action: agent_runtime_transition_apply::AgentRuntimeRepairActionV1::Supersede {
-                target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-                target_execution_profile: None,
-                target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
-                    model: Some(
-                        dure_app::AgentSpawnModelSelectionV1::parse("gpt-5.6-sol").unwrap(),
-                    ),
-                    effort: None,
-                    permission_mode: None,
-                }),
-            },
+            expected_source_revision: None,
+            expected_operation_id: Some(operation_id),
+            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: false,
+            share_conversations: false,
+            target_execution_profile: None,
+            target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5.6-sol").unwrap()),
+                effort: None,
+                permission_mode: None,
+            }),
+            target_provider_id: None,
         },
     )
     .await

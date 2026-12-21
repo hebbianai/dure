@@ -93,6 +93,9 @@ export interface KeptPosts {
 	/** Calls `listener` each time what is kept changed, in any window, until
 	 * the returned function is called. */
 	onChange(listener: () => void): () => void;
+	/** Does `work` unless another window is doing it for these posts now:
+	 * then nothing, as what that one finds is kept here for every window. */
+	alone<T>(work: () => Promise<T>): Promise<T | undefined>;
 }
 
 interface Host {
@@ -153,9 +156,11 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 	};
 
 	/** Whether the host has `post`: `away` when it can't be asked, `later`
-	 * while it may yet say, `untold` when it will not. */
+	 * while it may yet say, `untold` when it will not, or when it has a
+	 * message this app can't show, which may be this one. */
 	const lookUp = async (post: KeptPost): Promise<"there" | "missing" | "away" | "later" | "untold"> => {
 		let after = post.after;
+		let unshown = false;
 		for (let page = 0; page < MOST_PAGES; page += 1) {
 			const answer = await host.query({
 				read: "timeline",
@@ -172,7 +177,8 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			}
 			if (answer.answer !== "messages") return "untold";
 			if (answer.messages.some((each) => each.author === person && each.clientId === post.clientId)) return "there";
-			if (!answer.more) return "missing";
+			unshown ||= answer.missing !== undefined;
+			if (!answer.more) return unshown ? "untold" : "missing";
 			const last = answer.messages.reduce((seq, each) => Math.max(seq, each.seq), after);
 			if (last === after) break;
 			after = last;
@@ -266,16 +272,19 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			kept.put(post);
 			return send(post);
 		},
-		/** The host was reached: asks it for each post without an answer. Says
-		 * whether something became of one. */
+		/** The host was reached: asks it for each post without an answer, unless
+		 * another window does now. Says whether something became of one here. */
 		settle(): Promise<boolean> {
-			settling ??= (async () => {
-				let settled = false;
-				for (const post of open()) settled = (await settleOne(post)) || settled;
-				return settled;
-			})().finally(() => {
-				settling = undefined;
-			});
+			settling ??= kept
+				.alone(async () => {
+					let settled = false;
+					for (const post of open()) settled = (await settleOne(post)) || settled;
+					return settled;
+				})
+				.then((settled) => settled === true)
+				.finally(() => {
+					settling = undefined;
+				});
 			return settling;
 		},
 		waits: () => open().length > 0,

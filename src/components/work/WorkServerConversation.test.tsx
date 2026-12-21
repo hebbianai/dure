@@ -14,7 +14,6 @@ import { READ_DEADLINE_MS } from "@/lib/work/conversationWait";
 
 const held = vi.hoisted(() => ({ list: undefined as unknown }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => held.list }));
-vi.mock("@/components/work/WorkDetail", () => ({ WorkDetailColumn: () => null }));
 // Every row, as a window tall enough for them shows them.
 vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
 	AgentChatVirtualTimeline: ({ items }: { items: { key: string; content: ReactNode }[] }) => (
@@ -109,7 +108,7 @@ function listOf(there: ReturnType<typeof server>): DirectConversations {
 		status: () => there.status(),
 		calls: () => there.calls,
 		openWith: async () => ({ refused: { reason: "unsupported" } }),
-		kept: () => ({ list: () => [], put: () => {}, drop: () => {}, onChange: () => () => {} }),
+		kept: () => ({ list: () => [], put: () => {}, drop: () => {}, onChange: () => () => {}, alone: (work) => work() }),
 		onKept: () => () => {},
 		personName: "You",
 		shown: () => {},
@@ -139,6 +138,7 @@ const show = (row: WorkRow) =>
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const reading = () => screen.queryByText(t("work.conversation.reading"));
 const again = () => screen.getByRole("button", { name: t("common.retry") });
+const box = () => screen.queryByPlaceholderText(t("team.composer.placeholder", { name: "docs-site" }));
 /** What the conversation's messages say. */
 const messages = () => [...document.querySelectorAll('[data-slot="team-message"]')].map((each) => each.textContent ?? "");
 const unreachable = t("work.conversation.unreachable", { server: "Build server" });
@@ -238,14 +238,18 @@ describe("a conversation with an agent on a server", () => {
 		show(rowOf(list));
 		await pass(READ_DEADLINE_MS - 3_000);
 		expect(reading()).not.toBeNull();
+		// No box in any wait: there is nothing to answer yet.
+		expect(box()).toBeNull();
 		await pass(3_000);
 		expect(reading()).toBeNull();
 		expect(screen.getByRole("status").textContent).toContain(t("work.conversation.notRead"));
+		expect(box()).toBeNull();
 		// Tried again, it is read from the start.
 		there.silent = false;
 		fireEvent.click(again());
 		await pass(2_000);
 		expect(messages()[0]).toContain("Deployed the install page.");
+		expect(box()).not.toBeNull();
 		stop();
 	});
 });

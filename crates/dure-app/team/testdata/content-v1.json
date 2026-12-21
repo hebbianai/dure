@@ -134,6 +134,34 @@
       ]
     },
     {
+      "name": "two underscores are a name, never a marker",
+      "body": "call __init__ and __main__, but _this_ leans",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "call __init__ and __main__, but "
+            },
+            {
+              "type": "emphasis",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "this"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " leans"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "unclosed markers stay text",
       "body": "**bold and *em and `code and [link",
       "blocks": [
@@ -980,6 +1008,146 @@
       ]
     },
     {
+      "name": "a fence's info string may hold more than its language",
+      "body": "```ts title=\"a.ts\"\nconst a = 1;\n```\nAfter",
+      "blocks": [
+        {
+          "type": "code_block",
+          "language": "ts",
+          "text": "const a = 1;"
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "After"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a longer fence holds a shorter one",
+      "body": "````md\nExample:\n```python\nprint(1)\n```\n````\nDone",
+      "blocks": [
+        {
+          "type": "code_block",
+          "language": "md",
+          "text": "Example:\n```python\nprint(1)\n```"
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Done"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a fence closes only on a line of its marks",
+      "body": "```\na\n```python\nb\n```",
+      "blocks": [
+        {
+          "type": "code_block",
+          "text": "a\n```python\nb"
+        }
+      ]
+    },
+    {
+      "name": "a tilde fence closes with tildes",
+      "body": "~~~\n```\n~~~~",
+      "blocks": [
+        {
+          "type": "code_block",
+          "text": "```"
+        }
+      ]
+    },
+    {
+      "name": "three backticks inside a line are code, not a fence",
+      "body": "```inline``` text",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "code",
+              "text": "inline"
+            },
+            {
+              "type": "text",
+              "text": " text"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an indented fence takes its indent off its lines",
+      "body": "1. Run:\n\n   ```sh\n   gh auth login\n     --web\n   ```",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": true,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "Run:"
+              }
+            ]
+          ]
+        },
+        {
+          "type": "code_block",
+          "language": "sh",
+          "text": "gh auth login\n  --web"
+        }
+      ]
+    },
+    {
+      "name": "a code span of two backticks holds one",
+      "body": "``a `b` c`` and `` `x` ``",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "code",
+              "text": "a `b` c"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "code",
+              "text": "`x`"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an unmatched run of backticks is text",
+      "body": "``a` and ```",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "``a` and ```"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "a fence keeps markup as text",
       "body": "```\n**not bold** [x](https://a.example)\n```",
       "blocks": [
@@ -1134,6 +1302,56 @@
               {
                 "type": "text",
                 "text": "second"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a list item keeps its indented lines",
+      "body": "- one\n- two\n  more\n\n3. three\n4) four",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "one"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "two"
+              },
+              {
+                "type": "break"
+              },
+              {
+                "type": "text",
+                "text": "more"
+              }
+            ]
+          ]
+        },
+        {
+          "type": "list",
+          "ordered": true,
+          "start": 3,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "three"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "four"
               }
             ]
           ]
@@ -1992,15 +2210,15 @@
       ]
     },
     {
-      "name": "three tildes are text",
-      "body": "~~~a~~~",
+      "name": "three tildes inside a line are text",
+      "body": "a ~~~b~~~ c",
       "blocks": [
         {
           "type": "paragraph",
           "children": [
             {
               "type": "text",
-              "text": "~~~a~~~"
+              "text": "a ~~~b~~~ c"
             }
           ]
         }

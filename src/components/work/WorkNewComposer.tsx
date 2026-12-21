@@ -117,6 +117,8 @@ function NewComposer({
 		state.choices.provider,
 		state.choices.cloud,
 		shown.files.length,
+		Boolean(state.project || state.choices.folderPath),
+		state.choices.accountId,
 	);
 	const [editingName, setEditingName] = useState(false);
 	const [serverOpen, setServerOpen] = useState(false);
@@ -259,11 +261,7 @@ function NewComposer({
 					<>
 						{cloud && (
 							<p className="mb-2 px-1 text-meta text-muted-foreground">
-								{problem ??
-									t("work.cloud.review", {
-										name: cloud.name,
-										provider: cloud.reviewIn,
-									})}
+								{problem ?? cloud.review()}
 							</p>
 						)}
 						{!cloud && state.conversations.rows.length === 0 && (

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { RUN_HELP, RUN_MESSAGE_OPTIONS } from "./lib/agent-run-help.mjs";
-import { validCloudEnvironment } from "./lib/contracts/agent-spawn-worktree.mjs";
 import { readRunPromptFile } from "./lib/run-prompt.mjs";
 // dure — Dure 에이전트를 외부(터미널/스크립트)에서 제어하는 CLI.
 // Legacy agent control commands may read the app's ~/.dure/agents.json
@@ -1936,15 +1935,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   }
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
   if (opts.cloud) {
-    if (providerId !== "codex") fail("--cloud currently supports Codex only.", 2);
-    if (opts.environmentId !== undefined && !validCloudEnvironment(providerId, opts.environmentId)) {
-      fail("Pass the complete published environment ID to --env or omit it for Default.", 2);
-    }
-    if (opts.worktreeSpecified || opts.setupCommand !== undefined || opts.runtime === "terminal" ||
-        opts.sendDelivery !== undefined || opts.permissionOverride !== undefined || opts.skipPermissions ||
-        opts.model !== undefined || opts.effort !== undefined) {
-      fail("Cloud agents use chat. Remove worktree, setup, permission, model, effort, terminal and inbox options.", 2);
-    }
+    const { cloudRunProblem } = await import("./lib/agent-start-query.mjs");
+    const problem = cloudRunProblem(providerId, opts);
+    if (problem) fail(problem, 2);
   }
   const leadRun =
     opts.lead === true || opts.mergePolicy !== undefined
@@ -3486,7 +3479,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
   dure run [--project <project> | --path <path>] [--provider <id>] [--backend ID] (<prompt> | --prompt-file PATH)
                                       --prompt-file - reads a UTF-8 prompt from stdin
                                       Start a backend Run; path defaults to cwd, --space ID|NAME
-                                      --cloud [--env ID] [--account ACCOUNT] runs on Codex Cloud
+                                      --cloud [--provider codex|claude] [--account ACCOUNT] runs a Cloud agent
                                       --worktree NAME selects a dedicated checkout. Local runs default to the project root
                                       --setup-command runs in the same pane before the provider
                                       Opens no pane when started by another agent; pass --space to open one
@@ -3819,22 +3812,6 @@ async function main() {
     process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection });
     return;
   }
-  if (cmd === "slack" || (cmd === "help" && rest[0] === "slack")) {
-    const { runSlackCommand } = await import("./lib/slack-command.mjs");
-    try {
-      await runSlackCommand(cmd === "help" ? ["--help"] : rest, {
-        resolveBackend: backendProfileQueryContext,
-        presentRun: async ({ message: _message, ...run }) => {
-          const { presentAgentRunRuntime } = await import("./lib/run-presentation.mjs");
-          return presentAgentRunRuntime({ ...run, target: { state: "background", windowLabel: "main" }, descriptor: loadServer() });
-        },
-      });
-    } catch {
-      process.stderr.write("Slack connector could not start or continue. Check the local configuration, backend and Slack app connection.\n");
-      process.exitCode = 2;
-    }
-    return;
-  }
   if (cmd === "github" || (cmd === "help" && rest[0] === "github")) {
     const { runGithubShareCommand } = await import("./lib/github-share-command.mjs");
     return runGithubShareCommand(cmd === "help" ? ["--help"] : rest);
@@ -3981,8 +3958,6 @@ async function main() {
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
         return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender, notAgent: opts.notAgent });
       },
-      sendDelivery: async (agent, backend) => (await import("./lib/send-delivery.mjs"))
-        .sendTargetDelivery({ target: agent, backend }),
       fail,
     });
   }

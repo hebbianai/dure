@@ -9,6 +9,7 @@ import { parse } from "yaml";
 import {
   decideQueueTurn,
   FRONT_LIMIT_MS,
+  GIVE_WAY_AFTER_MS,
   RELEASE_BUILD_JOB,
   RELEASE_FIRST_LIMIT_MS,
   RELEASE_SUPPLY_JOB,
@@ -16,6 +17,7 @@ import {
   TURN_JOB_NAME,
 } from "./lib/hosted-macos-line.mjs";
 import {
+  AFTER_MERGE_LINE_PREFIX,
   API_RESERVE,
   isMainOrReleaseWork,
   isSwitchedOff,
@@ -356,6 +358,60 @@ describe("waiting at the front of the line", () => {
     return { result, ...clock };
   }
 
+  it("ends without a turn when a run after the merge stops, and says why", async () => {
+    const clock = { now: NOW, sleeps: 0 };
+    const looks = [null, null, { stop: "failed", jobs: ["After the merge / App core checks (tests)"] }];
+    const result = await waitForTurn({
+      readSwitch: () => false,
+      read: () => held,
+      stop: (now) => {
+        expect(now).toBe(clock.now);
+        return looks[clock.sleeps];
+      },
+      askedAt: NOW,
+      now: () => clock.now,
+      log: () => {},
+      sleep: async (milliseconds) => {
+        clock.now += milliseconds;
+        clock.sleeps += 1;
+      },
+    });
+    expect(result).toEqual({ stopped: looks[2], because: "failed", waitedMs: 4 * MINUTE, heldBy: [{ start: false, run: queued(6), reason: "has hosted macOS jobs waiting for a runner" }] });
+    expect(turnWarning(result)).toBeNull();
+    expect(turnSummary(result)).toBe(
+      "### Hosted macOS turn\n\nAfter 4m 00s in line: Stopped waiting: this run's own checks did not pass (After the merge / App core checks (tests)). " +
+        "Its hosted macOS jobs don't run, so its result and its report come now; the next run after the merge checks the same commits. " +
+        "To check this commit again, re-run all its jobs: a rerun of the failed jobs alone leaves the hosted macOS jobs skipped.\n",
+    );
+    const gaveWay = { stopped: { stop: "gave-way", run: run(901, { name: "After the merge" }) }, because: "gave-way", waitedMs: 61 * MINUTE, heldBy: [] };
+    expect(turnSummary(gaveWay)).toContain(`Gave way to run [901](https://github.com/${repository}/actions/runs/901)`);
+    expect(turnSummary(gaveWay)).toContain("This run is cancelled and reports nothing.");
+  });
+
+  it("stops also when its turn has come, and takes the turn while it can't read whether to stop", async () => {
+    const options = (stop, logs = []) => ({
+      readSwitch: () => false,
+      read: () => free,
+      stop,
+      askedAt: NOW,
+      now: () => NOW,
+      log: (line) => logs.push(line),
+      sleep: async () => {
+        throw new Error("never looks again");
+      },
+    });
+    const failed = { stop: "failed", jobs: ["After the merge / Relay checks"] };
+    expect(await waitForTurn(options(() => failed))).toMatchObject({ stopped: failed, because: "failed" });
+    const logs = [];
+    const result = await waitForTurn(
+      options(() => {
+        throw new Error("gh: Bad Gateway (HTTP 502)");
+      }, logs),
+    );
+    expect(result).toEqual({ because: "turn", waitedMs: 0, heldBy: [] });
+    expect(logs).toEqual(["Could not read whether this run stops waiting: gh: Bad Gateway (HTTP 502)"]);
+  });
+
   it("starts at once when nothing waits for a runner", async () => {
     const { result, sleeps } = await wait([free]);
     expect(result).toEqual({ because: "turn", waitedMs: 60 * MINUTE, heldBy: [] });
@@ -557,6 +613,29 @@ describe("hosted macOS turn wiring", () => {
     ]);
   });
 
+  it("skips the hosted macOS jobs of a run after the merge that stopped, and cancels one that gave way (#2866)", () => {
+    const turn = workflows["hosted-macos-turn.yml"];
+    expect(turn.on.workflow_call.outputs.stop.value).toBe("${{ jobs.wait.outputs.stop }}");
+    expect(turn.jobs.wait.outputs).toEqual({ stop: "${{ steps.turn.outputs.stop }}" });
+    expect(turn.jobs.wait.steps.at(-1).id).toBe("turn");
+    const { jobs } = workflows["public-repository.yml"];
+    for (const [name, job] of macosJobs(workflows["public-repository.yml"])) {
+      expect(job.if, name).toContain("needs.macos-turn.outputs.stop == ''");
+    }
+    const giveWay = jobs["give-way"];
+    expect(giveWay.needs).toBe("macos-turn");
+    expect(giveWay.if).toBe("${{ inputs.tier == 'after-merge' && needs.macos-turn.outputs.stop == 'gave-way' }}");
+    // It runs nothing of the change: no checkout, only the cancel.
+    expect(giveWay.permissions).toEqual({ actions: "write" });
+    expect(giveWay.steps).toEqual([
+      { name: "Cancel this run", env: { GH_TOKEN: "${{ github.token }}" }, run: 'gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"' },
+    ]);
+    // The required result waits for it, so a run that gave way never reports.
+    expect(jobs["public-repository"].needs).toContain("give-way");
+    // Only after-merge.yml calls the public checks, and it grants the cancel.
+    expect(callersOf("public-repository.yml").map(({ file, job }) => [file, job.permissions.actions])).toEqual([["after-merge.yml", "write"]]);
+  });
+
   it("finds a skipped turn under the name the public checks give it", () => {
     const turns = Object.values(workflows["public-repository.yml"].jobs).filter((job) => job.uses === TURN);
     expect(turns.map((job) => job.name)).toEqual([TURN_JOB_NAME]);
@@ -708,6 +787,68 @@ describe("hosted macOS turn wiring", () => {
         const late = start(["wait"], { ...entry, BUILD: "queued", ASKED_AT: String(Date.now() - RELEASE_FIRST_LIMIT_MS) });
         expect(late.status, late.stderr).toBe(0);
         expect(late.stdout).toContain("::warning::Stopped letting the release go first");
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    it("gives a run after the merge a line of its own, and stops its wait through gh (#2866)", () => {
+      const directory = mkdtempSync(join(tmpdir(), "dure-macos-turn-after-"));
+      const newer = `repos/${repository}/actions/workflows/after-merge.yml/runs?event=push&status=pending&per_page=10`;
+      const passed = `repos/${repository}/actions/workflows/after-merge.yml/runs?branch=main&status=success&per_page=1`;
+      const jobs = `repos/${repository}/actions/runs/900/jobs?filter=latest&per_page=100&page=1`;
+      writeFileSync(
+        join(directory, "gh"),
+        `#!${process.execPath}\nconst route = process.argv[3];\nconst { FAILED, NEWER } = process.env;\n` +
+          `if (route.includes("/labels/")) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }\n` +
+          `const test = { name: "After the merge / App core checks (tests)", status: "completed", conclusion: FAILED ? "failure" : "success" };\n` +
+          `const answer = route === "rate_limit" ? { resources: { core: { remaining: 1000 } } }\n` +
+          // Runs 899 (older) and 901 (newer) wait to start.
+          `  : route === ${JSON.stringify(newer)} ? { workflow_runs: NEWER ? [{ id: 901, html_url: "https://github.com/${repository}/actions/runs/901" }, { id: 899 }] : [{ id: 899 }] }\n` +
+          `  : route === ${JSON.stringify(jobs)} ? { total_count: 1, jobs: [test] }\n` +
+          // A run passed ten minutes ago.
+          `  : route === ${JSON.stringify(passed)} ? { workflow_runs: [{ id: 898, updated_at: new Date(Date.now() - 600000).toISOString() }] }\n` +
+          // Nothing else waits for a runner.
+          `  : route.includes("/actions/runs?") ? { workflow_runs: [] } : null;\n` +
+          `if (!answer) process.exit(1);\nconsole.log(JSON.stringify(answer));\n`,
+        { mode: 0o755 },
+      );
+      try {
+        const environment = {
+          PATH: directory,
+          GITHUB_EVENT_NAME: "push",
+          GITHUB_REF_NAME: "main",
+          GITHUB_WORKFLOW_REF: caller("after-merge.yml"),
+          GITHUB_RUN_ID: "900",
+          GITHUB_RUN_ATTEMPT: "1",
+        };
+        // It joins without a request, so even an unreadable GitHub can't send it to the shared line.
+        const asked = start(["check"], { ...environment, PATH: "/nonexistent" });
+        expect(asked.status, asked.stderr).toBe(0);
+        expect(asked.output).toMatch(new RegExp(`^line=${AFTER_MERGE_LINE_PREFIX}900\\nasked-at=\\d+\\n$`));
+        expect(asked.stdout).toBe("This run after the merge waits for its turn in a line of its own.\n");
+        const late = String(Date.now() - GIVE_WAY_AFTER_MS - MINUTE);
+        const failed = start(["wait"], { ...environment, FAILED: "1", ASKED_AT: String(Date.now()) });
+        expect(failed.status, failed.stderr).toBe(0);
+        expect(failed.output).toBe("stop=failed\n");
+        expect(failed.stdout).toContain("this run's own checks did not pass (After the merge / App core checks (tests))");
+        const gaveWay = start(["wait"], { ...environment, NEWER: "1", ASKED_AT: late });
+        expect(gaveWay.status, gaveWay.stderr).toBe(0);
+        expect(gaveWay.output).toBe("stop=gave-way\n");
+        expect(gaveWay.stdout).toContain(`Gave way to run [901](https://github.com/${repository}/actions/runs/901)`);
+        // Not yet an hour, or nothing newer waits: it takes its turn.
+        for (const extra of [{ NEWER: "1", ASKED_AT: String(Date.now()) }, { ASKED_AT: late }]) {
+          const turn = start(["wait"], { ...environment, ...extra });
+          expect(turn.status, turn.stderr).toBe(0);
+          expect(turn.output).toBe("");
+          expect(turn.stdout).toContain("The turn came ");
+        }
+        // A dispatch and a rerun are never replaced.
+        for (const extra of [{ GITHUB_EVENT_NAME: "workflow_dispatch" }, { GITHUB_RUN_ATTEMPT: "2" }]) {
+          const kept = start(["wait"], { ...environment, ...extra, NEWER: "1", ASKED_AT: late });
+          expect(kept.status, kept.stderr).toBe(0);
+          expect(kept.output).toBe("");
+        }
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }

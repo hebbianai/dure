@@ -112,6 +112,20 @@ describe("native file search source", () => {
 		expect(results).toHaveLength(1);
 		expect(results[0].action).toMatchObject({ path: "/second/src/search.ts" });
 	});
+
+	it("disables git quotepath so non-ASCII and space-containing paths stay readable (#3326)", () => {
+		const command = buildFileNameSearchCommand(context.root, "메모", 12);
+		expect(command).toContain("git -c core.quotepath=false ls-files");
+		expect(
+			parseFileNameSearchOutput(
+				context,
+				"docs/my notes.md\n문서/한글 메모.md\n",
+			).map((item) => item.action),
+		).toEqual([
+			expect.objectContaining({ path: "/repo's worktree/docs/my notes.md" }),
+			expect.objectContaining({ path: "/repo's worktree/문서/한글 메모.md" }),
+		]);
+	});
 });
 
 describe("native command history source", () => {
