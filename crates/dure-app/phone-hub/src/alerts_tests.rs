@@ -4,10 +4,6 @@ fn approval() -> Occasion {
     Occasion::Approval { answer: None }
 }
 
-fn finished() -> Occasion {
-    Occasion::TurnFinished { reply: None }
-}
-
 fn notice() -> Occasion {
     Occasion::Notice("n.0123456789abcdef".to_string().try_into().unwrap())
 }
@@ -24,38 +20,21 @@ fn the_rules_hold_back_what_the_desktop_holds_back() {
         dispatched_worker: true,
         ..AgentFacts::default()
     };
-    let managed = AgentFacts {
-        managed: true,
-        ..AgentFacts::default()
-    };
     let off = AlertRules {
-        agent_messages: true,
-        ..AlertRules::default()
-    };
-    let on = AlertRules {
-        managed_agent_done: true,
         agent_messages: true,
     };
     let rows = [
-        (approval(), [Some(Held::Muted), None, None]),
+        (approval(), [Some(Held::Muted), None]),
         (
             Occasion::Question,
-            [Some(Held::Muted), Some(Held::DispatchedWorker), None],
+            [Some(Held::Muted), Some(Held::DispatchedWorker)],
         ),
-        (Occasion::SignIn, [Some(Held::Muted), None, None]),
-        // A worker's and a managed agent's notices reach the person, as on
-        // the desktop (`agentAttentionNotifier.ts`, `notify`).
-        (notice(), [Some(Held::Muted), None, None]),
-        (
-            finished(),
-            [
-                Some(Held::Muted),
-                Some(Held::DispatchedWorker),
-                Some(Held::ManagedAgent),
-            ],
-        ),
+        (Occasion::SignIn, [Some(Held::Muted), None]),
+        // A worker's notices reach the person, as on the desktop
+        // (`agentAttentionNotifier.ts`, `notify`).
+        (notice(), [Some(Held::Muted), None]),
     ];
-    for (occasion, [when_muted, when_worker, when_managed]) in rows {
+    for (occasion, [when_muted, when_worker]) in rows {
         assert_eq!(
             held_by_rules(&occasion, muted, off),
             when_muted,
@@ -66,23 +45,8 @@ fn the_rules_hold_back_what_the_desktop_holds_back() {
             when_worker,
             "{occasion:?}"
         );
-        assert_eq!(
-            held_by_rules(&occasion, managed, off),
-            when_managed,
-            "{occasion:?}"
-        );
         assert_eq!(held_by_rules(&occasion, AgentFacts::default(), off), None);
     }
-    assert_eq!(
-        held_by_rules(&finished(), managed, on),
-        None,
-        "the person turned it on"
-    );
-    assert_eq!(
-        held_by_rules(&finished(), muted, on),
-        Some(Held::Muted),
-        "a mute holds whatever the rule"
-    );
     // Messages from agents off holds every agent's notice, and nothing else.
     let messages_off = AlertRules::default();
     assert_eq!(

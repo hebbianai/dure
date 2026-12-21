@@ -5,7 +5,10 @@ import {
 import type { DureAgentRuntimeObservationClient } from "@/lib/ipc/dureAgentRuntimeObservationClient";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
-import { ownLoginFailure } from "../../../cli/lib/contracts/agent-login-failures.mjs";
+import {
+	clearsBySwitchingAgain,
+	ownLoginFailure,
+} from "../../../cli/lib/contracts/agent-login-failures.mjs";
 import type {
 	AgentRuntimeChange,
 	AgentRuntimeChangeOutcome,
@@ -105,7 +108,7 @@ export async function observeRuntimeChange(
 export const sendOnceMoreForANewLogin = <T>(send: () => Promise<T>) =>
 	send().catch((error: unknown) =>
 		error instanceof DureAgentRuntimeChangeRefusal &&
-		ownLoginFailure(error.code) === "managed_provider_credential_stale"
+		clearsBySwitchingAgain(ownLoginFailure(error.code))
 			? send()
 			: Promise.reject(error),
 	);

@@ -124,25 +124,26 @@ function ConversationArea({
 	name: string;
 	children?: ReactNode;
 }) {
-	const sideOpen = useWorkSideStore((state) => state.open);
+	const side = useWorkSideStore((state) => state.byRow.get(row.key));
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const headRef = useRef<HTMLElement>(null);
 	const closeSideAndFocusTrigger = useCallback(() => {
-		flushSync(() => closeSide());
+		flushSync(() => closeSide(row.key));
 		headRef.current?.querySelector<HTMLButtonElement>('[data-slot="work-show-work"]')?.focus();
-	}, [closeSide]);
+	}, [closeSide, row.key]);
 	const agent = row.agent?.app;
+	const showWork = agent ? () => openSideTab(row.key, "work") : undefined;
 	return (
-		<WorkConversationArea openWork={agent ? () => openSideTab("work") : undefined}>
+		<WorkConversationArea openWork={showWork}>
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
 				<WorkConversationHead
 					row={row}
 					name={name}
 					headRef={headRef}
-					onOpenAbout={agent ? () => openSideTab("about") : undefined}
-					onOpenTeam={agent ? () => openSideTab("team") : undefined}
-					onShowWork={agent && !sideOpen ? () => openSideTab("work") : undefined}
+					onOpenAbout={agent ? () => openSideTab(row.key, "about") : undefined}
+					onOpenTeam={agent ? () => openSideTab(row.key, "team") : undefined}
+					onShowWork={side?.open ? undefined : showWork}
 				/>
 				{row.direct ? (
 					// What the agent wrote opens the files it names, as its Chat does.
@@ -159,8 +160,14 @@ function ConversationArea({
 					children
 				)}
 			</section>
-			{agent && sideOpen && (
-				<WorkSide agent={agent} onClose={closeSideAndFocusTrigger} />
+			{agent && side?.open && (
+				<WorkSide
+					key={row.key}
+					agent={agent}
+					tab={side.tab}
+					onSelectTab={(tab) => openSideTab(row.key, tab)}
+					onClose={closeSideAndFocusTrigger}
+				/>
 			)}
 		</WorkConversationArea>
 	);
