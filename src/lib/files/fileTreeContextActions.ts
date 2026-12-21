@@ -2,7 +2,7 @@ import type { DesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 export type FileTreeContextAction =
   | "open-directory-window"
-  | "reveal-in-finder"
+  | "reveal"
   | "share"
   | "delete-permanently";
 
@@ -14,7 +14,9 @@ export function fileTreeContextActions(input: {
   if (input.source === "ssh") return ["delete-permanently"];
   return [
     ...(input.isDirectory ? (["open-directory-window"] as const) : []),
-    ...(input.platform === "macos" ? (["reveal-in-finder"] as const) : []),
-    "share",
+    // In Finder, Explorer or its folder, as the platform has it.
+    "reveal",
+    // The share sheet is macOS's; elsewhere the command refuses.
+    ...(input.platform === "macos" ? (["share"] as const) : []),
   ];
 }

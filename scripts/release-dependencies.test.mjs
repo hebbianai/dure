@@ -720,12 +720,14 @@ describe("releaseDependencies", () => {
   });
 
   test("uses nothing a release of another source built, or a run whose selection can't be read", () => {
+    const other = "f".repeat(40);
     const { found, logs } = find(
       [run(499), run(498), run(497), run(496)],
       Object.fromEntries([499, 498, 497, 496].map((id) => [id, [artifact(id)]])),
       {
+        comparisons: { [`repos/${repository}/compare/${other}...${head}`]: { status: "diverged" } },
         selections: {
-          499: selection(499, { sourceRef: "release/0.2", sourceSha: "f".repeat(40) }),
+          499: selection(499, { sourceRef: "release/0.2", sourceSha: other }),
           498: selection(1),
           497: new Error("no release-selection artifact"),
         },
@@ -733,10 +735,27 @@ describe("releaseDependencies", () => {
     );
     expect(found).toEqual({ runId: "496", artifactId: "4960" });
     expect(logs.slice(0, 3)).toEqual([
-      `Not using ${name} of run 499: its release-selection record is not of a release of its own workflow commit`,
+      `Not using ${name} of run 499: its source is not in its workflow commit's history`,
       `Not using ${name} of run 498: its release-selection record is not of a release of its own workflow commit`,
       `Not using ${name} of run 497: its release-selection record cannot be read`,
     ]);
+  });
+
+  test("takes a Beta's archive of an older commit of main, which a Beta builds when main's head isn't checked yet", () => {
+    const older = "c".repeat(40);
+    const behind = "b".repeat(40);
+    const { found, logs } = find([run(499), run(498)], { 499: [artifact(499)], 498: [artifact(498)] }, {
+      comparisons: {
+        [`repos/${repository}/compare/${behind}...${head}`]: { status: "behind" },
+        [`repos/${repository}/compare/${older}...${head}`]: { status: "ahead" },
+      },
+      selections: {
+        499: selection(499, { sourceSha: behind, verification: "beta" }),
+        498: selection(498, { sourceSha: older, verification: "beta" }),
+      },
+    });
+    expect(found).toEqual({ runId: "498", artifactId: "4980" });
+    expect(logs[0]).toBe(`Not using ${name} of run 499: its source is not in its workflow commit's history`);
   });
 
   test("skips expired artifacts, other names and artifacts another run lists", () => {
