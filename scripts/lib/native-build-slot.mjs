@@ -2,9 +2,12 @@ import { spawnSync } from "node:child_process";
 import { constants, userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildStorageHostPolicyPath, nativeBuildSlots } from "./build-storage-host.mjs";
 
 // Only finite leaf builds belong here, never app/QA lifetimes or a parent
-// orchestrator that invokes another participating build.
+// orchestrator that invokes another participating build. The slot admits as
+// many builds at once as the host's kind allows (`nativeBuildSlots`): one,
+// except on a disposable runner.
 export function nativeBuildCommand(
   command,
   args,
@@ -21,11 +24,15 @@ export function nativeBuildCommand(
   if (!isAbsolute(root)) {
     throw new Error("DURE_NATIVE_BUILD_SLOT_ROOT must be absolute");
   }
+  const slots = nativeBuildSlots({
+    environment, policyPath: buildStorageHostPolicyPath(accountHome),
+  });
   return {
     command: "python3",
     args: [
       fileURLToPath(new URL("../native/native-build-slot.py", import.meta.url)),
       root,
+      ...(slots > 1 ? ["--slots", String(slots)] : []),
       "--",
       command,
       ...args,

@@ -12,8 +12,7 @@ import { runBoundedOwnedProcessGroup } from "./lib/bounded-owned-process-group.m
 
 const self = fileURLToPath(import.meta.url);
 const prefix = "dure-managed-claude-native-hook-";
-const token = "qa-only-hook-report-token";
-const generation = "qa-only-server-generation";
+const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 
 function environment(scope, port) {
   return {
@@ -36,6 +35,39 @@ async function prepare(scope) {
   }
 }
 
+// A stand-in for the Hmux runtime's state-report broker: it records each
+// request it is handed and answers that the Host applied it.
+async function fakeBroker(scope) {
+  const runtime = path.join(scope, "hmux-runtime");
+  const record = path.join(scope, "broker-requests.jsonl");
+  await writeFile(runtime, `#!${process.execPath}
+const fs = require("node:fs");
+const chunks = [];
+process.stdin.on("data", chunk => chunks.push(chunk));
+process.stdin.on("end", () => {
+  const framed = Buffer.concat(chunks);
+  fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify({
+    argv: process.argv.slice(2), request: JSON.parse(framed.subarray(4).toString("utf8")),
+  }) + "\\n");
+  const body = Buffer.from(JSON.stringify({ state: "completed", payload: "applied" }));
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(body.length);
+  process.stdout.write(Buffer.concat([header, body]));
+});
+`, { mode: 0o700 });
+  const requests = async () => (await readFile(record, "utf8").catch(() => ""))
+    .split("\n").filter(Boolean).map(line => JSON.parse(line));
+  return { runtime, requests };
+}
+
+// The hook as the app publishes it (`claude_native_hook_shim_v1`): it names
+// the runtime whose broker decides each event and runs the companion.
+async function publishHook(scope, companion, runtime) {
+  const hook = path.join(scope, "managed-hook.sh");
+  await writeFile(hook, `#!/bin/sh\nexport DURE_HMUX_RUNTIME_EXECUTABLE=${quote(runtime)}\nexec ${quote(companion)} managed-claude-hook\n`, { mode: 0o700 });
+  return hook;
+}
+
 // An Ultracode launch passes one settings document: the managed hooks with
 // the selection's `ultracode` setting, never a second --settings, which would
 // replace the managed hooks.
@@ -46,15 +78,23 @@ async function ultracodeLaunch(scope, settings) {
   return ["--settings", composed, "--effort", "xhigh"];
 }
 
-async function runProvider(scope, runtime, claude, { existingHooks = false, ultracode = false }, publishedSettings) {
+async function runProvider(scope, companion, claude, { existingHooks = false, ultracode = false }, publishedSettings) {
   await prepare(scope);
-  const hook = path.join(scope, "managed-hook.sh");
-  await writeFile(hook, `#!/bin/sh\nexec '${runtime.replaceAll("'", "'\\''")}' managed-claude-hook\n`, { mode: 0o700 });
-  const settings = publishedSettings ?? path.join(scope, "managed-settings.json");
-  if (!publishedSettings) await writeFile(settings, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{
-    type: "command", command: hook,
-    args: ["claude", "--managed-direct", "--terminal-events"], timeout: 3,
-  }] }] } }), { mode: 0o600 });
+  const broker = await fakeBroker(scope);
+  const hook = await publishHook(scope, companion, broker.runtime);
+  // The app's published document, with each hook pointed at this probe's own
+  // publication, whose broker the probe reads.
+  const settings = path.join(scope, "managed-settings.json");
+  const document = publishedSettings
+    ? JSON.parse(await readFile(publishedSettings, "utf8"))
+    : { hooks: { SessionStart: [{ hooks: [{
+      type: "command", command: "managed-hook.sh",
+      args: ["claude", "--managed-direct", "--terminal-events"], timeout: 3,
+    }] }] } };
+  for (const groups of Object.values(document.hooks)) {
+    for (const group of groups) for (const handler of group.hooks) handler.command = hook;
+  }
+  await writeFile(settings, JSON.stringify(document), { mode: 0o600 });
   const originals = [];
   if (existingHooks) {
     for (const [name, directory] of [
@@ -71,52 +111,16 @@ async function runProvider(scope, runtime, claude, { existingHooks = false, ultr
       originals.push({ file, contents, marker });
     }
   }
-  let reports = 0;
+  // The provider's API: Claude reaches nothing beyond this machine.
   let providerRequests = 0;
-  let exactFence = false;
-  let hasConversation = false;
-  let reportingProcess;
   const server = createServer((request, response) => {
-    if (request.headers.authorization !== `Bearer ${token}`) {
-      providerRequests += 1;
-      request.resume();
-      response.writeHead(401).end("{}");
-      return;
-    }
-    if (request.url === "/ping") {
-      request.resume();
-      response.writeHead(200).end(JSON.stringify({
-        ok: true, channel: "stable", generation, processId: process.pid,
-        capabilities: ["managed_claude_host_report_v1", "managed_claude_host_report_causality_v1"],
-      }));
-      return;
-    }
-    let raw = "";
-    request.on("data", chunk => {
-      raw += chunk.toString();
-      if (raw.length > 65_536) request.destroy();
-    });
-    request.on("end", () => {
-      const body = JSON.parse(raw);
-      if (request.url === "/hooks/claude" && body.hook_event_name === "SessionStart") {
-        reports += 1;
-        hasConversation = typeof body.session_id === "string" && body.session_id.length > 0;
-        reportingProcess = request.headers["x-hebbian-hook-parent-process-id"];
-        exactFence = [
-          ["session-id", "qa-only-session"], ["workspace-id", "qa-only-workspace"],
-          ["runner-principal", "qa-only-principal"], ["runner-instance", "qa-only-runner"],
-          ["channel-epoch", "1"], ["host-instance-id", "qa-only-host"], ["terminal-epoch", "qa-only-terminal"],
-        ].every(([key, value]) => request.headers[`x-hebbian-hmux-${key}`] === value);
-      }
-      response.writeHead(200).end("{}");
-    });
+    providerRequests += 1;
+    request.resume();
+    response.writeHead(401).end("{}");
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const port = server.address().port;
-  await writeFile(path.join(scope, "dure", "server.json"), JSON.stringify({
-    port, processId: process.pid, generation, reportToken: token, channel: "stable",
-  }), { mode: 0o600 });
   try {
     const launch = ultracode ? await ultracodeLaunch(scope, settings) : ["--settings", settings];
     const child = spawn(claude, [...launch, "--init-only"], {
@@ -125,11 +129,24 @@ async function runProvider(scope, runtime, claude, { existingHooks = false, ultr
     child.stdin.end();
     const [code, signal] = await once(child, "close");
     assert.equal(code, 0, "Actual provider initialization failed");
-    assert.equal(reports, 1, "No-Python native SessionStart must arrive exactly once");
+    const sessionStarts = (await broker.requests())
+      .filter(({ request }) => request.claudeHook?.event?.hook_event_name === "SessionStart");
+    assert.equal(sessionStarts.length, 1, "No-Python native SessionStart must reach the broker exactly once");
+    const [{ argv, request }] = sessionStarts;
+    assert.deepEqual(argv, ["--no-autostart", "internal-hmux-managed-agent-state-report"]);
+    const conversation = request.claudeHook.event.session_id;
+    const hasConversation = typeof conversation === "string" && conversation.length > 0;
+    const exactFence = JSON.stringify(request.expectedFence) === JSON.stringify({
+      workspace_id: "qa-only-workspace", session_id: "qa-only-session",
+      runner_principal: "qa-only-principal", runner_instance: "qa-only-runner", channel_epoch: "1",
+      host_instance_id: "qa-only-host", terminal_epoch: "qa-only-terminal",
+    });
     assert(exactFence && hasConversation, "Native identity or inherited fence is missing");
-    // The app tells the pane's own Claude process from another one that
+    // The broker tells the pane's own Claude process from another one that
     // inherits its fence (a background session) by this process.
-    assert.equal(reportingProcess, String(child.pid), "The hook must name the Claude process that ran it");
+    const reportingProcess = request.announcedByProcess;
+    assert.equal(reportingProcess, child.pid, "The hook must name the Claude process that ran it");
+    const reports = sessionStarts.length;
     for (const { file, contents, marker } of originals) {
       assert.equal(await readFile(file, "utf8"), contents, "Existing hook configuration changed");
       assert.equal(await readFile(marker, "utf8"), "x", "Existing hook must execute exactly once");
@@ -140,24 +157,26 @@ async function runProvider(scope, runtime, claude, { existingHooks = false, ultr
   }
 }
 
-export async function runNativeHookProbe(root, runtime, claude, publishedSettings) {
+export async function runNativeHookProbe(root, companion, claude, publishedSettings) {
   assert(path.isAbsolute(root) && path.basename(root).startsWith(prefix));
   const receipts = [];
   for (const [name, scenario] of [
     ["clean", {}], ["existing-hooks", { existingHooks: true }], ["ultracode", { ultracode: true }],
   ]) {
-    const receipt = await runProvider(path.join(root, name), runtime, claude, scenario, publishedSettings);
+    const receipt = await runProvider(path.join(root, name), companion, claude, scenario, publishedSettings);
     receipts.push(receipt);
     console.log(JSON.stringify(receipt));
   }
   // Keep stdin open: the invocation must finish at its own deadline, including
   // runtime teardown, without relying on the supervisor to kill it. Input that
-  // never arrives is a failed hook; only a late app answer degrades.
+  // never arrives is a failed hook; only a late broker answer degrades.
   const scope = path.join(root, "held-stdin");
   await prepare(scope);
+  const { runtime } = await fakeBroker(scope);
   const start = performance.now();
-  const child = spawn(runtime, ["managed-claude-hook"], {
-    cwd: scope, env: environment(scope, 1), stdio: ["pipe", "ignore", "pipe"],
+  const child = spawn(companion, ["managed-claude-hook"], {
+    cwd: scope, env: { ...environment(scope, 1), DURE_HMUX_RUNTIME_EXECUTABLE: runtime },
+    stdio: ["pipe", "ignore", "pipe"],
   });
   let error = "";
   child.stderr.on("data", chunk => { error = (error + chunk.toString()).slice(-1_024); });
@@ -179,13 +198,13 @@ async function main() {
     return;
   }
   assert(operation && args.length === 1, "Usage: node scripts/qa/managed-claude-native-hook-smoke.mjs <dure-control-plane> <claude>");
-  const runtime = await realpath(operation);
+  const companion = await realpath(operation);
   const claude = await realpath(args[0]);
   const root = await mkdtemp(path.join(os.tmpdir(), prefix));
   const control = path.join(root, "control");
   await mkdir(control, { mode: 0o700 });
   console.log(`Managed Claude native hook QA root: ${root}`);
-  process.exitCode = await runBoundedOwnedProcessGroup(control, "90", process.execPath, [self, "--worker", root, runtime, claude]);
+  process.exitCode = await runBoundedOwnedProcessGroup(control, "90", process.execPath, [self, "--worker", root, companion, claude]);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === self) await main();

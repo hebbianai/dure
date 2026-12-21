@@ -129,8 +129,9 @@ impl PiSessionClient {
         endpoint: &Path,
         cwd: &Path,
         binding: &AgentInteractionBindingV1,
+        patience: RequestPatience,
     ) -> Result<(Self, JsonRpcSocketIncoming), Error> {
-        let (rpc, events) = JsonRpcSocketClient::connect(endpoint)
+        let (rpc, events) = JsonRpcSocketClient::connect(endpoint, patience)
             .await
             .map_err(store_error)?;
         Ok((
@@ -142,14 +143,6 @@ impl PiSessionClient {
             },
             events,
         ))
-    }
-
-    /// The same client, whose requests wait as `patience` says.
-    pub(crate) fn with_patience(self, patience: RequestPatience) -> Self {
-        Self {
-            rpc: self.rpc.with_patience(patience),
-            ..self
-        }
     }
 
     pub(crate) async fn state(&self) -> Result<SessionState, Error> {

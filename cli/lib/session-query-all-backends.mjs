@@ -6,11 +6,10 @@ import { hostBuildNotices } from "./session-host-build.mjs";
 import { namingProjection } from "./session-naming.mjs";
 import {
   SESSION_QUERY_SCHEMA_VERSION,
-  SESSION_TABLE_HEADER,
   sessionIdentity,
   sessionPageNotice,
-  sessionTableRow,
 } from "./session-query.mjs";
+import { SESSION_TABLE_HEADER, sessionTableIds, sessionTableRow } from "./session-table.mjs";
 
 const LIST_KIND = "dure.sessions.list";
 const NO_CATALOG_BACKEND_ID = "local";
@@ -202,11 +201,12 @@ export function formatAllBackendsSessionQuery(report) {
   const unavailable = report.backends.some((backend) => backend.status === "error");
   // An unreachable backend may still be running sessions, so an empty table
   // only means "no sessions" when every backend answered.
+  const show = sessionTableIds(report.sessions);
   const table = report.sessions.length > 0
     ? [
         `BACKEND\t${SESSION_TABLE_HEADER}`,
         ...report.sessions.map(
-          (session) => `${session.backendProfileId}\t${sessionTableRow(session)}`,
+          (session) => `${session.backendProfileId}\t${sessionTableRow(session, show)}`,
         ),
       ]
     : unavailable ? [] : ["No Dure sessions."];

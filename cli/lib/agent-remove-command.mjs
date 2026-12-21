@@ -8,7 +8,8 @@ import {
 } from "./contracts/agent-dispatch-stop.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
-import { formatRunCandidates, listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
+import { formatRunCandidates, listRunRecords, selectRunRecord, wholeAgentId } from "./run-agent-selection.mjs";
+import { shortForm } from "./short-id.mjs";
 
 export const AGENT_REMOVE_HELP = `Usage:
   dure remove <agent-name-or-id> [--target-panel-id ID] [--backend ID] --yes [--json]
@@ -115,8 +116,17 @@ async function requestAppStop(appServer, { selector, targetPanelId }, requestApp
  * through its Run record on the backend `resolveBackend` selects. `dure
  * remove`, a plain `dure stop` and every bulk removal go through here;
  * `command` is the one a refusal tells to repeat for one exact Agent. */
-export async function collectAgentRemoval({ selector, targetPanelId, appServer, resolveBackend,
-  requestApp = loopbackFetch, requestBackend, command = "remove" }) {
+export async function collectAgentRemoval({ selector: typed, targetPanelId, appServer, resolveBackend, registry,
+  requestApp = loopbackFetch, requestBackend = performBackendProfileRequest, command = "remove" }) {
+  // The app selects by name and whole ID, so the beginning of an ID first
+  // becomes the whole ID it selects among the app's list and the records. A
+  // backend that can't be reached leaves it as typed, and the removal below
+  // reports that backend as it does for any selector.
+  const whole = targetPanelId || !shortForm(typed) ? {} : await resolveBackend().then((backend) => wholeAgentId({
+    selector: typed, registry, backend, requestBackend, retry: (agentId) => [command, agentId, "--yes"] }))
+    .catch(() => ({}));
+  if (whole.error) return agentStopReport({ ok: false, error: whole.error }, true);
+  const selector = whole.agentId ?? typed;
   const request = { selector, targetPanelId };
   const { receipt, httpOk } = appServer
     ? await requestAppStop(appServer, request, requestApp)
@@ -259,7 +269,7 @@ function agentStopReport(receipt, httpOk) {
 export function formatAgentRemovalReport(report, name) {
   if (!report.ok) {
     return [`${report.error?.code ?? "agent_stop_failed"}: ${report.error?.message ?? "Agent cleanup failed"}`,
-      ...formatRunCandidates(report.error?.candidates)].join("\n");
+      ...formatRunCandidates(report.error?.candidates, { short: true })].join("\n");
   }
   const label = report.agent?.name ?? name;
   if (report.dispatchStop) return `${label} stopped and removed (${report.dispatchStop.status})${report.dispatchStop.workspaceDisposition === "preserve" ? "; workspace preserved" : ""}`;

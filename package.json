@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.2.156",
+  "version": "0.3.1",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -14,7 +14,7 @@
     "dev:frontend": "vite --config vite.frontend.config.ts",
     "build": "node scripts/run-with-build-storage.mjs full -- corepack pnpm build:implementation",
     "build:app": "node scripts/build-local-app.mjs",
-    "build:implementation": "pnpm hmux:runtime:stage:release && pnpm remote-tools:stage:release && pnpm typecheck && pnpm build:frontend",
+    "build:implementation": "node scripts/side-by-side.mjs --lane 'Hmux, CLI and frontend' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs && pnpm typecheck && pnpm build:frontend' --lane 'SSH host programs' 'pnpm remote-tools:stage:release'",
     "build:windows": "pnpm git-checkout:remote:stage && pnpm typecheck && pnpm build:frontend",
     "build:linux": "pnpm typecheck && pnpm build:frontend",
     "build:frontend": "node scripts/run-with-build-storage.mjs frontend -- corepack pnpm build:frontend:implementation",

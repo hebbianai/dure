@@ -1,6 +1,5 @@
-import { basicFoldedSettingsPages } from "@/components/settings/settingsNav";
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
-import { railView, railViewOpens } from "@/lib/sidebar/railViews";
+import { railViewShownTab } from "@/lib/sidebar/railViews";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import {
 	type InterfaceMode,
@@ -27,18 +26,5 @@ export function useEffectiveSidebarTab(): string {
 	const mode = useInterfaceMode();
 	const tab = useWindowSidebarStore((state) => state.tab);
 	const teamSpace = useChannelsTabShown();
-	const view = railView(tab);
-	return view && !railViewOpens(view, { mode, teamSpace }) ? "spaces" : tab;
-}
-
-const NO_FOLDED_PAGES: ReadonlySet<import("@/components/settings/settingsNav").PageId> =
-	new Set();
-const BASIC_FOLDED_PAGES = basicFoldedSettingsPages();
-
-/** Basic folds advanced navigation, not core AI setup or page routing. */
-export function useBasicFoldedSettingsPages(): ReadonlySet<
-	import("@/components/settings/settingsNav").PageId
-> {
-	const mode = useInterfaceMode();
-	return mode === "pro" ? NO_FOLDED_PAGES : BASIC_FOLDED_PAGES;
+	return railViewShownTab(tab, { mode, teamSpace });
 }
