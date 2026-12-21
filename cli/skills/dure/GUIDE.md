@@ -1654,6 +1654,25 @@ dure notify "I need your decision on the schema migration; the options are in my
 dure notify "The chart you asked for" --file ./chart.png
 ```
 
+The conversation shows your message as Markdown, as Chat does: headings,
+lists, tables, **bold**, `code` and links. A command the person should paste
+into a terminal goes in a fenced code block, which gets a copy button, never
+inside a sentence. Begin with a plain sentence that says what you need: the
+notification shows the message's beginning as written. Pass several lines as
+one argument:
+
+````sh
+dure notify "$(cat <<'EOF'
+The release job needs you: the GitHub CLI on the build Mac is signed out.
+Paste this into Terminal, then answer here:
+
+```sh
+gh auth login --web
+```
+EOF
+)"
+````
+
 `--file PATH` sends a file with your message, up to 10 of them, each a file
 you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open
@@ -1679,9 +1698,11 @@ minute, and 100 a day; past that, an agent's message is still kept, without a
 notification. So is one from a muted agent, or while notifications are off: do
 not retry or route around a mute. The command exits 0 when the message was kept
 or shown, and 1 when neither. `--json` prints the receipt: `status`
-(`delivered`, `kept` for kept without a notification, `not_delivered` or
+(`delivered`, `kept` for kept with no notification known of, `not_delivered` or
 `rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with
-the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. A
+the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. Desktop
+`unconfirmed` means the app was told and has not said whether it showed the
+message, which it may have: do not send it again. A
 `queued` phone part means this computer took it for the phone; past the
 phone's own limits (about 100 a day, 10 at once from one computer) it arrives
 late or not at all.

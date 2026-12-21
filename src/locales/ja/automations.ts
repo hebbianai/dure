@@ -4,7 +4,8 @@ export const automations: Record<string, string> = {
 	"automations.providerDefault": "プロバイダーの既定値",
 	"automations.title": "自動化",
 	"automations.new": "自動化を作成",
-	"automations.intro": "繰り返しの作業を自動化しましょう。",
+	"automations.intro":
+		"スケジュールは決めた時刻にエージェントを開始します。エージェントに作成を頼むか、{command} を実行してください。",
 	"automations.runtime": "実行環境: {name}",
 	"automations.empty": "自動化はまだありません",
 	"automations.active": "スケジュール有効",
@@ -79,6 +80,8 @@ export const automations: Record<string, string> = {
 	"automations.graph.draftVersion": "下書き · 有効なバージョン {version}",
 	"automations.graph.version": "バージョン {version}",
 	"automations.graph.stepCount": "ステップ数: {count}",
+	"automations.graph.retiring":
+		"次のバージョンから、ステップのある自動化は開くことも実行することもできなくなります。スケジュールはそのまま残ります。同じ作業をするスケジュールの作成をエージェントに頼んでください。",
 	"automations.graph.manual": "手動",
 	"automations.graph.schedule": "スケジュール",
 	"automations.graph.canvas": "ワークフローキャンバス",

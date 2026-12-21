@@ -46,5 +46,9 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.updatesNeedAction": "対応が必要なアップデートは {count} 件です",
 	"sidebar.rail.hideSidebar": "サイドバーを隠す",
 	"sidebar.rail.showSidebar": "サイドバーを表示",
+	"sidebar.rail.more": "その他",
+	"sidebar.rail.moreEmpty": "すべてのビューを表示しています。アイコンを右クリックすると非表示にできます。",
+	"sidebar.rail.hide": "非表示",
+	"sidebar.rail.hideWhenNothingWaits": "待っているものがなくなったら非表示",
 	"sidebar.recentFiles.title": "最近のファイル",
 };
