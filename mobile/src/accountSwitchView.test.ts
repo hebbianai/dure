@@ -91,7 +91,7 @@ describe("renderAccountSheet", () => {
     const current = host.querySelector<HTMLElement>('[data-account="acct-work"]');
     expect(current?.tagName).toBe("DIV");
     const currentLine = current?.querySelector(".account-sheet__detail");
-    expect(currentLine?.textContent).toBe("100% of the 5-hour limit used · resets in 1h\u00a020m");
+    expect(currentLine?.textContent).toBe("100% of the 5-hour limit used · resets in 1\u00a0hr\u00a020\u00a0min");
     expect(currentLine?.classList.contains("account-sheet__detail--limited")).toBe(true);
     expect(host.querySelector('[data-account="default"] .account-sheet__name')?.textContent).toBe(
       t("account.default"),
@@ -113,7 +113,7 @@ describe("renderAccountSheet", () => {
     const lines = [...host.querySelectorAll<HTMLElement>('[data-account="acct-spare"] .account-sheet__detail')];
     expect(lines.map((line) => line.textContent)).toEqual([
       "12% of the weekly limit used",
-      "100% of the Fable 5.1 weekly limit used · resets in 1d\u00a02h",
+      "100% of the Fable 5.1 weekly limit used · resets in 1\u00a0day\u00a02\u00a0hr",
       "30% of the Opus weekly limit used",
     ]);
     expect(lines.map((line) => line.classList.contains("account-sheet__detail--limited"))).toEqual([
@@ -141,7 +141,7 @@ describe("renderAccountSheet", () => {
 
     expect(
       [...host.querySelectorAll('[data-account="acct-agy"] .account-sheet__detail')].map((line) => line.textContent),
-    ).toEqual(["41% of the Gemini Models weekly limit used · resets in 3d\u00a01h"]);
+    ).toEqual(["41% of the Gemini Models weekly limit used · resets in 3\u00a0days\u00a01\u00a0hr"]);
   });
 
   /** A new session on an account no agent has run on may open on the

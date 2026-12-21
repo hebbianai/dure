@@ -16,7 +16,7 @@ export const BACKEND_ADMISSION_REFUSALS = new Set(Object.keys(STILL_REFUSED));
 /** The pauses before each repeat of a refused request, about four seconds in
  * all: a busy backend frees a slot sooner, and one switching generations
  * hands over in that time. */
-export const ADMISSION_RETRY_PAUSES_MS = [250, 1_000, 3_000];
+const ADMISSION_RETRY_PAUSES_MS = [250, 1_000, 3_000];
 
 /** The last refusal, saying how long it lasted. The request never ran, so the
  * same command can be run again. One that names an older backend it waits for

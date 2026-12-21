@@ -877,9 +877,12 @@ describe("answering from home", () => {
 			replyFailed: t("notifications.push.reply.failed"),
 			answerFailed: t("notifications.push.message.failed"),
 			via: t("notifications.push.messageVia"),
+			summaryOne: t("notifications.push.summaryOne"),
+			summaryMany: t("notifications.push.summaryMany"),
 		});
 		// The extension puts the server's name in, so the line keeps its slot.
 		expect(t("notifications.push.messageVia")).toContain("{server}");
+		expect(t("notifications.push.summaryMany")).toContain("{count}");
 	});
 
 	/** #625: with Face ID on, an alert's action opens the app and answers past the sheet. */

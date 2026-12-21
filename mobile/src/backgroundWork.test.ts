@@ -68,7 +68,7 @@ describe("backgroundWorkView", () => {
     const ago = (minutes: number) => relativeTime(NOW - minutes * MINUTE, NOW);
     expect(view?.rows.map((row) => [row.key, row.status, row.label, row.kind, row.when])).toEqual([
       ["subagent:a2", "running", "Port the parser", t("chat.backgroundWork.kind.subagent"), t("chat.backgroundWork.activeAgo", { age: ago(2) })],
-      ["shell:b1", "running", t("chat.backgroundWork.kind.shell"), t("chat.backgroundWork.kind.shell"), t("chat.backgroundWork.runningFor", { elapsed: "4m" })],
+      ["shell:b1", "running", t("chat.backgroundWork.kind.shell"), t("chat.backgroundWork.kind.shell"), t("chat.backgroundWork.runningFor", { elapsed: "4 min" })],
       ["subagent:a3", "failed", "Task a3", t("chat.backgroundWork.kind.subagent"), t("chat.backgroundWork.failedAgo", { age: ago(3) })],
       ["subagent:a4", "stopped", "Task a4", t("chat.backgroundWork.kind.subagent"), t("chat.backgroundWork.stoppedAgo", { age: ago(5) })],
       ["subagent:a5", "completed", "Task a5", t("chat.backgroundWork.kind.subagent"), t("chat.backgroundWork.doneAgo", { age: ago(6) })],
@@ -90,7 +90,7 @@ describe("backgroundWorkView", () => {
     );
     expect(view?.summary).toBe(t("chat.backgroundWork.running", { n: 1 }));
     expect(view?.rows.map((row) => row.when)).toEqual([
-      t("chat.backgroundWork.runningFor", { elapsed: "45s" }),
+      t("chat.backgroundWork.runningFor", { elapsed: "45 sec" }),
     ]);
   });
 

@@ -16,7 +16,7 @@ import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntim
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { projectAgentChatTranscript } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
-import { opaqueJsonText } from "@/lib/agents/chat/chatFormat";
+import { formatWorkedDuration, opaqueJsonText } from "@/lib/agents/chat/chatFormat";
 import { t } from "@/lib/i18n";
 import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
 
@@ -1486,7 +1486,7 @@ describe("TranscriptContents", () => {
 					onLoadOlder={async () => {}}
 				/>,
 			);
-			expect(view.getByText("1m 25s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(85_000))).toBeTruthy();
 		} finally {
 			vi.useRealTimers();
 		}
@@ -1530,13 +1530,13 @@ describe("TranscriptContents", () => {
 			view = render(route(true));
 			// Settle the virtualizer's initial scroll frame before counting elapsed timers.
 			act(() => vi.advanceTimersToNextFrame());
-			expect(view.getByText("1m 25s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(85_000))).toBeTruthy();
 			expect(vi.getTimerCount()).toBe(1);
 
 			act(() => {
 				vi.advanceTimersByTime(1_000);
 			});
-			expect(view.getByText("1m 26s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(86_000))).toBeTruthy();
 
 			act(() => {
 				view?.rerender(route(false));
@@ -1546,18 +1546,18 @@ describe("TranscriptContents", () => {
 			act(() => {
 				vi.advanceTimersByTime(4_000);
 			});
-			expect(view.getByText("1m 26s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(86_000))).toBeTruthy();
 
 			act(() => {
 				view?.rerender(route(true));
 			});
-			expect(view.getByText("1m 30s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(90_000))).toBeTruthy();
 			expect(vi.getTimerCount()).toBe(1);
 
 			act(() => {
 				vi.advanceTimersByTime(1_000);
 			});
-			expect(view.getByText("1m 31s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(91_000))).toBeTruthy();
 			const visibility = vi.spyOn(document, "visibilityState", "get");
 			visibility.mockReturnValue("hidden");
 			act(() => {
@@ -1565,12 +1565,12 @@ describe("TranscriptContents", () => {
 			});
 			expect(vi.getTimerCount()).toBe(0);
 			act(() => vi.advanceTimersByTime(3_000));
-			expect(view.getByText("1m 31s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(91_000))).toBeTruthy();
 			visibility.mockReturnValue("visible");
 			act(() => {
 				document.dispatchEvent(new Event("visibilitychange"));
 			});
-			expect(view.getByText("1m 34s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(94_000))).toBeTruthy();
 			expect(vi.getTimerCount()).toBe(1);
 		} finally {
 			view?.unmount();
