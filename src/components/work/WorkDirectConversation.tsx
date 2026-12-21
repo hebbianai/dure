@@ -1,5 +1,5 @@
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { LayoutGrid, PanelRight } from "lucide-react";
+import { LayoutGrid, PanelRight, X } from "lucide-react";
 import {
 	type ReactNode,
 	type RefObject,
@@ -28,6 +28,7 @@ import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
+import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
@@ -38,6 +39,7 @@ import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
 	useAgentProjectName,
 	useBackendAgents,
@@ -190,7 +192,8 @@ function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number })
 }
 
 /** One line: who, in which project, how many of its team work, and the way
- * to its work. */
+ * to its work. With others open beside it, the way to its work is its icon
+ * alone, and it closes. */
 function WorkConversationHead({
 	row,
 	name,
@@ -208,6 +211,7 @@ function WorkConversationHead({
 }) {
 	const agent = row.agent?.app;
 	const project = useAgentProjectName(agent);
+	const close = useWorkColumnClose();
 	const working = useAgentManagedSummary(agent?.id ?? "")?.working ?? 0;
 	return (
 		<header
@@ -249,6 +253,15 @@ function WorkConversationHead({
 						/>
 					)}
 				</div>
+			)}
+			{close && (
+				<IconButton
+					title={t("common.close")}
+					className={agent || onShowWork ? "-ml-1.5 shrink-0" : "ml-auto shrink-0"}
+					onClick={close}
+				>
+					<X />
+				</IconButton>
 			)}
 		</header>
 	);
