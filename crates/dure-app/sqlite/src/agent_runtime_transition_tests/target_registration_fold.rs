@@ -286,7 +286,8 @@ fn message_to_worker(
     }
 }
 
-/// The worker's read of its inbox through `context`'s endpoint fence.
+/// The worker's read of its inbox through `context`'s endpoint fence, from
+/// the start or, acknowledging, after the cursor it acknowledges through.
 fn worker_read(
     context: &DispatchContextReceipt,
     acknowledge: Option<EventCursor>,
@@ -298,7 +299,7 @@ fn worker_read(
         participant: context.participant.clone(),
         delivery_capability: context.delivery_capability.clone(),
         endpoint_fence: Some(context.endpoint_fence.clone()),
-        after: EventCursor::BEGINNING,
+        after: acknowledge.unwrap_or(EventCursor::BEGINNING),
         acknowledgement: acknowledge.map(|through| EventAcknowledgement {
             through,
             idempotency_key: format!("acknowledge-{}", through.get()),
@@ -697,19 +698,17 @@ async fn an_unread_message_moves_with_the_agent_and_the_old_binding_is_refused()
 
     // The old binding: the source generation's worker fence and Session.
     let service = moved.store.interaction_service();
-    assert!(
-        service
-            .read_events(worker_read(&moved.agent, None))
-            .await
-            .is_err()
-    );
-    assert!(
+    assert!(matches!(
+        service.read_events(worker_read(&moved.agent, None)).await,
+        Err(ServiceError::CapabilityDenied)
+    ));
+    assert!(matches!(
         service
             .read_events(worker_read(&moved.agent, Some(read.next_cursor)))
-            .await
-            .is_err()
-    );
-    assert!(
+            .await,
+        Err(ServiceError::CapabilityDenied)
+    ));
+    assert!(matches!(
         service
             .complete(CompleteDispatchRequest {
                 schema_version: agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
@@ -727,14 +726,13 @@ async fn an_unread_message_moves_with_the_agent_and_the_old_binding_is_refused()
                 result_markdown: "Late.".into(),
                 completed_at_ms: 150,
             })
-            .await
-            .is_err()
-    );
-    assert!(
-        register(&moved.store, &moved.source, "late", 150)
-            .await
-            .is_err()
-    );
+            .await,
+        Err(ServiceError::CapabilityDenied)
+    ));
+    assert!(matches!(
+        register(&moved.store, &moved.source, "late", 150).await,
+        Err(ServiceError::GenerationConflict)
+    ));
     assert_eq!(holdings(&moved.store, &registration).await, JUST_REGISTERED);
     // The refused acknowledgement left the Message unread.
     let delivery_state: String = sqlx::query_scalar(
