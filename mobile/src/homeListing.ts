@@ -138,7 +138,7 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 		rows: () => homeRows(current()).rows,
 		/** The way from a conversation to its agent (`agentWay`). */
 		agentWay: (agentId: string, open: (source: UnifiedSource) => void) =>
-			agentWay(homeRows(current(), true).rows, agentId, open),
+			agentWay(homeRows(current()).rows, agentId, open),
 		/** The key of an agent on a full Host's account, by the hub and session
 		 * its screen came from (`heldAgentKey`). */
 		heldAgent: (hubId: string, sessionId: string) => heldAgentKey(current(), hubId, sessionId),

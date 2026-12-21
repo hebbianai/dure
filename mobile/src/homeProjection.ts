@@ -347,21 +347,16 @@ function lentTo(row: UnifiedRow, arranged: Arrangements): Omit<Arrangement, "fro
 }
 
 /**
- * Every row home lists, with what the answering computers say about it. A
- * computer's sidebar seats them in its Spaces and a row it seats nowhere is
- * left out; with `everyRow`, as the Work list asks (#3089), it follows those
- * the sidebar seats.
+ * Every row home lists, with what the answering computers say about it: those
+ * a computer's sidebar seats in its Spaces, in their order, then every other.
+ * The Work list stands every agent whatever its Space (#3089), and so does
+ * all that reads these rows: an alert's answer finds its card here.
  */
-function homeViews(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged">,
-	everyRow = false,
-): HomeRow[] {
-	const listing = buildUnifiedListing(model);
+function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged">): HomeRow[] {
 	const placed = model.layout.desktop_order.length > 0;
-	const seated = placed ? listing.groups.flatMap((group) => group.rows) : flattenRows(model);
+	const seated = placed ? buildUnifiedListing(model).groups.flatMap((group) => group.rows) : [];
 	const keys = new Set(seated.map((row) => row.key));
-	const rows =
-		placed && everyRow ? [...seated, ...flattenRows(model).filter((row) => !keys.has(row.key))] : seated;
+	const rows = [...seated, ...flattenRows(model).filter((row) => !keys.has(row.key))];
 	// What the answering computers say about each session, the first that
 	// says it winning: a row that came by SSH still has the laptop's words.
 	// Kept by row key (`rowKey`): a full Host's own hub speaks only of its
@@ -458,11 +453,10 @@ function homeViews(
 }
 
 /** Every row home lists. */
-export function homeRows(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged">,
-	everyRow = false,
-): { rows: HomeRow[] } {
-	const views = homeViews(model, everyRow);
+export function homeRows(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged">): {
+	rows: HomeRow[];
+} {
+	const views = homeViews(model);
 	// Over every row, before any filter: a filter changes what is shown, not
 	// who manages whom.
 	const relations = homeRelations(views);
