@@ -4,8 +4,7 @@
 // pins keeps a key it doesn't know. The pin stays with the agent: Work shows
 // it on the agent's row, and a pane that shows the agent reads and writes it
 // in place of a pin of its own.
-import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { type PinnedPanes, panePinKey } from "@/lib/workspace/pane/panePin";
@@ -29,7 +28,7 @@ export function agentPinKey(profile: string, agentId: string): string {
 /** The key of one of the app's agents: an agent no backend runs is keyed as
  * the local one's, as its row in the Work list is. */
 export function agentPinKeyOf(agent: Agent): string {
-	return agentPinKey(agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE, agent.id);
+	return agentPinKey(agentBackendProfileId(agent), agent.id);
 }
 
 function pinnedAgentOf(key: string): PinnedAgent | undefined {

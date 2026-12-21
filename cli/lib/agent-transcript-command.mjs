@@ -7,6 +7,7 @@ import { agentDisplayName, agentPlacement, matchingAgents } from "./client-regis
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { formatRunCandidates, resolveRunAgent } from "./run-agent-selection.mjs";
+import { idFits, shortIds } from "./short-id.mjs";
 
 export const TRANSCRIPT_HELP = `dure transcript — copy-ready canonical conversation transcript
 
@@ -16,7 +17,8 @@ Usage:
 Options:
   -n N              Show the last N messages (default 20)
   --all             Show the complete conversation history
-  --workspace ID    Select an agent by workspace ID when multiple agents share the same name
+  --workspace ID    Select an agent by workspace ID, or its first 6 or more characters,
+                    when multiple agents share the same name
   --backend ID      Use a specific backend profile
   --json            Output structured JSON instead of formatted text
 
@@ -60,9 +62,17 @@ function inspectBinding(result, agentId, expectedInteractionSessionId) {
   return binding;
 }
 
-function listedAgentLine(agent) {
+/** One listed Agent of a refusal, by the beginnings of its Agent and
+ * workspace IDs that tell it from the others, which transcript takes (#2924). */
+function listedAgentLine(agent, show) {
   const workspace = agent.runtimeBinding?.workspaceId;
-  return `  ${agent.project}/${agentDisplayName(agent)} (${agent.id}${workspace ? ` workspace=${workspace}` : ""})`;
+  return `  ${agent.project}/${agentDisplayName(agent)} (${show(agent.id)}${workspace ? ` workspace=${show(workspace)}` : ""})`;
+}
+
+/** listedAgentLine for each of `agents`. */
+function listedAgentLines(agents) {
+  const show = shortIds(agents.flatMap((agent) => [agent.id, agent.runtimeBinding?.workspaceId ?? []]));
+  return agents.map((agent) => listedAgentLine(agent, show)).join("\n");
 }
 
 /** The Agent a transcript query names in the app's Agent list, if any, or why
@@ -72,20 +82,21 @@ export function listedTranscriptAgent(registry, query, { workspaceId, backendId 
   const named = matchingAgents(registry, query).filter(
     (agent) => backendId === undefined || agentPlacement(agent) === backendId,
   );
+  // A workspace typed by its beginning that fits several of theirs selects none.
   const matches = workspaceId === undefined
     ? named
-    : named.filter((agent) => agent.runtimeBinding?.workspaceId === workspaceId);
+    : named.filter((agent) => idFits(agent.runtimeBinding?.workspaceId, workspaceId));
   if (matches.length === 0 && named.length > 0) {
     return {
       error: `No agent '${query}' found in workspace '${workspaceId}'.\n` +
         `Found ${named.length} agent(s) with that name in other workspaces:\n` +
-        named.map(listedAgentLine).join("\n"),
+        listedAgentLines(named),
     };
   }
   if (matches.length > 1) {
     return {
       error: `'${query}' matches multiple Agents; use project/name, an Agent ID, or --workspace ID:\n` +
-        matches.map(listedAgentLine).join("\n"),
+        listedAgentLines(matches),
     };
   }
   return { agent: matches[0] };
@@ -105,7 +116,8 @@ async function selectedAgentId({ selector, registry, workspaceId, backend, reque
   if (resolved.error) {
     const { code, message, candidates } = resolved.error;
     throw Object.assign(
-      new Error([message ?? code, ...formatRunCandidates(candidates)].join("\n")),
+      // Transcript refuses in text alone, which shows IDs by their beginnings.
+      new Error([message ?? code, ...formatRunCandidates(candidates, { short: true, besides: [selector] })].join("\n")),
       { code },
     );
   }

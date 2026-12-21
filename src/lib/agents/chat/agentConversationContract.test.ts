@@ -85,6 +85,25 @@ function request(direction: "after" | "before" | "tail" = "tail") {
 
 describe("agent conversation contract", () => {
 	it.each(["tail", "before", "after"] as const)(
+		"accepts a one-row %s page containing only a refused-steer projection",
+		(direction) => {
+			const payload = read();
+			const only = payload.page.rows[0]!;
+			const evidence = { ...only, item: { ...only.item, body: {
+				type: "provider_evidence", namespace: "dure.delivery", kind: "refused_steer",
+				value: { queuedClientMessageId: "message-1-queued" },
+			} } };
+			const parsed = parseAgentTimelineReadV1({ ...payload, page: {
+				...payload.page, rows: [evidence], hasMore: true,
+			} }, { ...request(direction), limit: 1 });
+			expect(parsed?.type).toBe("page");
+			if (parsed?.type !== "page") throw new Error("expected a valid page");
+			expect(parsed.page.rows).toEqual([evidence]);
+			expect(parsed.page.finalCursor).toEqual(only.cursor);
+		},
+	);
+
+	it.each(["tail", "before", "after"] as const)(
 		"reads the current failed input independently of a %s row window",
 		(direction) => {
 			const payload = read();
@@ -232,6 +251,70 @@ describe("agent conversation contract", () => {
 			} as never;
 			expect(parseAgentTimelineReadV1(broken, request())).toBeUndefined();
 		}
+	});
+
+	it("reads a v10 notice it can't word by its summary, with the rows beside it", () => {
+		const value = read();
+		const first = value.page.rows[0];
+		const row = (sequence: number, notice: unknown) => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				...first.item,
+				itemId: `item-${sequence}`,
+				body: { type: "notice", notice, markdown: "Continue." },
+			},
+		});
+		const moved = {
+			kind: "account_move",
+			parts: [],
+			revision: "account-move",
+			stoppedBy: "usage_limit",
+			summary: "Moved to another account after a usage limit. The agent continues.",
+		};
+		const later = {
+			kind: "a_later_kind",
+			parts: [],
+			revision: "later-1",
+			colour: "teal",
+			summary: "Something a later Dure says.",
+		};
+		value.page.rows = [
+			first,
+			row(2, moved),
+			row(3, later),
+			row(4, { ...moved, stoppedBy: "a_later_reason" }),
+		] as never;
+		value.page.finalCursor = { epoch: "timeline-1", sequence: 4 };
+		value.page.queuedInputs.inputs = [
+			{ clientMessageId: "later-1", sequence: 5, preview: "Later.", notice: later },
+		] as never;
+		const parsed = parseAgentTimelineReadV1(value, request());
+		expect(parsed?.type).toBe("page");
+		if (parsed?.type !== "page") return;
+		expect(parsed.page.rows.map((row) => row.item.body)).toEqual([
+			first.item.body,
+			{
+				type: "notice",
+				notice: { kind: "account_move", revision: "account-move", stoppedBy: "usage_limit" },
+				markdown: "Continue.",
+			},
+			{
+				type: "notice",
+				notice: { kind: "other", revision: "later-1", summary: "Something a later Dure says." },
+				markdown: "Continue.",
+			},
+			// A reason the app doesn't know reads as the move without one.
+			{
+				type: "notice",
+				notice: { kind: "account_move", revision: "account-move" },
+				markdown: "Continue.",
+			},
+		]);
+		expect(parsed.page.queuedInputs?.inputs[0].notice).toEqual({
+			kind: "other",
+			revision: "later-1",
+			summary: "Something a later Dure says.",
+		});
 	});
 
 	it("keeps automatic goal continuation distinct from a human message", () => {

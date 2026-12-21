@@ -91,6 +91,10 @@ pub(super) fn serve(
             }
             let personal = hub.personal.filter(|backend| backend.has_any());
             catalog.personal = personal.map(|_| HubPersonal::SERVED);
+            catalog.agent_spawn = hub
+                .agent_spawn
+                .filter(|backend| backend.offered())
+                .map(|_| dure_hub_protocol::agent_spawn::AgentSpawnCapability::served());
             write_frame(&mut tls, catalog::encode(&catalog), "the session list");
         }
 
@@ -193,6 +197,30 @@ pub(super) fn serve(
         // 같은 표를 Rust 에 한 벌 더 만들면 두 벌이 갈리는 날 폰은 없는 폴더를
         // 고를 수 있게 된다. 화면이 없는 빌드(시험용 리스너)는 빈 목록이 아니라
         // "아직 안 보냄" 이다 — 그 둘은 사람이 할 일이 다르다.
+        HubRequest::AgentSpawnOfferV1
+        | HubRequest::AgentSpawnStartV1
+        | HubRequest::AgentSpawnStatusV1 => {
+            use dure_hub_protocol::agent_spawn::{self as wire, Ask};
+            let ask = match request {
+                HubRequest::AgentSpawnStartV1 => Ask::Start,
+                HubRequest::AgentSpawnStatusV1 => Ask::Status,
+                _ => Ask::Offer,
+            };
+            let body = wire::read_request(&mut tls, ask);
+            let answer = crate::agent_spawn::answer(
+                hub.agent_spawn,
+                ask,
+                body,
+                hub.home,
+                &hub.permission,
+                (ask == Ask::Offer).then(|| hub.source.catalog()),
+            );
+            write_frame(
+                &mut tls,
+                wire::encode_answer(&answer),
+                "the agent start result",
+            );
+        }
         HubRequest::LaunchOffer => write_frame(
             &mut tls,
             dure_hub_protocol::launch_offer::encode(

@@ -9,6 +9,13 @@ describe("chatBlocks", () => {
     ]);
   });
 
+  // The desktop reads this as a link to a file (#2908); the body is the same
+  // text for every reader, and a reader without the link shows it as written.
+  it("leaves a Markdown link to a file the text it was written as", () => {
+    const written = "Changed [the parser](src/lib/parser.ts#L12) and [README.md](README.md).";
+    expect(chatBlocks(written)).toEqual([{ kind: "paragraph", inline: [{ kind: "text", text: written }] }]);
+  });
+
   it("reads fenced code as code, language and all, without parsing inside it", () => {
     expect(chatBlocks("Run:\n```sh\npnpm test\n- not a list\n```\nDone")).toEqual([
       { kind: "paragraph", inline: [{ kind: "text", text: "Run:" }] },
@@ -94,6 +101,30 @@ describe("chatInline", () => {
       { kind: "strong", text: "then" },
       { kind: "text", text: " lint" },
     ]);
+  });
+
+  it("reads emphasis, but never inside a word", () => {
+    expect(chatInline("It is _done_ and *checked*.")).toEqual([
+      { kind: "text", text: "It is " },
+      { kind: "em", text: "done" },
+      { kind: "text", text: " and " },
+      { kind: "em", text: "checked" },
+      { kind: "text", text: "." },
+    ]);
+    expect(chatInline("call snake_case_name or 2 * 3 * 4")).toEqual([
+      { kind: "text", text: "call snake_case_name or 2 * 3 * 4" },
+    ]);
+  });
+
+  it("reads a link to the web, and leaves any other address as text", () => {
+    expect(chatInline("See [the policy](https://example.com/policy).")).toEqual([
+      { kind: "text", text: "See " },
+      { kind: "link", text: "the policy", url: "https://example.com/policy" },
+      { kind: "text", text: "." },
+    ]);
+    for (const other of ["[x](javascript:alert(1))", "[mail](mailto:a@b.c)", "[file](/etc/passwd)", "[x]( https://a.b)"]) {
+      expect(chatInline(other)).toEqual([{ kind: "text", text: other }]);
+    }
   });
 
   it("keeps unmatched markers and dunder names as text", () => {

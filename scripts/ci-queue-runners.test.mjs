@@ -8,13 +8,38 @@ import { parse } from "yaml";
 
 const directory = new URL("../.github/workflows/", import.meta.url);
 const condition = "vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))";
-const route = "${{ " + condition + " && 'dure-queue' || 'ubuntu-24.04' }}";
-const matrixRoute = "${{ matrix.os == 'ubuntu-24.04' && " + condition + " && 'dure-queue' || matrix.os }}";
+const route = "${{ " + condition + " && 'dure-queue-v2' || 'ubuntu-24.04' }}";
+const matrixRoute = "${{ matrix.os == 'ubuntu-24.04' && " + condition + " && 'dure-queue-v2' || matrix.os }}";
 const hosted = (value) => typeof value === "string" && /^(ubuntu|macos|windows)-[\d.]+(?:-arm)?$/.test(value);
 const workflows = Object.fromEntries(readdirSync(directory).filter((name) => /\.ya?ml$/.test(name)).map((name) =>
   [name, parse(readFileSync(new URL(name, directory), "utf8"))]));
 
 describe("queue runner admission in every workflow", () => {
+  it("never registers Rust cache cleanup against a persistent runner's toolchain", () => {
+    let checked = 0;
+    for (const [file, workflow] of Object.entries(workflows)) {
+      for (const [name, job] of Object.entries(workflow.jobs)) {
+        if (!String(job["runs-on"]).includes("dure-queue")) continue;
+        for (const step of job.steps ?? []) {
+          if (!step.uses?.startsWith("Swatinem/rust-cache@")) continue;
+          // The action snapshots existing cargo/bin files, then deletes them
+          // in its post step. On a persistent runner that includes rustup;
+          // cargo and rustc are left as dangling symlinks for the next job.
+          // Skip the entire action so neither restore nor cleanup touches the
+          // runner's tools. Registry and target caches already persist there.
+          const context = `${file}: ${name}: cleanup could remove rustup/cargo`;
+          expect(step.if, context).toBe("runner.environment == 'github-hosted'");
+          for (const environment of ["self-hosted", "github-hosted", "", "unknown"]) {
+            expect(runInNewContext(step.if, { runner: { environment } }), context)
+              .toBe(environment === "github-hosted");
+          }
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
   it("allows only hosted literals, hosted matrices, or the complete trusted-event expression", () => {
     let guarded = 0;
     for (const [file, workflow] of Object.entries(workflows)) {
@@ -69,7 +94,7 @@ describe("queue runner admission in every workflow", () => {
                 }) : value;
                 const eligible = !hosted(value) && os === "ubuntu-24.04" && toggle === "self"
                   && (event === "merge_group" || (event === "push" && ref === "refs/heads/main"));
-                expect(result, `${job.name} ${event} ${ref} ${toggle} ${os}`).toBe(eligible ? "dure-queue" : hosted(value) ? value : os);
+                expect(result, `${job.name} ${event} ${ref} ${toggle} ${os}`).toBe(eligible ? "dure-queue-v2" : hosted(value) ? value : os);
               }
             }
           }

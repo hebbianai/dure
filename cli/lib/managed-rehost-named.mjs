@@ -11,7 +11,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { collectAgentRuntimeCommand, restartRefusedBeforeStop, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { recoverAgentConversation } from "./agent-conversation-recover.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
-import { isSourceBusyRefusal } from "./runtime-source-busy.mjs";
+import { isSourceBusyRefusal, resumeLoginSteps } from "./runtime-source-busy.mjs";
 
 const MANAGED_REHOST_RUNNING_GUIDANCE =
   "Hmux is still applying this rehost; nothing new was submitted. Run Finish to wait for it again and publish it once, or check Status until it reports completed, then run Publish once. Do not start another operation.";
@@ -287,7 +287,15 @@ export async function runManagedRehostNamed(opts, registryPath, resolveBackend, 
   const report = await collectManagedRehostNamed({
     opts, registry: loadSessionClientProjection({ registryPath }), resolveBackend, command,
   });
-  const output = opts.json ? JSON.stringify(report) : [
+  const output = opts.json ? JSON.stringify(report) : formatManagedRehostNamed(report, opts.backend);
+  (report.ok || report.state === "running" ? process.stdout : process.stderr).write(`${output}\n`);
+  process.exitCode = managedRecoveryExitCode(report, 1);
+}
+
+/** `dure hmux rehost`'s text for a report, for the backend the person chose
+ * (`backendId`), if any. */
+export function formatManagedRehostNamed(report, backendId) {
+  return [
     report.state === "running"
       ? `${report.agentId}: rehost still running\n${MANAGED_REHOST_RUNNING_GUIDANCE}`
       : report.ok
@@ -303,9 +311,10 @@ export async function runManagedRehostNamed(opts, registryPath, resolveBackend, 
       ? [`Publication is unconfirmed: ${report.publicationError.remoteCode ?? report.publicationError.code}. Retry publication only; the native rehost already completed.`]
       : []),
     // The backend answered that nothing started; its request would only replay that.
-    ...(report.state === "failed" ? [] : report.state === "refused" ? restartNowLines(report.continuation)
+    // A Resume refused for its own login has no restart now that could help.
+    ...(report.state === "failed" ? [] : report.state === "refused"
+      ? (report.continuation?.restartNow ? restartNowLines(report.continuation)
+        : resumeLoginSteps(report.error, { selector: report.agentId, backendId }))
       : formatManagedRecoveryCommands(report.continuation)),
   ].join("\n");
-  (report.ok || report.state === "running" ? process.stdout : process.stderr).write(`${output}\n`);
-  process.exitCode = managedRecoveryExitCode(report, 1);
 }

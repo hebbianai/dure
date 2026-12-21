@@ -10,6 +10,9 @@ import {
 	DropdownMenuLabel,
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
+	DropdownMenuSub,
+	DropdownMenuSubTrigger,
+	DropdownMenuSubContent,
 } from "@/components/ui/dropdown-menu";
 import {
 	AccountMenuLabel,
@@ -60,6 +63,7 @@ function loginStatus(
  * rows' logins live: offered when there are none, and under them when every
  * one is signed out. */
 export function CredentialAccountMenu({
+	submenu = false,
 	open,
 	onOpenChange,
 	trigger,
@@ -81,6 +85,7 @@ export function CredentialAccountMenu({
 	onSwitch,
 	onManageAccounts,
 }: {
+	submenu?: boolean;
 	open: boolean;
 	onOpenChange(open: boolean): void;
 	trigger: ReactElement;
@@ -138,11 +143,14 @@ export function CredentialAccountMenu({
 					? "footer"
 					: undefined
 			: undefined;
+	const Menu = submenu ? DropdownMenuSub : DropdownMenu;
+	const Trigger = submenu ? DropdownMenuSubTrigger : DropdownMenuTrigger;
+	const Content = submenu ? DropdownMenuSubContent : DropdownMenuContent;
 	return (
-		<DropdownMenu open={open} onOpenChange={onOpenChange}>
-			<DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-			<DropdownMenuContent
-				align="end"
+		<Menu open={open} onOpenChange={onOpenChange}>
+			<Trigger asChild={!submenu}>{trigger}</Trigger>
+			<Content
+				{...(!submenu ? { align: "end" as const } : {})}
 				className="w-64 max-w-(--radix-dropdown-menu-content-available-width)"
 			>
 				{loadFailure && (
@@ -179,36 +187,36 @@ export function CredentialAccountMenu({
 							? { name: account.name }
 							: accountChoiceName({ ...account, id: account.id });
 					return (
-					<DropdownMenuItem
-						key={account.id ?? "default"}
-						// The check and the tag sit on the account's name, however
-						// many usage lines follow it.
-						className="items-start"
-						disabled={disabled || loading || !!loadFailure}
-						title={disabledTitle}
-						onSelect={() => onSwitch(account.id)}
-					>
-						<span className="flex h-4 w-3 shrink-0 items-center">
-							{pendingAccountId === account.id ? (
-								<Clock3 className="text-status-warn" />
-							) : (
-								currentAccountId === account.id && (
-									<Check className="text-status-run" />
-								)
-							)}
-						</span>
-						<AccountMenuLabel
-							label={named.name}
-							secondary={named.id}
-							limit={rowLimit}
-							detail={loginStatus(account, rowLimit, checking, localUsage)}
-						/>
-						{followsGlobal && currentAccountId === account.id && (
-							<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
-								{t("agents.account.global")}
+						<DropdownMenuItem
+							key={account.id ?? "default"}
+							// The check and the tag sit on the account's name, however
+							// many usage lines follow it.
+							className="items-start"
+							disabled={disabled || loading || !!loadFailure}
+							title={disabledTitle}
+							onSelect={() => onSwitch(account.id)}
+						>
+							<span className="flex h-4 w-3 shrink-0 items-center">
+								{pendingAccountId === account.id ? (
+									<Clock3 className="text-status-warn" />
+								) : (
+									currentAccountId === account.id && (
+										<Check className="text-status-run" />
+									)
+								)}
 							</span>
-						)}
-					</DropdownMenuItem>
+							<AccountMenuLabel
+								label={named.name}
+								secondary={named.id}
+								limit={rowLimit}
+								detail={loginStatus(account, rowLimit, checking, localUsage)}
+							/>
+							{followsGlobal && currentAccountId === account.id && (
+								<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
+									{t("agents.account.global")}
+								</span>
+							)}
+						</DropdownMenuItem>
 					);
 				})}
 				{addLogin && addLoginLine && (
@@ -242,7 +250,7 @@ export function CredentialAccountMenu({
 						</DropdownMenuItem>
 					</>
 				)}
-			</DropdownMenuContent>
-		</DropdownMenu>
+			</Content>
+		</Menu>
 	);
 }

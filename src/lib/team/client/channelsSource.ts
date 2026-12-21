@@ -350,6 +350,12 @@ export function channelsActions(
 			mime: attachment.mediaType,
 			dataB64: bytesToBase64(await readFile(key, attachment, seq)),
 		}),
+		readAttachmentHead: async (key, attachment, seq, limit) => {
+			if (!files) throw new Error("team_files_unsupported");
+			const head = await files.files.head({ conversation: conversationOf(key).conversation, seq }, attachment, limit);
+			if ("refused" in head) throw new Error(head.refused.reason);
+			return head;
+		},
 		openAttachment: async (key, attachment, seq) => {
 			if (!files) throw new Error("team_files_unsupported");
 			await files.show(attachment, await readFile(key, attachment, seq));

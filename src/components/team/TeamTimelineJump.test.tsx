@@ -4,25 +4,44 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
-import { JUMP_MARK_MS, TeamTimeline } from "@/components/team/TeamTimeline";
+import { EARLIER_QUIET_MS, JUMP_MARK_MS, TeamTimeline } from "@/components/team/TeamTimeline";
 import { t } from "@/lib/i18n";
 import { CHOICE_WAITS_MS, useChannelsView } from "@/lib/team/channelsViewStore";
 import { conversationKey, type TeamMessage, type TeamOutcome } from "@/lib/team/teamModel";
 import { noticeKey } from "@/lib/team/teamNotices";
 import type { TimelineRow } from "@/lib/team/timelineRows";
 
-// The rows in order, a message as its number; the row asked for is kept.
-const asked = vi.hoisted(() => ({ rows: [] as ({ key: string; token: number } | undefined)[] }));
+// The rows in order, a message as its number, under what stands above the
+// list; the row asked for is kept, and the list tells its first row's key
+// as a test scrolls up to it.
+const asked = vi.hoisted(() => ({
+	rows: [] as ({ key: string; token: number } | undefined)[],
+	startShown: (_first: string | undefined) => {},
+}));
 vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
 	AgentChatVirtualTimeline: ({
 		items,
+		header,
 		showRow,
+		onStartShown,
 	}: {
 		items: { key: string; content: ReactNode }[];
+		header?: ReactNode;
 		showRow?: { key: string; token: number };
+		onStartShown?: (first: string | undefined) => void;
 	}) => {
 		asked.rows.push(showRow);
-		return items.map((item) => <div key={item.key}>{item.content}</div>);
+		asked.startShown = onStartShown ?? (() => {});
+		return (
+			<>
+				<header>{header}</header>
+				<ol>
+					{items.map((item) => (
+						<li key={item.key}>{item.content}</li>
+					))}
+				</ol>
+			</>
+		);
 	},
 }));
 vi.mock("@/components/team/TeamMessageRow", () => ({
@@ -248,5 +267,98 @@ describe("going to a message of a conversation", () => {
 		thread.unmount();
 		expect(showEarlier).not.toHaveBeenCalled();
 		expect(toast.showToast).not.toHaveBeenCalled();
+	});
+});
+
+describe("scrolling up to the first message held", () => {
+	/** The person scrolls up to the row `first`, or away from the start. */
+	const scrollTo = (first: string | undefined) => act(async () => asked.startShown(first));
+	const answer = (outcome: Earlier) => act(async () => reads.shift()?.(outcome));
+
+	it("reads the messages before it, a page for each row reached as the first", async () => {
+		const { rerender } = render(timeline(held(29, 40), { earlier: true }));
+		// Opened at its end: nothing is read.
+		expect(showEarlier).not.toHaveBeenCalled();
+		await scrollTo("message:29");
+		expect(showEarlier.mock.calls).toEqual([[C]]);
+		// The page came and the list kept its place: the person is below the
+		// start again, and nothing more is read.
+		rerender(timeline(held(19, 40), { earlier: true }));
+		await answer(CAME);
+		await scrollTo(undefined);
+		expect(showEarlier).toHaveBeenCalledTimes(1);
+		// Up to the first row again: the page before it.
+		await scrollTo("message:19");
+		expect(showEarlier).toHaveBeenCalledTimes(2);
+		// A page that leaves the person at the start is followed by the one
+		// before it.
+		rerender(timeline(held(17, 40), { earlier: true }));
+		await answer(CAME);
+		await scrollTo("message:17");
+		expect(showEarlier).toHaveBeenCalledTimes(3);
+		expect(toast.showToast).not.toHaveBeenCalled();
+	});
+
+	it("reads nothing once the conversation's first message is held, nor in a thread", async () => {
+		const { rerender } = render(timeline(held(1, 12)));
+		await scrollTo("message:1");
+		rerender(timeline(held(2, 12), { earlier: true, inThread: true }));
+		await scrollTo("message:2");
+		expect(showEarlier).not.toHaveBeenCalled();
+	});
+
+	it("says why a page could not be read, and asks again only when the person comes back", async () => {
+		render(timeline(held(29, 40), { earlier: true }));
+		await scrollTo("message:29");
+		await answer({ taken: false, notice: { reason: "unreachable" } });
+		expect(toast.showToast.mock.calls).toEqual([[t(noticeKey("unreachable"))]]);
+		expect(showEarlier).toHaveBeenCalledTimes(1);
+		await scrollTo(undefined);
+		await scrollTo("message:29");
+		expect(showEarlier).toHaveBeenCalledTimes(2);
+	});
+
+	it("says a page is being read only when it takes longer than a moment, until it lands", async () => {
+		const above = () => screen.getByRole("banner").textContent;
+		const { rerender } = render(timeline(held(29, 40), { earlier: true }));
+		await scrollTo("message:29");
+		act(() => void vi.advanceTimersByTime(EARLIER_QUIET_MS - 1));
+		expect(above()).toBe("");
+		act(() => void vi.advanceTimersByTime(1));
+		expect(above()).toBe(t("common.loading"));
+		rerender(timeline(held(19, 40), { earlier: true }));
+		await answer(CAME);
+		expect(above()).toBe("");
+		// One that lands at once says nothing, then or later.
+		await scrollTo(undefined);
+		await scrollTo("message:19");
+		await answer(CAME);
+		act(() => void vi.advanceTimersByTime(EARLIER_QUIET_MS * 2));
+		expect(above()).toBe("");
+		// Nor one the person left before the moment was over.
+		await scrollTo(undefined);
+		await scrollTo("message:19");
+		act(() => void vi.advanceTimersByTime(EARLIER_QUIET_MS - 1));
+		await scrollTo(undefined);
+		act(() => void vi.advanceTimersByTime(EARLIER_QUIET_MS));
+		expect(above()).toBe("");
+	});
+
+	it("keeps the lines before the first message above the list, where earlier messages come under them", () => {
+		const day = (start: number): TimelineRow => ({ kind: "day", key: `day:${start}`, dayStartMs: start });
+		render(timeline([day(0), ...held(29, 30), day(86_400_000), ...held(31, 32)]));
+		// The first day's line stands above; the list begins with a message,
+		// which holds its place when rows come before it.
+		const above = screen.getByRole("banner").textContent ?? "";
+		expect(above).not.toBe("");
+		expect(above).not.toContain("message");
+		const listed = [...screen.getByRole("list").children].map((row) => row.textContent ?? "");
+		expect(listed.map((words) => (words.startsWith("message") ? words : "a day's line"))).toEqual([
+			"message 29",
+			"message 30",
+			"a day's line",
+			"message 31",
+			"message 32",
+		]);
 	});
 });

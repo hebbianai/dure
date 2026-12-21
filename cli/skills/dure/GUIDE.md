@@ -12,6 +12,14 @@ eats `--to worker`, takes the message itself as the recipient, and fails with
 Always name the recipient as the first positional argument. `dure send --from
 NAME` labels the sender, not the recipient; see the send section below.
 
+For messages and prompts (`notify`, `send`, `feedback`, `channel post`, `run`,
+`spawn`, `schedule create`/`put`), put options before the text or before `--`.
+Options that the command parses still work after text, before `--` (feedback
+keeps its stricter options-before-text rule). A separate own option after the
+text is refused with exit 2 if it would become message words, including after
+`--`. Quote it inside the message to send it as words:
+`dure notify --json -- "use --json here"`.
+
 ## Browser tasks
 
 For website inspection and interaction in Dure, read `dure skills get dure-browser`
@@ -391,7 +399,9 @@ A Codex Run with a hook that is new or changed stops at Codex's question about
 it ("Hooks need review"), with `agent_spawn_prompt_behind_hook_review` and the
 gate `hook_review`: the person answers it in the session, and Codex then submits
 the prompt.
-With `--json` the receipt's `summary.startupGate` names the gate.
+With `--json` the receipt's `summary.startupGate` names the gate, and
+`summary.error.message` gives the commands that show a person the waiting
+terminal and says what becomes of the brief once they answer.
 A Codex Chat Run has no sign-in screen: when its login is missing or expired the
 receipt ends `retry_required` with `codex_app_server_credential_unavailable`, and
 the output says how to start on another account or keep the Run.
@@ -1516,7 +1526,7 @@ dure read <name> -f          # follow live
 dure read <session-id> --workspace <workspace-id> --backend <id>
 dure send <name> "message"    # explicit terminal control only; never an orchestration transport
 dure send <name> --from ci-bot "build is green"  # recipient reads "[dure send · from <you> · label ci-bot] build is green"
-dure send <name> --track "message" --json  # durable inbox message; receipt.receiptPath
+dure send <name> --track --json "message"  # durable inbox message; receipt.receiptPath
 dure wait --message <receiptPath> --timeout 0 --json  # now: stored, wake held, or read
 dure wait --message <receiptPath> --json  # waits until the agent reads it
 ```
@@ -1661,8 +1671,8 @@ and is shown but not kept.
 
 ```sh
 dure notify "Release v1.4 is published"
-dure notify "I need your decision on the schema migration; the options are in my pane" --json
-dure notify "The chart you asked for" --file ./chart.png
+dure notify --json "I need your decision on the schema migration; the options are in my pane"
+dure notify --file ./chart.png "The chart you asked for"
 ```
 
 The conversation shows your message as Markdown, as Chat does: headings,
@@ -1688,6 +1698,19 @@ EOF
 you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open
 it there.
+
+When the person has to choose, ask with the choices on a card: give
+`--option` 2 to 6 times (`--many` lets them pick more than one), or `--field`
+1 to 4 times for short answers they fill in. Your message's words are the
+question. Their answer comes to you as their message, in the words of what
+they chose; they may answer in their own words instead. The receipt names the
+question's message: once it needs no answer any more, withdraw it with
+`dure notify --withdraw SEQ`. Never ask for a password, a key or a token.
+
+```sh
+dure notify --option "Add the column now" --option "Wait for the backfill" "Which migration should I run?"
+dure notify --field "Day=Monday" --field "Time" "When should the release go out?"
+```
 
 Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are
@@ -1742,7 +1765,7 @@ runs you, and add you to them. Post there what they asked to read there:
 ```sh
 dure channel list
 dure channel post notes "The tests pass; the report is in my pane"
-dure channel post notes "Fixed in the pull request" --reply-to 12
+dure channel post notes --reply-to 12 "Fixed in the pull request"
 ```
 
 Run in your own shell or terminal, it speaks as you, the agent: only an agent

@@ -9,7 +9,9 @@
 ### 당신이 이끌고,<br>에이전트가 보고합니다.
 
 Claude Code, Codex, Gemini CLI 등 모든 에이전트와 모든 계정을 한곳에서.<br>
-원하는 만큼 실행하세요. 에이전트가 Mac과 iPhone으로 먼저 찾아옵니다.
+사람에게 메시지를 보내듯, 채팅으로 에이전트에게 일을 맡기세요.<br>
+에이전트가 에이전트를 관리하고, 당신은 리드와 이야기합니다.<br>
+폰에서든 데스크톱에서든, 이 컴퓨터와 서버의 에이전트에게.
 
 **[macOS용 다운로드](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [웹사이트](https://www.dureai.dev/) &nbsp;·&nbsp; [문서](https://docs.dureai.dev/ko/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
@@ -38,27 +40,15 @@ Claude Code, Codex, Gemini CLI 등이 한 목록에서 나란히 실행되고, �
 
 [코딩 에이전트와 계정 →](https://docs.dureai.dev/ko/providers) · [자동 계정 복구](https://docs.dureai.dev/ko/providers#사용량과-한도-확인)
 
-### 터미널을 지켜보지 않고 여러 에이전트 실행
+### 사람에게 메시지를 보내듯 일 맡기기
 
-에이전트가 먼저 찾아옵니다. 일을 끝냈거나, 무언가를 발견했거나, 당신이 필요하면 **작업**(Work) 화면에서 결과, 질문, 파일을 보냅니다. 에이전트가 일하는 중이어도 같은 대화에서 바로 답할 수 있습니다. 당신을 기다리는 에이전트가 맨 위에 오므로 찾아다닐 필요가 없습니다.
+**작업**(Work) 화면에서 에이전트를 골라 동료에게 하듯 메시지를 보내세요. 할 일도, 수정할 점도, 질문도 됩니다. 에이전트는 자기 세션에서 일하고, 같은 대화에 결과나 질문, 파일로 답합니다. AI가 끝없이 말을 이어 가는 세션 안에서 일할 필요가 없습니다. 에이전트가 일하는 중에 다시 보내도 메시지는 전달됩니다. 승인 요청이나 질문은 카드로 나타나 그 자리에서 답하고, 전체를 보고 싶을 때는 **작업 보기**로 세션을 엽니다.
 
-[첫 작업 시작하기 →](https://docs.dureai.dev/ko/quickstart) · [처음 보는 화면](https://docs.dureai.dev/ko/introduction#처음-보는-화면)
+[답하는 방법 →](https://docs.dureai.dev/ko/introduction#답하는-방법)
 
-### 멈추지 않는 에이전트
+### 에이전트를 관리하는 에이전트
 
-Dure를 종료하거나 업데이트해도, 창이 닫혀도 에이전트는 계속 실행됩니다. 다시 열면 Dure가 하던 자리 그대로 보여 줍니다. 이 Mac에서, SSH로 연결한 서버에서, 또는 Dure 백엔드를 실행하는 서버에서 실행하세요. 서버의 에이전트는 Mac이 잠든 동안에도 계속 일합니다. 모두 같은 목록에 보입니다.
-
-[Dure 실행 방식 →](https://docs.dureai.dev/ko/ways-to-run) · [세션과 복구](https://docs.dureai.dev/ko/session-model) · [SSH 설정](https://docs.dureai.dev/ko/remote-and-ssh)
-
-### 어디서든 답하기
-
-QR 코드로 iPhone을 Mac과 페어링하세요. 알림이 어떤 에이전트가 무엇을 필요로 하는지 알려 줍니다. 한 번만 승인하거나 항상 허용하고, 에이전트의 세션에 답장하세요. 자리를 비운 동안에도 작업이 계속 나아갑니다.
-
-[폰에서 Dure 쓰기 →](https://docs.dureai.dev/ko/settings#폰에서-dure-쓰기) · [App Store](https://apps.apple.com/app/id6813029287)
-
-### 에이전트를 이끄는 에이전트
-
-에이전트 하나에 목표를 주세요. 일을 이슈로 나누고, 이슈마다 워커를 각자의 Git worktree에서 시작하고, 통과한 풀 리퀘스트를 병합한 뒤 보고서 하나로 마무리합니다. 에이전트도 당신과 같은 `dure` CLI를 씁니다.
+에이전트 하나에 목표를 주고, 그 에이전트하고만 이야기하세요. 리드는 일을 이슈로 나누고, 이슈마다 워커를 각자의 Git worktree에서 시작하고, 워커들이 멈추지 않게 챙기고, 통과한 풀 리퀘스트를 병합한 뒤 보고서 하나로 마무리합니다. 에이전트도 당신과 같은 `dure` CLI를 씁니다.
 
 ```sh
 # 리드와 워커들:
@@ -70,10 +60,28 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # 에이전트가 당신에게 전할 것이 있을 때 실행하는 명령:
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [리드 에이전트로 팀 운영하기 →](https://docs.dureai.dev/ko/lead-agent-team) · [CLI 실행과 예약](https://docs.dureai.dev/ko/cli-and-automation) · [메시지와 판단 요청](https://docs.dureai.dev/ko/orchestration)
+
+### 폰에서든 데스크톱에서든, 어느 컴퓨터든
+
+이 Mac의 에이전트와 SSH로 연결한 서버의 에이전트가 한 목록에 있고, 모두 같은 방식으로 일을 맡깁니다. QR 코드로 iPhone을 Mac과 페어링하면 폰에서도 됩니다. 폰이 에이전트 목록을 보여 주고, 대화를 열고, 일을 보내고, 승인 요청에 답합니다. 알림은 어떤 에이전트가 무엇을 필요로 하는지 알려 줍니다.
+
+[폰에서 Dure 쓰기 →](https://docs.dureai.dev/ko/settings#폰에서-dure-쓰기) · [App Store](https://apps.apple.com/app/id6813029287) · [SSH 설정](https://docs.dureai.dev/ko/remote-and-ssh)
+
+### 터미널을 지켜보지 않고 여러 에이전트 실행
+
+에이전트가 먼저 찾아옵니다. 일을 끝냈거나, 무언가를 발견했거나, 당신이 필요하면 **작업**(Work) 화면에서 결과, 질문, 파일을 보냅니다. 당신을 기다리는 에이전트가 맨 위에 오므로 찾아다닐 필요가 없습니다.
+
+[첫 작업 시작하기 →](https://docs.dureai.dev/ko/quickstart) · [처음 보는 화면](https://docs.dureai.dev/ko/introduction#처음-보는-화면)
+
+### 멈추지 않는 에이전트
+
+Dure를 종료하거나 업데이트해도, 창이 닫혀도 에이전트는 계속 실행됩니다. 다시 열면 Dure가 하던 자리 그대로 보여 줍니다. 이 Mac에서, SSH로 연결한 서버에서, 또는 Dure 백엔드를 실행하는 서버에서 실행하세요. 서버의 에이전트는 Mac이 잠든 동안에도 계속 일합니다. 모두 같은 목록에 보입니다.
+
+[Dure 실행 방식 →](https://docs.dureai.dev/ko/ways-to-run) · [세션과 복구](https://docs.dureai.dev/ko/session-model) · [SSH 설정](https://docs.dureai.dev/ko/remote-and-ssh)
 
 ### 오픈소스, 그리고 당신의 것
 
@@ -99,7 +107,7 @@ Dure는 무료이고 Apache-2.0 오픈소스입니다. 이미 설치한 코딩 �
 
 설치된 코딩 에이전트 CLI와 기존 프로바이더 계정을 그대로 사용하세요. 모델 이용권, 구독, 사용 요금은 각 프로바이더에서 관리합니다.
 
-Claude Code, Codex, OpenCode, Pi는 설치된 런타임이 지원할 때 구조화된 채팅 통합을 제공합니다. 터미널, 대화 기록, 이어하기, 계정 기능은 프로바이더마다 다릅니다. [프로바이더별 기능 확인 →](https://docs.dureai.dev/ko/providers)
+Claude Code, Codex, OpenCode, Pi, Antigravity는 설치된 런타임이 지원할 때 구조화된 채팅 통합을 제공합니다. 터미널, 대화 기록, 이어하기, 계정 기능은 프로바이더마다 다릅니다. [프로바이더별 기능 확인 →](https://docs.dureai.dev/ko/providers)
 
 ## 설치와 플랫폼별 지원 현황
 

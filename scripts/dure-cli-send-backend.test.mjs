@@ -140,7 +140,7 @@ describe("dure send --backend", () => {
   });
 
   it("reports that refusal with --json as a failure that sent nothing", async () => {
-    const c = await command(["--backend", "nowhere", "worker", "hello", "--json"], {
+    const c = await command(["--backend", "nowhere", "--json", "worker", "hello"], {
       named: { error: Object.assign(new Error("No backend profile nowhere"), { code: "backend_profile_not_found" }) },
     });
     expect(JSON.parse(c.printed)).toMatchObject({ apiVersion: "dure.send/v1", ok: false,
@@ -236,7 +236,7 @@ describe("dure send --backend from an agent of this computer to a remote backend
     });
 
   it("refuses --backend without a profile ID", async () => {
-    for (const args of [["worker", "hello", "--backend"], ["--backend", "--json", "worker", "hello"]]) {
+    for (const args of [["worker", "--backend"], ["--backend", "--json", "worker", "hello"]]) {
       const c = await command(args);
       expect(c.failures).toEqual(["--backend requires a backend profile ID. Nothing was sent."]);
       expect(c.namedBackend).not.toHaveBeenCalled();

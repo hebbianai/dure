@@ -145,7 +145,7 @@ export function renderFolderBrowserScreen(
 	model: FolderBrowserModel,
 	actions: FolderBrowserActions,
 ): HTMLElement {
-	// No `screen` class — see `launchView`: its 16px padding doubled every
+	// No `screen` class: its 16px padding would double every
 	// gutter on this screen against the app's own 16.
 	const screen = element("div", "folder-browser");
 	const bar = element("header", "folder-browser__bar");
@@ -230,8 +230,8 @@ export function renderFolderBrowserScreen(
 	choose.disabled = model.stage.kind !== "ready" || Boolean(model.create);
 	choose.textContent =
 		model.stage.kind === "ready"
-			? t("{folder} 폴더에서 시작", { folder: folderName(model.stage.path) })
-			: t("폴더에서 시작");
+			? t("new.chooseThisFolder", { folder: folderName(model.stage.path) })
+			: t("new.chooseAFolder");
 	if (model.stage.kind === "ready") {
 		const path = model.stage.path;
 		choose.addEventListener("click", () => actions.choose(path));

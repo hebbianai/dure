@@ -162,9 +162,13 @@ pub enum AgentChatAnswer {
 }
 
 /// Dure's notice a message is, in the terms the phone words itself: what
-/// became of a Chat lead's child Runs, or who a message from an agent on
-/// another backend is from. A phone that reads a kind it doesn't know shows
-/// the message as it would without one.
+/// became of a Chat lead's child Runs, who a message from an agent on
+/// another backend is from, or the move to another account that continues
+/// a stopped turn. The move and every later kind carry a `summary`, one
+/// English sentence that stands alone, which a phone that doesn't know the
+/// kind draws ([`Self::Other`]); a phone older than the move shows the
+/// message as it would without a notice. Today's two kinds carry none, as
+/// such a phone reads them.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentChatItemNotice {
@@ -174,19 +178,44 @@ pub enum AgentChatItemNotice {
     RemoteMessage {
         sender: AgentChatNoticeSender,
     },
-    /// A kind a later desktop sends.
+    /// The conversation moved to another account, which continues the turn
+    /// a stop ended (#2790): why, a `dure_app::AgentTurnFailureReasonV1`
+    /// token. It names no account.
+    AccountMove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped_by: Option<String>,
+        summary: String,
+    },
+    /// A kind the desktop or the phone doesn't know, by its summary alone.
+    Other {
+        summary: String,
+    },
+    /// A kind a later desktop sends without a summary.
     #[serde(other)]
     Unknown,
 }
 
 /// A notice the phone can't read as its kind, as a later desktop could send
-/// one, reads as [`AgentChatItemNotice::Unknown`]: the message it rides on
-/// still shows, and the rest of the timeline with it.
+/// one, reads as [`AgentChatItemNotice::Other`] with its summary, else as
+/// [`AgentChatItemNotice::Unknown`]: the message it rides on still shows,
+/// and the rest of the timeline with it.
 fn lenient_notice<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<AgentChatItemNotice>, D::Error> {
     let notice = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(notice.map(|notice| serde_json::from_value(notice).unwrap_or(AgentChatItemNotice::Unknown)))
+    Ok(notice.map(|notice| {
+        let summary = notice
+            .get("summary")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        match (serde_json::from_value(notice), summary) {
+            (Ok(AgentChatItemNotice::Unknown) | Err(_), Some(summary)) => {
+                AgentChatItemNotice::Other { summary }
+            }
+            (Ok(notice), _) => notice,
+            (Err(_), None) => AgentChatItemNotice::Unknown,
+        }
+    }))
 }
 
 /// One child Run's part: the name it was started under, and what became of
@@ -1465,6 +1494,38 @@ mod tests {
             assert_eq!(notice, Some(AgentChatItemNotice::Unknown));
             assert_eq!(text, "1 run needs a look");
         }
+        // A kind this phone doesn't know, or one it can't read, with a
+        // summary: that summary.
+        for later in [
+            serde_json::json!({ "kind": "poll_results", "votes": 3, "summary": "A poll closed." }),
+            serde_json::json!({ "kind": "account_move", "stopped_by": 7, "summary": "A poll closed." }),
+        ] {
+            let mut item = wire.clone();
+            item["notice"] = later;
+            let read: AgentChatItem = serde_json::from_value(item).expect("reads");
+            let AgentChatItem::Message { notice, .. } = read else {
+                panic!("a message")
+            };
+            assert_eq!(
+                notice,
+                Some(AgentChatItemNotice::Other {
+                    summary: "A poll closed.".to_string()
+                })
+            );
+        }
+        let moved = AgentChatItemNotice::AccountMove {
+            stopped_by: Some("usage_limit".to_string()),
+            summary: "Moved to another account after a usage limit. The agent continues."
+                .to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&moved).expect("to value"),
+            serde_json::json!({
+                "kind": "account_move",
+                "stopped_by": "usage_limit",
+                "summary": "Moved to another account after a usage limit. The agent continues."
+            })
+        );
         let mut item = wire;
         item["notice"] = serde_json::Value::Null;
         let read: AgentChatItem = serde_json::from_value(item).expect("reads");

@@ -32,6 +32,7 @@ import {
   withPinnedProfileHost,
   withRegisteredSshHost,
 } from "./backend-profile-add.mjs";
+import { BACKEND_REPLACEMENT_EFFECT, backendReplacementLimits } from "./backend-release-record.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
 import { releaseCleanupLines } from "./backend-releases-command.mjs";
@@ -48,6 +49,7 @@ import {
   downloadVerifiedReleaseAsset,
   readReleaseAssetRange,
 } from "./release-download.mjs";
+import { shortId } from "./short-id.mjs";
 
 // `dure backend install`: set up the Dure backend of this CLI's release on a
 // registered Linux SSH host, then pin its profile like `dure profiles add`.
@@ -689,12 +691,23 @@ export function formatBackendInstallReport(report) {
   const update = report.kind === "dure.backend.update";
   const where = update ? `${report.destination}, the backend of ${id}` : `SSH host ${report.hostId}`;
   const host = update ? id : report.hostId;
+  // What that did to the agents of the release it had (#3099).
+  const agents =
+    previous === ""
+      ? []
+      : [
+          [
+            `${BACKEND_REPLACEMENT_EFFECT[0].toUpperCase()}${BACKEND_REPLACEMENT_EFFECT.slice(1)}.`,
+            ...backendReplacementLimits(report.previousRelease),
+          ].join(" "),
+        ];
   return [
     `${update ? "Updated" : "Installed"} Dure ${report.release.version} (${report.cli.buildId}) on ${where}${previous}`,
     `  package: ${report.release.package} sha256:${report.release.sha256}`,
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id}`,
     ...hostLinkLines(report),
-    `  backend: ${expected.backendId}@${expected.generation}`,
+    `  backend: ${expected.backendId}@${shortId(expected.generation)}`,
+    ...agents,
     ...(report.cleanup === null ? [] : releaseCleanupLines(report.cleanup, { there: true })),
     ...readinessLines(report.readiness, host, update ? "update" : "install"),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,

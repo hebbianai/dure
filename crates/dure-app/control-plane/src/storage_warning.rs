@@ -279,7 +279,7 @@ async fn warn_leads(
                         markdown: markdown.clone(),
                         from: None,
                         hearing: Hearing::NextStep,
-                        chat_notice: false,
+                        chat_notice: None,
                     },
                 )
                 .await

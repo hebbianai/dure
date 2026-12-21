@@ -917,11 +917,36 @@ fn project(
                 user_input: failure.user_input.clone(),
             })
     });
+    // A refused remote steer stays in the journal. Its queued fallback is
+    // the one visible input, including after that fallback was dispatched.
+    let requeued: BTreeSet<String> = page
+        .rows
+        .iter()
+        .filter(|row| matches!(row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. }))
+        .filter_map(|row| row.item.client_message_id.as_ref())
+        .chain(
+            page.queued_inputs
+                .inputs
+                .iter()
+                .map(|input| &input.client_message_id),
+        )
+        .filter_map(|id| id.as_str().strip_suffix("-queued").map(str::to_string))
+        .collect();
     let mut items: Vec<AgentChatItem> = Vec::new();
     // A tool call's later rows report its later state; the phone shows one row
     // per call, where it started.
     let mut tools: HashMap<String, usize> = HashMap::new();
     for row in page.rows {
+        if matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
+            if notice.kind == dure_app::AgentNoticeKindV1::RemoteMessage)
+            && row
+                .item
+                .client_message_id
+                .as_ref()
+                .is_some_and(|id| requeued.contains(id.as_str()))
+        {
+            continue;
+        }
         let at = sequence(row.cursor.sequence);
         // A summary and a person's message name their prompt, so the phone
         // can draw a typed `/compact` as its summary's row across the pages
@@ -1341,9 +1366,11 @@ fn write_failure(failure: &BackendFailure) -> HubAgentChatActionResult {
 mod tests;
 
 /// Dure's notice in the terms the phone words itself: what became of each
-/// child, by the name it was started under and its outcome's token, or who a
-/// remote message is from. None for a remote message without its sender,
-/// which the store never keeps.
+/// child, by the name it was started under and its outcome's token, who a
+/// remote message is from, or why an account move's turn had stopped; any
+/// other by its summary. None for a remote message without its sender,
+/// which the store never keeps, or a later notice without the summary a
+/// v10 read gives each.
 fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
     Some(match notice.kind {
         AgentNoticeKindV1::ChildResults => AgentChatItemNotice::ChildResults {
@@ -1372,5 +1399,12 @@ fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
                 },
             }
         }
+        AgentNoticeKindV1::AccountMove => AgentChatItemNotice::AccountMove {
+            stopped_by: notice.stopped_by.map(|reason| reason.as_token().to_owned()),
+            summary: notice.summary.clone()?,
+        },
+        AgentNoticeKindV1::Unknown => AgentChatItemNotice::Other {
+            summary: notice.summary.clone()?,
+        },
     })
 }

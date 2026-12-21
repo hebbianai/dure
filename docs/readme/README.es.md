@@ -9,7 +9,9 @@
 ### Tú diriges.<br>Tus agentes te informan.
 
 Claude Code, Codex, Gemini CLI y más, con todas tus cuentas, en un solo lugar.<br>
-Ejecuta tantos como quieras. Ellos acuden a ti, en tu Mac y en tu iPhone.
+Dale trabajo a un agente como le escribirías a una persona, en un chat.<br>
+Los agentes gestionan agentes, y tú hablas con el líder.<br>
+Desde tu teléfono o tu escritorio, a agentes en este ordenador y en tus servidores.
 
 **[Descargar para macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Sitio web](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentación (inglés)](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
@@ -38,27 +40,15 @@ Claude Code, Codex, Gemini CLI y otros se ejecutan lado a lado en una sola lista
 
 [Agentes de programación y cuentas →](https://docs.dureai.dev/en/providers) · [Recuperación automática de cuentas](https://docs.dureai.dev/en/providers#read-usage-and-limits)
 
-### Ejecuta muchos agentes sin vigilar muchas terminales
+### Da trabajo como le escribes a una persona
 
-Tus agentes acuden a ti. Cuando uno termina, encuentra algo o te necesita, te escribe en **Trabajo** (Work): un resultado, una pregunta, un archivo. Respondes en la misma conversación, incluso mientras está ocupado. Los agentes que te esperan aparecen primero, así que nunca tienes que ir a buscarlos.
+Elige un agente en **Trabajo** (Work) y escríbele como a un compañero: una tarea, una corrección, una pregunta. Trabaja en su propia sesión y responde en la misma conversación con un resultado, una pregunta o un archivo, así que no estás dentro de una sesión donde la IA habla sin parar. Escríbele otra vez mientras está ocupado y tu mensaje le llega igual. Una aprobación o una pregunta suya aparece como una tarjeta que respondes en el momento, y **Ver su trabajo** abre la sesión entera cuando la quieras.
 
-[Empieza tu primera tarea →](https://docs.dureai.dev/en/quickstart) · [Lo primero que ves](https://docs.dureai.dev/en/introduction#what-you-see-first)
+[Cómo respondes →](https://docs.dureai.dev/en/introduction#how-you-answer)
 
-### Tus agentes siguen trabajando
+### Agentes que gestionan agentes
 
-Cierra Dure, actualízalo o pierde la ventana: los agentes siguen en marcha, y Dure te los muestra donde están cuando vuelves. Ejecútalos en este Mac, en tus servidores por SSH o en un servidor con un backend de Dure, donde continúan mientras tu Mac duerme. Todos están en la misma lista.
-
-[Formas de ejecutar Dure →](https://docs.dureai.dev/en/ways-to-run) · [Sesiones y recuperación](https://docs.dureai.dev/en/session-model) · [Configuración de SSH](https://docs.dureai.dev/en/remote-and-ssh)
-
-### Responde desde cualquier lugar
-
-Empareja tu iPhone con tu Mac mediante un código QR. La alerta nombra al agente y dice qué necesita. Aprueba una vez o permite siempre, responde en la sesión del agente y el trabajo avanza mientras estás lejos de tu escritorio.
-
-[Usa Dure desde tu teléfono →](https://docs.dureai.dev/en/settings#use-dure-from-your-phone) · [App Store](https://apps.apple.com/app/id6813029287)
-
-### Agentes que dirigen agentes
-
-Dale un objetivo a un agente. Divide el trabajo en issues, inicia un trabajador para cada una en su propio worktree de Git, fusiona las pull requests que pasan y termina con un único informe. Los agentes usan la misma CLI `dure` que tú.
+Dale un objetivo a un agente y habla solo con él. El líder divide el trabajo en issues, inicia un trabajador para cada una en su propio worktree de Git, los mantiene en marcha, fusiona las pull requests que pasan y termina con un único informe. Los agentes usan la misma CLI `dure` que tú.
 
 ```sh
 # Un líder y sus trabajadores:
@@ -70,10 +60,28 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # Lo que ejecuta un agente cuando tiene algo para ti:
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [Dirige un equipo con un agente líder →](https://docs.dureai.dev/en/lead-agent-team) · [Ejecuciones y programaciones de CLI](https://docs.dureai.dev/en/cli-and-automation) · [Mensajes y decisiones](https://docs.dureai.dev/en/orchestration)
+
+### Desde tu teléfono o tu escritorio, en cualquier máquina
+
+Los agentes de este Mac y los de tus servidores por SSH están en una misma lista, y a todos les das trabajo de la misma forma. Empareja tu iPhone con tu Mac mediante un código QR y hazlo también desde ahí: el teléfono muestra tus agentes, abre sus conversaciones, les envía trabajo y responde a sus aprobaciones. La alerta nombra al agente y dice qué necesita.
+
+[Usa Dure desde tu teléfono →](https://docs.dureai.dev/en/settings#use-dure-from-your-phone) · [App Store](https://apps.apple.com/app/id6813029287) · [Configuración de SSH](https://docs.dureai.dev/en/remote-and-ssh)
+
+### Ejecuta muchos agentes sin vigilar muchas terminales
+
+Tus agentes acuden a ti. Cuando uno termina, encuentra algo o te necesita, te escribe en **Trabajo** (Work): un resultado, una pregunta, un archivo. Los agentes que te esperan aparecen primero, así que nunca tienes que ir a buscarlos.
+
+[Empieza tu primera tarea →](https://docs.dureai.dev/en/quickstart) · [Lo primero que ves](https://docs.dureai.dev/en/introduction#what-you-see-first)
+
+### Tus agentes siguen trabajando
+
+Cierra Dure, actualízalo o pierde la ventana: los agentes siguen en marcha, y Dure te los muestra donde están cuando vuelves. Ejecútalos en este Mac, en tus servidores por SSH o en un servidor con un backend de Dure, donde continúan mientras tu Mac duerme. Todos están en la misma lista.
+
+[Formas de ejecutar Dure →](https://docs.dureai.dev/en/ways-to-run) · [Sesiones y recuperación](https://docs.dureai.dev/en/session-model) · [Configuración de SSH](https://docs.dureai.dev/en/remote-and-ssh)
 
 ### Código abierto y tuyo
 
@@ -99,7 +107,7 @@ Dure es gratuito y de código abierto bajo Apache-2.0. Ejecuta las CLI de agente
 
 Usa las CLI de agentes que ya tienes instaladas y tus cuentas de proveedor actuales. El acceso a modelos, las suscripciones y los cargos de uso siguen siendo responsabilidad de cada proveedor.
 
-Claude Code, Codex, OpenCode y Pi tienen integraciones de chat estructurado cuando el entorno instalado las admite. Las funciones de terminal, historial, reanudación y cuentas varían según el proveedor. [Consulta las capacidades por proveedor →](https://docs.dureai.dev/en/providers)
+Claude Code, Codex, OpenCode, Pi y Antigravity tienen integraciones de chat estructurado cuando el entorno instalado las admite. Las funciones de terminal, historial, reanudación y cuentas varían según el proveedor. [Consulta las capacidades por proveedor →](https://docs.dureai.dev/en/providers)
 
 ## Instalación y estado por plataforma
 

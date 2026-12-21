@@ -9,7 +9,9 @@
 ### あなたが導く。<br>エージェントが報告する。
 
 Claude Code、Codex、Gemini CLI など、すべてのエージェントとすべてのアカウントをひとつの場所に。<br>
-好きなだけ動かせます。エージェントのほうから、Mac にも iPhone にも知らせに来ます。
+人にメッセージを送るように、チャットでエージェントに仕事を頼めます。<br>
+エージェントがエージェントを管理し、あなたはリードと話すだけです。<br>
+スマホからでもデスクトップからでも、このコンピューターやサーバーのエージェントに。
 
 **[macOS 版をダウンロード](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [ウェブサイト](https://www.dureai.dev/) &nbsp;·&nbsp; [ドキュメント](https://docs.dureai.dev/jp/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
@@ -38,27 +40,15 @@ Claude Code、Codex、Gemini CLI などがひとつのリストに並んで動�
 
 [コーディングエージェントとアカウント →](https://docs.dureai.dev/jp/providers) · [アカウントの自動復旧](https://docs.dureai.dev/jp/providers#使用量と上限を確認する)
 
-### ターミナルを見張らずに、何体でも動かす
+### 人にメッセージを送るように仕事を頼む
 
-エージェントのほうから知らせに来ます。作業が終わったとき、何かを見つけたとき、あなたが必要なとき、**作業**（Work）画面に結果や質問、ファイルを送ってきます。エージェントが作業中でも、同じ会話でそのまま返信できます。あなたを待っているエージェントが先頭に並ぶので、探し回る必要はありません。
+**作業**（Work）画面でエージェントを選び、同僚に送るようにメッセージを書きます。タスクでも、修正の指示でも、質問でもかまいません。エージェントは自分のセッションで作業し、結果や質問、ファイルを同じ会話に返します。AI が延々と話し続けるセッションの中で作業する必要はありません。エージェントが作業中に送ったメッセージもそのまま届きます。承認の依頼や質問はカードで表示され、その場で答えられます。すべてを見たいときは、**作業を表示**でセッションを開きます。
 
-[最初のタスクを始める →](https://docs.dureai.dev/jp/quickstart) · [最初に見る画面](https://docs.dureai.dev/jp/introduction#最初に見る画面)
+[返事のしかた →](https://docs.dureai.dev/jp/introduction#返事のしかた)
 
-### エージェントは止まらない
+### エージェントを管理するエージェント
 
-Dure を終了しても、アップデートしても、ウィンドウを閉じても、エージェントは動き続けます。戻ってくると、Dure が今の状態をそのまま表示します。この Mac でも、SSH でつないだ自分のサーバーでも、Dure バックエンドを動かしているサーバーでも実行できます。サーバー上のエージェントは Mac がスリープしている間も作業を続けます。すべて同じリストに並びます。
-
-[Dure の実行方法 →](https://docs.dureai.dev/jp/ways-to-run) · [セッションと復旧](https://docs.dureai.dev/jp/session-model) · [SSH の設定](https://docs.dureai.dev/jp/remote-and-ssh)
-
-### どこからでも返事をする
-
-QR コードで iPhone を Mac とペアリングします。通知には、どのエージェントが何を必要としているかが書かれています。一度だけ承認するか常に許可し、エージェントのセッションに返信すれば、席を離れていても作業が進みます。
-
-[スマホから Dure を使う →](https://docs.dureai.dev/jp/settings#スマホから-dure-を使う) · [App Store](https://apps.apple.com/app/id6813029287)
-
-### エージェントを率いるエージェント
-
-1 体のエージェントに目標を渡します。作業を Issue に分け、Issue ごとにワーカーを専用の Git worktree で起動し、チェックを通ったプルリクエストをマージして、最後に 1 つのレポートにまとめます。エージェントも、あなたと同じ `dure` CLI を使います。
+1 体のエージェントに目標を渡し、あとはそのエージェントとだけ話します。リードは作業を Issue に分け、Issue ごとにワーカーを専用の Git worktree で起動し、ワーカーが止まらないように進め、チェックを通ったプルリクエストをマージして、最後に 1 つのレポートにまとめます。エージェントも、あなたと同じ `dure` CLI を使います。
 
 ```sh
 # リードとワーカー:
@@ -70,10 +60,28 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # 伝えたいことがあるときにエージェントが実行するコマンド:
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [リードエージェントでチームを動かす →](https://docs.dureai.dev/jp/lead-agent-team) · [CLI 実行とスケジュール](https://docs.dureai.dev/jp/cli-and-automation) · [メッセージと判断の依頼](https://docs.dureai.dev/jp/orchestration)
+
+### スマホからでもデスクトップからでも、どのマシンでも
+
+この Mac のエージェントも、SSH でつないだサーバーのエージェントも同じリストに並び、同じやり方で仕事を頼めます。QR コードで iPhone を Mac とペアリングすれば、スマホからも同じことができます。スマホはエージェントを一覧し、会話を開き、仕事を送り、承認の依頼に答えます。通知には、どのエージェントが何を必要としているかが書かれています。
+
+[スマホから Dure を使う →](https://docs.dureai.dev/jp/settings#スマホから-dure-を使う) · [App Store](https://apps.apple.com/app/id6813029287) · [SSH の設定](https://docs.dureai.dev/jp/remote-and-ssh)
+
+### ターミナルを見張らずに、何体でも動かす
+
+エージェントのほうから知らせに来ます。作業が終わったとき、何かを見つけたとき、あなたが必要なとき、**作業**（Work）画面に結果や質問、ファイルを送ってきます。あなたを待っているエージェントが先頭に並ぶので、探し回る必要はありません。
+
+[最初のタスクを始める →](https://docs.dureai.dev/jp/quickstart) · [最初に見る画面](https://docs.dureai.dev/jp/introduction#最初に見る画面)
+
+### エージェントは止まらない
+
+Dure を終了しても、アップデートしても、ウィンドウを閉じても、エージェントは動き続けます。戻ってくると、Dure が今の状態をそのまま表示します。この Mac でも、SSH でつないだ自分のサーバーでも、Dure バックエンドを動かしているサーバーでも実行できます。サーバー上のエージェントは Mac がスリープしている間も作業を続けます。すべて同じリストに並びます。
+
+[Dure の実行方法 →](https://docs.dureai.dev/jp/ways-to-run) · [セッションと復旧](https://docs.dureai.dev/jp/session-model) · [SSH の設定](https://docs.dureai.dev/jp/remote-and-ssh)
 
 ### オープンソースで、あなたのもの
 
@@ -99,7 +107,7 @@ Dure は無料で、Apache-2.0 のオープンソースです。インストー�
 
 インストール済みのコーディングエージェント CLI と既存のプロバイダーアカウントを利用できます。モデルへのアクセス、サブスクリプション、利用料金は各プロバイダーが管理します。
 
-Claude Code、Codex、OpenCode、Pi は、インストールされたランタイムが対応している場合に構造化チャットを利用できます。ターミナル、履歴、再開、アカウントの機能はプロバイダーによって異なります。 [プロバイダー別の機能を確認 →](https://docs.dureai.dev/jp/providers)
+Claude Code、Codex、OpenCode、Pi、Antigravity は、インストールされたランタイムが対応している場合に構造化チャットを利用できます。ターミナル、履歴、再開、アカウントの機能はプロバイダーによって異なります。 [プロバイダー別の機能を確認 →](https://docs.dureai.dev/jp/providers)
 
 ## インストールとプラットフォームの状況
 

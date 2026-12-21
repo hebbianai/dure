@@ -51,7 +51,7 @@ Headless managed Runs accept local text and semantic keys by their exact Session
 and workspace IDs, without opening a pane or registering a client Agent:
 
 ```sh
-dure send SESSION "continue" --workspace WORKSPACE --json
+dure send --workspace WORKSPACE --json SESSION "continue"
 dure send-keys SESSION Down Enter --workspace WORKSPACE --json
 ```
 
@@ -172,7 +172,7 @@ receipts on stdout with exit code 2; successful evaluations exit 0.
 Copyright (C) 2026 Hebbian AI. The Dure CLI is licensed under the
 [Apache License, Version 2.0 (Apache-2.0)](LICENSE).
 
-Message tracking: `dure send NAME --track "message" --json` returns a private
+Message tracking: `dure send NAME --track --json "message"` returns a private
 `receiptPath` for `dure wait --message PATH [--until observed|acknowledged|turn_started]`.
 Every send starts terminal and chat input with a header the CLI builds:
 `[dure send · from AGENT]` when it runs for an Agent (in its managed Session or a

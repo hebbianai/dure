@@ -17,6 +17,8 @@ use crate::{
     BackendDispatchError, ServiceState, authority_stop_fence, query_hmux_for_runtime_transition,
 };
 
+pub(crate) mod turn;
+
 pub(crate) const READ_OPERATION: &str = "agent_runtime.final_response.read";
 /// The longest answer one read returns; the Agent's own record keeps the rest.
 const MAX_READ_BYTES: usize = 192 * 1024;

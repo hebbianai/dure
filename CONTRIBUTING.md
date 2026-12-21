@@ -636,7 +636,7 @@ sh scripts/with-hmux-build-environment.sh x86_64-unknown-linux-musl -- \
   cargo test --locked --manifest-path hmux/Cargo.toml \
   --target x86_64-unknown-linux-musl -p hmux-host --features ghostty-core --lib -- \
   terminal_replay::view_projection terminal_replay::ghostty_state_projection \
-  terminal_replay::frame_tables terminal_replay::history_find
+  terminal_replay::frame_tables terminal_replay::history_find terminal_replay::tests
 ```
 
 The first run downloads about 115 MB and builds the core; later runs take it from
