@@ -64,8 +64,17 @@ export function useQuickMessageWindow(me: string): {
 		clearInterval(asking.current);
 		asking.current = undefined;
 	}, []);
+	/** Linux: a loss of the focus still waited on (`OTHER_PROGRAMS_KEY_MS`). */
+	const losing = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const goHidden = useCallback(() => {
 		hidden.current = true;
+		// A loss still waited on is told now: left to its timer, it would close
+		// a box shown again in the meantime.
+		if (losing.current !== undefined) {
+			clearTimeout(losing.current);
+			losing.current = undefined;
+			step({ kind: "focus", focused: false, sending: false });
+		}
 		step({ kind: "hidden" });
 		stopAsking();
 		say({ kind: "closed" });
@@ -136,13 +145,13 @@ export function useQuickMessageWindow(me: string): {
 		};
 		// The box's own window's focus, from the native side: a move between
 		// the field and the list stays inside it.
-		let losing: ReturnType<typeof setTimeout> | undefined;
 		const stopFocus = subscribeCurrentWindowFocus((focused) => {
-			clearTimeout(losing);
-			losing = undefined;
-			if (linux && !focused) {
-				losing = setTimeout(() => {
-					losing = undefined;
+			clearTimeout(losing.current);
+			losing.current = undefined;
+			// A hidden box waits for nothing: what it lost, it lost.
+			if (linux && !focused && !hidden.current) {
+				losing.current = setTimeout(() => {
+					losing.current = undefined;
 					focusIs(false);
 				}, OTHER_PROGRAMS_KEY_MS);
 				return;
@@ -184,7 +193,8 @@ export function useQuickMessageWindow(me: string): {
 			stopState();
 			stopShown();
 			stopFocus();
-			clearTimeout(losing);
+			clearTimeout(losing.current);
+			losing.current = undefined;
 			for (const type of pickerEvents) document.removeEventListener(type, picker, true);
 			document.removeEventListener("keydown", touched, true);
 			document.removeEventListener("pointerdown", touched, true);

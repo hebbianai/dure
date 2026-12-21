@@ -228,6 +228,35 @@ describe("on Linux, a key another program holds system-wide leaves the box open 
 		expect(quickWindow.hide).not.toHaveBeenCalled();
 	});
 
+	it("stays when it is shown again right after it closed, whichever came first, the loss or the closing", async () => {
+		await shownInFront();
+		// Closed as Esc closes it: hidden, and then its window loses the focus.
+		await becomes("hidden");
+		await focusQuickWindow(false);
+		await wait(100);
+		await becomes("visible");
+		// 250 ms after that loss, its key still held: the focus is not back yet.
+		await wait(150);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await focusQuickWindow(true);
+
+		// Closed by the key again: the loss first, the closing within its wait.
+		await focusQuickWindow(false);
+		await wait(50);
+		await becomes("hidden");
+		await wait(50);
+		await becomes("visible");
+		await wait(150);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await focusQuickWindow(true);
+		await wait(1_000);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		// It still closes for a loss that lasts.
+		await focusQuickWindow(false);
+		await wait(200);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
 	it("takes the focus back once its file picker says what was picked, or that nothing was", async () => {
 		await shownInFront();
 		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
