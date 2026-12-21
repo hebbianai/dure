@@ -9,10 +9,12 @@ export function GitAvailabilityNotice({
 	state,
 	recheck,
 	hostName,
+	hostId,
 }: {
 	state: GitAvailabilityState;
 	recheck: () => void;
 	hostName?: string;
+	hostId?: string | null;
 }) {
 	if (state.status === "available") return null;
 	if (state.status === "checking") {
@@ -61,7 +63,7 @@ export function GitAvailabilityNotice({
 		</Alert>
 	);
 	return state.status === "unknown" ? (
-		<SshFailure error={state.detail} onRetry={recheck}>
+		<SshFailure error={state.detail} hostId={hostId} onRetry={recheck}>
 			{notice}
 		</SshFailure>
 	) : (

@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
 	invoke: vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => undefined),
+	/** Android's Back, once the app listens for it. */
+	back: undefined as (() => void) | undefined,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
 	Channel: class {
@@ -9,7 +11,18 @@ vi.mock("@tauri-apps/api/core", () => ({
 	},
 	invoke: (command: string, args?: unknown) => native.invoke(command, args),
 }));
+vi.mock("@tauri-apps/api/app", () => ({
+	onBackButtonPress: async (handler: () => void) => {
+		native.back = handler;
+		return {
+			unregister: async () => {
+				native.back = undefined;
+			},
+		};
+	},
+}));
 
+import { recentKey } from "@/lib/team/recentConversations";
 import { startApp } from "./app";
 import { t } from "./i18n";
 import type { PushActivation } from "./pushActivation";
@@ -151,10 +164,10 @@ describe("a conversation with an agent, from home to the answer", () => {
 		dispose = startApp(root);
 		await vi.waitFor(() => expect(kept.notify).toBeDefined());
 		kept.notify?.("changed");
-		await vi.waitFor(() => expect(root.querySelector(".talks__words")?.textContent).toBe("A or B?"));
-		expect(root.querySelector(".talks .group-heading__count")?.textContent).toBe("1");
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("A or B?"));
+		expect(root.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("home.talks.unread.one"));
 
-		root.querySelector<HTMLButtonElement>(".talks__open")?.click();
+		root.querySelector<HTMLButtonElement>(".work-row__open")?.click();
 		await vi.waitFor(() => expect(root.querySelector(".talk .chat__bubble")?.textContent).toBe("A or B?"));
 		expect(root.querySelector(".session__title")?.textContent).toBe("login-fix");
 		expect(root.querySelector(`button[aria-label="${t("talk.work")}"]`)).not.toBeNull();
@@ -172,8 +185,8 @@ describe("a conversation with an agent, from home to the answer", () => {
 		);
 
 		root.querySelector<HTMLButtonElement>(`button[aria-label="${t("뒤로")}"]`)?.click();
-		await vi.waitFor(() => expect(root.querySelector(".talks__words")?.textContent).toBe("B, please."));
-		expect(root.querySelector(".talks .group-heading__count")).toBeNull();
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("B, please."));
+		expect(root.querySelector(".work-row__unread")).toBeNull();
 	});
 
 	const field = () => root.querySelector<HTMLTextAreaElement>(".talk textarea");
@@ -201,7 +214,8 @@ describe("a conversation with an agent, from home to the answer", () => {
 		dispose = startApp(root);
 		await vi.waitFor(() => expect(kept.tap).toBeDefined());
 		kept.notify?.("changed");
-		await vi.waitFor(() => expect(root.querySelector(".talks__open")).not.toBeNull());
+		// The conversation is listed: its row says its words.
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("A or B?"));
 		kept.tap?.(tapped({ conversation: "cnv-1", unsent: { text: "B, please." } }));
 		await vi.waitFor(() => expect(field()?.value).toBe("B, please."));
 		// Open already, and answered from a second alert.
@@ -224,8 +238,9 @@ describe("a conversation with an agent, from home to the answer", () => {
 		await vi.waitFor(() => expect(root.textContent).toContain(t("notifications.push.open.unavailable")));
 		kept.answers = true;
 		kept.notify?.("changed");
-		await vi.waitFor(() => expect(root.querySelector(".talks__open")).not.toBeNull());
-		root.querySelector<HTMLButtonElement>(".talks__open")?.click();
+		// The conversation is listed: its row says its words.
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("A or B?"));
+		root.querySelector<HTMLButtonElement>(".work-row__open")?.click();
 		await vi.waitFor(() => expect(field()?.value).toBe("B, please."));
 	});
 
@@ -273,6 +288,122 @@ describe("a conversation with an agent, from home to the answer", () => {
 		dispose = startApp(root);
 		await vi.waitFor(() => expect(root.querySelector('[data-session-id="terminal-1"]')).not.toBeNull());
 		expect(native.invoke.mock.calls.filter(([command]) => command.startsWith("hub_personal"))).toEqual([]);
-		expect(root.querySelector(".talks")).toBeNull();
+		// The agent's row alone: no conversation was asked for.
+		expect(root.querySelectorAll(".work-row")).toHaveLength(1);
+	});
+});
+
+/** The Work list stands over the conversation last open (#3089). */
+describe("the Work list over the last conversation", () => {
+	let root: HTMLElement;
+	let dispose: (() => void) | undefined;
+	const LAST = "dure.work.lastConversation";
+	const talk = recentKey(HUB.id, "cnv-1");
+	/** The app, once its computer listed what its agent said. */
+	async function open(): Promise<ReturnType<typeof computer>> {
+		const kept = computer();
+		dispose = startApp(root);
+		await vi.waitFor(() => expect(kept.notify).toBeDefined());
+		kept.notify?.("changed");
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("A or B?"));
+		return kept;
+	}
+	const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+	beforeEach(() => {
+		localStorage.clear();
+		native.invoke.mockReset();
+		native.back = undefined;
+		root = document.createElement("div");
+		document.body.replaceChildren(root);
+	});
+	afterEach(() => {
+		dispose?.();
+		dispose = undefined;
+		root.remove();
+	});
+
+	it("opens on it, under the list as a drawer, and reads nothing there until it is opened", async () => {
+		localStorage.setItem(LAST, JSON.stringify({ talk }));
+		const kept = await open();
+		await vi.waitFor(() => expect(root.querySelector(".workspace--drawer")).not.toBeNull());
+		const behind = root.querySelector<HTMLElement>(".workspace__behind")!;
+		expect(behind.inert).toBe(true);
+		expect(behind.getAttribute("aria-hidden")).toBe("true");
+		expect(behind.querySelector(".talk")).not.toBeNull();
+		// Its row is the one open.
+		const current = root.querySelector(".work-row--current");
+		expect(current?.querySelector(".work-row__name")?.textContent).toBe("login-fix");
+		expect(current?.querySelector("button")?.getAttribute("aria-current")).toBe("true");
+		// Drawn under the list, it marks nothing read.
+		await settled();
+		expect(kept.read).toBe(0);
+
+		const peek = root.querySelector<HTMLButtonElement>(".workspace__peek")!;
+		expect(peek.getAttribute("aria-label")).toBe(t("work.peek", { name: "login-fix" }));
+		peek.click();
+		await vi.waitFor(() => expect(root.querySelector(".workspace__behind")).toBeNull());
+		// Drawn behind, it read nothing: opened, it reads its words.
+		await vi.waitFor(() => expect(root.querySelector(".talk .chat__bubble")?.textContent).toBe("A or B?"));
+		await vi.waitFor(() => expect(kept.read).toBe(1));
+	});
+
+	it.each([
+		["nothing was open", undefined],
+		["its computer no longer lists it", JSON.stringify({ talk: recentKey(HUB.id, "cnv-gone") })],
+		["what was kept is unreadable", "{not json"],
+	])("opens on the list alone when %s", async (_, kept) => {
+		if (kept !== undefined) localStorage.setItem(LAST, kept);
+		await open();
+		expect(root.querySelector(".workspace--drawer")).toBeNull();
+		expect(root.querySelector(".workspace__peek")).toBeNull();
+		expect(root.querySelector(".work-row--current")).toBeNull();
+	});
+
+	it("keeps the conversation it opens as the last one, and stands over it on the way back", async () => {
+		await open();
+		root.querySelector<HTMLButtonElement>(".work-row__open")?.click();
+		await vi.waitFor(() => expect(root.querySelector(".talk .chat__bubble")?.textContent).toBe("A or B?"));
+		expect(JSON.parse(localStorage.getItem(LAST) ?? "null")).toEqual({ talk });
+
+		root.querySelector<HTMLButtonElement>(`button[aria-label="${t("뒤로")}"]`)?.click();
+		await vi.waitFor(() => expect(root.querySelector(".workspace--drawer .workspace__behind .talk")).not.toBeNull());
+		expect(root.querySelector(".work-row--current")).not.toBeNull();
+	});
+
+	it("leaves Search for the list when a row is opened from it", async () => {
+		await open();
+		root.querySelector<HTMLButtonElement>(".work-search")?.click();
+		await vi.waitFor(() => expect(root.querySelector(".work-search__input")).not.toBeNull());
+		// The foot gives way to the keyboard while Search is open.
+		expect(root.querySelector(".work-foot")).toBeNull();
+		root.querySelector<HTMLButtonElement>(".work-row__open")?.click();
+		await vi.waitFor(() => expect(root.querySelector(".talk .chat__bubble")).not.toBeNull());
+		root.querySelector<HTMLButtonElement>(`button[aria-label="${t("뒤로")}"]`)?.click();
+		await vi.waitFor(() => expect(root.querySelector(".work-foot")).not.toBeNull());
+		expect(root.querySelector(".work-search__input")).toBeNull();
+	});
+
+	it("closes Search with Android's Back, and Cancel does the same", async () => {
+		const agent = Object.getOwnPropertyDescriptor(navigator, "userAgent");
+		Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 (Linux; Android 15)" });
+		try {
+			await open();
+			root.querySelector<HTMLButtonElement>(".work-search")?.click();
+			await vi.waitFor(() => expect(root.querySelector(".work-search__input")).not.toBeNull());
+			await vi.waitFor(() => expect(native.back).toBeDefined());
+			native.back?.();
+			await vi.waitFor(() => expect(root.querySelector(".work-search__input")).toBeNull());
+			expect(root.querySelector(".work-search")).not.toBeNull();
+			expect(root.querySelector(".work-foot")).not.toBeNull();
+
+			root.querySelector<HTMLButtonElement>(".work-search")?.click();
+			await vi.waitFor(() => expect(root.querySelector(".work-search__cancel")).not.toBeNull());
+			root.querySelector<HTMLButtonElement>(".work-search__cancel")?.click();
+			await vi.waitFor(() => expect(root.querySelector(".work-search__input")).toBeNull());
+		} finally {
+			if (agent) Object.defineProperty(navigator, "userAgent", agent);
+			else delete (navigator as { userAgent?: string }).userAgent;
+		}
 	});
 });

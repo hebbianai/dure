@@ -356,6 +356,14 @@ impl AgentConversationRuntimeRegistry {
         {
             return Err(AgentConversationApiErrorV1::NotFound);
         }
+        self.for_stop(binding)
+    }
+
+    /// A close blocks new input before asking the exact runtime to stop.
+    pub(crate) fn for_stop(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<Arc<dyn AgentProviderCommands>, AgentConversationApiErrorV1> {
         let runtimes = self
             .runtimes
             .read()
@@ -1197,6 +1205,27 @@ async fn stream_subscription(
     }
 }
 
+// The page and binding have strict schemas shared by older clients. Keep
+// this optional desktop hint beside the read, outside both contracts.
+pub(crate) async fn project_place(
+    state: &ServiceState,
+    result: &mut Value,
+) -> Result<(), AgentConversationApiErrorV1> {
+    if let Some(id) = result
+        .pointer("/read/page/binding/agentId")
+        .and_then(Value::as_str)
+        && let Ok(agent) = AgentIdV1::new(id)
+        && state
+            .store
+            .agent_runs_in_cloud(&agent)
+            .await
+            .map_err(|_| AgentConversationApiErrorV1::StoreFailed)?
+    {
+        result["place"] = json!({"kind":"cloud"});
+    }
+    Ok(())
+}
+
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
     reader: BufReader<UnixStream>,
@@ -1214,10 +1243,11 @@ pub(super) async fn handle_subscription(
                 .await
                 .map_err(agent_conversation_api_error)?;
             subscription.initial = form.shape(subscription.initial);
-            Ok((
-                json!({ "schemaVersion": 1, "read": subscription.initial }),
-                subscription,
-            ))
+            let mut result = json!({ "schemaVersion": 1, "read": subscription.initial });
+            project_place(&state, &mut result)
+                .await
+                .map_err(agent_conversation_api_error)?;
+            Ok((result, subscription))
         },
         stream_subscription,
     )
@@ -1265,15 +1295,19 @@ where
                 "details": { "disposition": "retry_same" }
             })),
             Ok(permit) => {
+                let started = std::time::Instant::now();
                 let opened =
                     timeout(REQUEST_DEADLINE, open(Arc::clone(&state), request.body)).await;
                 drop(permit);
                 match opened {
-                    Err(_) => error(json!({
-                        "code": "backend_request_deadline_exceeded",
-                        "message": "backend request deadline exceeded",
-                        "details": { "disposition": "retry_same" }
-                    })),
+                    Err(_) => {
+                        crate::log_request_deadline_exceeded(&request.operation, started.elapsed());
+                        error(json!({
+                            "code": "backend_request_deadline_exceeded",
+                            "message": "backend request deadline exceeded",
+                            "details": { "disposition": "retry_same" }
+                        }))
+                    }
                     Ok(Err(failure)) => error(backend_error_body(failure)),
                     Ok(Ok((result, opened))) => {
                         match Arc::clone(&state.subscription_slots).try_acquire_owned() {
