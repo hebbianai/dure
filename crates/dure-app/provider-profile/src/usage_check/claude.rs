@@ -39,7 +39,7 @@ pub trait UsageHttp: Send + Sync {
     /// [`UsageHttpBody::Read`], or [`UsageHttpBody::OverLimit`] once the body
     /// is known to be larger than `max_bytes`. For a status outside
     /// 200..=299 the port may answer an empty `Read` without reading the
-    /// body. `Err` when no response came.
+    /// body. `Err` when no response came or its body could not be read.
     fn get<'a>(
         &'a self,
         url: &'a str,
