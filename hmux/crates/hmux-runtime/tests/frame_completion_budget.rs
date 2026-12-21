@@ -44,11 +44,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Rows of history the provider emits before going idle, and how wide the
-/// terminal is. Both are pushed past what the Host will keep: scrollback holds
-/// 4096 rows, so a wide terminal filled to that depth overruns
-/// `max_snapshot_bytes` and every `Full` snapshot is a maximum-size frame rather
-/// than whatever happens to be on screen.
-const HISTORY_ROWS: usize = 4200;
+/// terminal is. A `Full` snapshot repaints the whole history up to
+/// `max_snapshot_bytes`, and one over it falls back to the visible screen, so
+/// the largest frame is a history just under that limit: about 400 bytes a row
+/// for 1500 rows, about 600 KB.
+const HISTORY_ROWS: usize = 1500;
 const HISTORY_COLUMNS: u16 = 400;
 
 /// How many maximum-size frames each measurement samples.
