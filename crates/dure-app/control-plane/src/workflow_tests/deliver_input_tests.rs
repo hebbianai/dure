@@ -884,6 +884,7 @@ async fn work_reads_the_actual_message_hold_and_clears_it_after_delivery() {
         chat.provider
             .lacks_steering
             .store(lacks_steering, Ordering::SeqCst);
+        let has_question = question.is_some();
         if let Some(kind) = question {
             let ask = chat.conversation.ask("request-1", kind);
             chat.conversation.commit(&chat.state, vec![ask]).await;
@@ -930,7 +931,7 @@ async fn work_reads_the_actual_message_hold_and_clears_it_after_delivery() {
                 .await
                 .is_err()
         );
-        if question.is_some() {
+        if has_question {
             let answer = chat.conversation.answer("request-1");
             chat.conversation.commit(&chat.state, vec![answer]).await;
         } else {
