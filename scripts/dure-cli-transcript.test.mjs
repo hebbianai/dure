@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { claudeCloudSession } from "../cli/lib/contracts/claude-cloud.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import { writeRegistry } from "./lib/dure-session-test-fixture.mjs";
@@ -429,11 +430,13 @@ const remoteBinding = {
 /** An SSH backend that ran one Chat worker, work-3, and answers each request
  * for the Agent or Run it names, as the control plane does: an Agent ID it
  * does not know has no conversation binding. */
-function remoteWorkerBackend({ cloud = false } = {}) {
+function remoteWorkerBackend({ cloud = false, providerId = "codex", result = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-remote-transcript-"));
   temporaryRoots.push(root);
-  const worker = cloud ? { ...remoteWorker, providerId: "codex" } : remoteWorker;
-  const binding = { ...remoteBinding, providerId: worker.providerId };
+  const worker = cloud ? { ...remoteWorker, providerId } : remoteWorker;
+  const claudeCloud = cloud && providerId === "claude";
+  const binding = { ...remoteBinding, providerId: worker.providerId,
+    ...(claudeCloud ? { providerConversationRef: "session_fixture" } : {}) };
   const capabilities = cloud ? [...REMOTE_CAPABILITIES, "agent_conversation.deliver_input.v1",
     "agent_conversation.inspect_input"] : REMOTE_CAPABILITIES;
   const fixture = installRemoteBackendFixture(root, [], {
@@ -452,7 +455,7 @@ function remoteWorkerBackend({ cloud = false } = {}) {
           body: {
             type: "message",
             role: "assistant",
-            markdown: "Waiting for the test run to finish.",
+            markdown: result ? "<https://github.com/sample/repo/pull/7>" : "Waiting for the test run to finish.",
           },
           createdAtMs: 1,
         },
@@ -460,7 +463,7 @@ function remoteWorkerBackend({ cloud = false } = {}) {
     ],
     liveText: [],
     pendingRequests: [],
-    activeTurn: null,
+    activeTurn: claudeCloud && !result ? { turnId: "turn-1", clientMessageId: "msg-1" } : null,
     latestFailure: null,
     finalCursor: { epoch: "timeline-1", sequence: 1 },
     hasMore: false,
@@ -531,6 +534,29 @@ process.stdout.write(JSON.stringify({
 }
 
 describe("dure transcript on a backend", () => {
+  it("uses only authenticated cloud links, never a local session or a link in user text", () => {
+    const page = { binding: { providerId: "claude", providerConversationRef: "cse_fixture" }, rows: [
+      { item: { body: { type: "message", role: "assistant", markdown: "<https://github.com/sample/repo/pull/6>" } } },
+      { item: { body: { type: "message", role: "user", markdown: "<https://github.com/sample/repo/pull/7>" } } },
+      { item: { body: { type: "provider_evidence", namespace: "claude", kind: "cloud_delivery", value: { delivery: "queued" } } } },
+    ] };
+    expect(claudeCloudSession(undefined, page)).toBeUndefined();
+    const cloud = claudeCloudSession({ kind: "cloud" }, page);
+    expect(cloud?.delivery).toBe("queued");
+    expect(cloud?.result).toBeUndefined();
+    page.binding.providerConversationRef = "session_fake/../../redirect";
+    expect(claudeCloudSession({ kind: "cloud" }, page)).toBeUndefined();
+  });
+  it.each([false, true])("shows a Claude session with a GitHub result only when observed (%s)", async (result) => {
+    const backend = remoteWorkerBackend({ cloud: true, providerId: "claude", result });
+    const read = await runCli(["read", "work-3", "--json"], backend.environment);
+    expect(read.code, read.stderr + read.stdout).toBe(0);
+    expect(JSON.parse(read.stdout).cloud).toEqual({
+      provider: "claude", delivery: "sent", url: "https://claude.ai/code/session_fixture",
+      status: result ? "result" : "working", stop: "Open Claude to stop this cloud session.",
+      ...(result ? { result: "https://github.com/sample/repo/pull/7" } : {}),
+    });
+  });
   it("reads, follows up and shows the same headless Cloud Run by name", async () => {
     const backend = remoteWorkerBackend({ cloud: true });
     const cli = async (...args) => {

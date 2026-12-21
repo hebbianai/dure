@@ -9,7 +9,7 @@ import type { RestSighting } from "@/lib/agents/agentIdle";
 import { recentKey, recentList } from "@/lib/team/recentConversations";
 import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
 import { mergeSessions } from "./census";
-import { type HomeRow, homeRows, markedAgentId, nextHomeRests } from "./homeProjection";
+import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, nextHomeRests } from "./homeProjection";
 import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
@@ -19,16 +19,18 @@ import { createPersonalInbox } from "./personalInbox";
 import { watchCommands } from "./watchCommands";
 
 /** The way from a conversation to its agent: its project, and its session,
- * where home lists the agent and its session opens. */
-function agentWay(
+ * where home lists the agent and its session opens; and whether it works
+ * now, as its row's mark says. */
+export function agentWay(
 	rows: readonly HomeRow[],
 	agentId: string,
 	open: (source: UnifiedSource) => void,
-): { readonly project?: string; readonly open?: () => void } {
+): { readonly project?: string; readonly open?: () => void; readonly works?: true } {
 	const view = rows.find((row) => markedAgentId(row) === agentId);
 	if (!view) return {};
 	const { source } = view.row;
 	return {
+		...(homeRowDisplayState(view) === "working" ? { works: true } : {}),
 		...(view.projectName ? { project: view.projectName } : {}),
 		...(sourceOpenable(source) ? { open: () => open(source) } : {}),
 	};

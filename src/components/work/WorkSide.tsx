@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { type KeyboardEvent, useId, useRef } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useRef } from "react";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { IconButton } from "@/components/ui/icon-button";
 import { WorkSideAbout } from "@/components/work/WorkSideAbout";
@@ -23,6 +23,7 @@ const TAB_LABEL_KEY: Readonly<Record<WorkSideTab, string>> = {
 	work: "work.side.tab.work",
 	team: "work.side.tab.team",
 	files: "work.side.tab.files",
+	review: "work.side.tab.review",
 	about: "work.side.tab.about",
 };
 
@@ -33,6 +34,7 @@ const TAB_LABEL_KEY: Readonly<Record<WorkSideTab, string>> = {
 export function WorkSide({
 	agent,
 	conversation,
+	review,
 	tab: remembered,
 	previewFile = null,
 	onSelectTab: selectTab,
@@ -42,6 +44,7 @@ export function WorkSide({
 }: {
 	agent: Agent;
 	conversation?: ConversationKey;
+	review?: ReactNode;
 	tab: WorkSideTab;
 	previewFile?: WorkSidePreviewTarget | null;
 	onSelectTab: (tab: WorkSideTab) => void;
@@ -50,7 +53,7 @@ export function WorkSide({
 	onClose: () => void;
 }) {
 	const hasTeam = useAgentRelations().managedBy(agent.id).length > 0;
-	const available = workSideTabs({ hasTeam });
+	const available = workSideTabs({ hasTeam, hasReview: !!review });
 	const active = resolveWorkSideTab(remembered, available);
 	const baseId = useId();
 	const tabRefs = useRef<Partial<Record<WorkSideTab, HTMLButtonElement | null>>>(
@@ -86,7 +89,7 @@ export function WorkSide({
 				<div
 					role="tablist"
 					aria-label={t("work.side.tabsLabel")}
-					className="flex min-w-0 items-center gap-1"
+					className="flex min-w-0 items-center gap-1 overflow-x-auto"
 				>
 					{available.map((tab) => {
 						const selected = tab === active;
@@ -132,6 +135,8 @@ export function WorkSide({
 			>
 				{active === "work" ? (
 					<WorkSideWork agent={agent} />
+				) : active === "review" ? (
+					review
 				) : active === "team" ? (
 					<WorkSideTeam agent={agent} />
 				) : active === "files" ? (

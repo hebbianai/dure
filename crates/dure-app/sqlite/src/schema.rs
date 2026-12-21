@@ -2326,6 +2326,44 @@ pub(crate) async fn preflight_database(path: &Path) -> Result<(), DomainStoreErr
     Ok(())
 }
 
+const UPGRADE_PROBE_BUSY_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Returns `true` when `path` is an existing store database whose committed
+/// schema version is older than [`CURRENT_STORE_SCHEMA_VERSION`].
+///
+/// Opens the database read-only with a short busy timeout so callers can probe
+/// safely while a migration transaction or `VACUUM INTO` backup is running.
+pub(crate) async fn database_needs_schema_upgrade(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() == 0 {
+        return false;
+    }
+
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .create_if_missing(false)
+        .busy_timeout(UPGRADE_PROBE_BUSY_TIMEOUT);
+    let Ok(mut connection) = SqliteConnection::connect_with(&options).await else {
+        return false;
+    };
+
+    let needs_upgrade = match table_exists(&mut connection, "store_metadata").await {
+        Ok(true) => match read_metadata(&mut connection).await {
+            Ok(metadata) => {
+                (1..CURRENT_STORE_SCHEMA_VERSION).contains(&metadata.schema_info.schema_version)
+                    && metadata.schema_info.validate_for_current_host().is_ok()
+            }
+            Err(_) => false,
+        },
+        _ => false,
+    };
+    let _ = connection.close().await;
+    needs_upgrade
+}
+
 async fn inspect_existing_database(path: &Path) -> Result<Option<Metadata>, DomainStoreErrorV1> {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) if metadata.len() > 0 => metadata,

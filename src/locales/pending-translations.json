@@ -1,4 +1,5 @@
 [
+  "common.backend.updatingData",
   "team.notDelivered.agentApproval",
   "team.notDelivered.agentQuestion",
   "team.notDelivered.agentStep"

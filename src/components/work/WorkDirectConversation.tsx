@@ -42,6 +42,7 @@ import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
+import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useWorkColumnClose } from "@/components/work/workColumnClose";
@@ -135,6 +136,8 @@ function ConversationArea({
 }) {
 	const side = useWorkSideStore((state) => state.byRow.get(row.key));
 	const previewFile = useWorkSideStore((state) => state.previewByRow.get(row.key) ?? null);
+	const { listed, readAgain, ready } = useListedConversation(row.direct?.conversation);
+	const review = useWorkReview(row, ready ? listed : undefined, !!side?.open && side.tab === "review");
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const openFilePreview = useWorkSideStore((state) => state.openFilePreview);
 	const clearFilePreview = useWorkSideStore((state) => state.clearFilePreview);
@@ -174,13 +177,18 @@ function ConversationArea({
 					// What the agent wrote opens the files it names, as its Chat does.
 					<ChatFileLinks agent={agent}>
 						<TeamAttachmentPreviewProvider onPreview={previewInSide}>
-							<DirectConversationBody
-								profile={row.direct.source.profile}
-								conversation={row.direct.conversation}
-								name={name}
-								// The right side is read-only, so approvals and questions stay answerable here.
-								asking={agent}
-							/>
+							{listed ? (
+								<DirectTimeline
+									profile={row.direct.source.profile}
+									listed={listed}
+									name={name}
+									// The right side is read-only, so approvals and questions stay answerable here.
+									asking={agent}
+									reviewAction={review.action}
+								/>
+							) : (
+								<WorkConversationWait profile={row.direct.source.profile} onAgain={readAgain} />
+							)}
 						</TeamAttachmentPreviewProvider>
 					</ChatFileLinks>
 				) : (
@@ -194,6 +202,7 @@ function ConversationArea({
 					conversation={activeConversation}
 					tab={side.tab}
 					previewFile={previewFile}
+					review={review.panel}
 					onSelectTab={(tab) => openSideTab(row.key, tab)}
 					onOpenFilePreview={(target) => openFilePreview(row.key, target)}
 					onClearFilePreview={() => clearFilePreview(row.key)}
@@ -377,37 +386,17 @@ function ClientSource({
 }
 
 /** The conversation once its workspace listed it. */
-function DirectConversationBody({
-	profile,
-	conversation,
-	name,
-	asking,
-}: {
-	profile: string;
-	conversation: string;
-	name: string;
-	/** The app's agent whose requests the conversation shows on their card:
-	 * absent for one the app doesn't run, and while its work beside shows
-	 * them. */
-	asking?: Agent;
-}) {
+function useListedConversation(conversation?: string) {
 	const source = useOptionalTeamChannels();
 	const readAgain = useContext(ReadAgain);
 	// Its backend was not reached yet: there is no workspace to read.
-	if (!source) return <WorkConversationWait profile={profile} />;
+	if (!source || conversation === undefined) return {};
 	const { snapshot } = source;
 	const organization = snapshot.organizations[0]?.id;
-	const listed =
-		organization === undefined
-			? undefined
-			: snapshot.conversations
-					.get(organization)
-					?.find((each) => each.key === conversationKey(organization, conversation));
-	return listed ? (
-		<DirectTimeline profile={profile} listed={listed} name={name} asking={asking} />
-	) : (
-		<WorkConversationWait profile={profile} onAgain={readAgain} />
-	);
+	if (organization === undefined) return { readAgain };
+	const key = conversationKey(organization, conversation);
+	const listed = snapshot.conversations.get(organization)?.find((each) => each.key === key);
+	return { listed, readAgain, ready: snapshot.messages.has(key) };
 }
 
 function DirectTimeline({
@@ -415,11 +404,13 @@ function DirectTimeline({
 	listed,
 	name,
 	asking,
+	reviewAction,
 }: {
 	profile: string;
 	listed: TeamListedConversation;
 	name: string;
 	asking?: Agent;
+	reviewAction?: ReactNode;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const readAgain = useContext(ReadAgain);
@@ -482,16 +473,23 @@ function DirectTimeline({
 			{/* What the agent asks, answered here, in place of the line that names its wait. */}
 			<WorkAgentAsks agent={asking} title={name} line={<TeamAgentNow listed={listed} />} />
 			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}
-			{/* What was read stays while its backend is away, and says so. */}
-			{messages !== undefined && <WorkConversationAway profile={profile} onAgain={readAgain} />}
-			<TeamComposer
-				key={String(key)}
-				conversation={key}
-				granted={granted}
-				placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
-				focusRequested={focusRequested}
-				onFocusRequestHandled={focusHandled}
-			/>
+			{/* The box comes with the conversation: one that is not read has none,
+			    as one its workspace has yet to list. What was read stays while
+			    its backend is away, and says so over the box. */}
+			{messages !== undefined && (
+				<>
+					<WorkConversationAway profile={profile} onAgain={readAgain} />
+					{reviewAction}
+					<TeamComposer
+						key={String(key)}
+						conversation={key}
+						granted={granted}
+						placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
+						focusRequested={focusRequested}
+						onFocusRequestHandled={focusHandled}
+					/>
+				</>
+			)}
 		</FileDropArea>
 	);
 }
