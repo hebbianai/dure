@@ -21,6 +21,7 @@ import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { type ComposerDraft, draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { composerControls } from "@/lib/team/grantedControls";
 import {
@@ -355,7 +356,11 @@ export function TeamComposer({
 								aria-label={t("team.message.answer")}
 								className="size-3.5 shrink-0 text-muted-foreground"
 							/>
-							<TeamMessageQuote quote={replyTo} className="flex-1 border-l-0 pl-0" />
+							<TeamMessageQuote
+								quote={replyTo}
+								onGo={() => useChannelsView.getState().goToMessage(conversation, replyTo.seq)}
+								className="flex-1 border-l-0 pl-0"
+							/>
 							<IconButton
 								title={t("team.composer.replyDrop")}
 								className="size-5 shrink-0"

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { t } from "@/lib/i18n";
 import {
@@ -252,6 +253,11 @@ describe("replying to one message", () => {
 		expect(quoteInBox()).toBe(t("team.message.quote", { name: "Theo", words: "The login work is split in three." }));
 		expect(screen.getByRole("img", { name: t("team.message.answer") })).toBeTruthy();
 		expect(document.activeElement).toBe(field);
+		// A press on it goes to the message, and the reply stays as it is.
+		fireEvent.click(document.querySelector('[data-slot="team-reply-to"] [data-slot="team-quote"]') as HTMLElement);
+		expect(useChannelsView.getState().messageJump).toMatchObject({ conversation: C, seq: 1 });
+		useChannelsView.setState({ messageJump: null });
+		expect(quoteInBox()).toBe(t("team.message.quote", { name: "Theo", words: "The login work is split in three." }));
 		// Another one picked takes its place.
 		fireEvent.contextMenu(screen.getAllByRole("article")[1]);
 		fireEvent.click(menuItem(t("team.message.answer")) as HTMLElement);
@@ -333,5 +339,20 @@ describe("a message that replies to one", () => {
 	it("says only that it is an earlier one when it was not read here", () => {
 		converse([reply()]);
 		expect(quote()).toBe(t("team.message.quoteEarlier"));
+	});
+
+	it("goes to the message its quote names on a press, also to one that is deleted or was not read here", () => {
+		const asked = () => useChannelsView.getState().messageJump;
+		for (const before of [[TALK[0]], [message({ body: "", deletedAtMs: 5 })], []]) {
+			useChannelsView.setState({ messageJump: null });
+			converse([...before, reply()]);
+			const line = document.querySelector('[data-slot="team-quote"]') as HTMLElement;
+			// A button named by what it says.
+			expect(screen.getByRole("button", { name: quote() ?? "" })).toBe(line);
+			fireEvent.click(line);
+			expect(asked()).toMatchObject({ conversation: C, seq: 1 });
+			cleanup();
+		}
+		useChannelsView.setState({ messageJump: null });
 	});
 });
