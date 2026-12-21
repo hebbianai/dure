@@ -722,6 +722,7 @@ async fn advance_locked(
                 share_conversations: false,
                 target_execution_profile: Some(target.execution_profile()),
                 target_launch_selection: None,
+                target_provider_id: None,
             },
         )
         .await;

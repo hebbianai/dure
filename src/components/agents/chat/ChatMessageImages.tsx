@@ -139,9 +139,12 @@ function MessageImageThumbnail<T extends ShownMessageImage>({
 					/>
 				</button>
 			</DialogTrigger>
+			{/* One row of minmax(0, 1fr): the dialog is a grid, and an implicit
+			    auto row grew to the picture's own height, so a large picture ran
+			    past the frame and the window (#3104). */}
 			<DialogContent
 				aria-describedby={undefined}
-				className="h-[85vh] w-[90vw] max-w-none gap-0 overflow-hidden p-0 sm:max-w-none"
+				className="h-[85vh] w-[90vw] max-w-none grid-rows-1 gap-0 overflow-hidden p-0 sm:max-w-none"
 			>
 				<DialogTitle className="sr-only">{label}</DialogTitle>
 				<ImageViewerBody src={source} name={label} />

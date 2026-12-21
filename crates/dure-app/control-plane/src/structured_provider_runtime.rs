@@ -401,6 +401,13 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Whether this runtime starts the target of a move from another
+    /// provider's Chat, as a new conversation of its own (#2857). A move to
+    /// this provider admits only then.
+    fn starts_moved_conversations(&self) -> bool {
+        false
+    }
+
     /// Whether [`Self::source_activity`] says if work the provider started
     /// still runs after its turn ended. A reader that wants only that fact
     /// asks no provider that never gives it.

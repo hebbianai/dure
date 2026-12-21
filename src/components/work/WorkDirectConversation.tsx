@@ -23,15 +23,19 @@ import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
+import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
+import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
+import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import {
 	useAgentProjectName,
 	useBackendAgents,
 	useRowName,
 	type WorkRow,
 } from "@/components/work/useWorkConversations";
+import { nativeConversationViewAvailability } from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
 import { showReceivedFile } from "@/lib/files/receivedFile";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
@@ -44,24 +48,70 @@ import { conversationKey, conversationOf, type TeamListedConversation } from "@/
 import { timelineRows } from "@/lib/team/timelineRows";
 import { cn } from "@/lib/utils";
 import { grantedBetweenTwo, withAnswers, withAppAgents } from "@/lib/work/directConversationView";
+import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
  * the agent of the row the list shows, and its work beside it when asked.
- * Until the agent wrote to the person, its work is what shows, with its
- * timeline and its box. */
+ * Until the agent wrote to the person, a local Claude, Codex or Pi terminal
+ * shows its work, with its timeline and its own box; any other agent shows
+ * a box whose first send opens their conversation (#3111). */
 export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
-	const [workShown, setWorkShown] = useState(false);
 	const dayStart = useLocalDayTick();
 	const name = useRowName(row);
 	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
-	const agent = row.agent?.app;
-	if (!row.direct && agent) {
+	const agent = row.agent;
+	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} profile={agent.profile} name={name} dayStart={dayStart} />;
+	return <ConversationArea row={row} name={name} dayStart={dayStart} />;
+}
+
+/** An agent that has not written to the person: its own box where its
+ * provider shows one here, else the box that writes to it first. */
+function NotWrittenYet({
+	row,
+	agent,
+	profile,
+	name,
+	dayStart,
+}: {
+	row: WorkRow;
+	agent: Agent;
+	profile: string;
+	name: string;
+	dayStart: number;
+}) {
+	const { runtime } = useNativeAgentResponseState(agent);
+	// Judged from what is known at mount, so a moment without the runtime's
+	// state doesn't swap one box for the other.
+	if (nativeConversationViewAvailability(agent, runtime).offered) {
 		return (
 			<div className="flex min-h-0 min-w-0 flex-1">
 				<AgentWork agentId={agent.id} dayStart={dayStart} />
 			</div>
 		);
 	}
+	return (
+		<ConversationArea row={row} name={name} dayStart={dayStart}>
+			<WorkWriteFirst profile={profile} agentId={agent.id} name={name} />
+		</ConversationArea>
+	);
+}
+
+/** The conversation's place: its head, the conversation under it (or
+ * `children` before there is one), and the agent's work beside it when
+ * asked. */
+function ConversationArea({
+	row,
+	name,
+	dayStart,
+	children,
+}: {
+	row: WorkRow;
+	name: string;
+	dayStart: number;
+	children?: ReactNode;
+}) {
+	const [workShown, setWorkShown] = useState(false);
+	const agent = row.agent?.app;
 	return (
 		<WorkConversationArea openWork={agent ? () => setWorkShown(true) : undefined}>
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -71,7 +121,16 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 					workShown={workShown}
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
 				/>
-				{row.direct && <DirectConversationBody conversation={row.direct.conversation} name={name} />}
+				{row.direct ? (
+					<DirectConversationBody
+						conversation={row.direct.conversation}
+						name={name}
+						// Its work beside shows what it asks: the conversation keeps the line.
+						asking={workShown ? undefined : agent}
+					/>
+				) : (
+					children
+				)}
 			</section>
 			{agent && workShown && (
 				<div className="flex min-h-0 w-[min(28rem,45%)] shrink-0 border-l border-glass-hairline">
@@ -194,7 +253,18 @@ function ClientSource({
 }
 
 /** The conversation once its workspace listed it. */
-function DirectConversationBody({ conversation, name }: { conversation: string; name: string }) {
+function DirectConversationBody({
+	conversation,
+	name,
+	asking,
+}: {
+	conversation: string;
+	name: string;
+	/** The app's agent whose requests the conversation shows on their card:
+	 * absent for one the app doesn't run, and while its work beside shows
+	 * them. */
+	asking?: Agent;
+}) {
 	const source = useOptionalTeamChannels();
 	if (!source) return <PaneEmptyState title={t("work.conversation.reading")} />;
 	const { snapshot } = source;
@@ -206,13 +276,21 @@ function DirectConversationBody({ conversation, name }: { conversation: string; 
 					.get(organization)
 					?.find((each) => each.key === conversationKey(organization, conversation));
 	return listed ? (
-		<DirectTimeline listed={listed} name={name} />
+		<DirectTimeline listed={listed} name={name} asking={asking} />
 	) : (
 		<PaneEmptyState title={t("work.conversation.reading")} />
 	);
 }
 
-function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name: string }) {
+function DirectTimeline({
+	listed,
+	name,
+	asking,
+}: {
+	listed: TeamListedConversation;
+	name: string;
+	asking?: Agent;
+}) {
 	const { snapshot, actions } = useTeamChannels();
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
@@ -254,7 +332,8 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 					extra={steps}
 				/>
 			)}
-			<TeamAgentNow listed={listed} />
+			{/* What the agent asks, answered here, in place of the line that names its wait. */}
+			<WorkAgentAsks agent={asking} title={name} line={<TeamAgentNow listed={listed} />} />
 			<TeamComposer
 				key={String(key)}
 				conversation={key}
