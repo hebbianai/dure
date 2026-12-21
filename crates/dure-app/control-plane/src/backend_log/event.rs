@@ -366,6 +366,28 @@ log_codes! {
         StopFailed => "stop_failed",
     }
 
+    /// What a Chat's driver refused for its size.
+    RefusedMessage {
+        Reply => "reply",
+        Request => "request",
+        Notification => "notification",
+    }
+
+    /// The method of a refused message, of those a Chat reads; any other is
+    /// `other`.
+    CodexMethod {
+        ItemStarted => "item/started",
+        ItemCompleted => "item/completed",
+        AgentMessageDelta => "item/agentMessage/delta",
+        CommandOutputDelta => "item/commandExecution/outputDelta",
+        TurnCompleted => "turn/completed",
+        CommandApproval => "item/commandExecution/requestApproval",
+        FileChangeApproval => "item/fileChange/requestApproval",
+        UserInput => "item/tool/requestUserInput",
+        ToolCall => "item/tool/call",
+        Other => "other",
+    }
+
     /// Why a Chat's runtime was replaced by a new one.
     ReplaceCause {
         /// The backend's connection to the provider was gone.
@@ -387,6 +409,34 @@ impl ChatProvider {
             "opencode" => Some(Self::OpenCode),
             "pi" => Some(Self::Pi),
             _ => None,
+        }
+    }
+}
+
+impl RefusedMessage {
+    pub(crate) fn of(kind: &str) -> Option<Self> {
+        match kind {
+            "reply" => Some(Self::Reply),
+            "request" => Some(Self::Request),
+            "notification" => Some(Self::Notification),
+            _ => None,
+        }
+    }
+}
+
+impl CodexMethod {
+    pub(crate) fn of(method: &str) -> Self {
+        match method {
+            "item/started" => Self::ItemStarted,
+            "item/completed" => Self::ItemCompleted,
+            "item/agentMessage/delta" => Self::AgentMessageDelta,
+            "item/commandExecution/outputDelta" => Self::CommandOutputDelta,
+            "turn/completed" => Self::TurnCompleted,
+            "item/commandExecution/requestApproval" => Self::CommandApproval,
+            "item/fileChange/requestApproval" => Self::FileChangeApproval,
+            "item/tool/requestUserInput" => Self::UserInput,
+            "item/tool/call" => Self::ToolCall,
+            _ => Self::Other,
         }
     }
 }
@@ -473,6 +523,19 @@ log_events! {
         runtime: Option<RuntimeRef>,
         provider: Option<ChatProvider>,
         cause: ReplaceCause,
+    );
+
+    /// A Chat's driver refused a message from its Codex too large to pass
+    /// on (#3099): a reply became an error answer to its request, a request
+    /// of Codex's was refused to Codex, a notification was dropped. `id` is
+    /// the message's JSON-RPC id when it is a number, `size` its bytes.
+    chat_message_refused(
+        agent: Option<AgentRef>,
+        runtime: Option<RuntimeRef>,
+        kind: RefusedMessage,
+        method: Option<CodexMethod>,
+        id: Option<Count>,
+        size: Count,
     );
 
     /// This many events were not written: too many at once, or the disk
