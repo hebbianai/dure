@@ -28,6 +28,7 @@ fn plan_event(sequence: u64) -> AgentStateReportObservation {
         }),
         dialog_name: None,
         always: None,
+        reason: None,
     });
     event(sequence, asks)
 }
