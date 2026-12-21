@@ -213,6 +213,7 @@ export async function launchDiscoveredLocalConversationPane(input: {
 	const agent: Agent = {
 		...registration,
 		started: false,
+		startedAtMs: Date.now(),
 		conversationId,
 	};
 
@@ -323,6 +324,7 @@ export function launchDiscoveredRemoteConversationPane(input: {
 		const agent: Agent = {
 			...registration,
 			started: false,
+			startedAtMs: Date.now(),
 			conversationId,
 		};
 		const rollbackEvidence = launchAgentRegistrationEvidence(agent);

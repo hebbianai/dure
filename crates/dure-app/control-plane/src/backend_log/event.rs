@@ -366,6 +366,28 @@ log_codes! {
         StopFailed => "stop_failed",
     }
 
+    /// What a Chat's driver refused for its size.
+    RefusedMessage {
+        Reply => "reply",
+        Request => "request",
+        Notification => "notification",
+    }
+
+    /// The method of a refused message, of those a Chat reads; any other is
+    /// `other`.
+    CodexMethod {
+        ItemStarted => "item/started",
+        ItemCompleted => "item/completed",
+        AgentMessageDelta => "item/agentMessage/delta",
+        CommandOutputDelta => "item/commandExecution/outputDelta",
+        TurnCompleted => "turn/completed",
+        CommandApproval => "item/commandExecution/requestApproval",
+        FileChangeApproval => "item/fileChange/requestApproval",
+        UserInput => "item/tool/requestUserInput",
+        ToolCall => "item/tool/call",
+        Other => "other",
+    }
+
     /// Why a Chat's runtime was replaced by a new one.
     ReplaceCause {
         /// The backend's connection to the provider was gone.
@@ -377,6 +399,17 @@ log_codes! {
         /// A provider started for the Chat could not be attached.
         NewRuntimeFailed => "new_runtime_failed",
     }
+
+    /// What became of a Chat's provider when the backend's connection to it
+    /// ended.
+    LostProvider {
+        /// It still ran, and the backend stopped it.
+        Stopped => "stopped",
+        /// It had ended already.
+        Ended => "ended",
+        /// The backend's stop of it failed: it may still run.
+        StopFailed => "stop_failed",
+    }
 }
 
 impl ChatProvider {
@@ -387,6 +420,34 @@ impl ChatProvider {
             "opencode" => Some(Self::OpenCode),
             "pi" => Some(Self::Pi),
             _ => None,
+        }
+    }
+}
+
+impl RefusedMessage {
+    pub(crate) fn of(kind: &str) -> Option<Self> {
+        match kind {
+            "reply" => Some(Self::Reply),
+            "request" => Some(Self::Request),
+            "notification" => Some(Self::Notification),
+            _ => None,
+        }
+    }
+}
+
+impl CodexMethod {
+    pub(crate) fn of(method: &str) -> Self {
+        match method {
+            "item/started" => Self::ItemStarted,
+            "item/completed" => Self::ItemCompleted,
+            "item/agentMessage/delta" => Self::AgentMessageDelta,
+            "item/commandExecution/outputDelta" => Self::CommandOutputDelta,
+            "turn/completed" => Self::TurnCompleted,
+            "item/commandExecution/requestApproval" => Self::CommandApproval,
+            "item/fileChange/requestApproval" => Self::FileChangeApproval,
+            "item/tool/requestUserInput" => Self::UserInput,
+            "item/tool/call" => Self::ToolCall,
+            _ => Self::Other,
         }
     }
 }
@@ -473,6 +534,33 @@ log_events! {
         runtime: Option<RuntimeRef>,
         provider: Option<ChatProvider>,
         cause: ReplaceCause,
+    );
+
+    /// The backend's connection to a Chat's provider ended while the backend
+    /// ran, and wasn't handed to a next backend: its side of the connection
+    /// closed or a send on it failed. `outcome` says whether the provider
+    /// still ran, and the backend stopped it, which ended its turn and the
+    /// commands it started, had ended already, or may still run because the
+    /// stop failed (#3099). The next attach replaces the runtime
+    /// (`chat_runtime_replaced`).
+    chat_connection_lost(
+        agent: Option<AgentRef>,
+        runtime: Option<RuntimeRef>,
+        provider: Option<ChatProvider>,
+        outcome: LostProvider,
+    );
+
+    /// A Chat's driver refused a message from its Codex too large to pass
+    /// on (#3099): a reply became an error answer to its request, a request
+    /// of Codex's was refused to Codex, a notification was dropped. `id` is
+    /// the message's JSON-RPC id when it is a number, `size` its bytes.
+    chat_message_refused(
+        agent: Option<AgentRef>,
+        runtime: Option<RuntimeRef>,
+        kind: RefusedMessage,
+        method: Option<CodexMethod>,
+        id: Option<Count>,
+        size: Count,
     );
 
     /// This many events were not written: too many at once, or the disk

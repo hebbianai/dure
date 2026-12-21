@@ -162,6 +162,10 @@ export interface FakeTeamHost {
 	/** Lets `person` into the organization, as an owner's app would: whoever
 	 * watches is told that the membership changed, and not how. */
 	admit(organization: OrganizationId, person: TeamPrincipal): void;
+	/** Makes an agent known, as a personal workspace's backend does at the
+	 * agent's first message to the person: nobody is told (the core logs
+	 * no `AddAgent`). */
+	register(organization: OrganizationId, agent: TeamPrincipal): void;
 	/** Takes `principal` out of a conversation. */
 	leave(organization: OrganizationId, conversation: ConversationId, principal: PrincipalId): void;
 	/** Holds every answer to a query until `release` runs, to put events
@@ -554,6 +558,10 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 			if (!org) return;
 			org.people = [...org.people.filter((each) => each.id !== person.id), person];
 			append(org, { event: "members" });
+		},
+		register: (organization, agent) => {
+			const org = held(organization);
+			if (org) org.people = [...org.people.filter((each) => each.id !== agent.id), agent];
 		},
 		leave: (organization, conversation, principal) => {
 			const org = held(organization);

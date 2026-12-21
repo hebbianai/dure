@@ -1,16 +1,16 @@
 // Dure IDs as text shows them and as people type them (#2924).
 //
 // A generated ID is a kind and a random part, such as `agent-970661a0…`,
-// `session-…`, `runtime-native-…`, `managed_shell_…`, or the random part
-// alone. Text shows the first 8 characters of the random part, more only where
+// `session-…`, `runtime-native-…`, `managed_shell_…`, a backend generation
+// `local-v1-…`, or the random part alone. Text shows the first 8 characters of the random part, more only where
 // 8 fit two IDs, as git shows commits. `--json`, the store, the protocol and
 // the logs keep whole IDs. A typed beginning of 6 or more characters, with or
 // without its kind, selects the IDs that start with it; the caller refuses one
 // that fits several. Any other ID, such as a project or account ID, is shown
 // and selected whole.
 
-const GENERATED = /^((?:[a-z]+[-_])*)([0-9a-f]{16,})$/;
-const BEGINNING = /^((?:[a-z]+[-_])*)([0-9a-f]{6,})$/;
+const GENERATED = /^((?:[a-z][a-z0-9]*[-_])*)([0-9a-f]{16,})$/;
+const BEGINNING = /^((?:[a-z][a-z0-9]*[-_])*)([0-9a-f]{6,})$/;
 
 const SHORT_ID_LENGTH = 8;
 

@@ -15,11 +15,14 @@ describe("a message the person asks to see", () => {
 		const { goToMessage } = useChannelsView.getState();
 		goToMessage(C, 4);
 		const first = useChannelsView.getState().messageJump;
-		expect(first).toMatchObject({ conversation: C, seq: 4 });
+		expect(first).toMatchObject({ conversation: C, seq: 4, focusStays: false });
 		goToMessage(C, 4);
 		const second = useChannelsView.getState().messageJump;
 		expect(second).toMatchObject({ conversation: C, seq: 4 });
 		expect(second?.id).not.toBe(first?.id);
+		// Asked for by someone who is writing.
+		goToMessage(C, 4, { focusStays: true });
+		expect(useChannelsView.getState().messageJump).toMatchObject({ seq: 4, focusStays: true });
 	});
 
 	it("is done with once shown, and not the one asked since", () => {
