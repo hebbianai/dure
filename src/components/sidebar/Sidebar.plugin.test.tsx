@@ -40,7 +40,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // Permission transitions are covered by ActivityRail and the shared resource.
-vi.mock("@/components/plugins/usePluginPermissionWorkspace", () => ({
+vi.mock("@/lib/plugins/usePluginPermissionWorkspace", () => ({
 	usePluginPermissionWorkspace: () => ({
 		permission: {
 			enabled: mocks.pluginEnabled,

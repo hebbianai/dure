@@ -21,7 +21,7 @@ import {
 	useMemo,
 } from "react";
 import { PluginMark } from "@/components/plugins/PluginMark";
-import { usePluginPermissionWorkspace } from "@/components/plugins/usePluginPermissionWorkspace";
+import { usePluginPermissionWorkspace } from "@/lib/plugins/usePluginPermissionWorkspace";
 import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useRailViews } from "@/components/sidebar/useRailViews";
 import { needYouOnly } from "@/lib/team/teamUnread";

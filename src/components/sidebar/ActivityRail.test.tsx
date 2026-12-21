@@ -65,7 +65,7 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 	isMainWindow: windows.isMainWindow,
 }));
 
-vi.mock("@/components/plugins/usePluginPermissionWorkspace", () => ({
+vi.mock("@/lib/plugins/usePluginPermissionWorkspace", () => ({
 	usePluginPermissionWorkspace: permissionMocks.usePermission,
 }));
 

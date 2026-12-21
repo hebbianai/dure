@@ -10,7 +10,7 @@ import {
 	refreshPluginPermissionWorkspace,
 	resetPluginPermissionWorkspaceResourcesForTests,
 	usePluginPermissionWorkspace,
-} from "@/components/plugins/usePluginPermissionWorkspace";
+} from "@/lib/plugins/usePluginPermissionWorkspace";
 import type { DurePluginPermissionSnapshot } from "@/lib/ipc/plugins";
 import { pluginPermissionReviewFixture } from "@/test/pluginPermissionFixtures";
 
