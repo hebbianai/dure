@@ -162,10 +162,13 @@ export const stylesheetGlyphPaint: GlyphPaint = (glyph, dark) => {
 
 /** The avatar's colours per menu look, as the design draws them: `glyph` is
  * the terminal's and the `#`'s, and the foreground of a provider's mark the
- * stylesheet gives no colour of its own. The amber is `--status-warn`. */
+ * stylesheet gives no colour of its own. The amber is `--status-warn`. The
+ * dark tile is as dark as the app's own avatar tile over a dark menu: every
+ * provider's dark-surface colour keeps 3:1 on it (the faintest, Claude's and
+ * Pi's blue, 3.2:1), which a lighter tile loses. */
 const LOOK = {
 	light: { tile: "#ffffff", edge: "rgba(0,0,0,0.14)", glyph: "#38383a", amber: "#b45309" },
-	dark: { tile: "#515155", edge: undefined, glyph: "#f4f4f6", amber: "#f59e0b" },
+	dark: { tile: "#414144", edge: undefined, glyph: "#f4f4f6", amber: "#f59e0b" },
 } as const;
 
 /** The tray badge, in both looks of the taskbar. */
