@@ -6,18 +6,9 @@ import { bytesToBase64 } from "@/lib/platform/base64";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { createImageCache } from "./chatImages";
 import { t } from "./i18n";
-import type {
-	PersonalCommand,
-	PersonalOutcome,
-	PersonalQuery,
-	ReceivedFile,
-} from "./personalCommands";
+import type { PersonalCommand, PersonalOutcome, PersonalQuery, ReceivedFile } from "./personalCommands";
 import type { Draft } from "./personalKept";
-import {
-	createTalkView,
-	type TalkController,
-	type TalkViewOptions,
-} from "./talkView";
+import { createTalkView, type TalkController, type TalkViewOptions } from "./talkView";
 
 const AT = new Date(2026, 11, 20, 14, 5).getTime();
 const AGENT = "prn-agent";
@@ -25,14 +16,7 @@ const AGENT = "prn-agent";
 const row: TeamRecentConversation = {
 	conversation: "cnv-1",
 	kind: "dm",
-	with: [
-		{
-			principal: AGENT,
-			kind: "agent",
-			agentId: "agent-login",
-			name: "login-fix",
-		},
-	],
+	with: [{ principal: AGENT, kind: "agent", agentId: "agent-login", name: "login-fix" }],
 	newest: { seq: 2, atMs: AT, author: AGENT, text: "A or B?", files: 0 },
 	unread: 1,
 	asking: 0,
@@ -48,8 +32,7 @@ const message = (seq: number, body: string, more: object = {}) => ({
 	createdAtMs: AT + seq * 1_000,
 	...more,
 });
-const mine = (seq: number, body: string, more: object = {}) =>
-	message(seq, body, { author: "prn-me", ...more });
+const mine = (seq: number, body: string, more: object = {}) => message(seq, body, { author: "prn-me", ...more });
 const page = (messages: object[], more = false): PersonalOutcome => ({
 	result: { answer: { answer: "messages", with: { messages, more } } },
 });
@@ -61,8 +44,7 @@ const settle = async () => {
 
 describe("talkView", () => {
 	const query = vi.fn<(query: PersonalQuery) => Promise<PersonalOutcome>>();
-	const command =
-		vi.fn<(command: PersonalCommand) => Promise<PersonalOutcome>>();
+	const command = vi.fn<(command: PersonalCommand) => Promise<PersonalOutcome>>();
 	const keep = vi.fn();
 	const showFile = vi.fn<(file: ReceivedFile) => Promise<void>>();
 	let host: HTMLElement;
@@ -98,10 +80,7 @@ describe("talkView", () => {
 	};
 	const input = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
 	const note = () => host.querySelector<HTMLElement>(".chat__note")!;
-	const words = () =>
-		[...host.querySelectorAll(".chat__messages .chat__bubble")].map(
-			(each) => each.textContent,
-		);
+	const words = () => [...host.querySelectorAll(".chat__messages .chat__bubble")].map((each) => each.textContent);
 	const sent = (what: PersonalCommand["do"]) =>
 		command.mock.calls.map(([each]) => each).filter((each) => each.do === what);
 	const write = async (text: string) => {
@@ -111,22 +90,10 @@ describe("talkView", () => {
 		await settle();
 	};
 
-	it.each([
-		{ receipts: undefined },
-		{ receipts: [{ seq: 1, status: "newer-state" }] },
-	])("renders an old or newer receipt page: %j", async ({ receipts }) => {
-		query.mockResolvedValue({
-			result: {
-				answer: {
-					answer: "messages",
-					with: {
-						messages: [mine(1, "My question")],
-						more: false,
-						...(receipts ? { receipts } : {}),
-					},
-				},
-			},
-		});
+	it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }] }])("renders an old or newer receipt page: %j", async ({ receipts }) => {
+		query.mockResolvedValue({ result: { answer: { answer: "messages", with: {
+			messages: [mine(1, "My question")], more: false, ...(receipts ? { receipts } : {}),
+		} } } });
 		open();
 		await settle();
 		expect(words()).toContain("My question");
@@ -138,14 +105,10 @@ describe("talkView", () => {
 		left = undefined;
 		keep.mockReset();
 		showFile.mockReset().mockResolvedValue(undefined);
-		query
-			.mockReset()
-			.mockResolvedValue(page([mine(1, "Fix it."), message(2, "A or B?")]));
+		query.mockReset().mockResolvedValue(page([mine(1, "Fix it."), message(2, "A or B?")]));
 		command.mockReset().mockResolvedValue(DONE);
 		host = document.body.appendChild(document.createElement("div"));
-	});
-
-	it("shows one receipt on the last equal-status message and keeps its delivery wait separate", async () => {
+	});	it("shows one receipt on the last equal-status message and keeps its delivery wait separate", async () => {
 		query.mockResolvedValue({
 			result: {
 				answer: {
@@ -197,73 +160,44 @@ describe("talkView", () => {
 
 	it("clears a delivery wait between watch notices and stops rereading", async () => {
 		vi.useFakeTimers();
-		query.mockResolvedValueOnce(
-			page([
-				mine(1, "While you work", {
-					notDelivered: [{ agent: AGENT, limit: "agent.step" }],
-				}),
-			]),
-		);
+		query.mockResolvedValueOnce(page([mine(1, "While you work", {
+			notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+		})]));
 		open();
 		await settle();
 		expect(host.textContent).toContain("reads this when its current step ends");
 		query.mockResolvedValue(page([mine(1, "While you work")]));
 		await vi.advanceTimersByTimeAsync(6_000);
 		expect(query).toHaveBeenCalledTimes(2);
-		expect(host.textContent).not.toContain(
-			"reads this when its current step ends",
-		);
+		expect(host.textContent).not.toContain("reads this when its current step ends");
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(query).toHaveBeenCalledTimes(2);
 	});
 
 	it("rereads the loaded page whose wait moved outside the latest page", async () => {
 		vi.useFakeTimers();
-		query.mockResolvedValueOnce(
-			page(
-				[
-					mine(1, "While you work", {
-						notDelivered: [{ agent: AGENT, limit: "agent.step" }],
-					}),
-					message(2, "Still working"),
-				],
-				true,
-			),
-		);
+		query.mockResolvedValueOnce(page([mine(1, "While you work", {
+			notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+		}), message(2, "Still working")], true));
 		open();
 		await settle();
-		query.mockResolvedValueOnce(
-			page([message(2, "Still working"), message(3, "More work")], true),
-		);
+		query.mockResolvedValueOnce(page([message(2, "Still working"), message(3, "More work")], true));
 		view?.told();
 		await settle();
 		expect(host.textContent).toContain("reads this when its current step ends");
-		query.mockResolvedValueOnce(
-			page([mine(1, "While you work"), message(2, "Still working")], true),
-		);
+		query.mockResolvedValueOnce(page([mine(1, "While you work"), message(2, "Still working")], true));
 		await vi.advanceTimersByTimeAsync(6_000);
-		expect(query).toHaveBeenLastCalledWith(
-			expect.objectContaining({ range: { after: 0 } }),
-		);
-		expect(host.textContent).not.toContain(
-			"reads this when its current step ends",
-		);
+		expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ range: { after: 0 } }));
+		expect(host.textContent).not.toContain("reads this when its current step ends");
 		expect(words()).toEqual(["While you work", "Still working", "More work"]);
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(query).toHaveBeenCalledTimes(3);
 	});
 
 	it("shows a message's picture in place, and any other file as the chip that opens it", async () => {
-		const shot = Uint8Array.from([
-			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2,
-		]);
+		const shot = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
 		const plan = Uint8Array.from([0x25, 0x50, 0x44, 0x46, 3]);
-		const attached = (
-			id: string,
-			name: string,
-			mediaType: string,
-			bytes: Uint8Array,
-		) => ({
+		const attached = (id: string, name: string, mediaType: string, bytes: Uint8Array) => ({
 			id,
 			name,
 			mediaType,
@@ -271,47 +205,25 @@ describe("talkView", () => {
 			sha256: createHash("sha256").update(bytes).digest("hex"),
 		});
 		const kept = new Map([
-			[
-				"att-1",
-				{ file: attached("att-1", "shot.png", "image/png", shot), bytes: shot },
-			],
-			[
-				"att-2",
-				{
-					file: attached("att-2", "plan.pdf", "application/pdf", plan),
-					bytes: plan,
-				},
-			],
+			["att-1", { file: attached("att-1", "shot.png", "image/png", shot), bytes: shot }],
+			["att-2", { file: attached("att-2", "plan.pdf", "application/pdf", plan), bytes: plan }],
 		]);
 		const attachments = [...kept.values()].map(({ file }) => file);
 		query.mockImplementation(async (asked) => {
-			if (asked.read !== "file")
-				return page([message(2, "Here.", { attachments })]);
+			if (asked.read !== "file") return page([message(2, "Here.", { attachments })]);
 			const { file, bytes } = kept.get(asked.attachment)!;
 			return { result: { file, data: bytesToBase64(bytes), more: false } };
 		});
-		const asked = () =>
-			query.mock.calls.flatMap(([each]) =>
-				each.read === "file" ? [each.attachment] : [],
-			);
+		const asked = () => query.mock.calls.flatMap(([each]) => (each.read === "file" ? [each.attachment] : []));
 		const pictures = createImageCache();
-		const picture = () =>
-			host.querySelector<HTMLImageElement>(".chat__image-picture");
+		const picture = () => host.querySelector<HTMLImageElement>(".chat__image-picture");
 		open({ pictures });
-		await vi.waitFor(() =>
-			expect(picture()?.src).toBe(
-				`data:image/png;base64,${bytesToBase64(shot)}`,
-			),
-		);
+		await vi.waitFor(() => expect(picture()?.src).toBe(`data:image/png;base64,${bytesToBase64(shot)}`));
 		// The picture came by itself. The other file waits for a tap.
 		expect(asked()).toEqual(["att-1"]);
 		// The agent's words say what its files are.
 		const bubble = host.querySelector(".chat__messages .chat__bubble")!;
-		expect([...bubble.children].map((each) => each.className)).toEqual([
-			"chat__p",
-			"chat__images",
-			"chat__files",
-		]);
+		expect([...bubble.children].map((each) => each.className)).toEqual(["chat__p", "chat__images", "chat__files"]);
 		const chip = host.querySelector<HTMLButtonElement>(".chat__file--opens")!;
 		expect(chip.textContent).toBe("plan.pdfPDF · 5B");
 		chip.click();
@@ -336,24 +248,14 @@ describe("talkView", () => {
 		styles.textContent = ["chatView.css", "talkView.css"]
 			.map((name) => readFileSync(join(import.meta.dirname, name), "utf8"))
 			.join("\n");
-		const attachments = ["a.md", "b.md"].map((name) => ({
-			id: name,
-			name,
-			mediaType: "text/plain",
-			bytes: 2,
-			sha256: "00",
-		}));
+		const attachments = ["a.md", "b.md"].map((name) => ({ id: name, name, mediaType: "text/plain", bytes: 2, sha256: "00" }));
 		query.mockResolvedValue(page([message(2, "Here.", { attachments })]));
 		open();
 		await settle();
 		const files = host.querySelector(".chat__messages .chat__files")!;
 		expect(files.children).toHaveLength(2);
 		const { display, flexDirection, alignItems } = getComputedStyle(files);
-		expect({ display, flexDirection, alignItems }).toEqual({
-			display: "flex",
-			flexDirection: "column",
-			alignItems: "flex-start",
-		});
+		expect({ display, flexDirection, alignItems }).toEqual({ display: "flex", flexDirection: "column", alignItems: "flex-start" });
 		styles.remove();
 	});
 
@@ -361,18 +263,11 @@ describe("talkView", () => {
 		open();
 		await settle();
 		expect(words()).toEqual(["Fix it.", "A or B?"]);
-		const lines = [...host.querySelectorAll(".chat__messages > *")].map(
-			(each) => each.textContent,
-		);
+		const lines = [...host.querySelectorAll(".chat__messages > *")].map((each) => each.textContent);
 		expect(lines[0]).toBe(t("talk.day.today"));
 		expect(lines[2]).toBe(t("talk.new"));
-		expect(sent("mark_read")).toEqual([
-			{ do: "mark_read", conversation: "cnv-1", seq: 2 },
-		]);
-		expect(keep).toHaveBeenCalledWith({
-			readAtMs: AT + 60_000,
-			answer: expect.objectContaining({ answer: "messages" }),
-		});
+		expect(sent("mark_read")).toEqual([{ do: "mark_read", conversation: "cnv-1", seq: 2 }]);
+		expect(keep).toHaveBeenCalledWith({ readAtMs: AT + 60_000, answer: expect.objectContaining({ answer: "messages" }) });
 
 		view?.told();
 		await settle();
@@ -429,13 +324,7 @@ describe("talkView", () => {
 		await settle();
 		await write("  B, please. ");
 		expect(sent("post")).toEqual([
-			{
-				do: "post",
-				conversation: "cnv-1",
-				body: "B, please.",
-				clientId: "answer-1",
-				readThrough: 2,
-			},
+			{ do: "post", conversation: "cnv-1", body: "B, please.", clientId: "answer-1", readThrough: 2 },
 		]);
 		expect(input().value).toBe("");
 		expect(note().hidden).toBe(true);
@@ -447,9 +336,7 @@ describe("talkView", () => {
 		command.mockRejectedValue(new Error("no route"));
 		await write("B, please.");
 		expect(input().value).toBe("B, please.");
-		expect(note().textContent).toBe(
-			t("talk.refused.unreachable", { computer: "Laptop" }),
-		);
+		expect(note().textContent).toBe(t("talk.refused.unreachable", { computer: "Laptop" }));
 		expect(sent("post")).toHaveLength(1);
 
 		// With the messages said to be old, the computer is named once.
@@ -465,9 +352,7 @@ describe("talkView", () => {
 		await settle();
 		command.mockResolvedValue({ failed: "unavailable" });
 		await write("B, please.");
-		expect(note().textContent).toBe(
-			t("talk.refused.unconfirmed", { computer: "Laptop" }),
-		);
+		expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
 		await write("B, please.");
 		query.mockRejectedValueOnce(new Error("no route"));
 		await write("A, then.");
@@ -475,9 +360,7 @@ describe("talkView", () => {
 		expect(sent("post")).toHaveLength(2);
 		expect(input().value).toBe("A, then.");
 		await write("A, then.");
-		const [first, again, other] = sent("post").map(
-			(each) => "clientId" in each && each.clientId,
-		);
+		const [first, again, other] = sent("post").map((each) => "clientId" in each && each.clientId);
 		expect(again).toBe(first);
 		expect(other).not.toBe(first);
 	});
@@ -486,12 +369,7 @@ describe("talkView", () => {
 		open();
 		await settle();
 		command.mockResolvedValue({ failed: "unavailable" });
-		query.mockResolvedValue(
-			page([
-				message(2, "A or B?"),
-				mine(3, "B, please.", { clientId: "answer-1" }),
-			]),
-		);
+		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
 		await write("B, please.");
 		expect(input().value).toBe("");
 		expect(note().hidden).toBe(true);
@@ -504,17 +382,9 @@ describe("talkView", () => {
 		command.mockResolvedValueOnce({ failed: "unavailable" });
 		query.mockRejectedValueOnce(new Error("no route"));
 		await write("B, please.");
-		query.mockResolvedValue(
-			page([
-				message(2, "A or B?"),
-				mine(3, "B, please.", { clientId: "answer-1" }),
-			]),
-		);
+		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
 		await write("B, please.\nAnd a test.");
-		expect(sent("post").map((each) => "body" in each && each.body)).toEqual([
-			"B, please.",
-			"And a test.",
-		]);
+		expect(sent("post").map((each) => "body" in each && each.body)).toEqual(["B, please.", "And a test."]);
 	});
 
 	it("sends what was in the field at the press, and not what is typed while it checks", async () => {
@@ -524,24 +394,14 @@ describe("talkView", () => {
 		query.mockRejectedValueOnce(new Error("no route"));
 		await write("B, please.");
 		let read: (outcome: PersonalOutcome) => void = () => {};
-		query.mockImplementationOnce(
-			() => new Promise((resolve) => (read = resolve)),
-		);
+		query.mockImplementationOnce(() => new Promise((resolve) => (read = resolve)));
 		await write("A, then.");
-		expect(
-			host.querySelector(".chat__outgoing .chat__bubble")?.textContent,
-		).toBe("A, then.");
-		expect(left).toMatchObject({
-			text: "A, then.",
-			answer: { clientId: "answer-1" },
-		});
+		expect(host.querySelector(".chat__outgoing .chat__bubble")?.textContent).toBe("A, then.");
+		expect(left).toMatchObject({ text: "A, then.", answer: { clientId: "answer-1" } });
 		input().value = "And al";
 		read(page([message(2, "A or B?")]));
 		await settle();
-		expect(sent("post").map((each) => "body" in each && each.body)).toEqual([
-			"B, please.",
-			"A, then.",
-		]);
+		expect(sent("post").map((each) => "body" in each && each.body)).toEqual(["B, please.", "A, then."]);
 		expect(input().value).toBe("And al");
 	});
 
@@ -559,12 +419,7 @@ describe("talkView", () => {
 		command.mockResolvedValueOnce({ failed: "unavailable" });
 		query.mockRejectedValueOnce(new Error("no route"));
 		await write("B, please.");
-		query.mockResolvedValue(
-			page([
-				message(2, "A or B?"),
-				mine(3, "B, please.", { clientId: "answer-1" }),
-			]),
-		);
+		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
 		await write("B, but only on main.");
 		expect(sent("post")).toHaveLength(1);
 		expect(input().value).toBe("B, but only on main.");
@@ -579,18 +434,10 @@ describe("talkView", () => {
 		await settle();
 		query.mockRejectedValue(new Error("no route"));
 		await write("B, please.");
-		const waiting = () =>
-			[...host.querySelectorAll(".chat__outgoing .chat__bubble")].map(
-				(each) => each.textContent,
-			);
+		const waiting = () => [...host.querySelectorAll(".chat__outgoing .chat__bubble")].map((each) => each.textContent);
 		expect(waiting()).toEqual(["B, please."]);
 		expect(input().value).toBe("");
-		query.mockResolvedValue(
-			page([
-				message(2, "A or B?"),
-				mine(3, "B, please.", { clientId: "answer-1" }),
-			]),
-		);
+		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
 		view?.told();
 		await settle();
 		expect(waiting()).toEqual([]);
@@ -602,9 +449,7 @@ describe("talkView", () => {
 		await settle();
 		let answer: (outcome: PersonalOutcome) => void = () => {};
 		command.mockImplementation((each) =>
-			each.do === "post"
-				? new Promise((resolve) => (answer = resolve))
-				: Promise.resolve(DONE),
+			each.do === "post" ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(DONE),
 		);
 		await write("B, please.");
 		input().value = "And a test.";
@@ -617,13 +462,9 @@ describe("talkView", () => {
 		open();
 		await settle();
 		expect(input().value).toBe("B, please.\nAnd a test.");
-		expect(note().textContent).toBe(
-			t("talk.refused.unconfirmed", { computer: "Laptop" }),
-		);
+		expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
 		await write("B, please.");
-		expect(
-			sent("post").map((each) => "clientId" in each && each.clientId),
-		).toEqual(["answer-1", "answer-1"]);
+		expect(sent("post").map((each) => "clientId" in each && each.clientId)).toEqual(["answer-1", "answer-1"]);
 		expect(left).toBeUndefined();
 	});
 
@@ -631,9 +472,7 @@ describe("talkView", () => {
 		open();
 		await settle();
 		let answer: (outcome: PersonalOutcome) => void = () => {};
-		command.mockImplementation(
-			() => new Promise((resolve) => (answer = resolve)),
-		);
+		command.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
 		query.mockResolvedValue(page([]));
 		await write("B, please.");
 		input().value = "And a test.";
@@ -647,36 +486,18 @@ describe("talkView", () => {
 		const attach = async (...names: string[]) => {
 			const picker = host.querySelector<HTMLInputElement>("input[type=file]")!;
 			const files = names.map((name) => new File([`what ${name} says`], name));
-			Object.defineProperty(picker, "files", {
-				configurable: true,
-				value: files,
-			});
+			Object.defineProperty(picker, "files", { configurable: true, value: files });
 			picker.dispatchEvent(new Event("change"));
-			await vi.waitFor(() =>
-				expect(attached()).toEqual(expect.arrayContaining(names)),
-			);
+			await vi.waitFor(() => expect(attached()).toEqual(expect.arrayContaining(names)));
 		};
-		const attached = () =>
-			[...host.querySelectorAll(".chat__picture-name")].map(
-				(each) => each.textContent,
-			);
+		const attached = () => [...host.querySelectorAll(".chat__picture-name")].map((each) => each.textContent);
 		const press = () => host.querySelector<HTMLButtonElement>(".chat__send")!;
-		const posts = () =>
-			sent("post").map((each) =>
-				"attachments" in each ? each.attachments : undefined,
-			);
+		const posts = () => sent("post").map((each) => ("attachments" in each ? each.attachments : undefined));
 		/** The computer takes each file, and names it by what it was sent as. */
 		const takes = async (asked: PersonalCommand): Promise<PersonalOutcome> => {
-			if (asked.do === "upload_begin")
-				return { result: { upload: asked.name } };
-			if (asked.do === "upload_part")
-				return { result: { received: asked.offset + atob(asked.data).length } };
-			if (asked.do === "upload_end")
-				return {
-					result: {
-						reply: { reply: "uploaded", attachment: `att-${asked.upload}` },
-					},
-				};
+			if (asked.do === "upload_begin") return { result: { upload: asked.name } };
+			if (asked.do === "upload_part") return { result: { received: asked.offset + atob(asked.data).length } };
+			if (asked.do === "upload_end") return { result: { reply: { reply: "uploaded", attachment: `att-${asked.upload}` } } };
 			return DONE;
 		};
 
@@ -693,28 +514,20 @@ describe("talkView", () => {
 			expect(press().disabled).toBe(false);
 			let go: () => void = () => {};
 			command.mockImplementation(async (asked) => {
-				if (asked.do === "upload_begin" && asked.name === "notes.md")
-					await new Promise<void>((resolve) => (go = resolve));
+				if (asked.do === "upload_begin" && asked.name === "notes.md") await new Promise<void>((resolve) => (go = resolve));
 				return takes(asked);
 			});
 			press().click();
 			const outgoing = () => host.querySelector(".chat__outgoing")!;
-			await vi.waitFor(() =>
-				expect(outgoing().textContent).toContain(
-					t("talk.sending", { percent: 50 }),
-				),
-			);
-			expect(
-				[...outgoing().querySelectorAll(".chat__file-name")].map(
-					(each) => each.textContent,
-				),
-			).toEqual(["plan.pdf", "notes.md"]);
+			await vi.waitFor(() => expect(outgoing().textContent).toContain(t("talk.sending", { percent: 50 })));
+			expect([...outgoing().querySelectorAll(".chat__file-name")].map((each) => each.textContent)).toEqual([
+				"plan.pdf",
+				"notes.md",
+			]);
 			expect(attached()).toEqual([]);
 			expect(sent("post")).toEqual([]);
 			go();
-			await vi.waitFor(() =>
-				expect(posts()).toEqual([["att-plan.pdf", "att-notes.md"]]),
-			);
+			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf", "att-notes.md"]]));
 			expect(sent("post")[0]).toMatchObject({ body: "", clientId: "answer-1" });
 			await vi.waitFor(() => expect(left).toBeUndefined());
 		});
@@ -725,11 +538,7 @@ describe("talkView", () => {
 			await attach("plan.pdf");
 			command.mockResolvedValue({ failed: "invalid_request" });
 			await write("Here is the plan.");
-			await vi.waitFor(() =>
-				expect(note().textContent).toBe(
-					t("talk.refused.update", { computer: "Laptop" }),
-				),
-			);
+			await vi.waitFor(() => expect(note().textContent).toBe(t("talk.refused.update", { computer: "Laptop" })));
 			expect(input().value).toBe("Here is the plan.");
 			expect(attached()).toEqual(["plan.pdf"]);
 			expect(sent("post")).toEqual([]);
@@ -744,14 +553,9 @@ describe("talkView", () => {
 			open();
 			await settle();
 			await attach("plan.pdf");
-			command.mockImplementation((asked) =>
-				asked.do === "upload_part" ? new Promise(() => {}) : takes(asked),
-			);
+			command.mockImplementation((asked) => (asked.do === "upload_part" ? new Promise(() => {}) : takes(asked)));
 			await write("Here is the plan.");
-			const cancel = () =>
-				host.querySelector<HTMLButtonElement>(
-					".chat__outgoing .chat__meta-link",
-				);
+			const cancel = () => host.querySelector<HTMLButtonElement>(".chat__outgoing .chat__meta-link");
 			await vi.waitFor(() => expect(sent("upload_part")).toHaveLength(1));
 			expect(cancel()?.textContent).toBe(t("chat.queue.cancel"));
 			cancel()!.click();
@@ -766,35 +570,21 @@ describe("talkView", () => {
 			open();
 			await settle();
 			await attach("plan.pdf");
-			const lost = (asked: PersonalCommand) =>
-				asked.do === "post"
-					? Promise.resolve({ failed: "unavailable" } as const)
-					: takes(asked);
+			const lost = (asked: PersonalCommand) => (asked.do === "post" ? Promise.resolve({ failed: "unavailable" } as const) : takes(asked));
 			command.mockImplementation(lost);
 			await write("Here.");
-			await vi.waitFor(() =>
-				expect(note().textContent).toBe(
-					t("talk.refused.unconfirmed", { computer: "Laptop" }),
-				),
-			);
+			await vi.waitFor(() => expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" })));
 			expect(attached()).toEqual(["plan.pdf"]);
 			press().click();
 			await vi.waitFor(() => expect(posts()).toHaveLength(2));
 			await vi.waitFor(() => expect(attached()).toEqual(["plan.pdf"]));
-			const names = sent("post").map(
-				(each) => "clientId" in each && each.clientId,
-			);
+			const names = sent("post").map((each) => "clientId" in each && each.clientId);
 			expect(names).toEqual(["answer-1", "answer-1"]);
 			expect(posts()[1]).toEqual(["att-plan.pdf"]);
 			expect(sent("upload_begin")).toHaveLength(1);
 
 			await attach("more.md");
-			query.mockResolvedValue(
-				page([
-					message(2, "A or B?"),
-					mine(3, "Here.", { clientId: "answer-1" }),
-				]),
-			);
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-1" })]));
 			view?.told();
 			await vi.waitFor(() => expect(attached()).toEqual(["more.md"]));
 			expect(input().value).toBe("");
@@ -805,16 +595,10 @@ describe("talkView", () => {
 			open();
 			await settle();
 			await attach("plan.pdf");
-			command.mockImplementation((asked) =>
-				asked.do === "post"
-					? Promise.reject(new Error("no route"))
-					: takes(asked),
-			);
+			command.mockImplementation((asked) => (asked.do === "post" ? Promise.reject(new Error("no route")) : takes(asked)));
 			await write("Here.");
 			await vi.waitFor(() => expect(attached()).toEqual(["plan.pdf"]));
-			expect(note().textContent).toBe(
-				t("talk.refused.unreachable", { computer: "Laptop" }),
-			);
+			expect(note().textContent).toBe(t("talk.refused.unreachable", { computer: "Laptop" }));
 			// Nor once it was made shorter. One the computer let go of goes again.
 			const refused = (refusal: object) => async (asked: PersonalCommand) =>
 				asked.do === "post" ? { result: { refused: refusal } } : takes(asked);
@@ -824,9 +608,7 @@ describe("talkView", () => {
 			] as const) {
 				command.mockImplementation(refused(refusal));
 				press().click();
-				await vi.waitFor(() =>
-					expect(note().textContent).toBe(t(why, { computer: "Laptop" })),
-				);
+				await vi.waitFor(() => expect(note().textContent).toBe(t(why, { computer: "Laptop" })));
 				expect(attached()).toEqual(["plan.pdf"]);
 			}
 			expect(sent("upload_begin")).toHaveLength(1);
@@ -838,11 +620,7 @@ describe("talkView", () => {
 		});
 
 		it("says that they are gone once the app has ended, until they are attached again", async () => {
-			left = {
-				text: "Here.",
-				answer: { text: "Here.", clientId: "answer-0", files: ["c-1"] },
-				filesLost: ["c-1"],
-			};
+			left = { text: "Here.", answer: { text: "Here.", clientId: "answer-0", files: ["c-1"] }, filesLost: ["c-1"] };
 			open();
 			await settle();
 			expect(input().value).toBe("Here.");
@@ -852,20 +630,13 @@ describe("talkView", () => {
 			host.replaceChildren();
 			open();
 			await attach("plan.pdf");
-			expect(note().textContent).toBe(
-				t("talk.refused.unconfirmed", { computer: "Laptop" }),
-			);
+			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
 			expect(left?.filesLost).toBeUndefined();
 		});
 
 		it("says so no longer of files that had arrived, and still of the others", async () => {
 			const answer = { text: "Here.", clientId: "answer-0", files: ["c-1"] };
-			query.mockResolvedValue(
-				page([
-					message(2, "A or B?"),
-					mine(3, "Here.", { clientId: "answer-0" }),
-				]),
-			);
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-0" })]));
 			left = { text: "Here.\nAnd these.", answer, filesLost: ["c-1", "c-2"] };
 			open();
 			await settle();
@@ -883,25 +654,14 @@ describe("talkView", () => {
 		});
 
 		it("doesn't send files attached again when the answer with them had arrived", async () => {
-			left = {
-				text: "Here.",
-				answer: { text: "Here.", clientId: "answer-0", files: ["c-1"] },
-				filesLost: ["c-1"],
-			};
+			left = { text: "Here.", answer: { text: "Here.", clientId: "answer-0", files: ["c-1"] }, filesLost: ["c-1"] };
 			query.mockRejectedValue(new Error("no route"));
 			open();
 			await settle();
 			await attach("plan.pdf");
-			query.mockResolvedValue(
-				page([
-					message(2, "A or B?"),
-					mine(3, "Here.", { clientId: "answer-0" }),
-				]),
-			);
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-0" })]));
 			press().click();
-			await vi.waitFor(() =>
-				expect(note().textContent).toBe(t("talk.refused.arrived")),
-			);
+			await vi.waitFor(() => expect(note().textContent).toBe(t("talk.refused.arrived")));
 			expect(input().value).toBe("");
 			expect(attached()).toEqual(["plan.pdf"]);
 			expect(sent("upload_begin")).toEqual([]);
@@ -914,26 +674,15 @@ describe("talkView", () => {
 			open();
 			await settle();
 			await attach("plan.pdf");
-			command.mockImplementation((asked) =>
-				asked.do === "post"
-					? Promise.resolve({ failed: "unavailable" })
-					: takes(asked),
-			);
+			command.mockImplementation((asked) => (asked.do === "post" ? Promise.resolve({ failed: "unavailable" }) : takes(asked)));
 			query.mockRejectedValue(new Error("no route"));
 			await write("Here.");
 			await vi.waitFor(() => expect(attached()).toEqual(["plan.pdf"]));
 			await attach("more.md");
 			command.mockImplementation(takes);
-			query.mockResolvedValue(
-				page([
-					message(2, "A or B?"),
-					mine(3, "Here.", { clientId: "answer-1" }),
-				]),
-			);
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-1" })]));
 			press().click();
-			await vi.waitFor(() =>
-				expect(posts()).toEqual([["att-plan.pdf"], ["att-more.md"]]),
-			);
+			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf"], ["att-more.md"]]));
 			expect(sent("post")[1]).toMatchObject({ body: "", clientId: "answer-2" });
 		});
 
@@ -941,9 +690,7 @@ describe("talkView", () => {
 			open({ draft: { read: () => left, write: (draft) => (left = draft) } });
 			await settle();
 			await attach("plan.pdf");
-			command.mockImplementation((asked) =>
-				asked.do === "upload_part" ? new Promise(() => {}) : takes(asked),
-			);
+			command.mockImplementation((asked) => (asked.do === "upload_part" ? new Promise(() => {}) : takes(asked)));
 			await write("Here.");
 			await vi.waitFor(() => expect(sent("upload_part")).toHaveLength(1));
 			view?.dispose();
@@ -959,14 +706,9 @@ describe("talkView", () => {
 			open();
 			await settle();
 			const picker = host.querySelector<HTMLInputElement>("input[type=file]")!;
-			Object.defineProperty(picker, "files", {
-				configurable: true,
-				value: [new File([], "empty.txt")],
-			});
+			Object.defineProperty(picker, "files", { configurable: true, value: [new File([], "empty.txt")] });
 			picker.dispatchEvent(new Event("change"));
-			await vi.waitFor(() =>
-				expect(note().textContent).toBe(t("chat.files.problem.empty")),
-			);
+			await vi.waitFor(() => expect(note().textContent).toBe(t("chat.files.problem.empty")));
 			expect(note().hidden).toBe(false);
 		});
 	});
@@ -976,10 +718,7 @@ describe("talkView", () => {
 		open({
 			kept: {
 				readAtMs: AT,
-				answer: {
-					answer: "messages",
-					with: { messages: [message(2, "A or B?")], more: false },
-				},
+				answer: { answer: "messages", with: { messages: [message(2, "A or B?")], more: false } },
 			},
 		});
 		expect(words()).toEqual(["A or B?"]);
@@ -989,9 +728,7 @@ describe("talkView", () => {
 		expect(hint.textContent).toContain("Laptop");
 		expect(sent("mark_read")).toEqual([]);
 
-		query.mockResolvedValue(
-			page([message(2, "A or B?"), message(3, "I took B.")]),
-		);
+		query.mockResolvedValue(page([message(2, "A or B?"), message(3, "I took B.")]));
 		view?.told();
 		await settle();
 		expect(words()).toEqual(["A or B?", "I took B."]);
@@ -1006,12 +743,7 @@ describe("talkView", () => {
 		const older = host.querySelector<HTMLButtonElement>(".agent-chat__older")!;
 		older.click();
 		await settle();
-		expect(query).toHaveBeenLastCalledWith({
-			read: "timeline",
-			conversation: "cnv-1",
-			range: { before: 2 },
-			limit: 50,
-		});
+		expect(query).toHaveBeenLastCalledWith({ read: "timeline", conversation: "cnv-1", range: { before: 2 }, limit: 50 });
 		expect(words()).toEqual(["Fix it.", "A or B?"]);
 		expect(older.hidden).toBe(true);
 	});
@@ -1032,15 +764,11 @@ describe("talkView", () => {
 		older(page([mine(1, "Fix it.")]));
 		await settle();
 		expect(words()).toEqual(["Much later."]);
-		expect(
-			host.querySelector<HTMLButtonElement>(".agent-chat__older")!.hidden,
-		).toBe(false);
+		expect(host.querySelector<HTMLButtonElement>(".agent-chat__older")!.hidden).toBe(false);
 	});
 
 	it("shows a reply to one message in line, as it marks it read", async () => {
-		query.mockResolvedValue(
-			page([mine(1, "Fix it."), message(2, "Done.", { threadRoot: 1 })]),
-		);
+		query.mockResolvedValue(page([mine(1, "Fix it."), message(2, "Done.", { threadRoot: 1 })]));
 		open();
 		await settle();
 		expect(words()).toEqual(["Fix it.", "Done."]);
@@ -1051,18 +779,10 @@ describe("talkView", () => {
 		query.mockRejectedValue(new Error("no route"));
 		open({
 			row: { ...row, with: [{ ...row.with[0], here: false }] },
-			kept: {
-				readAtMs: AT,
-				answer: {
-					answer: "messages",
-					with: { messages: [message(2, "Bye.")], more: false },
-				},
-			},
+			kept: { readAtMs: AT, answer: { answer: "messages", with: { messages: [message(2, "Bye.")], more: false } } },
 		});
 		await settle();
-		const lines = [...host.querySelectorAll(".chat__closed p")].map(
-			(each) => each.textContent,
-		);
+		const lines = [...host.querySelectorAll(".chat__closed p")].map((each) => each.textContent);
 		expect(lines).toHaveLength(2);
 		expect(lines[0]).toBe(t("talk.gone", { agent: "login-fix" }));
 		expect(lines[1]).toContain("Laptop");
@@ -1070,27 +790,12 @@ describe("talkView", () => {
 
 	it("names the files of a message, and takes no answer for an agent that is gone", async () => {
 		query.mockResolvedValue(
-			page([
-				message(2, "Here.", {
-					attachments: [
-						{
-							id: "att-1",
-							name: "report.pdf",
-							mediaType: "application/pdf",
-							bytes: 9,
-						},
-					],
-				}),
-			]),
+			page([message(2, "Here.", { attachments: [{ id: "att-1", name: "report.pdf", mediaType: "application/pdf", bytes: 9 }] })]),
 		);
 		open({ row: { ...row, with: [{ ...row.with[0], here: false }] } });
 		await settle();
-		expect(host.querySelector(".chat__file-name")?.textContent).toBe(
-			"report.pdf",
-		);
+		expect(host.querySelector(".chat__file-name")?.textContent).toBe("report.pdf");
 		expect(host.querySelector("textarea")).toBeNull();
-		expect(host.querySelector(".chat__closed")?.textContent).toBe(
-			t("talk.gone", { agent: "login-fix" }),
-		);
+		expect(host.querySelector(".chat__closed")?.textContent).toBe(t("talk.gone", { agent: "login-fix" }));
 	});
 });
