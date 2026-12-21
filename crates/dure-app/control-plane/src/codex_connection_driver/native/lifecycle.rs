@@ -70,9 +70,9 @@ enum Turn {
 enum Ending {
     /// An ended turn and no more.
     Plain,
-    /// The account's login is missing or expired, so Codex is signed out
-    /// mid-conversation. The Host holds prompts at the sign-in gate, as it
-    /// does when Codex starts signed out.
+    /// The account's login is missing or expired, so Codex is signed out,
+    /// mid-conversation or at its start. The Host holds prompts at the
+    /// sign-in gate.
     SignedOut,
     /// The turn stopped at the account's limit, so a move to another account
     /// goes at once instead of waiting for the person (#3246).
@@ -417,8 +417,15 @@ impl Lifecycle {
             report.turn_completed = false;
             report.turn_completion_id = None;
             report.working_ttl_ms = Some(86_400_000);
-            // A first-run gate is reported only while the provider waits.
-            report.startup_gate = None;
+            // A gate, a turn's failure and their attention are reported only
+            // while the provider waits; the Host refuses them beside work. The
+            // kept report repeats them once the work settles.
+            if report.startup_gate.take().is_some()
+                || report.attention == AgentRuntimeAttention::Error
+            {
+                report.attention = AgentRuntimeAttention::None;
+            }
+            report.turn_failure = None;
         }
         report
     }
@@ -680,10 +687,8 @@ impl Lifecycle {
             && message
                 .get("result")
                 .is_some_and(dure_provider_adapter::codex_account_signed_out);
-        signed_out.then(|| AgentStateReport {
-            attention: AgentRuntimeAttention::InputRequired,
-            startup_gate: Some(AgentStartupGate::Login),
-            ..self.report(fence, AgentRuntimeActivity::Waiting, None, false)
+        signed_out.then(|| {
+            Ending::SignedOut.report(self.report(fence, AgentRuntimeActivity::Waiting, None, false))
         })
     }
 

@@ -769,9 +769,19 @@ fn goal(status: &str) -> Value {
     json!({"method": "thread/goal/updated", "params": {"threadId": "thread-main", "goal": {"threadId": "thread-main", "status": status}}})
 }
 
+/// A goal's turn that fails at the account's limit names the limit, so the
+/// goal moves to another account at once; one the person interrupted ends
+/// plain, whatever error it carries. Neither completes the goal.
 #[test]
 fn failed_and_interrupted_turns_settle_an_active_goal_without_completing_it() {
-    for status in ["failed", "interrupted"] {
+    for (status, attention, failure) in [
+        (
+            "failed",
+            AgentRuntimeAttention::Error,
+            Some(AgentTurnFailure::UsageLimit),
+        ),
+        ("interrupted", AgentRuntimeAttention::None, None),
+    ] {
         let mut projection = selected();
         projection.provider(1, &goal("active"), &fence()).unwrap();
         let working = projection
@@ -784,12 +794,76 @@ fn failed_and_interrupted_turns_settle_an_active_goal_without_completing_it() {
             .unwrap();
         assert_eq!(working.activity, AgentRuntimeActivity::Working);
         let mut ended = event("turn/completed", "turn-one", status);
-        ended["params"]["turn"]["error"] = json!({"codexErrorInfo": "serverOverloaded"});
+        ended["params"]["turn"]["error"] = json!({"codexErrorInfo": "usageLimitExceeded"});
         let idle = projection.provider(1, &ended, &fence()).unwrap().unwrap();
-        assert_eq!(idle.activity, AgentRuntimeActivity::Waiting);
-        assert_eq!(idle.attention, AgentRuntimeAttention::None);
-        assert!(!idle.turn_completed);
-        assert_eq!(idle.turn_completion_id, None);
+        assert_eq!(idle.activity, AgentRuntimeActivity::Waiting, "{status}");
+        assert_eq!(idle.attention, attention, "{status}");
+        assert_eq!(idle.turn_failure, failure, "{status}");
+        assert!(!idle.turn_completed, "{status}");
+        assert_eq!(idle.turn_completion_id, None, "{status}");
+    }
+}
+
+/// While a child agent still works, the parent's failed turn reports work
+/// alone: the Host refuses a gate or a failure beside it. Once the child
+/// settles, the kept report says what ended the turn.
+#[test]
+fn a_working_child_holds_back_the_parents_sign_out_or_limit_until_it_settles() {
+    let login = Some(AgentStartupGate::Login);
+    let usage = Some(AgentTurnFailure::UsageLimit);
+    for (info, attention, gate, failure) in [
+        (
+            "unauthorized",
+            AgentRuntimeAttention::InputRequired,
+            login,
+            None,
+        ),
+        (
+            "usageLimitExceeded",
+            AgentRuntimeAttention::Error,
+            None,
+            usage,
+        ),
+    ] {
+        let mut projection = selected();
+        projection
+            .provider(
+                1,
+                &event("turn/started", "parent-turn", "inProgress"),
+                &fence(),
+            )
+            .unwrap();
+        projection
+            .provider(
+                1,
+                &json!({"method": "thread/started", "params": {"thread": {
+                    "id": "child", "parentThreadId": "thread-main", "status": {"type": "active"}
+                }}}),
+                &fence(),
+            )
+            .unwrap();
+        let mut failed = event("turn/completed", "parent-turn", "failed");
+        failed["params"]["turn"]["error"] = json!({"message": "m", "codexErrorInfo": info});
+        let held = projection.provider(1, &failed, &fence()).unwrap().unwrap();
+        assert_eq!(held.activity, AgentRuntimeActivity::Working, "{info}");
+        assert_eq!(held.attention, AgentRuntimeAttention::None, "{info}");
+        assert_eq!(held.startup_gate, None, "{info}");
+        assert_eq!(held.turn_failure, None, "{info}");
+        let settled = projection
+            .provider(
+                1,
+                &json!({"method": "thread/status/changed", "params": {
+                    "threadId": "child", "status": {"type": "idle"}
+                }}),
+                &fence(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled.activity, AgentRuntimeActivity::Waiting, "{info}");
+        assert!(!settled.turn_completed, "{info}");
+        assert_eq!(settled.attention, attention, "{info}");
+        assert_eq!(settled.startup_gate, gate, "{info}");
+        assert_eq!(settled.turn_failure, failure, "{info}");
     }
 }
 
