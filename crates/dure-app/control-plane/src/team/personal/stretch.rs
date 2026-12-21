@@ -1,7 +1,7 @@
 //! A stretch ends only when an answer covers every preceding person message.
 //! Partial answers keep its first sequence, including after a restart.
 
-use dure_team::conversation::{Message, Range};
+use dure_team::conversation::{Message, Range, dm_parties};
 use dure_team::host::Among;
 use dure_team::id::{AgentRef, HomeId, PrincipalId};
 
@@ -21,7 +21,7 @@ impl Opened {
         let person = self.person.clone();
         self.look(move |facts| {
             let principal = facts.agent_principal(&home, &agent)?;
-            let conversation = facts.dm_between(&[person.clone(), principal.clone()])?;
+            let conversation = facts.dm_between(&dm_parties(&person, &principal))?;
             let page = facts.messages(&conversation, Among::All, Range::Latest, 200);
             stretch(page, &person, &principal)
         })
