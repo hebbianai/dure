@@ -63,14 +63,14 @@ describe("dure secret run takes the value out of what the command prints (#2843)
 
 /** `dure secret run` with this host's backend: `answer` is the backend's
  * to each request, and `run` stands in for the command unless it is given
- * as null, when the command really runs. */
+ * as null, when the command really runs, in this test's own folder. */
 function secretRun({ answer, capabilities = ["team.personal_secret.v1"], run } = {}) {
   const requests = [];
   const runs = [];
   const output = { stdout: "", stderr: "" };
   const call = (args, environment = { DURE_AGENT_ID: "agent-1" }) => runSecretCommand(args, {
     environment,
-    cwd: "/work/site",
+    cwd: run === null ? process.cwd() : "/work/site",
     loadBackend: async () => ({ profile: { id: "local", expected: { capabilities } }, transportOptions: {} }),
     requestBackend: async (_profile, request) => {
       requests.push(request);
