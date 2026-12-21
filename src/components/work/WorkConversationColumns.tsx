@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { WorkConversationSource, WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { useSelectedColumnInView } from "@/components/work/useSelectedColumnInView";
 import { useWorkConversations, type WorkRow } from "@/components/work/useWorkConversations";
+import { WorkColumnClose } from "@/components/work/workColumnClose";
 import { cn } from "@/lib/utils";
 import { withShown } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -70,17 +71,18 @@ export function WorkConversationColumns() {
 								onPointerDownCapture={alone ? undefined : () => select(row.key)}
 								onFocusCapture={alone ? undefined : () => select(row.key)}
 							>
-								<WorkDirectConversation
-									row={row}
-									onClose={
+								<WorkColumnClose.Provider
+									value={
 										alone
-											? undefined
+											? null
 											: () => {
 													closed.current = true;
 													close(row.key);
 												}
 									}
-								/>
+								>
+									<WorkDirectConversation row={row} />
+								</WorkColumnClose.Provider>
 							</div>
 						) : null,
 					)}
