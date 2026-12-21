@@ -2,16 +2,20 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 
-export const START_CAPABILITY = "agent_spawn.start.v1";
-
-export function startUnsupported(profile) {
-  return profile.expected?.capabilities?.includes(START_CAPABILITY) ? null : {
+export function startSupport(profile, worktree) {
+  const required = worktree.kind === "cloud"
+    ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
+    : ["agent_spawn.start.v1"];
+  if (required.every((capability) => profile.expected?.capabilities?.includes(capability))) return { required };
+  return { unsupported: {
     code: "agent_spawn_start_unsupported",
     details: {
-      message: "Update the backend to start a new agent from this note.",
+      message: worktree.kind === "cloud"
+        ? "Update the backend to start a Cloud agent."
+        : "Update the backend to start a new agent from this note.",
       disposition: "terminal", profileId: profile.id,
     },
-  };
+  } };
 }
 
 export function startRequest(request, { prompt, implicitProject, agentNameSupplied, prepareOnly }) {

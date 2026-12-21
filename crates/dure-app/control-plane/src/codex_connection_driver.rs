@@ -384,7 +384,7 @@ async fn handle_thread_attach(
             )
             .await;
         }
-        let refresh = attached.refresh_params();
+        let (refresh, paged) = attached.refresh_params(&intent);
         let base_result = attached.result.clone();
         let request = message
             .as_object_mut()
@@ -394,7 +394,7 @@ async fn handle_thread_attach(
         state.route_client_request(
             connection_id,
             &mut message,
-            ClientRequestKind::ThreadRefresh { base_result },
+            ClientRequestKind::ThreadRefresh { base_result, paged },
         )?;
         send_upstream(upstream, &message).await?;
         return Ok(true);
