@@ -22,7 +22,28 @@ import { useStore } from "@/store";
 import { managedBindingFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { openSelect } from "@/test/select";
-import type { Agent, Project } from "@/types";
+import type { Agent, AgentRuntimeBindingV1, Project } from "@/types";
+
+type ManagedSshBinding = Extract<
+	AgentRuntimeBindingV1,
+	{ runtime: "hmux_managed_v1"; source: "ssh" }
+>;
+
+function sshBindingFixture(
+	patch: Partial<ManagedSshBinding> = {},
+): ManagedSshBinding {
+	return {
+		schemaVersion: 1,
+		runtime: "hmux_managed_v1",
+		source: "ssh",
+		hostId: "ssh-dev",
+		sessionId: "sess-remote",
+		workspaceId: "ws-remote",
+		createIdempotencyKey: "create-remote-1",
+		commandBridgeNonce: "nonce-remote-1",
+		...patch,
+	};
+}
 
 const mocks = vi.hoisted(() => ({
 	revealAgent: vi.fn(),
@@ -547,8 +568,7 @@ describe("WorkSide right panel", () => {
 			id: "shared-id",
 			projectId: remoteProject.id,
 			sessionId: "sess-remote",
-			runtimeBinding: managedBindingFixture({
-				source: "ssh",
+			runtimeBinding: sshBindingFixture({
 				hostId: "ssh-dev",
 				backendProfileId: "ssh-dev",
 				sessionId: "sess-remote",
@@ -653,14 +673,11 @@ describe("WorkSide right panel", () => {
 		mocks.stopAndKeepAgent.mockClear();
 		const missingProfileRemote: Agent = {
 			...remoteShared,
-			runtimeBinding: {
-				schemaVersion: 1,
-				runtime: "hmux_managed_v1",
-				source: "ssh",
+			runtimeBinding: sshBindingFixture({
 				hostId: "ssh-dev",
 				sessionId: "sess-missing",
 				workspaceId: "ws-remote",
-			},
+			}),
 		};
 		useStore.setState({
 			projects: [project, remoteProject],
