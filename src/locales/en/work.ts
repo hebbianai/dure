@@ -48,4 +48,5 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversation.showWork": "Show its work",
 	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",
 	"work.conversation.reading": "Reading…",
+	"work.conversation.requestEnded": "The request ended without an answer: the agent's session ended or restarted.",
 };

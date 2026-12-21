@@ -47,4 +47,5 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "查看其工作",
 	"work.conversation.nothingYet": "这里还没有内容。此智能体发给你的消息会显示在这里。",
 	"work.conversation.reading": "正在读取…",
+	"work.conversation.requestEnded": "请求未得到回答就结束了：智能体的会话已结束或已重新启动。",
 };
