@@ -104,7 +104,7 @@ pub(crate) async fn pending_on(
     let has_more = rows.len() > 64;
     let notices = crate::child_result_notices::waiting_notices_on(connection, session).await?;
     let from_remote = crate::remote_message_notices::waiting_on(connection, session).await?;
-    let inputs = rows
+    let mut inputs = rows
         .into_iter()
         .take(64)
         .map(|row| {
@@ -135,6 +135,17 @@ pub(crate) async fn pending_on(
             })
         })
         .collect::<Result<Vec<_>, DomainStoreErrorV1>>()?;
+    for input in &mut inputs {
+        if input.notice.is_none()
+            && let Some(read) =
+                crate::child_result_refused::read_on(connection, session, &input.client_message_id)
+                    .await?
+            && let Some((notice, text)) = read.notice
+        {
+            input.notice = Some(notice);
+            input.preview = text.chars().take(PREVIEW_CHARS).collect();
+        }
+    }
     let next_after = has_more.then(|| inputs.last().expect("full queue page").sequence);
     Ok(AgentQueuedInputPageV1 {
         interaction_session_id: session.clone(),

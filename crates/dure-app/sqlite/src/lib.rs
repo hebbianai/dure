@@ -59,6 +59,7 @@ mod checkpoint_bindings;
 mod checkpoints;
 mod child_result_notices;
 mod child_result_policies;
+mod child_result_refused;
 mod client_link_consents;
 mod client_link_delivery;
 mod client_outbox;
@@ -127,6 +128,16 @@ impl SqliteDomainStore {
     /// creating or mutating the database.
     pub async fn preflight(path: impl AsRef<Path>) -> Result<(), DomainStoreErrorV1> {
         schema::preflight_database(path.as_ref()).await
+    }
+
+    /// Reports whether an existing store at `path` still has a committed
+    /// schema older than the current store schema version.
+    ///
+    /// Opens read-only with a short busy timeout so startup observers can tell
+    /// an active schema upgrade apart from a generic slow start without
+    /// creating or mutating the database.
+    pub async fn needs_schema_upgrade(path: impl AsRef<Path>) -> bool {
+        schema::database_needs_schema_upgrade(path.as_ref()).await
     }
 
     /// Opens or creates a domain database at `path`.

@@ -105,6 +105,34 @@ describe("the Work list in groups (#2651)", () => {
 		expect(heading("Release").className).toBe(heading("web").className);
 	});
 
+	it("puts the pinned rows first under their own heading, where the heading is their pin (#2651)", () => {
+		/** The row with its agent pinned at that place among the pinned ones. */
+		const pinnedAt = (row: WorkRow, at: number): WorkRow => (row.agent ? { ...row, agent: { ...row.agent, pinned: at } } : row);
+		const pinMarks = () =>
+			[...document.querySelectorAll(`[aria-label="${t("spaces.pane.pinned")}"]`)].map(
+				(mark) => mark.closest("li")?.textContent,
+			);
+		const waits = { ...pinnedAt(agent("waits", "web"), 2), waits: true };
+		// In the order they were pinned, whatever their projects.
+		listed.rows = [agent("a", "web"), pinnedAt(agent("b", "data"), 1), pinnedAt(agent("c", "web"), 0), waits];
+		const list = render(<WorkConversationList />);
+		expect(groups()).toEqual([
+			[t("spaces.pane.pinned"), "c", "b"],
+			["web", "a"],
+		]);
+		// One that waits stays on top, and says by its mark that it is pinned.
+		expect(pinMarks()).toEqual(["waits"]);
+		list.unmount();
+		// No pin, no such group.
+		listed.rows = [agent("a", "web"), agent("b", "data")];
+		render(<WorkConversationList />);
+		expect(groups()).toEqual([
+			["data", "b"],
+			["web", "a"],
+		]);
+		expect(pinMarks()).toEqual([]);
+	});
+
 	it("shows a long group's first rows until Show all", () => {
 		listed.rows = [
 			...Array.from({ length: RESTING_SHOWN + 2 }, (_, at) => agent(`w${at}`, "web")),
