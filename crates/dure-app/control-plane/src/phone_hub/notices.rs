@@ -11,7 +11,10 @@
 //!   day.
 //! - **The sender** is what the backend resolves from the caller's claim. Any
 //!   process of this user may claim any sender, so a sender grants nothing:
-//!   the hub's bound holds for all of them together.
+//!   the hub's bound holds for all of them together, but for an agent's
+//!   answer to the person (below). Its sender's budget and the person's
+//!   messages bound that, and any process of this user can write as the
+//!   person too.
 //! - **Nothing else of a notice touches the disk.** Its text lives in the
 //!   feed's queues and, for the phones, in the hub's [`NoticeStore`].
 //! - **It needs no hosted home.** A backend that hosts no hub, such as a
@@ -24,7 +27,9 @@
 //!   muted agent only hold back the alert, and the answer says which limit
 //!   held it and for how long. An answer to the person's own message alerts
 //!   whatever this computer's pace and day stand at, and spends neither
-//!   (#3151): they asked, and wait for it. It may be as long as a message,
+//!   (#3151): they asked, and wait for it. A server's answer relayed for the
+//!   phones is not marked so, and this computer charges it as any relay. It
+//!   may be as long as a message,
 //!   and what alerts and the feed carry is its beginning, with what looks
 //!   like a secret taken out. A command's notice is shown as before and not
 //!   kept.

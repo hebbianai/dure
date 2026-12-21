@@ -1698,8 +1698,9 @@ minute, and 100 a UTC day, for all its senders together; past that, an agent's
 message is still kept, without a notification, and its receipt's
 `computerLimit` names the limit (`pace` or `day`), its `most` and
 `againInMs` until notifications go again: do not send it again. Your first 3
-messages after the person wrote to you answer them, and this computer's limits
-do not hold back their notifications. A message from a muted agent, or while
+messages after the person wrote to you answer them, and the limits of the
+computer that runs you do not hold back their notifications; on a server, the
+phone part still counts against the person's computer's limits. A message from a muted agent, or while
 notifications are off, is kept without one too: do not retry or route around a
 mute. The command exits 0 when the message was kept
 or shown, and 1 when neither. `--json` prints the receipt: `status`

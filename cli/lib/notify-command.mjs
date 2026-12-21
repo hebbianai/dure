@@ -67,7 +67,9 @@ person in Dure until they read it, and they can answer there. It may be up to
 with notifications off, it is kept without a notification, and the receipt
 names the limit and when notifications go again. An agent's first 3 messages
 after the person wrote to it answer them: this computer's limits do not hold
-back their notifications. A message from anywhere else is shown and not kept.
+back their notifications (on a server, the phone part still counts against
+the person's computer's limits). A message from anywhere else is shown and not
+kept.
 
 The conversation shows an agent's message as Markdown, as Chat does:
 headings, lists, tables, **bold**, \`code\` and links. Put a command the person
