@@ -49,7 +49,21 @@ fn conflict(id: &AgentClientMessageIdV1, reason: &str) -> DomainStoreErrorV1 {
     }
 }
 
-async fn receipt_on(
+impl SqliteDomainStore {
+    /// The effect behind an input, including one taken from the queue.
+    /// The queue receipt alone proves admission, not provider acceptance.
+    pub async fn agent_input_effect(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+        message: &AgentClientMessageIdV1,
+    ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+        let mut connection = self.pool.acquire().await
+            .map_err(|error| map_sqlx("read_agent_input_effect", error))?;
+        turn_effect_on(&mut connection, session, message).await
+    }
+}
+
+pub(crate) async fn receipt_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
     message: &AgentClientMessageIdV1,
@@ -241,7 +255,7 @@ pub(crate) async fn ensure_not_queued_on(
     Ok(())
 }
 
-async fn record_state_on(
+pub(crate) async fn record_state_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     intent: &AgentStartTurnIntentV1,
@@ -299,6 +313,17 @@ async fn record_state_on(
 }
 
 impl AgentQueuedTurnStore for SqliteDomainStore {
+    fn prepare_queued_agent_steer<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+        dispatched_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>> {
+        Box::pin(crate::agent_queued_steer::prepare(
+            &self.pool, session, runtime, dispatched_at_ms,
+        ))
+    }
+
     fn inspect_agent_input<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,

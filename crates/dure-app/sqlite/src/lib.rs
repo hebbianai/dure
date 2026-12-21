@@ -40,6 +40,7 @@ mod agent_mutes;
 mod agent_names;
 mod agent_person_inputs;
 mod agent_queue;
+mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
 mod agent_recovery_pin;

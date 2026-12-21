@@ -114,6 +114,9 @@ pub(super) async fn serve(
             if let Decided::Done(Answer::Recent(page)) = &mut asked {
                 personal_direct::name_parties(state, &opened, page).await?;
             }
+            if let Decided::Done(Answer::Messages(page)) = &mut asked {
+                super::personal_delivery::annotate(state, &opened, page).await?;
+            }
             Ok(decided(
                 asked,
                 |answer| json!({ "schemaVersion": 1, "answer": answer }),
@@ -151,9 +154,20 @@ pub(super) async fn serve(
         WATCH => {
             let request: WatchRequest = parse(body)?;
             let (opened, home) = opened(state, given).await?;
-            let watched = opened
-                .watch(&home, request.cursor, request.limit, WATCH_WAIT)
-                .await;
+            let watched = tokio::select! {
+                watched = opened.watch(&home, request.cursor.clone(), request.limit, WATCH_WAIT) => watched,
+                changed = super::personal_delivery::changed(state) => {
+                    changed?;
+                    let mut asked = opened.ask(&home, Who::Person { present: BTreeSet::new() }, Query::Watch {
+                        cursor: request.cursor,
+                        limit: request.limit,
+                    }).await;
+                    if let Ok(Decided::Done(Answer::Watched(watched))) = &mut asked {
+                        watched.gap = true;
+                    }
+                    asked
+                }
+            };
             match watched {
                 Ok(watched) => Ok(decided(
                     watched,

@@ -570,6 +570,21 @@ where
         P: AgentProviderCommands + ?Sized,
         S: dure_app::AgentQueuedTurnStore,
     {
+        if provider.steers()
+            && let Some(prepared) = self
+                .store
+                .prepare_queued_agent_steer(
+                    &binding.interaction_session_id,
+                    &binding.runtime,
+                    now_ms()?,
+                )
+                .await?
+        {
+            return self
+                .execute_prepared_steer(provider, &prepared.intent.clone(), prepared)
+                .await
+                .map(Some);
+        }
         let Some(prepared) = self
             .store
             .prepare_queued_agent_turn(&binding.interaction_session_id, &binding.runtime, now_ms()?)
@@ -696,6 +711,18 @@ where
             return Err(AgentConversationErrorV1::Provider(steer_unsupported()));
         }
         let prepared = self.store.record_agent_steer_intent(intent, origin).await?;
+        self.execute_prepared_steer(provider, intent, prepared).await
+    }
+
+    async fn execute_prepared_steer<P>(
+        &self,
+        provider: &P,
+        intent: &AgentStartTurnIntentV1,
+        prepared: AgentTurnEffectReceiptV1,
+    ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
+    where
+        P: AgentProviderCommands + ?Sized,
+    {
         if prepared.newly_prepared {
             self.publish_after_commit(
                 intent.interaction_session_id.clone(),
@@ -733,6 +760,7 @@ where
                         updated_at_ms: now_ms()?,
                     })
                     .await?;
+                self.announce_queue_change(&intent.interaction_session_id).await;
                 Err(AgentConversationErrorV1::Provider(error))
             }
         }

@@ -196,6 +196,30 @@ impl Chat {
             .collect()
     }
 
+    async fn person(&self, id: &str) {
+        let answer = self.state.agent_conversations.dispatch_as(
+            DELIVER,
+            &self.body(id, TEXT),
+            crate::agent_conversation_api::ReadForm::V7,
+            Some(dure_app::AgentInputOriginV1::Person),
+        ).await.unwrap().unwrap();
+        assert_eq!(answer["delivery"], "queued", "{answer}");
+    }
+
+    async fn page(&self) -> dure_app::AgentTimelinePageV1 {
+        let read = self.state.store.read_agent_timeline(&AgentTimelineReadRequestV1 {
+            schema_version: 1,
+            interaction_session_id: self.conversation.binding.interaction_session_id.clone(),
+            direction: AgentTimelineReadDirectionV1::Tail,
+            cursor: None,
+            limit: 100,
+        }).await.unwrap();
+        let AgentTimelineReadV1::Page { page } = read else {
+            panic!("the conversation was reset")
+        };
+        *page
+    }
+
     /// The requests that wait for an answer.
     async fn waiting(&self) -> Vec<String> {
         let read = self
@@ -533,10 +557,10 @@ async fn an_input_the_last_backend_left_unconfirmed_is_not_sent_again() {
     }
 }
 
-/// Input waits outside the provider while a request is open, even when the
-/// provider can steer. Only the request's own answer may release the hold.
+/// Ordinary words steer while a request is open. They neither answer nor
+/// close it: only the request's own answer may do that.
 #[tokio::test]
-async fn input_waits_outside_the_provider_while_a_question_or_approval_is_open() {
+async fn input_steers_without_answering_or_closing_a_question_or_approval() {
     for kind in [
         AgentPendingRequestKindV1::Permission,
         AgentPendingRequestKindV1::Question,
@@ -546,11 +570,194 @@ async fn input_waits_outside_the_provider_while_a_question_or_approval_is_open()
         chat.conversation.commit(&chat.state, vec![ask]).await;
         for _ in 0..2 {
             let answer = chat.asked("m-1", "yes").await;
-            assert_eq!(answer["result"]["delivery"], "queued", "{answer}");
+            assert_eq!(answer["result"]["delivery"], "steered", "{answer}");
             assert_eq!(chat.waiting().await, ["request-1"]);
-            assert!(chat.provider.heard().is_empty());
-            assert_eq!(chat.queue().await, ["m-1"]);
+            assert_eq!(chat.provider.heard(), ["yes"]);
+            assert!(chat.queue().await.is_empty());
         }
+    }
+}
+
+#[tokio::test]
+async fn queued_person_input_joins_the_same_turn_once_when_it_can_be_taken() {
+    for kind in [AgentPendingRequestKindV1::Permission, AgentPendingRequestKindV1::Question] {
+        let mut chat = Chat::working().await;
+        let ask = chat.conversation.ask("request-1", kind);
+        chat.conversation.commit(&chat.state, vec![ask]).await;
+        chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+        chat.person("team-mention-held").await;
+        let before = chat.page().await.active_turn.unwrap();
+        assert!(chat.state.agent_conversations.start_queued_turn(&chat.conversation.binding).await.unwrap().is_none());
+        assert!(chat.provider.heard().is_empty());
+
+        let answer = chat.conversation.answer("request-1");
+        chat.conversation.commit(&chat.state, vec![answer]).await;
+        chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+        let receipt = chat.state.agent_conversations.start_queued_turn(&chat.conversation.binding).await.unwrap().unwrap();
+        assert_eq!(receipt.intent.client_message_id.as_str(), "team-mention-held");
+        assert_eq!(receipt.intent.turn_id, before.turn_id);
+        assert_eq!(receipt.state, dure_app::AgentTurnEffectStateV1::Accepted);
+        let stored = crate::phone_hub::personal_delivery::read_chat_input(
+            &chat.state, &chat.conversation.binding, "team-mention-held",
+        ).await.unwrap();
+        let taken = stored.effect.unwrap();
+        assert_eq!(taken.intent.turn_id, before.turn_id);
+        assert_eq!(taken.intent.client_message_id, receipt.intent.client_message_id);
+        assert_eq!(taken.state, dure_app::AgentTurnEffectStateV1::Accepted);
+        assert!(chat.state.agent_conversations.start_queued_turn(&chat.conversation.binding).await.unwrap().is_none());
+        assert_eq!(chat.provider.heard(), [TEXT]);
+        let page = chat.page().await;
+        assert!(page.queued_inputs.inputs.is_empty());
+        assert_eq!(page.active_turn.unwrap().turn_id, before.turn_id);
+        let rows: Vec<_> = page.rows.iter().filter(|row| row.item.client_message_id.as_ref().is_some_and(|id| id.as_str() == "team-mention-held")).collect();
+        assert_eq!(rows.iter().filter(|row| matches!(row.item.body, dure_app::AgentTimelineItemBodyV1::Message { .. })).count(), 1);
+        assert!(!rows.iter().any(|row| matches!(row.item.body, dure_app::AgentTimelineItemBodyV1::Lifecycle { state: AgentTimelineLifecycleStateV1::TurnStarted, .. })));
+        let finished = chat.conversation.lifecycle("finished", AgentTimelineLifecycleStateV1::TurnCompleted);
+        chat.conversation.commit(&chat.state, vec![finished]).await;
+        let outcome = crate::agent_conversation_outcome::ConversationActivity::from_page(&chat.page().await);
+        assert!(!outcome.working);
+        assert!(outcome.quiescent);
+    }
+}
+
+#[tokio::test]
+async fn queued_input_survives_cancel_interruption_or_runtime_replacement() {
+    for ending in ["cancel", "interrupt", "replace"] {
+        let mut chat = Chat::working().await;
+        let ask = chat.conversation.ask("request-1", AgentPendingRequestKindV1::Question);
+        chat.conversation.commit(&chat.state, vec![ask]).await;
+        chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+        chat.person("team-mention-held").await;
+        match ending {
+            "cancel" => {
+                chat.conversation.commit(&chat.state, vec![dure_app::AgentTimelineMutationV1::CancelPending {
+                    request_id: dure_app::AgentInteractionRequestIdV1::new("request-1").unwrap(),
+                    reason: "The question was withdrawn".into(),
+                    canceled_at_ms: now_ms().unwrap(),
+                }]).await;
+            }
+            "interrupt" => {
+                let stopped = chat.conversation.lifecycle("interrupted", AgentTimelineLifecycleStateV1::TurnCanceled);
+                // The provider clears its question when interruption settles.
+                let cleared = dure_app::AgentTimelineMutationV1::CancelPending {
+                    request_id: dure_app::AgentInteractionRequestIdV1::new("request-1").unwrap(),
+                    reason: "provider_cleared".into(),
+                    canceled_at_ms: now_ms().unwrap(),
+                };
+                chat.conversation.commit(&chat.state, vec![cleared, stopped]).await;
+            }
+            _ => replace_runtime(&chat.state, &chat.conversation.binding, chat.provider.clone()).await,
+        }
+        chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+        let binding = chat.page().await.binding;
+        assert!(chat.waiting().await.is_empty(), "{ending}");
+        let receipt = chat.state.agent_conversations.start_queued_turn(&binding).await.unwrap().unwrap();
+        assert_eq!(receipt.intent.client_message_id.as_str(), "team-mention-held", "{ending}");
+        assert!(chat.state.agent_conversations.start_queued_turn(&binding).await.unwrap().is_none());
+        assert_eq!(chat.provider.heard(), [TEXT], "{ending}");
+        assert!(chat.queue().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_refused_drain_keeps_person_input_without_retrying_the_same_steer() {
+    let mut chat = Chat::working().await;
+    let ask = chat.conversation.ask("request-1", AgentPendingRequestKindV1::Permission);
+    chat.conversation.commit(&chat.state, vec![ask]).await;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    chat.person("team-mention-held").await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let answer = chat.conversation.answer("request-1");
+    chat.conversation.commit(&chat.state, vec![answer]).await;
+    *chat.provider.refusal.lock().unwrap() = Some("turn_not_running");
+    assert!(chat.state.agent_conversations.start_queued_turn(&chat.conversation.binding).await.is_err());
+    assert_eq!(chat.queue().await, ["team-mention-held-queued"]);
+    assert!(chat.state.agent_conversations.start_queued_turn(&chat.conversation.binding).await.unwrap().is_none());
+    assert!(chat.provider.heard().is_empty());
+    *chat.provider.refusal.lock().unwrap() = None;
+    let finished = chat.conversation.lifecycle("finished", AgentTimelineLifecycleStateV1::TurnCompleted);
+    chat.conversation.commit(&chat.state, vec![finished]).await;
+    let receipt = chat.state.agent_conversations.start_queued_turn(&chat.conversation.binding).await.unwrap().unwrap();
+    assert_eq!(receipt.intent.client_message_id.as_str(), "team-mention-held-queued");
+    assert_eq!(chat.provider.heard(), [TEXT]);
+    assert!(chat.queue().await.is_empty());
+}
+
+#[tokio::test]
+async fn refused_drain_starts_the_first_turn_after_runtime_recovery() {
+    let chat = Chat::working().await;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    chat.person("team-mention-recovery").await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    *chat.provider.refusal.lock().unwrap() = Some("turn_not_running");
+    assert!(chat.state.agent_conversations.start_queued_turn(&chat.conversation.binding).await.is_err());
+    let binding = &chat.conversation.binding;
+    chat.state.agent_conversation_runtimes.retire(&binding.interaction_session_id, &binding.runtime).unwrap();
+    assert!(chat.state.agent_conversations.start_queued_turn(binding).await.is_err());
+    assert_eq!(chat.queue().await, ["team-mention-recovery-queued"]);
+    replace_runtime(&chat.state, binding, chat.provider.clone()).await;
+    *chat.provider.refusal.lock().unwrap() = None;
+    let binding = chat.page().await.binding;
+    let receipt = chat.state.agent_conversations.start_queued_turn(&binding).await.unwrap().unwrap();
+    assert_eq!(receipt.intent.client_message_id.as_str(), "team-mention-recovery-queued");
+    assert_eq!(chat.provider.heard(), [TEXT]);
+    assert!(chat.queue().await.is_empty());
+}
+
+#[tokio::test]
+async fn work_reads_the_actual_message_hold_and_clears_it_after_delivery() {
+    use super::team_personal_tests as personal;
+    use crate::phone_hub::personal_route::{Route, Runtimes, pass};
+    for (question, lacks_steering, reason) in [
+        (None, false, None),
+        (None, true, Some("agent.step")),
+        (Some(AgentPendingRequestKindV1::Permission), false, None),
+        (Some(AgentPendingRequestKindV1::Permission), true, Some("agent.approval")),
+        (Some(AgentPendingRequestKindV1::Question), false, None),
+        (Some(AgentPendingRequestKindV1::Question), true, Some("agent.question")),
+    ] {
+        let mut chat = Chat::working().await;
+        chat.provider.lacks_steering.store(lacks_steering, Ordering::SeqCst);
+        if let Some(kind) = question {
+            let ask = chat.conversation.ask("request-1", kind);
+            chat.conversation.commit(&chat.state, vec![ask]).await;
+        }
+        chat.state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+        personal::switch(&chat.state, true).await;
+        let notes = personal::notes(&chat.state).await;
+        let principal = personal::add(&chat.state, chat.conversation.binding.agent_id.as_str(), &notes).await;
+        let mut post = personal::post(&notes, TEXT, "work-message");
+        if let dure_team::host::Command::Post { mentions, .. } = &mut post {
+            mentions.push(principal);
+        }
+        personal::command(&chat.state, None, &post).await.unwrap();
+        let opened = crate::phone_hub::personal_ops::opened_at_home(&chat.state).await;
+        pass(&chat.state, &opened, &mut Route::default(), &Runtimes).await.unwrap();
+        let read = personal::query(&chat.state, None, &personal::latest(&notes)).await.unwrap();
+        let shown = &read["answer"]["with"]["messages"][0]["notDelivered"];
+        match reason {
+            None => {
+                assert!(shown.is_null(), "{read}");
+                assert!(chat.queue().await.is_empty());
+                assert_eq!(chat.provider.heard().len(), 1);
+                continue;
+            }
+            Some(reason) => assert_eq!(shown[0]["limit"], reason, "{read}"),
+        }
+        assert!(chat.provider.heard().is_empty());
+        if question.is_some() {
+            let answer = chat.conversation.answer("request-1");
+            chat.conversation.commit(&chat.state, vec![answer]).await;
+        } else {
+            let end = chat.conversation.lifecycle("finished", AgentTimelineLifecycleStateV1::TurnCompleted);
+            chat.conversation.commit(&chat.state, vec![end]).await;
+        }
+        chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+        chat.state.agent_conversations.start_queued_turn(&chat.conversation.binding).await.unwrap().unwrap();
+        let read = personal::query(&chat.state, None, &personal::latest(&notes)).await.unwrap();
+        assert!(read["answer"]["with"]["messages"][0]["notDelivered"].is_null(), "{read}");
+        assert_eq!(chat.provider.heard().len(), 1);
+        assert!(chat.queue().await.is_empty());
     }
 }
 
