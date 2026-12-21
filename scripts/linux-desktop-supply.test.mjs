@@ -248,22 +248,27 @@ test("the macOS build refuses a supply that fails its receipt before staging any
   expect(fs.readFileSync(earlier, "utf8")).toBe("earlier");
 });
 
-/** A run whose artifact list and jobs answer in turn, and a clock the waits move. */
-function runSupply({ artifacts, jobs = [], timeoutMs } = {}) {
+/** A run whose jobs and artifact lists answer in turn (the last answer repeats), and a clock the waits move. */
+function runSupply({ jobs, artifacts = [[]], timeoutMs } = {}) {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "dure-linux-take-"));
   roots.push(parent);
   let clock = 0;
   const routes = [];
   const downloads = [];
   const logs = [];
+  const next = (answers) => (answers.length > 1 ? answers.shift() : answers[0]);
   const take = takeRunSupply({
     name: "linux-packages-v1.2.3-supply",
     directory: path.join(parent, "linux-supply"),
     environment: { GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "42" },
     api(route) {
-      routes.push(route);
-      if (route.includes("/artifacts?")) return { artifacts: artifacts.shift() ?? [] };
-      return { jobs: jobs.shift() ?? [] };
+      routes.push(route.includes("/artifacts?") ? "artifacts" : "jobs");
+      if (route.includes("/artifacts?")) {
+        expect(route).toBe("repos/owner/repo/actions/runs/42/artifacts?name=linux-packages-v1.2.3-supply");
+        return { artifacts: next(artifacts) };
+      }
+      expect(route).toBe("repos/owner/repo/actions/runs/42/jobs?filter=latest&per_page=100");
+      return { jobs: next(jobs) };
     },
     download(request) {
       downloads.push(request);
@@ -281,37 +286,36 @@ function runSupply({ artifacts, jobs = [], timeoutMs } = {}) {
 const supplyJob = (status, conclusion = null) => [{ name: "linux-packages / Hmux for Linux", status, conclusion }];
 const kept = [{ name: "linux-packages-v1.2.3-supply", expired: false }];
 
-test("the build waits for this run's supply artifact, then unpacks it into the new directory", async () => {
+test("the build waits for this run's supply job to pass and keep its artifact, then unpacks it into the new directory", async () => {
   const { parent, take, routes, downloads, logs } = runSupply({
+    jobs: [supplyJob("queued"), supplyJob("in_progress"), supplyJob("completed", "success")],
+    // A job that passed may list its artifact a moment later.
     artifacts: [[], [{ name: "linux-packages-v1.2.3-supply", expired: true }], kept],
-    jobs: [supplyJob("queued"), supplyJob("in_progress")],
   });
   expect(await take).toBe(path.join(parent, "linux-supply"));
-  expect(routes).toEqual([
-    "repos/owner/repo/actions/runs/42/artifacts?name=linux-packages-v1.2.3-supply",
-    "repos/owner/repo/actions/runs/42/jobs?filter=latest&per_page=100",
-    "repos/owner/repo/actions/runs/42/artifacts?name=linux-packages-v1.2.3-supply",
-    "repos/owner/repo/actions/runs/42/jobs?filter=latest&per_page=100",
-    "repos/owner/repo/actions/runs/42/artifacts?name=linux-packages-v1.2.3-supply",
-  ]);
+  // Its artifacts are asked for only once the job has passed.
+  expect(routes).toEqual(["jobs", "jobs", "jobs", "artifacts", "jobs", "artifacts", "jobs", "artifacts"]);
   expect(downloads).toEqual([expect.objectContaining({
     repository: "owner/repo", run: "42", name: "linux-packages-v1.2.3-supply", directory: path.join(parent, "linux-supply-archive"),
   })]);
   expect(fs.readFileSync(path.join(parent, "linux-supply/unpacked"), "utf8")).toBe("archive");
-  expect(logs).toEqual(["Taking linux-packages-v1.2.3-supply after 40 s"]);
+  expect(logs).toEqual(["Taking linux-packages-v1.2.3-supply after 240 s"]);
 });
 
 test.each([["failure"], ["cancelled"], ["skipped"]])("a supply job that ended %s fails the build at once", async (conclusion) => {
-  const { take, downloads } = runSupply({ artifacts: [[]], jobs: [supplyJob("completed", conclusion)] });
+  const { take, routes, downloads } = runSupply({ jobs: [supplyJob("completed", conclusion)] });
   await expect(take).rejects.toThrow(`linux-packages / Hmux for Linux ended ${conclusion} without keeping linux-packages-v1.2.3-supply`);
+  expect(routes).toEqual(["jobs"]);
   expect(downloads).toEqual([]);
 });
 
-test("a supply job that passed gets a moment for its artifact to show; a missing one times out", async () => {
-  const listed = runSupply({ artifacts: [[], kept], jobs: [supplyJob("completed", "success")] });
-  await expect(listed.take).resolves.toBe(path.join(listed.parent, "linux-supply"));
-  const missing = runSupply({ artifacts: [], timeoutMs: 60_000 });
+test("a supply job that passed without the artifact, or never comes, fails the build after a while", async () => {
+  const unlisted = runSupply({ jobs: [supplyJob("completed", "success")] });
+  await expect(unlisted.take).rejects.toThrow("linux-packages / Hmux for Linux passed but this run keeps no linux-packages-v1.2.3-supply");
+  expect(unlisted.routes.filter((route) => route === "artifacts")).toHaveLength(7);
+  const missing = runSupply({ jobs: [[]], timeoutMs: 60_000 });
   await expect(missing.take).rejects.toThrow("linux-packages-v1.2.3-supply did not appear in this run within 1 min");
+  expect(missing.routes).toEqual(["jobs", "jobs", "jobs"]);
   expect(missing.downloads).toEqual([]);
 });
 

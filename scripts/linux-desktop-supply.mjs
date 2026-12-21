@@ -289,9 +289,11 @@ function ghDownload({ repository, run, name, directory, environment }) {
 const SUPPLY_JOB = /(?:^|\/ )Hmux for Linux$/u;
 
 /**
- * Waits until this run's supply job has kept the artifact `name`, then unpacks
- * it into the new `directory`. It fails as soon as that job ends otherwise, and
- * never builds the programs itself.
+ * Waits until this run's supply job has passed and kept the artifact `name`,
+ * then unpacks it into the new `directory`. It fails as soon as that job ends
+ * otherwise, and never builds the programs itself. It asks for the run's jobs
+ * once a minute, since the job token's requests count against the whole
+ * repository, and for its artifacts only once the job has passed.
  */
 export async function takeRunSupply({
   name,
@@ -302,8 +304,11 @@ export async function takeRunSupply({
   unpack = (archive, output) => run("tar", ["-C", output, "-xzf", archive]),
   wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   now = Date.now,
-  timeoutMs = 150 * 60_000,
-  pollMs = 20_000,
+  // The supply job's own 150 minutes, and a wait for its runner.
+  timeoutMs = 180 * 60_000,
+  // A job that passed may list its artifact a moment later, but not much later.
+  listedWithinMs = 5 * 60_000,
+  pollMs = 60_000,
   log = console.log,
 }) {
   const repository = environment.GITHUB_REPOSITORY;
@@ -312,16 +317,17 @@ export async function takeRunSupply({
     throw new Error("taking the Linux supply needs this run's GITHUB_REPOSITORY and GITHUB_RUN_ID");
   }
   const started = now();
+  let passed = null;
   for (;;) {
-    const { artifacts = [] } = api(`repos/${repository}/actions/runs/${runId}/artifacts?name=${encodeURIComponent(name)}`);
-    if (artifacts.some((artifact) => artifact.name === name && !artifact.expired)) break;
     const { jobs = [] } = api(`repos/${repository}/actions/runs/${runId}/jobs?filter=latest&per_page=100`);
     const job = jobs.find((entry) => SUPPLY_JOB.test(entry.name));
-    // A job that passed may list its artifact a moment later; one that failed never will.
-    if (job?.status === "completed" && job.conclusion !== "success") {
-      throw new Error(`${job.name} ended ${job.conclusion} without keeping ${name}`);
-    }
-    if (now() - started > timeoutMs) {
+    if (job?.status === "completed") {
+      if (job.conclusion !== "success") throw new Error(`${job.name} ended ${job.conclusion} without keeping ${name}`);
+      const { artifacts = [] } = api(`repos/${repository}/actions/runs/${runId}/artifacts?name=${encodeURIComponent(name)}`);
+      if (artifacts.some((artifact) => artifact.name === name && !artifact.expired)) break;
+      passed ??= now();
+      if (now() - passed > listedWithinMs) throw new Error(`${job.name} passed but this run keeps no ${name}`);
+    } else if (now() - started > timeoutMs) {
       throw new Error(`${name} did not appear in this run within ${Math.round(timeoutMs / 60_000)} min`);
     }
     await wait(pollMs);
