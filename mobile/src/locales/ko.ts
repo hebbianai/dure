@@ -387,6 +387,7 @@ export const ko: Record<string, string> = {
   "talk.file.update": "여기서 파일을 열려면 {computer}의 Dure를 업데이트하세요.",
   "talk.file.gone": "파일이 더 이상 없습니다.",
   "talk.file.noApp": "이 휴대폰에 이 파일을 여는 앱이 없습니다.",
+  "talk.file.server": "{computer}의 파일은 아직 이 휴대폰에서 열 수 없습니다.",
   "talk.file.notOpened": "파일을 열지 못했습니다. 다시 열려면 누르세요.",
   "talk.file.showMore": "더 보기",
   "talk.gone": "{agent} 에이전트가 삭제되어 메시지를 받지 않습니다.",

@@ -733,6 +733,7 @@ export const en: Record<string, string> = {
   "talk.file.update": "Update Dure on {computer} to open files here.",
   "talk.file.gone": "This file is no longer there.",
   "talk.file.noApp": "No app on this phone opens this file.",
+  "talk.file.server": "Files from {computer} don't open on this phone yet.",
   "talk.file.notOpened": "Couldn't open this file. Tap to try again.",
   "talk.file.showMore": "Show more",
   "talk.gone": "{agent} was removed and takes no messages.",

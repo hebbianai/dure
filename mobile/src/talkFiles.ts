@@ -60,6 +60,7 @@ const FAILED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	["not_found", "talk.file.gone"],
 	["unknown_attachment", "talk.file.gone"],
 	["no_app", "talk.file.noApp"],
+	["computer.remote_unsupported", "talk.file.server"],
 ]);
 
 /** Whether a message shows the file as a picture: of a kind the phone draws,
