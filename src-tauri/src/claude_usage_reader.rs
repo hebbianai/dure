@@ -41,17 +41,14 @@ impl ClaudeUsageHost for DesktopClaude {
             .ok()
     }
 
-    async fn login_stamp<'a>(directory: &'a Path, scoped: bool) -> Vec<StoredLoginStamp> {
+    async fn login_stamp(directory: &Path, scoped: bool) -> Vec<StoredLoginStamp> {
         let directory = directory.to_path_buf();
         tauri::async_runtime::spawn_blocking(move || stored_login_stamp(&directory, scoped))
             .await
             .unwrap_or_else(|_| vec![StoredLoginStamp::Unknown])
     }
 
-    async fn stored_login<'a>(
-        directory: &'a Path,
-        scoped: bool,
-    ) -> Result<StoredLogin, &'static str> {
+    async fn stored_login(directory: &Path, scoped: bool) -> Result<StoredLogin, &'static str> {
         let root = keychain_scope(directory, scoped)?;
         let directory = directory.to_path_buf();
         Ok(tauri::async_runtime::spawn_blocking(move || {
@@ -68,7 +65,7 @@ impl ClaudeUsageHost for DesktopClaude {
             .flatten()
     }
 
-    async fn login_shell_command<'a>(home: &'a Path) -> Result<LoginShellCommand, LoginShellError> {
+    async fn login_shell_command(home: &Path) -> Result<LoginShellCommand, LoginShellError> {
         let shell_home = home.to_path_buf();
         let resolved = tauri::async_runtime::spawn_blocking(move || {
             crate::provider_preflight::resolve_login_command_environment(

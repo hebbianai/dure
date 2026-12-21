@@ -221,10 +221,6 @@ fn a_claude_code_process_uses_the_login_its_config_directory_names() {
     assert!(!selects_login(&anthropic_only, Some(&work), home));
 }
 
-/// A running Claude Code is found by its program and the config
-/// directory in its environment.
-#[cfg(unix)]
-
 /// A host whose answers the test sets: a usage answer of one weekly
 /// window, the stored login in `login` in the account's directory, the
 /// programs `PROGRAMS` lists, and `claude` unless `SHELL` names a failure.
@@ -266,10 +262,7 @@ impl ClaudeUsageHost for FakeHost {
         vec![StoredLoginStamp::Unknown]
     }
 
-    async fn stored_login<'a>(
-        directory: &'a Path,
-        _scoped: bool,
-    ) -> Result<StoredLogin, &'static str> {
+    async fn stored_login(directory: &Path, _scoped: bool) -> Result<StoredLogin, &'static str> {
         Ok(Ok(std::fs::read(directory.join("login")).ok()))
     }
 
@@ -277,9 +270,7 @@ impl ClaudeUsageHost for FakeHost {
         PROGRAMS.with(|programs| programs.borrow().clone())
     }
 
-    async fn login_shell_command<'a>(
-        _home: &'a Path,
-    ) -> Result<LoginShellCommand, LoginShellError> {
+    async fn login_shell_command(_home: &Path) -> Result<LoginShellCommand, LoginShellError> {
         match SHELL.with(std::cell::Cell::get) {
             Some(error) => Err(error),
             None => Ok(LoginShellCommand {
