@@ -2160,6 +2160,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     verbose: opts.verbose === true,
   });
   if (interactionFallback) process.stderr.write(interactionFallbackNotice(interactionFallback, providerId));
+  if (report.place?.path) process.stderr.write(`Folder: ${report.place.path}\n`);
   const runExitCode = agentRunExitCode(report);
   if (runExitCode !== 0 && !hasPresentableAgentRuntime(report)) {
     // A receipt that did not succeed still gets the compact head when there
@@ -2174,7 +2175,6 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
-  if (report.place?.path) process.stderr.write(`Folder: ${report.place.path}\n`);
   const noProject = report.place?.kind === "no_project";
   const registration = noProject ? undefined : await registerAgentRunInBackground({ report, profile: backend.profile,
     projectPath: presentationProject?.root ?? projectPath, descriptor: loadServer() });
