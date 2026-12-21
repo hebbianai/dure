@@ -66,6 +66,36 @@ test("an interrupted turn goes idle without completing, a failed one asks for at
     "an error outside a running turn is not this agent's state");
 });
 
+// OpenCode names no limit error of its own: a provider's out-of-credits (402)
+// or rate-limit (429) refusal is an APIError with that status, and the Host
+// keeps it as the turn's limit, so a move to another account goes at once
+// (#3246).
+test("a turn a provider refused at the account's limit names the limit", () => {
+  const state = createOpenCodeActivity();
+  const send = (type, properties = {}) => {
+    const completed = applyOpenCodeEvent(state, { type, properties });
+    return nextOpenCodeReport(state, fence, completed, "request-event")?.report;
+  };
+  const apiError = (statusCode) => ({ name: "APIError", data: { message: "m", statusCode, isRetryable: false } });
+  for (const [error, turnFailure] of [
+    [apiError(402), "usage_limit"], [apiError(429), "rate_limit"], [apiError(500), undefined],
+    [{ name: "ProviderAuthError", data: { providerID: "fixture", message: "m" } }, undefined],
+    [{ name: "UnknownError", data: { message: "m" } }, undefined],
+  ]) {
+    send(...status("busy"));
+    const failed = send("session.error", { sessionID: root, error });
+    assert.equal(failed.activity, "waiting", error.name);
+    assert.equal(failed.attention, "error", error.name);
+    assert.equal(failed.turn_completed, false, error.name);
+    assert.equal(failed.turn_failure, turnFailure, `${error.name} ${error.data.statusCode}`);
+    assert.equal(send(...status("idle")), undefined, "the failure stays what the person sees");
+    const next = send(...status("busy"));
+    assert.equal(next.attention, "none", "the next turn clears it");
+    assert.equal(next.turn_failure, undefined);
+    send(...status("idle"));
+  }
+});
+
 test("subagents run inside their parent's turn but their prompts still count", () => {
   const send = activity();
   assert.equal(send(...created(root)), undefined);
