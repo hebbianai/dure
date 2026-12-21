@@ -22,7 +22,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc};
-use tokio::time::{Duration, Instant};
+use tokio::time::Duration;
 
 use crate::acp_connection_driver::{OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
 use crate::agent_conversation::{
@@ -35,7 +35,6 @@ use crate::json_rpc_socket_client::{
 };
 use crate::managed_provider_connection::{
     ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
-    RequestPatience,
 };
 use crate::provider_timeline_journal::{
     ProviderTimelineJournal, digest, now_ms, protocol_error, store_error,
@@ -148,10 +147,9 @@ async fn attach_inner<S>(
 where
     S: AgentTimelineStore + 'static,
 {
-    let (client, incoming) = JsonRpcSocketClient::connect(endpoint)
+    let (client, incoming) = JsonRpcSocketClient::connect(endpoint, login.patience())
         .await
         .map_err(agent_error)?;
-    let client = client.with_patience(login.patience());
     let early = incoming.collect_early(&client, MAX_REPLAY_BYTES);
     client
         .request(
@@ -173,9 +171,7 @@ where
             let mut load = opening;
             load["sessionId"] = json!(session);
             let reply = client
-                .clone()
-                .with_patience(RequestPatience::until(Instant::now() + LOAD_PATIENCE))
-                .request_ordered("session/load", load)
+                .request_with_timeout("session/load", load, LOAD_PATIENCE)
                 .await
                 .map_err(agent_error)?;
             (session.clone(), reply.result, reply.incoming_before)
@@ -655,9 +651,9 @@ where
         let client = self.client.clone();
         match watch {
             Watch::Prompt(turn, prompt) => Box::pin(async move {
-                let client =
-                    client.with_patience(RequestPatience::until(Instant::now() + TURN_PATIENCE));
-                let reply = client.request_ordered("session/prompt", prompt).await;
+                let reply = client
+                    .request_with_timeout("session/prompt", prompt, TURN_PATIENCE)
+                    .await;
                 let (through, answer) = match reply {
                     Ok(reply) => (reply.incoming_before, Ok(reply.result)),
                     // An error's place among the updates is unknown: it
