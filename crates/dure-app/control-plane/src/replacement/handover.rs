@@ -7,7 +7,7 @@
 //! process, and on a platform where that can't be proven, it takes none.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -50,6 +50,14 @@ impl Exact {
     }
 }
 
+/// The backend a staged one proved it replaces: that exact process, serving
+/// at the path its generation is served at.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Proven {
+    process: Exact,
+    socket: PathBuf,
+}
+
 /// The process serving `current`, the backend a staged one replaces, at
 /// `socket`, the path its generation is served at: the listener the kernel
 /// names there, bound at that path itself, with the pid `current` records,
@@ -59,8 +67,13 @@ pub(crate) async fn prove(
     socket: &Path,
     current: &ServiceDescriptor,
     own_executable: &Path,
-) -> Option<Exact> {
-    prove_as(socket, current, &Backend::this_release(own_executable)?).await
+) -> Option<Proven> {
+    let backend = Backend::this_release(own_executable)?;
+    let process = prove_as(socket, current, &backend).await?;
+    Some(Proven {
+        process,
+        socket: socket.to_path_buf(),
+    })
 }
 
 async fn prove_as(socket: &Path, current: &ServiceDescriptor, backend: &Backend) -> Option<Exact> {
@@ -80,8 +93,9 @@ async fn prove_as(socket: &Path, current: &ServiceDescriptor, backend: &Backend)
 }
 
 /// Sends `line` at `socket` and reads the answer, up to `most` bytes, and
-/// whether `proven` answered it: the kernel names that exact process at the
-/// other end before the request goes and again once the answer is read. On
+/// whether `proven` answered it: `socket` is where it was proven, and the
+/// kernel names that exact process at the other end before the request goes
+/// and again once the answer is read. On
 /// Linux that is the listener, whose socket no other process holds. On macOS
 /// it is the process that last used the other end, so a stopping backend
 /// keeps the connection until it has been read ([`wait_until_read`]), and one
@@ -89,17 +103,19 @@ async fn prove_as(socket: &Path, current: &ServiceDescriptor, backend: &Backend)
 pub(crate) async fn exchange(
     socket: &Path,
     line: &str,
-    proven: Option<&Exact>,
+    proven: Option<&Proven>,
     most: u64,
 ) -> io::Result<(Vec<u8>, bool)> {
     let mut stream = UnixStream::connect(socket).await?;
-    let before = proven.is_some_and(|process| {
-        bound_at(&stream, socket) && exact_peer(&stream).as_ref() == Some(process)
+    let proven = proven.filter(|proven| proven.socket == socket);
+    let before = proven.is_some_and(|proven| {
+        bound_at(&stream, socket) && exact_peer(&stream).as_ref() == Some(&proven.process)
     });
     stream.write_all(line.as_bytes()).await?;
     let mut answer = Vec::new();
     (&mut stream).take(most).read_to_end(&mut answer).await?;
-    let after = before && exact_peer(&stream).as_ref() == proven;
+    let after = before
+        && proven.is_some_and(|proven| exact_peer(&stream).as_ref() == Some(&proven.process));
     Ok((answer, after))
 }
 
@@ -336,6 +352,36 @@ pub(crate) mod test_support {
         .unwrap()
     }
 
+    /// Whether this kernel names a socket's peer exactly. A Linux kernel
+    /// before 6.5 gives no pidfd of it, so there a backend proves nothing.
+    pub(crate) fn exact_peers() -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd as _;
+            let (left, _right) = std::os::unix::net::UnixStream::pair().unwrap();
+            let mut pidfd: libc::c_int = -1;
+            let mut length = libc::socklen_t::try_from(std::mem::size_of_val(&pidfd)).unwrap();
+            // SAFETY: pidfd is writable storage of the advertised size, and
+            // left is a live socket.
+            let result = unsafe {
+                libc::getsockopt(
+                    left.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERPIDFD,
+                    std::ptr::addr_of_mut!(pidfd).cast(),
+                    &mut length,
+                )
+            };
+            if result == 0 {
+                // SAFETY: the kernel created this descriptor for this call.
+                unsafe { libc::close(pidfd) };
+            }
+            result == 0
+        }
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+
     /// A stand-in for the backend being replaced: this process, answering
     /// each request at `socket` with `result` as a stopping backend does.
     pub(crate) fn answering(socket: &Path, result: Value) -> tokio::task::JoinHandle<()> {
@@ -370,7 +416,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{answering, served_here, serving};
+    use super::test_support::{answering, exact_peers, served_here, serving};
     use super::*;
     use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
     use hmux_client::ProcessDescriptor;
@@ -397,20 +443,38 @@ mod tests {
     }
 
     /// The same pid, used by another process.
-    fn another_use_of(process: &Exact) -> Exact {
-        let mut other = process.clone();
+    fn another_use_of(proven: &Proven) -> Proven {
+        let mut other = proven.clone();
         #[cfg(target_os = "linux")]
-        other.0.start_marker.push_str("-another-start");
+        other.process.0.start_marker.push_str("-another-start");
         // The token's eighth word says which use of its pid it is.
         #[cfg(target_os = "macos")]
         {
-            other.0[7] = other.0[7].wrapping_add(1);
+            other.process.0[7] = other.process.0[7].wrapping_add(1);
         }
         other
     }
 
+    /// Where the kernel names no peer exactly, nothing is proven: the tests
+    /// that need a proof have nothing more to show there.
+    #[tokio::test]
+    async fn a_kernel_that_names_no_peer_exactly_proves_nothing() {
+        if exact_peers() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("old.sock");
+        let served = answering(&socket, given_to_lead(&this_process()));
+        let here = served_here(root.path(), &socket);
+        assert_eq!(prove(&socket, &here, &own_executable()).await, None);
+        served.abort();
+    }
+
     #[tokio::test]
     async fn the_backend_proven_at_staging_hands_over_the_hosts_its_agents_had() {
+        if !exact_peers() {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("old.sock");
         let served = answering(&socket, given_to_lead(&this_process()));
@@ -422,7 +486,7 @@ mod tests {
         )
         .await;
         assert_eq!(
-            proven.as_ref().map(Exact::process_id),
+            proven.as_ref().map(|proven| proven.process.process_id()),
             Some(std::process::id())
         );
         let (answer, from_proven) = exchange(&socket, "{}\n", proven.as_ref(), 64 * 1024)
@@ -437,6 +501,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_backend_answering_without_the_field_hands_over_nothing() {
+        if !exact_peers() {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("old.sock");
         let served = answering(&socket, json!({ "schemaVersion": 1, "status": "stopping" }));
@@ -475,6 +542,9 @@ mod tests {
     /// from another process than the proven one carries nothing.
     #[tokio::test]
     async fn a_peer_that_was_not_proven_hands_over_nothing() {
+        if !exact_peers() {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("old.sock");
         let served = answering(&socket, given_to_lead(&this_process()));
@@ -528,11 +598,24 @@ mod tests {
             prove(&moved, &served_here(root.path(), &moved), &own_executable()).await,
             None
         );
-        let (_, from_moved) = exchange(&moved, "{}\n", Some(&proven), 64 * 1024)
+        let moved_proof = Proven {
+            socket: moved.clone(),
+            ..proven.clone()
+        };
+        let (_, from_moved) = exchange(&moved, "{}\n", Some(&moved_proof), 64 * 1024)
             .await
             .unwrap();
         assert!(!from_moved);
         moved_served.abort();
+
+        // The same process, at another path than the one it was proven at.
+        let other = root.path().join("other.sock");
+        let other_served = answering(&other, given_to_lead(&this_process()));
+        let (_, from_other) = exchange(&other, "{}\n", Some(&proven), 64 * 1024)
+            .await
+            .unwrap();
+        assert!(!from_other);
+        other_served.abort();
 
         let (_, from_another) =
             exchange(&socket, "{}\n", Some(&another_use_of(&proven)), 64 * 1024)
@@ -591,6 +674,9 @@ mod tests {
     /// What one replacement took, the next one takes from it in turn.
     #[tokio::test]
     async fn two_replacements_in_a_row_carry_the_hosts_on() {
+        if !exact_peers() {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let first = root.path().join("first.sock");
         let served = answering(&first, given_to_lead(&this_process()));
