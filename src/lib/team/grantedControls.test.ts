@@ -38,6 +38,7 @@ describe("messageControls", () => {
 	it("offers edit and delete on one's own live message only", () => {
 		expect(messageControls(ALL, message(), "mina", false, CHANNEL)).toEqual({
 			react: true,
+			answer: false,
 			reply: true,
 			copy: true,
 			edit: true,
@@ -66,6 +67,20 @@ describe("messageControls", () => {
 		expect(edits({ ask: { state: "open" } })).toBe(false);
 		expect(edits({ answers: { seq: 1, value: { kind: "select", optionIds: ["o1"] } } })).toBe(false);
 		expect(edits({ answers: { seq: 1 } })).toBe(true);
+	});
+
+	it("offers a reply to one message where the host keeps which one, in a direct conversation that is written in", () => {
+		const DIRECT = { channel: false, organizationGranted: [], answers: true };
+		const answers = (place: Parameters<typeof messageControls>[4], extra: Partial<TeamMessage> = {}, granted = ALL) =>
+			messageControls(granted, message(extra), "mina", false, place).answer;
+		// One's own and the other's alike.
+		expect(answers(DIRECT)).toBe(true);
+		expect(answers(DIRECT, { author: "theo" })).toBe(true);
+		expect(answers({ ...DIRECT, answers: false })).toBe(false);
+		expect(answers(CHANNEL)).toBe(false);
+		expect(answers({ ...DIRECT, closed: true })).toBe(false);
+		expect(answers(DIRECT, { deletedAtMs: 1, body: "" })).toBe(false);
+		expect(answers(DIRECT, {}, ["reaction.add"])).toBe(false);
 	});
 
 	it("shows nothing the host did not grant", () => {
