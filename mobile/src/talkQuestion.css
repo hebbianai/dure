@@ -36,8 +36,38 @@
   background: var(--glass-tint-selected);
 }
 
+.talk-question__option[aria-pressed="false"] > .glyph {
+  display: none;
+}
+
 .talk-question__option:disabled {
   color: var(--muted-foreground);
+}
+
+/* Settled: the answer reads at a glance, the rest steps back. */
+.talk-question__options--settled .talk-question__option:not([aria-current="true"]) {
+  border-color: var(--border);
+  color: var(--muted-foreground);
+}
+
+/* Not answered here: the choices as plain lines, one each, nothing to press. */
+.talk-question__options--plain {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.talk-question__line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font: 400 calc(14 * var(--type))/1.429 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.talk-question__line[aria-current="true"] {
+  color: var(--foreground);
 }
 
 .talk-question__field {

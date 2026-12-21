@@ -152,20 +152,28 @@ export function createTalkQuestions(options: TalkQuestionsOptions): TalkQuestion
 			answers && !single
 				? sendButton(card.busy || !answerFitsResponse(picked(), response), () => give(card, picked()))
 				: undefined;
-		const group = element(answers ? "div" : "ul", "agent-chat__options talk-question__options");
+		// Answered here: chips to press. Settled with a choice: the chips, the
+		// others dimmed. Anywhere else: plain lines, nothing that looks pressable.
+		const look = answers ? "live" : chose ? "settled" : "plain";
+		const chips = look === "plain" ? "" : "agent-chat__options ";
+		const group = element(answers ? "div" : "ul", `${chips}talk-question__options talk-question__options--${look}`);
 		group.setAttribute("role", answers ? "group" : "list");
 		group.setAttribute("aria-label", t("team.question.options"));
+		const chip = look === "plain" ? "talk-question__line" : "agent-chat__option talk-question__option";
 		for (const option of response.options) {
 			const on = chosen.has(option.id);
+			const label = [glyph(iconCheck, 14), element("span", undefined, option.label)];
 			if (!answers) {
 				// Nothing to press: what was chosen, or what may be.
-				const shown = element("li", "agent-chat__option talk-question__option");
+				const shown = element("li", chip);
 				if (on) shown.setAttribute("aria-current", "true");
-				shown.append(...(on && chose ? [glyph(iconCheck, 14)] : []), element("span", undefined, option.label));
+				shown.append(...(on ? label : label.slice(1)));
 				group.append(shown);
 				continue;
 			}
-			const button = element("button", "agent-chat__option talk-question__option", option.label);
+			// One sign for chosen: the check the settled card wears.
+			const button = element("button", chip);
+			button.append(...label);
 			button.type = "button";
 			button.setAttribute("aria-pressed", String(on));
 			button.disabled = card.busy;

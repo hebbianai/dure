@@ -77,7 +77,9 @@ describe("talkQuestion", () => {
 		await settle();
 	};
 	const card = () => host.querySelector<HTMLElement>(".talk-question")!;
-	const options = () => [...card().querySelectorAll<HTMLElement>(".talk-question__option")];
+	const options = () => [...card().querySelectorAll<HTMLElement>(".talk-question__option, .talk-question__line")];
+	/** Drawn as chips, which look pressable, or as plain lines. */
+	const chips = () => card().querySelectorAll(".agent-chat__option").length;
 	const pick = async (label: string) => {
 		options().find((each) => each.textContent === label)!.click();
 		await settle();
@@ -130,6 +132,9 @@ describe("talkQuestion", () => {
 		const chosen = options().filter((each) => each.getAttribute("aria-current") === "true");
 		expect(chosen.map((each) => each.textContent)).toEqual(["Move to the new one"]);
 		expect(chosen[0]!.querySelector(".glyph")).not.toBeNull();
+		// The others step back.
+		expect(card().querySelector(".talk-question__options--settled")).not.toBeNull();
+		expect(options().filter((each) => each.querySelector(".glyph"))).toEqual(chosen);
 	});
 
 	it("sends several choices together, in the question's order, once enough are chosen", async () => {
@@ -139,6 +144,8 @@ describe("talkQuestion", () => {
 		await pick("Ask me later");
 		const pressed = options().find((each) => each.textContent === "Ask me later")!;
 		expect(pressed.getAttribute("aria-pressed")).toBe("true");
+		// The check the settled card wears; shown only while pressed.
+		expect(pressed.querySelector(".glyph")).not.toBeNull();
 		await pick("Keep the old login");
 		// The same button, changed in place.
 		expect(options()).toContain(pressed);
@@ -226,6 +233,7 @@ describe("talkQuestion", () => {
 		await open({ unanswered: () => ({ why: unanswered }) });
 		expect(options().map((each) => each.tagName)).toEqual(["LI", "LI", "LI"]);
 		expect(card().querySelector("button, input")).toBeNull();
+		expect(chips()).toBe(0);
 		expect(note()).toBe(t(unanswered, { computer: "Laptop" }));
 	});
 
@@ -236,6 +244,8 @@ describe("talkQuestion", () => {
 		expect(card().querySelector("button")).toBeNull();
 		const chosen = options().filter((each) => each.getAttribute("aria-current") === "true");
 		expect(chosen.map((each) => each.textContent)).toEqual(["Keep the old login"]);
+		expect(chosen[0]!.querySelector(".glyph")).not.toBeNull();
+		expect(chips()).toBe(0);
 		expect(note()).toBe(t("talk.question.update", { computer: "Laptop" }));
 	});
 
@@ -305,6 +315,7 @@ describe("talkQuestion", () => {
 		query.mockResolvedValue(page(asking(choice(), state, more), mine(3, "The new one, please.")));
 		await open();
 		expect(card().querySelector("button")).toBeNull();
+		expect(chips()).toBe(0);
 		expect(note()).toBe(t(key));
 	});
 
