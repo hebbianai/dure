@@ -159,20 +159,6 @@ export function currentLead(
 	return leads.length === 1 ? leads[0] : undefined;
 }
 
-/** A preview only; the receipt's name wins, including backend disambiguation. */
-export function suggestedName(note: string): string {
-	return (
-		note
-			.split(/[^a-zA-Z0-9]+/)
-			.filter(Boolean)
-			.slice(0, 4)
-			.join("-")
-			.toLowerCase()
-			.slice(0, 48)
-			.replace(/-$/, "") || "agent"
-	);
-}
-
 export function finished(result: NewResult): boolean {
 	return result.receipt?.state === "succeeded" && !!result.conversation;
 }

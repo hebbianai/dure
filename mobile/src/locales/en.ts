@@ -13,7 +13,7 @@ export const en: Record<string, string> = {
   "new.send": "Send",
   "new.to": "To New agent · {place}",
   "new.named": "named {name}",
-  "new.automaticName": "from your note",
+  "new.nameAction": "Name",
   "new.name": "Agent name",
   "new.noProject": "No project",
   "new.chooseFolder": "Choose folder…",

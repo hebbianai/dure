@@ -44,8 +44,9 @@ pub fn answer(
         })?;
         if ask == Ask::Start {
             if let Some(path) = body.pointer("/place/path").and_then(Value::as_str) {
-                let path = crate::folder_browser::resolve(home, path)
-                    .map_err(|message| Failure::terminal("folder_unavailable", &message))?;
+                let path = crate::folder_browser::resolve(home, path).map_err(|message| {
+                    Failure::terminal("backend_project_root_unavailable", &message)
+                })?;
                 body["place"]["path"] = Value::String(path);
             }
         }

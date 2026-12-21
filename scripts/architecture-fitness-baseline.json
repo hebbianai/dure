@@ -13,14 +13,12 @@
     "src/lib/persistence/registry.ts": 1
   },
   "godFileLines": {
-    "cli/dure.mjs": 4762,
-    "cli/lib/agent-spawn-query.mjs": 1658,
-    "cli/lib/local-backend.mjs": 1613,
-    "cli/lib/orchestration-integration.mjs": 1144,
-    "cli/lib/session-query.mjs": 1072,
-    "mobile/src/app.ts": 4978,
-    "mobile/src/chatView.ts": 926,
-    "mobile/src/ipc.ts": 1394,
+    "cli/dure.mjs": 4269,
+    "cli/lib/agent-spawn-query.mjs": 1465,
+    "cli/lib/local-backend.mjs": 1326,
+    "cli/lib/session-query.mjs": 957,
+    "mobile/src/app.ts": 4627,
+    "mobile/src/ipc.ts": 1131,
     "scripts/deploy-dev-app.mjs": 1542,
     "scripts/lib/dev-chain-recovery.mjs": 1085,
     "scripts/lib/dev-deploy-queue-proof.mjs": 1130,
@@ -36,7 +34,7 @@
     "scripts/qa/lib/owned-process-group.mjs": 4700,
     "scripts/qa/plugin-native-provider-conformance.mjs": 1233,
     "scripts/queue-dev-app-deploy.mjs": 1708,
-    "scripts/release-public.mjs": 1016
+    "scripts/release-public.mjs": 935
   },
   "flatRootFiles": {
     "src/components": 3,
@@ -82,7 +80,7 @@
   "barrelReexportExcess": {},
   "koreanTestTitles": {
     "mobile/src/allSessions.test.ts": 22,
-    "mobile/src/app.test.ts": 188,
+    "mobile/src/app.test.ts": 185,
     "mobile/src/census.test.ts": 11,
     "mobile/src/censusView.test.ts": 5,
     "mobile/src/commandHistory.test.ts": 2,
@@ -91,8 +89,6 @@
     "mobile/src/hostKeysView.test.ts": 7,
     "mobile/src/hubs.test.ts": 6,
     "mobile/src/keyTray.test.ts": 1,
-    "mobile/src/launch.test.ts": 19,
-    "mobile/src/launchView.test.ts": 21,
     "mobile/src/notificationPolicy.test.ts": 3,
     "mobile/src/openExternal.test.ts": 4,
     "mobile/src/pressHold.test.ts": 19,

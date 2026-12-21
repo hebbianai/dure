@@ -3,7 +3,8 @@ import "./newAgentView.css";
 import { newActionId } from "./actionId";
 import { renderAgentChatScreen } from "./agentChatView";
 import { createChatFrame } from "./chatFrame";
-import { element, sheetShell } from "./dom";
+import { element, glyph, sheetShell } from "./dom";
+import iconChevronRight from "./assets/icon-chevron-right.svg";
 import {
 	createFolderBrowserFlow,
 	type FolderBrowserScreen,
@@ -19,7 +20,6 @@ import {
 	NEW_DRAFT_KEY,
 	readNew,
 	recoverNew,
-	suggestedName,
 	type KeptNew,
 	type NewAnswer,
 	type NewDraft,
@@ -196,11 +196,11 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		to.textContent = t("new.to", { place: placeLabel() });
 		to.disabled = locked;
 		if (!nameEditing) {
-			const name = kept.draft.name ?? suggestedName(kept.draft.note);
+			const name = kept.draft.name ?? "";
 			const button = element(
 				"button",
 				"new-agent__name",
-				t("new.named", { name: name || t("new.automaticName") }),
+				name ? t("new.named", { name }) : t("new.nameAction"),
 			);
 			button.type = "button";
 			button.disabled = locked;
@@ -238,9 +238,11 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			}),
 		);
 		run.setAttribute("aria-label", t("new.run"));
-		const target = computer()?.reachable
-			? currentLead(offer, kept.draft.place)
-			: undefined;
+		run.hidden = !!hub?.reachable && !hub.offered;
+		const target =
+			hub?.reachable && hub.offered
+				? currentLead(offer, kept.draft.place)
+				: undefined;
 		lead.hidden = !target;
 		lead.disabled = locked;
 		lead.textContent = target
@@ -348,6 +350,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						}
 					: undefined;
 		if (!computer()?.reachable || !computer()?.offered) {
+			if (computer()?.reachable) offer = undefined;
 			loading = false;
 			redraw();
 			return;
@@ -589,10 +592,12 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			];
 			for (const [key, value] of rows) {
 				const row = button("", () => show(key));
-				row.append(
-					element("span", undefined, t(`new.${key}`)),
+				const change = element("span", "new-agent__change");
+				change.append(
 					element("span", "new-agent__value", value),
+					glyph(iconChevronRight, 16),
 				);
+				row.append(element("span", undefined, t(`new.${key}`)), change);
 				row.disabled = frozen() || busy;
 				panel.append(row);
 			}

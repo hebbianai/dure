@@ -79,16 +79,20 @@ describe("phone New", () => {
 			expect.objectContaining({ providerId: "codex" }),
 		);
 	});
-	it("edits the suggested name in place without replacing the shared box", async () => {
+	it("offers Name until a name is chosen and edits it without replacing the shared box", async () => {
 		const { root, input, write, send, ports } = setup();
 		await settle();
 		write("Improve sign in");
+		expect(root.querySelector(".new-agent__name")?.textContent).toBe(
+			t("new.nameAction"),
+		);
 		const box = input();
 		root.querySelector<HTMLButtonElement>(".new-agent__name")?.click();
 		const field = root.querySelector<HTMLInputElement>(
 			".new-agent__name-input",
 		)!;
 		expect(document.activeElement).toBe(field);
+		expect(field.value).toBe("");
 		field.value = "sign-in-review";
 		field.dispatchEvent(new Event("input"));
 		expect(root.querySelector(".new-agent__name-input")).toBe(field);
@@ -257,6 +261,9 @@ describe("phone New", () => {
 		await settle();
 		write("Keep me");
 		expect(root.textContent).toContain(t("new.updateBackend"));
+		expect(
+			root.querySelector<HTMLButtonElement>(".new-agent__run")?.hidden,
+		).toBe(true);
 		expect(send().disabled).toBe(true);
 		expect(ports.start).not.toHaveBeenCalled();
 		expect(readNew(localStorage)?.draft.note).toBe("Keep me");
