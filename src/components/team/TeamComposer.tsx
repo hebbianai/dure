@@ -25,6 +25,7 @@ import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { type ComposerDraft, draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
+import { sendComposerDraft } from "@/lib/team/composerSend";
 import { composerControls } from "@/lib/team/grantedControls";
 import {
 	draftMentions,
@@ -203,24 +204,12 @@ export function TeamComposer({
 		if (sending) return;
 		// A file still being read goes with it: this comes back once it is in.
 		if (attachments.deferSubmit()) return;
-		if (!draft.trim() && files.length === 0) return;
-		changeDraft({ sending: true });
-		const outcome = await settle(() =>
-			actions.post(conversation, { body: draft, mentions, files, answers: replyTo?.seq }, threadRoot),
-		);
-		// One this device keeps is above, with why: nothing more is said here.
-		const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
-		// A refused post keeps its draft; one that went out, limited or not,
-		// clears it. So does one that is kept: Enter here would send the same
-		// words as another message. A file dropped while it went stays.
-		const clears = outcome.taken || kept;
-		change(here, (now) => ({
-			sending: false,
-			notice: kept ? undefined : outcome.notice,
-			...(clears
-				? { body: "", chosen: [], files: now.files.filter((file) => !files.includes(file)), answers: undefined }
-				: {}),
-		}));
+		await sendComposerDraft(here, {
+			conversation,
+			threadRoot,
+			messages: () => snapshot.messages.get(conversation),
+			post: actions.post,
+		});
 	};
 	// Why a file was not taken, where it was brought.
 	const [attachError, setAttachError] = useState<{ at: string; text: string }>();
