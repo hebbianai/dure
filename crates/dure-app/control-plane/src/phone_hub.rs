@@ -75,6 +75,7 @@ pub(crate) mod notices;
 pub(crate) mod personal_delivery;
 mod personal_direct;
 mod personal_files;
+pub(crate) mod personal_nudges;
 pub(crate) mod personal_ops;
 mod personal_phones;
 mod personal_receipts;

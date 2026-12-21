@@ -529,3 +529,89 @@ async fn released_plan_reader_accepts_legacy_and_new_without_new_persisted_field
         }
     }
 }
+
+#[tokio::test]
+async fn new_cloud_reaches_work_without_a_local_agent_or_worktree() {
+    use crate::managed_structured_runtime::{
+        ManagedProviderExecutable, ManagedProviderKind, ManagedStructuredRuntimeConfiguration,
+        ManagedStructuredRuntimeManager,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let (root, mut state, launcher, deliverer) = backend().await;
+    let repo = super::child_result_delivery_tests::register_child_project(&state).await;
+    let dir = root.path().canonicalize().unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let cli = dir.join("codex");
+    crate::fixture_executable::write_fixture_executable(
+        &cli,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo 'codex-cli 0.179.0'; exit; fi
+test "$*" = "exec --cloud --json -"
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"889433a9-049b-4b5a-af2f-8a8be49e0a34"}'
+echo '{"type":"turn.started"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"Cloud reply"}}'
+echo '{"type":"turn.completed"}'
+"#,
+    );
+    let configuration = ManagedStructuredRuntimeConfiguration::new(
+        "generation-1",
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, &cli),
+        &cli,
+        &cli,
+        &dir,
+        &dir,
+        &dir,
+    )
+    .unwrap();
+    let service = Arc::new(crate::agent_conversation::AgentConversationService::new(
+        state.store.clone(),
+    ));
+    state.agent_conversations = Arc::new(crate::agent_conversation_api::AgentConversationApi::new(
+        service.clone(),
+        state.agent_conversation_runtimes.clone(),
+    ));
+    let manager = ManagedStructuredRuntimeManager::new(
+        configuration,
+        state.credential_profiles.clone(),
+        service.clone(),
+        state.agent_conversation_runtimes.clone(),
+        state.store.clone(),
+    );
+    let mut runtimes =
+        crate::structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            dure_app::ProviderIdV1::new("codex").unwrap(),
+            Arc::new(manager),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    let mut wire = orchestration_backend_request(&state, "start-cloud", "", Value::Null);
+    wire.operation = agent_start::OPERATION.into();
+    wire.expected.required_capabilities = vec!["agent_spawn.cloud.v1".into()];
+    wire.body = json!({"schemaVersion":1,"idempotencyKey":"cloud-new","note":"Hello",
+        "providerId":"codex","place":{"kind":"project","projectId":"child-result-project"},
+        "worktree":{"kind":"cloud"}});
+    let sent = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    assert!(launcher.requests().is_empty() && deliverer.requests().is_empty());
+    assert!(!repo.path().join(".worktrees").exists());
+    let id =
+        dure_app::AgentIdV1::new(sent["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
+    let binding = service.binding_for_agent(&id).await.unwrap().unwrap();
+    wire.operation = crate::agent_conversation_api::READ_OPERATION.into();
+    wire.expected.required_capabilities =
+        vec![crate::agent_conversation_api::READ_V9_CAPABILITY.into()];
+    wire.body = json!({"schemaVersion":1,"interactionSessionId":binding.interaction_session_id,
+        "direction":"tail","cursor":null,"limit":64});
+    let result = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(result["place"], json!({"kind":"cloud"}));
+    let _: dure_app::AgentTimelineReadV1 = serde_json::from_value(result["read"].clone()).unwrap();
+    assert_eq!(
+        binding.provider_conversation_ref.as_deref(),
+        Some("889433a9-049b-4b5a-af2f-8a8be49e0a34")
+    );
+}

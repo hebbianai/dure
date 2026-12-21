@@ -210,6 +210,6 @@ export function formatAllBackendsSessionQuery(report) {
         ),
       ]
     : unavailable ? [] : ["No Dure sessions."];
-  return [...table, ...folderQuestionNotices(report.sessions), ...hostBuildNotices(report.sessions),
+  return [...table, ...folderQuestionNotices(report.sessions, show), ...hostBuildNotices(report.sessions),
     ...report.backends.flatMap((backend) => backendNotices(backend, report))].join("\n");
 }

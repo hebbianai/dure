@@ -126,6 +126,7 @@ const server = await createServer({
       if (id === "\0qa-composer") return "export const ChatComposer = () => null;";
       if (id === "\0qa-markdown") return `
         import Markdown from "react-markdown";
+        export * from "react-markdown";
         export default function MeasuredMarkdown(props) {
           window.markdownCalls = (window.markdownCalls ?? 0) + 1;
           return Markdown(props);
@@ -195,19 +196,33 @@ try {
   await tab.getByRole("button", { name: /latest|최신/ }).click();
   await expect(tab.getByText("2000", { exact: true })).toBeVisible();
 
-  // An answer that arrives while the pane is hidden is on screen once the pane
-  // is shown again, or the way to it is offered.
+  // Answers that arrive while the pane is hidden or detached (as when moved
+  // to another group or background tab) are at the end once shown again (#2492).
   await tab.goto(`${server.resolvedUrls.local[0]}__chat_qa?small=1`);
   await expect(tab.getByText("Message 1119", { exact: true })).toBeVisible();
+  const hiddenScroller = tab.getByRole("log").locator(":scope > div").first();
+  const hiddenDistanceFromEnd = () =>
+    hiddenScroller.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
   await tab.locator("#pane").evaluate(el => { el.style.display = "none"; });
-  await tab.evaluate(() => window.chatQa.append());
+  await tab.evaluate(() => { window.chatQa.append(); window.chatQa.append(); window.chatQa.append(); });
   await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await tab.locator("#pane").evaluate(el => { el.style.display = "block"; });
-  await tab.waitForTimeout(1_000);
-  const belowTheFold = await tab.getByRole("log").locator(":scope > div").first()
-    .evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
-  assert.equal(await tab.getByRole("button", { name: /latest|최신/ }).count() > 0, belowTheFold > 70,
-    `Shown again ${belowTheFold} px above its newest row, the pane must offer the way there`);
+  await expect.poll(hiddenDistanceFromEnd).toBeLessThan(2);
+  await expect(tab.getByText("Message 1122", { exact: true })).toBeVisible();
+  await expect(tab.getByRole("button", { name: /latest|최신/ })).toHaveCount(0);
+  await tab.evaluate(() => {
+    const pane = document.getElementById("pane");
+    window.__detachedPane = pane;
+    pane.remove();
+  });
+  await tab.evaluate(() => { window.chatQa.append(); window.chatQa.append(); window.chatQa.append(); });
+  await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await tab.evaluate(() => {
+    document.getElementById("root").appendChild(window.__detachedPane);
+  });
+  await expect.poll(hiddenDistanceFromEnd).toBeLessThan(2);
+  await expect(tab.getByText("Message 1125", { exact: true })).toBeVisible();
+  await expect(tab.getByRole("button", { name: /latest|최신/ })).toHaveCount(0);
 
   await tab.goto(`${server.resolvedUrls.local[0]}__chat_qa?small=1`);
   await expect(tab.getByText("Message 1119", { exact: true })).toBeVisible();
