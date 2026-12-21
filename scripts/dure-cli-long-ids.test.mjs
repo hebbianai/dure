@@ -35,12 +35,12 @@ const checkout = (name, bytes, reclaim, reason = null) => ({
   reclaimReason: reason,
 });
 
-/** What `storage.inspect` answers for `projectId`, or for every project: the
- * first repository's last worktree left unmeasured, so text offers to measure
- * it alone. */
-function inspected(projectId) {
+/** What `storage.inspect` answers for `projectId` among `projects`, or for
+ * every project: the first repository's last worktree left unmeasured, so
+ * text offers to measure it alone. */
+function inspected(projectId, projects) {
   const app = {
-    projects: PROJECTS.filter(({ id }) => id === APP),
+    projects: projects.filter(({ id }) => id === APP),
     storage: {
       repositoryPath: "/work/app",
       volume: { id: "16777230", freeBytes: 40 * 1024 ** 3, totalBytes: 400 * 1024 ** 3 },
@@ -52,7 +52,7 @@ function inspected(projectId) {
       ...(projectId ? {} : { unmeasured: [{ path: "/work/app/.worktrees/late", branch: "late", main: false, buildOutputAtLeastBytes: 0 }] }),
     },
   };
-  const docs = { projects: PROJECTS.filter(({ id }) => id !== APP), error: { code: "worktree_git_failed", message: "not a git repository" } };
+  const docs = { projects: projects.filter(({ id }) => id !== APP), error: { code: "worktree_git_failed", message: "not a git repository" } };
   return { schemaVersion: 1, repositories: projectId ? [app] : [app, docs] };
 }
 
@@ -88,7 +88,7 @@ async function withBackend(projects, commands) {
   const backend = localBackendServer(profile, ({ operation, body }) => {
     if (operation === "projects.list") return { schemaVersion: 1, complete: true, projects };
     if (operation === "projects.show") return { schemaVersion: 1, project: projects.find(({ id }) => id === body.projectId) };
-    if (operation === "storage.inspect") return inspected(body.projectId);
+    if (operation === "storage.inspect") return inspected(body.projectId, projects);
     throw new Error(`unexpected ${operation}`);
   });
   await listen(backend.server, socketPath);
@@ -161,13 +161,18 @@ describe("--project takes a project's name or the beginning of its ID", () => {
     const twins = [...PROJECTS.filter(({ id }) => id !== DOCS), project(DOCS, "app", "b0")]
       .sort((one, other) => one.id.localeCompare(other.id));
     const { printed, requests } = await withBackend(twins, [
-      ["storage", "--project", "app"], ["storage", "--project", "4cce08"], ["storage", "--project", "4cce08", "--json"]]);
+      ["storage", "--project", "app"], ["storage", "--project", "4cce08"], ["storage", "--project", "4cce08", "--json"],
+      ["projects", "show", "app", "--json"]]);
     expect(printed[0]).toEqual({ args: ["storage", "--project", "app"], status: 2,
       text: "2 projects are named app. Retry with one of them:\n  4cce086b  app\n  711e9f4d  app\n" });
     expect(printed[1].status).toBe(2);
     expect(printed[1].text).toBe("2 projects begin with 4cce08. Retry with one of them:\n  4cce086b  app\n  4cce08ff  tools\n");
     expect(JSON.parse(printed[2].text).error.code).toBe("backend_projects_request_invalid");
-    expect(requests.map(({ operation }) => operation)).toEqual(["projects.list", "projects.list", "projects.list"]);
+    // --json says so in JSON, as for any other refusal.
+    expect(printed[3].status).toBe(2);
+    expect(JSON.parse(printed[3].text).error).toMatchObject({ code: "backend_projects_request_invalid",
+      message: expect.stringMatching(/^2 projects are named app\./u) });
+    expect(requests.map(({ operation }) => operation)).toEqual(["projects.list", "projects.list", "projects.list", "projects.list"]);
   });
 
   it("leaves a project that fits none to the backend, as before", async () => {

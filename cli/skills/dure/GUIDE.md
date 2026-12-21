@@ -109,8 +109,8 @@ removed. `--json` returns the backend's full answer.
 Measuring reads every build-output folder, so on a large host give the command
 up to 3 minutes. When the time runs out it shows what it measured and prints the
 command that measures each remaining project alone; `--json` lists what is left
-under `unmeasured`. `--project` takes a project's name, its ID or the first 6 or
-more characters of the ID; `dure projects list` shows them.
+under `unmeasured`. `--project` takes a project's name or ID, or the first 6 or
+more characters of an ID that `dure projects list` shows short.
 
 When a volume holding registered projects runs low, or its free space falls
 fast, the backend sends one Message per episode to the lead of each live Run
@@ -352,8 +352,8 @@ there.
 
 `--project` and `--path` are mutually exclusive. Both select an existing backend
 registration. `--project` takes the project's name when exactly one project has
-it, its ID, or the first 6 or more characters of the ID; a name or beginning that
-fits several projects is refused with each one. `--path` selects the deepest registered project containing that
+it, its ID, or the first 6 or more characters of an ID that `dure projects list`
+shows short; a name or beginning that fits several projects is refused with each one. `--path` selects the deepest registered project containing that
 directory; it does not register a project or change the Run's working directory
 to a child folder. With no selector, the current directory selects the project.
 An unregistered path fails before a Run is created. Check `dure projects list`,

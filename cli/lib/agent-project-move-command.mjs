@@ -59,8 +59,10 @@ async function checkedApply(prepared, failure, { backend, requestBackend }) {
 
 /** The backend previews and journals the move. This adapter carries the exact
  * reviewed plan on retry; neither run provenance nor pane state is rewritten. */
-export async function collectAgentProjectMove({ agentId, projectId, movePlan, confirmRestart, backend, requestBackend }) {
-  const base = { agentId, projectId, execution: "not_requested" };
+export async function collectAgentProjectMove({ agentId, projectId, projectSelector = projectId, movePlan, confirmRestart,
+  backend, requestBackend }) {
+  // `projectSelector` is the word text gives the project (project-selector.mjs).
+  const base = { agentId, projectId, projectSelector, execution: "not_requested" };
   let prepared;
   try {
     let plan;
@@ -120,7 +122,7 @@ export async function collectAgentProjectMove({ agentId, projectId, movePlan, co
 function nextSteps(report, reference) {
   const { continuation } = report;
   // The Agent as the person selects it again, and its project as text names it.
-  if (continuation.preview) return [`Preview again: ${runCommandLine(reference, "move", "--project", shortId(report.projectId))}`];
+  if (continuation.preview) return [`Preview again: ${runCommandLine(reference, "move", "--project", report.projectSelector)}`];
   if (report.state === "refused") {
     return ownLoginComesBack(report.error) === false ? [] : [`Apply again: ${dureCommandLine(continuation.apply)}`];
   }

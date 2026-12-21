@@ -9,8 +9,6 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
-import { shownProjectArguments } from "./project-selector.mjs";
-import { shortId } from "./short-id.mjs";
 
 function shellWord(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -164,8 +162,7 @@ export function formatClientProjectBackendGuidance(backend) {
   if (!backend) return "";
   if (backend.state === "registered") {
     const heading = backend.registration === "created" ? "Backend project registered" : "Backend project";
-    return `\n${heading}: ${shortId(backend.projectId)} (root: ${backend.root})\n` +
-      `For dure run and schedules: ${shownProjectArguments(backend.scheduleArguments).join(" ")}`;
+    return `\n${heading}: ${backend.projectId} (root: ${backend.root})\nFor dure run and schedules: ${backend.scheduleArguments.join(" ")}`;
   }
   if (!backend.registerCommand) return "\nBackend project could not be resolved; inspect dure projects list --backend local.";
   const backendFlag = `--backend ${backend.backendProfileId}`;

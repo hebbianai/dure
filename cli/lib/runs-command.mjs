@@ -353,7 +353,8 @@ export async function collectRunsCommand({
     if (project.error) return failure(project.error);
     if (action === "move" && opts.movePlan) {
       const projectMove = withSelector(loadRegistry(), await collectAgentProjectMove({ agentId: selector,
-        projectId: project.projectId, movePlan: opts.movePlan, confirmRestart: opts.confirmRestart, backend, requestBackend }));
+        projectId: project.projectId, projectSelector: project.word, movePlan: opts.movePlan, confirmRestart: opts.confirmRestart,
+        backend, requestBackend }));
       return { ...base, ok: projectMove.ok, ...asked, projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     const registry = loadRegistry();
@@ -403,7 +404,8 @@ export async function collectRunsCommand({
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), pin };
     }
     if (action === "move") {
-      const projectMove = await collectAgentProjectMove({ agentId: selected.agentId, projectId: project.projectId, backend, requestBackend });
+      const projectMove = await collectAgentProjectMove({ agentId: selected.agentId, projectId: project.projectId,
+        projectSelector: project.word, backend, requestBackend });
       return { ...base, ok: projectMove.ok, ...owner(), projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     if (action === "resume") {
@@ -487,6 +489,9 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     backend = await resolveBackend();
     if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
     const remote = backend.profile.transport?.kind === "ssh";
+    // A project as people type it (project-selector.mjs); both paths below name its whole ID.
+    const project = await wholeProjectId(opts.project, { backend, requestBackend });
+    if (project.error) return failure(project.error);
     const asked = { conversationId: opts.conversation, providerId: opts.provider };
     const report = (conversationResume) => ({ ...base, ok: conversationResume.ok, conversationResume,
       ...(!conversationResume.ok ? { error: conversationResume.error } : {}) });
@@ -539,9 +544,6 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     // Local paths resolve from here; an SSH backend resolves its own absolute paths.
     const folder = (path) => path === undefined || remote ? path : resolvePath(currentDirectory(), path);
     if (holder) {
-      // Its project, as the Agent's own is compared; a new Agent's preview reads it itself.
-      const project = await wholeProjectId(opts.project, { backend, requestBackend });
-      if (project.error) return failure(project.error);
       return report(await collectConversationAgentResume({ ...asked, ...chosenBackend, retry: opts.agent !== undefined, claimed,
         agent: withSelector(loadRegistry(), { agentId: holder }),
         recorded: !holders || holders.recorded.includes(holder),
@@ -572,7 +574,7 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
       // the conversation now is named (#2883).
       runsItNow: !opts.newAgent && holders ? (except) =>
         agentRunningConversation({ ...asked, backend, requestBackend, native, except }) : undefined,
-      projectId: opts.project, projectPath, worktreePath,
+      projectId: project.projectId, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,
       descriptor: typeof descriptor === "function" ? descriptor() : descriptor,

@@ -1620,11 +1620,11 @@ async function cmdProjects(sub, opts) {
     collectProjectCommand,
     formatProjectCommand,
     projectCommandExitCode,
+    projectErrorReport,
   } = await import("./lib/project-client.mjs");
   const backend = await backendProfileQueryContext(opts);
   const shown = action === "show" ? await wholeProjectId(projectId, { backend }) : { projectId };
-  if (shown.error) fail(shown.error.message);
-  const report = await collectProjectCommand({
+  const report = shown.error ? projectErrorReport(action, shown.error.code, Date.now(), 0, shown.error) : await collectProjectCommand({
     action,
     projectId: shown.projectId,
     projectPath: registering
@@ -1753,7 +1753,7 @@ async function cmdAgentSpawn(sub, opts) {
         "        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]",
     );
   }
-  const { agentSpawnQueryExitCode, collectAgentSpawnQuery } = await import("./lib/agent-spawn-query.mjs");
+  const { agentSpawnErrorReport, agentSpawnQueryExitCode, collectAgentSpawnQuery } = await import("./lib/agent-spawn-query.mjs");
   const { formatAgentSpawnQuery } = await import("./lib/spawn-receipt-text.mjs");
   const backend = await backendProfileQueryContext(opts);
   // A preview records the same parent `dure run` would.
@@ -1790,9 +1790,10 @@ async function cmdAgentSpawn(sub, opts) {
       return;
     }
   }
-  const report = await collectAgentSpawnQuery({
+  const project = action === "preview" ? await wholeProjectId(opts.project || undefined, { backend }) : {};
+  const report = project.error ? agentSpawnErrorReport(action, project.error.code, Date.now(), 0, project.error) : await collectAgentSpawnQuery({
     action,
-    projectId: opts.project || undefined,
+    projectId: project.projectId,
     projectPath: backendProjectPathSelector(opts, backend),
     providerId: opts.provider,
     agentName: opts.name,
@@ -1858,8 +1859,8 @@ Usage:
              [--prompt TEXT] [--window-label LABEL]
              [--idempotency-key KEY] [--json]
 
---project selects a registered backend project by its name or ID, or the first 6 or
-more characters of the ID. --path selects the registered project containing the
+--project selects a registered backend project by name or ID, or by 6+ characters of an ID
+dure projects list shows short. --path selects the registered project containing the
 directory; it does not register a project or change its root.
 Without either selector, the current directory selects the containing project.
 Local paths resolve from the current directory; SSH paths must be absolute on that host.

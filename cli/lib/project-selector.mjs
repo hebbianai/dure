@@ -4,7 +4,7 @@
 // Text names a project by the word that selects it, so a printed command
 // works as it is. `--json`, the store and the protocol keep whole IDs.
 import { collectProjectCommand } from "./project-client.mjs";
-import { beginsWith, idBeginning, shortForm, shortId, shortIds } from "./short-id.mjs";
+import { beginsWith, idBeginning, shortForm, shortIds } from "./short-id.mjs";
 
 /** The projects among `projects` that `typed` selects: the one it is the
  * whole ID of, else those named so, else those whose ID begins with it. */
@@ -50,18 +50,19 @@ export function selectProject(projects, typed) {
     ...fits.map((project) => `  ${show(project.id)}  ${project.displayName}`)].join("\n") } };
 }
 
-/** A command's arguments as text prints them: the project after `--project`
- * by the beginning of its ID, which `--project` takes back. */
-export const shownProjectArguments = (args) =>
-  args.map((argument, at) => (args[at - 1] === "--project" ? shortId(argument) : argument));
+/** The projects on `backend` as projects.list gives them, as `{ projects }`,
+ * or `{ error }`: the one read of them for selecting by name. */
+export async function listProjects({ backend, requestBackend }) {
+  const report = await collectProjectCommand({ action: "list", backend, requestBackend });
+  return report.kind === "dure.projects.list" ? { projects: report.projects } : { error: report.error };
+}
 
 /** The projects `backend` has, or null when it cannot list them. A profile
  * that doesn't declare `projects.list` isn't asked, as the transport refuses
  * to send it there. */
-export async function backendProjects({ backend, requestBackend }) {
-  if (backend?.profile?.expected?.capabilities?.includes("projects.list") !== true) return null;
-  const report = await collectProjectCommand({ action: "list", backend, requestBackend });
-  return report.kind === "dure.projects.list" ? report.projects : null;
+async function backendProjects(scope) {
+  if (scope.backend?.profile?.expected?.capabilities?.includes("projects.list") !== true) return null;
+  return (await listProjects(scope)).projects ?? null;
 }
 
 /** selectProject over the projects of `backend`. `typed` is kept when there

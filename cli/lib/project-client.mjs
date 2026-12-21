@@ -77,6 +77,8 @@ const { errorReport, backendErrorReport } = backendCommandErrorReports({
   },
 });
 
+export { errorReport as projectErrorReport };
+
 function withRootRefusal(detail) {
   return { ...detail, ...projectRootRefusal(detail.remoteCode) };
 }
@@ -202,6 +204,8 @@ export function projectCommandExitCode(report) {
 
 export function formatProjectCommand(report) {
   if (report.kind === "dure.projects.error") {
+    // A project that several fit (project-selector.mjs) is refused with each one.
+    if (report.error.code === "backend_projects_request_invalid" && report.error.message) return report.error.message;
     return `Dure projects unavailable: ${report.error.remoteCode ?? report.error.code}` +
       (report.error.message ? `\n${report.error.message}` : "");
   }

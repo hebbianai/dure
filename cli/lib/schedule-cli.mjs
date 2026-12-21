@@ -100,13 +100,12 @@ export async function runScheduleCli(sub, opts, { backendProfileQueryContext, ba
       `schedule-${action}-${randomUUID().replaceAll("-", "").slice(0, 12)}`
     : undefined;
   if (action !== "inspect") announceRetryKey(idempotencyKey, opts);
-  const { collectScheduleCommand } = await import("./schedule-client.mjs");
+  const { collectScheduleCommand, errorReport } = await import("./schedule-client.mjs");
   const { wholeProjectId } = await import("./project-selector.mjs");
   const backend = await backendProfileQueryContext(opts);
   // A project as people type it (project-selector.mjs); the schedule names its whole ID.
   const project = action === "put" && opts.projectSpecified ? await wholeProjectId(opts.project, { backend }) : {};
-  if (project.error) fail(project.error.message);
-  const report = await collectScheduleCommand({
+  const report = project.error ? errorReport(action, project.error.code, Date.now(), 0, project.error) : await collectScheduleCommand({
     action,
     scheduleId,
     expectedRevision,

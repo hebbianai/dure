@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { projectWords, selectProject, shownProjectArguments } from "../cli/lib/project-selector.mjs";
+import { describe, expect, it, vi } from "vitest";
+import { projectWords, selectProject, wholeProjectId } from "../cli/lib/project-selector.mjs";
 
 const hex = (seed) => seed.repeat(8).slice(0, 64);
 const project = (id, displayName) => ({ id, displayName, rootId: `root_${"a".repeat(32)}`, repositoryId: `repo_${"b".repeat(32)}` });
@@ -59,6 +59,30 @@ describe("projectWords", () => {
   });
 });
 
-it("shownProjectArguments shortens only the project after --project", () => {
-  expect(shownProjectArguments(["run", "--project", APP, "--name", APP])).toEqual(["run", "--project", "711e9f4d", "--name", APP]);
+describe("wholeProjectId", () => {
+  const listing = (capabilities) => {
+    const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, complete: true,
+      projects: [...PROJECTS].sort((one, other) => one.id.localeCompare(other.id)) } }));
+    return { backend: { profile: { id: "local", expected: { capabilities } } }, requestBackend };
+  };
+
+  it("reads the backend's projects once to select one by name", async () => {
+    const scope = listing(["projects.list"]);
+    expect(await wholeProjectId("tools", scope)).toEqual({ projectId: TOOLS, word: "tools" });
+    expect(scope.requestBackend).toHaveBeenCalledOnce();
+    expect(scope.requestBackend.mock.calls[0][1].operation).toBe("projects.list");
+  });
+
+  it("keeps what was typed, asking nothing, from a backend that can't list its projects or for no project", async () => {
+    const scope = listing([]);
+    expect(await wholeProjectId("tools", scope)).toEqual({ projectId: "tools", word: "tools" });
+    expect(await wholeProjectId(undefined, listing(["projects.list"]))).toEqual({ projectId: undefined, word: undefined });
+    expect(scope.requestBackend).not.toHaveBeenCalled();
+  });
+
+  it("keeps what was typed when the list can't be read", async () => {
+    const scope = listing(["projects.list"]);
+    scope.requestBackend.mockRejectedValue(new Error("unreachable"));
+    expect(await wholeProjectId("tools", scope)).toEqual({ projectId: "tools", word: "tools" });
+  });
 });
