@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod background;
+mod build_output_reclaim;
 #[cfg(all(test, unix))]
 mod checkout_fixture;
 mod disk_usage;
@@ -34,6 +35,7 @@ mod git_process;
 mod local_exclude;
 mod reclaim;
 mod storage;
+pub use build_output_reclaim::{GitCheckoutBuildOutputCandidate, reclaim_build_output};
 pub use disposable::git_checkout_is_disposable;
 #[cfg(test)]
 use git_process::scrub_git_environment;

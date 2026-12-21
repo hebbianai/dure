@@ -83,6 +83,7 @@ mod schedule_runs;
 mod schedule_schema;
 mod schedules;
 mod schema;
+pub use schema::{StoreBackupsSummary, migration_backups_summary};
 mod session_agents;
 mod session_checkout;
 pub mod slow_statements;
@@ -264,6 +265,10 @@ impl SqliteDomainStore {
 
     pub fn database_path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn migration_backups_summary(&self) -> schema::StoreBackupsSummary {
+        schema::migration_backups_summary(&self.path)
     }
 
     pub async fn close(&self) {

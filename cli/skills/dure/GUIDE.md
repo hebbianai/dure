@@ -422,7 +422,9 @@ about 220×160 px, `dure run` gives the new worker no pane: it exits 0 with
 `presentation.state: background` and `reason: worker_column_full`, the worker
 keeps running, and the lead's pane header counts it as "+N workers", which
 opens the lead's workers in Work. `dure runs open` still places it.
-Outside a provable pane, the Run remains headless. A headless Run uses the
+An agent started by another agent opens no Space pane by default and appears in
+Work under its lead; pass `--space` to open one, and closing a pane never stops
+its agent. Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and
 wait for its next finished turn with `dure wait <agent-id>`, not `dure read`. A local Run the connected app adopts stays a terminal

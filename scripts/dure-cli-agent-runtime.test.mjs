@@ -884,6 +884,64 @@ describe("exact runtime account switch", () => {
     expect(report).toMatchObject({ ok: true, result: { receipt: { selectionRevision: 2 } } });
     expect(report.targetExited).toBeUndefined();
   });
+
+  it("prints agent names ahead of IDs in runtime, convergence and rehost text output (#1351)", async () => {
+    const { formatAgentRuntimeConvergence } = await import("../cli/lib/agent-runtime-convergence.mjs");
+    const { formatManagedRehostNamed } = await import("../cli/lib/managed-rehost-named.mjs");
+    const { formatNameCandidates } = await import("../cli/lib/managed-rehost-preview.mjs");
+
+    const agentId = "agent-51528e3b9058e6eae9e6cd867c9813d9";
+    const registry = { agents: [{ id: agentId, name: "claude-1" }] };
+
+    const runtimeText = formatAgentRuntimeCommand({
+      ok: true,
+      action: "get",
+      agentId,
+      requestId: "req-1",
+      result: { state: "stable", receipt: { authority: { interactionProfile: "native_cli" }, selectionRevision: 3 } },
+    }, { registry });
+    expect(runtimeText.split("\n")[0]).toBe("claude-1: stable (native_cli)");
+    expect(runtimeText).toContain(`ID: ${agentId}`);
+
+    const idleText = formatAgentRuntimeCommand({
+      ok: true,
+      action: "idle",
+      requestId: "req-2",
+      result: {
+        configuration: "enabled", afterMs: 60000, policyRevision: 1, observedAtMs: 1000, partial: false,
+        agents: [{ agentId, state: "active", reasonCode: null, observedIdleMs: 500 }],
+      },
+    }, { registry });
+    expect(idleText).toContain("claude-1: active · 500 ms observed idle");
+    expect(idleText).not.toContain(agentId);
+
+    const converged = formatAgentRuntimeConvergence({
+      ok: true,
+      agentId,
+      agentName: "claude-1",
+      expected: { credentialId: "cred-1", conversationId: "conv-1", sourceSessionId: "s-1" },
+      authority: { sessionId: "s-2", workspaceId: "w-1", selectionRevision: 4 },
+    });
+    expect(converged.split("\n")[0]).toBe("Agent claude-1 converged");
+    expect(converged).toContain(`ID: ${agentId}`);
+
+    const rehostText = formatManagedRehostNamed({
+      ok: true,
+      state: "completed",
+      agentId,
+      agentName: "claude-1",
+      nativeExecution: "completed",
+      publication: "published",
+      receipt: { sourceStopReceipt: { sessionId: "s-1" }, replacementReceipt: { sessionId: "s-2" } },
+    });
+    expect(rehostText.split("\n")[0]).toBe("claude-1: rehost completed (s-1 -> s-2)");
+    expect(rehostText).toContain(`ID: ${agentId}`);
+
+    const candidates = formatNameCandidates([
+      { agentId, name: "claude-1", project: "dure", providerId: "claude", sessionId: "s-1", retry: ["runs", "resume", agentId] },
+    ]);
+    expect(candidates[0]).toBe("  claude-1\t51528e3b\tdure\tclaude\ts-1");
+  });
 });
 
 // get reads one Agent by the beginning of its ID too, as text shows it; the

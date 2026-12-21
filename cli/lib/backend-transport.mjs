@@ -9,6 +9,7 @@ import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import {
   BackendTransportError,
+  environmentRecipeRefusalDetails,
   integrationRefusalDetails,
   remoteRefusalDetails,
   validTransportToken as validToken,
@@ -876,6 +877,7 @@ export function backendTransportErrorReport(error, profile) {
         : {}),
       ...(typed.details?.jumpHost ? { jumpHost: typed.details.jumpHost } : {}),
       ...integrationRefusalDetails(typed.details),
+      ...environmentRecipeRefusalDetails(typed.details),
       ...(validOperationDisposition(typed.details?.disposition)
         ? { disposition: typed.details.disposition }
         : {}),

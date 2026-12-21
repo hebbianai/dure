@@ -123,6 +123,22 @@ function providerFailure({ code, message, details }) {
   return { providerCode, remoteMessage: providerFailureText(providerCode, sentence) };
 }
 
+// Refused environment recipe identifiers and field paths: names and paths only,
+// never recipe values or secrets (#2267).
+const ENVIRONMENT_RECIPE_ID = /^[A-Za-z0-9._-]{1,160}$/;
+const ENVIRONMENT_RECIPE_FIELD = /^[A-Za-z0-9._\[\]-]{1,256}$/;
+
+export function environmentRecipeRefusalDetails(details) {
+  return {
+    ...(typeof details?.recipe === "string" && ENVIRONMENT_RECIPE_ID.test(details.recipe)
+      ? { recipe: details.recipe }
+      : {}),
+    ...(typeof details?.field === "string" && ENVIRONMENT_RECIPE_FIELD.test(details.field)
+      ? { field: details.field }
+      : {}),
+  };
+}
+
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
@@ -140,6 +156,7 @@ export function remoteRefusalDetails(profile, error) {
     ...(validTransportToken(reasonCode) ? { reasonCode } : {}),
     ...(provider ? { providerCode: provider.providerCode } : {}),
     ...integrationRefusalDetails(error.details),
+    ...environmentRecipeRefusalDetails(error.details),
     ...(remoteMessage ? { remoteMessage } : {}),
     ...(backgroundWork ? { backgroundWork } : {}),
     // The profile a consent refused for another of its backend's is on through.

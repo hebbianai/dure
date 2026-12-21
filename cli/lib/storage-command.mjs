@@ -29,8 +29,9 @@ const STORAGE_HELP = `dure storage — free space and build output on the backen
   dure storage reclaim [--project PROJECT] [--yes] [--backend ID] [--json]
 
 dure storage shows the free space of the volumes holding the backend's
-registered projects and, for each repository, the build output (target
-folders) of its main checkout and every linked worktree, largest first.
+registered projects, the space used by store migration backups, and, for each
+repository, the build output (target folders) of its main checkout and every
+linked worktree, largest first.
 --all lists every worktree. --project measures one project, by its name or ID
 (dure projects list shows both). Nothing is measured in the background.
 
@@ -47,10 +48,12 @@ A worktree Dure created for a Run is reclaimable when no session uses it, it
 has no uncommitted or untracked changes, Git has not locked it, its commits are
 on a branch, and no other worktree, clone or registered project lies inside it.
 "merged" means everything its branch changed is already on the default branch.
-dure storage reclaim lists the reclaimable worktrees and removes nothing; with
---yes it removes them with git worktree remove, checking each one again first.
-Branches and commits are kept, so a worktree can be created again. Worktrees
-Dure did not create are never removed.
+dure storage reclaim lists the reclaimable worktrees and the ignored
+CACHEDIR.TAG build outputs of merged, unused worktrees and removes nothing;
+with --yes it removes them (git worktree remove for whole worktrees, or only
+the build output folder while keeping code, commits and uncommitted files),
+checking each one again first. Branches and commits are kept, so a worktree
+can be created again. Worktrees Dure did not create are never removed whole.
 
 Worktrees are removed one at a time and each result is shown as it comes.
 Exit status: 0 done, 1 a removal failed or was cut off, 2 refused before
@@ -195,12 +198,41 @@ function reclaimableWorktrees(result) {
   return result.repositories.flatMap((repository) =>
     repository.storage
       ? repository.storage.checkouts.filter(isReclaimable).map((checkout) => ({
+          kind: "worktree",
           projectId: repository.projects[0].id,
           label: checkoutLabel(repository.storage, checkout),
           checkout,
         }))
       : [],
   );
+}
+
+/** Every reclaimable ignored `CACHEDIR.TAG` build output folder in a merged,
+ * unused linked worktree (#2685). */
+function reclaimableBuildOutputs(result) {
+  return result.repositories.flatMap((repository) =>
+    repository.storage
+      ? repository.storage.checkouts.flatMap((checkout) =>
+          (checkout.reclaimableBuildOutputs ?? []).map((candidate) => ({
+            kind: "build_output",
+            projectId: repository.projects[0].id,
+            label: `${checkoutLabel(repository.storage, checkout)}/${candidate.relativePath}`,
+            checkout,
+            candidate,
+          })),
+        )
+      : [],
+  );
+}
+
+function storeBackupLines(result) {
+  const backups = result.storeBackups;
+  if (!backups || !Number.isSafeInteger(backups.count) || backups.count <= 0 || !Number.isFinite(backups.bytes)) {
+    return [];
+  }
+  return [
+    `Store backups ${formatBytes(backups.bytes)} in ${backups.count} migration backup${backups.count === 1 ? "" : "s"}`,
+  ];
 }
 
 function projectNames(repository) {
@@ -286,6 +318,14 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
         formatBytes(sum(reclaimable.map((checkout) => checkout.reclaim.sizeBytes ?? 0))),
     );
   }
+  const buildOutputs = storage.checkouts.flatMap((checkout) => checkout.reclaimableBuildOutputs ?? []);
+  if (buildOutputs.length > 0) {
+    lines.push(
+      `  Reclaimable build output ${buildOutputs.length} folder${buildOutputs.length === 1 ? "" : "s"}, ` +
+        formatBytes(sum(buildOutputs.map((candidate) => candidate.sizeBytes ?? 0))) +
+        " (merged, unused; code stays)",
+    );
+  }
   const alone = left.length > 0 ? aloneCommand(result, repository, ["storage"], backendId) : null;
   if (alone) lines.push(`  Measure it alone: ${alone}`);
   return lines;
@@ -296,10 +336,11 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
 /** `holderId` gives each stopped holder's ID as the hint that removes it names it
  * (holderIds); whole when not given. */
 export function formatStorage(result, { all = false, backendId, timeLimitMs, holderId = (id) => id } = {}) {
+  const backupLines = storeBackupLines(result);
   if (result.repositories.length === 0) {
-    return "No projects are registered on this backend.";
+    return [...backupLines, "No projects are registered on this backend."].join("\n");
   }
-  const lines = [...volumeLines(result)];
+  const lines = [...volumeLines(result), ...backupLines];
   if (result.repositories.some((repository) => unmeasured(repository).length > 0)) {
     lines.push(
       `Not complete: time ran out after ${seconds(timeLimitMs)}. A size with ≥ is what was read by then.`,
@@ -308,7 +349,7 @@ export function formatStorage(result, { all = false, backendId, timeLimitMs, hol
   for (const repository of result.repositories) {
     lines.push("", ...repositoryLines(result, repository, { all, backendId, holderId }));
   }
-  if (reclaimableWorktrees(result).length > 0) {
+  if (reclaimableWorktrees(result).length > 0 || reclaimableBuildOutputs(result).length > 0) {
     lines.push("", "See what can go: dure storage reclaim. Add --yes to remove them, --project PROJECT for one project (branches are kept).");
   }
   return lines.join("\n");
@@ -343,23 +384,39 @@ function uncheckedRecord(result) {
   return unchecked.length > 0 ? { unchecked } : {};
 }
 
-function formatReclaimPlan(rows, project, backendId) {
-  if (rows.length === 0) return "Nothing to reclaim.";
+function formatReclaimPlan(rows, buildOutputs, project, backendId) {
+  if (rows.length === 0 && buildOutputs.length === 0) return "Nothing to reclaim.";
   const command = dureCommandLine([
     "storage", "reclaim", ...(project ? ["--project", project] : []), "--backend", backendId, "--yes",
   ]);
-  const total = sum(rows.map((row) => row.checkout.reclaim.sizeBytes ?? 0));
-  const width = Math.max(...rows.map((row) => row.label.length));
-  return [
-    `Reclaimable ${rows.length} worktree${rows.length === 1 ? "" : "s"}, ${formatBytes(total)}`,
-    ...rows.map(
-      (row) =>
-        `  ${formatBytes(row.checkout.reclaim.sizeBytes ?? 0).padStart(9)}  ${row.label.padEnd(width)}  ` +
-        (REASON_LABELS[row.checkout.reclaimReason] ?? "no session"),
-    ),
-    "",
-    `Remove them with ${command}. Branches and commits are kept.`,
-  ].join("\n");
+  const lines = [];
+  if (rows.length > 0) {
+    const total = sum(rows.map((row) => row.checkout.reclaim.sizeBytes ?? 0));
+    const width = Math.max(...rows.map((row) => row.label.length));
+    lines.push(
+      `Reclaimable ${rows.length} worktree${rows.length === 1 ? "" : "s"}, ${formatBytes(total)}`,
+      ...rows.map(
+        (row) =>
+          `  ${formatBytes(row.checkout.reclaim.sizeBytes ?? 0).padStart(9)}  ${row.label.padEnd(width)}  ` +
+          (REASON_LABELS[row.checkout.reclaimReason] ?? "no session"),
+      ),
+    );
+  }
+  if (buildOutputs.length > 0) {
+    if (lines.length > 0) lines.push("");
+    const total = sum(buildOutputs.map((row) => row.candidate.sizeBytes ?? 0));
+    const width = Math.max(...buildOutputs.map((row) => row.label.length));
+    lines.push(
+      `Reclaimable build output ${buildOutputs.length} folder${buildOutputs.length === 1 ? "" : "s"}, ${formatBytes(total)}`,
+      ...buildOutputs.map(
+        (row) =>
+          `  ${formatBytes(row.candidate.sizeBytes ?? 0).padStart(9)}  ${row.label.padEnd(width)}  ` +
+          "build output only · merged (code and commits stay)",
+      ),
+    );
+  }
+  lines.push("", `Remove them with ${command}. Branches and commits are kept.`);
+  return lines.join("\n");
 }
 
 function outcomeLine(row, outcome) {
@@ -376,30 +433,57 @@ function outcomeLine(row, outcome) {
 /** What was removed, and the worktrees that were never checked for it. */
 function removalReport(results, inspected, profile) {
   const removed = results.filter((result) => result.outcome.outcome === "removed");
+  const removedWorktrees = removed.filter((result) => result.kind !== "build_output");
+  const removedBuildOutputs = removed.filter((result) => result.kind === "build_output");
+  const parts = [];
+  if (removedWorktrees.length > 0 || removedBuildOutputs.length === 0) {
+    parts.push(`${removedWorktrees.length} worktree${removedWorktrees.length === 1 ? "" : "s"}`);
+  }
+  if (removedBuildOutputs.length > 0) {
+    parts.push(`${removedBuildOutputs.length} build output folder${removedBuildOutputs.length === 1 ? "" : "s"}`);
+  }
   return [
-    `Removed ${removed.length} worktree${removed.length === 1 ? "" : "s"}, freed ` +
+    `Removed ${parts.join(" and ")}, freed ` +
       formatBytes(sum(removed.map((result) => result.outcome.freedBytes))),
     ...uncheckedLines(inspected, profile.id),
   ].join("\n");
 }
 
-function resultRecord({ projectId, checkout, outcome }) {
+function resultRecord({ kind, projectId, checkout, candidate, outcome }) {
+  if (kind === "build_output") {
+    return {
+      kind: "build_output",
+      projectId,
+      path: `${checkout.path}/${candidate.relativePath}`,
+      checkoutPath: candidate.checkoutPath,
+      relativePath: candidate.relativePath,
+      ...outcome,
+    };
+  }
   return { projectId, path: checkout.path, ...outcome };
 }
 
-/** Removes the offered worktrees one request at a time, reporting each as it
- * returns, so a request cut off by its deadline loses no earlier result. */
+/** Removes the offered worktrees and build outputs one request at a time,
+ * reporting each as it returns, so a request cut off by its deadline loses no
+ * earlier result. */
 async function removeWorktrees(rows, request, { json, inspected, output, errorOutput, profile }) {
   const results = [];
-  if (!json) output(`Removing ${rows.length} worktree${rows.length === 1 ? "" : "s"}, one at a time:`);
+  const worktreeCount = rows.filter((row) => row.kind !== "build_output").length;
+  const buildOutputCount = rows.length - worktreeCount;
+  if (!json) {
+    const what = [
+      ...(worktreeCount > 0 ? [`${worktreeCount} worktree${worktreeCount === 1 ? "" : "s"}`] : []),
+      ...(buildOutputCount > 0 ? [`${buildOutputCount} build output folder${buildOutputCount === 1 ? "" : "s"}`] : []),
+    ].join(" and ");
+    output(`Removing ${what}, one at a time:`);
+  }
   for (const row of rows) {
     let outcome;
     try {
-      const response = await request("storage.reclaim", {
-        schemaVersion: 1,
-        projectId: row.projectId,
-        instances: [row.checkout.reclaim.instance],
-      });
+      const body = row.kind === "build_output"
+        ? { schemaVersion: 1, projectId: row.projectId, buildOutputs: [row.candidate] }
+        : { schemaVersion: 1, projectId: row.projectId, instances: [row.checkout.reclaim.instance] };
+      const response = await request("storage.reclaim", body);
       outcome = response.outcomes[0];
       if (!outcome || typeof outcome.outcome !== "string") {
         throw new Error("the backend's answer named no outcome");
@@ -412,13 +496,16 @@ async function removeWorktrees(rows, request, { json, inspected, output, errorOu
       const refused =
         report.error.code === "backend_transport_remote_error" &&
         report.error.remoteCode !== "backend_request_deadline_exceeded";
+      const unknownPath = row.kind === "build_output"
+        ? `${row.checkout.path}/${row.candidate.relativePath}`
+        : row.checkout.path;
       if (json) {
         output(
           JSON.stringify({
             schemaVersion: 1,
             results: results.map(resultRecord),
             ...uncheckedRecord(inspected),
-            ...(refused ? {} : { unknown: { projectId: row.projectId, path: row.checkout.path } }),
+            ...(refused ? {} : { unknown: { projectId: row.projectId, path: unknownPath } }),
             error: report.error,
           }),
         );
@@ -547,7 +634,8 @@ export async function runStorageCommand(
       return 0;
     }
     const rows = reclaimableWorktrees(inspected);
-    if (!parsed.yes || rows.length === 0) {
+    const buildOutputs = reclaimableBuildOutputs(inspected);
+    if (!parsed.yes || (rows.length === 0 && buildOutputs.length === 0)) {
       output(
         parsed.json
           ? JSON.stringify({
@@ -559,16 +647,27 @@ export async function runStorageCommand(
                 sizeBytes: checkout.reclaim.sizeBytes,
                 reason: checkout.reclaimReason,
               })),
+              ...(buildOutputs.length > 0
+                ? {
+                    reclaimableBuildOutputs: buildOutputs.map(({ projectId, checkout, candidate }) => ({
+                      projectId,
+                      checkoutPath: candidate.checkoutPath,
+                      relativePath: candidate.relativePath,
+                      branch: checkout.branch,
+                      sizeBytes: candidate.sizeBytes,
+                    })),
+                  }
+                : {}),
               ...uncheckedRecord(inspected),
             })
           : [
-              formatReclaimPlan(rows, project.word, backend.profile.id),
+              formatReclaimPlan(rows, buildOutputs, project.word, backend.profile.id),
               ...uncheckedLines(inspected, backend.profile.id),
             ].join("\n"),
       );
       return 0;
     }
-    return await removeWorktrees(rows, request, {
+    return await removeWorktrees([...rows, ...buildOutputs], request, {
       json: parsed.json,
       inspected,
       output,

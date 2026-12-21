@@ -60,7 +60,7 @@ export function sameInstallation(left, right) {
   return isDeepStrictEqual(withoutMountDevices(left), withoutMountDevices(right));
 }
 
-function withoutMountDevices(identity) {
+export function withoutMountDevices(identity) {
   if (identity === null || typeof identity !== "object") return identity;
   return Object.fromEntries(
     Object.entries(identity).filter(([key]) => !MOUNT_DEVICE_KEYS.has(key)),

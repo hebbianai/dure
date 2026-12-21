@@ -9,7 +9,10 @@ import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent
 import { startupGateGuidance, stoppedAtStartupGate } from "./run-startup-gate.mjs";
 import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
-export { resolveClientSpaceTarget as resolveRunPresentationTarget } from "./space-selection.mjs";
+export {
+  resolveClientSpaceTarget as resolveRunPresentationTarget,
+  resolveRunSpaceTarget,
+} from "./space-selection.mjs";
 import { parseAgentRuntimeInspectionEnvelope, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { GENERATION_FIELDS } from "./session-runtime-projection.mjs";

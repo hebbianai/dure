@@ -21,8 +21,16 @@ export function classifyMessageArgs(args, {
     if (own && sawMessage && (literal || closed)) return { outcome: "error", token };
     if (!literal) {
       if (own) {
-        if (help && (token === "--help" || token === "-h")) return { outcome: "help" };
-        index += options[token];
+        if (help && !sawMessage && (token === "--help" || token === "-h")) return { outcome: "help" };
+        const consume = options[token];
+        if (help && !sawMessage && consume > 0) {
+          for (let step = 1; step <= consume; step++) {
+            if (args[index + step] === "--help" || args[index + step] === "-h") {
+              return { outcome: "help" };
+            }
+          }
+        }
+        index += consume;
         continue;
       }
       // Node's parseArgs also accepts --file=PATH. It is not an exact option

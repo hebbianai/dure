@@ -189,7 +189,7 @@ describe("dure workflow delegate", () => {
       { encoding: "utf8", env: { PATH: process.env.PATH } },
     );
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("dure workflow — delegated workflow control");
+    expect(result.stderr).toContain("Usage: dure workflow delegate --summary <text>");
   });
 
   it("keeps delegate-only flags off done", () => {
@@ -211,7 +211,7 @@ describe("dure workflow delegate", () => {
       { encoding: "utf8", env: { PATH: process.env.PATH } },
     );
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("dure workflow — delegated workflow control");
+    expect(result.stderr).toContain("Usage: dure workflow done --task <id>");
   });
 
   it("refuses a caller outside an Hmux Session before bootstrapping the backend", () => {

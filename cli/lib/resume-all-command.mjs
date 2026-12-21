@@ -12,6 +12,7 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { collectManagedRehostCommand } from "./managed-rehost-command.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { shortIds } from "./short-id.mjs";
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import {
   classifySourceSession, hostAbsentOperationId, readSourceSession, supportsHostAbsentStart,
@@ -260,12 +261,19 @@ function formatEntries(title, entries, describe) {
   return entries.length ? [`${title}:`, ...entries.flatMap(describe)] : [];
 }
 
-const label = (entry) => `${entry.name ?? entry.agentId} (${entry.agentId})`;
-
 export function formatResumeAll(report) {
   if (!report.ok && report.error) return `${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Restore failed"}`;
   const quiet = report.skipped.filter((entry) => QUIET_SKIP_REASONS.has(entry.reason));
   const listed = report.skipped.filter((entry) => !QUIET_SKIP_REASONS.has(entry.reason));
+  const displayed = [...(report.restorable ?? []), ...report.restored, ...report.failed, ...listed];
+  const counts = new Map();
+  for (const entry of displayed) {
+    if (entry.name) counts.set(entry.name, (counts.get(entry.name) ?? 0) + 1);
+  }
+  const short = shortIds(displayed.map((entry) => entry.agentId));
+  const label = (entry) => !entry.name
+    ? short(entry.agentId)
+    : (counts.get(entry.name) ?? 0) > 1 ? `${entry.name} (${short(entry.agentId)})` : entry.name;
   const withReason = (entry) => [`  ${label(entry)}: ${entry.reason}. ${entry.message}`,
     ...(entry.retry ? [`    Retry: ${dureCommandLine(entry.retry)}`] : [])];
   const planned = report.dryRun ? report.restorable.length : report.restored.length;

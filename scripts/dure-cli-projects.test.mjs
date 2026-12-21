@@ -642,12 +642,20 @@ describe("dure projects CLI", () => {
     });
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain("dure projects register <project-id>");
-    for (const flag of ["--path", "--name", "--backend", "--json", "--verbose", "--deadline-ms"]) {
+    const sub = args[0] === "help" ? args[2] : args[1];
+    if (sub === "list") {
+      expect(result.stdout).toContain("dure projects list [--backend ID]");
+    } else if (sub === "show") {
+      expect(result.stdout).toContain("dure projects show <id>");
+    } else {
+      expect(result.stdout).toContain("dure projects register <id>");
+      for (const flag of ["--path", "--name"]) expect(result.stdout).toContain(flag);
+      expect(result.stdout).toContain("absolute path on the selected backend");
+    }
+    for (const flag of ["--backend", "--json", "--verbose", "--deadline-ms"]) {
       expect(result.stdout).toContain(flag);
     }
     expect(result.stdout).toContain("current directory");
-    expect(result.stdout).toContain("absolute path on the selected backend");
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
     expect(existsSync(join(root, "backend"))).toBe(false);
   });

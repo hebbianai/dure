@@ -445,6 +445,58 @@ describe("backend profile selection", () => {
     expect(replacementIntentForDescriptor({
       ...named, targetDescriptor: { ...staged, hmuxRuntimeExecutableSha256: "d".repeat(64) },
     })).toBeNull();
+
+    // After a remount changes only mount-assigned device numbers (#1999):
+    // a stopped descriptor matches its journaled intent while a running one
+    // keeps its exact check, and retrying ensureLocalBackendReplacementIntent
+    // converges on the same target generation with updated device numbers.
+    const remountedControlPlane = { ...targetControlPlaneIdentity, executableDevice: "88" };
+    const remountedHmux = {
+      ...targetHmuxIdentity,
+      executableDevice: "99",
+      runtimeExecutableDevice: "100",
+      discoveryDevice: "101",
+    };
+    const remountedDescriptor = {
+      ...staged,
+      controlPlaneIdentity: remountedControlPlane,
+      hmuxExecutableDevice: remountedHmux.executableDevice,
+      hmuxRuntimeExecutableDevice: remountedHmux.runtimeExecutableDevice,
+      hmuxDiscoveryDevice: remountedHmux.discoveryDevice,
+    };
+    expect(replacementIntentForDescriptor({
+      ...named,
+      targetControlPlaneIdentity: remountedControlPlane,
+      targetHmuxIdentity: remountedHmux,
+      targetDescriptor: remountedDescriptor,
+      running: true,
+    })).toBeNull();
+    expect(replacementIntentForDescriptor({
+      ...named,
+      targetControlPlaneIdentity: remountedControlPlane,
+      targetHmuxIdentity: remountedHmux,
+      targetDescriptor: remountedDescriptor,
+      running: false,
+    })).toEqual(intent);
+
+    const stoppedExecutable = join(root, "fake-stopped-control-plane");
+    writeFileSync(stoppedExecutable, "#!/bin/sh\nexit 0\n");
+    chmodSync(stoppedExecutable, 0o700);
+    const retried = ensureLocalBackendReplacementIntent({
+      root,
+      sourceDescriptor: {
+        generation: "local-v1-11111111111111111111111111111111",
+        buildId: "dure-control-plane/v3-exact-observe",
+      },
+      sourceGeneration: "local-v1-11111111111111111111111111111111",
+      targetBuildId: "dure-control-plane/v4-sessions",
+      targetControlPlaneIdentity: remountedControlPlane,
+      targetHmuxIdentity: remountedHmux,
+      executable: stoppedExecutable,
+    });
+    expect(retried.target.generation).toBe(intent.target.generation);
+    expect(retried.target.controlPlaneIdentity.executableDevice).toBe("88");
+    expect(retried.target.hmuxIdentity.discoveryDevice).toBe("101");
   });
 });
 

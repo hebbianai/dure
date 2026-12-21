@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 
 use dure_app::{GitCheckoutRegistrationV1, OperationIdV1};
 use dure_git_checkout::{
-    GitCheckoutInstanceError, GitCheckoutInstanceV1, git_repository_identity, list_checkouts,
-    read_git_checkout_claims, read_working_directory_claims, reclaim_checkout,
+    GitCheckoutBuildOutputCandidate, GitCheckoutInstanceError, GitCheckoutInstanceV1,
+    git_repository_identity, list_checkouts, read_git_checkout_claims,
+    read_working_directory_claims, reclaim_build_output, reclaim_checkout,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -93,7 +94,10 @@ struct Inspect {
 struct Reclaim {
     schema_version: u16,
     project_id: String,
+    #[serde(default)]
     instances: Vec<GitCheckoutInstanceV1>,
+    #[serde(default)]
+    build_outputs: Vec<GitCheckoutBuildOutputCandidate>,
 }
 
 fn request_invalid(detail: &str) -> BackendDispatchError {
@@ -203,18 +207,25 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
         .ok_or("storage_busy: another storage scan is running")?;
     let cancel = Arc::new(AtomicBool::new(false));
     let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
+    let database_path = state.store.database_path().to_path_buf();
     // The turn goes with the walk, so a walk still stopping after its request
     // was dropped keeps the next one waiting.
-    let mut repositories = tokio::task::spawn_blocking(move || {
+    let (mut repositories, store_backups) = tokio::task::spawn_blocking(move || {
         let _walk = walk;
-        inspect_repositories(located, &protected, || {
+        let repositories = inspect_repositories(located, &protected, || {
             cancel.load(Ordering::Relaxed) || ends.is_some_and(|ends| Instant::now() >= ends)
-        })
+        });
+        let store_backups = dure_app_sqlite::migration_backups_summary(&database_path);
+        (repositories, store_backups)
     })
     .await
     .map_err(|_| "storage_inspection_failed")?;
     name_holders(state, &mut repositories).await;
-    Ok(json!({ "schemaVersion": SCHEMA_VERSION, "repositories": repositories }))
+    Ok(json!({
+        "schemaVersion": SCHEMA_VERSION,
+        "repositories": repositories,
+        "storeBackups": store_backups,
+    }))
 }
 
 /// Adds `heldBy` to each worktree in use that Agents hold: their IDs and names,
@@ -311,7 +322,15 @@ async fn holders(
 async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
     let request: Reclaim = parse(body)?;
     supported(request.schema_version)?;
-    if request.instances.is_empty() || request.instances.len() > MAX_RECLAIM_BATCH {
+    let has_instances = !request.instances.is_empty();
+    let has_build_outputs = !request.build_outputs.is_empty();
+    if has_instances == has_build_outputs {
+        return Err(request_invalid(&format!(
+            "provide 1 to {MAX_RECLAIM_BATCH} worktrees in instances or buildOutputs"
+        )));
+    }
+    let count = request.instances.len() + request.build_outputs.len();
+    if count > MAX_RECLAIM_BATCH {
         return Err(request_invalid(&format!(
             "instances must name 1 to {MAX_RECLAIM_BATCH} worktrees"
         )));
@@ -322,11 +341,19 @@ async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
         .to_path_buf();
     let protected = protected_roots(&catalog);
     let outcomes = tokio::task::spawn_blocking(move || {
-        request
-            .instances
-            .iter()
-            .map(|instance| reclaim_checkout(&root, instance, &protected))
-            .collect::<Vec<_>>()
+        if has_instances {
+            request
+                .instances
+                .iter()
+                .map(|instance| reclaim_checkout(&root, instance, &protected))
+                .collect::<Vec<_>>()
+        } else {
+            request
+                .build_outputs
+                .iter()
+                .map(|candidate| reclaim_build_output(&root, candidate, &protected))
+                .collect::<Vec<_>>()
+        }
     })
     .await
     .map_err(|_| "storage_reclaim_failed")?;

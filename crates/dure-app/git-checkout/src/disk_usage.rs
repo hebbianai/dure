@@ -45,6 +45,8 @@ pub(super) struct Usage {
     pub(super) build_output_bytes: u64,
     /// The build output folders, sorted.
     pub(super) build_outputs: Vec<PathBuf>,
+    /// Each build output folder and its allocated bytes, sorted by path.
+    pub(super) build_output_sizes: Vec<(PathBuf, u64)>,
     /// A `.git` entry lies below the root, other than the root's own: another
     /// repository or worktree, which removing the root would delete with it.
     /// Read only when everything is.
@@ -65,20 +67,20 @@ enum Place {
     /// Searched for build output: folders this many levels further down are
     /// still searched.
     Searching(i32),
-    /// Inside build output. A `target` within it is part of it.
-    BuildOutput,
+    /// Inside build output index `usize`. A `target` within it is part of it.
+    BuildOutput(usize),
     /// Neither: skipped by name, or below the searched depth.
     Elsewhere,
 }
 
 impl Place {
-    fn of_child(self, name: Option<&str>) -> Self {
+    fn of_child(self, name: Option<&str>, next_output_index: usize) -> Self {
         let Self::Searching(remaining) = self else {
             return self;
         };
         match name {
             Some(name) if SKIPPED_DIRECTORIES.contains(&name) => Self::Elsewhere,
-            Some(BUILD_OUTPUT_DIRECTORY) => Self::BuildOutput,
+            Some(BUILD_OUTPUT_DIRECTORY) => Self::BuildOutput(next_output_index),
             Some(_) if remaining > 0 => Self::Searching(remaining - 1),
             _ => Self::Elsewhere,
         }
@@ -99,6 +101,7 @@ pub(super) fn measure(
     let mut total = AllocatedBytes::default();
     let mut build_output = AllocatedBytes::default();
     let mut build_outputs = Vec::new();
+    let mut per_output: Vec<AllocatedBytes> = Vec::new();
     let mut holds_repository = false;
     let mut pending = vec![(root.to_path_buf(), Place::Searching(MAX_BUILD_OUTPUT_DEPTH))];
     while let Some((directory, place)) = pending.pop() {
@@ -118,32 +121,43 @@ pub(super) fn measure(
                 && directory.as_path() != root
                 && entry.file_name() == GIT_ENTRY;
             let entry_place = if metadata.is_dir() {
-                place.of_child(entry.file_name().to_str())
+                place.of_child(entry.file_name().to_str(), build_outputs.len())
             } else {
                 place
             };
             if what == Measure::Everything {
                 total.add(&metadata);
             }
-            if entry_place == Place::BuildOutput {
+            if let Place::BuildOutput(output_index) = entry_place {
                 build_output.add(&metadata);
+                if output_index == per_output.len() {
+                    build_outputs.push(entry.path());
+                    per_output.push(AllocatedBytes::default());
+                }
+                per_output[output_index].add(&metadata);
             }
             if !metadata.is_dir() {
                 continue;
-            }
-            if entry_place == Place::BuildOutput && place != Place::BuildOutput {
-                build_outputs.push(entry.path());
             }
             if what == Measure::Everything || entry_place != Place::Elsewhere {
                 pending.push((entry.path(), entry_place));
             }
         }
     }
-    build_outputs.sort();
+    let mut build_output_sizes: Vec<(PathBuf, u64)> = build_outputs
+        .into_iter()
+        .zip(per_output.into_iter().map(AllocatedBytes::total))
+        .collect();
+    build_output_sizes.sort_by(|left, right| left.0.cmp(&right.0));
+    let build_outputs = build_output_sizes
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
     Ok(Usage {
         total_bytes: total.total(),
         build_output_bytes: build_output.total(),
         build_outputs,
+        build_output_sizes,
         holds_repository,
     })
 }

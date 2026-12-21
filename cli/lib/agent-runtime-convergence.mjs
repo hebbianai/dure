@@ -1,4 +1,6 @@
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { agentDisplayName } from "./client-registry.mjs";
+import { withAgentId } from "./run-reference.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import {
   boundedString,
@@ -245,6 +247,7 @@ function assessAgentRuntimeConvergence({
     ok: failures.length === 0,
     observedAtMs: now(),
     agentId,
+    ...(agent ? { agentName: agentDisplayName(agent) } : {}),
     expected: {
       sourceSessionId,
       credentialId: expectedCredentialId,
@@ -413,19 +416,20 @@ export function formatAgentRuntimeConvergence(report) {
       : "";
     return `Agent runtime convergence unavailable: ${report.error.code}${upstream}`;
   }
-  if (report.ok) {
-    return [
-      `Agent ${report.agentId} converged`,
+  const label = report.agentName || report.agentId;
+  const lines = report.ok
+    ? [
+      `Agent ${label} converged`,
       `credential: ${report.expected.credentialId}`,
       `conversation: ${report.expected.conversationId}`,
       `source session: ${report.expected.sourceSessionId}`,
       `successor session: ${report.authority.sessionId}`,
       `workspace: ${report.authority.workspaceId}`,
       `selection revision: ${report.authority.selectionRevision}`,
-    ].join("\n");
-  }
-  return [
-    `Agent ${report.agentId} has not converged`,
-    ...report.failures.map((item) => `- ${item.code}`),
-  ].join("\n");
+    ]
+    : [
+      `Agent ${label} has not converged`,
+      ...report.failures.map((item) => `- ${item.code}`),
+    ];
+  return (label !== report.agentId ? withAgentId(lines, { agentId: report.agentId }) : lines).join("\n");
 }

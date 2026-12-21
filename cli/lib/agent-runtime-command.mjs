@@ -20,6 +20,8 @@ import {
   parseAgentRuntimeTransitionEnvelope,
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
+import { agentDisplayName } from "./client-registry.mjs";
+import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
 import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
@@ -419,8 +421,16 @@ async function wholeRuntimeAgentId({ selector, registry, backend, requestBackend
   return { agentId: whole.agentId ?? selector };
 }
 
-export function formatAgentRuntimeCommand(report) {
+function registryAgentName(registry, agentId) {
+  if (!agentId || !Array.isArray(registry?.agents)) return undefined;
+  const match = registry.agents.find((agent) => agent.id === agentId);
+  return match ? agentDisplayName(match) : undefined;
+}
+
+export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
+  const labelFor = (agentId, explicitName) =>
+    explicitName || registryAgentName(registry, agentId) || agentId;
   if (!report.ok) {
     return [`${refusalLabel(report.error)}: ${report.error.message ?? "Runtime request failed"}`,
       ...formatRunCandidates(report.error.candidates, { short: true, besides: [report.agentId] }),
@@ -440,8 +450,8 @@ export function formatAgentRuntimeCommand(report) {
       `Observed: ${status.observedAtMs === null ? "not yet sampled" : new Date(status.observedAtMs).toISOString()}`,
       `Scope: ${status.partial ? "partial page" : "last scan page"} (${status.agents.length} agents)`,
       ...(status.reasonCode ? [`Reason: ${status.reasonCode}`] : []),
-      ...status.agents.map((agent) => `${agent.agentId}: ${agent.state}${agent.reasonCode ? ` · ${agent.reasonCode}` : ""}${agent.observedIdleMs === null ? "" : ` · ${agent.observedIdleMs} ms observed idle`}`),
-      ...formatReclamation(status.reclamation),
+      ...status.agents.map((agent) => `${labelFor(agent.agentId, agent.name)}: ${agent.state}${agent.reasonCode ? ` · ${agent.reasonCode}` : ""}${agent.observedIdleMs === null ? "" : ` · ${agent.observedIdleMs} ms observed idle`}`),
+      ...formatReclamation(status.reclamation, labelFor),
       `Request: ${report.requestId}`,
     ].join("\n");
   }
@@ -449,8 +459,9 @@ export function formatAgentRuntimeCommand(report) {
   const wakeTarget = agentRuntimeWakeTarget(report.result);
   const repair = agentRuntimeRepairTarget(report.result);
   const failure = agentRuntimeTargetFailure(report.result);
-  return [
-    `${report.agentId}: ${wakeTarget ? "dormant" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
+  const label = labelFor(report.agentId, report.agentName ?? report.result.projectionContext?.agent?.name);
+  const lines = [
+    `${label}: ${wakeTarget ? "dormant" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
     ...(report.result.stage ? [`Stage: ${report.result.stage}`] : []),
     ...(report.result.closedBy ? [`Closed by: ${report.result.closedBy}`] : []),
     ...(report.result.operationId
@@ -463,10 +474,11 @@ export function formatAgentRuntimeCommand(report) {
     ...(repair ? [`Recover: dure runs resume ${report.agentId}${backendOption}`] : []),
     ...(report.action === "switch" && profile === "structured_protocol" ? scheduledUntold(report.result.receipt) : []),
     `Request: ${report.requestId}`,
-  ].join("\n");
+  ];
+  return (label !== report.agentId ? withAgentId(lines, { agentId: report.agentId }) : lines).join("\n");
 }
 
-function formatReclamation(value) {
+function formatReclamation(value, labelFor = (id) => id) {
   const evidence = parseRuntimeReclamation(value);
   if (!evidence || evidence.state !== "available") {
     return [`Source-stop outcomes: unavailable (${evidence?.reasonCode ?? "not supplied by producer"})`];
@@ -474,7 +486,7 @@ function formatReclamation(value) {
   return [
     `Journal: ${evidence.entries.length} hibernation outcomes among ${evidence.scanned} latest runtime admissions${evidence.partial ? "; older admissions omitted" : ""}`,
     `Journal observed: ${new Date(evidence.observedAtMs).toISOString()}`,
-    ...evidence.entries.map((entry) => `${entry.operationId}: source stop ${entry.stopState}; wake ${entry.wakeState} · ${entry.agentId} · revision ${entry.journalRevision} · ${entry.stage}${entry.reasonCode ? ` · ${entry.reasonCode}` : ""}`),
+    ...evidence.entries.map((entry) => `${entry.operationId}: source stop ${entry.stopState}; wake ${entry.wakeState} · ${labelFor(entry.agentId, entry.name)} · revision ${entry.journalRevision} · ${entry.stage}${entry.reasonCode ? ` · ${entry.reasonCode}` : ""}`),
     "Memory bytes and auxiliary-process release: unmeasured",
   ];
 }
