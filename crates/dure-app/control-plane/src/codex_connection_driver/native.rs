@@ -278,7 +278,7 @@ pub async fn run_from_arguments(
         .map_err(|_| CodexConnectionDriverError::new("upstream_launch_failed"))?;
     let (tui_arguments, resume_permissions) = options.tui_arguments();
     let result = async {
-        let upstream = connect_upstream(&upstream_path, &mut server).await?;
+        let upstream = connect_upstream(&upstream_path, &mut server, MAX_MESSAGE_BYTES).await?;
         let mut tui = Command::new(&options.executable)
             .arg("--remote")
             .arg(format!("unix://{}", endpoint.display()))
