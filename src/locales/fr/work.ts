@@ -49,6 +49,8 @@ export const work: Record<string, string> = {
 	"work.backgroundWork.readOnly": "Lecture seule. Pour un travail parallèle que vous pouvez suivre et piloter, demandez à l’agent de le lancer avec dure run.",
 	"work.preview.on": "Le nouvel écran Travail est activé.",
 	"work.preview.off": "Le nouvel écran Travail est désactivé.",
+	"work.conversations.search": "Rechercher des agents",
+	"work.conversations.noMatches": "Aucun agent correspondant",
 	"work.conversations.showAll": "Tout afficher · {count}",
 	"work.conversations.yours": "Vous : {text}",
 	"work.conversations.files": "Contient des fichiers",

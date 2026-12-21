@@ -49,6 +49,8 @@ export const work: Record<string, string> = {
 	"work.backgroundWork.readOnly": "読み取り専用です。見守りや指示ができる並列作業は、dure run で始めるようエージェントに依頼してください。",
 	"work.preview.on": "新しい作業画面をオンにしました。",
 	"work.preview.off": "新しい作業画面をオフにしました。",
+	"work.conversations.search": "エージェントを検索",
+	"work.conversations.noMatches": "一致するエージェントがありません",
 	"work.conversations.showAll": "すべて表示 · {count}",
 	"work.conversations.yours": "あなた: {text}",
 	"work.conversations.files": "ファイルあり",

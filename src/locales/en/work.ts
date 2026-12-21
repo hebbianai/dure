@@ -50,6 +50,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.backgroundWork.readOnly": "Read-only. For parallel work you can watch and steer, ask the agent to start it with dure run.",
 	"work.preview.on": "The new Work screen is on.",
 	"work.preview.off": "The new Work screen is off.",
+	"work.conversations.search": "Search agents",
+	"work.conversations.noMatches": "No matching agents",
 	"work.conversations.showAll": "Show all · {count}",
 	"work.conversations.yours": "You: {text}",
 	"work.conversations.files": "Has files",
