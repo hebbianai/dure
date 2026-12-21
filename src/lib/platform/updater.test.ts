@@ -180,14 +180,20 @@ describe("shared app update checks", () => {
 		await action;
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			phase: "failed",
-			error: expect.stringContaining("download failed"),
+			error: {
+				key: "platform.updater.downloadFailed",
+				vars: { error: "download failed" },
+			},
 		});
 
 		// The same release keeps the failed notice and its error for a retry.
 		expect(await checkForAppUpdates()).toBe("available");
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			phase: "failed",
-			error: expect.stringContaining("download failed"),
+			error: {
+				key: "platform.updater.downloadFailed",
+				vars: { error: "download failed" },
+			},
 		});
 		mocks.check.mockRejectedValueOnce(new Error("HTTP 404"));
 		expect(await checkForAppUpdates()).toBe("error");

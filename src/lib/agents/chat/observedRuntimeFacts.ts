@@ -2,7 +2,7 @@ import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationCon
 import { sessionHeldUntil } from "@/lib/agents/chat/lifecycleRowPresentation";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import { parseProviderModels } from "@/lib/agents/providerModels";
-import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+import { observedProviderExit as readProviderExit } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 
 export interface ObservedSessionInit {
@@ -26,9 +26,11 @@ export function observedConversationActivity(page: AgentTimelinePageV1): {
 	for (const row of page.rows) {
 		const body = row.item.body;
 		if (
-			body.type === "provider_evidence" || body.type === "history_boundary" ||
+			body.type === "provider_evidence" ||
+			body.type === "history_boundary" ||
 			(body.type === "lifecycle" && !body.state.startsWith("turn_"))
-		) continue;
+		)
+			continue;
 		at = Math.max(at ?? 0, row.item.createdAtMs);
 		if (
 			row.item.body.type === "message" &&
@@ -57,34 +59,19 @@ export interface ObservedProviderExit {
 	readonly heldUntilMs?: number;
 }
 
-/** Whether the provider behind this conversation has exited, read from the
- * timeline the conversation already shows: of its `session_ready` and
- * `session_exited` rows, the newest is the exit. A relaunched provider writes
- * `session_ready` after it, which ends the episode. Undefined while the page
- * holds neither. */
+/** The shared exit observation with this client's backend restart hold. */
 export function observedProviderExit(
 	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
 ): ObservedProviderExit | undefined {
-	if (!page) return undefined;
-	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
-		const item = page.rows[index]?.item;
-		const body = item?.body;
-		if (
-			!item ||
-			body?.type !== "lifecycle" ||
-			(body.state !== "session_ready" && body.state !== "session_exited")
-		)
-			continue;
-		if (body.state !== "session_exited") return undefined;
-		const reason = sessionExitReason(body.detail);
-		const heldUntilMs = sessionHeldUntil(reason, item.createdAtMs);
-		return {
-			itemId: item.itemId,
-			reason,
-			...(heldUntilMs !== undefined && { heldUntilMs }),
-		};
-	}
-	return undefined;
+	const exit = readProviderExit(page);
+	if (!exit) return undefined;
+	const createdAtMs = page?.rows.find((row) => row.item.itemId === exit.itemId)
+		?.item.createdAtMs;
+	const heldUntilMs =
+		createdAtMs === undefined
+			? undefined
+			: sessionHeldUntil(exit.reason, createdAtMs);
+	return { ...exit, ...(heldUntilMs !== undefined && { heldUntilMs }) };
 }
 
 /** What the running provider session reported about itself at initialization
@@ -108,7 +95,8 @@ export function observedSessionInit(
 		}
 		const value = body.value as Record<string, unknown>;
 		return {
-			model: typeof value.model === "string" && value.model ? value.model : null,
+			model:
+				typeof value.model === "string" && value.model ? value.model : null,
 			permissionMode:
 				typeof value.permissionMode === "string" && value.permissionMode
 					? value.permissionMode
@@ -265,7 +253,10 @@ export function observedProviderCommands(
 		return commands.flatMap((entry): ObservedProviderCommandV1[] => {
 			if (typeof entry !== "object" || entry === null) return [];
 			const value = entry as Record<string, unknown>;
-			if (typeof value.name !== "string" || !PROVIDER_COMMAND_NAME.test(value.name)) {
+			if (
+				typeof value.name !== "string" ||
+				!PROVIDER_COMMAND_NAME.test(value.name)
+			) {
 				return [];
 			}
 			return [
@@ -282,7 +273,8 @@ export function observedProviderCommands(
 					aliases: Array.isArray(value.aliases)
 						? value.aliases.filter(
 								(alias): alias is string =>
-									typeof alias === "string" && PROVIDER_COMMAND_NAME.test(alias),
+									typeof alias === "string" &&
+									PROVIDER_COMMAND_NAME.test(alias),
 							)
 						: [],
 				},

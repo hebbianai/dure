@@ -1150,7 +1150,11 @@ describe("public CI workflow wiring", () => {
     const { part: parts } = job.strategy.matrix;
     // A failure in one part must not hide what the others find.
     expect(job.strategy["fail-fast"]).toBe(false);
-    expect(job.steps.at(-1)).toEqual({ name: "Test app core", run: "pnpm app:verify:${{ matrix.part }}" });
+    expect(job.steps.at(-1)).toEqual({
+      name: "Test app core",
+      env: { CARGO_INCREMENTAL: "0" },
+      run: "pnpm app:verify:${{ matrix.part }}",
+    });
     expect(parts).toEqual(["tests", "control-plane", "backends", "backend-replacement", "backend-links"]);
     const lints = workflow.jobs["app-lints"];
     expect([lints.needs].flat()).toEqual(["plan"]);
@@ -2244,7 +2248,7 @@ describe("public CI change planning", () => {
     [".github/workflows/public-repository.yml", true],
     // Modules the phone's build of these crates leaves out with their features.
     ["hmux/crates/hmux-client/src/runtime_broker.rs", false],
-    ["hmux/crates/hmux-host/src/terminal_replay/terminal_model.rs", false],
+    ["hmux/crates/hmux-host/src/terminal_replay/ghostty_core.rs", false],
     // Crates the phone doesn't link.
     ["crates/hebbian-process-sampler/src/lib.rs", false],
     ["crates/dure-app/src/lib.rs", false],

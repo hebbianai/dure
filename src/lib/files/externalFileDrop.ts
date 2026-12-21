@@ -153,13 +153,13 @@ export function isExternalFileDrag(dataTransfer: DataTransfer | null): boolean {
  * system empties on its own. */
 export function pastedFiles(
   clipboard: {
-    readonly files: ArrayLike<File>;
-    readonly types: readonly string[];
+    readonly files?: ArrayLike<File>;
+    readonly types?: readonly string[];
     getData(format: string): string;
   } | null,
 ): File[] {
-  if (!clipboard || clipboard.files.length === 0) return [];
-  const words = clipboard.types.includes("text/plain")
+  if (!clipboard?.files || clipboard.files.length === 0) return [];
+  const words = clipboard.types?.includes("text/plain")
     ? clipboard.getData("text/plain").trim()
     : "";
   if (words && words !== clipboard.getData("text/uri-list").trim()) return [];

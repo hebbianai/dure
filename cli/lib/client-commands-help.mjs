@@ -5,6 +5,7 @@
 
 import { CLIENT_HOST_COMMANDS } from "./app-ssh-hosts.mjs";
 import { CLIENT_PROJECT_BACKEND_HELP } from "./client-project-backend.mjs";
+import { CLIENT_WORK_COMMANDS } from "./client-work.mjs";
 import { formatCommandRows, groupRow, rowsNamed } from "./command-help.mjs";
 
 /** What every client command does: one request to the running app. */
@@ -289,6 +290,7 @@ export const CLIENT_COMMANDS = Object.freeze({
   notes: [CLIENT_NOTE],
   groups: {
     space: CLIENT_SPACE_COMMANDS,
+    work: Object.freeze({ ...CLIENT_WORK_COMMANDS, notes: [...CLIENT_WORK_COMMANDS.notes, CLIENT_NOTE] }),
     unopened: CLIENT_UNOPENED_COMMANDS,
     project: CLIENT_PROJECT_COMMANDS,
     host: Object.freeze({ ...CLIENT_HOST_COMMANDS, notes: [...CLIENT_HOST_COMMANDS.notes, CLIENT_NOTE] }),

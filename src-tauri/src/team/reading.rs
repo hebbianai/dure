@@ -1140,6 +1140,7 @@ impl DeviceClient {
             mut messages,
             more,
             following,
+            ..
         } = page.document;
         let past = cut(&mut messages, limit, Keep::from(asked.range));
         // What was let go of is still there to read.
