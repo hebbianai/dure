@@ -147,18 +147,19 @@
   margin: 4px 8px;
 }
 
-/* A group's heading, which folds its rows: the Pinned label's type behind a
-   small chevron on the rows' mark column. Its words stand close over the
-   first row they name, and the tap height reaches up into the air over
-   them. `flex: none`: in the scrolling column it would shrink away. */
+/* A group's heading, which folds its rows: the Pinned label's type, its
+   chevron on the rows' mark column and its words on their title column
+   (8 + 30 + 10). The words stand close over the first row they name, and
+   the tap height reaches up into the air over them. `flex: none`: in the
+   scrolling column it would shrink away. */
 .work-fold {
   flex: none;
   display: flex;
-  align-items: flex-end;
-  gap: 6px;
+  align-items: center;
+  gap: 10px;
   width: 100%;
   min-height: var(--tap-min);
-  padding: 0 8px 6px 16px;
+  padding: 20px 10px 4px 8px;
   border: 0;
   background: none;
   color: var(--muted-foreground);
@@ -172,7 +173,7 @@
 }
 
 .work-fold__chevron {
-  margin-bottom: 3px;
+  margin-inline: 9px;
   transition: transform 120ms ease;
 }
 
