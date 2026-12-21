@@ -12,12 +12,12 @@ import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-paren
 export { resolveClientSpaceTarget as resolveRunPresentationTarget } from "./space-selection.mjs";
 import { parseAgentRuntimeInspectionEnvelope, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { GENERATION_FIELDS } from "./session-runtime-projection.mjs";
 import { checkoutRegistrationMatches } from "./contracts/agent-spawn-worktree.mjs";
 
 const API_VERSION = "dure.run-presentation/v1";
 const SAFE_TOKEN = /^[A-Za-z0-9._:+-]{1,512}$/;
-/** The fields that name one generation of a native Hmux runtime. */
-const GENERATION_KEYS = ["runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"];
+const GENERATION_KEYS = GENERATION_FIELDS.map(([key]) => key);
 
 class RunPresentationError extends Error {
   constructor(code, message, options = {}) {
@@ -251,8 +251,9 @@ export function currentRunPresentationPlan(report, inspection) {
     }
     return { ...projected, interactionProfile: selected.interactionProfile, request, binding };
   }
-  const { sessionId, workspaceId, generation, ...native } = currentNativeRuntime(current, current.agentId);
-  const launchIdempotencyKey = native.launchIdempotencyKey ??
+  const { sessionId, workspaceId, generation, launchIdempotencyKey: currentKey } =
+    currentNativeRuntime(current, current.agentId);
+  const launchIdempotencyKey = currentKey ??
     (sessionId === projected.runtimeGeneration?.sessionId ? projected.launchIdempotencyKey : undefined);
   if (workspaceId !== projected.plan.workspaceId || !SAFE_TOKEN.test(launchIdempotencyKey ?? "")) {
     fail("client_run_runtime_invalid", "The current native runtime binding is invalid.");
