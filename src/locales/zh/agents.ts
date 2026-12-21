@@ -310,6 +310,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "代理当前使用的账户已退出登录。请重新登录，然后重试。",
 	"agents.runtime.keptLogin.otherFolder": "代理运行时使用的账户文件夹不是其当前账户的文件夹。",
 	"agents.runtime.sourceKeptLogin": "{reason}未做任何更改，代理会照原样继续运行。",
+	"agents.runtime.sourceKeptWriter": "另一个会话占用了此对话，Dure 尚未看到它释放。没有任何更改，代理会继续运行。请在该会话结束后重试。",
 	"agents.runtime.switchingToChat": "正在切换到 Chat…",
 	"agents.runtime.switchToChat": "切换到 Chat",
 	"agents.runtime.switchToChatFailed": "无法确认已切换到 Chat。请重试以恢复当前会话状态。",
@@ -471,7 +472,6 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "无法共享对话（{code}）。",
 	"agents.accountSwitch.unfinished": "账户切换未能完成。",
 	"agents.accountSwitch.stateUnknown": "代理启动后还没有报告任何状态，Dure 无法判断它是否空闲。请给它发一条消息，等它回答后再切换。",
-	"agents.accountSwitch.conversationHeld": "此对话已在另一个会话中打开，同一时间只能有一个会话使用它。请在该会话结束后再切换。",
 	"agents.accountSwitch.accountFolder":
 		"新账户的文件夹里有自己的 {entries}，占用了 Dure 链接共享内容的位置。把它们移出该文件夹，然后再切换一次。",
 	"agents.accountSwitch.moreEntries": "另外 {count} 项",

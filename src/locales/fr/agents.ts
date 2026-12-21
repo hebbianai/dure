@@ -309,6 +309,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "Le compte actuel de l’agent est déconnecté. Reconnectez-vous à ce compte, puis réessayez.",
 	"agents.runtime.keptLogin.otherFolder": "L’agent s’exécute avec un autre dossier de compte que celui de son compte actuel.",
 	"agents.runtime.sourceKeptLogin": "{reason} Rien n’a été modifié et l’agent continue de s’exécuter comme avant.",
+	"agents.runtime.sourceKeptWriter": "Une autre session a réservé cette conversation, et Dure ne l’a pas encore vue la libérer. Rien n’a changé et l’agent continue de s’exécuter. Réessayez une fois cette session terminée.",
 	"agents.runtime.switchingToChat": "Passage au Chat…",
 	"agents.runtime.switchToChat": "Passer au Chat",
 	"agents.runtime.switchToChatFailed": "Impossible de confirmer le passage au Chat. Réessayez pour récupérer l’état actuel de la session.",
@@ -470,7 +471,6 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "Les conversations n'ont pas pu être partagées ({code}).",
 	"agents.accountSwitch.unfinished": "Le changement de compte n'a pas pu être terminé.",
 	"agents.accountSwitch.stateUnknown": "Dure ne peut pas encore savoir si l'agent est inactif, car il n'a rien signalé depuis son démarrage. Envoyez-lui un message, puis changez de compte quand il aura répondu.",
-	"agents.accountSwitch.conversationHeld": "Cette conversation est ouverte dans une autre session, et une seule session peut l'utiliser à la fois. Changez de compte une fois cette session terminée.",
 	"agents.accountSwitch.accountFolder":
 		"Le dossier du nouveau compte contient déjà {entries}, là où Dure relie les éléments partagés. Sortez ces éléments du dossier, puis changez de compte à nouveau.",
 	"agents.accountSwitch.moreEntries": "{count} autres",

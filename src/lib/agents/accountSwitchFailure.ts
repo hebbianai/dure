@@ -23,7 +23,6 @@ import {
 	isSharingRefusal,
 	SHARING_NOT_AGREED,
 } from "../../../cli/lib/contracts/conversation-sharing-refusal.mjs";
-import { CONVERSATION_WRITER_REASONS } from "../../../cli/lib/contracts/conversation-writer-reasons.mjs";
 
 /** The agent stopped for the switch, which then could not be finished. */
 const PARKED = "agent_runtime_repair_required";
@@ -177,13 +176,10 @@ export function unqueuedSwitchFailure(
 			unchanged(t("agents.accountSwitch.stateUnknown")),
 		);
 	}
-	if (
-		typeof reasonCode === "string" &&
-		CONVERSATION_WRITER_REASONS.includes(reasonCode)
-	) {
+	if (error.writerHeld) {
 		return new AccountSwitchFailure(
 			"account_switch_conversation_held",
-			unchanged(t("agents.accountSwitch.conversationHeld")),
+			error.message,
 		);
 	}
 	const login = error.loginFailure;

@@ -309,6 +309,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "A conta atual do agente está com a sessão encerrada. Entre nela de novo e tente outra vez.",
 	"agents.runtime.keptLogin.otherFolder": "O agente é executado com uma pasta de conta diferente da pasta da conta atual.",
 	"agents.runtime.sourceKeptLogin": "{reason} Nada foi alterado, e o agente continua sendo executado como estava.",
+	"agents.runtime.sourceKeptWriter": "Outra sessão reservou esta conversa, e o Dure ainda não a viu liberá-la. Nada mudou, e o agente continua em execução. Tente de novo quando essa sessão terminar.",
 	"agents.runtime.switchingToChat": "Mudando para o Chat…",
 	"agents.runtime.switchToChat": "Mudar para o Chat",
 	"agents.runtime.switchToChatFailed": "Não foi possível confirmar a mudança para o Chat. Tente novamente para recuperar o estado atual da sessão.",
@@ -470,7 +471,6 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "Não foi possível compartilhar as conversas ({code}).",
 	"agents.accountSwitch.unfinished": "Não foi possível concluir a troca de conta.",
 	"agents.accountSwitch.stateUnknown": "O Dure ainda não sabe se o agente está ocioso, porque ele não informou nada desde que iniciou. Envie uma mensagem e troque de conta quando ele responder.",
-	"agents.accountSwitch.conversationHeld": "Esta conversa está aberta em outra sessão, e só uma sessão pode usá-la por vez. Troque de conta quando essa sessão terminar.",
 	"agents.accountSwitch.accountFolder":
 		"A pasta da nova conta já tem {entries} onde o Dure vincula o que é compartilhado. Tire esses itens da pasta e troque de conta de novo.",
 	"agents.accountSwitch.moreEntries": "mais {count}",

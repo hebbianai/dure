@@ -444,9 +444,7 @@ describe("busy source without queue authority", () => {
 			sourcePanelId: `agent:${agent.id}`,
 		}).catch((error: unknown) => error);
 		expect(accountSwitchFailureSentence(failure)).toBe(
-			t("agents.accountSwitch.unchanged", {
-				reason: t("agents.accountSwitch.conversationHeld"),
-			}),
+			t("agents.runtime.sourceKeptWriter"),
 		);
 		// The sentence travels as text, as a waiting switch and the phone keep it.
 		expect(

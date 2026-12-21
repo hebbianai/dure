@@ -310,6 +310,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "エージェントが今使っているアカウントはサインアウトしています。もう一度サインインしてから、もう一度お試しください。",
 	"agents.runtime.keptLogin.otherFolder": "エージェントは、今のアカウントのものとは別のアカウントフォルダーで動いています。",
 	"agents.runtime.sourceKeptLogin": "{reason}何も変更されておらず、エージェントはそのまま動き続けます。",
+	"agents.runtime.sourceKeptWriter": "別のセッションがこの会話を確保しており、Dure はまだ解放を確認していません。何も変わっておらず、エージェントは動き続けます。そのセッションが終了してから、もう一度お試しください。",
 	"agents.runtime.switchingToChat": "Chatに切り替え中…",
 	"agents.runtime.switchToChat": "Chatに切り替える",
 	"agents.runtime.switchToChatFailed": "Chatへの切り替えを確認できませんでした。再試行すると現在のセッション状態に復旧します。",
@@ -471,7 +472,6 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "会話を共有できませんでした ({code})。",
 	"agents.accountSwitch.unfinished": "アカウントの切り替えを完了できませんでした。",
 	"agents.accountSwitch.stateUnknown": "エージェントが起動してからまだ何も報告していないため、待機中かどうか Dure には分かりません。メッセージを送り、返答が来てから切り替えてください。",
-	"agents.accountSwitch.conversationHeld": "この会話は別のセッションで開かれていて、一度に使えるセッションは1つだけです。そのセッションが終了してから切り替えてください。",
 	"agents.accountSwitch.accountFolder":
 		"新しいアカウントのフォルダーに独自の {entries} があり、Dure が共有のものをつなぐ場所をふさいでいます。フォルダーの外へ移してから、もう一度切り替えてください。",
 	"agents.accountSwitch.moreEntries": "ほか {count} 件",

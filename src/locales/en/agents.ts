@@ -309,6 +309,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "The agent's current account is signed out. Sign in to it again, then try again.",
 	"agents.runtime.keptLogin.otherFolder": "The agent runs on a different account folder than its current account's.",
 	"agents.runtime.sourceKeptLogin": "{reason} Nothing was changed, and the agent keeps running as it was.",
+	"agents.runtime.sourceKeptWriter": "Another session claimed this conversation, and Dure hasn't seen it let go. Nothing changed, and the agent keeps running. Try again once that session ends.",
 	"agents.runtime.switchingToChat": "Switching to Chat…",
 	"agents.runtime.switchToChat": "Switch to Chat",
 	"agents.runtime.switchToChatFailed": "Couldn't confirm the Chat switch. Retry to recover the current session state.",
@@ -470,7 +471,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.accountSharing.failed.other": "The conversations couldn't be shared ({code}).",
 	"agents.accountSwitch.unfinished": "The account switch couldn't be finished.",
 	"agents.accountSwitch.stateUnknown": "Dure can't tell yet whether the agent is idle, because it has reported nothing since it started. Send it a message, and switch once it has answered.",
-	"agents.accountSwitch.conversationHeld": "This conversation is open in another session, and only one session can use it at a time. Switch once that session has ended.",
 	"agents.accountSwitch.accountFolder":
 		"The new account's folder has its own {entries} where Dure links the shared ones. Move them out of the folder, then switch again.",
 	"agents.accountSwitch.moreEntries": "{count} more",

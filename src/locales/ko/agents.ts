@@ -309,6 +309,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "에이전트가 지금 쓰는 계정이 로그아웃되어 있습니다. 다시 로그인한 뒤 다시 시도하세요.",
 	"agents.runtime.keptLogin.otherFolder": "에이전트가 지금 계정의 폴더가 아닌 다른 계정 폴더로 실행되고 있습니다.",
 	"agents.runtime.sourceKeptLogin": "{reason} 아무것도 바뀌지 않았고, 에이전트는 그대로 계속 실행됩니다.",
+	"agents.runtime.sourceKeptWriter": "다른 세션이 이 대화를 차지했고, Dure는 아직 놓았다는 신호를 보지 못했습니다. 아무것도 바뀌지 않았고 에이전트는 계속 실행됩니다. 그 세션이 끝난 뒤 다시 시도하세요.",
 	"agents.runtime.switchingToChat": "Chat으로 전환하는 중…",
 	"agents.runtime.switchToChat": "Chat으로 전환",
 	"agents.runtime.switchToChatFailed": "Chat 전환 상태를 확인하지 못했습니다. 재시도하면 현재 세션 상태로 복구됩니다.",
@@ -470,7 +471,6 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "대화를 공유하지 못했습니다 ({code}).",
 	"agents.accountSwitch.unfinished": "계정 전환을 끝내지 못했습니다.",
 	"agents.accountSwitch.stateUnknown": "에이전트가 시작된 뒤 아직 아무 상태도 알리지 않아, 지금 쉬고 있는지 Dure가 알 수 없습니다. 메시지를 하나 보내고, 답이 온 뒤에 전환하세요.",
-	"agents.accountSwitch.conversationHeld": "이 대화가 다른 세션에서 열려 있고, 한 번에 한 세션만 쓸 수 있습니다. 그 세션이 끝난 뒤에 전환하세요.",
 	"agents.accountSwitch.accountFolder":
 		"새 계정 폴더에서 Dure가 공유 항목을 연결하는 자리에 자체 {entries} 항목이 있습니다. 이 항목을 폴더 밖으로 옮긴 뒤 다시 전환하세요.",
 	"agents.accountSwitch.moreEntries": "그 밖의 {count}개",
