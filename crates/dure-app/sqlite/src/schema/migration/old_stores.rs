@@ -411,6 +411,93 @@ async fn active_turn_reads_a_store_migrated_from_v89() {
     store.close().await;
 }
 
+#[tokio::test]
+async fn latest_turn_completed_reads_a_store_migrated_from_v89_without_taking_a_backup() {
+    let rows = Rows::read();
+    let steps = steps::record().await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut builder = Builder::new(directory.path(), &rows).await.unwrap();
+    for step in steps.iter().take_while(|step| step.to <= 89) {
+        builder.take(&rows, step).await.unwrap();
+    }
+    assert_eq!(builder.version, 89);
+    // Align the session's timeline_epoch with the timeline rows' epoch and
+    // seed a completed turn followed by non-lifecycle rows before migrating.
+    sqlx::query(
+        "UPDATE agent_interaction_sessions \
+         SET timeline_epoch = 'agent_timeline_rows.timeline_epoch' \
+         WHERE interaction_session_id = 'agent_interaction_sessions.interaction_session_id'",
+    )
+    .execute(&mut builder.connection)
+    .await
+    .unwrap();
+    for (seq, item_id, body) in [
+        (
+            2_i64,
+            "completed-v89",
+            r#"{"type":"lifecycle","state":"turn_completed","detail":null}"#,
+        ),
+        (
+            3_i64,
+            "trailing-message",
+            r#"{"type":"message","role":"assistant","markdown":"after"}"#,
+        ),
+        (4_i64, "invalid-payload", "{"),
+    ] {
+        sqlx::query(
+            "INSERT INTO agent_timeline_rows \
+             (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms) \
+             VALUES ('agent_interaction_sessions.interaction_session_id', \
+             'agent_timeline_rows.timeline_epoch', ?1, ?2, ?3, 1699999980000 + ?1)",
+        )
+        .bind(seq)
+        .bind(item_id)
+        .bind(body)
+        .execute(&mut builder.connection)
+        .await
+        .unwrap();
+    }
+    builder.connection.close().await.unwrap();
+
+    let (store, heard) = steps::listen(SqliteDomainStore::open(
+        directory.path().join("built.sqlite"),
+    ))
+    .await;
+    let store = store.unwrap();
+    assert!(
+        heard
+            .steps
+            .iter()
+            .any(|step| step.from == 89 && step.to == 90)
+    );
+    let backups: Vec<_> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(".bak"))
+        })
+        .collect();
+    assert!(
+        backups.is_empty(),
+        "additive upgrade from v89 must not create a backup: {backups:?}"
+    );
+
+    let completed = sqlx::query(crate::agent_timeline::LATEST_TURN_COMPLETED_SQL)
+        .bind("agent_interaction_sessions.interaction_session_id")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        completed.get::<String, _>("timeline_epoch"),
+        "agent_timeline_rows.timeline_epoch"
+    );
+    assert_eq!(completed.get::<i64, _>("sequence"), 2);
+    store.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_older_store_opens_with_its_rows_as_they_were() {
     let rows = Arc::new(Rows::read());
