@@ -88,8 +88,8 @@ const row = (message: TeamMessage) => (
 const bars = () => document.querySelectorAll("[data-slot='team-name-unknown']").length;
 const blanks = () => document.querySelectorAll("[data-slot='team-avatar-unknown']").length;
 const plainMark = () => document.querySelector("[data-slot='team-avatar-unnamed'] svg");
-/** What the message's head reads: the sender, before the time. */
-const head = () => document.querySelector("[data-slot='team-message'] time")?.parentElement?.textContent ?? "";
+/** Who the message's head says wrote it. */
+const sender = () => document.querySelector("[data-slot='team-message'] header > span")?.textContent ?? "";
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -141,7 +141,7 @@ describe("unnamedAuthor", () => {
 describe("who wrote a message, when nobody names them", () => {
 	it("names an agent's first message with files by its name and mark, once it is known", () => {
 		render(within([MINA, STORY], row(notified)));
-		expect(head()).toContain("dure-story");
+		expect(sender()).toBe("dure-story");
 		expect(bars() + blanks()).toBe(0);
 		expect(plainMark()).toBeNull();
 	});
@@ -149,7 +149,7 @@ describe("who wrote a message, when nobody names them", () => {
 	it("reads Agent with a plain mark at once when the people were read without it: no placeholder stays", () => {
 		// The people as the window read them before the agent first wrote.
 		render(within([MINA], row(notified)));
-		expect(head()).toContain(t("team.agent.unnamed"));
+		expect(sender()).toBe(t("team.agent.unnamed"));
 		expect(bars() + blanks()).toBe(0);
 		expect(plainMark()).not.toBeNull();
 		// Never the id, and no letter that reads as an initial.
@@ -161,31 +161,29 @@ describe("who wrote a message, when nobody names them", () => {
 		const view = render(within([], row(notified)));
 		expect(bars()).toBe(1);
 		expect(blanks()).toBe(1);
-		expect(head()).toContain(t("team.agent.unnamed")); // for a screen reader
+		expect(sender()).toBe(t("team.agent.unnamed")); // for a screen reader
 		act(() => void vi.advanceTimersByTime(1_999));
 		expect(bars()).toBe(1);
 		act(() => void vi.advanceTimersByTime(1));
 		expect(bars() + blanks()).toBe(0);
-		expect(head()).toContain(t("team.agent.unnamed"));
+		expect(sender()).toBe(t("team.agent.unnamed"));
 		expect(plainMark()).not.toBeNull();
 		// The name, as soon as someone says it.
 		view.rerender(within([MINA, STORY], row(notified)));
-		expect(head()).toContain("dure-story");
-		expect(head()).not.toContain(t("team.agent.unnamed"));
+		expect(sender()).toBe("dure-story");
 		expect(plainMark()).toBeNull();
 	});
 
 	it("reads Someone for a message no host vouches for as an agent's", () => {
 		render(within([MINA], row({ ...notified, shownAs: "signed", attachments: undefined })));
-		expect(head()).toContain(t("team.someone"));
-		expect(head()).not.toContain(t("team.agent.unnamed"));
+		expect(sender()).toBe(t("team.someone"));
 		expect(plainMark()).not.toBeNull();
 	});
 
 	it("reads You on the person's own message while nobody says their name", () => {
 		render(within([], row({ ...notified, author: MINA.id, shownAs: "local", attachments: undefined }), true));
 		act(() => void vi.advanceTimersByTime(2_000));
-		expect(head()).toContain(t("team.personal.you"));
+		expect(sender()).toBe(t("team.personal.you"));
 		expect(bars() + blanks()).toBe(0);
 	});
 

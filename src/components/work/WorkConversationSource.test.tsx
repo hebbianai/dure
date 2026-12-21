@@ -119,10 +119,10 @@ describe("the Work conversation's source", () => {
 				<FirstMessage />
 			</WorkConversationSource>,
 		);
-		const head = () => document.querySelector("[data-slot='team-message'] time")?.parentElement?.textContent ?? "";
+		const sender = () => document.querySelector("[data-slot='team-message'] header > span")?.textContent ?? "";
 		const held = () => document.querySelectorAll("[data-slot='team-name-unknown'], [data-slot='team-avatar-unknown']").length;
 		// Nobody names it yet: it reads as an agent, with an agent's plain mark.
-		await waitFor(() => expect(head()).toContain(t("team.agent.unnamed")));
+		await waitFor(() => expect(sender()).toBe(t("team.agent.unnamed")));
 		expect(held()).toBe(0);
 		expect(document.querySelector("[data-slot='team-avatar-unnamed'] svg")).not.toBeNull();
 		// The list says whom the conversation is with: its name.
@@ -144,8 +144,7 @@ describe("the Work conversation's source", () => {
 				workspace,
 			),
 		);
-		expect(head()).toContain("dure-story");
-		expect(head()).not.toContain(t("team.agent.unnamed"));
+		expect(sender()).toBe("dure-story");
 		expect(held()).toBe(0);
 		expect(document.querySelector("[data-slot='team-avatar-unnamed']")).toBeNull();
 	});
