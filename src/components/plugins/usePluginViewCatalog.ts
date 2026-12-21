@@ -25,12 +25,8 @@ function getSnapshot() {
 }
 
 /** All mounted plugin surfaces share one negotiated catalog projection. */
-export function usePluginCatalog(): PluginViewCatalogState {
-	return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
 export function usePluginViewCatalog(): PluginViewCatalogState {
-	return usePluginCatalog();
+	return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function refreshPluginViewCatalog(): Promise<void> {

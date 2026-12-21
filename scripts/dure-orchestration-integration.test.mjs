@@ -216,8 +216,7 @@ function nextWorkCandidate(overrides = {}) {
   };
 }
 
-function installedCliFixture(root, buildId = "0.1.4+remote-fixture") {
-  const sourceDigest = "b".repeat(64);
+function installedCliFixture(root, buildId = "0.1.4+remote-fixture", sourceDigest = "b".repeat(64)) {
   const versionRoot = path.join(root, "cli-payload", "versions", buildId);
   const bin = path.join(versionRoot, "bin");
   fs.mkdirSync(bin, { recursive: true });
@@ -241,8 +240,8 @@ function installedCliFixture(root, buildId = "0.1.4+remote-fixture") {
   };
 }
 
-function idleWorkerCliFixture(root, buildId, channel = "test") {
-  const installed = installedCliFixture(root, buildId);
+function idleWorkerCliFixture(root, buildId, channel = "test", sourceDigest = undefined) {
+  const installed = installedCliFixture(root, buildId, sourceDigest);
   const bin = path.dirname(installed.cli);
   const versionRoot = path.dirname(bin);
   fs.cpSync(path.join(path.dirname(CLI), "skills"), path.join(bin, "skills"), { recursive: true });
@@ -2177,6 +2176,69 @@ with open(lock_path, "a+") as lock:
     );
     expect(fs.existsSync(remote.remoteLog)).toBe(false);
     expect(fs.existsSync(path.join(remote.remoteHome, ".codex"))).toBe(false);
+  });
+
+  /** `dure integration install --global` run on the SSH worker by its own Dure CLI. */
+  function installedByTheServer(root, remote, server, provider) {
+    const serverDureHome = path.join(root, "server-dure-home");
+    fs.mkdirSync(serverDureHome, { recursive: true, mode: 0o700 });
+    const result = spawnSync(process.execPath, [server.cli, "integration", "install", "--global", "--provider", provider, "--approve-global-config", "--json"], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...remote.environment, HOME: remote.remoteHome, DURE_HOME: serverDureHome },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout).receipts[0];
+  }
+
+  function remoteStatus(root, remote, desktop, provider) {
+    // The fixture's first delivery stands for a lost connection; a status has none.
+    fs.writeFileSync(remote.disconnectMarker, "applied\n");
+    const result = spawnSync(process.execPath, [desktop.cli, "integration", "status", "--remote", "--backend", "ssh-worker", "--global", "--provider", provider, "--json"], {
+      cwd: root, encoding: "utf8", env: remote.environment,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout).receipts[0];
+  }
+
+  it.each(["codex", "claude"])("reads the %s integration a server's own build of the same release installed as current (#3093)", (provider) => {
+    const root = fixture();
+    const remote = sshWorkerFixture(root);
+    const server = idleWorkerCliFixture(root, "0.1.4+linux-build", "stable", "c".repeat(64));
+    const desktop = idleWorkerCliFixture(root, "0.1.4+mac-build", "stable", "d".repeat(64));
+    const installed = installedByTheServer(root, remote, server, provider);
+    expect(installed).toMatchObject({ status: "current", version: server.buildId, transportRef: "direct-outbound" });
+    expect(orchestrationPayloadIdentity(desktop.cli).digest).toBe(installed.digest);
+
+    expect(remoteStatus(root, remote, desktop, provider)).toMatchObject({
+      provider,
+      status: "current",
+      version: server.buildId,
+      cliDigest: server.sourceDigest,
+      digest: installed.digest,
+      transportRef: "direct-outbound",
+    });
+  });
+
+  it("still reads a server's own install of an older payload as outdated", () => {
+    const root = fixture();
+    const remote = sshWorkerFixture(root);
+    const server = idleWorkerCliFixture(root, "0.1.3+linux-build", "stable", "c".repeat(64));
+    fs.appendFileSync(path.join(path.dirname(server.cli), "lib", "jev.mjs"), "\n// an older release\n");
+    const versionRoot = path.dirname(path.dirname(server.cli));
+    const metadata = JSON.parse(fs.readFileSync(path.join(versionRoot, "install.json"), "utf8"));
+    metadata.bundle.orchestration = orchestrationPayloadIdentity(server.cli);
+    metadata.bundle.artifactDigest = artifactDigest(versionRoot);
+    fs.writeFileSync(path.join(versionRoot, "install.json"), JSON.stringify(metadata));
+    const desktop = idleWorkerCliFixture(root, "0.1.4+mac-build", "stable", "d".repeat(64));
+    const installed = installedByTheServer(root, remote, server, "codex");
+    expect(orchestrationPayloadIdentity(desktop.cli).digest).not.toBe(installed.digest);
+
+    expect(remoteStatus(root, remote, desktop, "codex")).toMatchObject({
+      status: "outdated",
+      version: server.buildId,
+      digest: installed.digest,
+    });
   });
 
   it("reconnects from the last acknowledged cursor after a disconnect", async () => {

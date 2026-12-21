@@ -51,6 +51,7 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod attach_progress;
 pub mod backend_log;
 mod backend_runtime_root;
 mod backend_scope;

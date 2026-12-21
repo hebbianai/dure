@@ -21,22 +21,3 @@ export function stepZoom(scale: number, direction: 1 | -1): number {
 export function wheelZoom(scale: number, deltaY: number): number {
 	return clampZoom(scale * Math.exp(-deltaY / 400));
 }
-
-/** 컨테이너에 맞는 배율. 원본이 더 작으면 확대하지 않는다(1 상한) —
- *  아이콘류가 흐릿하게 늘어나는 것보다 실제 크기가 정직하다. */
-export function fitScale(
-	naturalWidth: number,
-	naturalHeight: number,
-	viewWidth: number,
-	viewHeight: number,
-): number {
-	if (
-		!(naturalWidth > 0) ||
-		!(naturalHeight > 0) ||
-		!(viewWidth > 0) ||
-		!(viewHeight > 0)
-	) {
-		return 1;
-	}
-	return Math.min(viewWidth / naturalWidth, viewHeight / naturalHeight, 1);
-}

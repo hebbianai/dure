@@ -266,15 +266,15 @@ impl ProviderPrompt {
         matches!(self.episode, PromptEpisode::Open { .. })
     }
 
-    /// The turn the raised prompt was asked in ended, and the background
-    /// work it left runs on.
-    fn turn_ended_beside_work(&mut self) {
+    /// What the raised prompt's answer lets go on: the background work the
+    /// turn it was asked in left as it ended, or that turn, which works on.
+    fn lets_go_on(&mut self, background_work: bool) {
         if let PromptEpisode::Open {
             over_background_work,
             ..
         } = &mut self.episode
         {
-            *over_background_work = true;
+            *over_background_work = background_work;
         }
     }
 
@@ -763,10 +763,11 @@ impl TerminalReplay {
 
     /// Folds a report that a later event overtook (`causal_report_matches`).
     /// It says nothing of the provider any more, except that a prompt it
-    /// asked may still wait, its turn may have ended beside the work it left,
-    /// which may still run, and its own turn worked after the events before
-    /// it: hooks that overlap can arrive in either order. Such a prompt waits
-    /// for its dialog, and nothing it says ends that work (`at_rest`).
+    /// asked may still wait, and what its own turn did after the events
+    /// before it: hooks that overlap can arrive in either order. The turn
+    /// may have ended beside the work it left, which may still run, or
+    /// worked on (`follow_overtaken_turn`). Such a prompt waits for its
+    /// dialog, and nothing it says ends that work (`at_rest`).
     pub(super) fn fold_overtaken_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -779,9 +780,9 @@ impl TerminalReplay {
             .is_some_and(|(incoming, current)| incoming.sequence < current.sequence);
         let mut published = None;
         if overtaken {
-            self.remember_turn_work(&report);
+            self.remember_own_turn_report(&report);
             self.remember_overtaken_turn_end(&report);
-            published = self.follow_overtaken_turn_end(&report, now)?;
+            published = self.follow_overtaken_turn(&report, now)?;
             // Its turn ended all the same, and took the prompts queued into
             // it along (`queued_turn`).
             self.take_queued_prompts(&report);
@@ -802,44 +803,52 @@ impl TerminalReplay {
         }))
     }
 
-    /// The turn's end that `report` says though a later event overtook it: a
-    /// background agent's tool call, say, beside the turn's Stop. Unless a
-    /// later report said the provider's own turn works, that turn ended
-    /// beside the work it left, as when the end arrives in order: what a
-    /// standing prompt's answer lets go on is that work
+    /// What `report` says of the provider's own turn though a later event
+    /// overtook it, unless a report since said otherwise
+    /// (`own_turn_reported_since`): the turn ended beside the work it left,
+    /// as when a background agent's tool call overtakes the turn's Stop, or
+    /// it works on, as one its Stop hook kept going does behind such a call.
+    /// The agent then reads as it would had the report arrived in order:
+    /// what a standing prompt's answer lets go on is that work or that turn
     /// (`read_where_the_program_decides`), and with no prompt standing the
-    /// provider rests beside it, its prompt ready, instead of working on,
-    /// unless a later end still settles.
-    fn follow_overtaken_turn_end(
+    /// provider rests beside that work, its prompt ready, or works on its
+    /// turn, unless a later end still settles.
+    fn follow_overtaken_turn(
         &mut self,
         report: &AgentStateReportObservation,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        let still_ends_turn = report.work_left_by_turn() == Some(true)
-            && report
-                .causality
-                .as_ref()
-                .is_some_and(|incoming| !self.turn_work_reported_since(incoming.sequence));
-        if !still_ends_turn {
+        let beside_work = if report.work_left_by_turn() == Some(true) {
+            true
+        } else if report.reports_own_turn_work() {
+            false
+        } else {
+            return Ok(None);
+        };
+        let still_says = report
+            .causality
+            .as_ref()
+            .is_some_and(|incoming| !self.own_turn_reported_since(incoming.sequence));
+        if !still_says {
             return Ok(None);
         }
         if self.provider_prompt.is_open() {
-            self.provider_prompt.turn_ended_beside_work();
+            self.provider_prompt.lets_go_on(beside_work);
             return Ok(None);
         }
         // A later end that still settles says what is left once it does.
         if self.pending_turn_completion.is_some() {
             return Ok(None);
         }
-        let works_its_turn = self.running_agent().is_some_and(|state| {
+        let reads_otherwise = self.running_agent().is_some_and(|state| {
             state.activity == AgentRuntimeActivity::Working
-                && !state.background_work
+                && state.background_work != beside_work
                 && state.attention == AgentRuntimeAttention::None
         });
-        if !works_its_turn {
+        if !reads_otherwise {
             return Ok(None);
         }
-        self.fold_asking_nothing(AgentRuntimeActivity::Working, true, now)
+        self.fold_asking_nothing(AgentRuntimeActivity::Working, beside_work, now)
     }
 
     /// Whether the current attention may be answered already, so the end of
@@ -900,6 +909,7 @@ impl TerminalReplay {
         if self.provider_prompt.episode == PromptEpisode::Left
             && status.state == ProgramStatusState::Idle
         {
+            self.remember_own_turn_rest();
             let (activity, background_work) = self.at_rest();
             published = self
                 .fold_asking_nothing(activity, background_work, now)?

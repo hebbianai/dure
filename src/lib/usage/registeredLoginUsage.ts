@@ -1,9 +1,11 @@
 // What a backend observed of each login registered on its own host, as
 // `provider_recovery.get` serves it when asked to observe every login
 // (`RegisteredLoginObservationV1`). A remote backend's logins are used on
-// that host, so their menu rows read this instead of this computer's usage
-// collector. Only the numbers a row draws are kept; anything malformed reads
-// as unknown rather than costing the rest.
+// that host, so their menu rows read this. This computer's usage report
+// serves its own accounts' limits in the same shape, read by the same reader
+// (`dure_provider_profile::login_usage`), and `parseLoginUsage` reads both.
+// Only the numbers a row draws are kept; anything malformed reads as unknown
+// rather than costing the rest.
 
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
@@ -105,7 +107,9 @@ function resetWindows(value: unknown): LoginResetWindow[] {
 	});
 }
 
-function loginUsage(value: unknown): RegisteredLoginUsage | null {
+/** One login's use as a reader of the host's usage caches served it
+ * (`LoginUsageV1`); null when nothing describes it or it is malformed. */
+export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 	const usage = asRecord(value);
 	if (!usage) return null;
 	return {
@@ -152,7 +156,7 @@ export function registeredLoginReadings(
 				: typeof login?.signedIn === "boolean"
 					? login.signedIn
 					: null,
-			usage: loginUsage(login?.usage),
+			usage: parseLoginUsage(login?.usage),
 		});
 	}
 	return readings;

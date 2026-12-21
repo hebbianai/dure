@@ -12,12 +12,15 @@ const SENTENCES: Readonly<Record<string, string>> = {
 };
 
 /** What a refused restart says in its row and pane: the app's sentence for
- * the backend's code, or for a session kept on its own failed login (#2662),
- * or none, and the row then says only that the agent wasn't updated. A row
- * never shows a code or the backend's own text; those go to the log
- * (#2821). */
+ * the backend's code, or for a session kept on its own failed login (#2662)
+ * or for another session's claim on its conversation (#2880), or none, and
+ * the row then says only that the agent wasn't updated. A row never shows a
+ * code or the backend's own text; those go to the log (#2821). */
 export function agentUpdateRefusal(agentId: string, error: unknown): string {
-	if (error instanceof DureAgentRuntimeSourceActiveError && error.loginFailure)
+	if (
+		error instanceof DureAgentRuntimeSourceActiveError &&
+		(error.loginFailure || error.writerHeld)
+	)
 		return error.message;
 	const requestError =
 		error instanceof DureAgentRuntimeSourceActiveError

@@ -31,11 +31,22 @@ import {
 	readAppCommandContext,
 	runAppCommand,
 } from "@/lib/commands/appCommandRunner";
+import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
+import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { DEFAULT_TERMINAL_FONT_SIZE } from "@/lib/terminal/renderer/terminalFont";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 
-const NO_TEAM = { teamSpace: false } as const;
+const NO_TEAM = { teamSpace: false, pluginViews: [] } as const;
+
+const GITHUB_VIEW = {
+	plugin: { manifest: { id: "dure.github" } },
+	contributionId: "dure.github.views",
+	container: { id: "dure.github.issues", title: { default: "GitHub" } },
+} as unknown as DurePluginViewContainer;
+const GITHUB_KEY = pluginSidebarContainerKey(GITHUB_VIEW);
+const keys = (context: { views: readonly { key: string }[] }) =>
+	context.views.map((view) => view.key);
 
 // A new main window opens on Work; these cases act on the Spaces deck.
 beforeEach(() => useWindowSidebarStore.getState().setTab("spaces"));
@@ -112,7 +123,7 @@ describe("readAppCommandContext Spaces", () => {
 		useStore.setState({
 			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "basic" },
 		});
-		const basic = readAppCommandContext(NO_TEAM).views;
+		const basic = keys(readAppCommandContext(NO_TEAM));
 		// Basic folds Automations; Channels waits for the team space.
 		expect(basic).not.toContain("automations");
 		expect(basic).not.toContain("channels");
@@ -120,9 +131,20 @@ describe("readAppCommandContext Spaces", () => {
 		useStore.setState({
 			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "pro" },
 		});
-		expect(readAppCommandContext({ teamSpace: true }).views).toEqual(
+		expect(keys(readAppCommandContext({ teamSpace: true, pluginViews: [] }))).toEqual(
 			expect.arrayContaining(["automations", "channels"]),
 		);
+	});
+
+	it("lists the plugin views the person can see after the rail's, by name", () => {
+		const context = readAppCommandContext({ teamSpace: false, pluginViews: [GITHUB_VIEW] });
+		expect(context.views[context.views.length - 1]).toEqual({
+			key: GITHUB_KEY,
+			name: "GitHub",
+			keywords: ["GitHub"],
+		});
+		useWindowSidebarStore.getState().openPluginView({ containerKey: GITHUB_KEY, viewId: null });
+		expect(readAppCommandContext(NO_TEAM).shownView).toBe(GITHUB_KEY);
 	});
 
 	it("names the view on screen only while the sidebar is open", () => {
@@ -169,6 +191,15 @@ describe("runAppCommand", () => {
 			open: true,
 		});
 		expect(useStore.getState().uiPrefs.railViews).toBe(marks);
+	});
+
+	it("opens a plugin's view by its key", () => {
+		runAppCommand({ command: "open-view", view: GITHUB_KEY });
+		expect(useWindowSidebarStore.getState()).toMatchObject({
+			tab: "plugin",
+			open: true,
+			pluginSelection: { containerKey: GITHUB_KEY, viewId: null },
+		});
 	});
 
 	it("toggles the sidebar", () => {

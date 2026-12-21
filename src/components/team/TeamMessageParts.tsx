@@ -1,15 +1,25 @@
 import {
+	Check,
 	CircleSlash,
+	Copy,
 	MessageSquareReply,
 	Pencil,
 	ShieldX,
 	SmilePlus,
 	Trash2,
 } from "lucide-react";
-import { type Ref, useState } from "react";
+import { type ReactElement, type Ref, useRef, useState } from "react";
+import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { broughtFiles } from "@/components/files/broughtFiles";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import {
+	ContextMenu,
+	ContextMenuContent,
+	ContextMenuItem,
+	ContextMenuSeparator,
+	ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -23,6 +33,7 @@ import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/teamModel";
 import { notDeliveredKey } from "@/lib/team/teamNotices";
+import { copyTextToClipboard, showCopyFailure } from "@/lib/platform/clipboardWrite";
 import { momentLabel } from "@/lib/ui/moment";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
 import { MENU_SURFACE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
@@ -32,10 +43,12 @@ import { cn } from "@/lib/utils";
 const QUICK_REACTIONS = ["👍", "✅", "👀", "🎉", "❤️", "🙏"] as const;
 
 /** A message's own controls, on hover or focus: react, reply in thread,
- * and edit or delete one's own. The edit and delete buttons are where focus
- * returns when either is finished. */
+ * copy its words, and edit or delete one's own. The edit and delete buttons
+ * are where focus returns when either is finished. A copy is confirmed in
+ * its button. */
 export function MessageActions({
 	controls,
+	body,
 	editRef,
 	deleteRef,
 	takeDownRef,
@@ -46,6 +59,8 @@ export function MessageActions({
 	onTakeDown,
 }: {
 	controls: MessageControls;
+	/** The message's words, as it was written. */
+	body: string;
 	editRef: Ref<HTMLButtonElement>;
 	deleteRef: Ref<HTMLButtonElement>;
 	takeDownRef: Ref<HTMLButtonElement>;
@@ -56,14 +71,8 @@ export function MessageActions({
 	onTakeDown(): void;
 }) {
 	const [menuOpen, setMenuOpen] = useState(false);
-	if (
-		!controls.react &&
-		!controls.reply &&
-		!controls.edit &&
-		!controls.remove &&
-		!controls.takeDown
-	)
-		return null;
+	const { status, copy } = useCopyFeedback();
+	if (!Object.values(controls).some(Boolean)) return null;
 	return (
 		<div
 			className={cn(
@@ -104,6 +113,15 @@ export function MessageActions({
 					<MessageSquareReply aria-hidden="true" />
 				</IconButton>
 			)}
+			{controls.copy && (
+				<IconButton
+					title={t("common.copy")}
+					className="size-6"
+					onClick={() => void copy(body).then((outcome) => outcome === "failed" && showCopyFailure())}
+				>
+					{status === "copied" ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+				</IconButton>
+			)}
 			{controls.edit && (
 				<IconButton ref={editRef} title={t("team.message.edit")} className="size-6" onClick={onEdit}>
 					<Pencil aria-hidden="true" />
@@ -130,6 +148,69 @@ export function MessageActions({
 				</IconButton>
 			)}
 		</div>
+	);
+}
+
+/** The message's controls in words, on a right-click on it: what its
+ * buttons do, without the reactions. `children` is the message, one
+ * element. Each is done once the menu is closed, so that the field or the
+ * question it opens keeps the focus. With nothing to offer, the right-click
+ * is the system's. */
+export function MessageMenu({
+	controls,
+	body,
+	onReply,
+	onEdit,
+	onRemove,
+	onTakeDown,
+	children,
+}: {
+	controls: MessageControls;
+	body: string;
+	onReply(): void;
+	onEdit(): void;
+	onRemove(): void;
+	onTakeDown(): void;
+	children: ReactElement;
+}) {
+	const chosen = useRef<() => void>(undefined);
+	const item = (shown: boolean, label: string, icon: ReactElement, act: () => void, destructive = false) =>
+		shown && (
+			<ContextMenuItem
+				variant={destructive ? "destructive" : "default"}
+				onSelect={() => {
+					chosen.current = act;
+				}}
+			>
+				{icon}
+				{label}
+			</ContextMenuItem>
+		);
+	const ends = controls.remove || controls.takeDown;
+	return (
+		<ContextMenu>
+			<ContextMenuTrigger
+				asChild
+				disabled={!controls.reply && !controls.copy && !controls.edit && !ends}
+			>
+				{children}
+			</ContextMenuTrigger>
+			<ContextMenuContent
+				onCloseAutoFocus={() => {
+					const act = chosen.current;
+					chosen.current = undefined;
+					// After the menu gave the focus back, as a pane's menu does.
+					if (act) window.queueMicrotask(act);
+				}}
+			>
+				{item(controls.reply, t("team.message.reply"), <MessageSquareReply aria-hidden="true" />, onReply)}
+				{item(controls.copy, t("common.copy"), <Copy aria-hidden="true" />, () => void copyTextToClipboard(body))}
+				{item(controls.edit, t("team.message.edit"), <Pencil aria-hidden="true" />, onEdit)}
+				{ends && (controls.reply || controls.copy || controls.edit) && <ContextMenuSeparator />}
+				{item(controls.remove, t("team.message.delete"), <Trash2 aria-hidden="true" />, onRemove, true)}
+				{item(controls.takeDown, t("team.message.takeDown"), <ShieldX aria-hidden="true" />, onTakeDown, true)}
+			</ContextMenuContent>
+		</ContextMenu>
 	);
 }
 

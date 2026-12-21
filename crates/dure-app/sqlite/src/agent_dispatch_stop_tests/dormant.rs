@@ -30,6 +30,7 @@ async fn hibernated_dispatch_stop_preserves_the_journal_and_fences_wake() {
             requested_at_ms: 201,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         };
         if deferred {
             store
