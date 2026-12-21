@@ -11,6 +11,7 @@ import {
 	switchDesktopKeys,
 } from "@/lib/settings/settingsShortcuts";
 import type { RailViewId } from "@/lib/sidebar/railViews";
+import type { SidebarTab } from "@/lib/sidebar/sidebarTabs";
 
 /** A Space a command can act on, as the tab strip names it. */
 interface AppCommandSpace {
@@ -35,7 +36,7 @@ export interface AppCommandContext {
 	 * (lib/sidebar/railViews). */
 	readonly views: readonly RailViewId[];
 	/** The view on screen now: its tab selected and the sidebar open. */
-	readonly shownView: string | null;
+	readonly shownView: SidebarTab | null;
 }
 
 type Applies = (context: AppCommandContext) => boolean;
@@ -129,7 +130,7 @@ const SHORTCUT_COMMANDS = {
 	"term-eol": { keywords: ["cursor", "end"], unavailable: KEYBOARD_ONLY },
 	"term-kill-word": { keywords: ["delete"], unavailable: KEYBOARD_ONLY },
 	"term-find": { keywords: ["search", "scrollback"], unavailable: KEYBOARD_ONLY },
-} as const satisfies Record<ShortcutId, AppCommandBehavior>;
+} as const satisfies Record<ShortcutId, Omit<AppCommandBehavior, "perView">>;
 
 /** Commands reached from a menu that have no shortcut. Their titles are not in
  * the shortcut table, so they are spelled here. */
@@ -156,13 +157,13 @@ const MENU_COMMANDS = {
 	},
 	// Every view by name, including those off the rail (#2847).
 	"open-view": {
-		title: "search.appCommand.openView",
+		title: "search.appCommand.showView",
 		keywords: ["view", "sidebar", "panel", "show"],
 		perView: true,
 	},
 } as const satisfies Record<
 	string,
-	AppCommandBehavior & { readonly title: string }
+	Omit<AppCommandBehavior, "perSpace"> & { readonly title: string }
 >;
 
 type MenuCommandId = keyof typeof MENU_COMMANDS;

@@ -155,11 +155,11 @@ describe("view commands (#2847)", () => {
 	it("opens every view the window can open but the one on screen, in the rail's order", () => {
 		const rows = viewRows();
 		expect(rows.map(({ title }) => title)).toEqual([
-			t("search.appCommand.openView", { name: t("work.title") }),
-			t("search.appCommand.openView", { name: t("team.title") }),
-			t("search.appCommand.openView", { name: t("common.session") }),
-			t("search.appCommand.openView", { name: t("common.file") }),
-			t("search.appCommand.openView", { name: "SSH" }),
+			t("search.appCommand.showView", { name: t("work.title") }),
+			t("search.appCommand.showView", { name: t("team.title") }),
+			t("search.appCommand.showView", { name: t("common.session") }),
+			t("search.appCommand.showView", { name: t("common.file") }),
+			t("search.appCommand.showView", { name: "SSH" }),
 		]);
 		expect(rows[2]?.action).toEqual({
 			type: "app-command",
@@ -176,6 +176,15 @@ describe("view commands (#2847)", () => {
 
 	it("offers no view the window cannot open", () => {
 		expect(viewRows(NOTHING)).toEqual([]);
+	});
+
+	it("finds a view by its English words under any UI language", () => {
+		const sessions = viewRows().find(
+			(row) => row.id === "command:app:open-view:recovery",
+		);
+		expect(sessions?.keywords).toEqual(
+			expect.arrayContaining(["sessions", "history"]),
+		);
 	});
 });
 

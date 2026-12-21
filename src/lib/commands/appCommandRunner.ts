@@ -21,6 +21,7 @@ import {
 	RAIL_VIEWS,
 	type RailViewId,
 	railViewAvailable,
+	railViewShownTab,
 } from "@/lib/sidebar/railViews";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { DEFAULT_TERMINAL_FONT_SIZE } from "@/lib/terminal/renderer/terminalFont";
@@ -70,7 +71,7 @@ export function readAppCommandContext({
 		views: RAIL_VIEWS.filter((view) => railViewAvailable(view, host)).map(
 			(view) => view.id,
 		),
-		shownView: sidebar.open ? sidebar.tab : null,
+		shownView: sidebar.open ? railViewShownTab(sidebar.tab, host) : null,
 	};
 }
 
@@ -132,16 +133,10 @@ const SPACE_RUNNERS: Record<SpaceCommandId, (spaceId: string) => void> = {
 	"switch-desktop": switchToSpace,
 };
 
-/** A view asked for by name: its panel, open. The rail stays as the person
- * arranged it; "More" carries the chip while the view is off the rail. */
-function openView(view: RailViewId) {
-	const sidebar = useWindowSidebarStore.getState();
-	sidebar.setTab(view);
-	if (!sidebar.open) sidebar.toggle();
-}
-
+// A view asked for by name opens its panel. The rail stays as the person
+// arranged it; "More" carries the chip while the view is off the rail.
 const VIEW_RUNNERS: Record<ViewCommandId, (view: RailViewId) => void> = {
-	"open-view": openView,
+	"open-view": (view) => useWindowSidebarStore.getState().showTab(view),
 };
 
 export function runAppCommand(request: AppCommandRequest): void {

@@ -15,7 +15,7 @@ import {
 } from "@/lib/commands/appCommands";
 import { t } from "@/lib/i18n";
 import type { NativeSearchItem } from "@/lib/search/nativeSearch";
-import { RAIL_VIEWS } from "@/lib/sidebar/railViews";
+import { railView } from "@/lib/sidebar/railViews";
 import {
 	resolveShortcuts,
 	type ShortcutOverrides,
@@ -91,19 +91,24 @@ function viewCommandItems(
 	command: AppCommand,
 	context: AppCommandContext,
 ): NativeSearchItem[] {
-	const targets = new Set<string>(appCommandViewTargets(context));
-	return RAIL_VIEWS.filter((view) => targets.has(view.id)).map((view) => ({
-		id: `command:app:${command.id}:${view.id}`,
-		kind: "command",
-		title: t(command.title, { name: view.label() }),
-		detail: t("search.appCommand.label"),
-		keywords: commandKeywords(command),
-		action: {
-			type: "app-command",
-			command: command.id as ViewCommandId,
-			view: view.id,
-		},
-	}));
+	return appCommandViewTargets(context).flatMap((id) => {
+		const view = railView(id);
+		if (!view) return [];
+		return [
+			{
+				id: `command:app:${command.id}:${id}`,
+				kind: "command",
+				title: t(command.title, { name: view.label() }),
+				detail: t("search.appCommand.label"),
+				keywords: [...commandKeywords(command), ...view.keywords],
+				action: {
+					type: "app-command",
+					command: command.id as ViewCommandId,
+					view: id,
+				},
+			},
+		];
+	});
 }
 
 export function appCommandSearchItems(

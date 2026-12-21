@@ -132,6 +132,17 @@ describe("readAppCommandContext Spaces", () => {
 		useWindowSidebarStore.getState().toggle();
 		expect(readAppCommandContext(NO_TEAM).shownView).toBeNull();
 	});
+
+	it("names the view the window shows, not a saved one it cannot open", () => {
+		useStore.setState({
+			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "basic" },
+		});
+		useWindowSidebarStore.getState().showTab("automations");
+		// Basic shows Spaces for it, as the rail and the panel do; the saved
+		// tab stays for when Beta returns.
+		expect(readAppCommandContext(NO_TEAM).shownView).toBe("spaces");
+		expect(useWindowSidebarStore.getState().tab).toBe("automations");
+	});
 });
 
 describe("runAppCommand", () => {

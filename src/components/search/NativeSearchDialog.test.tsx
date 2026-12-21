@@ -318,7 +318,7 @@ describe("NativeSearchDialog", () => {
 			await screen.findByRole("option", {
 				selected: true,
 				name: containing(
-					t("search.appCommand.openView", { name: t("common.session") }),
+					t("search.appCommand.showView", { name: t("common.session") }),
 				),
 			});
 			fireEvent.keyDown(input, { key: "Enter" });
