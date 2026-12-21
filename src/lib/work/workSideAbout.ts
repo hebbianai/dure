@@ -183,7 +183,8 @@ export type AboutActionTarget =
 			readonly kind: "choose_computer";
 			readonly choices: readonly AboutComputerChoice[];
 	  }
-	| { readonly kind: "duplicate_target" };
+	| { readonly kind: "duplicate_target" }
+	| { readonly kind: "unavailable" };
 
 function computerLabelOf(
 	agent: Agent,
@@ -221,7 +222,8 @@ function computerLabelOf(
  * - When `agent` is missing a recorded backend profile, checks entries sharing
  *   `agent.id`: if there are at least two distinct candidate computers with no
  *   duplicate on the same computer, returns `"choose_computer"` so Work asks
- *   the person which computer; otherwise returns `"duplicate_target"`.
+ *   the person which computer; if any two entries share a computer, returns
+ *   `"duplicate_target"`; otherwise returns `"unavailable"`.
  * Never falls back to a first match. */
 export function resolveAboutActionTarget({
 	agent,
@@ -286,7 +288,9 @@ export function resolveAboutActionTarget({
 	if (choices.length >= 2) {
 		return { kind: "choose_computer", choices };
 	}
-	return { kind: "duplicate_target" };
+	return sameId.length > 1
+		? { kind: "duplicate_target" }
+		: { kind: "unavailable" };
 }
 
 /** Reads an agent's committed launch selection and backend route authority

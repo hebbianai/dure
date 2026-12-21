@@ -174,6 +174,18 @@ export function useWorkSideAboutLaunch(
 			}),
 		[agent, agents, projects, sshHosts, selectedBackendProfileId],
 	);
+	const readTarget = useMemo(
+		() =>
+			resolveAboutActionTarget({
+				agent,
+				agents,
+				projects,
+				sshHosts,
+				overrideBackendProfileId: selectedBackendProfileId,
+				requireTransitionRoute: false,
+			}),
+		[agent, agents, projects, sshHosts, selectedBackendProfileId],
+	);
 	const resolvedProfileId =
 		launchTarget.kind === "resolved" ? launchTarget.backendProfileId : undefined;
 	const resolvedAgent = useMemo(() => {
@@ -193,11 +205,11 @@ export function useWorkSideAboutLaunch(
 		() => projects.find((each) => each.id === resolvedAgent.projectId),
 		[projects, resolvedAgent.projectId],
 	);
+	// Preserve read-only cached facts on a unique non-editable target (matching
+	// its own backend profile) without granting writes or exposing a namesake.
 	const expectedProfileId =
 		resolvedProfileId ??
-		(launchTarget.kind === "duplicate_target"
-			? undefined
-			: agentTargetBackendProfileId(agent, projects));
+		(readTarget.kind === "resolved" ? readTarget.backendProfileId : undefined);
 	const storedSelection = useStore((state) => {
 		const presentation = state.agentRuntimeLaunchPresentation[agent.id];
 		if (!presentation || expectedProfileId === undefined) return undefined;
@@ -300,6 +312,9 @@ export function useWorkSideAboutLaunch(
 				});
 				return { kind: "done" };
 			}
+			if (target.kind === "unavailable") {
+				return { kind: "done" };
+			}
 			setSwitching(true);
 			setFailure({});
 			const expectedRouteAuthority =
@@ -394,6 +409,9 @@ export function useWorkSideStop(
 			}
 			if (target.kind === "duplicate_target") {
 				throw new Error("client_agent_runtime_transition_ambiguous");
+			}
+			if (target.kind === "unavailable") {
+				throw new Error(t("work.side.about.stopFailed"));
 			}
 			const result = await stopAndKeepAgent(agent, undefined, {
 				backendProfileId: target.backendProfileId,

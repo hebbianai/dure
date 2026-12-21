@@ -374,6 +374,32 @@ describe("same agent ID across local and remote hosts", () => {
 			}),
 		).toEqual({ kind: "duplicate_target" });
 
+		// Unique legacy local agent with no runtimeBinding: non-editable for transitions,
+		// yet uniquely resolved to "local" for read-only cached facts.
+		const legacyLocal: Agent = {
+			...AGENT,
+			id: "legacy-local-1",
+			projectId: localProject.id,
+		};
+		expect(
+			resolveAboutActionTarget({
+				agent: legacyLocal,
+				agents: [legacyLocal],
+				projects: [localProject, remoteProject],
+				sshHosts,
+				requireTransitionRoute: true,
+			}),
+		).toEqual({ kind: "unavailable" });
+		expect(
+			resolveAboutActionTarget({
+				agent: legacyLocal,
+				agents: [legacyLocal],
+				projects: [localProject, remoteProject],
+				sshHosts,
+				requireTransitionRoute: false,
+			}),
+		).toEqual({ kind: "resolved", backendProfileId: "local" });
+
 		// Missing profile when candidates include a same-computer duplicate -> still decline.
 		expect(
 			resolveAboutActionTarget({
