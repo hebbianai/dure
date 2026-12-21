@@ -23,14 +23,14 @@ pub(crate) const REFUSED_WITH_FALLBACK: &str = "SELECT \
       WHERE interaction_session_id = ?1 AND client_message_id = ?2 || '-queued')";
 
 /// Keep the failed attempt in the journal, but show its queued replacement
-/// once. A history page may end before the fallback's own state row.
-pub(crate) async fn without_replaced_steers(
+/// once. Preserve every cursor: a history page may end before the fallback's
+/// own state row, and old clients already ignore unrecognized evidence.
+pub(crate) async fn project_replaced_steers(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
-    rows: Vec<AgentTimelineRowV1>,
+    mut rows: Vec<AgentTimelineRowV1>,
 ) -> Result<Vec<AgentTimelineRowV1>, DomainStoreErrorV1> {
-    let mut shown = Vec::with_capacity(rows.len());
-    for row in rows {
+    for row in &mut rows {
         if matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
             if notice.kind == dure_app::AgentNoticeKindV1::RemoteMessage)
             && let Some(id) = &row.item.client_message_id
@@ -41,11 +41,16 @@ pub(crate) async fn without_replaced_steers(
                 .await
                 .map_err(|error| map_sqlx("read_remote_message_fallback", error))?
         {
-            continue;
+            row.item.body = AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace: "dure.delivery".into(),
+                kind: "refused_steer".into(),
+                value: serde_json::json!({
+                    "queuedClientMessageId": dure_app::refused_steer_queue_id(id.as_str())
+                }),
+            };
         }
-        shown.push(row);
     }
-    Ok(shown)
+    Ok(rows)
 }
 
 /// One row per queued input a link gave a Chat, which goes when the input

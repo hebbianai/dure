@@ -681,6 +681,15 @@ fn a_remote_steer_projects_like_a_queued_notice_and_its_refusal_shows_once() {
     let taken = shown(json!([notice, fallback, queued_notice]), json!([]));
     assert_eq!(taken.items.len(), 1);
     assert!(taken.queued.is_empty());
+    notice["item"]["body"] = json!({
+        "type": "provider_evidence", "namespace": "dure.delivery", "kind": "refused_steer",
+        "value": {"queuedClientMessageId": "remote-1-queued"}
+    });
+    assert!(shown(json!([notice]), json!([])).items.is_empty());
+    assert_eq!(
+        shown(json!([notice, queued_notice]), json!([])).items,
+        taken.items
+    );
 }
 
 #[test]

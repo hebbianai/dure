@@ -3531,7 +3531,7 @@ async fn read_on(
             .unwrap_or_else(|| request.cursor.as_ref().expect("validated cursor").clone()),
         AgentTimelineReadDirectionV1::Tail => latest_cursor,
     };
-    let rows = crate::remote_message_notices::without_replaced_steers(
+    let rows = crate::remote_message_notices::project_replaced_steers(
         connection,
         &binding.interaction_session_id,
         rows,

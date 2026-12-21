@@ -107,7 +107,12 @@ async fn refused_remote_steer_keeps_both_rows_but_only_its_fallback_is_visible()
     );
     let page = tail(&store).await;
     assert_eq!(page.queued_inputs.inputs.len(), 1);
-    assert!(!page.rows.iter().any(|row| row.cursor == failed_row.cursor));
+    assert!(
+        !page
+            .rows
+            .iter()
+            .any(|row| matches!(row.item.body, AgentTimelineItemBodyV1::Notice { .. }))
+    );
     // The fallback is outside this older page. Its index lookup still hides
     // the failed attempt, and the cursor advances over that stored row.
     let cursor = AgentTimelineCursorV1 {
@@ -121,7 +126,18 @@ async fn refused_remote_steer_keeps_both_rows_but_only_its_fallback_is_visible()
         1,
     )
     .await;
-    assert!(old.rows.is_empty());
+    assert_eq!(old.rows.len(), 1);
+    assert_eq!(old.rows[0].item.item_id, failed_row.item.item_id);
+    assert_eq!(
+        old.rows[0].item.client_message_id,
+        failed_row.item.client_message_id
+    );
+    assert_eq!(old.rows[0].item.turn_id, failed_row.item.turn_id);
+    assert!(
+        matches!(&old.rows[0].item.body, AgentTimelineItemBodyV1::ProviderEvidence { namespace, kind, value }
+        if namespace == "dure.delivery" && kind == "refused_steer" && value["queuedClientMessageId"] == "remote-1-queued")
+    );
+    old.rows[0].item.body.validate().unwrap();
     assert_eq!(old.final_cursor, failed_row.cursor);
     assert!(old.has_more);
 
@@ -153,6 +169,35 @@ async fn refused_remote_steer_keeps_both_rows_but_only_its_fallback_is_visible()
             "{details:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_fallback_without_a_failed_effect_does_not_hide_a_remote_notice() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("accepted-remote.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let steer = AgentStartTurnIntentV1 {
+        turn_id: start_turn().turn_id,
+        ..remote_input("remote-2")
+    };
+    store
+        .record_agent_steer_intent_from(&steer, None, Some(&from()))
+        .await
+        .unwrap();
+    store
+        .enqueue_agent_turn_from(&remote_input("remote-2-queued"), None, Some(&from()))
+        .await
+        .unwrap();
+    assert!(
+        tail(&store)
+            .await
+            .rows
+            .iter()
+            .any(|row| matches!(row.item.body, AgentTimelineItemBodyV1::Notice { .. }))
+    );
 }
 
 #[tokio::test]

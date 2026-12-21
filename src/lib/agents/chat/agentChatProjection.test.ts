@@ -1194,6 +1194,12 @@ describe("waiting inputs", () => {
 				.filter(({ timeline }) => timeline.item.body.type === "notice")
 				.map(({ timeline }) => timeline),
 		).toEqual([taken]);
+		notice.item.body = {
+			type: "provider_evidence", namespace: "dure.delivery", kind: "refused_steer",
+			value: { queuedClientMessageId: "remote-1-queued" },
+		};
+		expect(projectAgentChatTranscript([notice])).toEqual([]);
+		expect(projectAgentChatTranscript([notice, taken])).toEqual(projectAgentChatTranscript([taken]));
 	});
 
 	const queued = (
