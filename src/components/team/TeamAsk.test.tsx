@@ -35,9 +35,12 @@ const yesNo: Ask["response"] = {
 	maxSelections: 1,
 };
 
-/** The card under `asked`, in a conversation holding `messages` too. */
-function shows(asked: TeamMessage, messages: TeamMessage[] = []) {
-	const answer = vi.fn<TeamChannelsActions["answer"]>(async () => ({ taken: true }));
+type Outcome = Awaited<ReturnType<TeamChannelsActions["answer"]>>;
+
+/** The card under `asked`, in a conversation holding `messages` too, whose
+ * answers end as `outcome`. */
+function shows(asked: TeamMessage, messages: TeamMessage[] = [], outcome: Outcome = { taken: true }) {
+	const answer = vi.fn<TeamChannelsActions["answer"]>(async () => outcome);
 	const source = {
 		snapshot: {
 			viewer,
@@ -65,6 +68,24 @@ describe("the card under an agent's question", () => {
 		const answer = shows(message(3, "agent", { ask: { response: yesNo, state: "open" } }));
 		fireEvent.click(button("Not now"));
 		await waitFor(() => expect(answer).toHaveBeenCalledWith(key, 3, { kind: "select", optionIds: ["o2"] }));
+	});
+
+	it("takes one answer: one the host took or keeps to send again is the answer", async () => {
+		for (const outcome of [{ taken: true }, { taken: false, notice: { reason: "not_sent" } }] as Outcome[]) {
+			const answer = shows(message(3, "agent", { ask: { response: yesNo, state: "open" } }), [], outcome);
+			fireEvent.click(button("Not now"));
+			await waitFor(() => expect(button("Yes")).toHaveProperty("disabled", true));
+			fireEvent.click(button("Yes"));
+			expect(answer).toHaveBeenCalledTimes(1);
+			cleanup();
+		}
+		// A refusal leaves the question to answer again.
+		shows(message(3, "agent", { ask: { response: yesNo, state: "open" } }), [], {
+			taken: false,
+			notice: { reason: "unavailable" },
+		});
+		fireEvent.click(button("Not now"));
+		await waitFor(() => expect(button("Yes")).toHaveProperty("disabled", false));
 	});
 
 	it("sends several choices together, within the question's bounds", async () => {

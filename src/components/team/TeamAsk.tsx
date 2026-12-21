@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/lib/i18n";
 import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
-import { askNoteKey, FIELD_ANSWER_BYTES, fieldsAnswer, settledAnswer } from "@/lib/team/askCard";
+import { askNoteKey, fieldsAnswer, settledAnswer, withinFieldBytes } from "@/lib/team/askCard";
 import type {
 	ConversationKey,
 	TeamAnswerGiven,
@@ -22,6 +22,10 @@ import { settle } from "@/lib/team/teamNotices";
 import { cn } from "@/lib/utils";
 
 type Select = Extract<TeamAskResponse, { kind: "select" }>;
+
+/** Outcomes whose post may still reach the host: it is kept and sent again,
+ * or it went and wasn't confirmed. */
+const KEPT: ReadonlySet<string> = new Set(["not_sent", "not_confirmed"]);
 
 /** Whether the card takes an answer now, and how it sends one. */
 interface Answering {
@@ -51,12 +55,13 @@ function Choices({
 						key={option.id}
 						type="button"
 						size="xs"
+						wrap
 						variant="outline"
 						aria-pressed={on}
 						disabled={!allowed || off}
 						title={option.descriptionMarkdown}
 						className={cn(
-							"max-w-full font-normal disabled:opacity-100",
+							"text-[length:inherit] leading-[inherit] font-normal disabled:opacity-100",
 							on && "border-foreground/40 bg-glass-tint-selected text-foreground",
 							!on && (!allowed || off) && "text-muted-foreground",
 						)}
@@ -72,7 +77,7 @@ function Choices({
 						}}
 					>
 						{on && settled && <Check aria-hidden="true" />}
-						<span className="truncate">{option.label}</span>
+						{option.label}
 					</Button>
 				);
 			})}
@@ -80,6 +85,8 @@ function Choices({
 				<Button
 					type="button"
 					size="xs"
+					wrap
+					className="text-[length:inherit] leading-[inherit]"
 					disabled={off || !answerFitsResponse({ kind: "select", optionIds: [...picked] }, response)}
 					onClick={() => send({ kind: "select", optionIds: [...picked] })}
 				>
@@ -113,20 +120,26 @@ function Fields({
 		>
 			{fields.map((field, index) => (
 				<div key={field.id} className="flex flex-col gap-1">
-					<Label htmlFor={`${id}-${index}`} className="leading-5 text-muted-foreground">
+					<Label htmlFor={`${id}-${index}`} className="text-[length:inherit] leading-[inherit] font-normal text-muted-foreground">
 						{field.label}
 					</Label>
 					<Input
 						id={`${id}-${index}`}
 						value={given?.get(field.id) ?? typed[field.id] ?? field.value ?? ""}
-						maxLength={FIELD_ANSWER_BYTES}
+						className="h-auto min-h-7 text-[length:inherit] leading-[inherit]"
 						disabled={!allowed || off}
-						onChange={(event) => setTyped({ ...typed, [field.id]: event.target.value })}
+						onChange={(event) => setTyped({ ...typed, [field.id]: withinFieldBytes(event.target.value) })}
 					/>
 				</div>
 			))}
 			{allowed && (
-				<Button type="submit" size="sm" className="self-start" disabled={off || !answer}>
+				<Button
+					type="submit"
+					size="xs"
+					wrap
+					className="self-start text-[length:inherit] leading-[inherit]"
+					disabled={off || !answer}
+				>
 					{t("team.question.send")}
 				</Button>
 			)}
@@ -143,20 +156,24 @@ function Fields({
 export function TeamAsk({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { snapshot, actions } = useTeamChannels();
 	const [busy, setBusy] = useState(false);
+	// An answer the host took, or keeps to send again, is the answer: a
+	// second one would only be refused as settled.
+	const [sent, setSent] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
 	const closed = usePlaceNotice(conversation) === "closed";
 	const ask = message.ask;
 	if (!ask?.response) return null;
 	const { response } = ask;
-	const settled = settledAnswer(ask, snapshot.messages.get(conversation));
+	const settled = settledAnswer(ask, message.seq, snapshot.messages.get(conversation));
 	const note = askNoteKey(ask, settled);
 	const answering: Answering = {
 		allowed: ask.state === "open" && message.author !== snapshot.viewer,
-		off: busy || closed,
+		off: busy || sent || closed,
 		send: (value) => {
 			setBusy(true);
 			void settle(() => actions.answer(conversation, message.seq, value)).then((outcome) => {
 				setBusy(false);
+				setSent(outcome.taken || KEPT.has(outcome.notice?.reason ?? ""));
 				setNotice(outcome.notice);
 			});
 		},
@@ -166,7 +183,7 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 		<div data-slot="team-ask" className="flex flex-col gap-1.5 pt-0.5">
 			{response.kind === "select" && <Choices response={response} settled={value} answering={answering} />}
 			{response.kind === "fields" && <Fields fields={response.fields} settled={value} answering={answering} />}
-			{note && <p className="m-0 text-meta text-muted-foreground">{t(note)}</p>}
+			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
 			{notice && <TeamInlineNotice notice={notice} />}
 		</div>
 	);

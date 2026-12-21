@@ -148,25 +148,24 @@ const unseen = (name: string) =>
 		.split(/\s+/)
 		.every((word) => [...word].every((character) => within(JOINS, character)));
 
-/** The fixture as the host would answer: it takes what the core would take,
- * and refuses with the core's reasons what it would refuse (a body over
- * 16 KB, a channel name already used). It never touches the view's state. */
-/** The words the host writes for an answer: the labels chosen, or one
- * `label: value` line for each field filled in. */
+/** The words the host writes for an answer: the labels chosen, one a line,
+ * or a `label: value` line for each field, even one left empty. */
 function answerWords(response: TeamAskResponse, value: TeamAnswerGiven): string {
 	if (value.kind === "select" && response.kind === "select")
 		return response.options
 			.filter((option) => value.optionIds.includes(option.id))
 			.map((option) => option.label)
-			.join(", ");
+			.join("\n");
 	if (value.kind === "fields" && response.kind === "fields")
-		return value.values
-			.filter((entry) => entry.value !== "")
-			.map((entry) => `${response.fields.find((field) => field.id === entry.id)?.label ?? entry.id}: ${entry.value}`)
+		return response.fields
+			.map((field) => `${field.label}: ${value.values.find((entry) => entry.id === field.id)?.value ?? ""}`.trimEnd())
 			.join("\n");
 	return "";
 }
 
+/** The fixture as the host would answer: it takes what the core would take,
+ * and refuses with the core's reasons what it would refuse (a body over
+ * 16 KB, a channel name already used). It never touches the view's state. */
 /** A message as the host leaves it once it is deleted or taken down. */
 function goneNow(message: TeamMessage): TeamMessage {
 	return { ...message, body: "", attachments: [], reactions: [], deletedAtMs: Date.now() };

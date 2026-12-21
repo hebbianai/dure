@@ -774,8 +774,9 @@ export function teamHostSeed(fixture: TeamChannelsFixture): FakeOrganization[] {
 		conversations: (snapshot.conversations.get(organization.id) ?? []).map((listed) => ({
 			conversation: listed.conversation,
 			members: [...(snapshot.members.get(listed.key) ?? [snapshot.viewer])],
+			// The fake host doesn't settle questions: they stay this view's.
 			messages: (snapshot.messages.get(listed.key) ?? []).map(
-				({ attachments: _files, ...message }) => message,
+				({ attachments: _files, ask: _ask, ...message }) => message,
 			),
 			lastReadSeq: listed.lastReadSeq,
 			granted: listed.granted,
