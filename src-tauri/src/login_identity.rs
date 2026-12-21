@@ -319,6 +319,8 @@ mod tests {
         let login = account.path().join(".gemini/antigravity-cli");
         std::fs::create_dir_all(&login).unwrap();
         std::fs::write(login.join("antigravity-oauth-token-unified"), b"token").unwrap();
+        assert_eq!(status(), LoginStatus::Unauthenticated);
+        std::fs::write(login.join("antigravity-oauth-token-unified-session"), b"").unwrap();
         assert_eq!(status(), LoginStatus::Authenticated);
         // The person's own login is in the keychain and stays unknown.
         assert_eq!(

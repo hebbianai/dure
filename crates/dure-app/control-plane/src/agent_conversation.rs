@@ -339,6 +339,33 @@ where
         Ok(receipt)
     }
 
+    pub async fn backfill_assistant_message(
+        &self,
+        interaction_session_id: &AgentInteractionSessionIdV1,
+        timeline_epoch: &dure_app::AgentTimelineEpochV1,
+        item_id: &dure_app::AgentTimelineItemIdV1,
+        markdown: &str,
+    ) -> Result<bool, AgentConversationErrorV1> {
+        let Some(cursor) = self
+            .store
+            .backfill_agent_timeline_assistant_message(
+                interaction_session_id,
+                timeline_epoch,
+                item_id,
+                markdown,
+            )
+            .await?
+        else {
+            return Ok(false);
+        };
+        self.publish_after_commit(
+            interaction_session_id.clone(),
+            cursor,
+            vec![AgentConversationNotificationKindV1::Timeline],
+        );
+        Ok(true)
+    }
+
     pub async fn reconcile_history(
         &self,
         snapshot: &AgentHistorySnapshotV1,

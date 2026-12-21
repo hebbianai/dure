@@ -4940,24 +4940,41 @@ fn backend_error_body(error: BackendDispatchError) -> Value {
 }
 
 /// What became of an executed request, in the codes every client knows.
+/// Logs any request that passed its deadline (#3099): operation, elapsed ms,
+/// and fixed code only.
 fn execution_result(
+    operation: &str,
+    elapsed: Duration,
     outcome: request_execution::RequestExecutionOutcome<Result<Value, BackendDispatchError>>,
 ) -> Result<Value, BackendDispatchError> {
     use request_execution::RequestExecutionOutcome;
     match outcome {
         RequestExecutionOutcome::Completed(result) => result,
-        // Nobody reads the answer to a client that has gone.
-        RequestExecutionOutcome::ResponseDeadlineExceeded | RequestExecutionOutcome::ClientGone => {
+        RequestExecutionOutcome::ResponseDeadlineExceeded => {
+            log_request_deadline_exceeded(operation, elapsed);
             Err(BackendDispatchError::retry_same(
                 "backend_request_deadline_exceeded",
                 "backend request deadline exceeded",
             ))
         }
+        // Nobody reads the answer to a client that has gone.
+        RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::retry_same(
+            "backend_request_deadline_exceeded",
+            "backend request deadline exceeded",
+        )),
         RequestExecutionOutcome::WorkerFailed => Err(BackendDispatchError::retry_same(
             "backend_request_worker_failed",
             "backend request worker failed",
         )),
     }
+}
+
+pub(crate) fn log_request_deadline_exceeded(operation: &str, elapsed: Duration) {
+    backend_log::record(backend_log::event::request_deadline_exceeded(
+        backend_log::event::BackendOperation::of(operation),
+        elapsed,
+        backend_log::event::RequestDeadlineCode::BackendRequestDeadlineExceeded,
+    ));
 }
 
 fn backend_request_response(
@@ -5054,12 +5071,13 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         );
                         let dispatch_state = Arc::clone(&state);
                         let gone = request_execution::client_gone(reader.get_ref());
-                        execution_result(
+                        let started = std::time::Instant::now();
+                        let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 dispatch_authorized(&dispatch_state, authority, &request).await
                             })
-                            .await,
-                        )
+                            .await;
+                        execution_result(&request_operation, started.elapsed(), outcome)
                     }
                 };
                 backend_request_response(&state.descriptor, &request_id, dispatched)
