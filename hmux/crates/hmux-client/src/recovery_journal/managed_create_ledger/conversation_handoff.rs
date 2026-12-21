@@ -273,7 +273,12 @@ pub fn release_conversation_writer_handoff(
     let mut released = claim;
     released.handoff = None;
     released.schema_version = released.required_schema_version();
+    let observed = released.observed;
     admission.write_claim(released)?;
+    if observed {
+        // Its owner may have retired while the handoff kept the claim.
+        admission.prune_released_observations()?;
+    }
     Ok(true)
 }
 
@@ -287,19 +292,21 @@ pub fn pending_conversation_writer_handoffs(
     };
     let mut pending = Vec::new();
     for index in 0..LEDGER_SHARDS {
-        let shard_path = directory.join(format!("conversation_writer_{index:02x}.json"));
-        if !private_path_exists(&shard_path)? {
+        let paths = ConversationWriterPaths::new(&directory, index);
+        if !private_path_exists(&paths.ordinary)? && !private_path_exists(&paths.observed)? {
             continue;
         }
-        let _lock =
-            acquire_shard_lock(&directory.join(format!("conversation_writer_{index:02x}.lock")))?;
-        let Ok(shard) = read_conversation_writer_shard_or_default(&shard_path) else {
+        let _lock = acquire_shard_lock(&paths.lock)?;
+        let Ok((shard, observed)) = read_conversation_writer_shards(&paths, index) else {
             continue;
         };
-        if validate_conversation_writer_shard(&shard, index).is_err() {
-            continue;
-        }
-        for claim in shard.claims.values() {
+        for claim in shard.claims.values().chain(
+            observed
+                .claims
+                .iter()
+                .filter(|(key, _)| !shard.claims.contains_key(*key))
+                .map(|(_, claim)| claim),
+        ) {
             let Some(handoff) = &claim.handoff else {
                 continue;
             };

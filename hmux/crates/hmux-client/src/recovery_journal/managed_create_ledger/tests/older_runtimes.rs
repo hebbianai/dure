@@ -1,16 +1,17 @@
 //! Shipped Hmux runtimes on the same computer meet what this build records for
 //! a session created without a conversation (#2958): the create record's
-//! `observedConversationIdentity` and the observed writer claim (claim schema
-//! 4). Each older runtime runs its own create broker and Host; this build's
-//! ledger records the observation as its Host would.
+//! `observedConversationIdentity`, and the observed writer claim in its own
+//! file beside the writer shard that every runtime reads. Each older runtime
+//! runs its own create broker and Host; this build's ledger records the
+//! observation as its Host would.
 //!
 //! - An older runtime decodes a create shard holding such a record and
 //!   rewrites it without the field, and the session keeps its claim.
-//! - An older Host whose provider continues into a conversation with an
-//!   observed claim refuses only that claim write: its report goes through,
-//!   and it keeps running and answering `/clear`.
-//! - An older build refuses to start that conversation elsewhere, with the
-//!   message the release note names.
+//! - An older runtime resumes conversations in a writer shard whose observed
+//!   file is present, the observed conversation itself included: it never
+//!   opens that file, and this build follows the writer it admits.
+//! - An older Host whose provider continues into an observed conversation
+//!   claims it as usual, and keeps running and answering `/clear`.
 //!
 //! It needs shipped builds for this platform, so it is ignored by default.
 //! For Linux x86_64, take
@@ -253,6 +254,19 @@ impl Computer {
             })
     }
 
+    /// Whether the observed file of `conversation`'s writer shard claims it,
+    /// read as raw JSON.
+    fn observed_file_names(&self, conversation: &str) -> bool {
+        let path = self.discovery_root().join(LEDGER_DIRECTORY).join(format!(
+            "{OBSERVED_CONVERSATION_WRITER_FILE}_{:02x}.json",
+            writer_shard(conversation)
+        ));
+        let shard: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        shard["claims"]
+            .get(conversation_writer_key(&seed(conversation)))
+            .is_some()
+    }
+
     fn end(&self, session: &str) {
         let _ = fs::remove_file(self.hold(session));
         let catalog = LocalSessionCatalog::new(self.discovery_root());
@@ -290,6 +304,10 @@ impl Drop for Computer {
 
 fn seed(conversation: &str) -> ProviderConversationIdentitySeed {
     ProviderConversationIdentitySeed::new(PROVIDER, conversation).unwrap()
+}
+
+fn writer_shard(conversation: &str) -> usize {
+    shard_index(&conversation_writer_key(&seed(conversation))).unwrap()
 }
 
 #[test]
@@ -342,16 +360,61 @@ fn every_shipped_runtime_decodes_and_rewrites_a_record_with_an_observed_conversa
 
 #[test]
 #[ignore = "needs shipped runtimes: see the module documentation"]
-fn an_older_host_refuses_only_the_claim_write_an_observed_claim_holds() {
+fn every_shipped_runtime_resumes_conversations_beside_an_observed_claim() {
     for older in older_runtimes() {
         let computer = Computer::new(&older);
-        // An older build runs a session of its own conversation.
         let older_writer = computer.created("older-writer", Some("conversation-older-own"));
-        // This build observed another conversation in a fresh session.
-        computer.created("observer", None);
+        // This build observed a conversation in each of two fresh sessions.
+        for (session, conversation) in [
+            ("observer", "conversation-observed"),
+            ("continued-observer", "conversation-observed-continued"),
+        ] {
+            computer.created(session, None);
+            assert_eq!(
+                computer.observe_first(session, conversation),
+                ConversationContinuationClaim::Claimed
+            );
+            assert!(computer.observed_file_names(conversation));
+        }
+
+        // The older build resumes another conversation of that writer shard.
+        let neighbour = (0_u32..)
+            .map(|n| format!("conversation-neighbour-{n}"))
+            .find(|conversation| {
+                writer_shard(conversation) == writer_shard("conversation-observed")
+            })
+            .unwrap();
+        computer.created("older-resume", Some(&neighbour));
         assert_eq!(
-            computer.observe_first("observer", "conversation-observed-held"),
-            ConversationContinuationClaim::Claimed
+            computer.holder(&neighbour).as_deref(),
+            Some("older-resume"),
+            "{}",
+            older.display()
+        );
+        assert_eq!(
+            computer.holder("conversation-observed").as_deref(),
+            Some("observer"),
+            "{}",
+            older.display()
+        );
+
+        // It resumes the observed conversation too, where it can't see the
+        // observed claim; this build follows the writer it admitted.
+        computer.created("older-second-writer", Some("conversation-observed"));
+        assert_eq!(
+            computer.holder("conversation-observed").as_deref(),
+            Some("older-second-writer"),
+            "{}",
+            older.display()
+        );
+        assert_eq!(
+            computer.observe_first("observer", "conversation-observed"),
+            ConversationContinuationClaim::HeldByAnother {
+                workspace_id: WORKSPACE.into(),
+                session_id: "older-second-writer".into(),
+            },
+            "{}",
+            older.display()
         );
 
         if older_writer
@@ -359,12 +422,12 @@ fn an_older_host_refuses_only_the_claim_write_an_observed_claim_holds() {
             .iter()
             .any(|capability| capability == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY)
         {
-            // Its provider continues into the observed conversation: the older
-            // Host can't write that claim, and the report still goes through.
+            // Its provider continues into the other observed conversation,
+            // and the older Host claims it as it claims any continuation.
             assert_eq!(
                 computer.report_continuation(
                     &older_writer,
-                    "conversation-observed-held",
+                    "conversation-observed-continued",
                     "conversation-older-own",
                     1,
                 ),
@@ -378,7 +441,15 @@ fn an_older_host_refuses_only_the_claim_write_an_observed_claim_holds() {
                 older.display()
             );
             assert!(
-                projected.is_none_or(|projected| projected == "conversation-observed-held"),
+                projected.is_none_or(|projected| projected == "conversation-observed-continued"),
+                "{}",
+                older.display()
+            );
+            assert_eq!(
+                computer
+                    .holder("conversation-observed-continued")
+                    .as_deref(),
+                Some("older-writer"),
                 "{}",
                 older.display()
             );
@@ -387,7 +458,7 @@ fn an_older_host_refuses_only_the_claim_write_an_observed_claim_holds() {
                 computer.report_continuation(
                     &older_writer,
                     "conversation-older-cleared",
-                    "conversation-observed-held",
+                    "conversation-observed-continued",
                     2,
                 ),
                 AgentStateReportOutcome::Applied,
@@ -407,37 +478,20 @@ fn an_older_host_refuses_only_the_claim_write_an_observed_claim_holds() {
                 older.display()
             );
         }
-        assert_eq!(
-            computer.session("older-writer").lifecycle,
-            SessionLifecycle::Ready,
-            "{}",
-            older.display()
-        );
-        assert_eq!(
-            computer.holder("conversation-observed-held").as_deref(),
-            Some("observer"),
-            "{}: the observed claim is intact",
-            older.display()
-        );
-
-        // An older build refuses to start the observed conversation elsewhere.
-        let refused = computer
-            .create(&computer.request("older-second-writer", Some("conversation-observed-held")));
-        assert_eq!(
-            refused["state"],
-            "refused",
-            "{}: {refused}",
-            older.display()
-        );
-        let message = refused.to_string();
-        assert!(
-            message.contains("hmux_managed_conversation_writer_newer")
-                || message.contains("claim identity changed"),
-            "{}: {message}",
-            older.display()
-        );
-        eprintln!("{}: {message}", older.display());
-        computer.end("older-writer");
-        computer.end("observer");
+        for session in [
+            "older-writer",
+            "older-resume",
+            "older-second-writer",
+            "observer",
+            "continued-observer",
+        ] {
+            assert_eq!(
+                computer.session(session).lifecycle,
+                SessionLifecycle::Ready,
+                "{}: {session}",
+                older.display()
+            );
+            computer.end(session);
+        }
     }
 }

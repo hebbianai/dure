@@ -2,6 +2,7 @@
 //! observes, so it can be ordered against a newer session of it (#2958).
 
 use super::*;
+use std::time::Instant;
 
 fn conversation(id: &str) -> ProviderConversationIdentitySeed {
     ProviderConversationIdentitySeed::new("fixture", id).unwrap()
@@ -110,6 +111,76 @@ fn conflict_owner(error: ManagedCreateAdmissionError) -> String {
     }
 }
 
+/// The files of `conversation`'s writer shard.
+fn shard_files(
+    root: &Path,
+    conversation: &ProviderConversationIdentitySeed,
+) -> ConversationWriterPaths {
+    let directory = existing_ledger_directory(root).unwrap().unwrap();
+    let index = shard_index(&conversation_writer_key(conversation)).unwrap();
+    ConversationWriterPaths::new(&directory, index)
+}
+
+/// The claims one file of a writer shard holds.
+fn claims_in(path: &Path) -> BTreeMap<String, ManagedConversationWriterClaim> {
+    read_conversation_writer_shard_or_default(path)
+        .unwrap()
+        .claims
+}
+
+/// A conversation of the same provider whose claim shares `conversation`'s
+/// writer shard.
+fn neighbour_of(
+    conversation: &ProviderConversationIdentitySeed,
+    name: &str,
+) -> ProviderConversationIdentitySeed {
+    let index = shard_index(&conversation_writer_key(conversation)).unwrap();
+    (0_u32..)
+        .map(|n| {
+            ProviderConversationIdentitySeed::new(
+                conversation.provider_id(),
+                &format!("{name}-{n}"),
+            )
+            .unwrap()
+        })
+        .find(|candidate| shard_index(&conversation_writer_key(candidate)).unwrap() == index)
+        .unwrap()
+}
+
+/// A create in its own workspace that names `conversation`, as a runtime
+/// switch's target does.
+fn target_request(
+    name: &str,
+    conversation: &ProviderConversationIdentitySeed,
+) -> ManagedCreateRequest {
+    ManagedCreateRequest::new(
+        format!("create-{name}"),
+        format!("session-{name}"),
+        format!("workspace-{name}"),
+        conversation.provider_id(),
+        PermissionMode::Default,
+        "/tmp",
+        vec!["sleep".into(), "60".into()],
+        24,
+        80,
+    )
+    .unwrap()
+    .with_conversation_identity(conversation.clone())
+    .unwrap()
+}
+
+/// Whether another thread takes the lock at `path` within two seconds. It
+/// lets the lock go at once.
+fn lock_is_free(path: &Path) -> bool {
+    let path = path.to_path_buf();
+    let (taken_tx, taken_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _lock = acquire_shard_lock(&path).unwrap();
+        let _ = taken_tx.send(());
+    });
+    taken_rx.recv_timeout(Duration::from_secs(2)).is_ok()
+}
+
 /// An older runtime rewrites session `n`'s create shard without the field it
 /// doesn't know.
 fn drop_observation(root: &Path, n: u8) {
@@ -150,11 +221,16 @@ fn a_fresh_create_claims_the_first_conversation_its_host_observes() {
     );
     let claim = claim(root.path(), &observed);
     assert!(claim.observed);
-    assert_eq!(
-        claim.schema_version,
-        OBSERVED_CONVERSATION_WRITER_SCHEMA_VERSION
-    );
+    assert_eq!(claim.schema_version, CONVERSATION_WRITER_SCHEMA_VERSION);
     assert_eq!(claim.continued_from, None);
+    // Only the observed file holds it: the file every runtime reads names no
+    // writer that a record without a conversation would contradict.
+    let files = shard_files(root.path(), &observed);
+    let key = conversation_writer_key(&observed);
+    assert!(!claims_in(&files.ordinary).contains_key(&key));
+    assert!(claims_in(&files.observed).contains_key(&key));
+    let raw = fs::read_to_string(&files.observed).unwrap();
+    assert!(!raw.contains("\"observed\":"), "{raw}");
     assert_eq!(holder(root.path(), &observed).as_deref(), Some("session-1"));
     assert_eq!(
         observe_first(root.path(), 1, &observed),
@@ -199,7 +275,7 @@ fn a_create_that_named_its_conversation_claims_no_other_first_observation() {
     );
     assert_eq!(
         observe_first(root.path(), 1, &other),
-        ConversationContinuationClaim::CreateNamedAnother
+        ConversationContinuationClaim::ClaimsAnother
     );
     assert_eq!(holder(root.path(), &other), None);
     assert_eq!(
@@ -209,7 +285,7 @@ fn a_create_that_named_its_conversation_claims_no_other_first_observation() {
 }
 
 #[test]
-fn an_observed_session_continues_from_the_conversation_it_observed_first() {
+fn an_observed_session_claims_only_the_conversation_it_observed_first() {
     let root = secure_root();
     let first = conversation("first");
     let cleared = conversation("cleared");
@@ -220,34 +296,25 @@ fn an_observed_session_continues_from_the_conversation_it_observed_first() {
         ConversationContinuationClaim::Claimed
     );
 
-    // `/clear` reports the conversation it continued from.
+    // `/clear`, and a later provider run that names another conversation
+    // first, leave the claim where the record keeps it.
     assert_eq!(
         continue_into(root.path(), 1, &cleared),
-        ConversationContinuationClaim::Claimed
+        ConversationContinuationClaim::ClaimsAnother
     );
-    let continued = claim(root.path(), &cleared);
-    assert!(continued.observed);
-    assert_eq!(continued.continued_from, Some(first.clone()));
-    // A later provider run names another conversation first.
     assert_eq!(
         observe_first(root.path(), 1, &resumed),
-        ConversationContinuationClaim::Claimed
+        ConversationContinuationClaim::ClaimsAnother
     );
-    assert_eq!(
-        claim(root.path(), &resumed).continued_from,
-        Some(first.clone())
-    );
+    for conversation in [&cleared, &resumed] {
+        assert_eq!(holder(root.path(), conversation), None);
+    }
+    assert_eq!(holder(root.path(), &first).as_deref(), Some("session-1"));
     assert_eq!(
         ledger_record(root.path(), &identity(1)).observed_conversation_identity,
         Some(first),
         "the record keeps the first observation"
     );
-    for conversation in [&cleared, &resumed] {
-        assert_eq!(
-            holder(root.path(), conversation).as_deref(),
-            Some("session-1")
-        );
-    }
 
     // A continuation the record has no conversation for claims nothing.
     let _unobserved = prepare(root.path(), 2, None).unwrap();
@@ -333,8 +400,10 @@ fn a_create_advances_after_its_host_recorded_the_observed_conversation() {
     fresh.abandon_before_completion().unwrap();
     assert_eq!(
         ledger_record(root.path(), &identity(1)).observed_conversation_identity,
-        Some(observed)
+        Some(observed.clone())
     );
+    // So abandoning it still finds and drops its claim.
+    assert!(claims_in(&shard_files(root.path(), &observed).observed).is_empty());
 }
 
 #[test]
@@ -356,28 +425,276 @@ fn a_replay_of_an_observed_create_names_only_its_observed_conversation() {
 }
 
 #[test]
-fn an_observed_claim_needs_its_version_and_a_newer_claim_is_refused() {
+fn an_observed_claim_never_continues_and_a_newer_one_asks_for_an_update() {
     let root = secure_root();
     let observed = conversation("versioned");
     let _fresh = prepare(root.path(), 1, None).unwrap();
     observe_first(root.path(), 1, &observed);
     let directory = existing_ledger_directory(root.path()).unwrap().unwrap();
     let key = conversation_writer_key(&observed);
-    let shard_path = directory.join(format!(
-        "conversation_writer_{:02x}.json",
-        shard_index(&key).unwrap()
-    ));
-    let rewrite = |schema_version: u16| {
-        let mut shard = read_conversation_writer_shard_or_default(&shard_path).unwrap();
-        shard.claims.get_mut(&key).unwrap().schema_version = schema_version;
-        write_conversation_writer_shard(&directory, &shard_path, &shard).unwrap();
+    let path = shard_files(root.path(), &observed).observed;
+    let rewrite = |change: &dyn Fn(&mut ManagedConversationWriterClaim)| {
+        let mut shard = read_conversation_writer_shard_or_default(&path).unwrap();
+        change(shard.claims.get_mut(&key).unwrap());
+        write_conversation_writer_shard(&directory, &path, &shard).unwrap();
     };
 
-    rewrite(CONVERSATION_WRITER_SCHEMA_VERSION);
+    rewrite(&|claim| {
+        claim.continued_from = Some(conversation("before"));
+        claim.schema_version = claim.required_schema_version();
+    });
     let invalid = conversation_writer_holder(root.path(), &observed, &[]).unwrap_err();
-    assert!(invalid.contains("claim identity changed"), "{invalid}");
+    assert!(
+        invalid.contains("an observed claim continues another"),
+        "{invalid}"
+    );
 
-    rewrite(OBSERVED_CONVERSATION_WRITER_SCHEMA_VERSION + 1);
+    rewrite(&|claim| {
+        claim.continued_from = None;
+        claim.schema_version = HANDOFF_CONVERSATION_WRITER_SCHEMA_VERSION + 1;
+    });
     let newer = conversation_writer_holder(root.path(), &observed, &[]).unwrap_err();
     assert_eq!(newer, MANAGED_CONVERSATION_WRITER_NEWER);
+}
+
+#[test]
+fn a_writer_an_older_runtime_admitted_outranks_an_observed_claim() {
+    let root = secure_root();
+    let observed = conversation("resumed-by-older");
+    let _fresh = prepare(root.path(), 1, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 1, &observed),
+        ConversationContinuationClaim::Claimed
+    );
+    // An older runtime never opens the observed file, so it admits a resume
+    // of the conversation; this build stands in for it with the file away.
+    let files = shard_files(root.path(), &observed);
+    let key = conversation_writer_key(&observed);
+    let aside = files.observed.with_extension("aside");
+    fs::rename(&files.observed, &aside).unwrap();
+    let _older = prepare(root.path(), 2, Some(&observed)).unwrap();
+    fs::rename(&aside, &files.observed).unwrap();
+    assert!(claims_in(&files.observed).contains_key(&key));
+
+    // This build follows the ordinary claim, and names its writer to others.
+    assert_eq!(holder(root.path(), &observed).as_deref(), Some("session-2"));
+    let refused = prepare(root.path(), 3, Some(&observed)).err().unwrap();
+    assert_eq!(conflict_owner(refused), "session-2");
+    assert_eq!(
+        observe_first(root.path(), 1, &observed),
+        ConversationContinuationClaim::HeldByAnother {
+            workspace_id: "workspace-2".into(),
+            session_id: "session-2".into(),
+        }
+    );
+
+    // The next write under the shard's lock drops the outranked claim.
+    let _neighbour = prepare(root.path(), 4, Some(&neighbour_of(&observed, "neighbour"))).unwrap();
+    assert!(!claims_in(&files.observed).contains_key(&key));
+    assert_eq!(
+        claims_in(&files.ordinary)[&key].owner.session_id,
+        "session-2"
+    );
+}
+
+#[test]
+fn a_move_cut_short_between_the_two_files_reads_as_the_ordinary_claim() {
+    let root = secure_root();
+    let observed = conversation("switched");
+    let source = prepare(root.path(), 1, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 1, &observed),
+        ConversationContinuationClaim::Claimed
+    );
+    // A runtime switch hands the observed conversation to its target.
+    let target = target_request("switched", &observed);
+    assert_eq!(
+        prepare_conversation_writer_handoff(
+            root.path(),
+            &ConversationWriterSession::new("workspace-1", "session-1").unwrap(),
+            &target,
+            "agent-switching",
+            "backend-a",
+        )
+        .unwrap(),
+        ConversationWriterHandoffPreparation::Prepared
+    );
+    // The handoff keeps the claim once its source stops.
+    abandon(source);
+    let files = shard_files(root.path(), &observed);
+    let key = conversation_writer_key(&observed);
+    assert!(claims_in(&files.observed)[&key].handoff.is_some());
+    assert_eq!(
+        pending_conversation_writer_handoffs(root.path())
+            .unwrap()
+            .len(),
+        1
+    );
+    let before_move = fs::read(&files.observed).unwrap();
+
+    // The target takes it: its claim goes into the ordinary file, and then
+    // the observed one goes.
+    reserve_request(root.path(), &target, ManagedCreateLineageAdmission::Root).unwrap();
+    assert_eq!(
+        claims_in(&files.ordinary)[&key].owner.session_id,
+        "session-switched"
+    );
+    assert!(!claims_in(&files.observed).contains_key(&key));
+
+    // A crash between the two writes leaves both.
+    fs::write(&files.observed, &before_move).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            holder(root.path(), &observed).as_deref(),
+            Some("session-switched")
+        );
+        assert!(
+            pending_conversation_writer_handoffs(root.path())
+                .unwrap()
+                .is_empty()
+        );
+        let refused = prepare(root.path(), 3, Some(&observed)).err().unwrap();
+        assert_eq!(conflict_owner(refused), "session-switched");
+    }
+
+    // The next write under the shard's lock drops the stale observed claim.
+    let _neighbour = prepare(root.path(), 4, Some(&neighbour_of(&observed, "neighbour"))).unwrap();
+    assert!(!claims_in(&files.observed).contains_key(&key));
+    assert_eq!(
+        holder(root.path(), &observed).as_deref(),
+        Some("session-switched")
+    );
+}
+
+#[test]
+fn retiring_a_session_drops_its_observed_claim() {
+    let root = secure_root();
+    let observed = ProviderConversationIdentitySeed::new("codex", "retired").unwrap();
+    let stop = complete_generation(root.path());
+    assert_eq!(
+        observe_first(root.path(), 1, &observed),
+        ConversationContinuationClaim::Claimed
+    );
+    let files = shard_files(root.path(), &observed);
+
+    // A checkpoint is not yet a retirement.
+    checkpoint_retirement_exact(root.path(), &stop).unwrap();
+    assert_eq!(claims_in(&files.observed).len(), 1);
+    finalize_retirement_exact(root.path(), &stop).unwrap();
+    assert!(claims_in(&files.observed).is_empty());
+    // A repeated finalize finds nothing more to drop.
+    finalize_retirement_exact(root.path(), &stop).unwrap();
+    assert!(claims_in(&files.observed).is_empty());
+    assert_eq!(holder(root.path(), &observed), None);
+    // The record keeps its observation, which orders it against a newer
+    // session of the conversation.
+    assert_eq!(
+        ledger_record(root.path(), &identity(1)).observed_conversation_identity,
+        Some(observed)
+    );
+}
+
+#[test]
+fn the_observed_file_holds_no_more_than_the_sessions_that_still_run() {
+    let root = secure_root();
+    let first = conversation("bounded");
+    let conversations: Vec<_> = std::iter::once(first.clone())
+        .chain((0..11).map(|n| neighbour_of(&first, &format!("bounded-{n}"))))
+        .collect();
+    let path = shard_files(root.path(), &first).observed;
+    for (round, observed) in conversations.iter().enumerate() {
+        let n = u8::try_from(round + 1).unwrap();
+        let fresh = prepare(root.path(), n, None).unwrap();
+        assert_eq!(
+            observe_first(root.path(), n, observed),
+            ConversationContinuationClaim::Claimed
+        );
+        assert_eq!(
+            claims_in(&path).len(),
+            1,
+            "round {round}: only the running session's claim"
+        );
+        // An older runtime rewrote every other record without its
+        // observation, so abandoning it can't find its claim: the next
+        // observed claim in the shard drops it.
+        let rewritten = round % 2 == 1;
+        if rewritten {
+            drop_observation(root.path(), n);
+        }
+        abandon(fresh);
+        assert_eq!(
+            claims_in(&path).len(),
+            usize::from(rewritten),
+            "round {round}"
+        );
+    }
+}
+
+#[test]
+fn both_files_share_one_lock_taken_before_any_record_lock() {
+    let root = secure_root();
+    let observed = ProviderConversationIdentitySeed::new("codex", "lock-order").unwrap();
+    let stop = complete_generation(root.path());
+    let files = shard_files(root.path(), &observed);
+    let key = conversation_writer_key(&observed);
+    let directory = existing_ledger_directory(root.path()).unwrap().unwrap();
+    let (record_lock, _) =
+        shard_paths(&directory, &logical_key("workspace-1", "session-1")).unwrap();
+
+    // An observed claim waits for the shard's one lock before it reads any
+    // record.
+    let held = acquire_shard_lock(&files.lock).unwrap();
+    let (claimed_tx, claimed_rx) = mpsc::channel();
+    let claim_root = root.path().to_path_buf();
+    let claim_conversation = observed.clone();
+    let claimant = thread::spawn(move || {
+        let claim = claim_first_observed_conversation(
+            &claim_root,
+            "workspace-1",
+            "session-1",
+            &claim_conversation,
+        );
+        claimed_tx.send(()).unwrap();
+        claim
+    });
+    assert!(
+        claimed_rx.recv_timeout(Duration::from_millis(250)).is_err(),
+        "the claim waits for the conversation shard"
+    );
+    assert!(
+        lock_is_free(&record_lock),
+        "it holds no record lock meanwhile"
+    );
+    drop(held);
+    assert_eq!(
+        claimant.join().unwrap().unwrap(),
+        ConversationContinuationClaim::Claimed
+    );
+    assert!(claims_in(&files.observed).contains_key(&key));
+
+    // Retirement retires the record and lets its lock go before it waits
+    // for the conversation shard to drop the claim.
+    checkpoint_retirement_exact(root.path(), &stop).unwrap();
+    let held = acquire_shard_lock(&files.lock).unwrap();
+    let (retired_tx, retired_rx) = mpsc::channel();
+    let retire_root = root.path().to_path_buf();
+    let retiring = thread::spawn(move || {
+        let retirement = finalize_retirement_exact(&retire_root, &stop);
+        retired_tx.send(()).unwrap();
+        retirement
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !conversation_writer_is_released(&ledger_record(root.path(), &identity(1))) {
+        assert!(Instant::now() < deadline, "the record must retire");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        retired_rx.recv_timeout(Duration::from_millis(250)).is_err(),
+        "dropping the claim waits for the conversation shard"
+    );
+    assert!(lock_is_free(&record_lock), "without the record's lock");
+    assert!(claims_in(&files.observed).contains_key(&key));
+    drop(held);
+    retiring.join().unwrap().unwrap();
+    assert!(claims_in(&files.observed).is_empty());
 }

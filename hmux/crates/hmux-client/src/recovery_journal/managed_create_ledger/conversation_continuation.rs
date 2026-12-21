@@ -4,11 +4,13 @@
 //! as the conversation's writer, so no other create can start a second writer
 //! of it while this one runs.
 //!
-//! A session whose create named a conversation claimed it at admission. One
-//! whose create named none claims the first conversation its Host observes:
-//! its create record keeps that observation, and the claim is marked
-//! observed. That is what lets a later rehost of this session be ordered
-//! against a newer session of the same conversation.
+//! A session whose create named a conversation claimed it at admission, and
+//! claims each one its provider continues into. One whose create named none
+//! claims only the first conversation its Host observes: its create record
+//! keeps that observation, and the claim lives in the observed file beside
+//! the ordinary claims. That is what lets a later rehost of this session be
+//! ordered against a newer session of the same conversation, and what lets
+//! retiring the record find and drop its one observed claim.
 
 use super::*;
 
@@ -24,9 +26,10 @@ pub enum ConversationContinuationClaim {
         workspace_id: String,
         session_id: String,
     },
-    /// This generation's create named another conversation, and the provider
-    /// did not report continuing from it; the claim stays on that one.
-    CreateNamedAnother,
+    /// This generation claims another conversation, and the claim stays
+    /// there: its create named that one and the provider did not report
+    /// continuing from it, or its Host observed that one first.
+    ClaimsAnother,
     /// No create record grants this session a writer claim (a legacy or
     /// standalone session, or one that already released its writer).
     NotManaged,
@@ -53,7 +56,7 @@ pub fn claim_continued_conversation(
 /// Record that the exact managed session `workspace_id`/`session_id` writes
 /// `observed`, the first conversation its Host verified in this provider
 /// run. A session whose create named none claims it, and its create record
-/// keeps it. One that already observed another continues into this one.
+/// keeps it.
 pub fn claim_first_observed_conversation(
     discovery_root: &Path,
     workspace_id: &str,
@@ -97,24 +100,8 @@ fn claim_observed(
     let Some(writer) = live_writer(&directory, workspace_id, session_id)? else {
         return Ok(ConversationContinuationClaim::NotManaged);
     };
-    let continued_from = match (&writer.conversation, observation) {
-        (Some(claimed), _) if claimed == observed => {
-            return Ok(ConversationContinuationClaim::Held);
-        }
-        // A create that named its conversation claims only what its provider
-        // reports continuing from it.
-        (Some(_), Observation::First) if !writer.observed => {
-            return Ok(ConversationContinuationClaim::CreateNamedAnother);
-        }
-        (Some(claimed), _) => Some(claimed.clone()),
-        // A continuation of a conversation the record does not keep (its
-        // observation was never recorded, or an older runtime rewrote the
-        // record without it) is not a first observation.
-        (None, Observation::Continued) => {
-            return Ok(ConversationContinuationClaim::NotManaged);
-        }
-        (None, Observation::First) => None,
-    };
+    // The ordinary claim wins, so a writer an older runtime admitted where it
+    // can't see an observed claim is named here, never overruled.
     if let Some(claim) = admission.claim() {
         if claim.owner == writer.owner {
             return Ok(ConversationContinuationClaim::Held);
@@ -131,6 +118,25 @@ fn claim_observed(
             });
         }
     }
+    let continued_from = match (&writer.conversation, observation) {
+        (Some(claimed), _) if claimed == observed => {
+            return Ok(ConversationContinuationClaim::Held);
+        }
+        // A session claims one observed conversation, the first; a create
+        // that named its conversation claims only what its provider reports
+        // continuing from it.
+        (Some(_), observation) if writer.observed || observation == Observation::First => {
+            return Ok(ConversationContinuationClaim::ClaimsAnother);
+        }
+        (Some(claimed), Observation::Continued) => Some(claimed.clone()),
+        // A continuation of a conversation the record does not keep (its
+        // observation was never recorded, or an older runtime rewrote the
+        // record without it) is not a first observation.
+        (None, Observation::Continued) => {
+            return Ok(ConversationContinuationClaim::NotManaged);
+        }
+        (None, Observation::First) => None,
+    };
     let first = continued_from.is_none();
     let mut claim = ManagedConversationWriterClaim {
         schema_version: CONVERSATION_WRITER_SCHEMA_VERSION,
@@ -138,12 +144,17 @@ fn claim_observed(
         owner: writer.owner.clone(),
         continued_from,
         handoff: None,
-        observed: writer.observed || first,
+        observed: first,
     };
     claim.schema_version = claim.required_schema_version();
     if !first {
         admission.write_claim(claim)?;
-    } else if !record_first_observation(&directory, &writer.owner, observed, || {
+        return Ok(ConversationContinuationClaim::Claimed);
+    }
+    // A new observed claim first drops those whose owners are gone, so the
+    // observed file holds no more than the sessions that still run.
+    admission.prune_released_observations()?;
+    if !record_first_observation(&directory, &writer.owner, observed, || {
         admission.write_claim(claim)
     })? {
         return Ok(ConversationContinuationClaim::NotManaged);
