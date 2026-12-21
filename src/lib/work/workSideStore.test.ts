@@ -18,7 +18,13 @@ describe("useWorkSideStore", () => {
 
 		useWorkSideStore.getState().openFilePreview({
 			conversation: "org\0dm" as never,
-			attachment: { id: "f1", name: "a.md", mediaType: "text/markdown", bytes: 10 },
+			attachment: {
+				id: "f1",
+				name: "a.md",
+				mediaType: "text/markdown",
+				bytes: 10,
+				sha256: "a".repeat(64),
+			},
 			seq: 3,
 		});
 		expect(useWorkSideStore.getState()).toMatchObject({

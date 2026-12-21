@@ -364,6 +364,7 @@ const RELEASE_NOTES_ATTACHMENT = {
 	name: "0.2.154-release-notes.md",
 	mediaType: "text/markdown",
 	bytes: 2840,
+	sha256: "1".repeat(64),
 };
 
 const AUTH_TRACE_ATTACHMENT = {
@@ -371,6 +372,7 @@ const AUTH_TRACE_ATTACHMENT = {
 	name: "token-refresh-trace.log",
 	mediaType: "text/plain",
 	bytes: 1420,
+	sha256: "2".repeat(64),
 };
 
 const RELEASE_NOTES_TEXT = `# Dure 0.2.154

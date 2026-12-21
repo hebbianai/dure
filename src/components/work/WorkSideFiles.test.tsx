@@ -69,6 +69,7 @@ const notesFile: TeamAttachment = {
 	name: "release-notes.md",
 	mediaType: "text/markdown",
 	bytes: 2048,
+	sha256: "a".repeat(64),
 };
 
 const traceFile: TeamAttachment = {
@@ -76,13 +77,14 @@ const traceFile: TeamAttachment = {
 	name: "auth-trace.log",
 	mediaType: "text/plain",
 	bytes: 512,
+	sha256: "b".repeat(64),
 };
 
 function buildSource() {
 	const messages: TeamMessage[] = [
 		{
 			id: "m-1",
-			conversation: CONV_KEY,
+			conversation: CONV_ID,
 			seq: 1,
 			author: "prn-agent",
 			createdAtMs: Date.now() - 60_000,
@@ -90,13 +92,13 @@ function buildSource() {
 			mentions: [],
 			clientId: "cid-1",
 			replies: 0,
-			verified: "agent",
+			shownAs: "agent",
 			reactions: [],
 			attachments: [traceFile],
 		},
 		{
 			id: "m-2",
-			conversation: CONV_KEY,
+			conversation: CONV_ID,
 			seq: 2,
 			author: "prn-agent",
 			createdAtMs: Date.now() - 10_000,
@@ -104,7 +106,7 @@ function buildSource() {
 			mentions: [],
 			clientId: "cid-2",
 			replies: 0,
-			verified: "agent",
+			shownAs: "agent",
 			reactions: [],
 			attachments: [notesFile],
 		},
@@ -114,11 +116,11 @@ function buildSource() {
 			{
 				id: ORG,
 				name: "Personal",
-				principal: "prn-me",
 				personal: true,
 				granted: ["organization.read"],
 			},
 		],
+		organizationMembers: new Map([[ORG, ["prn-me", "prn-agent"]]]),
 		viewer: "prn-me",
 		directory: new Map([
 			["prn-me", { id: "prn-me", kind: "person", name: "You", handle: "you" }],
@@ -127,6 +129,7 @@ function buildSource() {
 				{
 					id: "prn-agent",
 					kind: "agent",
+					owner: "prn-me",
 					name: agent.name,
 					handle: agent.name,
 					agentId: agent.id,
@@ -146,9 +149,9 @@ function buildSource() {
 							name: agent.name,
 							lastSeq: 2,
 						},
-						members: ["prn-me", "prn-agent"],
 						granted: ["conversation.read", "message.post"],
 						unread: 0,
+						mentions: 0,
 						lastReadSeq: 2,
 					},
 				],
@@ -157,33 +160,31 @@ function buildSource() {
 		messages: new Map([[CONV_KEY, messages]]),
 		members: new Map([[CONV_KEY, ["prn-me", "prn-agent"]]]),
 		milestones: new Map(),
-		threads: new Map(),
 		unsent: new Map(),
 		refused: new Map(),
-		canAttach: true,
 	};
+	const ok = async () => ({ taken: true as const });
 	const actions: TeamChannelsActions = {
 		show: vi.fn(),
-		showThread: vi.fn(),
-		markRead: vi.fn(),
-		post: vi.fn(),
-		edit: vi.fn(),
-		remove: vi.fn(),
-		takeDown: vi.fn(),
-		react: vi.fn(),
-		retryUnsent: vi.fn(),
-		discardUnsent: vi.fn(),
-		answerAsk: vi.fn(),
+		showMoreMembers: vi.fn(ok),
+		showEarlier: vi.fn(async () => ({ taken: true as const, came: false })),
+		markRead: vi.fn(ok),
+		post: vi.fn(ok),
+		edit: vi.fn(ok),
+		remove: vi.fn(ok),
+		takeDown: vi.fn(ok),
+		react: vi.fn(ok),
+		answer: vi.fn(ok),
 		readAttachment: () => mocks.readAttachment(),
 		openAttachment: () => mocks.openAttachment(),
-		createChannel: vi.fn(),
-		openDm: vi.fn(),
-		joinChannel: vi.fn(),
-		leaveChannel: vi.fn(),
-		inviteMember: vi.fn(),
-		removeMember: vi.fn(),
-		renameChannel: vi.fn(),
-		closeChannel: vi.fn(),
+		createChannel: vi.fn(async () => ({ taken: true as const, conversation: CONV_KEY })),
+		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: CONV_KEY })),
+		tryAgain: vi.fn(ok),
+		tryAllAgain: vi.fn(ok),
+		closeRefused: vi.fn(),
+		resetMemory: vi.fn(ok),
+		signAgain: vi.fn(async () => ({ taken: true as const, signed: 0 })),
+		writeAnyway: vi.fn(),
 	};
 	return { snapshot, actions };
 }
