@@ -4662,19 +4662,7 @@ fn agent_conversation_api_error(
 ) -> BackendDispatchError {
     use agent_conversation_api::AgentConversationApiErrorV1;
 
-    let disposition = match &error {
-        AgentConversationApiErrorV1::RequestInvalid
-        | AgentConversationApiErrorV1::NotFound
-        | AgentConversationApiErrorV1::SteerUnsupported
-        | AgentConversationApiErrorV1::ProviderFailed(_)
-        | AgentConversationApiErrorV1::HistoryUnavailable => BackendFailureDispositionV1::Terminal,
-        AgentConversationApiErrorV1::Conflict | AgentConversationApiErrorV1::LoginStale(_) => {
-            BackendFailureDispositionV1::StaleGeneration
-        }
-        AgentConversationApiErrorV1::RuntimeUnavailable
-        | AgentConversationApiErrorV1::LoginUnavailable(_)
-        | AgentConversationApiErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
-    };
+    let disposition = agent_conversation_disposition(&error);
     BackendDispatchError {
         code: error.code().into(),
         message: match &error {
@@ -4685,13 +4673,32 @@ fn agent_conversation_api_error(
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
             }
-            AgentConversationApiErrorV1::LoginStale(reason)
-            | AgentConversationApiErrorV1::LoginUnavailable(reason) => {
-                Some(json!({ "reasonCode": reason }))
+            AgentConversationApiErrorV1::OwnLogin { reason_code, .. } => {
+                Some(json!({ "reasonCode": reason_code }))
             }
             _ => None,
         },
         disposition,
+    }
+}
+
+fn agent_conversation_disposition(
+    error: &agent_conversation_api::AgentConversationApiErrorV1,
+) -> BackendFailureDispositionV1 {
+    use agent_conversation_api::AgentConversationApiErrorV1;
+
+    match error {
+        AgentConversationApiErrorV1::RequestInvalid
+        | AgentConversationApiErrorV1::NotFound
+        | AgentConversationApiErrorV1::SteerUnsupported
+        | AgentConversationApiErrorV1::ProviderFailed(_)
+        | AgentConversationApiErrorV1::HistoryUnavailable => BackendFailureDispositionV1::Terminal,
+        AgentConversationApiErrorV1::Conflict => BackendFailureDispositionV1::StaleGeneration,
+        AgentConversationApiErrorV1::RuntimeUnavailable
+        | AgentConversationApiErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
+        AgentConversationApiErrorV1::OwnLogin { answers_as, .. } => {
+            agent_conversation_disposition(answers_as)
+        }
     }
 }
 

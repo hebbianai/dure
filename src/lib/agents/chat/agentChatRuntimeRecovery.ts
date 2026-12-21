@@ -95,13 +95,29 @@ export interface AgentChatSessionPort {
 
 function refusalOf(error: unknown): AgentChatRefusal {
 	const message = agentChatErrorMessage(error);
-	return error instanceof DureBackendRequestError
+	if (!(error instanceof DureBackendRequestError))
+		return { code: message, message };
+	const login = resumeLoginRefusal(error.details?.reasonCode);
+	return login
 		? {
 				code: error.code,
-				message:
-					resumeLoginRefusal(error.code, error.details?.reasonCode) ?? message,
+				message: login.message,
+				...(login.choosesAccountAgain && {
+					choosesAccountAgain: true as const,
+				}),
 			}
-		: { code: message, message };
+		: { code: error.code, message };
+}
+
+/** Whether the account menu takes the session's current account again: a
+ * Resume refused for a login registered again names choosing it as the way
+ * back (#2662). */
+export function resumeChoosesAccountAgain(
+	resume: AgentChatProviderResume | undefined,
+): boolean {
+	return (
+		resume?.state === "failed" && resume.refusal.choosesAccountAgain === true
+	);
 }
 
 /** Restarts the provider behind an exited conversation through the backend's

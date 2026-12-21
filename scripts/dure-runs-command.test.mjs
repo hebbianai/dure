@@ -7,7 +7,7 @@ import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { sameAgentExecutionProfile } from "../cli/lib/contracts/agent-runtime.mjs";
-import { MANAGED_REHOST_RUNNING_EXIT_CODE } from "../cli/lib/managed-rehost-named.mjs";
+import { MANAGED_REHOST_RUNNING_EXIT_CODE, formatManagedRehostNamed } from "../cli/lib/managed-rehost-named.mjs";
 import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
@@ -3609,10 +3609,12 @@ describe("Chat Agents", () => {
   });
 
   const STALE = "The session's account was registered again since the session started";
-  const CHOOSE_AGAIN = "Switch it to that account again with dure runs switch-account to resume with it. " +
-    "Nothing was restarted.";
+  const CHOOSE_AGAIN = (f) => "Nothing was restarted. Switch it to that account again to resume with it: " +
+    `dure runs switch-account ${f.entry.name} --account ACCOUNT --confirm-restart`;
   const MISSING = "its folder is missing from the accounts in this backend's Dure home";
-  const ONCE_USABLE = "Once that account can be used again, run Recover again. Nothing was restarted.";
+  const ONCE_USABLE = () => "Nothing was restarted. Once that account can be used again, run the same command again.";
+  // A switch to the account a Codex session names answers that nothing changed.
+  const NO_STEP = () => "the one the session names. Nothing was restarted.";
   const refusedFor = (code, reasonCode) => chatFixture(() => {
     throw new BackendTransportError("backend_transport_remote_error", { details: { code, reasonCode } });
   });
@@ -3620,7 +3622,7 @@ describe("Chat Agents", () => {
   it.each([
     ["agent_conversation_conflict", "managed_provider_credential_stale", STALE, CHOOSE_AGAIN],
     ["agent_conversation_conflict", "claude_conversation_credential_stale", STALE, CHOOSE_AGAIN],
-    ["agent_conversation_conflict", "codex_app_server_credential_stale", "runs on another account folder", CHOOSE_AGAIN],
+    ["agent_conversation_conflict", "codex_app_server_credential_stale", "runs on another account folder", NO_STEP],
     ["agent_conversation_runtime_unavailable", "managed_provider_credential_unavailable", MISSING, ONCE_USABLE],
     ["agent_conversation_runtime_unavailable", "claude_conversation_credential_unavailable", MISSING, ONCE_USABLE],
     ["agent_conversation_runtime_unavailable", "codex_app_server_credential_unavailable", "nobody is signed in", ONCE_USABLE],
@@ -3634,8 +3636,15 @@ describe("Chat Agents", () => {
       expect(runsCommandExitCode(report)).toBe(2);
       const text = formatRunsCommand(report);
       expect(text).toContain(why);
-      expect(text).toContain(next);
+      expect(text).toContain(next(f));
+      if (next === NO_STEP) expect(text).not.toContain("switch-account");
       expect(text).not.toContain(reasonCode);
+      // `dure hmux rehost <chat> --confirm-restart` prints the same refusal,
+      // with no restart now to offer.
+      const rehost = formatManagedRehostNamed(report.recovery);
+      expect(rehost).toContain(why);
+      expect(rehost).toContain("Backend execution: refused. Binding publication: unchanged.");
+      expect(rehost).not.toContain("Restart now");
       expect(text).not.toContain("runtime changed since it was read");
       expect(text).not.toContain("sign in again");
       expect(text).not.toContain("Retry after checking status");

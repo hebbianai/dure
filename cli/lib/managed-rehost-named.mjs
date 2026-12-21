@@ -287,7 +287,14 @@ export async function runManagedRehostNamed(opts, registryPath, resolveBackend, 
   const report = await collectManagedRehostNamed({
     opts, registry: loadSessionClientProjection({ registryPath }), resolveBackend, command,
   });
-  const output = opts.json ? JSON.stringify(report) : [
+  const output = opts.json ? JSON.stringify(report) : formatManagedRehostNamed(report);
+  (report.ok || report.state === "running" ? process.stdout : process.stderr).write(`${output}\n`);
+  process.exitCode = managedRecoveryExitCode(report, 1);
+}
+
+/** `dure hmux rehost`'s text for a report. */
+export function formatManagedRehostNamed(report) {
+  return [
     report.state === "running"
       ? `${report.agentId}: rehost still running\n${MANAGED_REHOST_RUNNING_GUIDANCE}`
       : report.ok
@@ -303,9 +310,9 @@ export async function runManagedRehostNamed(opts, registryPath, resolveBackend, 
       ? [`Publication is unconfirmed: ${report.publicationError.remoteCode ?? report.publicationError.code}. Retry publication only; the native rehost already completed.`]
       : []),
     // The backend answered that nothing started; its request would only replay that.
-    ...(report.state === "failed" ? [] : report.state === "refused" ? restartNowLines(report.continuation)
+    // A Resume refused for its own login has no restart now that could help.
+    ...(report.state === "failed" ? [] : report.state === "refused"
+      ? (report.continuation?.restartNow ? restartNowLines(report.continuation) : [])
       : formatManagedRecoveryCommands(report.continuation)),
   ].join("\n");
-  (report.ok || report.state === "running" ? process.stdout : process.stderr).write(`${output}\n`);
-  process.exitCode = managedRecoveryExitCode(report, 1);
 }

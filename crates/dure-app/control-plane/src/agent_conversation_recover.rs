@@ -92,10 +92,16 @@ fn recovery_runtime_error(error: StructuredProviderRuntimeErrorV1) -> AgentConve
         // The runtime's codes for these two kinds are a closed set, which
         // `agent-login-failures.mjs` lists or maps for the clients' words.
         StructuredProviderRuntimeErrorKindV1::CredentialStale => {
-            AgentConversationApiErrorV1::LoginStale(error.code)
+            AgentConversationApiErrorV1::OwnLogin {
+                answers_as: Box::new(AgentConversationApiErrorV1::Conflict),
+                reason_code: error.code,
+            }
         }
         StructuredProviderRuntimeErrorKindV1::CredentialUnavailable => {
-            AgentConversationApiErrorV1::LoginUnavailable(error.code)
+            AgentConversationApiErrorV1::OwnLogin {
+                answers_as: Box::new(AgentConversationApiErrorV1::RuntimeUnavailable),
+                reason_code: error.code,
+            }
         }
         StructuredProviderRuntimeErrorKindV1::SourceBusy
         | StructuredProviderRuntimeErrorKindV1::RuntimeConflict => {

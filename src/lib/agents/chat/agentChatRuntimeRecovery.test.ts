@@ -3,6 +3,7 @@ import {
 	type AgentChatSessionPort,
 	currentProviderExit,
 	recoverConversationRuntime,
+	resumeChoosesAccountAgain,
 	resumeExitedProvider,
 } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type {
@@ -283,54 +284,70 @@ describe("resumeExitedProvider", () => {
 				"agent_conversation_conflict",
 				"managed_provider_credential_stale",
 				changed("agents.runtime.keptLogin.stale"),
+				true,
 			],
 			[
 				"agent_conversation_conflict",
 				"claude_conversation_credential_stale",
 				changed("agents.runtime.keptLogin.stale"),
+				true,
 			],
+			// A switch to the account a Codex session names answers that
+			// nothing changed, so the words name no switch.
 			[
 				"agent_conversation_conflict",
 				"codex_app_server_credential_stale",
-				changed("agents.runtime.keptLogin.otherFolder"),
+				t("agents.runtime.keptLogin.otherFolder"),
+				false,
 			],
 			[
 				"agent_conversation_runtime_unavailable",
 				"managed_provider_credential_unavailable",
 				t("agents.runtime.keptLogin.unavailable"),
+				false,
 			],
 			[
 				"agent_conversation_runtime_unavailable",
 				"claude_conversation_credential_unavailable",
 				t("agents.runtime.keptLogin.unavailable"),
+				false,
 			],
 			[
 				"agent_conversation_runtime_unavailable",
 				"codex_app_server_credential_unavailable",
 				t("agents.runtime.keptLogin.signedOut"),
+				false,
 			],
-		])("words %s for %s, and never resends", async (code, reason, words) => {
-			const recover = vi.fn(async () =>
-				Promise.reject(refusedFor(code, reason)),
-			);
-			const { port, current } = resumeSession(recover);
-			await resumeExitedProvider(port).catch(() => {});
-			expect(recover).toHaveBeenCalledOnce();
-			expect(current().providerResume).toEqual({
-				exitItemId: "lifecycle-2",
-				state: "failed",
-				refusal: { code, message: words },
-			});
-			const shown = presentProviderExit(
-				{ itemId: "lifecycle-2", reason: null },
-				current().providerResume,
-			).outcome;
-			expect(shown).toEqual({
-				message: t("agents.chat.resumeFailed", { reason: words }),
-				detail: code,
-			});
-			expect(shown?.message).not.toContain(reason);
-		});
+		])(
+			"words %s for %s, and never resends",
+			async (code, reason, words, again) => {
+				const recover = vi.fn(async () =>
+					Promise.reject(refusedFor(code, reason)),
+				);
+				const { port, current } = resumeSession(recover);
+				await resumeExitedProvider(port).catch(() => {});
+				expect(recover).toHaveBeenCalledOnce();
+				expect(current().providerResume).toEqual({
+					exitItemId: "lifecycle-2",
+					state: "failed",
+					refusal: {
+						code,
+						message: words,
+						...(again && { choosesAccountAgain: true }),
+					},
+				});
+				expect(resumeChoosesAccountAgain(current().providerResume)).toBe(again);
+				const shown = presentProviderExit(
+					{ itemId: "lifecycle-2", reason: null },
+					current().providerResume,
+				).outcome;
+				expect(shown).toEqual({
+					message: t("agents.chat.resumeFailed", { reason: words }),
+					detail: code,
+				});
+				expect(shown?.message).not.toContain(reason);
+			},
+		);
 
 		it.each([
 			["agent_conversation_conflict", "agents.chat.error.conflict"],
