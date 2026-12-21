@@ -1,0 +1,322 @@
+/* Mockups for #3089 (`work-first.ts`). Not product styles: what a Work-first
+ * phone would add, on the phone's own tokens and classes. */
+
+/* ---- the Work list ------------------------------------------------------- */
+
+.wf-work {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--glass-pane);
+}
+
+/* The home header's own numbers: 12 under the status bar, 44px slots, 8 under. */
+.wf-work__bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: calc(12px + env(safe-area-inset-top)) 12px 4px;
+}
+
+.wf-spacer {
+  flex: 1;
+}
+
+.wf-work__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 12px 16px;
+}
+
+.wf-heading .group-heading {
+  margin: 8px 8px 4px;
+}
+
+.wf-divider {
+  height: 1px;
+  margin: 8px 8px;
+  border: 0;
+  background: var(--border);
+}
+
+/* The Messages row as the list's own: a 32px mark, a 15px name, the words
+   only while the row waits for the person. */
+.wf-work .talks__list {
+  gap: 0;
+}
+
+.wf-work .talks__open {
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 10px 8px 8px;
+}
+
+.wf-work .talks__row--waits .talks__open {
+  align-items: flex-start;
+}
+
+.wf-work .session-row__lead {
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--foreground) 10%, var(--glass-pane));
+  color: var(--foreground);
+}
+
+.wf-work .session-row__lead > .session-row__provider,
+.wf-work .session-row__lead > .glyph {
+  width: 16px;
+  height: 16px;
+}
+
+.wf-work .session-row__badge {
+  --agent-status-dot-size: 9px;
+  right: -1px;
+  bottom: -1px;
+  box-shadow: 0 0 0 2px var(--glass-pane);
+}
+
+.wf-work .talks__head {
+  min-height: 32px;
+}
+
+.wf-work .talks__row--waits .talks__head {
+  min-height: 20px;
+}
+
+.wf-work .talks__agent {
+  font: 400 calc(15 * var(--type))/1.25 var(--font-ui);
+}
+
+.wf-work .talks__row--waits .talks__agent {
+  font-weight: 600;
+}
+
+.wf-row--open .talks__open {
+  background: var(--glass-chrome);
+}
+
+.wf-words {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wf-words .talks__words {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The desktop Work row's unread mark (#2970): a dot, a number past one, in
+   the colour of what waits for the person. */
+.wf-unread {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 9999px;
+  background: var(--status-blocked);
+}
+
+.wf-unread--count {
+  width: auto;
+  min-width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  color: var(--background);
+  font: 600 11px/18px var(--font-ui);
+  text-align: center;
+}
+
+.wf-fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--tap-min);
+  padding: 8px 18px 0;
+  border: 0;
+  background: none;
+  color: var(--muted-foreground);
+  font: 500 calc(13 * var(--type))/1.3 var(--font-ui);
+  text-align: start;
+}
+
+.wf-fold__chevron {
+  transform: rotate(-90deg);
+}
+
+.wf-fold__count {
+  font-weight: 400;
+}
+
+/* ---- a: the list as a drawer over the conversation ---------------------- */
+
+.wf-work__foot {
+  flex: none;
+  padding: 4px 12px calc(8px + env(safe-area-inset-bottom));
+}
+
+.wf-foot__settings {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--foreground);
+  text-align: start;
+}
+
+.wf-foot__mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--foreground) 10%, var(--glass-pane));
+}
+
+.wf-foot__words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wf-foot__name {
+  font: 500 calc(15 * var(--type))/1.25 var(--font-ui);
+}
+
+.wf-foot__detail {
+  color: var(--muted-foreground);
+  font: 400 calc(12 * var(--type))/1.3 var(--font-ui);
+}
+
+.wf-stage--a {
+  --wf-peek: 56px;
+}
+
+.wf-a__page,
+.wf-a__drawer,
+.wf-a__scrim {
+  position: fixed;
+  inset: 0;
+}
+
+/* The conversation slides aside rather than being covered: its edge stays in
+   view as the way back. Transformed, it is the containing block of its own
+   fixed screen. */
+.wf-a__page {
+  transform: translateX(calc(100% - var(--wf-peek)));
+}
+
+/* A dim, never a blur (SOUL §4). */
+.wf-a__scrim {
+  left: calc(100% - var(--wf-peek));
+  background: rgb(0 0 0 / 50%);
+}
+
+.wf-a__drawer {
+  right: var(--wf-peek);
+  border-right: 1px solid var(--border);
+}
+
+.wf-a__drawer .wf-work {
+  position: absolute;
+}
+
+.wf-menu {
+  position: relative;
+}
+
+.wf-menu__dot {
+  position: absolute;
+  top: 10px;
+  right: 9px;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--status-blocked);
+  box-shadow: 0 0 0 2px var(--glass-pane);
+}
+
+/* ---- b: Work and Settings in a bottom bar -------------------------------- */
+
+.wf-stage--b {
+  --wf-bar: 49px;
+}
+
+.wf-stage--b .wf-work {
+  bottom: calc(var(--wf-bar) + env(safe-area-inset-bottom));
+}
+
+.wf-tabbar {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 10;
+  display: flex;
+  padding: 0 0 env(safe-area-inset-bottom);
+  background: var(--glass-pane);
+}
+
+.wf-tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: var(--wf-bar);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted-foreground);
+  font: 500 calc(11 * var(--type-chrome))/1.2 var(--font-ui);
+}
+
+.wf-tab--on {
+  color: var(--foreground);
+}
+
+.wf-tab__mark {
+  position: relative;
+}
+
+.wf-tab__badge {
+  position: absolute;
+  top: -4px;
+  left: 16px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: 9999px;
+  background: var(--status-blocked);
+  box-shadow: 0 0 0 2px var(--glass-pane);
+  color: var(--background);
+  font: 600 11px/18px var(--font-ui);
+  text-align: center;
+}
+
+.wf-tab__label {
+  white-space: nowrap;
+}
+
+.wf-settings {
+  height: calc(100dvh - var(--wf-bar) - env(safe-area-inset-bottom));
+  min-height: 0;
+  overflow-y: auto;
+}
