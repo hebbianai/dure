@@ -59,6 +59,19 @@ const READ_PROVIDER_HISTORY_OPERATION =
 const READ_PROVIDER_HISTORY_AFTER_CAPABILITY =
 	"agent_conversation.read_provider_history.after.v1";
 
+/** The backend decides where one input goes (`deliver_input`). */
+export const DELIVER_INPUT_CAPABILITY = "agent_conversation.deliver_input.v1";
+/** Where it went: words other than `refused`, which the client throws. */
+const DELIVERIES = [
+	"started",
+	"steered",
+	"queued",
+	"relaunching",
+	"withdrawn",
+	"unconfirmed",
+] as const;
+export type AgentInputDeliveryV1 = (typeof DELIVERIES)[number];
+
 type AgentConversationReadRequestV1 = AgentTimelineReadRequestV1;
 
 export type AgentConversationStartTurnV1 = AgentStartTurnIntentV1;
@@ -202,8 +215,17 @@ export interface DureAgentConversationClient {
 		request: AgentContinueTurnRequestV1,
 		routeAuthority: DureBackendRouteAuthorityV1,
 	): Promise<TurnEffectState | null>;
+	/** One input, which the backend takes into the running turn, a new
+	 * turn or the conversation's queue. Asked again with its IDs, it is
+	 * looked up, not delivered twice. A turn its provider refused throws. */
+	deliverInput(
+		request: AgentConversationStartTurnV1,
+		routeAuthority: DureBackendRouteAuthorityV1,
+		inputOrigin?: DureBackendInputOriginV1,
+	): Promise<AgentInputDeliveryV1>;
 	/** Resolves only after confirmed delivery into the running turn.
-	 * A rejected request may already have reached the provider. */
+	 * A rejected request may already have reached the provider. Only for a
+	 * backend without `deliver_input`. It goes in 0.4.0. */
 	steerTurn(
 		request: AgentConversationStartTurnV1,
 		routeAuthority: DureBackendRouteAuthorityV1,
@@ -868,6 +890,23 @@ export function createDureAgentConversationClient(options?: {
 			);
 			if (response.result.receipt === null) return null;
 			return assertTurnReceipt(response.result.receipt, request.intent).state;
+		},
+
+		async deliverInput({ runtime: _, ...input }, routeAuthority, inputOrigin) {
+			const response = await requestEffect(
+				"agent_conversation.deliver_input",
+				input,
+				routeAuthority,
+				inputOrigin,
+			);
+			const { delivery } = response.result;
+			const receipt = record(record(response.result.input)?.receipt);
+			if (!receipt || record(receipt.intent)?.input !== input.input)
+				throw contractError("agent_conversation_receipt_invalid");
+			if (delivery === "refused") throw failedCommandReceipt(receipt);
+			const known = DELIVERIES.find((word) => word === delivery);
+			if (!known) throw contractError("agent_conversation_receipt_invalid");
+			return known;
 		},
 
 		async steerTurn(turn, routeAuthority, inputOrigin) {
