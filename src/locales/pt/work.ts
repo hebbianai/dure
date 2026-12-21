@@ -52,6 +52,8 @@ export const work: Record<string, string> = {
 	"work.preview.off": "A nova tela de Trabalho está desativada.",
 	"work.conversations.search": "Pesquisar agentes",
 	"work.conversations.noMatches": "Nenhum agente correspondente",
+	"work.conversations.openBeside": "Abrir ao lado",
+	"work.conversations.noRoomBeside": "Sem espaço ao lado. Feche uma primeiro.",
 	"work.conversations.showAll": "Mostrar tudo · {count}",
 	"work.conversations.yours": "Você: {text}",
 	"work.conversations.files": "Tem arquivos",

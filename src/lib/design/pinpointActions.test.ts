@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { pinpointActions, pinpointIsDirect } from "@/lib/design/pinpointActions";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 describe("pinpointActions", () => {
 	it("dev 빌드는 두 진입을 모두 낸다", () => {
@@ -20,6 +21,10 @@ describe("pinpointActions", () => {
 	it("모든 진입에 라벨과 키캡이 있다", () => {
 		for (const action of pinpointActions(true)) {
 			expect(action.label.length).toBeGreaterThan(0);
+			expect(action.shortcut).toMatch(/^Alt\+Shift\+[A-Z]$/);
+		}
+		setDesktopPlatform("macos");
+		for (const action of pinpointActions(true)) {
 			expect(action.shortcut).toMatch(/^⌥⇧[A-Z]$/);
 		}
 	});

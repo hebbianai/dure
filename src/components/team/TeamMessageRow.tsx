@@ -25,7 +25,13 @@ import { messageControls, NO_MESSAGE_CONTROLS } from "@/lib/team/grantedControls
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { messageQuote } from "@/lib/team/messageQuote";
 import { principalNames, teamPrincipalLine } from "@/lib/team/principalLine";
-import type { ConversationKey, TeamMessage, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import {
+	type ConversationKey,
+	type TeamMessage,
+	type TeamNotice,
+	type TeamOutcome,
+	unnamedAuthor,
+} from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 import { clockTime } from "@/lib/ui/moment";
 import { dropPressSelection, type PressedSelection, selectionAtPress } from "@/lib/ui/pressedSelection";
@@ -120,6 +126,7 @@ export function TeamMessageRow({
 	const answered =
 		message.deletedAtMs === undefined && message.answers?.value === undefined ? message.answers?.seq : undefined;
 	const { organization, listed } = useChannelsSelection();
+	const unnamed = unnamedAuthor(message, viewer, organization);
 	const here = listed.find((each) => each.key === conversation);
 	const place = here?.conversation;
 	const closed = here?.placeNotice === "closed";
@@ -250,11 +257,13 @@ export function TeamMessageRow({
 				else dropPressSelection(document.getSelection(), before);
 			}}
 		>
-			{!grouped && <TeamAvatar principal={author} size={24} live={false} className="row-span-2 mt-0.5" />}
+			{!grouped && (
+				<TeamAvatar principal={author} unnamed={unnamed} size={24} live={false} className="row-span-2 mt-0.5" />
+			)}
 			{!grouped && (
 				<header className="col-start-2 flex h-6 min-w-0 items-baseline gap-1.5 pt-0.5">
 					<span className="truncate text-xs font-medium text-foreground">
-						<TeamName name={author?.name} />
+						<TeamName name={author?.name} unnamed={unnamed} />
 					</span>
 					{line && <span className="shrink-0 truncate text-meta text-muted-foreground">{line}</span>}
 					{message.onBehalfOf && message.onBehalfOf.length > 0 && (

@@ -11,6 +11,9 @@
 //       the same AppImage output plugin Tauri used, and check the repacked
 //       image holds those bytes and that payload.
 //     - Debian package: add the staged Dure CLI payload through dpkg-deb.
+//     - Both packages: every entry is packed with the packaged modes (0755
+//       for directories and executables, 0644 for data), and each finished
+//       package is checked to carry no entry with group or other write access.
 //     - Backend payload: the staged Dure CLI payload alone, as a gzip tar in
 //       <bundle-root>/backend, which `dure backend install` sends to a Linux
 //       host in place of the whole Debian package. Written anew on every run
@@ -92,6 +95,46 @@ function requirePackageFile(file) {
 // The CLI's own artifact manifest records only the executable bit.
 const packagedMode = (stat) => (stat.isDirectory() || stat.mode & 0o111 ? 0o755 : 0o644);
 const actualMode = (stat) => stat.mode & 0o7777;
+const GROUP_OR_OTHER_WRITE = 0o022;
+
+/** Visit a tree, itself first and then every entry below it, without
+ * following links. A directory is read after its visit, which may chmod it. */
+function eachEntry(directory, visit, relative = ".") {
+  const file = relative === "." ? directory : path.join(directory, relative);
+  const stat = fs.lstatSync(file);
+  visit(relative, file, stat);
+  if (!stat.isDirectory()) return;
+  for (const name of fs.readdirSync(file).sort()) {
+    eachEntry(directory, visit, relative === "." ? name : `${relative}/${name}`);
+  }
+}
+
+/** Give every entry of a package tree its packaged mode. Returns the entries
+ * it changed. */
+function settlePackagedModes(directory) {
+  const settled = [];
+  eachEntry(directory, (relative, file, stat) => {
+    if (stat.isSymbolicLink() || actualMode(stat) === packagedMode(stat)) return;
+    fs.chmodSync(file, packagedMode(stat));
+    settled.push(relative);
+  });
+  return settled;
+}
+
+/** Entries of an unpacked tree with group or other write access. */
+function writableEntries(directory) {
+  const found = [];
+  eachEntry(directory, (relative, _file, stat) => {
+    if (!stat.isSymbolicLink() && stat.mode & GROUP_OR_OTHER_WRITE) found.push(relative);
+  });
+  return found;
+}
+
+function requireStandardModes(found, what) {
+  if (found.length === 0) return;
+  const more = found.length > 5 ? ` and ${found.length - 5} more` : "";
+  throw new Error(`${what} has entries with group or other write access: ${found.slice(0, 5).join(", ")}${more}`);
+}
 
 /** Every entry below a directory, without following links, as comparable lines. */
 function treeListing(directory, mode = actualMode) {
@@ -217,7 +260,11 @@ function repackAppImage(appDir, output, arch) {
 }
 
 function extractAppImage(image, directory) {
-  execFileSync(image, ["--appimage-extract"], { cwd: directory, stdio: "ignore" });
+  // Under umask 0 the extracted files keep the image's modes exactly.
+  execFileSync("/bin/sh", ["-c", 'umask 0 && exec "$@"', "sh", image, "--appimage-extract"], {
+    cwd: directory,
+    stdio: "ignore",
+  });
   return path.join(directory, "squashfs-root");
 }
 
@@ -260,7 +307,11 @@ export function finishAppImage({
     fs.chmodSync(target, 0o755);
   }
   const restored = changed.map(([, target]) => path.relative(appDir, target)).sort();
-  if (restored.length === 0 && !addedCli) return { restored, addedDureCli: false };
+  // The image keeps the AppDir's modes; linuxdeploy copies some files with modes no package should carry.
+  const settledModes = settlePackagedModes(appDir).length;
+  if (restored.length === 0 && !addedCli && settledModes === 0) {
+    return { restored, addedDureCli: false, settledModes };
+  }
   const image = path.join(directory, images[0]);
   const repacked = path.join(directory, `.${images[0]}.repacked`);
   fs.rmSync(repacked, { force: true });
@@ -282,24 +333,45 @@ export function finishAppImage({
     )) {
       throw new Error("the repacked AppImage does not hold the staged Dure CLI payload");
     }
+    // Extraction creates every directory 0700, so this reads the files; the
+    // directories were settled in the AppDir the image was packed from.
+    requireStandardModes(writableEntries(extracted), "the repacked AppImage");
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
   fs.renameSync(repacked, image);
-  return { restored, addedDureCli: addedCli };
+  return { restored, addedDureCli: addedCli, settledModes };
 }
 
 function dpkgDeb(args) {
   execFileSync("dpkg-deb", args, { stdio: ["ignore", "ignore", "inherit"] });
 }
 
+function debContents(deb) {
+  return execFileSync("dpkg-deb", ["--contents", deb], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+/** Entries a `dpkg-deb --contents` listing gives group or other write access:
+ * the modes the archive holds, which an unpacked tree may not show. */
+function writableDebEntries(listing) {
+  return listing.split("\n").filter(Boolean).flatMap((line) => {
+    const entry = line.match(/^([-dhlcbps])([-rwxsStT]{9})\s+\S+\s+\d+\s+\S+\s+\S+\s+(.+)$/);
+    if (!entry) throw new Error(`unreadable line in the Debian package listing: ${line}`);
+    const [, type, permissions, name] = entry;
+    return type !== "l" && (permissions[4] === "w" || permissions[7] === "w") ? [name] : [];
+  });
+}
+
 /**
  * Add the staged Dure CLI payload to this version's Debian package: unpack it
  * with its control files, add the payload with its links and modes, extend
- * md5sums and Installed-Size, rebuild it with root ownership as Tauri's archive
- * has, and check the rebuilt package unpacks to that payload.
+ * md5sums and Installed-Size, give every entry its packaged mode, rebuild it
+ * with root ownership as Tauri's archive has, and check the rebuilt package
+ * unpacks to that payload and has no entry with group or other write access.
+ * A package that already holds the payload is rebuilt only when it has such
+ * an entry. Returns whether it added the payload.
  */
-export function finishDeb({ root = process.cwd(), bundleRoot, arch, cli, dpkg = dpkgDeb }) {
+export function finishDeb({ root = process.cwd(), bundleRoot, arch, cli, dpkg = dpkgDeb, contents = debContents }) {
   assertArchitecture(arch);
   cli ??= stagedDureCli(root, arch);
   const { productName, version } = readConfig(root);
@@ -316,25 +388,29 @@ export function finishDeb({ root = process.cwd(), bundleRoot, arch, cli, dpkg = 
     if (!fs.existsSync(path.join(tree, "usr/lib", productName, "resources"))) {
       throw new Error(`the Debian package has no resource directory usr/lib/${productName}/resources`);
     }
-    if (!placeDureCli(cli, path.join(tree, relativeCli))) return false;
-    let bytes = 0;
-    const sums = [];
-    for (const line of cli.listing) {
-      const [relative, mode] = line.split(" ");
-      if (relative.endsWith("/") || mode === "->") continue;
-      const file = path.join(tree, relativeCli, relative);
-      bytes += fs.statSync(file).size;
-      sums.push(`${digest("md5", file)}  ${relativeCli}/${relative}\n`);
+    const added = placeDureCli(cli, path.join(tree, relativeCli));
+    if (!added && writableDebEntries(contents(deb)).length === 0) return false;
+    if (added) {
+      let bytes = 0;
+      const sums = [];
+      for (const line of cli.listing) {
+        const [relative, mode] = line.split(" ");
+        if (relative.endsWith("/") || mode === "->") continue;
+        const file = path.join(tree, relativeCli, relative);
+        bytes += fs.statSync(file).size;
+        sums.push(`${digest("md5", file)}  ${relativeCli}/${relative}\n`);
+      }
+      fs.appendFileSync(path.join(tree, "DEBIAN/md5sums"), sums.join(""));
+      const controlFile = path.join(tree, "DEBIAN/control");
+      const control = fs.readFileSync(controlFile, "utf8");
+      const installedSize = control.match(/^Installed-Size: (\d+)$/m);
+      if (!installedSize) throw new Error("the Debian package control file has no Installed-Size");
+      fs.writeFileSync(controlFile, control.replace(
+        installedSize[0],
+        `Installed-Size: ${Number(installedSize[1]) + Math.ceil(bytes / 1024)}`,
+      ));
     }
-    fs.appendFileSync(path.join(tree, "DEBIAN/md5sums"), sums.join(""));
-    const controlFile = path.join(tree, "DEBIAN/control");
-    const control = fs.readFileSync(controlFile, "utf8");
-    const installedSize = control.match(/^Installed-Size: (\d+)$/m);
-    if (!installedSize) throw new Error("the Debian package control file has no Installed-Size");
-    fs.writeFileSync(controlFile, control.replace(
-      installedSize[0],
-      `Installed-Size: ${Number(installedSize[1]) + Math.ceil(bytes / 1024)}`,
-    ));
+    settlePackagedModes(tree);
     const rebuilt = path.join(scratch, entry.name);
     dpkg(["--root-owner-group", "-Zgzip", "--build", tree, rebuilt]);
     const check = path.join(scratch, "check");
@@ -342,8 +418,9 @@ export function finishDeb({ root = process.cwd(), bundleRoot, arch, cli, dpkg = 
     if (!sameListing(treeListing(path.join(check, relativeCli)), cli.listing)) {
       throw new Error("the rebuilt Debian package does not hold the staged Dure CLI payload");
     }
+    requireStandardModes(writableDebEntries(contents(rebuilt)), "the rebuilt Debian package");
     fs.copyFileSync(rebuilt, deb);
-    return true;
+    return added;
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
@@ -462,6 +539,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.log(result.restored.length
         ? `Restored ${result.restored.length} executables in the AppImage: ${result.restored.join(", ")}`
         : "The AppImage already held every bundled executable unchanged");
+      if (result.settledModes > 0) console.log(`Packed ${result.settledModes} AppImage entries with standard modes`);
       console.log(`Dure CLI ${result.buildId}: ${result.addedDureCli ? "added to" : "already in"} the AppImage, ${result.addedDureCliToDeb ? "added to" : "already in"} the Debian package, written alone to ${result.backendPayload}`);
     } else if (command === "collect" && rest.length === 3) {
       const [bundleRoot, arch, output] = rest;

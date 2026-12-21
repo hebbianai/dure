@@ -394,9 +394,26 @@ def main():
         print(f'recorded {len(recordings)} dialogs of Claude Code {version} in {directory}', flush=True)
         if options.record_only:
             return 0
+        host, target = hmux_core_target()
+        # Name the target only where it is not the host's, so a Mac shares its usual build.
+        named = [] if target == host else ['--target', target]
         return subprocess.run(
-            ['cargo', 'test', '-p', 'hmux-runtime', '--test', 'claude_approval_dialogs'], cwd=REPOSITORY / 'hmux',
+            ['sh', str(REPOSITORY / 'scripts/build-hmux-product-runtime.sh'), target, '--',
+             'cargo', 'test', *named, '-p', 'hmux-runtime', '--test', 'claude_approval_dialogs'],
+            cwd=REPOSITORY / 'hmux',
             env={**os.environ, 'DURE_CLAUDE_DIALOG_RECORDINGS': str(directory.resolve())}).returncode
+
+
+def hmux_core_target():
+    """This host's triple, and the one it builds the shipping runtime for: its own on macOS, the static one on Linux."""
+    host = next(line.split(': ', 1)[1] for line in subprocess.run(
+        ['rustc', '-vV'], check=True, capture_output=True, text=True).stdout.splitlines() if line.startswith('host: '))
+    if host.endswith('-apple-darwin'):
+        return host, host
+    if host.startswith('x86_64-unknown-linux-'):
+        # A Linux host builds the terminal core only for the static target Dure ships.
+        return host, 'x86_64-unknown-linux-musl'
+    raise SystemExit(f'the Claude dialog check runs on macOS or Linux x86_64, not {host}')
 
 
 if __name__ == '__main__':

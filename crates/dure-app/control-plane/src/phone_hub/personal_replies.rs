@@ -67,6 +67,8 @@ pub(crate) async fn discover(
 pub(super) struct Finished {
     pub posted: bool,
     pub waiting: bool,
+    /// This completed turn took Work input but supplied no final text.
+    pub unanswered: bool,
 }
 
 pub(super) async fn finish(
@@ -95,8 +97,8 @@ pub(super) async fn finish(
             && delivery.state == dure_team::conversation::DeliveryState::Taken
     }) {
         return Ok(Finished {
-            posted: false,
             waiting: true,
+            ..Finished::default()
         });
     }
     let Some(completed) = turn::read(state, agent)
@@ -104,19 +106,28 @@ pub(super) async fn finish(
         .map_err(|error| unavailable(error.code))?
     else {
         return Ok(Finished {
-            posted: false,
             waiting: true,
+            ..Finished::default()
         });
     };
-    let posted = answer(state, opened, home, agent, &completed).await?;
+    let answer = conclude(state, opened, home, agent, &completed).await?;
     // The next pass verifies the remaining cutoff, including any later
     // input, without another discovery query in the person's name.
     Ok(Finished {
-        posted,
+        posted: answer == TurnAnswer::Posted,
         waiting: true,
+        unanswered: answer == TurnAnswer::NoText,
     })
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum TurnAnswer {
+    Skipped,
+    NoText,
+    Posted,
+}
+
+#[cfg(test)]
 pub(crate) async fn answer(
     state: &ServiceState,
     opened: &Opened,
@@ -124,25 +135,35 @@ pub(crate) async fn answer(
     agent: &AgentIdV1,
     turn: &turn::Completed,
 ) -> Result<bool, PersonalError> {
+    Ok(conclude(state, opened, home, agent, turn).await? == TurnAnswer::Posted)
+}
+
+pub(crate) async fn conclude(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+    agent: &AgentIdV1,
+    turn: &turn::Completed,
+) -> Result<TurnAnswer, PersonalError> {
     let Some(started_at_ms) = turn.started_at_ms else {
-        return Ok(false);
+        return Ok(TurnAnswer::Skipped);
     };
     if !turn.inputs_complete
         || turn
             .finished_at_ms
             .is_some_and(|finished| finished < started_at_ms)
     {
-        return Ok(false);
+        return Ok(TurnAnswer::Skipped);
     }
     if !answers_a_work_message(state, agent, turn).await? {
-        return Ok(false);
+        return Ok(TurnAnswer::Skipped);
     }
     let agent_ref = AgentRef::new(agent.as_str()).map_err(unavailable)?;
     let candidates = opened
         .reply_candidates(home.clone(), agent_ref.clone())
         .await?;
     let Some(first) = candidates.first() else {
-        return Ok(false);
+        return Ok(TurnAnswer::Skipped);
     };
     let conversation = first.conversation.clone();
     let deliveries = opened
@@ -190,7 +211,15 @@ pub(crate) async fn answer(
             }
         }
     }
-    let mut received = initial_note(state, agent, turn, &candidates, &deliveries).await?;
+    let initial = initial_note(state, agent, turn, &candidates, &deliveries).await?;
+    let mut received = inputs
+        .iter()
+        .filter_map(|input| {
+            super::personal_nudges::received_seq(agent.as_str(), &conversation, input)
+        })
+        .filter(|seq| candidates.iter().any(|message| message.seq == *seq))
+        .chain(initial)
+        .max();
     for delivery in &deliveries {
         if delivery.agent != agent_ref {
             continue;
@@ -222,7 +251,7 @@ pub(crate) async fn answer(
         }
     }
     let Some(received) = received else {
-        return Ok(false);
+        return Ok(TurnAnswer::Skipped);
     };
     // Acceptance can still mean waiting inside the provider. A completed
     // turn proves these inputs were taken; keep that fact in the agent's
@@ -238,14 +267,14 @@ pub(crate) async fn answer(
         )
         .await?
     else {
-        return Ok(false);
+        return Ok(TurnAnswer::Skipped);
     };
     let Some(text) = turn
         .response
         .as_deref()
         .filter(|text| !text.trim().is_empty())
     else {
-        return Ok(false);
+        return Ok(TurnAnswer::NoText);
     };
     let client_id = client_id(agent.as_str(), &turn.key, received);
     let (text, _) = cut(text, dure_team::conversation::MAX_BODY_BYTES);
@@ -260,7 +289,7 @@ pub(crate) async fn answer(
         )
         .await?;
     let Decided::Done(Some(seq)) = posted else {
-        return Ok(false);
+        return Ok(TurnAnswer::Skipped);
     };
     let claim = CallerAgentClaimV1 {
         agent_id: Some(agent.clone()),
@@ -280,7 +309,7 @@ pub(crate) async fn answer(
         )
         .await;
     }
-    Ok(true)
+    Ok(TurnAnswer::Posted)
 }
 
 fn client_id(agent: &str, turn: &str, received: u64) -> ClientId {

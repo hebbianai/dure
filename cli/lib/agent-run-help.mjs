@@ -4,6 +4,7 @@ import { RUN_PROMPT_HELP } from "./run-prompt.mjs";
 import { RUN_LAUNCH_SELECTION_HELP } from "./run-launch-selection.mjs";
 
 export const RUN_MESSAGE_OPTIONS = {
+  "--prompt-file": 1,
   "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--name": 1, "--worktree": 1,
   "--base-commit": 1, "--branch": 1, "--setup-command": 1, "--account": 1, "--no-recovery": 0,
   "--model": 1, "--effort": 1, "--runtime": 1, "--send-delivery": 1,
@@ -26,11 +27,11 @@ Usage:
            [--space ID|NAME] [--idempotency-key KEY] [--backend ID] [--json] [--verbose]
            [--lead [--merge-policy auto|review]]
            [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent]
-           [--notify all|attention|none] <prompt>
-  dure spawn [run options] [prompt]
+           [--notify all|attention|none] (<prompt> | --prompt-file PATH)
+  dure spawn [run options] [prompt | --prompt-file PATH]
   dure spawn --reuse --project PROJECT --name AGENT
              [--agent PROVIDER | --provider PROVIDER]
-             [--prompt TEXT] [--window-label LABEL]
+             [--prompt TEXT | --prompt-file PATH] [--window-label LABEL]
              [--idempotency-key KEY] [--json]
 
 Options may follow the prompt before --. After --, a separate own option
@@ -83,7 +84,8 @@ Run from inside an agent's terminal pane on the local backend, the new Run recor
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's
 tool shell, it records that agent's ID (summary.parentAgent). --no-parent records none.
 --parent links another agent on the same backend by name, Agent ID or Session ID through
-the app's Agent list; with --parent-workspace it takes an exact Session ID. The backend
+the app's Agent list; with --parent-workspace it takes a Session and workspace as dure ls
+shows them, whole or by their first 6 or more characters. The backend
 records the parent Agent beside the Session its own records bind it to now, even when the
 app hasn't shown a rehost yet (an older backend records what the caller names). An explicit
 parent the backend can't record is refused before anything starts. The parent waits for
