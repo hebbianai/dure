@@ -27,6 +27,9 @@ describe("notice tables", () => {
 		for (const reason of [
 			"agent.incoming",
 			"agent.queued",
+			"agent.step",
+			"agent.approval",
+			"agent.question",
 			"conversation.agent_run",
 			"member.mentions",
 			"agent.posts",

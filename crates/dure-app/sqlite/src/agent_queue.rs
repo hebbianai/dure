@@ -66,7 +66,7 @@ impl SqliteDomainStore {
     }
 }
 
-async fn receipt_on(
+pub(crate) async fn receipt_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
     message: &AgentClientMessageIdV1,
@@ -258,7 +258,7 @@ pub(crate) async fn ensure_not_queued_on(
     Ok(())
 }
 
-async fn record_state_on(
+pub(crate) async fn record_state_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     intent: &AgentStartTurnIntentV1,
@@ -316,6 +316,20 @@ async fn record_state_on(
 }
 
 impl AgentQueuedTurnStore for SqliteDomainStore {
+    fn prepare_queued_agent_steer<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+        dispatched_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>> {
+        Box::pin(crate::agent_queued_steer::prepare(
+            &self.pool,
+            session,
+            runtime,
+            dispatched_at_ms,
+        ))
+    }
+
     fn inspect_agent_input<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,

@@ -3,6 +3,7 @@
 import { compareRecentActivity } from "@/lib/agents/agentIdle";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { waitsForPerson } from "@/lib/team/recentConversations";
 import type { WorkOpening } from "@/lib/work/workConversationStore";
@@ -43,6 +44,10 @@ export interface WorkConversationList<A extends ListAgent = ListAgent> {
 	rows: readonly WorkConversationRow<A>[];
 	/** How many of `rows` show before "Show all". */
 	shown: number;
+	/** `rows`, and the agents the list leaves out: managed ones that said
+	 * nothing and ended ones. Search finds among these, and the one that
+	 * shows is one of them. In the same order. */
+	every: readonly WorkConversationRow<A>[];
 }
 
 /** How many rows that don't wait show before "Show all". */
@@ -77,11 +82,12 @@ export function workConversationList<A extends ListAgent>(
 		else unmatched.push(direct);
 	}
 	const rows: WorkConversationRow<A>[] = [];
+	const leftOut: WorkConversationRow<A>[] = [];
 	for (const agent of agents) {
 		const direct = byAgent.get(agentKey(agent.profile, agent.id));
 		const listed = (!agent.managed || agent.leads) && agent.session !== "ended";
-		if (!listed && !direct && !agent.needsPerson) continue;
-		rows.push(row(agentKey(agent.profile, agent.id), agent, direct));
+		const into = listed || direct || agent.needsPerson ? rows : leftOut;
+		into.push(row(agentKey(agent.profile, agent.id), agent, direct));
 	}
 	// The same key as when the app lists its agent: a row stays the one
 	// chosen when the agent comes or goes.
@@ -91,7 +97,35 @@ export function workConversationList<A extends ListAgent>(
 	}
 	rows.sort(compareRows);
 	const waiting = rows.filter((each) => each.waits).length;
-	return { rows, shown: Math.min(rows.length, waiting + RESTING_SHOWN) };
+	return {
+		rows,
+		shown: Math.min(rows.length, waiting + RESTING_SHOWN),
+		every: leftOut.length === 0 ? rows : [...rows, ...leftOut].sort(compareRows),
+	};
+}
+
+/** What the app shows of a row's agent, for search to read. */
+export interface RowAgentWords {
+	name?: string;
+	project?: string;
+}
+
+/** The rows that hold `query`, in their order: in the agent's name or
+ * project, the name its conversation gives it, or the newest words said.
+ * It matches as Spaces search does (`spacesSearch.ts`). Nothing to search
+ * for finds every row. */
+export function findWorkConversations<A extends ListAgent>(
+	every: readonly WorkConversationRow<A>[],
+	query: string,
+	wordsOf: (row: WorkConversationRow<A>) => RowAgentWords,
+): readonly WorkConversationRow<A>[] {
+	const normalized = normalizeSpacesQuery(query);
+	if (!normalized) return every;
+	return every.filter((each) => {
+		const { name, project } = wordsOf(each);
+		const party = each.direct?.with.find((one) => one.kind === "agent");
+		return matchesSpacesQuery(normalized, [name, project, party?.name, each.direct?.newest.text]);
+	});
 }
 
 /** What a row's mark carries on its corner: its session's state, and orange
@@ -148,10 +182,11 @@ export interface ShownWorkRow<R extends WorkConversationRow> {
 /** The row the screen shows: a conversation asked for by place (a click on
  * an agent's alert, #3105) once the list has it, and none while it doesn't
  * and may still come: a backend is still `reading`, or it was asked just
- * now (`fresh`). Otherwise the row chosen, or the first. `organizationOf`
- * names the workspace a backend keeps its conversations in. */
+ * now (`fresh`). Otherwise the row chosen, also one the list leaves out
+ * (search finds those), or the list's first. `organizationOf` names the
+ * workspace a backend keeps its conversations in. */
 export function shownWorkRow<R extends WorkConversationRow>(
-	rows: readonly R[],
+	{ rows, every }: { readonly rows: readonly R[]; readonly every: readonly R[] },
 	{
 		chosen,
 		opening,
@@ -165,7 +200,7 @@ export function shownWorkRow<R extends WorkConversationRow>(
 	},
 ): ShownWorkRow<R> {
 	if (opening) {
-		const asked = rows.find(
+		const asked = every.find(
 			({ direct }) =>
 				direct !== undefined &&
 				direct.conversation === opening.conversation &&
@@ -174,6 +209,6 @@ export function shownWorkRow<R extends WorkConversationRow>(
 		if (asked) return { row: asked, waiting: false };
 		if (reading || opening.fresh) return { waiting: true };
 	}
-	const row = rows.find((each) => each.key === chosen) ?? rows[0];
+	const row = every.find((each) => each.key === chosen) ?? rows[0];
 	return { ...(row ? { row } : {}), waiting: false };
 }

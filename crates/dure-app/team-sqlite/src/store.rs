@@ -298,11 +298,14 @@ impl TeamStore {
         seqs: Vec<u64>,
     ) -> Result<Vec<dure_team::conversation::Delivery>, StoreError> {
         if seqs.len() > 200 {
-            return Err(StoreError::Conflict("a delivery read is limited to one message page"));
+            return Err(StoreError::Conflict(
+                "a delivery read is limited to one message page",
+            ));
         }
         self.with(move |organization| {
             crate::agent::message_deliveries(&organization.connection, &conversation, &seqs)
-        }).await
+        })
+        .await
     }
 
     /// [`Self::serve_home`] for a request that brings a file's bytes: the
