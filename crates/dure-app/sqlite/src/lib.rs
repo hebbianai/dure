@@ -555,6 +555,14 @@ impl SqliteDomainStore {
     ) -> Result<ExistingSessionRunAuthority, DomainStoreErrorV1> {
         orchestration::run_authority_for_exact_session(&self.pool, session).await
     }
+
+    pub async fn has_pending_native_transition_for_session(
+        &self,
+        session: &dure_app::WorkflowSessionGenerationV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        agent_runtime_transition::has_pending_native_transition_for_session(&self.pool, session)
+            .await
+    }
 }
 
 impl AgentSpawnJournalStore for SqliteDomainStore {

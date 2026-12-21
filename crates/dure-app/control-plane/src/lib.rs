@@ -3307,6 +3307,12 @@ async fn create_existing_session_run(
     }
     let session = neutral_worker_session(&body.session)?;
     verify_exact_orchestration_session(state, &body.session).await?;
+    wait_for_pending_native_transition_publish(
+        state,
+        &body.session,
+        PENDING_TRANSITION_BINDING_WAIT,
+    )
+    .await;
     let run_authority = match state
         .store
         .orchestration_run_authority_for_exact_session(&body.session)
@@ -3989,10 +3995,71 @@ async fn dispatch_context_target(
         .map_err(dispatch_context_error)?;
     if inspection.target.is_none() {
         verify_exact_orchestration_session(state, session).await?;
+        wait_for_pending_native_transition_publish(
+            state,
+            session,
+            PENDING_TRANSITION_BINDING_WAIT,
+        )
+        .await;
+        if let Ok(target) = state
+            .store
+            .orchestration_target_for_exact_session(session)
+            .await
+        {
+            return Ok(target);
+        }
         return Err(session_dispatch_unassigned());
     }
     Err(orchestration_store_error(error)
         .with_disposition(BackendFailureDispositionV1::StaleGeneration))
+}
+
+/// How long an orchestration lookup or enrollment waits for an in-flight
+/// native restart/transition to publish its target Session's binding and
+/// commit before refusing with `session_agent_binding_missing` (#1371).
+const PENDING_TRANSITION_BINDING_WAIT: Duration = Duration::from_secs(5);
+const PENDING_TRANSITION_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Waits up to `max_wait` while an active native runtime transition is
+/// publishing `session` as its target Session (`SourceStopped` or
+/// `TargetStarted`). Returns `true` if a pending transition was observed so
+/// the caller can re-check store state; returns `false` immediately when no
+/// transition targets `session`.
+async fn wait_for_pending_native_transition_publish(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+    max_wait: Duration,
+) -> bool {
+    if !state
+        .store
+        .has_pending_native_transition_for_session(session)
+        .await
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let mut feed = state
+        .agent_runtime_changes
+        .feed_with_coalesce(Duration::ZERO);
+    let deadline = tokio::time::Instant::now() + max_wait;
+    loop {
+        if !state
+            .store
+            .has_pending_native_transition_for_session(session)
+            .await
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            return true;
+        };
+        if remaining.is_zero() {
+            return true;
+        }
+        let step = remaining.min(PENDING_TRANSITION_POLL_INTERVAL);
+        let _ = tokio::time::timeout(step, feed.next()).await;
+    }
 }
 
 /// Hmux observed this Session generation as live, but no Dispatch binds it,
