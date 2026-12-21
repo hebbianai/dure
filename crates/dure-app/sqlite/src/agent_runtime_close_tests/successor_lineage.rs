@@ -103,6 +103,7 @@ async fn stopped_close_successor_can_publish_its_replacement_binding() {
         target_execution_profile: parked.intent.target_execution_profile.clone(),
         provider_conversation_ref: source.provider_conversation_ref.clone(),
         replaced_at_ms: 160,
+        target_provider_id: None,
     };
     assert!(
         matches!(

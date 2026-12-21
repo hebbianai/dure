@@ -132,6 +132,7 @@ impl StructuredProviderRuntime for RecoveryRuntime {
                     target_execution_profile: request.execution_profile,
                     provider_conversation_ref: request.provider_conversation_ref,
                     replaced_at_ms: now_ms().unwrap(),
+                    target_provider_id: None,
                 })
                 .await
                 .unwrap();
@@ -497,6 +498,7 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
             share_conversations: false,
             target_execution_profile: Some(record.target.as_ref().unwrap().execution_profile()),
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -583,6 +585,7 @@ async fn an_agent_on_another_account_is_past_the_limit_that_stopped_it() {
                 share_conversations: false,
                 target_execution_profile: Some(policy.accounts[0].execution_profile()),
                 target_launch_selection: None,
+                target_provider_id: None,
             },
         )
         .await
@@ -721,6 +724,7 @@ async fn switch_to_first_account(
             share_conversations: false,
             target_execution_profile: Some(policy.accounts[0].execution_profile()),
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -1029,6 +1033,7 @@ async fn pending_recovery_survives_startup_reattachment_of_the_same_source_conve
             target_execution_profile: record.source.execution_profile.clone(),
             provider_conversation_ref: record.source.provider_conversation_ref.clone(),
             replaced_at_ms: now_ms().unwrap(),
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2312,6 +2317,7 @@ async fn a_pick_taken_in_place_keeps_the_wait_and_the_runtime_that_took_it_goes_
                 effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse("high").unwrap()),
                 permission_mode: None,
             }),
+            target_provider_id: None,
         },
     )
     .await

@@ -261,13 +261,16 @@ impl AgentInteractionBindingV1 {
     }
 
     /// The timeline epoch a replacement of this binding's runtime writes to
-    /// when its `target` runtime resumes `conversation`. A timeline holds one
-    /// provider conversation: a replacement that continues it keeps the epoch,
-    /// and one that resumes another conversation, as a Chat move after
-    /// Claude's `/clear` in the Terminal does, opens a new, empty epoch named
-    /// by its target runtime. That conversation's history then seeds the new
-    /// epoch as on a first move into Chat, and the earlier rows stay under
-    /// their own epoch.
+    /// when its `target` runtime resumes `conversation`. A timeline holds the
+    /// person's conversation with the Agent: a replacement that continues the
+    /// provider conversation keeps the epoch, and so does one that starts a
+    /// new provider conversation (`None`), as a move to another provider
+    /// does (#2857), whose rows follow the earlier provider's. One that
+    /// resumes another existing conversation, as a Chat move after Claude's
+    /// `/clear` in the Terminal does, opens a new, empty epoch named by its
+    /// target runtime. That conversation's history then seeds the new epoch
+    /// as on a first move into Chat, and the earlier rows stay under their
+    /// own epoch.
     pub fn replacement_timeline_epoch(
         &self,
         conversation: Option<&str>,
@@ -307,6 +310,11 @@ pub struct AgentRuntimeReplacementV1 {
     pub target: AgentProviderRuntimeFenceV1,
     pub target_execution_profile: AgentExecutionProfileV1,
     pub provider_conversation_ref: Option<String>,
+    /// Present when the target runtime runs another provider (#2857): the
+    /// binding then names it, starts a new provider conversation with no
+    /// history of its own to seed, and keeps the timeline epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_provider_id: Option<ProviderIdV1>,
     pub replaced_at_ms: i64,
 }
 
@@ -323,6 +331,12 @@ impl AgentRuntimeReplacementV1 {
         }
         if let Some(reference) = &self.provider_conversation_ref {
             validate_token("providerConversationRef", reference)?;
+        }
+        if self.target_provider_id.is_some() && self.provider_conversation_ref.is_some() {
+            return invalid(
+                "targetProviderId",
+                "another provider starts a new provider conversation",
+            );
         }
         timestamp("replacedAtMs", self.replaced_at_ms)
     }

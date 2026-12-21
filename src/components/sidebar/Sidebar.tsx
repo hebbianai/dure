@@ -203,8 +203,6 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
       <div className="flex min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-hidden">
       <ActivityRail
         pluginContainers={pluginViewContainers}
-        activePluginContainerKey={effectiveActivePluginContainerKey}
-        onOpenPluginContainer={(containerKey) => selectPluginView({ containerKey, viewId: null })}
         onOpenSettings={() => {
           setSettingsPage(undefined);
           setSettingsOpen(true);

@@ -202,6 +202,7 @@ async fn cancellation_is_durable_and_runtime_replacement_preserves_accepted_inpu
             target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: 150,
+            target_provider_id: None,
         })
         .await
         .unwrap();

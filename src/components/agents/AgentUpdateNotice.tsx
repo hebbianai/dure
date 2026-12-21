@@ -2,7 +2,6 @@ import {
 	useAgentUpdateNotNow,
 	useAgentUpdateRun,
 	useAgentHostBuildReads,
-	useAskedAgents,
 	useAutomaticAgentUpdate,
 	useInstalledDureVersion,
 	useOlderAgents,
@@ -22,13 +21,11 @@ import {
 import { agentUpdateStatusText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
 
-/** In the main window: the reads of which Dure each agent's Host runs,
- * "Update agents after each update", and the agents asked to finish up. It
- * shows nothing. */
+/** In the main window: the reads of which Dure each agent's Host runs, and
+ * the agents the run takes by itself. It shows nothing. */
 export function AgentUpdateAutomatic() {
 	useAgentHostBuildReads();
 	useAutomaticAgentUpdate();
-	useAskedAgents();
 	return null;
 }
 

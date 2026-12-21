@@ -24,6 +24,8 @@ interface RailViewDescriptor {
 	readonly id: Exclude<SidebarTab, "plugin">;
 	readonly rule: RailViewRule;
 	readonly label: () => string;
+	/** English words search finds the view by under any UI language. */
+	readonly keywords: readonly string[];
 	/** Basic folds a Pro view away: it opens nowhere, its icon included. */
 	readonly tier?: InterfaceMode;
 	/** Channels opens only while the team space shows (TeamSpaceRoot). */
@@ -40,34 +42,72 @@ export const RAIL_VIEWS = [
 		id: "work",
 		rule: "start",
 		label: () => t("work.title"),
+		keywords: ["work", "agents"],
 		iconInMainWindowOnly: true,
 	},
-	{ id: "spaces", rule: "start", label: () => t("common.space") },
+	{
+		id: "spaces",
+		rule: "start",
+		label: () => t("common.space"),
+		keywords: ["spaces"],
+	},
 	// With the first team, which is when the team space shows.
 	{
 		id: "channels",
 		rule: "content",
 		label: () => t("team.title"),
+		keywords: ["channels", "team"],
 		needsTeamSpace: true,
 	},
 	// With the first task a Slack mention brought in.
-	{ id: "tag", rule: "content", label: () => t("tag.title") },
+	{
+		id: "tag",
+		rule: "content",
+		label: () => t("tag.title"),
+		keywords: ["tag", "slack", "mentions"],
+	},
 	// The id is the persisted key of the panel that became Sessions.
-	{ id: "recovery", rule: "more", label: () => t("common.session") },
-	{ id: "files", rule: "start", label: () => t("common.file") },
+	{
+		id: "recovery",
+		rule: "more",
+		label: () => t("common.session"),
+		keywords: ["sessions", "history", "resume"],
+	},
+	{
+		id: "files",
+		rule: "start",
+		label: () => t("common.file"),
+		keywords: ["files", "folders"],
+	},
 	// With the first server.
-	{ id: "ssh", rule: "content", label: () => "SSH" },
+	{
+		id: "ssh",
+		rule: "content",
+		label: () => "SSH",
+		keywords: ["ssh", "servers", "hosts"],
+	},
 	// The id is the persisted key of Source Control.
-	{ id: "github", rule: "start", label: () => t("common.sourceControl") },
+	{
+		id: "github",
+		rule: "start",
+		label: () => t("common.sourceControl"),
+		keywords: ["source control", "git", "changes"],
+	},
 	// With the first schedule. Dure Tag stays in Basic; Automations needs Pro.
 	{
 		id: "automations",
 		rule: "content",
 		label: () => t("automations.title"),
+		keywords: ["automations", "schedules"],
 		tier: "pro",
 	},
 	// Plugins, with the first plugin the person added that has a view.
-	{ id: "extension", rule: "content", label: () => t("common.plugin") },
+	{
+		id: "extension",
+		rule: "content",
+		label: () => t("common.plugin"),
+		keywords: ["plugins", "extensions"],
+	},
 ] as const satisfies readonly RailViewDescriptor[];
 
 export type RailViewId = (typeof RAIL_VIEWS)[number]["id"];
@@ -91,6 +131,16 @@ export function railViewOpens(view: RailViewDescriptor, host: RailViewHost): boo
 		(view.tier !== "pro" || host.mode === "pro") &&
 		(!view.needsTeamSpace || host.teamSpace)
 	);
+}
+
+/** The tab a window shows for its saved tab: Spaces while the saved view
+ * cannot open here, the saved tab untouched. */
+export function railViewShownTab<Tab extends string>(
+	tab: Tab,
+	host: RailViewHost,
+): Tab | "spaces" {
+	const view = railView(tab);
+	return view && !railViewOpens(view, host) ? "spaces" : tab;
 }
 
 /** Whether a view's entry may be offered, on the rail or in "More". */

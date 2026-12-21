@@ -120,6 +120,7 @@ async fn native_binding_follows_a_continued_conversation_uses_real_hmux() {
                 effort: None,
                 permission_mode: None,
             }),
+            target_provider_id: None,
         },
     )
     .await
@@ -325,6 +326,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     assert_eq!(
         agent_runtime_transition_apply::apply(&state, "late-conversation-busy", transition.clone())

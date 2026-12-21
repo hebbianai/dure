@@ -976,8 +976,8 @@ describe("the Channels view", () => {
 			id: "c:3",
 			seq: 3,
 			author: "theo",
-			question: {
-				answerers: "members",
+			ask: {
+				state: "open",
 				response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "a", label: "This one" }] },
 			},
 		});
@@ -1141,8 +1141,8 @@ describe("the Channels view", () => {
 			seq: 3,
 			author: "theo",
 			body: "Which one?",
-			question: {
-				answerers: "members",
+			ask: {
+				state: "open",
 				response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "a", label: "This one" }] },
 			},
 		});

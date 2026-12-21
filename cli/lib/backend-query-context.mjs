@@ -10,14 +10,16 @@ import { agentPlacement } from "./client-registry.mjs";
 const CLI_SCRIPT_PATH = fileURLToPath(new URL("../dure.mjs", import.meta.url));
 
 /** The profile `--backend` names, or the one this environment selects. A
- * profile that can't be selected comes back as `{ error }`. */
-export async function backendProfileQueryContext(opts) {
+ * profile that can't be selected comes back as `{ error }`. With
+ * `takesChanges`, a managed local backend is returned once it takes changes. */
+export async function backendProfileQueryContext(opts, { takesChanges = false } = {}) {
   try {
     const { selectBackendProfileForRequest } = await import("./local-backend.mjs");
     const { resolveBackendSshReferencesFromEnvironment } = await import("./backend-ssh-references.mjs");
     const selection = await selectBackendProfileForRequest({
       cliScriptPath: CLI_SCRIPT_PATH,
       explicitId: opts.backendSpecified ? opts.backend : undefined,
+      takesChanges,
     });
     return {
       profile: selection.profile,

@@ -159,7 +159,7 @@ use hmux_runtime_contract::{
     TERMINAL_STATE_BASE_PROTOCOL_MINOR, TERMINAL_STATE_BINARY_CAPABILITY,
     TERMINAL_VIEWPORT_PROJECTION_CAPABILITY, selected_terminal_base_protocol_minor,
     terminal_capability_request_is_consistent,
-    terminal_default_colors_permitted, terminal_viewport_multipart_permitted,
+    terminal_viewport_multipart_permitted,
     terminal_viewport_wheel_permitted,
 };
 use host::{
@@ -4836,8 +4836,6 @@ fn serve_client(
     #[cfg(feature = "terminal-state-stream")]
     let terminal_viewport_wheel = terminal_viewport_wheel_permitted(&selected_capabilities);
     #[cfg(feature = "terminal-state-stream")]
-    let terminal_default_colors = terminal_default_colors_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_history_find =
         hmux_runtime_contract::terminal_history_find_permitted(&selected_capabilities);
     #[cfg(feature = "terminal-state-stream")]
@@ -5252,8 +5250,6 @@ fn serve_client(
             #[cfg(feature = "terminal-state-stream")]
             terminal_viewport_wheel,
             #[cfg(feature = "terminal-state-stream")]
-            terminal_default_colors,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_history_find,
             #[cfg(feature = "terminal-state-stream")]
             terminal_base_protocol_minor,
@@ -5325,8 +5321,6 @@ struct ClientPermissions {
     draft_resolution_input: bool,
     #[cfg(feature = "terminal-state-stream")]
     terminal_viewport_wheel: bool,
-    #[cfg(feature = "terminal-state-stream")]
-    terminal_default_colors: bool,
     #[cfg(feature = "terminal-state-stream")]
     terminal_history_find: bool,
     #[cfg(feature = "terminal-state-stream")]
@@ -5414,7 +5408,6 @@ fn client_read_loop(
                         attention_response_input: permissions.attention_response_input,
                         draft_resolution_input: permissions.draft_resolution_input,
                         wheel: permissions.terminal_viewport_wheel,
-                        default_colors: permissions.terminal_default_colors,
                         history_find: permissions.terminal_history_find,
                         base_protocol_minor: permissions.terminal_base_protocol_minor,
                         host_provider_id: &state.common.provider_id,

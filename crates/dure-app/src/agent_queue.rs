@@ -134,6 +134,13 @@ impl AgentDeliverInputV1 {
     }
 }
 
+/// The ID an input waits in the queue under after its provider refused it as
+/// a steer: the conversation keeps that steer under the input's own ID.
+#[must_use]
+pub fn refused_steer_queue_id(client_message_id: &str) -> String {
+    format!("{client_message_id}-queued")
+}
+
 /// Where the backend delivered one input.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

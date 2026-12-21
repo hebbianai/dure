@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { mergeQueueEntryBase, mergeQueueEntryPullRequest } from "./lib/main-merge-queue.mjs";
+import { mergeQueueEntryBase, mergeQueueEntryPullRequest, REPLACED_ENTRY_STEP } from "./lib/main-merge-queue.mjs";
 import { commentOnRemovals, LOOK_MS, LOOKS, removalComment } from "./merge-queue-failure-comment.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -193,6 +193,17 @@ describe("commenting on the pull requests the queue gave back", () => {
     const replaced = only(removed(ENTRY), cancelled, { jobsOf: { 1868: [job("Desktop checks", "cancelled"), required] } });
     expect(await replaced.start()).toEqual(["Run 1868 was cancelled before one of its jobs failed."]);
     expect(replaced.calls).toEqual([]);
+  });
+
+  it("says nothing for a run that stopped because GitHub had already replaced or removed its entry", async () => {
+    const required = job("Public repository checks", "failure");
+    const plan = (step) => ({ ...job("Select public checks", "failure"), steps: [{ name: "Set up job", conclusion: "success" }, { name: step, conclusion: "failure" }] });
+    const stopped = only(removed(ENTRY), {}, { jobsOf: { 1868: [plan(REPLACED_ENTRY_STEP), required] } });
+    expect(await stopped.start()).toEqual(["Run 1868 stopped because GitHub had already replaced or removed its entry."]);
+    expect(stopped.calls).toEqual([]);
+    // A plan job that failed at any other step failed for the change.
+    const failed = only(removed(ENTRY), {}, { jobsOf: { 1868: [plan("Classify the complete change"), required] } });
+    expect(await failed.start()).toEqual(["Said on #1868 why the merge queue gave it back."]);
   });
 
   it("comments only once per run, however often it looks", async () => {
