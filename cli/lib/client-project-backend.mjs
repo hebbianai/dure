@@ -9,6 +9,8 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { shownProjectArguments } from "./project-selector.mjs";
+import { shortId } from "./short-id.mjs";
 
 function shellWord(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -162,7 +164,8 @@ export function formatClientProjectBackendGuidance(backend) {
   if (!backend) return "";
   if (backend.state === "registered") {
     const heading = backend.registration === "created" ? "Backend project registered" : "Backend project";
-    return `\n${heading}: ${backend.projectId} (root: ${backend.root})\nFor dure run and schedules: ${backend.scheduleArguments.join(" ")}`;
+    return `\n${heading}: ${shortId(backend.projectId)} (root: ${backend.root})\n` +
+      `For dure run and schedules: ${shownProjectArguments(backend.scheduleArguments).join(" ")}`;
   }
   if (!backend.registerCommand) return "\nBackend project could not be resolved; inspect dure projects list --backend local.";
   const backendFlag = `--backend ${backend.backendProfileId}`;
@@ -180,5 +183,5 @@ export function formatClientProjectBackendGuidance(backend) {
     : backend.profileAddCommand
       ? `\nTo use this SSH host as a backend from here, create its backend profile:\n  ${backend.profileAddCommand}`
       : "";
-  return `\n${status}\nOn ${location}, register the folder for dure run and schedules:\n  ${backend.registerCommand}${hint}\nUse the returned backend project ID with dure run --project ID ${backendFlag} or dure schedule create --project ID ${backendFlag} on ${location}.${profile}`;
+  return `\n${status}\nOn ${location}, register the folder for dure run and schedules:\n  ${backend.registerCommand}${hint}\nUse the project with dure run --project PROJECT ${backendFlag} or dure schedule create --project PROJECT ${backendFlag} on ${location}.${profile}`;
 }

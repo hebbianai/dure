@@ -273,7 +273,8 @@ describe("conversation project move command", () => {
     expect(result.error.message).toContain(words);
     // That answer ended the plan: no exact apply is offered again.
     expect(result.continuation).toEqual({ preview: ["runs", "move", "agent-1", "--project", "new", "--backend", "remote-owner", "--json"] });
-    expect(text).toContain("Preview again: dure runs move agent-1 --project new --backend remote-owner --json");
+    // Text selects the Agent again as the person did; --json keeps the exact preview.
+    expect(text).toContain("Preview again: dure runs move worker --project new\n");
     expect(text).not.toContain("--move-plan");
     expect(text).not.toContain("After response loss");
   });

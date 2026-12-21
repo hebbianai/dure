@@ -9,6 +9,7 @@ import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contrac
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
 import { accountRefusal } from "./spawn-credential-refusal.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { wholeProjectId } from "./project-selector.mjs";
 import { runPromptRefusal } from "./run-prompt.mjs";
 import { spawnParentRequestFields, validRecordedSpawnParents, validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
@@ -1350,10 +1351,13 @@ export async function collectAgentSpawnQuery({
   const nameSuppliedRecorded =
     agentNameSupplied === true &&
     backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY) === true;
+  // A project as people type it (project-selector.mjs); the plan names its whole ID.
+  const project = action === "preview" ? await wholeProjectId(projectId, { backend, requestBackend }) : { projectId };
+  if (project.error) return errorReport(action, project.error.code, Date.now(), 0, { message: project.error.message });
   const request =
     action === "preview"
       ? previewRequest({
-          projectId,
+          projectId: project.projectId,
           projectPath,
           providerId,
           agentName,
@@ -1381,15 +1385,9 @@ export async function collectAgentSpawnQuery({
             prompt: prompt ?? null,
           }
         : { operationId, idempotencyKey };
-  const effectiveDeadlineMs =
-    deadlineMs ??
-    (action === "apply"
-      ? DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS
-      : DEFAULT_AGENT_SPAWN_DEADLINE_MS);
-  const maxDeadlineMs =
-    action === "apply"
-      ? MAX_AGENT_SPAWN_APPLY_DEADLINE_MS
-      : MAX_AGENT_SPAWN_DEADLINE_MS;
+  const effectiveDeadlineMs = deadlineMs ??
+    (action === "apply" ? DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS : DEFAULT_AGENT_SPAWN_DEADLINE_MS);
+  const maxDeadlineMs = action === "apply" ? MAX_AGENT_SPAWN_APPLY_DEADLINE_MS : MAX_AGENT_SPAWN_DEADLINE_MS;
   const promptRefusal = action === "status" ? undefined : runPromptRefusal(prompt);
   const invalid =
     promptRefusal !== undefined ||

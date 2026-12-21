@@ -5,6 +5,7 @@ import { agentProjectMoveChange, endsAgentProjectMovePlan, isAgentProjectMovePla
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
+import { shortId } from "./short-id.mjs";
 import { ownLoginComesBack, ownLoginReason, refusalLabel, withOwnLoginGuidance, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** Why the backend refused a plan that no longer matches its source or its
@@ -118,7 +119,8 @@ export async function collectAgentProjectMove({ agentId, projectId, movePlan, co
  * unknown, the exact plan. */
 function nextSteps(report, reference) {
   const { continuation } = report;
-  if (continuation.preview) return [`Preview again: ${dureCommandLine(continuation.preview)}`];
+  // The Agent as the person selects it again, and its project as text names it.
+  if (continuation.preview) return [`Preview again: ${runCommandLine(reference, "move", "--project", shortId(report.projectId))}`];
   if (report.state === "refused") {
     return ownLoginComesBack(report.error) === false ? [] : [`Apply again: ${dureCommandLine(continuation.apply)}`];
   }
@@ -137,8 +139,8 @@ export function formatAgentProjectMove(report, reference) {
   const move = report.plan?.workspaceMove;
   return withAgentId([
     `${reference.name}: project move ${report.state}`,
-    ...(move ? [`From: ${move.sourceWorkspace.projectId} — ${move.sourceWorkspace.rootPath}`,
-      `To: ${move.targetProject.projectId} — ${move.targetWorkspace.rootPath}`,
+    ...(move ? [`From: ${shortId(move.sourceWorkspace.projectId)} — ${move.sourceWorkspace.rootPath}`,
+      `To: ${shortId(move.targetProject.projectId)} — ${move.targetWorkspace.rootPath}`,
       `Conversation: ${report.plan.providerConversationRef}`, "Project files are preserved. This restarts an idle or stopped provider in the destination folder. Original checkout claims remain retained."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ${namedMessage(report.error.message ?? "Move refused", reference)}`] : []),
     ...(report.continuation && report.state !== "completed" ? nextSteps(report, reference) : []),

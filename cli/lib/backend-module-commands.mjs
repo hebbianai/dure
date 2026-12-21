@@ -28,9 +28,9 @@ export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch 
                                       --release drops a claim; see dure claim --help
   dure claims [--repo PATH | --all] [--json]
                                       List who claimed which issue, branch and paths
-  dure storage [--project ID] [--all] [--json]
+  dure storage [--project PROJECT] [--all] [--json]
                                       Free space and build output per project and worktree (Beta)
-  dure storage reclaim [--project ID] [--yes] [--json]
+  dure storage reclaim [--project PROJECT] [--yes] [--json]
                                       List finished worktrees Dure created; --yes removes them, keeping branches
   dure channel list [--json]
                                       List the channels of your personal workspace (Beta)

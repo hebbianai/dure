@@ -6,7 +6,8 @@ import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/p
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { appAdoptsBackgroundRuns, registerAgentRunInBackground, runReceiptSummary } from "./run-presentation.mjs";
 import { runCommandLine, withAgentId } from "./run-reference.mjs";
-import { shortIds } from "./short-id.mjs";
+import { shownProjectArguments } from "./project-selector.mjs";
+import { shortId, shortIds } from "./short-id.mjs";
 
 /** The Hmux create refusal for a conversation another managed session holds. */
 const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict";
@@ -182,7 +183,7 @@ export function formatRunConversationResume(report) {
   const show = shortIds([report.sessionId, report.agentId].filter((id) => id !== undefined));
   return withAgentId([
     head,
-    ...(report.agentId ? [`Agent: ${report.agentName} in project ${report.projectId}` +
+    ...(report.agentId ? [`Agent: ${report.agentName} in project ${shortId(report.projectId)}` +
       (report.worktreePath ? `, worktree ${report.worktreePath}` : "")] : []),
     ...(report.state === "preview" ? [
       ...(report.notice ? [report.notice] : []),
@@ -201,7 +202,7 @@ export function formatRunConversationResume(report) {
       backendId: report.backendProfileId }, "open")} --space <space-id>`] : []),
     ...(report.notChecked ? [notChecked(report.notChecked, report.providerId)] : []),
     ...(report.continuation && report.state !== "completed" ? [
-      `${report.state === "preview" ? "Apply" : "Retry"}: ${dureCommandLine(report.continuation.apply)}`,
+      `${report.state === "preview" ? "Apply" : "Retry"}: ${dureCommandLine(shownProjectArguments(report.continuation.apply))}`,
       `Status: ${dureCommandLine(report.continuation.status)}`,
     ] : []),
     // A Session means its Run record is there, which selects it by its short ID.

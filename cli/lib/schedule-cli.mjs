@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 const SCHEDULE_HELP = `dure schedule — detached automation runs
 
 Usage:
-  dure schedule create [--id ID] [--name NAME] [--project ID | --path PATH]
+  dure schedule create [--id ID] [--name NAME] [--project PROJECT | --path PATH]
                        [--provider ID] --cron "M H D M W" [--timezone IANA]
                        [--model MODEL] [--effort EFFORT]
                        [--no-worktree | --base-commit SHA] [--credential-reference ID --credential-generation GENERATION]
@@ -101,7 +101,11 @@ export async function runScheduleCli(sub, opts, { backendProfileQueryContext, ba
     : undefined;
   if (action !== "inspect") announceRetryKey(idempotencyKey, opts);
   const { collectScheduleCommand } = await import("./schedule-client.mjs");
+  const { wholeProjectId } = await import("./project-selector.mjs");
   const backend = await backendProfileQueryContext(opts);
+  // A project as people type it (project-selector.mjs); the schedule names its whole ID.
+  const project = action === "put" && opts.projectSpecified ? await wholeProjectId(opts.project, { backend }) : {};
+  if (project.error) fail(project.error.message);
   const report = await collectScheduleCommand({
     action,
     scheduleId,
@@ -114,8 +118,7 @@ export async function runScheduleCli(sub, opts, { backendProfileQueryContext, ba
     enabled: action === "put" ? !opts.disabled : undefined,
     expression: action === "put" ? opts.cron : undefined,
     timezone: action === "put" ? opts.timezone || "UTC" : undefined,
-    projectId:
-      action === "put" && opts.projectSpecified ? opts.project : undefined,
+    projectId: project.projectId,
     projectPath:
       action === "put" && !opts.projectSpecified
         ? backendProjectPathSelector(opts, backend, true)

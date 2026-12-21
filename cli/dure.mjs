@@ -52,6 +52,7 @@ import {
 } from "./lib/runtime-diagnostics.mjs";
 import { hmuxCommand } from "./lib/hmux-command.mjs";
 import { sessionPairOptions } from "./lib/session-pair.mjs";
+import { wholeProjectId } from "./lib/project-selector.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
   inspectRuntimeIdentity,
@@ -1621,9 +1622,11 @@ async function cmdProjects(sub, opts) {
     projectCommandExitCode,
   } = await import("./lib/project-client.mjs");
   const backend = await backendProfileQueryContext(opts);
+  const shown = action === "show" ? await wholeProjectId(projectId, { backend }) : { projectId };
+  if (shown.error) fail(shown.error.message);
   const report = await collectProjectCommand({
     action,
-    projectId,
+    projectId: shown.projectId,
     projectPath: registering
       ? backendProjectPathSelector(opts, backend, true)
       : undefined,
@@ -1744,7 +1747,7 @@ async function cmdAgentSpawn(sub, opts) {
     invalidStatus
   ) {
     fail(
-      "Usage: dure spawn preview (--project ID | --path PATH) --provider ID --name NAME --idempotency-key KEY " +
+      "Usage: dure spawn preview (--project PROJECT | --path PATH) --provider ID --name NAME --idempotency-key KEY " +
         "(--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--model MODEL] [--effort EFFORT] [--setup-command COMMAND] [--prompt TEXT] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]\n" +
         "        dure spawn apply --operation-id ID --plan-token TOKEN --expected-sequence N [--prompt TEXT] [--backend ID] [--json] [--verbose]\n" +
         "        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]",
@@ -1838,7 +1841,7 @@ function writeAgentSpawnReport(report, opts, formatters) {
 const RUN_HELP = `dure run — backend-owned Run + optional connected-client pane
 
 Usage:
-  dure run [--project ID | --path PATH] [--provider ID] [--name NAME]
+  dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
            [--worktree NAME [--base-commit SHA] [--branch REF]]
            [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery]
            [--model MODEL] [--effort EFFORT]
@@ -1850,13 +1853,14 @@ Usage:
            [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent]
            [--notify all|attention|none] <prompt>
   dure spawn [run options] [prompt]
-  dure spawn --reuse --project ID|NAME --name AGENT
+  dure spawn --reuse --project PROJECT --name AGENT
              [--agent PROVIDER | --provider PROVIDER]
              [--prompt TEXT] [--window-label LABEL]
              [--idempotency-key KEY] [--json]
 
---project selects a registered backend project by ID. --path selects the registered
-project containing the directory; it does not register a project or change its root.
+--project selects a registered backend project by its name or ID, or the first 6 or
+more characters of the ID. --path selects the registered project containing the
+directory; it does not register a project or change its root.
 Without either selector, the current directory selects the containing project.
 Local paths resolve from the current directory; SSH paths must be absolute on that host.
 Register explicitly with dure projects register <project-id> --path PATH first,
@@ -3573,7 +3577,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Attach to an exact managed Hmux session without the app
   dure tui [--backend ID | --all-backends]
                                       List agents across Spaces and attach from a terminal
-  dure spawn preview (--project <id> | --path <path>) --provider <id> --name <name> --idempotency-key <key>
+  dure spawn preview (--project <project> | --path <path>) --provider <id> --name <name> --idempotency-key <key>
                                       Create or reuse a durable spawn plan without the app daemon
                                       Requires --no-worktree, --worktree NAME (as dure run) or --base-commit SHA --branch REF
                                       --account ACCOUNT_ID|default binds the plan to that account, as dure run does
@@ -3584,19 +3588,19 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
   dure spawn status (--operation-id <id> | --idempotency-key <key>) [--backend ID] [--json]
                                       Read a durable spawn receipt without the app daemon
   dure runs list|show|open|resume    Discover and recover durable Runs, including headless Runs
-  dure runs move <name-or-id> --project ID
+  dure runs move <name-or-id> --project <project>
                                    Preview moving a stopped Codex conversation to another project
   dure runs switch-account <name-or-id> --account ACCOUNT|default [--confirm-restart]
                                       Preview or apply a same-conversation account switch (Claude and Codex)
   dure runs parent <name-or-id>... --parent AGENT | --no-parent | --run-parent
                                       Put agents under another agent of their project, or at the top level
-  dure run [--project <id> | --path <path>] [--provider <id>] [--backend ID] <prompt>
+  dure run [--project <project> | --path <path>] [--provider <id>] [--backend ID] <prompt>
                                       Start a backend Run; path defaults to cwd, --space ID|NAME
                                       --worktree NAME selects a dedicated checkout; otherwise use the project root
                                       --setup-command runs in the same pane before the provider
                                       Uses the current Space when run inside a pane; headless otherwise
   dure spawn [run options] [prompt] Deprecated alias for the same Run path
-  dure spawn --reuse --project <id|name> --name <name> [--agent <provider>]
+  dure spawn --reuse --project <project> --name <name> [--agent <provider>]
                                       Reuse an existing Agent or successor without creating a provider
   dure schedule create --cron "M H D M W" [--timezone IANA] <prompt>
                                       Run durable schedules on the selected backend
@@ -4214,8 +4218,7 @@ async function main() {
       loadServer, loadRegistry: loadClientProjection, fail,
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
-  let opts;
-  opts = cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest);
+  let opts = cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest);
   opts = await sessionPairOptions(cmd, opts, (load) => sessionQueryContext(opts, load), fail);
   if (
     cmd === "whoami" &&
@@ -4239,13 +4242,9 @@ async function main() {
   if (cmd === "sessions") return await cmdSessions(opts);
   if (cmd === "inspect") return await cmdSessions({ ...opts, rest: ["show", ...opts.rest] });
   if (cmd === "projects") return await cmdProjects(opts.rest[0], opts);
-  if (cmd === "schedule" || cmd === "schedules") {
-    return await cmdSchedule(opts.rest[0], opts);
-  }
+  if (cmd === "schedule" || cmd === "schedules") return await cmdSchedule(opts.rest[0], opts);
   if (cmd === "auto" || cmd === "automations") {
-    fail(
-      "dure auto has been retired. Use dure schedule instead of file-based automations.json.",
-    );
+    fail("dure auto has been retired. Use dure schedule instead of file-based automations.json.");
   }
   if (cmd === "provider-defaults") {
     return await cmdProviderLaunchDefaults(opts);

@@ -11,6 +11,7 @@ import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } 
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { collectRunAccountSwitch, formatAccountSwitchWaiting, formatRunAccountSwitch } from "./run-account-switch.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
+import { wholeProjectId } from "./project-selector.mjs";
 import { collectAgentManager, collectAgentManagerChoice, formatAgentManager, formatAgentManagerChoice }
   from "./agent-manager-choice.mjs";
 import { assertNoConversationProjectOptions } from "./conversation-project-options.mjs";
@@ -38,11 +39,11 @@ export const RUNS_HELP = `Usage:
   dure runs resume <agent> [--confirm-restart] [--backend ID] [--json]
   dure runs resume --conversation ID --provider ID [--agent AGENT_ID] [--account ACCOUNT_ID|default]
                    [--confirm-restart [--share-conversations]] [--backend ID] [--json]
-  dure runs resume --conversation ID --provider ID --new-agent [--project ID | --path PATH]
+  dure runs resume --conversation ID --provider ID --new-agent [--project PROJECT | --path PATH]
                    [--worktree PATH] [--name NAME] [--account ACCOUNT_ID|default]
                    [--idempotency-key KEY] [--confirm-restart] [--backend ID] [--json]
-  dure runs move <agent> --project ID [--backend ID] [--json]
-  dure runs move <agent-id> --project ID --move-plan PLAN --confirm-restart [--backend ID] [--json]
+  dure runs move <agent> --project PROJECT [--backend ID] [--json]
+  dure runs move <agent-id> --project PROJECT --move-plan PLAN --confirm-restart [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default
                            [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]]]
                            [--backend ID] [--json]
@@ -337,7 +338,7 @@ export async function collectRunsCommand({
       (opts.whenIdle && (action !== "switch-account" || !opts.confirmRestart)) ||
       (opts.shareConversations && (!["resume", "switch-account"].includes(action) || !opts.confirmRestart || !opts.account)) ||
       (opts.timeout !== undefined && (!opts.whenIdle || !validWaitSeconds(opts.timeout))) ||
-      (action === "move" ? (!isDureDomainIdV1(opts.project) || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
+      (action === "move" ? (!SELECTOR.test(opts.project ?? "") || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
       (action === "switch-account" ? !SELECTOR.test(opts.account ?? "") : opts.account !== undefined)) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });
   }
@@ -347,9 +348,12 @@ export async function collectRunsCommand({
   try {
     backend = await resolveBackend();
     if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
+    // A project as people type it (project-selector.mjs); the move names its whole ID.
+    const project = action === "move" ? await wholeProjectId(opts.project, { backend, requestBackend }) : {};
+    if (project.error) return failure(project.error);
     if (action === "move" && opts.movePlan) {
       const projectMove = withSelector(loadRegistry(), await collectAgentProjectMove({ agentId: selector,
-        projectId: opts.project, movePlan: opts.movePlan, confirmRestart: opts.confirmRestart, backend, requestBackend }));
+        projectId: project.projectId, movePlan: opts.movePlan, confirmRestart: opts.confirmRestart, backend, requestBackend }));
       return { ...base, ok: projectMove.ok, ...asked, projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     const registry = loadRegistry();
@@ -399,7 +403,7 @@ export async function collectRunsCommand({
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), pin };
     }
     if (action === "move") {
-      const projectMove = await collectAgentProjectMove({ agentId: selected.agentId, projectId: opts.project, backend, requestBackend });
+      const projectMove = await collectAgentProjectMove({ agentId: selected.agentId, projectId: project.projectId, backend, requestBackend });
       return { ...base, ok: projectMove.ok, ...owner(), projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     if (action === "resume") {
@@ -465,7 +469,7 @@ const NO_AGENT = "none";
 async function collectConversationResume({ opts, base, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
   requestBackend, register, currentDirectory, loadRegistry, environment, native, wait }) {
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
-      (opts.project !== undefined && (opts.path !== undefined || !isDureDomainIdV1(opts.project))) ||
+      (opts.project !== undefined && (opts.path !== undefined || !SELECTOR.test(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
       (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined ||
@@ -535,17 +539,20 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     // Local paths resolve from here; an SSH backend resolves its own absolute paths.
     const folder = (path) => path === undefined || remote ? path : resolvePath(currentDirectory(), path);
     if (holder) {
+      // Its project, as the Agent's own is compared; a new Agent's preview reads it itself.
+      const project = await wholeProjectId(opts.project, { backend, requestBackend });
+      if (project.error) return failure(project.error);
       return report(await collectConversationAgentResume({ ...asked, ...chosenBackend, retry: opts.agent !== undefined, claimed,
         agent: withSelector(loadRegistry(), { agentId: holder }),
         recorded: !holders || holders.recorded.includes(holder),
         runningElsewhere: (holders?.running ?? []).filter(({ agentIds }) => !agentIds.includes(holder)),
-        asked: { name: opts.name, projectId: opts.project, projectPath: folder(opts.path), worktreePath: folder(opts.worktree), remote },
+        asked: { name: opts.name, projectId: project.projectId, projectPath: folder(opts.path), worktreePath: folder(opts.worktree), remote },
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native, wait }));
     }
     if (opts.project === undefined && opts.path === undefined && opts.worktree === undefined && remote) {
       return failure({ code: "runs_request_invalid",
-        message: "Select the project on this SSH backend with --project ID, an absolute --path or an absolute --worktree." });
+        message: "Select the project on this SSH backend with --project and its name or ID, an absolute --path or an absolute --worktree." });
     }
     const worktreePath = folder(opts.worktree);
     const projectPath = opts.project !== undefined ? undefined : worktreePath ?? folder(opts.path ?? ".");

@@ -5,6 +5,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { shortId } from "./short-id.mjs";
 import { CODEX_LOGIN_UNAVAILABLE } from "./spawn-credential-refusal.mjs";
 import { isScheduleChatRuntime, isScheduleRuntime, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
 
@@ -515,7 +516,7 @@ export function formatScheduleCommand(report) {
         item.deletedAtMs === undefined ? (item.enabled ? "enabled" : "disabled") : "deleted",
         item.expression,
         item.timezone,
-        item.runTemplate.projectId,
+        shortId(item.runTemplate.projectId),
         item.runTemplate.providerId,
         item.runTemplate.worktree?.kind === "project_root" ? "project-root (no worktree)" : "isolated worktree",
         item.name,
