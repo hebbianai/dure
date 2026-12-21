@@ -421,13 +421,14 @@ enum Choice<'a> {
 
 /// What a click on `menu_id` asks for; `None` for another menu's item.
 fn chosen(menu_id: &str) -> Option<Choice<'_>> {
-    if let Some(id) = menu_id.strip_prefix(QUIET_ITEM_ID_PREFIX) {
-        return Some(Choice::Item { id, reveal: false });
-    }
-    match menu_id.strip_prefix(ITEM_ID_PREFIX)? {
-        QUIT_ID => Some(Choice::Quit),
-        id => Some(Choice::Item { id, reveal: true }),
-    }
+    let (id, reveal) = match menu_id.strip_prefix(QUIET_ITEM_ID_PREFIX) {
+        Some(id) => (id, false),
+        None => (menu_id.strip_prefix(ITEM_ID_PREFIX)?, true),
+    };
+    Some(match id {
+        QUIT_ID => Choice::Quit,
+        id => Choice::Item { id, reveal },
+    })
 }
 
 fn menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {

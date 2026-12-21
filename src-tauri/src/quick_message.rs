@@ -642,8 +642,18 @@ mod tests {
     fn every_full_window_reads_what_the_last_setting_came_to() {
         let app = app();
         let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
-        create_window(&main, "win-9-9").unwrap();
-        let second = app.get_webview_window("win-9-9").unwrap();
+        // A second full window, opened as a Desktop tab torn out opens one.
+        invoke(
+            &main,
+            "open_desktop_window",
+            json!({ "desktopId": "desk-a", "title": "Dure" }),
+        )
+        .unwrap();
+        let second = app
+            .webview_windows()
+            .into_iter()
+            .find_map(|(label, window)| (label != MAIN_WINDOW_LABEL).then_some(window))
+            .unwrap();
         // Before any asking.
         assert_eq!(
             answer(&second, "quick_message_shortcut_state", json!({})),
@@ -832,6 +842,7 @@ mod tests {
     fn app() -> MockApp {
         test_support::app(configure(tauri::test::mock_builder().invoke_handler(
             tauri::generate_handler![
+                crate::full_window::open_desktop_window,
                 quick_message_shortcut_set,
                 quick_message_shortcut_state,
                 quick_message_show,
