@@ -28,6 +28,13 @@ fn after_all(prefix: &str) -> String {
     String::from_utf8(bytes).unwrap_or_default()
 }
 
+const COUNT_QUEUED_INPUTS: &str = "SELECT COUNT(*) FROM agent_queued_turns \
+    INDEXED BY agent_queued_turns_client_message_id \
+    WHERE client_message_id >= ?1 AND client_message_id < ?2 \
+      AND (substr(client_message_id, -length(?3)) = ?3 \
+        OR substr(client_message_id, -length(?4)) = ?4) \
+      AND state = 'queued'";
+
 pub(crate) const CREATE_INTRODUCTIONS: &str = r#"
 CREATE TABLE IF NOT EXISTS client_link_introductions (
     profile_id TEXT NOT NULL,
@@ -466,8 +473,8 @@ impl SqliteDomainStore {
     /// `since_ms` and not yet acknowledged whose interaction IDs match
     /// `interactions` (a `LIKE` pattern), and queued conversation input not
     /// yet started whose IDs start with `input_prefix` and end with
-    /// `input_suffix`. Messages older than that, such as ones left in a
-    /// Session that ended, no longer hold the next back.
+    /// `input_suffix` or its refused-steer fallback. Messages older than that,
+    /// such as ones left in a Session that ended, no longer hold the next back.
     pub async fn client_link_waiting(
         &self,
         interactions: &str,
@@ -491,18 +498,14 @@ impl SqliteDomainStore {
         .fetch_one(&self.pool)
         .await
         .map_err(|error| map_sqlx("count_client_link_unread", error))?;
-        let queued = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM agent_queued_turns \
-             INDEXED BY agent_queued_turns_client_message_id \
-             WHERE client_message_id >= ?1 AND client_message_id < ?2 \
-               AND substr(client_message_id, -length(?3)) = ?3 AND state = 'queued'",
-        )
-        .bind(input_prefix)
-        .bind(after_all(input_prefix))
-        .bind(input_suffix)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("count_client_link_queued", error))?;
+        let queued = sqlx::query_scalar::<_, i64>(COUNT_QUEUED_INPUTS)
+            .bind(input_prefix)
+            .bind(after_all(input_prefix))
+            .bind(input_suffix)
+            .bind(format!("{input_suffix}-queued"))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("count_client_link_queued", error))?;
         let count = |value: i64| u32::try_from(value).unwrap_or(u32::MAX);
         Ok((count(unread), count(queued)))
     }
@@ -577,6 +580,39 @@ mod tests {
             .await
             .unwrap();
         (root, store)
+    }
+
+    #[tokio::test]
+    async fn queue_budget_uses_the_existing_message_id_index() {
+        use sqlx::Row as _;
+
+        let (_root, store) = store().await;
+        let prefix = "client-link-01234567-";
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {COUNT_QUEUED_INPUTS}"
+        )))
+        .bind(prefix)
+        .bind(after_all(prefix))
+        .bind("-89abcdef")
+        .bind("-89abcdef-queued")
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        let details: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
+        let plan = details.join("\n");
+        println!("{plan}");
+        assert_eq!(details.len(), 1, "{plan}");
+        assert!(
+            plan.contains(
+                "SEARCH agent_queued_turns USING INDEX agent_queued_turns_client_message_id"
+            ),
+            "{plan}"
+        );
+        assert!(
+            plan.contains("client_message_id>? AND client_message_id<?"),
+            "{plan}"
+        );
+        assert!(!plan.contains("SCAN "), "{plan}");
     }
 
     fn agent(n: u32) -> AgentIdV1 {
