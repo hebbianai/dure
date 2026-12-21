@@ -304,7 +304,6 @@ async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
 #[tokio::test]
 async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_runs_on() {
     use crate::json_rpc_socket_client::JsonRpcSocketClient;
-    use crate::managed_provider_connection::RequestPatience;
 
     let directory = tempfile::tempdir().unwrap();
     let upstream_path = directory.path().join("upstream.sock");
@@ -313,6 +312,22 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
     let (refused, mut refusal) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
+        // After each write tungstenite moves what it has left to send to the
+        // front of its buffer, and a Unix socket on macOS takes 8 KiB a
+        // write: each message here moved some 256 GiB, past the request's
+        // 30 s on a hosted Mac (#2862). The fixture's Codex writes 4 MiB at a
+        // time instead.
+        let send_buffer: libc::c_int = 4 * 1024 * 1024;
+        let set = unsafe {
+            libc::setsockopt(
+                std::os::fd::AsRawFd::as_raw_fd(&stream),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&send_buffer as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
         let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
             .await
             .unwrap();
@@ -368,30 +383,18 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
     })
     .await
     .unwrap();
-    // The reply comes after two other messages of over 64 MiB, each built,
-    // sent and read by a test build: 5 s alone on Linux, past a request's
-    // usual 30 s on a hosted Mac running the crate's other tests (#2862).
-    let (client, mut incoming) = JsonRpcSocketClient::connect(
-        &endpoint,
-        RequestPatience::until(Instant::now() + Duration::from_secs(120)),
-    )
-    .await
-    .unwrap();
+    let (client, mut incoming) = JsonRpcSocketClient::connect(&endpoint, Default::default())
+        .await
+        .unwrap();
     client.request("initialize", json!({})).await.unwrap();
     client.notify("initialized", json!({})).await.unwrap();
 
-    let asked = Instant::now();
     let error = client
         .request("fixture/large", json!({}))
         .await
         .unwrap_err();
 
-    assert_eq!(
-        error.code,
-        "request_failed_-32603",
-        "{error:?} after {:?}",
-        asked.elapsed()
-    );
+    assert_eq!(error.code, "request_failed_-32603", "{error:?}");
     assert_eq!(error.detail, TOO_LARGE);
     let answered = tokio::time::timeout(Duration::from_secs(10), refusal.recv())
         .await
