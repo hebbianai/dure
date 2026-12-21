@@ -167,7 +167,9 @@ fn rule_of(always: &AgentApprovalDialogAlways, options: &[Row]) -> Option<String
 /// the gutter the program draws beside it. Without a gutter it may start
 /// another, so where the text ends is unclear, as it is after a full row,
 /// where the program may have broken a word, or one that reaches the end of
-/// the screen, which may be cut. A reason that is unclear is none.
+/// the screen, which may be cut, and at a row that starts elsewhere than the
+/// text. A blank row, or a gutter that starts or stops, ends the text. A
+/// reason that is unclear is none.
 fn reason_of(notes: &[Row]) -> Option<String> {
     let notes = &notes[notes.iter().position(|row| !row.is_blank())?..];
     let gutter = notes[0].has_gutter(INDENT);
@@ -175,27 +177,29 @@ fn reason_of(notes: &[Row]) -> Option<String> {
     let width = notes[0].columns().saturating_sub(start + MARGIN);
     let mut rows: Vec<&[RowCell]> = Vec::new();
     for row in notes {
-        let cells = row
-            .block(gutter, INDENT)
-            .filter(|_| row.has_gutter(INDENT) == gutter);
-        let word = cells.map_or(0, |cells| {
-            cells
-                .iter()
-                .take_while(|cell| **cell != RowCell::Blank)
-                .count()
-        });
+        if row.is_blank() || row.has_gutter(INDENT) != gutter {
+            break;
+        }
+        let cells = row.block(gutter, INDENT)?;
+        let word = cells
+            .iter()
+            .take_while(|cell| **cell != RowCell::Blank)
+            .count();
+        if word == 0 {
+            return None;
+        }
         if let Some(last) = rows.last() {
-            if word == 0 || word < width.saturating_sub(last.len()) {
+            if word < width.saturating_sub(last.len()) {
                 break;
             }
             if !gutter {
                 return None;
             }
         }
-        if word == 0 || row.end + MARGIN >= row.columns() {
+        if row.end + MARGIN >= row.columns() {
             return None;
         }
-        rows.push(cells?);
+        rows.push(cells);
     }
     Some(
         rows.iter()

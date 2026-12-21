@@ -416,9 +416,18 @@ function RequestCard({
 	alwaysRule,
 	stack,
 }: AgentPendingRequestCardProps) {
+	const permission = useMemo(
+		() => parsePendingPermissionPresentation(pending.request.payload),
+		[pending.request.payload],
+	);
+	// The reason stands above the answers: when it changes, they move.
 	const { held, answers, pressHandlers, pressBeganHeld } = useHeldAnswers(
 		stack,
-		[permissionDecisions, alwaysRule ?? null],
+		[
+			permissionDecisions,
+			alwaysRule ?? null,
+			permission?.decisionReason ?? null,
+		],
 	);
 	const onPress = (click?: { readonly detail: number }) =>
 		answers(click) && !busy;
@@ -427,10 +436,6 @@ function RequestCard({
 	};
 	const headingId = useId();
 	const [detailsExpanded, setDetailsExpanded] = useState(false);
-	const permission = useMemo(
-		() => parsePendingPermissionPresentation(pending.request.payload),
-		[pending.request.payload],
-	);
 	const questions = useMemo(
 		() =>
 			pending.request.kind === "question"

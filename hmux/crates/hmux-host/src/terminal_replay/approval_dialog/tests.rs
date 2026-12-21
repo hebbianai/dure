@@ -247,6 +247,12 @@ fn the_first_text_under_the_request_says_why_it_asks() {
         (&[" Dangerous rm operation on '*': it canno"], None),
         (&[danger, " │ can't tell what that removes, or mor"], None),
         (&[danger, " │ can't tell what that removes, or more"], None),
+        // A row that starts elsewhere than the text may go on it, or not.
+        (
+            &[" ⚠ Claude Code will block this request", "   in 1:58"],
+            None,
+        ),
+        (&[danger, " │   can't tell"], None),
     ] {
         assert_eq!(reason(notes).as_deref(), said, "{notes:?}");
     }
