@@ -674,6 +674,14 @@ impl TeamError {
         Self::code(NOT_ALLOWED)
     }
 
+    /// What the host would refuse, by the core's own rule, before it is sent.
+    pub(crate) fn refused(refusal: &Refusal) -> Self {
+        Self {
+            refusal: Some(shown(refusal)),
+            ..Self::code(REFUSED)
+        }
+    }
+
     /// The hub refused, with the core's refusal it answered (shown as any
     /// refusal is), when it reads as one.
     pub(crate) fn refused_by_hub(refusal: &Value) -> Self {

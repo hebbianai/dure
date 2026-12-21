@@ -5,7 +5,8 @@
  * (`agentSeatKey` on the computer), so opening it is a tap on that row: the
  * same row, through the same open path, as the list or a Needs you card.
  * Two computers can list an agent under the same key, so the row is the one
- * from the computer the alert came from.
+ * from the computer the alert came from. What a tap does with what is found
+ * here is `alertTaps.ts`.
  */
 
 import type {
@@ -15,6 +16,7 @@ import type {
 import { agentKey, heldAgentKey, type ListingInput, type UnifiedRow, sourceOpenable } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
+import type { Unsent } from "./personalKept";
 
 /** Rust `PushActivation`: the agent a tapped alert names. */
 export interface PushActivation {
@@ -34,6 +36,12 @@ export interface PushActivation {
 		readonly terminalEpoch: string;
 		/** What the alert said (`saidTheWhole`). */
 		readonly shown: string;
+	};
+	/** The conversation a message's alert is about, which the tap opens. */
+	readonly talk?: {
+		readonly conversation: string;
+		/** The answer typed on the alert that did not get there. */
+		readonly unsent?: Unsent;
 	};
 }
 
@@ -55,6 +63,8 @@ export interface AlertActions {
 	readonly placeholder: string;
 	/** What the phone says when a reply from an alert did not land. */
 	readonly replyFailed: string;
+	/** The same for an answer to an agent's message. */
+	readonly answerFailed: string;
 	/** The line naming the server a relayed notice came from, `{server}`
 	 * where its name goes: the extension puts it in. */
 	readonly via: string;
@@ -76,6 +86,7 @@ export function alertActions(settings: {
 		send: t("chat.composer.send"),
 		placeholder: t("chat.composer.placeholder"),
 		replyFailed: t("notifications.push.reply.failed"),
+		answerFailed: t("notifications.push.message.failed"),
 		via: t("notifications.push.messageVia"),
 	};
 }

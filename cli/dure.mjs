@@ -24,6 +24,7 @@ import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { RUN_HEADLESS_HELP } from "./lib/run-headless-help.mjs";
+import { RUN_PROMPT_HELP } from "./lib/run-prompt.mjs";
 import { hasLaunchSelection, invalidLaunchSelection, RUN_LAUNCH_SELECTION_HELP } from "./lib/run-launch-selection.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
@@ -1889,14 +1890,7 @@ Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or reques
 before a receipt confirmed a Run (retry with the same --idempotency-key, which resumes
 that one plan); 3 the Run succeeded but its pane did not open. On 3 the agent keeps
 working headlessly: do not start it again; reopen a pane with dure runs open AGENT_ID --space ID|NAME.
---lead starts a lead Run: the prompt is the goal, and the CLI prepends the bundled lead
-brief, which sends the agent to dure skills get dure-lead — split the goal into tracked
-issues, start one worker Run per item in its own worktree, watch them, merge what passes
-and report. Only the prompt changes; no other state is created. spawn rejects --lead.
---merge-policy sets how worker pull requests merge: auto (default) lets each worker merge
-its own green pull request; review holds every one for a person's approval (a GitHub
-approval, or the lead:approved label on the pull request) before the lead merges it, and
-puts that rule in every worker brief from the first dispatch. It requires --lead.
+${RUN_PROMPT_HELP}
 Run from inside an agent's terminal pane on the local backend, the new Run records that
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's
 tool shell, it records that agent's ID (summary.parentAgent). --no-parent records none.
@@ -3565,8 +3559,8 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Send exact UTF-8 text; JSON describes delivery, not task completion
                                       --idempotency-key applies to the running app broker path
                                       Uncertain app-independent delivery is not retried automatically
-  dure notify <message...> [--json] Send the person a message: desktop notification and phone
-                                      Rate limited; exit 1 unless shown or queued for a phone
+  dure notify <message...> [--file PATH]... [--json]
+                                      Send the person a message, and an agent's files: alert and phone
   dure enter <name> [--draft-wait SECONDS] [--ignore-draft]
                                       Send Enter to submit the current prompt; waits like dure send
                                       while the user has a draft or the agent shows a question or dialog

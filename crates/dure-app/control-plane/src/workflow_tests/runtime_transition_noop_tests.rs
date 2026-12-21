@@ -44,7 +44,7 @@ async fn unchanged_request_replay_cannot_retarget_after_credential_or_profile_ch
             .await
             .unwrap();
         assert!(recorded.is_some());
-        commit_intervening_selection(&state, &source, &binding, credential_change).await;
+        commit_intervening_selection(&state.store, &source, &binding, credential_change).await;
         let current = state
             .store
             .agent_runtime_selection(&source.agent_id)
@@ -112,24 +112,28 @@ async fn unchanged_request_replay_cannot_retarget_after_credential_or_profile_ch
 
 // Publish a valid intervening journal outcome without involving a provider.
 // Real process creation and closed-source replay are covered by the Hmux smoke.
-async fn commit_intervening_selection(
-    state: &ServiceState,
+// Each source revision commits with ids, times and an account of its own, so
+// a test may commit on top of an earlier commit.
+pub(super) async fn commit_intervening_selection(
+    store: &SqliteDomainStore,
     source: &AgentRuntimeSelectionV1,
     binding: &AgentInteractionBindingV1,
     credential_change: bool,
 ) {
+    let revision = source.revision;
+    let at = source.updated_at_ms + 10;
     let execution = if credential_change {
         AgentExecutionProfileV1::CredentialReference {
-            reference_id: "another-account".into(),
-            credential_generation: Some("another-generation".into()),
+            reference_id: format!("another-account-{revision}"),
+            credential_generation: Some(format!("another-generation-{revision}")),
         }
     } else {
         AgentExecutionProfileV1::ProviderDefault
     };
     let intent = AgentRuntimeTransitionIntentV1 {
         schema_version: 1,
-        operation_id: OperationIdV1::new("intervening-selection").unwrap(),
-        idempotency_key: "intervening-selection-key".into(),
+        operation_id: OperationIdV1::new(format!("intervening-selection-{revision}")).unwrap(),
+        idempotency_key: format!("intervening-selection-key-{revision}"),
         source: source.clone(),
         source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
             binding: binding.clone(),
@@ -147,15 +151,11 @@ async fn commit_intervening_selection(
         target_execution_profile: execution.clone(),
         target_launch_selection: None,
         workspace_move: None,
-        requested_at_ms: 20,
+        requested_at_ms: at,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
     };
-    state
-        .store
-        .admit_agent_runtime_transition(&intent)
-        .await
-        .unwrap();
+    store.admit_agent_runtime_transition(&intent).await.unwrap();
     let advance = |revision, action, time| AgentRuntimeTransitionAdvanceRequestV1 {
         schema_version: 1,
         operation_id: intent.operation_id.clone(),
@@ -163,18 +163,16 @@ async fn commit_intervening_selection(
         advance: action,
         advanced_at_ms: time,
     };
-    state
-        .store
+    store
         .advance_agent_runtime_transition(&advance(
             1,
             AgentRuntimeTransitionAdvanceV1::SourceStopped,
-            21,
+            at + 1,
         ))
         .await
         .unwrap();
     let authority = if credential_change {
-        let replacement = state
-            .store
+        let replacement = store
             .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
                 schema_version: 1,
                 interaction_session_id: binding.interaction_session_id.clone(),
@@ -182,12 +180,12 @@ async fn commit_intervening_selection(
                 source: binding.runtime.clone(),
                 source_execution_profile: binding.execution_profile.clone(),
                 target: AgentProviderRuntimeFenceV1 {
-                    runtime_generation: "intervening-runtime".into(),
-                    provider_epoch: "intervening-epoch".into(),
+                    runtime_generation: format!("intervening-runtime-{revision}"),
+                    provider_epoch: format!("intervening-epoch-{revision}"),
                 },
                 target_execution_profile: execution,
                 provider_conversation_ref: binding.provider_conversation_ref.clone(),
-                replaced_at_ms: 30,
+                replaced_at_ms: at + 10,
             })
             .await
             .unwrap();
@@ -195,8 +193,7 @@ async fn commit_intervening_selection(
             binding: replacement,
         }
     } else {
-        let mut authority = state
-            .store
+        let mut authority = store
             .agent_checkpoint_binding_authority(&source.agent_id)
             .await
             .unwrap()
@@ -205,19 +202,17 @@ async fn commit_intervening_selection(
         authority.binding.binding_generation += 1;
         authority.binding.session_id =
             dure_app::agent_runtime_native_launch_identity_v1(&intent.operation_id).session_id;
-        authority.binding.bound_at_ms = 30;
+        authority.binding.bound_at_ms = at + 10;
         authority.host_instance_id = "intervening-host".into();
         authority.terminal_epoch = "intervening-terminal".into();
-        authority.updated_at_ms = 30;
-        state
-            .store
+        authority.updated_at_ms = at + 10;
+        store
             .upsert_agent_checkpoint_binding_authority(&authority)
             .await
             .unwrap();
         AgentRuntimeBindingAuthorityV1::NativeCli { authority }
     };
-    state
-        .store
+    store
         .advance_agent_runtime_transition(&advance(
             2,
             AgentRuntimeTransitionAdvanceV1::TargetStarted {
@@ -228,16 +223,15 @@ async fn commit_intervening_selection(
                 }),
                 authority: Box::new(authority),
             },
-            30,
+            at + 10,
         ))
         .await
         .unwrap();
-    state
-        .store
+    store
         .advance_agent_runtime_transition(&advance(
             3,
             AgentRuntimeTransitionAdvanceV1::Committed,
-            31,
+            at + 11,
         ))
         .await
         .unwrap();

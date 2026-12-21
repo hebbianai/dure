@@ -8,7 +8,8 @@ const whole = (id) => id;
  * IDs for --json; text leads with `name` and prints commands that take
  * `selector`, which selects the same Agent again: its name in the app's Agent
  * list, or what the person typed when the list does not hold it, because an
- * earlier Run's name may belong to another Agent now. An Agent known only by
+ * earlier Run's name may belong to another Agent now. A name somebody gave
+ * the Agent on its backend (`givenName`) comes first. An Agent known only by
  * the ID of its Run record is named by its short ID (short-id.mjs), which
  * selects it too.
  */
@@ -18,7 +19,7 @@ export function runReference(report) {
   const show = report.run ? shortId : whole;
   return {
     agentId: owner.agentId,
-    name: nameOrShortId(owner.selector ?? owner.name ?? report.selector, owner.agentId, show),
+    name: owner.givenName ?? nameOrShortId(owner.selector ?? owner.name ?? report.selector, owner.agentId, show),
     selector: nameOrShortId(owner.selector ?? report.selector, owner.agentId, show),
     backendId: report.backendProfileId,
     show,
@@ -28,6 +29,9 @@ export function runReference(report) {
 /** A `dure runs` command for this Agent, on the backend the person chose. */
 export const runCommandLine = ({ selector, backendId }, action, ...options) =>
   dureCommandLine(["runs", action, selector, ...options, ...(backendId ? ["--backend", backendId] : [])]);
+
+/** A backend's text as a sentence, for words that follow it. */
+export const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 /** An error for text. Messages are composed with the exact Agent ID. */
 export const namedMessage = (message, { agentId, selector }) =>

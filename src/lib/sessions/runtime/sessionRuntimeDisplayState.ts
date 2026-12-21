@@ -22,7 +22,11 @@ export function sessionRuntimeDisplayState(
 	runtime:
 		| Pick<
 				HmuxAgentRuntimeState,
-				"lifecycle" | "activity" | "attention" | "startupGate"
+				| "lifecycle"
+				| "activity"
+				| "attention"
+				| "startupGate"
+				| "backgroundWork"
 		  >
 		| undefined,
 ): SessionRuntimeDisplayState | undefined {

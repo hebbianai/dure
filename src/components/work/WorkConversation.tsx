@@ -6,6 +6,7 @@ import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscrip
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
+import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
@@ -70,20 +71,22 @@ export function WorkConversation({
 			data-slot="work-conversation"
 			className="relative flex min-h-0 flex-1 flex-col"
 		>
-			{target?.kind === "chat" ? (
-				<WorkChatConversation
-					agent={agent}
-					profile={target.profile}
-					launchPaneId={launchPaneId}
-				/>
-			) : (
-				<WorkNativeConversation
-					agent={agent}
-					paneId={paneId}
-					launchPaneId={launchPaneId}
-					onOpenLargeWindow={onOpenLargeWindow}
-				/>
-			)}
+			<ChatFileLinks agent={agent}>
+				{target?.kind === "chat" ? (
+					<WorkChatConversation
+						agent={agent}
+						profile={target.profile}
+						launchPaneId={launchPaneId}
+					/>
+				) : (
+					<WorkNativeConversation
+						agent={agent}
+						paneId={paneId}
+						launchPaneId={launchPaneId}
+						onOpenLargeWindow={onOpenLargeWindow}
+					/>
+				)}
+			</ChatFileLinks>
 		</section>
 	);
 }
@@ -234,22 +237,58 @@ function WorkNativeTranscript({
 		terminalEpoch: record.terminalEpoch,
 		turnCompletedCount: live?.runtime.turnCompletedCount,
 		working: live?.working ?? false,
+		busy: live?.runtime.activity === "working",
 		// Only a running session has a sent prompt still to show.
 		pending: live ? livePending : undefined,
 	});
 	const { fontSize, lineHeight } = useChatContentTypography();
+	// Under the transcript: a live session takes a prompt, also when its
+	// record can't be read. The terminal lives in the large window: what the
+	// composer cannot answer continues there.
+	const prompt = live ? (
+		<>
+			<WorkContinuedNote agent={agent} />
+			{held ?? (
+				<NativeAgentChatComposer
+					agent={agent}
+					runtime={live.runtime}
+					state={state}
+					chat={chat}
+					paneId={paneId}
+					launchSelection={launchSelection}
+					onOpenLaunchPane={() => revealAgent(agent.id)}
+					onContinueInTerminal={onOpenLargeWindow}
+				/>
+			)}
+		</>
+	) : (
+		<WorkEndedSession agent={agent} paneId={paneId} />
+	);
 	if (page === undefined && !readFailure) {
 		return <PanelStatus role="status">{t("common.loading")}</PanelStatus>;
 	}
-	if (!page) {
+	if (!page && !live) {
 		// A provider may delete an ended session's history: there is then no
 		// record to show, which is not a failure to report.
-		return !live && readFailure === "missing" ? (
+		return readFailure === "missing" ? (
 			<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
 		) : (
 			<PanelStatus role="alert">
 				{t("agents.nativeChat.transcriptUnavailable")}
 			</PanelStatus>
+		);
+	}
+	if (!page) {
+		return (
+			<div
+				className="@container/chat flex min-h-0 flex-1 flex-col"
+				style={{ fontSize, lineHeight }}
+			>
+				<PanelStatus role="alert" className="h-auto min-h-0 flex-1">
+					{t("agents.nativeChat.transcriptUnavailable")}
+				</PanelStatus>
+				{prompt}
+			</div>
 		);
 	}
 	return (
@@ -274,25 +313,7 @@ function WorkNativeTranscript({
 					</span>
 				</ChatAlert>
 			)}
-			{live && <WorkContinuedNote agent={agent} />}
-			{/* The terminal lives in the large window: what the composer cannot
-			    answer continues there. */}
-			{live && held ? (
-				held
-			) : live ? (
-				<NativeAgentChatComposer
-					agent={agent}
-					runtime={live.runtime}
-					state={state}
-					chat={chat}
-					paneId={paneId}
-					launchSelection={launchSelection}
-					onOpenLaunchPane={() => revealAgent(agent.id)}
-					onContinueInTerminal={onOpenLargeWindow}
-				/>
-			) : (
-				<WorkEndedSession agent={agent} paneId={paneId} />
-			)}
+			{prompt}
 		</div>
 	);
 }

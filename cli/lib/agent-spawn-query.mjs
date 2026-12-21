@@ -2,13 +2,14 @@ import { isProviderModelSelection, isProviderEffortSelection } from "./contracts
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
 import { accountRefusal } from "./spawn-credential-refusal.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { runPromptRefusal } from "./run-prompt.mjs";
 import { spawnParentRequestFields, validRecordedSpawnParents, validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 import {
@@ -20,7 +21,7 @@ import {
 
 const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
 const DEFAULT_AGENT_SPAWN_DEADLINE_MS = 2_500;
-export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = 185_000;
+export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = BACKEND_WORKFLOW_DEADLINE_MS;
 // Preview and status are reads; apply provisions a worktree and launches a
 // provider, and its default must sit under its own cap (e4174111b raised the
 // default above the single 60s cap, refusing every apply before transport).
@@ -1270,10 +1271,6 @@ function promptDigest(prompt) {
     : null;
 }
 
-function validPromptHint(prompt) {
-  return prompt === undefined || boundedText(prompt, 16 * 1024, { multiline: true, rejectC1: true });
-}
-
 /** The parent fields a Run's request recorded. */
 function spawnParentFieldsOf(request) {
   return {
@@ -1393,25 +1390,26 @@ export async function collectAgentSpawnQuery({
     action === "apply"
       ? MAX_AGENT_SPAWN_APPLY_DEADLINE_MS
       : MAX_AGENT_SPAWN_DEADLINE_MS;
+  const promptRefusal = action === "status" ? undefined : runPromptRefusal(prompt);
   const invalid =
+    promptRefusal !== undefined ||
     !["preview", "apply", "status"].includes(action) ||
     !Number.isSafeInteger(effectiveDeadlineMs) ||
     effectiveDeadlineMs < 1 ||
     effectiveDeadlineMs > maxDeadlineMs ||
-    (action === "preview" &&
-      (!validPreviewRequest(request) || !validPromptHint(prompt))) ||
+    (action === "preview" && !validPreviewRequest(request)) ||
     (action === "apply" &&
       (!isDureDomainIdV1(operationId) ||
         !SHA256.test(planToken ?? "") ||
         !Number.isSafeInteger(expectedLastSequence) ||
-        expectedLastSequence < 1 ||
-        !validPromptHint(prompt))) ||
+        expectedLastSequence < 1)) ||
     (action === "status" && ((operationId !== undefined) === (idempotencyKey !== undefined))) ||
     (action === "status" && operationId !== undefined && !isDureDomainIdV1(operationId)) ||
     (action === "status" && idempotencyKey !== undefined && !isDureDomainIdV1(idempotencyKey));
   if (invalid) {
     return errorReport(action, "agent_spawn_request_invalid", Date.now(), 0, {
       deadlineMs: effectiveDeadlineMs,
+      ...promptRefusal,
     });
   }
   const profile = backend?.profile;
