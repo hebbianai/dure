@@ -60,7 +60,7 @@ import { installPaneRemovalCleanup } from "@/lib/workspace/pane/paneRemovalClean
 import { installPaneWindowDropTarget } from "@/lib/workspace/pane/paneWindowTransferRuntime";
 import { handleSidebarDrop } from "@/lib/sidebar/sidebarDropHandler";
 import { installPaneDragBehaviors } from "@/lib/workspace/pane/paneDragBehaviors";
-import { recordPaneFocus } from "@/lib/workspace/pane/paneFocusHistory";
+import { recordPaneFocus } from "@/lib/workspace/window/windowPlaceNavigation";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import { t } from "@/lib/i18n";
 import { DOCKVIEW_DROP_TUNING } from "@/lib/workspace/dock/dockviewDropTuning";
