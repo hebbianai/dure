@@ -1800,14 +1800,16 @@ fn require_absent_source_process(
 fn require_absent_source_process_session(
     provider_process: &ProcessDescriptor,
 ) -> std::result::Result<(), ManagedRehostError> {
-    match crate::process_session::observe_process_session_presence(provider_process.process_id) {
-        Ok(crate::process_session::ProcessSessionPresence::Absent) => Ok(()),
-        Ok(crate::process_session::ProcessSessionPresence::Live) => {
-            Err(ManagedRehostError::refused(
-                "hmux_managed_rehost_source_changed",
-                "source provider session still has a live member",
-            ))
-        }
+    match hmux_client::provider_process_session_census(provider_process) {
+        Ok(hmux_client::ProviderSessionCensus::Empty) => Ok(()),
+        Ok(hmux_client::ProviderSessionCensus::ProviderLive) => Err(ManagedRehostError::refused(
+            "hmux_managed_rehost_source_changed",
+            "source provider generation is still live",
+        )),
+        Ok(hmux_client::ProviderSessionCensus::MemberLive(_)) => Err(ManagedRehostError::refused(
+            "hmux_managed_rehost_source_changed",
+            "source provider session still has a live member",
+        )),
         Err(error) => Err(ManagedRehostError::refused(
             "hmux_managed_rehost_unavailable",
             format!("source provider session absence is unproven: {error}"),
@@ -2219,25 +2221,25 @@ mod tests {
             0
         );
         let probed = probe_local_process_generation(&exact).unwrap();
-        let before = crate::process_session::observe_process_session_presence(leader.id());
+        let before = hmux_client::provider_process_session_census(&exact);
 
         let termination = terminate_exact_source_session("provider", &exact);
-        let after = crate::process_session::observe_process_session_presence(leader.id());
+        let after = hmux_client::provider_process_session_census(&exact);
         // SAFETY: cleanup only. Without job control the member stays in the
         // leader's process group, whose id this unreaped leader still pins.
         unsafe { libc::kill(-leader_group, libc::SIGKILL) };
         leader.wait().unwrap();
 
         assert_eq!(probed, LocalProcessGenerationStatus::Absent);
-        assert_eq!(
-            before.unwrap(),
-            crate::process_session::ProcessSessionPresence::Live
+        assert!(
+            matches!(
+                before.unwrap(),
+                hmux_client::ProviderSessionCensus::MemberLive(_)
+            ),
+            "surviving session member must be observed before termination"
         );
         assert!(termination.is_ok(), "{termination:?}");
-        assert_eq!(
-            after.unwrap(),
-            crate::process_session::ProcessSessionPresence::Absent
-        );
+        assert_eq!(after.unwrap(), hmux_client::ProviderSessionCensus::Empty);
     }
 
     #[test]
