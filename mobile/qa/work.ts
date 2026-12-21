@@ -5,18 +5,21 @@
  *   as the app opens on the last conversation;
  * - `first`: the list alone, as on a phone with no conversation yet;
  * - `search`: Search open, with `&search=<words>` typed and
- *   `&scope=waiting|working|pinned` taken.
+ *   `&scope=waiting|working|pinned` taken;
+ * - `servers`: the list at what agents on two servers the laptop reaches
+ *   said (#2824), one of them with a long name.
  * The page lays the list out as `app.ts` does, in the same workspace.
  */
 import "../src/styles.css";
 import "./device.css";
-import { recentKey } from "@/lib/team/recentConversations";
+import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import { renderAgentChatScreen } from "../src/agentChatView";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
 import { element } from "../src/dom";
 import { t } from "../src/i18n";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
+import { placeId } from "../src/personalPlaces";
 import { drawerParts } from "../src/workDrawer";
 import { applyQaLanguage } from "./language";
 import { OPEN_TALK, workFixture } from "./workFixture";
@@ -29,8 +32,27 @@ const scene = query.get("scene") ?? "list";
 const now = Date.now();
 const MINUTE = 60_000;
 const scope = query.get("scope");
+/** What an agent on a server said, as the laptop reaches it. */
+function onServer(box: string, label: string, agent: string, minutes: number, words: string): RecentSource {
+	const row = {
+		conversation: `cnv-${agent}`,
+		kind: "dm" as const,
+		with: [{ principal: `prn-${agent}`, kind: "agent" as const, agentId: agent, name: agent }],
+		newest: { seq: 4, atMs: now - minutes * MINUTE, author: `prn-${agent}`, text: words, files: 0 },
+		unread: 0,
+		asking: 0,
+		lastReadSeq: 4,
+	};
+	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
+}
+const fixture = workFixture(ko, now);
+const servers = [
+	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
+	onServer("gpu", "gpu-runner-eu-west-1.corp.example", "index-rebuild", 5, ko ? "검색 인덱스를 다시 만들었어요." : "Rebuilt the search index."),
+];
 let model: CensusModel = {
-	...workFixture(ko, now),
+	...fixture,
+	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
 	...(scene === "first" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
 	...(scene === "search"
 		? {
@@ -132,3 +154,5 @@ function draw(): void {
 	root.replaceChildren(view);
 }
 draw();
+// The servers' rows sort below the pinned and the waiting: the shot starts at them.
+if (scene === "servers") root.querySelector(".work-row__where")?.closest(".work-row")?.scrollIntoView({ block: "center" });
