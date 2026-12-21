@@ -22,6 +22,7 @@ import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
 import { draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { messageControls, NO_MESSAGE_CONTROLS } from "@/lib/team/grantedControls";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { messageQuote } from "@/lib/team/messageQuote";
 import { principalNames, teamPrincipalLine } from "@/lib/team/principalLine";
 import type { ConversationKey, TeamMessage, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
@@ -115,6 +116,9 @@ export function TeamMessageRow({
 	const author = directory.get(message.author);
 	// Given where the conversation is one agent's, and its files can be read.
 	const fileLinks = useChatFileLinks();
+	// The message this one answers in words, which its quote names.
+	const answered =
+		message.deletedAtMs === undefined && message.answers?.value === undefined ? message.answers?.seq : undefined;
 	const { organization, listed } = useChannelsSelection();
 	const here = listed.find((each) => each.key === conversation);
 	const place = here?.conversation;
@@ -273,11 +277,12 @@ export function TeamMessageRow({
 			)}
 			<div className="col-start-2 flex min-w-0 flex-col gap-1.5">
 				{/* A reply in words. What was chosen on a question's card shows there. */}
-				{!deleted && message.answers && message.answers.value === undefined && (
+				{answered !== undefined && (
 					<TeamMessageQuote
-						quote={messageQuote(snapshot.messages.get(conversation), message.answers.seq)}
-						// As wide as the words it stands above.
-						className="max-w-[75ch]"
+						quote={messageQuote(snapshot.messages.get(conversation), answered)}
+						onGo={() => useChannelsView.getState().goToMessage(conversation, answered)}
+						// As wide as its own words, and no wider than those it stands above.
+						className="w-fit max-w-[min(75ch,100%)]"
 					/>
 				)}
 				{deleted ? (
