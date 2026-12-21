@@ -3,7 +3,7 @@ import { t, tAround } from "@/lib/i18n";
 /** A server's name as Update agents writes it: whole, moved to the next line
  * rather than broken at its hyphens or dots, and broken only where the name
  * alone is wider than its line. */
-export function ServerName({ name }: { name: string }) {
+function ServerName({ name }: { name: string }) {
 	return (
 		<span className="inline-block max-w-full [overflow-wrap:anywhere]">
 			{name}

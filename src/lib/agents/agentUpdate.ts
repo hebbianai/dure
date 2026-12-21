@@ -230,7 +230,7 @@ export function olderAgent(
 /** What a backend declares when Update agents can read which Dure its
  * agents' Hosts run, asking for their sessions first, and restart them on
  * its own release. */
-export const AGENT_UPDATE_CAPABILITIES: readonly string[] = [
+const AGENT_UPDATE_CAPABILITIES: readonly string[] = [
 	"sessions.list",
 	"sessions.list.bounded_catalog_v1",
 	"agent_runtime.hibernate.wake_after_stop.v1",
