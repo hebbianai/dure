@@ -57,7 +57,7 @@ impl Foreign<'_> {
             sent_at_ms,
             signed: _,
         } = message;
-        *ask = ask.take().and_then(|ask| self.question(author, ask));
+        *ask = ask.take().and_then(|ask| self.question(ask));
         if let Some(answers) = answers {
             self.answers(author, answers);
         }
@@ -138,36 +138,33 @@ impl Foreign<'_> {
         }
     }
 
-    /// `ask` as a card may show it: one this computer's host would let its
-    /// own agents ask, its words held as a message's are (#2825). None where
-    /// the message's words must do: a secret is never asked here for another
-    /// host, whose backend alone could take it. No decision kept here holds
-    /// for another host's project: that host owns what its project allows.
-    fn question(&self, author: &PrincipalId, mut ask: Ask) -> Option<Ask> {
-        let question = &mut ask.question;
-        question.project = None;
-        match &mut question.response {
-            None => {}
-            Some(AskResponse::Select { options, .. }) => {
-                for option in options {
-                    option.label = self.words(author, &option.label);
-                    option.description_markdown = option
-                        .description_markdown
-                        .take()
-                        .map(|explanation| self.words(author, &explanation));
-                }
-            }
-            Some(AskResponse::Fields { fields }) => {
-                for field in fields {
-                    field.label = self.words(author, &field.label);
-                    field.value = field.value.take().map(|value| self.words(author, &value));
-                }
-            }
-            Some(AskResponse::Secret { .. } | AskResponse::Unknown) => return None,
-        }
+    /// `ask` as a card may show it, taken as this computer's host takes its
+    /// own agents' questions (#2825): measured as it came, and again once
+    /// what looks like a secret is out, which can make a line longer. None
+    /// where the message's words must do: a question that host would refuse,
+    /// and a secret, which no client here asks for another host's backend.
+    /// No decision kept here holds for another host's project: that host
+    /// owns what its projects allow.
+    fn question(&self, ask: Ask) -> Option<Ask> {
+        ask.question.check().ok()?;
+        let Ask {
+            question,
+            state,
+            settled_by,
+            settled_at_ms,
+        } = ask;
+        let mut question = question.redacted();
         question.check().ok()?;
-        ask.settled_at_ms = ask.settled_at_ms.map(|at_ms| self.past(at_ms));
-        Some(ask)
+        if matches!(question.response, Some(AskResponse::Secret { .. })) {
+            return None;
+        }
+        question.project = None;
+        Some(Ask {
+            question,
+            state,
+            settled_by,
+            settled_at_ms: settled_at_ms.map(|at_ms| self.past(at_ms)),
+        })
     }
 
     /// What `answers` answered with, as it may be shown.
@@ -484,12 +481,13 @@ mod tests {
     }
 
     /// A server's question shows as a card when this computer's host would
-    /// let its own agents ask it, its words held as a message's are (#2825).
+    /// let its own agents ask it, with what looks like a secret taken out as
+    /// that host takes it out (#2825).
     #[test]
     fn a_server_s_question_this_host_would_let_its_agents_ask_shows_as_a_card() {
         let explained = format!("Uses {SECRET}");
         let ask = json!({"response": {"kind": "select", "minSelections": 1, "maxSelections": 1,
-            "options": [{"id": "a", "label": "Al\u{202e}pha", "descriptionMarkdown": explained},
+            "options": [{"id": "a", "label": "Alpha", "descriptionMarkdown": explained},
                 {"id": "b", "label": "Beta"}]},
             "permission": true, "state": "answered", "settledBy": 2, "settledAtMs": NOW + 60_000});
         let answers = json!({"seq": 1, "value": {"kind": "fields",
@@ -519,6 +517,24 @@ mod tests {
         assert_eq!(values[0].value, "main");
     }
 
+    /// A value a server's fields suggest is held as its other words are.
+    #[test]
+    fn a_server_s_fields_show_their_suggested_values_without_a_secret() {
+        let ask = json!({"response": {"kind": "fields",
+            "fields": [{"id": "f", "label": "Remote", "value": format!("origin {SECRET}")}]},
+            "state": "open"});
+        let shown = shown(message("Which remote?", json!({ "ask": ask })));
+        let Some(AskResponse::Fields { fields }) = shown.ask.expect("a card").question.response
+        else {
+            panic!("fields");
+        };
+        let value = fields[0].value.as_deref().expect("suggested");
+        assert!(
+            value.starts_with("origin ") && !value.contains(SECRET),
+            "{value}"
+        );
+    }
+
     /// No decision this computer keeps holds for a server's project: that
     /// server's backend owns what its project allows.
     #[test]
@@ -531,13 +547,22 @@ mod tests {
     }
 
     /// One this computer's host would not let its agents ask shows as the
-    /// message's words, as before: a single option, a field that asks for a
-    /// password, a question that says what happens without an answer.
+    /// message's words, as before: a single option, a label with what nobody
+    /// sees in it, one too long as it came though not once a secret is out of
+    /// it, a field that asks for a password, a question that says what happens
+    /// without an answer.
     #[test]
     fn a_server_s_question_this_host_would_refuse_shows_as_words() {
         for ask in [
             json!({"response": {"kind": "select", "minSelections": 1, "maxSelections": 1,
                 "options": [{"id": "a", "label": "Alpha"}]}, "state": "open"}),
+            json!({"response": {"kind": "select", "minSelections": 1, "maxSelections": 1,
+                "options": [{"id": "a", "label": "Al\u{202e}pha"}, {"id": "b", "label": "Beta"}]},
+                "state": "open"}),
+            json!({"response": {"kind": "select", "minSelections": 1, "maxSelections": 1,
+                "options": [{"id": "a", "label": format!("{} {SECRET}", "x".repeat(50))},
+                    {"id": "b", "label": "Beta"}]},
+                "state": "open"}),
             json!({"response": {"kind": "fields",
                 "fields": [{"id": "f", "label": "API key"}]}, "state": "open"}),
             json!({"response": {"kind": "fields", "fields": [{"id": "f", "label": "Branch"}]},

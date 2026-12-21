@@ -325,7 +325,9 @@ export function TeamMessageRow({
 					/>
 				)}
 				{!deleted && <TeamAttachments conversation={conversation} message={message} />}
-				{!deleted && message.ask?.response && <TeamAsk conversation={conversation} message={message} />}
+				{!deleted && (message.ask?.response || message.ask?.permission) && (
+					<TeamAsk conversation={conversation} message={message} />
+				)}
 				{!deleted && (
 					<Reactions
 						message={message}

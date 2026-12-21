@@ -859,9 +859,9 @@ mod tests {
         }
     }
 
-    /// An answer is words and files from the person to one agent: it names
-    /// nobody else, hangs on no thread, is signed by nobody and speaks for no
-    /// agent.
+    /// An answer is words and files from the person to one agent, and what
+    /// they chose or filled in for its question: it names nobody else, hangs
+    /// on no thread, is signed by nobody and speaks for no agent.
     #[test]
     fn an_answer_says_nothing_but_its_words_and_files() {
         let signed = json!({

@@ -319,9 +319,9 @@ const ReadAgain = createContext<() => void>(() => {});
 export function WorkConversationSource({ profile, children }: { profile?: string; children: ReactNode }) {
 	const list = directConversations();
 	// The workspace is known once the list reached that backend.
-	const { rows } = useSyncExternalStore(list.subscribe, list.getState);
+	const { rows, sources } = useSyncExternalStore(list.subscribe, list.getState);
 	const parties = useMemo(() => rows.flatMap((row) => (row.source.profile === profile ? row.with : [])), [rows, profile]);
-	const server = rows.find((row) => row.source.profile === profile)?.source.server;
+	const server = sources.find((each) => each.profile === profile)?.server;
 	const there = profile === undefined ? undefined : list.workspaceOf(profile);
 	const [tries, again] = useReducer((tried: number) => tried + 1, 0);
 	return (

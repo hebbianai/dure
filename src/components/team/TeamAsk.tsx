@@ -1,5 +1,5 @@
 import { Check } from "lucide-react";
-import { Fragment, useId, useState } from "react";
+import { useId, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
@@ -7,6 +7,7 @@ import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { WholeWords } from "@/components/ui/whole-words";
 import { t } from "@/lib/i18n";
 import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
 import { askNoteKey, fieldsAnswer, keptFor, settledAnswer, withinFieldBytes } from "@/lib/team/askCard";
@@ -153,21 +154,14 @@ function Fields({
 	);
 }
 
-/** The line on a permission card from a server's agent: the leave it asks is
- * for that server, named as the person calls it. A line breaks only between
- * the name's words, so no word of it is cut. */
+/** The line under a server agent's question that asks leave: the leave is
+ * for that server, named as the person calls it, its words kept whole. */
 function AsksOn({ server }: { server: string }) {
 	const [before = "", ...after] = t("team.question.permissionOn", { server: "\u0000" }).split("\u0000");
 	return (
 		<p className="m-0 text-muted-foreground">
 			{before}
-			{server.split(" ").map((word, at) => (
-				// A word may repeat, and words never reorder: its place is its key.
-				<Fragment key={at}>
-					{at > 0 && " "}
-					<span className="whitespace-nowrap">{word}</span>
-				</Fragment>
-			))}
+			<WholeWords text={server} />
 			{after.join("")}
 		</p>
 	);
@@ -179,7 +173,8 @@ function AsksOn({ server }: { server: string }) {
  * from the card; a form this build can't draw shows its words and that a
  * newer Dure can answer. An answer is information for the agent, never a
  * permission; one chosen or filled in can be kept for the project (#2846).
- * A server agent's question that asks leave says which server it is for. */
+ * A server agent's question that asks leave says which server it is for,
+ * also one asked in words alone. */
 export function TeamAsk({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { snapshot, actions } = useTeamChannels();
 	const [busy, setBusy] = useState(false);
@@ -189,7 +184,15 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 	const [notice, setNotice] = useState<TeamNotice>();
 	const closed = usePlaceNotice(conversation) === "closed";
 	const ask = message.ask;
-	if (!ask?.response) return null;
+	const { organization } = conversationOf(conversation);
+	const server = ask?.permission ? snapshot.organizations.find((each) => each.id === organization)?.server : undefined;
+	if (!ask?.response) {
+		return server === undefined ? null : (
+			<div data-slot="team-ask" className="flex flex-col gap-1.5 pt-0.5">
+				<AsksOn server={server} />
+			</div>
+		);
+	}
 	const { response } = ask;
 	const settled = settledAnswer(ask, message.seq, snapshot.messages.get(conversation));
 	const note = askNoteKey(ask, settled);
@@ -208,8 +211,6 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 	const value = settled === "words" ? undefined : settled;
 	// Only the person it asked keeps what they answered.
 	const project = message.author === snapshot.viewer ? undefined : keptFor(ask, settled);
-	const { organization } = conversationOf(conversation);
-	const server = ask.permission ? snapshot.organizations.find((each) => each.id === organization)?.server : undefined;
 	return (
 		<div data-slot="team-ask" className="flex flex-col gap-1.5 pt-0.5">
 			{response.kind === "select" && <Choices response={response} settled={value} answering={answering} />}

@@ -371,7 +371,7 @@ describe("talkView", () => {
 		expect(note().hidden).toBe(true);
 	});
 
-	it("shows a server agent's question, leave too, by its words, and the person's words answer no question (#2825)", async () => {
+	it("shows a server agent's question, leave too, by its words, and sends the person's words with no choice of theirs (#2825)", async () => {
 		const ask = {
 			response: { kind: "select", minSelections: 1, maxSelections: 1,
 				options: [{ id: "publish", label: "Publish" }, { id: "wait", label: "Not now" }] },
