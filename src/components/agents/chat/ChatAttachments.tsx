@@ -84,24 +84,28 @@ function AttachmentChip({
 	);
 }
 
-/** A file a message carries, with what can be done with it. */
-interface MessageFile {
+/** A file a message carries, to save, show where it sits and share. */
+export interface MessageFile {
 	fileName: string;
-	/** A short fact beside the name, such as its size. */
+	/** A short fact beside the name, such as its kind and size. */
 	detail?: string;
 	/** Its file on this computer, when it is one. */
 	path?: string;
-	/** Its bytes, as base64. */
+	/** All of its bytes, base64. */
 	read(): Promise<string>;
 	onOpen?: () => void;
 }
 
-/** A message's file as a chip with Save and a "…" menu (#3114): show it
- * where it sits (Finder, Explorer or its folder) for a file that is one here,
- * Share… where the platform has a share sheet. A right-click on the chip
- * opens the same menu, in place of the message's own. */
-export function MessageFileChip({ file }: { file: MessageFile }) {
-	const mac = isMacPlatform();
+interface MessageFileItem {
+	key: string;
+	label: string;
+	run(): void;
+}
+
+/** What can be done with a message's file, Save first: show it where it
+ * sits (Finder, Explorer or its folder) for a file that is one here, Share…
+ * where the platform has a share sheet. */
+function messageFileItems(file: MessageFile): MessageFileItem[] {
 	const { path } = file;
 	const save = () => {
 		file
@@ -109,54 +113,74 @@ export function MessageFileChip({ file }: { file: MessageFile }) {
 			.then((dataB64) => saveMessageFile(file.fileName, dataB64))
 			.catch(() => showErrorToast(t("files.message.saveFailed")));
 	};
-	const items = [
+	return [
 		{ key: "save", label: t("common.save"), run: save },
 		...(path ? [{ key: "reveal", label: revealLabel(), run: () => void revealMessageFile(path) }] : []),
-		...(mac ? [{ key: "share", label: t("common.share"), run: () => void shareMessageFile(file, file.read) }] : []),
+		...(isMacPlatform()
+			? [{ key: "share", label: t("common.share"), run: () => void shareMessageFile(file, file.read) }]
+			: []),
 	];
-	const more = items.slice(1);
+}
+
+/** Save and a "…" menu with the rest, beside a message's file (#3114). */
+export function MessageFileActions({ file }: { file: MessageFile }) {
+	const [save, ...more] = messageFileItems(file);
+	return (
+		<>
+			<IconButton title={save.label} className="size-4" onClick={save.run}>
+				<Download aria-hidden="true" />
+			</IconButton>
+			{more.length > 0 && (
+				<DropdownMenu>
+					<DropdownMenuTrigger asChild>
+						<IconButton title={t("files.message.more")} className="size-4">
+							<Ellipsis aria-hidden="true" />
+						</IconButton>
+					</DropdownMenuTrigger>
+					<DropdownMenuContent align="end">
+						{more.map((item) => (
+							<DropdownMenuItem key={item.key} onSelect={item.run}>
+								{item.label}
+							</DropdownMenuItem>
+						))}
+					</DropdownMenuContent>
+				</DropdownMenu>
+			)}
+		</>
+	);
+}
+
+/** A right-click on a message's file opens its own menu, in place of the
+ * message's. */
+export function MessageFileMenu({ file, children }: { file: MessageFile; children: ReactNode }) {
 	return (
 		<ContextMenu>
-			<ContextMenuTrigger asChild>
-				<span data-slot="message-file" className="inline-flex min-w-0">
-					<AttachmentChip
-						fileName={file.fileName}
-						detail={file.detail}
-						onOpen={file.onOpen}
-						actions={
-							<>
-								<IconButton title={t("common.save")} className="size-4" onClick={save}>
-									<Download aria-hidden="true" />
-								</IconButton>
-								{more.length > 0 && (
-									<DropdownMenu>
-										<DropdownMenuTrigger asChild>
-											<IconButton title={t("files.message.more")} className="size-4">
-												<Ellipsis aria-hidden="true" />
-											</IconButton>
-										</DropdownMenuTrigger>
-										<DropdownMenuContent align="end">
-											{more.map((item) => (
-												<DropdownMenuItem key={item.key} onSelect={item.run}>
-													{item.label}
-												</DropdownMenuItem>
-											))}
-										</DropdownMenuContent>
-									</DropdownMenu>
-								)}
-							</>
-						}
-					/>
-				</span>
-			</ContextMenuTrigger>
+			<ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
 			<ContextMenuContent>
-				{items.map((item) => (
+				{messageFileItems(file).map((item) => (
 					<ContextMenuItem key={item.key} onSelect={item.run}>
 						{item.label}
 					</ContextMenuItem>
 				))}
 			</ContextMenuContent>
 		</ContextMenu>
+	);
+}
+
+/** A message's file as a chip with Save and a "…" menu (#3114), and the same
+ * menu on a right-click. */
+export function MessageFileChip({ file }: { file: MessageFile }) {
+	return (
+		<MessageFileMenu file={file}>
+			<span data-slot="message-file" className="inline-flex min-w-0">
+				<AttachmentChip
+					fileName={file.fileName}
+					detail={file.detail}
+					onOpen={file.onOpen}
+					actions={<MessageFileActions file={file} />}
+				/>
+			</span>
+		</MessageFileMenu>
 	);
 }
 

@@ -12,8 +12,10 @@
  * - `history`: several failures, only the latest offering what to do;
  * - `notices`: a Chat lead told what became of its two children, one of
  *   which failed, and a message from an agent on another backend (#2012,
- *   #1799). `&long`: the message is one long paragraph. `&open=children`
- *   or `&open=message`: that notice opened.
+ *   #1799), the move to another account that continues a turn a usage
+ *   limit stopped, and a kind a later computer sends (#2790). `&long`: the
+ *   message is one long paragraph. `&open=children`, `&open=message` or
+ *   `&open=move`: that notice opened.
  * - `tools`: the tool calls between the messages, one run of them between
  *   two, a failed call among them, and a turn still running one (#2015).
  *   `&open=tools`: the first run opened.
@@ -162,6 +164,17 @@ function notices(): AgentChatItem[] {
       },
     ),
     said("agent", "Good: I'll attach the build-box artifacts to the release."),
+    noticed(
+      "Your previous turn stopped at a usage limit. Dure moved this conversation to another account, as requested; " +
+        "continue where you left off.",
+      {
+        kind: "account_move",
+        stopped_by: "usage_limit",
+        summary: "Moved to another account after a usage limit. The agent continues.",
+      },
+    ),
+    said("agent", "The release notes are attached; 0.3.0 is ready to publish."),
+    noticed("A later computer's notice.", { kind: "release_check", summary: "The release check passed on build-box." }),
   ];
 }
 
@@ -293,7 +306,8 @@ if (shown === "reconnect" && query.has("open")) {
   setTimeout(() => page()?.click(), 900);
 } else if (query.has("open")) {
   // Once the chat has drawn its rows, and a cut line made its row openable.
-  const kind = query.get("open") === "message" ? "remote_message" : "child_results";
+  const kind = ({ message: "remote_message", move: "account_move" } as Record<string, string>)[query.get("open") ?? ""] ??
+    "child_results";
   setTimeout(() => {
     const row =
       query.get("open") === "tools"

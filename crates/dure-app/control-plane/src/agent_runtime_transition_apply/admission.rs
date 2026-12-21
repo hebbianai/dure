@@ -945,8 +945,8 @@ async fn validate_replay_source_fences(
 
 /// Why a Chat conversation's last turn stopped, as its timeline keeps it
 /// until a later turn: also while its runtime is stopped. A store that cannot
-/// say gives nothing, so the switch goes on untold and its person is shown
-/// the command that continues the turn.
+/// say gives nothing, so the switch goes on untold: its receipt names no
+/// continued turn, and the failed turn keeps its actions.
 async fn chat_stopped_turn(
     state: &ServiceState,
     binding: &dure_app::AgentInteractionBindingV1,

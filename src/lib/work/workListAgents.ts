@@ -12,12 +12,12 @@ export function workListAgents(
 	relations: AgentRelations,
 	needsPerson: NeedsPersonMap,
 	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
-	activityTimes?: ReadonlyMap<string, number>,
+	activityTimes?: ReadonlyMap<Agent, number>,
 ) {
 	return agents.map((app): ListAgent & { app: Agent } => {
 		const { id } = app;
 		const state = displayStates[id];
-		const activityAt = activityTimes?.get(id);
+		const activityAt = activityTimes?.get(app);
 		return {
 			id, app, profile: agentBackendProfileId(app),
 			managed: relations.managerOf(id) !== undefined,
