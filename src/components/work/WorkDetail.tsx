@@ -305,7 +305,7 @@ function WorkAgentDetail({
 				/>
 				<WorkAlsoManagedBy agentId={agent.id} onSelect={select} />
 			</header>
-			<WorkDetailBody className={CONVERSATION_ROOM}>
+			<WorkDetailBody className="[--work-below-managed:60cqh]">
 				<WorkManagedList
 					agentId={agent.id}
 					dayStart={dayStart}
@@ -389,14 +389,6 @@ function WorkDetailBody({
 		</div>
 	);
 }
-
-/** What an agent's conversation keeps of its detail's body below the
- * managed rows: three fifths while it shows a conversation, so the fold
- * line and rows take at most two fifths, and only the lines of its note
- * (WorkConversation's `work-no-conversation`, its large-window button and a
- * signed-out line) while it has none to show. */
-const CONVERSATION_ROOM =
-	"[--work-below-managed:60cqh] has-[[data-slot=work-no-conversation]]:[--work-below-managed:8rem]";
 
 /** One of a detail's own controls: the way to its large window or Space. */
 interface WorkDetailAction {

@@ -7,7 +7,7 @@ import { agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { collectProjectCommand } from "./project-client.mjs";
+import { listProjects } from "./project-selector.mjs";
 import { beginsWith, idBeginning, nameOrShortId, shortForm, shortIds } from "./short-id.mjs";
 
 const MAX_INSPECTED_CANDIDATES = 8;
@@ -104,11 +104,9 @@ const liveFirst = (placed) => [...placed.filter(runsNow), ...placed.filter((run)
 
 /** The names the backend's project records give its projects, by project
  * ID, as `{ names }`, or `{ error }` when it cannot list them. */
-async function backendProjectNames({ backend, requestBackend }) {
-  const report = await collectProjectCommand({ action: "list", backend, requestBackend });
-  return report.kind === "dure.projects.list"
-    ? { names: new Map(report.projects.map((project) => [project.id, project.displayName])) }
-    : { error: report.error };
+async function backendProjectNames(scope) {
+  const { projects, error } = await listProjects(scope);
+  return projects ? { names: new Map(projects.map((project) => [project.id, project.displayName])) } : { error };
 }
 
 /** The name the backend's project records give the project the Agent of a

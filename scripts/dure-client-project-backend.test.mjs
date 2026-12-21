@@ -106,7 +106,7 @@ describe("client project backend guidance", () => {
       expect(result).not.toHaveProperty("profileAddCommand");
       const text = formatClientProjectBackendGuidance(result);
       expect(text).toContain(`On this host, register the folder for dure run and schedules:\n  ${result.registerCommand}`);
-      expect(text).toContain("dure run --project ID --backend buildbox");
+      expect(text).toContain("dure run --project PROJECT --backend buildbox");
       expect(text).not.toContain("--backend local");
     });
 
