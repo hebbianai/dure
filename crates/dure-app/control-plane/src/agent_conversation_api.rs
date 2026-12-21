@@ -1439,7 +1439,7 @@ mod tests {
 
         assert_eq!(
             registry.take_registered(),
-            [binding.interaction_session_id.clone()]
+            std::slice::from_ref(&binding.interaction_session_id)
         );
         assert!(registry.take_registered().is_empty());
     }
