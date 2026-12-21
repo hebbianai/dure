@@ -1,7 +1,7 @@
 import "../src/styles.css";
 import { renderSessionScreen, type SessionPanel } from "../src/sessionScreen";
 import { projectHome } from "../src/homeProjection";
-import { loadHomeViewOptions } from "../src/homeViewPreferences";
+import { SWITCHER_VIEW_OPTIONS } from "../src/sessionSwitcher";
 import { TERMINAL_KEYS } from "../src/terminalKeys";
 import type { AttachedSession } from "../src/ipc";
 import { createTerminalPaste } from "../src/terminalPaste";
@@ -23,7 +23,7 @@ const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 watchTextSize();
 const model = createHomeFixture();
-const options = loadHomeViewOptions();
+const options = SWITCHER_VIEW_OPTIONS;
 const groups = projectHome(model, options, Date.now()).groups;
 const root = document.getElementById("session-qa")!;
 const transcript = document.createElement("div");
