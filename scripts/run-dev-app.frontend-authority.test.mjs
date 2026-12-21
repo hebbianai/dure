@@ -35,6 +35,8 @@ import { DEV_CHAIN_RESTART_STATE } from "./lib/dev-chain-recovery.mjs";
 import { prepareDevLaunchCheckout } from "./lib/dev-launch-checkout.mjs";
 import {
   createDevLaunchFixtureRegistry,
+  finishDevLaunchFixtureRunner,
+  FIXTURE_READINESS_TIMEOUT_MS,
   processGroupWitnessReadySource,
   runDevLaunchFixtureCleanup,
   writeFixtureBackendRuntime,
@@ -59,13 +61,10 @@ const temporaryRoots = [];
 const runningRunners = [];
 const fixtureProcesses = createDevLaunchFixtureRegistry({ timeoutMs: 5_000 });
 
-// `work` is whatever has to bring the state about: a pending restart or a
-// starting runner. The wait then lasts exactly as long as that work, so a slow
-// machine cannot expire it, and a state the work never reached fails with the
-// work's own outcome. Without it, the state must follow directly from something
-// the case has already done.
+// Readiness tolerates load, but even work that never settles has a deadline.
+// If the pending restart or runner ends first, report that outcome immediately.
 function waitFor(predicate, work) {
-  const deadline = work ? Infinity : Date.now() + 10_000;
+  const deadline = Date.now() + FIXTURE_READINESS_TIMEOUT_MS;
   let outcome;
   work?.then(
     (value) => {
@@ -95,7 +94,9 @@ function waitFor(predicate, work) {
         return;
       }
       if (Date.now() >= deadline) {
-        reject(new Error("frontend authority fixture observation timed out"));
+        reject(new Error(
+          `frontend authority fixture observation timed out after ${FIXTURE_READINESS_TIMEOUT_MS}ms`,
+        ));
         return;
       }
       setTimeout(poll, 20);
@@ -506,10 +507,12 @@ async function boundedRunnerOutcome(outcome, runner, label, timeoutMs = 5_000) {
 }
 
 function spawnFixtureRunner(worktreeRoot, environment) {
+  const detached = process.platform !== "win32";
   const child = spawn(process.execPath, [runnerPath], {
     cwd: worktreeRoot,
     env: environment,
     stdio: ["ignore", "pipe", "pipe"],
+    detached,
   });
   fixtureProcesses.registerSpawn(child);
   let stdout = "";
@@ -535,6 +538,7 @@ function spawnFixtureRunner(worktreeRoot, environment) {
   });
   const runner = {
     child,
+    processGroupId: detached ? child.pid : undefined,
     completed,
     exited,
     output: () => ({ stdout, stderr }),
@@ -678,10 +682,7 @@ afterEach(async () => {
   const runners = runningRunners.splice(0).reverse();
   const roots = temporaryRoots.splice(0);
   await runDevLaunchFixtureCleanup([
-    ...runners.map((runner) => () => requestRunnerStop(runner)),
-    ...runners.map((runner) => () =>
-      boundedRunnerOutcome(runner.completed, runner, "close")
-    ),
+    ...runners.map((runner) => () => finishDevLaunchFixtureRunner(runner)),
     () => fixtureProcesses.retireAll(),
     ...roots.map((root) => () =>
       rmSync(root, { recursive: true, force: true })
@@ -1913,9 +1914,10 @@ try {
       spawn(
         process.execPath,
         [workerPath, descriptorPath, releasePath, finishPath, resultPrefix],
-        { stdio: ["ignore", "pipe", "pipe"] },
+        { stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" },
       ),
     );
+    for (const worker of workers) fixtureProcesses.registerSpawn(worker);
     const completed = workers.map(
       (worker) =>
         new Promise((resolve, reject) => {
@@ -1965,7 +1967,13 @@ try {
       });
     } finally {
       writeFileSync(finishPath, "finish\n", { mode: 0o600 });
-      const outcomes = await Promise.all(completed);
+      const outcomes = await Promise.all(completed.map((outcome, index) =>
+        finishDevLaunchFixtureRunner({
+          child: workers[index],
+          completed: outcome,
+          processGroupId: process.platform !== "win32" ? workers[index].pid : undefined,
+        }, { requestStop: () => true })
+      ));
       for (const outcome of outcomes) {
         expect(outcome, outcome.stderr).toMatchObject({ code: 0, signal: null });
       }
