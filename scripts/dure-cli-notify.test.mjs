@@ -437,6 +437,25 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
       "Kept for the person from Builder, with no notification: desktop not sent (computer_limit), "
       + "phone not sent (computer_limit).\n");
 
+    // A backend that names the limit says which, shared by every agent on
+    // this computer, and when notifications go again (#3151).
+    const said = [
+      [{ limit: "day", most: 100, againInMs: 32_400_000 },
+        "this computer's 100 notifications for today (UTC), shared by every agent on it, are spent; "
+        + "notifications go again in 9h 0m"],
+      [{ limit: "pace", most: 6, againInMs: 40_500 },
+        "this computer's 6 notifications at once, shared by every agent on it, are spent; "
+        + "notifications go again in 40s"],
+    ];
+    for (const [computerLimit, words] of said) {
+      const named = withBackend({ answer: () => ({ result: { ...held, computerLimit } }) });
+      expect(await named.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+      expect(named.output.stdout).toBe(`Kept for the person from Builder, with no notification: ${words}.\n`);
+    }
+    const unknown = withBackend({ answer: () => ({ result: { ...held, computerLimit: { limit: "week", most: 1 } } }) });
+    await unknown.run(["hi"], { DURE_AGENT_ID: "agent-1" });
+    expect(unknown.output.stdout).toBe(quiet.output.stdout);
+
     const shown = { ...held, status: "delivered", alerted: true, desktop: { status: "shown" }, phone: { status: "queued" } };
     const loud = withBackend({ answer: () => ({ result: shown }) });
     expect(await loud.run(["Which one?", "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(0);

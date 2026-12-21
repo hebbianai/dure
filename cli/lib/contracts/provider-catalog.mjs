@@ -132,7 +132,7 @@ export const PROVIDERS = {
     modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.cursor/cli-config.json",
-    mcpSetup: "cursor-agent mcp login",
+    mcpSetup: "~/.cursor/mcp.json",
     configDirEnv: "CURSOR_CONFIG_DIR",
   },
   copilot: {

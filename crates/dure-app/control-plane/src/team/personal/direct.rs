@@ -10,11 +10,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dure_team::conversation::Range;
 use dure_team::home::HomeChange;
-use dure_team::host::{Command, Reply, Served};
+use dure_team::host::{Among, Command, Reply, Served};
 use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, ResourceId};
 
 use super::{Decided, Opened, PersonalError, Who, refused_as_unavailable};
+
+/// How many of an agent's messages after the person last wrote to it answer
+/// them: a line on what it checks, the answer, and one more (#3151).
+const ANSWERING: usize = 3;
 
 impl Opened {
     /// Makes `agent`, one of this backend's agents here now, known with no
@@ -89,6 +94,23 @@ impl Opened {
             Decided::Refused(refusal) => Decided::Refused(refusal),
             Decided::RefusedAtHome(refusal) => Decided::RefusedAtHome(refusal),
         })
+    }
+
+    /// Whether message `seq` of `conversation`, an agent's, answers the
+    /// person: the person wrote one of the [`ANSWERING`] messages before it.
+    /// They asked and wait for it, so this computer's limits do not hold its
+    /// alert back.
+    pub(crate) async fn answers_the_person(
+        &self,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Result<bool, PersonalError> {
+        let (person, conversation) = (self.person.clone(), conversation.clone());
+        self.look(move |facts| {
+            let before = facts.messages(&conversation, Among::All, Range::Before(seq), ANSWERING);
+            before.iter().any(|message| message.author == person)
+        })
+        .await
     }
 
     /// The names this backend last knew `agents` by, of those it kept one
