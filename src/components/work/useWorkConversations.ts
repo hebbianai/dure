@@ -61,12 +61,13 @@ export function useWorkConversations() {
 	);
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);
+	const sshHosts = useStore((state) => state.sshHosts);
 	const list = useMemo(
 		() => ({
 			...base,
-			...organizeWorkRows(base, choices, (row) => repositoryProject(projects, row.agent?.app.projectId)),
+			...organizeWorkRows(base, choices, (row) => repositoryProject(projects, row.agent?.app.projectId, sshHosts)),
 		}),
-		[base, choices, projects],
+		[base, choices, projects, sshHosts],
 	);
 	// One that search found stays the one that shows, though the list
 	// leaves it out.
