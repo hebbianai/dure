@@ -229,6 +229,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.more": "その他",
 	"agents.chat.image.copy": "画像をコピー",
 	"agents.chat.image.saveFailed": "画像を保存できませんでした",
+	"agents.chat.file.more": "その他",
+	"agents.chat.file.saveFailed": "ファイルを保存できませんでした",
 	"agents.chat.queuedHint": "現在のターンが終わると送信されます",
 	"agents.chat.queuedUntilRunning": "このセッションが再び動き出すと送信されます",
 	"agents.chat.queuedRemove": "待機メッセージを削除",

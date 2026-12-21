@@ -23,10 +23,10 @@ import { IconButton } from "@/components/ui/icon-button";
 import {
 	copyPicture,
 	type PictureOrigin,
-	revealPicture,
+	revealMessageFile,
 	savePicture,
 	sharePicture,
-} from "@/lib/agents/chat/pictureActions";
+} from "@/lib/agents/chat/messageFileActions";
 import { pictureViewerKey } from "@/lib/agents/chat/pictureViewer";
 import { t } from "@/lib/i18n";
 import type { InlineImage } from "@/lib/ipc";
@@ -255,7 +255,7 @@ function PictureViewer({
 						<DropdownMenuContent align="end">
 							<DropdownMenuItem onSelect={copy}>{t("agents.chat.image.copy")}</DropdownMenuItem>
 							{mac && picture.path && (
-								<DropdownMenuItem onSelect={() => void revealPicture(picture.path as string)}>
+								<DropdownMenuItem onSelect={() => void revealMessageFile(picture.path as string)}>
 									{t("sidebar.fileTree.revealInFinder")}
 								</DropdownMenuItem>
 							)}
