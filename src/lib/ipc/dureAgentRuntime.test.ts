@@ -1097,7 +1097,17 @@ describe("Dure Agent runtime client", () => {
 			}),
 		],
 		["agent_runtime_source_retained", undefined, t("agents.runtime.sourceRetained")],
-	])("a %s source (%s) says what kept it, when it was its own login (#2662)", (code, reasonCode, message) => {
+		[
+			"agent_runtime_source_retained",
+			"hmux_managed_conversation_writer_conflict",
+			t("agents.runtime.sourceKeptWriter"),
+		],
+		[
+			"agent_runtime_source_busy",
+			"hmux_managed_conversation_writer_conflict",
+			t("agents.runtime.sourceActive"),
+		],
+	])("a %s source (%s) says what kept it, when it was its own login (#2662) or another session's claim (#2880)", (code, reasonCode, message) => {
 		const error = new DureAgentRuntimeSourceActiveError(
 			new DureBackendRequestError(
 				code,
@@ -1111,9 +1121,16 @@ describe("Dure Agent runtime client", () => {
 		expect(error.loginFailure).toBe(
 			login ? t("agents.runtime.keptLogin.stale") : undefined,
 		);
-		// Only the login has words of its own; the others keep their code.
+		const writer =
+			code === "agent_runtime_source_retained" &&
+			reasonCode === "hmux_managed_conversation_writer_conflict";
+		expect(error.writerHeld).toBe(writer);
+		// Only the login and the claim have words of their own; the others
+		// keep their code.
 		expect(agentRuntimeTransitionFailure(error)).toEqual(
-			login ? { sentence: message } : { code, reason: reasonCode ?? message },
+			login || writer
+				? { sentence: message }
+				: { code, reason: reasonCode ?? message },
 		);
 	});
 

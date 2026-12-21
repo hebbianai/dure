@@ -16,6 +16,12 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         self.configuration.new_session_availability()
     }
 
+    /// Codex first (#2857): a new Codex conversation goes on with the
+    /// Agent's work.
+    fn starts_moved_conversations(&self) -> bool {
+        self.configuration.provider.kind == ManagedProviderKind::Codex
+    }
+
     fn workspace_move_availability(&self) -> Result<(), Error> {
         if self.configuration.provider.kind != ManagedProviderKind::Codex {
             return Err(invalid().without_target());

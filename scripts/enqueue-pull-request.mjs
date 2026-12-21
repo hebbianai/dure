@@ -11,9 +11,20 @@
 // With --next, for an urgent fix, the pull request goes in front of the entries
 // that wait, and behind those being checked. GitHub's own jump puts it in front
 // of everything and so starts every running check again.
+//
+// An entry that still conflicts with main a minute later is taken out (#2866),
+// instead of staying until the queue reaches it: the entries behind it, checked
+// on top of it, are checked again sooner, and its author learns of it at once.
+// One that conflicts only with an entry ahead stays, for that one may fail.
 import { setTimeout as delay } from "node:timers/promises";
 import { gitHubApi, gitHubGraphql } from "./lib/github-api.mjs";
-import { lastQueueRemoval, readQueueEntries, readQueueState, WAITING_ENTRY } from "./lib/main-merge-queue.mjs";
+import {
+  lastQueueRemoval,
+  readQueueEntries,
+  readQueueState,
+  UNMERGEABLE_ENTRY,
+  WAITING_ENTRY,
+} from "./lib/main-merge-queue.mjs";
 import { RELEASE_REPOSITORY } from "./lib/public-release-contract.mjs";
 
 export const POLL_MS = 60_000;
@@ -44,6 +55,14 @@ const MOVE_TO_END = `mutation($id: ID!, $head: GitObjectID!) {
   dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { position } }
   enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { position } }
 }`;
+
+const DEQUEUE = `mutation($id: ID!) {
+  dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { position } }
+}`;
+
+// Read as conflicting with main this many times in a row, a poll apart, an entry is
+// taken out: one read can catch GitHub between two states.
+export const CONFLICTING_READS = 2;
 
 const messageOf = (error) => (error instanceof Error ? error.message : String(error));
 
@@ -104,8 +123,17 @@ export async function placeNext({ number, readEntries, moveToEnd, enqueue, sleep
  * resolves with the outcome (a key of EXIT_CODES) and its detail. `place()`
  * moves it within the queue before the wait.
  * `describeRemoval(removal)` says why the queue gave the pull request back.
+ * `takeOut(pull)` takes an entry that keeps conflicting with main out of the queue.
  */
-export async function mergeThroughQueue({ read, enqueue, place, describeRemoval, sleep = delay, log = console.log }) {
+export async function mergeThroughQueue({
+  read,
+  enqueue,
+  place,
+  takeOut,
+  describeRemoval,
+  sleep = delay,
+  log = console.log,
+}) {
   const first = read();
   const before = ended(first);
   if (before) return before;
@@ -131,6 +159,7 @@ export async function mergeThroughQueue({ read, enqueue, place, describeRemoval,
   let takenOut = null;
   let shown = null;
   let problem = null;
+  let conflictingReads = 0;
   for (let unseen = 0; unseen < MAX_UNSEEN_READS; ) {
     await sleep(POLL_MS);
     unseen += 1;
@@ -146,6 +175,8 @@ export async function mergeThroughQueue({ read, enqueue, place, describeRemoval,
     if (end) return end;
     const removal = lastQueueRemoval(pull);
     const entry = pull.mergeQueueEntry;
+    // Reads in a row of one entry: one out of the queue, perhaps put back, starts again.
+    if (!entry) conflictingReads = 0;
     if (entry) {
       unseen = 0;
       // Someone may have put it back after a removal this loop never saw.
@@ -153,6 +184,20 @@ export async function mergeThroughQueue({ read, enqueue, place, describeRemoval,
       const status = `In the merge queue at position ${entry.position}: ${entry.state.toLowerCase().replaceAll("_", " ")}`;
       if (status !== shown) log(status);
       shown = status;
+      const conflicting = entry.state === UNMERGEABLE_ENTRY && pull.mergeable === "CONFLICTING";
+      conflictingReads = conflicting ? conflictingReads + 1 : 0;
+      if (conflictingReads >= CONFLICTING_READS && takeOut) {
+        try {
+          takeOut(pull);
+          return {
+            outcome: "not merged",
+            detail: "it conflicts with main, so it was taken out of the merge queue; merge main into it, then run this again",
+          };
+        } catch (error) {
+          // The queue gives it back by itself when it reaches it.
+          log(`It could not be taken out of the merge queue: ${messageOf(error)}`);
+        }
+      }
     } else if (removal?.reason === "manual" && ![knownRemoval, takenOut].includes(removal.id)) {
       // Perhaps only moved by placeNext, and back at the next look.
       takenOut = removal.id;
@@ -196,6 +241,7 @@ async function main([number, ...rest]) {
   const { outcome, detail } = await mergeThroughQueue({
     read: () => readQueueState({ graphql: gitHubGraphql, repository: RELEASE_REPOSITORY, number }),
     enqueue,
+    takeOut: ({ id }) => gitHubGraphql(DEQUEUE, { id }),
     place: next
       ? () =>
           placeNext({

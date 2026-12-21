@@ -31,7 +31,7 @@ import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./actionId";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
-import { drawParts, partsAround, type TextPart } from "./textParts";
+import { drawParts, type TextPart } from "./textParts";
 
 /** How many messages one read asks for. */
 const PAGE = 50;
@@ -76,13 +76,6 @@ const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	[undefined, UNREACHABLE],
 	...[...UNSURE].map((reason) => [reason, UNCONFIRMED] as const),
 	["invalid_body.too_long", "talk.refused.tooLong"],
-]);
-
-/** Why the agent did not get an answer, in words. */
-const UNDELIVERED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
-	["removed", "talk.undelivered.removed"],
-	["inbox_full", "talk.undelivered.full"],
-	["limit", "talk.undelivered.limit"],
 ]);
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
@@ -152,19 +145,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		options.draft.write({ text, ...(answer ? { answer } : {}) });
 	}
 
-	/** What stands under a message: the time after the last of several said
-	 * together, and what became of the person's words. */
+	/** What stands under a message: the time, after the last of several said
+	 * together. */
 	function caption(message: TeamMessage, last: boolean): readonly TextPart[] {
-		const delivery = message.deliveries?.[0];
-		const state =
-			delivery?.state === "waiting"
-				? "talk.waiting"
-				: delivery?.state === "undelivered"
-					? (UNDELIVERED_TEXT.get(delivery.reason) ?? "talk.undelivered.other")
-					: undefined;
-		if (!last && !state) return [];
-		const time = formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs);
-		return state ? [{ text: `${time} · ` }, ...partsAround(state, "agent", agentName)] : [{ text: time }];
+		return last ? [{ text: formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs) }] : [];
 	}
 
 	function logRow(item: TimelineRow, next: TimelineRow | undefined): LogRow | undefined {
@@ -181,7 +165,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			case "message": {
 				const { message } = item;
 				const meta = caption(message, !(next?.kind === "message" && next.grouped));
-				const undelivered = message.deliveries?.[0]?.state === "undelivered";
 				return {
 					key: JSON.stringify([message, meta]),
 					draw: () => {
@@ -197,7 +180,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 							files,
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
-						if (undelivered) drawn.classList.add("talk__row--undelivered");
 						if (meta.length === 0) return drawn;
 						const line = element("span");
 						line.append(...drawParts(meta));
