@@ -322,8 +322,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
 						if (meta.length === 0) return drawn;
-						const line = element("span");
-						line.append(...drawParts(meta));
+						const line = element("span", "chat__meta-text");
+						for (const part of meta) {
+							const caption = element("span");
+							caption.append(...drawParts([part]));
+							line.append(caption);
+						}
 						return withMeta(drawn, line);
 					},
 				};
