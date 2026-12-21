@@ -3,9 +3,11 @@ import { type KeyboardEvent, type ReactNode, useId, useRef } from "react";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { IconButton } from "@/components/ui/icon-button";
 import { WorkSideAbout } from "@/components/work/WorkSideAbout";
+import { WorkSideFiles } from "@/components/work/WorkSideFiles";
 import { WorkSideTeam } from "@/components/work/WorkSideTeam";
 import { WorkSideWork } from "@/components/work/WorkSideWork";
 import { t } from "@/lib/i18n";
+import type { ConversationKey } from "@/lib/team/teamModel";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
 import {
@@ -14,30 +16,40 @@ import {
 	type WorkSideTab,
 	workSideTabs,
 } from "@/lib/work/workSideState";
+import type { WorkSidePreviewTarget } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
 const TAB_LABEL_KEY: Readonly<Record<WorkSideTab, string>> = {
 	work: "work.side.tab.work",
 	team: "work.side.tab.team",
+	files: "work.side.tab.files",
 	review: "work.side.tab.review",
 	about: "work.side.tab.about",
 };
 
 /** The right side of a Work conversation (#2651): one header aligned with the
  * conversation's head, one close button, and the tabs for this agent's work,
- * team (when it manages others), and details, replacing the old WorkDetail
- * card beside the conversation. */
+ * team (when it manages others), files, and details, replacing the old
+ * WorkDetail card beside the conversation. */
 export function WorkSide({
 	agent,
+	conversation,
 	review,
 	tab: remembered,
+	previewFile = null,
 	onSelectTab: selectTab,
+	onOpenFilePreview,
+	onClearFilePreview,
 	onClose,
 }: {
 	agent: Agent;
+	conversation?: ConversationKey;
 	review?: ReactNode;
 	tab: WorkSideTab;
+	previewFile?: WorkSidePreviewTarget | null;
 	onSelectTab: (tab: WorkSideTab) => void;
+	onOpenFilePreview?: (target: WorkSidePreviewTarget) => void;
+	onClearFilePreview?: () => void;
 	onClose: () => void;
 }) {
 	const hasTeam = useAgentRelations().managedBy(agent.id).length > 0;
@@ -127,6 +139,13 @@ export function WorkSide({
 					review
 				) : active === "team" ? (
 					<WorkSideTeam agent={agent} />
+				) : active === "files" ? (
+					<WorkSideFiles
+						conversation={conversation}
+						previewFile={previewFile}
+						onOpenFilePreview={onOpenFilePreview}
+						onClearFilePreview={onClearFilePreview}
+					/>
 				) : (
 					<WorkSideAbout agent={agent} />
 				)}
