@@ -509,6 +509,37 @@ describe("talkView", () => {
 		expect(left).toEqual({ text: "And a test." });
 	});
 
+	it("draws what the agent asks between the messages and the box, again only where it changed (#3113)", async () => {
+		let card: HTMLElement | undefined;
+		const asks = vi.fn(() => card?.cloneNode(true) as HTMLElement | undefined);
+		const ask = (text: string) => {
+			const item = document.createElement("li");
+			item.dataset.request = text;
+			item.append(Object.assign(document.createElement("button"), { textContent: text }));
+			return item;
+		};
+		open({ asks });
+		await settle();
+		const slot = () => host.querySelector<HTMLElement>(".talk__asks")!;
+		expect(slot().hidden).toBe(true);
+		expect(slot().nextElementSibling?.classList.contains("chat__note")).toBe(true);
+
+		card = ask("Allow once");
+		view?.asked();
+		expect(slot().hidden).toBe(false);
+		const shown = slot().querySelector("button");
+		expect(shown?.textContent).toBe("Allow once");
+		view?.asked();
+		// The same card: the button under the finger stays the one drawn.
+		expect(slot().querySelector("button")).toBe(shown);
+
+		card = undefined;
+		view?.asked();
+		expect(slot().hidden).toBe(true);
+		expect(slot().children).toHaveLength(0);
+		expect(words()).toEqual(["Fix it.", "A or B?"]);
+	});
+
 	describe("with files", () => {
 		const attach = async (...names: string[]) => {
 			const picker = host.querySelector<HTMLInputElement>("input[type=file]")!;

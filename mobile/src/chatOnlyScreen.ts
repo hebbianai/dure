@@ -40,12 +40,15 @@ interface ChatOnlyController {
   setVisible(visible: boolean): void;
   /** Its computer told of a change in what agents said to the person. */
   told?(): void;
+  /** What its agent asks the person may have changed. */
+  asked?(): void;
   /** Settles once what it sends went, or didn't. None: nothing is on its way. */
   sent?(): Promise<void> | undefined;
   dispose(): void;
 }
 
-function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+  const { source, row } = talk;
   return createTalkView({
     row,
     computer: source.label,
@@ -61,6 +64,7 @@ function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyCon
     showFile: personalCommands.showReceivedFile,
     pictures: seenPictures,
     holdBack: deps.holdBack,
+    asks: () => deps.asks?.(talk),
   });
 }
 
@@ -99,6 +103,9 @@ interface ChatOnlyDeps {
   readonly agent: (agentId: string) => { readonly project?: string; readonly open?: () => void };
   /** A conversation with an agent of this computer is open, or none. */
   readonly talking: (hubId: string | undefined) => void;
+  /** What the agent of a conversation asks the person now, as its card, or
+   * nothing (`talkAsk.ts`). */
+  readonly asks?: (talk: RecentListRow) => HTMLElement | undefined;
 }
 
 /**
@@ -181,6 +188,9 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     sync(screen: ChatOnlyScreen | undefined, visible = true): void {
       if (!screen || kept?.key !== keyOf(screen)) letGo();
       kept?.chat.setVisible(visible);
+      // A render follows each listing its computers send and each answer
+      // given: what the agent asks is drawn from them.
+      kept?.chat.asked?.();
     },
     dispose(): void {
       letGo();

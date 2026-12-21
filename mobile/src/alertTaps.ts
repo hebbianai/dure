@@ -1,7 +1,8 @@
 /**
  * What a tap on a phone alert does, and a press on its actions while the
  * answer needs the app: it opens the alert's agent, the conversation its
- * message is in, or the approval sheet. What the alert names is looked for in
+ * message is in, the conversation in which its agent asks what the alert is
+ * about, or the approval sheet. What the alert names is looked for in
  * what home lists (`pushActivation.ts`), and once more after a fresh read.
  */
 
@@ -25,6 +26,9 @@ interface AlertTapsApp {
 	/** The agent's own screen is up already. */
 	readonly shows: (activation: PushActivation) => boolean;
 	readonly openAgent: (source: UnifiedSource) => void;
+	/** The conversation with the row's agent while that agent asks the person
+	 * there, or none (`talkAsk.askingTalk`). */
+	readonly asking: (row: UnifiedRow) => RecentListRow | undefined;
 	/** The conversation as its computer lists it, or none. */
 	readonly talk: (hubId: string, conversation: string) => Promise<RecentListRow | undefined>;
 	readonly openTalk: (talk: RecentListRow) => void;
@@ -55,14 +59,20 @@ export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation)
 	}
 
 	/**
-	 * Its agent opens as a tap on its row would. One no paired computer lists
+	 * Its agent opens as a tap on its row would. An agent that asks the person
+	 * for an approval or an answer, in a conversation with them, opens on that
+	 * conversation, with what it asks above the box (#3113): the alert names no
+	 * kind, so what the agent waits on now decides. One no paired computer lists
 	 * leaves the phone where it is, with the reason.
 	 */
 	async function openAgent(activation: PushActivation): Promise<void> {
 		if (app.shows(activation)) return;
 		const row = await look(() => activatedRow(app.rows(), activation, app.listing()));
-		if (row) app.openAgent(row.source);
-		else if (row === null) app.say(t("notifications.push.open.unavailable"));
+		if (row === null) app.say(t("notifications.push.open.unavailable"));
+		if (!row) return;
+		const talk = app.asking(row);
+		if (talk) app.openTalk(talk);
+		else app.openAgent(row.source);
 	}
 
 	/**

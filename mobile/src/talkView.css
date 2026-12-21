@@ -38,3 +38,25 @@
   flex-direction: column;
   align-items: flex-start;
 }
+
+/* What the agent asks the person (`talkAsk.ts`), between the messages and the
+   box: the Work row's own card, whose text it may hold in full, scrolled where
+   it outgrows half the screen. */
+.talk__asks {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 50%;
+  margin: 0;
+  padding: 0 16px 8px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.talk__asks[hidden] {
+  display: none;
+}
+
+.talk__asks > .work-approval {
+  margin: 0;
+}
