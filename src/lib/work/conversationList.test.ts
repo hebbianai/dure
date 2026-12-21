@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import {
 	type ListAgent,
-	RESTING_SHOWN,
 	findWorkConversations,
 	rowMarkState,
 	shownWorkRow,
@@ -143,13 +142,12 @@ describe("workConversationList", () => {
 		]);
 	});
 
-	it("shows the leads before Show all when many old agents started before them", () => {
-		const old = Array.from({ length: RESTING_SHOWN * 3 }, (_, index) => agent(`old-${index}`, { activityAt: index }));
+	it("puts the leads before many old agents that started before them", () => {
+		const old = Array.from({ length: 24 }, (_, index) => agent(`old-${index}`, { activityAt: index }));
 		const leads = ["lead-a", "lead-b", "lead-c"].map((id) => agent(id, { leads: true }));
-		const list = workConversationList([...old, ...leads], []);
-		const shown = keys(list).slice(0, list.shown);
-		expect(shown.slice(0, 3)).toEqual(["local\nlead-a", "local\nlead-b", "local\nlead-c"]);
-		expect(shown[3]).toBe(`local\nold-${RESTING_SHOWN * 3 - 1}`);
+		const first = keys(workConversationList([...old, ...leads], []));
+		expect(first.slice(0, 3)).toEqual(["local\nlead-a", "local\nlead-b", "local\nlead-c"]);
+		expect(first[3]).toBe("local\nold-23");
 	});
 
 	it("tells agents with the same id on two computers apart", () => {
@@ -169,15 +167,6 @@ describe("workConversationList", () => {
 			["local\ngone", undefined, "dm-gone"],
 			["local\nhere", "here", undefined],
 		]);
-	});
-
-	it("shows everything that waits, and a few more before Show all", () => {
-		const agents = Array.from({ length: RESTING_SHOWN + 5 }, (_, index) => agent(`a${index}`));
-		const waiting = [agent("w1", { needsPerson: true }), agent("w2", { needsPerson: true })];
-		const list = workConversationList([...agents, ...waiting], []);
-		expect(list.rows).toHaveLength(RESTING_SHOWN + 7);
-		expect(list.shown).toBe(RESTING_SHOWN + 2);
-		expect(workConversationList([agent("only")], []).shown).toBe(1);
 	});
 });
 

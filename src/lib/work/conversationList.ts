@@ -44,15 +44,13 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent> {
 
 export interface WorkConversationList<A extends ListAgent = ListAgent> {
 	rows: readonly WorkConversationRow<A>[];
-	/** How many of `rows` show before "Show all". */
-	shown: number;
 	/** `rows`, and the agents the list leaves out: managed ones that said
 	 * nothing and ended ones. Search finds among these, and the one that
 	 * shows is one of them. In the same order. */
 	every: readonly WorkConversationRow<A>[];
 }
 
-/** How many rows that don't wait show before "Show all". */
+/** How many rows of one group show before "Show all". */
 export const RESTING_SHOWN = 8;
 
 /** An agent among all backends': two may have the same id. */
@@ -98,10 +96,8 @@ export function workConversationList<A extends ListAgent>(
 		rows.push(row<A>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
 	}
 	rows.sort(compareRows);
-	const waiting = rows.filter((each) => each.waits).length;
 	return {
 		rows,
-		shown: Math.min(rows.length, waiting + RESTING_SHOWN),
 		every: leftOut.length === 0 ? rows : [...rows, ...leftOut].sort(compareRows),
 	};
 }
