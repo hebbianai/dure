@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { mainViewOf, normalizeSidebarTab } from "@/lib/sidebar/sidebarTabs";
+import {
+  mainViewOf,
+  normalizeSidebarTab,
+  showsSpaceTabs,
+  shownMainView,
+} from "@/lib/sidebar/sidebarTabs";
 
 describe("normalizeSidebarTab", () => {
   it("keeps supported tabs", () => {
@@ -38,5 +43,36 @@ describe("mainViewOf", () => {
     for (const tab of ["spaces", "files", "recovery", "plugin", "automations"] as const) {
       expect(mainViewOf(tab)).toBe("spaces");
     }
+  });
+});
+
+describe("shownMainView", () => {
+  it("shows Channels only while the team space shows, and the deck in its place otherwise", () => {
+    expect(shownMainView("channels", true)).toBe("channels");
+    expect(shownMainView("channels", false)).toBe("spaces");
+  });
+
+  it("leaves Work and the deck as they are", () => {
+    for (const channelsShown of [true, false]) {
+      expect(shownMainView("work", channelsShown)).toBe("work");
+      expect(shownMainView("spaces", channelsShown)).toBe("spaces");
+    }
+  });
+});
+
+describe("showsSpaceTabs", () => {
+  it("shows the Space tabs only while a Space is on screen", () => {
+    expect(showsSpaceTabs("spaces")).toBe(true);
+    expect(showsSpaceTabs("work")).toBe(false);
+    expect(showsSpaceTabs("channels")).toBe(false);
+  });
+
+  it("shows them under every sidebar tab that keeps the deck in front", () => {
+    for (const tab of ["spaces", "files", "recovery", "plugin", "automations"] as const) {
+      expect(showsSpaceTabs(shownMainView(mainViewOf(tab), true))).toBe(true);
+    }
+    expect(showsSpaceTabs(shownMainView(mainViewOf("work"), true))).toBe(false);
+    expect(showsSpaceTabs(shownMainView(mainViewOf("channels"), true))).toBe(false);
+    expect(showsSpaceTabs(shownMainView(mainViewOf("channels"), false))).toBe(true);
   });
 });

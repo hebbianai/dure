@@ -51,6 +51,8 @@ fn post(notes: &ResourceId, thread: Option<u64>, body: &str, mentions: &[&Princi
         mentions: mentions.iter().map(|it| (*it).clone()).collect(),
         attachments: Vec::new(),
         client_id: ClientId::new(format!("c-{}", body.len())).expect("a client id"),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
@@ -186,6 +188,28 @@ async fn a_personal_workspace_keeps_its_agents_and_their_deliveries() {
     };
     assert!(both.run(&local(&mina), &settle).await.is_ok());
     assert_eq!(agree(&both, &agents).await.len(), 1);
+    let read = both
+        .store
+        .message_deliveries(notes.clone(), vec![2, 2])
+        .await
+        .unwrap();
+    assert_eq!(read.len(), 2);
+    assert_eq!(read[0].id, pending[0].id);
+    assert_eq!(read[1].id, pending[1].id);
+    assert_eq!(read[0].state, dure_team::conversation::DeliveryState::Taken);
+    assert!(
+        both.store
+            .message_deliveries(notes.clone(), vec![])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        both.store
+            .message_deliveries(notes.clone(), vec![2; 201])
+            .await
+            .is_err()
+    );
     // Settled, it keeps no copy of the text; the one on its way still does.
     let ids: Vec<DeliveryId> = pending.iter().map(|it| it.id.clone()).collect();
     let [taken, waiting] = <[_; 2]>::try_from(bodies(&both, &ids).await).expect("two");

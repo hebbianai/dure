@@ -250,6 +250,10 @@ export function channelsActions(
 			const { organization, conversation } = conversationOf(key);
 			void store.show(organization, conversation, threadRoot);
 		},
+		refreshMessages(key, threadRoot) {
+			const { organization, conversation } = conversationOf(key);
+			return store.refreshMessages(organization, conversation, threadRoot);
+		},
 		showMoreMembers: (key) =>
 			inConversation(key, (organization, conversation) => store.showMoreMembers(organization, conversation)),
 		post: (key, draft, threadRoot) =>
@@ -267,6 +271,7 @@ export function channelsActions(
 					body: draft.body,
 					mentions: draft.mentions,
 					clientId,
+					...(draft.answers === undefined ? {} : { answers: { seq: draft.answers } }),
 					...(attachments.length ? { attachments } : {}),
 				});
 				if (!outcome.taken) return outcome;

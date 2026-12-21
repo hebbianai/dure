@@ -23,6 +23,16 @@ import { TextDecoder } from "node:util";
 
 export { BackendTransportError };
 
+export const AGENT_PERSON_INPUT_CAPABILITY = "agent_conversation.person_input.v1";
+const TURN_INPUT_OPERATIONS = new Set([
+  "agent_conversation.start_turn", "agent_conversation.steer_turn",
+  "agent_conversation.enqueue_turn", "agent_conversation.deliver_input",
+]);
+
+export function takesPersonInputOrigin(operation, capabilities) {
+  return TURN_INPUT_OPERATIONS.has(operation) && capabilities.includes(AGENT_PERSON_INPUT_CAPABILITY);
+}
+
 export const BACKEND_TRANSPORT_SCHEMA_VERSION = 1;
 export const BACKEND_TRANSPORT_API_VERSION = "dure.backend-transport/v1";
 export const MAX_BACKEND_TRANSPORT_REQUEST_BYTES = 256 * 1024;
@@ -222,13 +232,15 @@ export function createBackendTransportRequest(
     requestId = randomUUID(),
     requiredCapabilities = [],
     scopeId,
+    inputOrigin,
   },
 ) {
   validateProfile(profile);
   if (
     !validToken(requestId) || !validToken(operation) || !record(body) ||
     !Array.isArray(requiredCapabilities) ||
-    (scopeId !== undefined && !validToken(scopeId))
+    (scopeId !== undefined && !validToken(scopeId)) ||
+    (inputOrigin !== undefined && (inputOrigin !== "person" || !takesPersonInputOrigin(operation, requiredCapabilities)))
   ) {
     fail("backend_transport_invalid_request");
   }
@@ -244,6 +256,7 @@ export function createBackendTransportRequest(
     kind: "dure.backend.request",
     requestId,
     operation,
+    ...(inputOrigin === undefined ? {} : { inputOrigin }),
     expected: {
       backendId: profile.expected.backendId,
       generation: profile.expected.generation,

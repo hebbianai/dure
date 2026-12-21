@@ -80,6 +80,7 @@ import {
 } from "@/lib/agents/resourceLifecycle";
 import { planSshHostRemoval } from "@/lib/agents/sshHostRemovalPlan";
 import { removeAgentProjectionDurably } from "@/lib/agents/durableAgentRemoval";
+import { agentPinKeyOf, withAgentPanePinsMoved } from "@/lib/agents/agentPin";
 import { rollbackCreatedAgentRegistration } from "@/lib/agents/agentRegistrationRollback";
 import {
 	DURABLE_APP_STORE_NAME,
@@ -217,6 +218,12 @@ function persistedState(patch: Partial<PersistedAppState>): PersistedAppState {
 		spaces: [{ id: spaceId, name: "Main" }],
 		...patch,
 	};
+}
+
+/** The kept pins as the app reads them at a load: a pin on a pane that shows
+ * an agent is the agent's, whichever of the two keys a writer kept it under. */
+function pinsAsLoaded(value: PersistedAppState) {
+	return withAgentPanePinsMoved(value.pinnedPanes, value.layouts, value.agents);
 }
 
 function readDurableState(): PersistedAppState {
@@ -428,7 +435,8 @@ describe("durable Project and SSH-host removal", () => {
 		const final = readDurableState();
 		expect(final.agents).toEqual([successor]);
 		expect(panelIds(final)).toContain(panelId);
-		expect(final.pinnedPanes).toEqual({ [`${spaceId}:${panelId}`]: true });
+		// The pane's pin is its agent's since the app loaded it (agentPin).
+		expect(pinsAsLoaded(final)).toEqual({ [agentPinKeyOf(successor)]: true });
 		expect(useStore.getState().sessionCwd).toEqual({
 			[target.sessionId]: target.worktreePath,
 		});
@@ -1459,10 +1467,11 @@ describe("durable Project and SSH-host removal", () => {
 		expect(
 			panelsFromLayout(final.layouts[collisionSpaceId]).map((panel) => panel.id),
 		).toEqual(["ssh:loose"]);
-		expect(final.pinnedPanes).toEqual({
+		// The two agents' panes keep their pins, as their agents' (agentPin).
+		expect(pinsAsLoaded(final)).toEqual({
 			[`${spaceId}:git:${targetProject.id}`]: true,
-			[`${spaceId}:agent:${doomed.id}`]: true,
-			[`${spaceId}:agent:${successor.id}`]: true,
+			[agentPinKeyOf(doomed)]: true,
+			[agentPinKeyOf(successor)]: true,
 			[`${spaceId}:ssh:loose`]: true,
 			[`${spaceId}:ssh:keep`]: true,
 			[`${spaceId}:ssh:concurrent`]: true,

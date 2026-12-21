@@ -80,6 +80,7 @@ function conversation(): HTMLElement {
 		keep: () => {},
 		draft: { read: () => undefined, write: () => {} },
 		copyText: async () => true,
+		showFile: async () => {},
 	});
 	const page = renderAgentChatScreen(
 		{ title: OPEN_TALK.agent, machine: "web · MacBook Pro" },

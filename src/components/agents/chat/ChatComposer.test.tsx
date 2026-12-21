@@ -1261,7 +1261,7 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		...patch,
 	});
 
-	it("names the change in words, offers its Resume in place of the exit's, keeps codes behind details, and says queued messages wait", () => {
+	it("names the change in words, offers its Resume in place of the exit's, keeps codes behind details, and says queued messages wait for the session", () => {
 		const value = exitedSession('{"code":143,"signal":null}');
 		value.queuedMessages = [
 			{ clientMessageId: "queue-1", sequence: 1, preview: "continue" },
@@ -1302,7 +1302,9 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 			screen.queryByText(t("agents.chat.runtimeRepair.account")),
 		).toBeNull();
 		expect(screen.getByText(t("agents.chat.providerExited"))).toBeTruthy();
-		expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+		// No turn runs for them to follow (#3099).
+		expect(screen.getByText(t("agents.chat.queuedUntilRunning"))).toBeTruthy();
+		expect(screen.queryByText(t("agents.chat.queuedHint"))).toBeNull();
 	});
 
 	it("offers signing in again or another account, not Resume, when the session's own sign-in failed", () => {
