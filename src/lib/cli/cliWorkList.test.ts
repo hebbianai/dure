@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { workListCommand } from "@/lib/cli/cliWorkList";
-import { workConversationList } from "@/lib/work/conversationList";
+import { type ListAgent, workConversationList } from "@/lib/work/conversationList";
 import { workShortIds } from "@/lib/work/workIdentity";
 import { clearWorkReminder } from "@/lib/work/workListActions";
 import { useWorkListChoices, workListStorage } from "@/lib/work/workListStore";
@@ -25,7 +25,13 @@ vi.mock("@/lib/agents/needsPersonFacts", () => ({}));
 vi.mock("@/lib/agents/agentAttentionStore", () => ({}));
 vi.mock("@/lib/agents/relations/agentRelationFacts", () => ({}));
 vi.mock("@/lib/work/workListAgents", () => ({}));
-vi.mock("@/store", () => ({ useStore: { getState: () => ({ pinnedPanes: {} }) } }));
+const app = vi.hoisted(() => ({
+	projects: [
+		{ id: "p-web", name: "web-app", path: "/repo/web-app", repositoryKey: "example.com/team/web-app" },
+		{ id: "p-web-on-server", name: "web-app", path: "/srv/web-app", sshHostId: "server", repositoryKey: "example.com/team/web-app" },
+	],
+}));
+vi.mock("@/store", () => ({ useStore: { getState: () => ({ pinnedPanes: {}, projects: app.projects }) } }));
 
 const conversation = "dm-0123456789abcdef";
 const agentId = "agent-01234567aaaaaaaa";
@@ -45,13 +51,16 @@ function direct(profile: string, seq = 1): DirectConversation {
 
 describe("Work list controls", () => {
 	let directs: DirectConversation[];
-	const rows = () => workConversationList([], directs).rows;
+	let agents: (ListAgent & { app: { projectId: string } })[];
+	const list = () => workConversationList(agents, directs);
+	const rows = () => list().rows;
 	const run = (operation: string, params = {}) =>
-		workListCommand({ schemaVersion: 1, operation, id: "012345678", profile: "server", ...params }, rows);
+		workListCommand({ schemaVersion: 1, operation, id: "012345678", profile: "server", ...params }, list);
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
 		directs = [direct("local"), direct("server")];
+		agents = [];
 		useWorkListChoices.setState(noChoices);
 		await workListStorage.flush();
 	});
@@ -65,6 +74,39 @@ describe("Work list controls", () => {
 		expect(list.rows.map((r) => [r.profile, r.hidden])).toEqual([["local", false], ["server", true]]);
 		expect(JSON.stringify(list)).not.toContain("private words");
 		expect((await run("restore")).rows[0].hidden).toBe(false);
+	});
+
+	it("lists the rows in the list's order, each with where it stands in it", async () => {
+		const listed = (id: string, projectId: string, profile = "local") => ({
+			id, profile, managed: false, leads: false, needsPerson: false, session: "live" as const, app: { projectId },
+		});
+		agents = [
+			listed("agent-web-aaaaaaaa", "p-web"),
+			listed("agent-copy-aaaaaaaa", "p-web-on-server", "server"),
+			listed("agent-release-aaaaaaaa", "p-web"),
+			listed("agent-elsewhere-aaaaaaaa", "p-gone"),
+			listed("agent-hidden-aaaaaaaa", "p-web"),
+		];
+		directs = [direct("local")];
+		const change = (operation: string, id: string, params = {}) =>
+			workListCommand({ schemaVersion: 1, operation, id, profile: "local", ...params }, list);
+		await change("move", "agent-release-aaaaaaaa", { section: "Release" });
+		await change("hide", "agent-hidden-aaaaaaaa");
+
+		const answer = await run("list", { profile: undefined });
+		expect(answer.rows.map((row) => [row.agentId, row.place])).toEqual([
+			// Unread words stay on top, out of their group.
+			[agentId, { kind: "waiting" }],
+			["agent-release-aaaaaaaa", { kind: "section", name: "Release" }],
+			// This computer's copy and the server's are one repository: one group.
+			["agent-web-aaaaaaaa", { kind: "project", name: "web-app" }],
+			["agent-copy-aaaaaaaa", { kind: "project", name: "web-app" }],
+			["agent-elsewhere-aaaaaaaa", { kind: "other" }],
+			["agent-hidden-aaaaaaaa", { kind: "not_shown" }],
+		]);
+		// One backend's rows keep their places; a row asked for by itself has none to say.
+		expect((await run("list")).rows.map((row) => row.place)).toEqual([{ kind: "project", name: "web-app" }]);
+		expect((await change("get", "agent-web-aaaaaaaa")).rows[0]).not.toHaveProperty("place");
 	});
 
 	it("persists a section for a remote conversation with no app agent, then ungroups it", async () => {

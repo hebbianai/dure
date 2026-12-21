@@ -11,7 +11,7 @@ export const CLIENT_WORK_COMMANDS = {
   command: "dure client work",
   title: "dure client work — organize the connected app's Work list",
   rows: [
-    { name: "list", usage: ["dure client work list [--profile ID] [--json]"], summary: ["List Work identities, sections and marks, including hidden rows"] },
+    { name: "list", usage: ["dure client work list [--profile ID] [--json]"], summary: ["List Work identities, sections and marks under the list's groups, including hidden rows"] },
     { name: "get", usage: ["dure client work get <id> [--profile ID] [--json]"], summary: ["Show the row's section and marks"] },
     { name: "set", usage: ["dure client work set <id> <change> [--profile ID] [--json]"], summary: [
       "Choose one change: --pin, --no-pin, --section NAME, --ungroup, --read, --unread, --hide or --show",
@@ -45,6 +45,14 @@ export function parseClientWork(action, tail) {
   return { help: false, domain: "work", action, path: "/work/list", body };
 }
 
+/** Where the app says a row stands in its list. A kind this CLI doesn't know
+ * is kept and printed under no heading; a name is text for the terminal. */
+function validPlace(place) {
+  return place !== null && typeof place === "object" && typeof place.kind === "string"
+    && !!humanReceiptIdentity(place.kind)
+    && (place.name === undefined || !!humanReceiptIdentity(place.name));
+}
+
 export function confirmedWorkRows(work, command) {
   const safeId = (id) => !!humanReceiptIdentity(id);
   const { id, profile } = command.body;
@@ -58,16 +66,39 @@ export function confirmedWorkRows(work, command) {
       && (row.agentId === undefined || safeId(row.agentId))
       && (row.conversationId === undefined || safeId(row.conversationId))
       && (row.section === undefined || safeId(row.section))
+      && (row.place === undefined || validPlace(row.place))
       && typeof row.pinned === "boolean" && typeof row.hidden === "boolean" && typeof row.unread === "boolean")) {
     throw new AppControlClientError("client_response_invalid", "Inspect the Work list before trying again.");
   }
   return work;
 }
 
+/** The heading a row stands under in the app's list, in the CLI's words. */
+function placeHeading({ kind, name }) {
+  if ((kind === "section" || kind === "project") && name) return name;
+  return { waiting: "Waiting for you", other: "Other", not_shown: "Not in the list" }[kind];
+}
+
+/** The rows as the app orders them. Where it says each row's place (a list
+ * from an app that groups its Work list), a heading stands over each group's
+ * rows, as in the app. */
 export function formatWorkRows({ rows }) {
   const show = shortIds(rows.flatMap(({ agentId, conversationId }) => [agentId, conversationId].filter(Boolean)));
-  return rows.map((row) => [
-    row.profile, row.agentId && `agent ${show(row.agentId)}`, row.conversationId && `conversation ${show(row.conversationId)}`,
-    row.section ?? "Ungrouped", row.pinned && "pinned", row.unread ? "unread" : "read", row.hidden && "hidden",
-  ].filter(Boolean).join(" · ")).join("\n") || "No Work conversations.";
+  const lines = [];
+  let over;
+  for (const row of rows) {
+    const heading = row.place && placeHeading(row.place);
+    // A section and a project of one name are two groups.
+    const group = heading && `${row.place.kind}\n${heading}`;
+    if (group !== over) {
+      over = group;
+      if (heading) lines.push(heading);
+    }
+    const line = [
+      row.profile, row.agentId && `agent ${show(row.agentId)}`, row.conversationId && `conversation ${show(row.conversationId)}`,
+      row.section ?? "Ungrouped", row.pinned && "pinned", row.unread ? "unread" : "read", row.hidden && "hidden",
+    ].filter(Boolean).join(" · ");
+    lines.push(heading ? `  ${line}` : line);
+  }
+  return lines.join("\n") || "No Work conversations.";
 }

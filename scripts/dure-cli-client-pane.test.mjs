@@ -324,6 +324,51 @@ describe("Work list commands", () => {
     ]);
   });
 
+  it("prints the list under the app's groups, in its order, and a list without places as before", async () => {
+    const at = (id, place, more = {}) => ({
+      profile: "local", agentId: `agent-${id}aaaaaaaa`, hidden: false, unread: false, pinned: false, ...(place ? { place } : {}), ...more,
+    });
+    const answer = (rows) => ({ body }) => ({ status: 200, body: { ok: true, work: { schemaVersion: 1, operation: body.operation, rows } } });
+    const lines = async (rows) => {
+      const fixture = await fixtureClient(answer(rows), ["work.list_v1"]);
+      const list = await runCli(["client", "work", "list"], fixture.environment);
+      return { ...list, lines: list.stdout.trimEnd().split("\n").map((line) => line.replace(/agent \S+/u, "agent")) };
+    };
+    const grouped = await lines([
+      at("waits000", { kind: "waiting" }, { unread: true }),
+      at("release0", { kind: "section", name: "web-app" }, { section: "web-app" }),
+      at("web00000", { kind: "project", name: "web-app" }),
+      at("web00001", { kind: "project", name: "web-app" }),
+      at("other000", { kind: "other" }),
+      at("later000", { kind: "a_later_kind" }),
+      at("hidden00", { kind: "not_shown" }, { hidden: true }),
+    ]);
+    expect(grouped.code, grouped.stderr).toBe(0);
+    expect(grouped.lines).toEqual([
+      "Waiting for you",
+      "  local · agent · Ungrouped · unread",
+      // A section and a project of one name are two groups.
+      "web-app",
+      "  local · agent · web-app · read",
+      "web-app",
+      "  local · agent · Ungrouped · read",
+      "  local · agent · Ungrouped · read",
+      "Other",
+      "  local · agent · Ungrouped · read",
+      // A place this CLI doesn't know has no heading; its row still shows.
+      "local · agent · Ungrouped · read",
+      "Not in the list",
+      "  local · agent · Ungrouped · read · hidden",
+    ]);
+    // An app that says no places: the rows alone, as before.
+    const flat = await lines([at("first000"), at("second00", undefined, { section: "My work" })]);
+    expect(flat.lines).toEqual(["local · agent · Ungrouped · read", "local · agent · My work · read"]);
+    // A name is printed to the terminal: one with control characters is refused whole.
+    const unsafe = await lines([at("unsafe00", { kind: "project", name: "web\u001b[31m" })]);
+    expect(unsafe.code).not.toBe(0);
+    expect(unsafe.stdout).not.toContain("\u001b");
+  });
+
   it("does not report a different target or retry an uncertain change", async () => {
     const fixture = await fixtureClient(() => ({ status: 200, body: {
       ok: true, work: { schemaVersion: 1, operation: "hide", rows: [row] },
