@@ -15,7 +15,7 @@ const QUICK_MESSAGE_ROOM = "px-7 pt-5 pb-10";
 /** The opaque box draws no shadow: the window's edge would cut it, and
  * between the box and its list it would show as a grey band. The card and
  * the list take theirs from `shadow-menu`, which reads this token. */
-const QUICK_MESSAGE_NO_SHADOW = "[--glass-shadow-menu:0_0_#0000]";
+const QUICK_MESSAGE_NO_SHADOW = "[--glass-shadow-menu:0_0_transparent]";
 
 /** The quick message box's page: the box at its whole height, which
  * `content` measures for the window, in a page that scrolls when the window
