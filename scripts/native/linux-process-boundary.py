@@ -442,10 +442,11 @@ def reap_exec(arguments):
 
     The QA lead adopts orphans as a child subreaper and reaps only its own
     children, so there an orphan that ended stays a zombie until the run ends,
-    and a test that waits for one to end waits in vain. Started between the
-    lead and the command, this reaps them as init does. It is a subreaper
-    itself, so nothing leaves the boundary: what still runs when the command
-    ends passes to the lead.
+    and a test that waits for one to end waits in vain. Started under the lead
+    (cargo's runner for Hmux's test programs), this reaps them as init does.
+    It is a subreaper itself, so nothing leaves the boundary: what still runs
+    when the command ends passes to the lead. It ends as the command did, by
+    the same signal or with the same status.
     """
     if not arguments:
         fail("missing reaped command", 2)
@@ -472,7 +473,14 @@ def reap_exec(arguments):
         if pid == command:
             break
     if os.WIFSIGNALED(status):
-        raise SystemExit(128 + os.WTERMSIG(status))
+        number = os.WTERMSIG(status)
+        try:
+            signal.signal(number, signal.SIG_DFL)
+        except (OSError, ValueError):
+            pass  # SIGKILL and SIGSTOP keep their default action anyway.
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, [number])
+        os.kill(os.getpid(), number)
+        raise SystemExit(128 + number)
     raise SystemExit(os.WEXITSTATUS(status))
 
 

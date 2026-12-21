@@ -53,6 +53,14 @@ const LINUX_PROCESS_BOUNDARY = path.join(
   "scripts/native/linux-process-boundary.py",
 );
 
+/** The variable that names the runner cargo starts this host's test programs
+ * with, on Linux. */
+function linuxTestRunnerVariable() {
+  if (process.platform !== "linux") return undefined;
+  const target = { arm64: "AARCH64", x64: "X86_64" }[process.arch];
+  return target && `CARGO_TARGET_${target}_UNKNOWN_LINUX_GNU_RUNNER`;
+}
+
 export function hmuxTestRetirementJournalRoot(temporaryBoundary) {
   return path.join(
     fs.realpathSync(path.resolve(temporaryBoundary)),
@@ -430,13 +438,23 @@ export async function runGuardian(
       { temporaryBoundary: temporaryRoot },
     );
 
+  const testRunner = linuxTestRunnerVariable();
   const previous = {
     discoveryRoot: environment.HMUX_DISCOVERY_ROOT,
     ghosttyProofPrefix: environment.HMUX_GHOSTTY_VT_PROOF_PREFIX,
     stateRoot: environment.DURE_HMUX_TEST_STATE_ROOT,
     temporaryDirectory: environment.TMPDIR,
+    testRunner: testRunner && environment[testRunner],
     zshConfigDirectory: environment.ZDOTDIR,
   };
+  // On Linux the lead adopts orphans as a child subreaper and reaps only its
+  // own children, so an orphan that ended (a Host's descendant, a route's hop)
+  // would stay a zombie until the run ends, and a test that waits for it to
+  // end would fail. There cargo runs each test program under a subreaper that
+  // reaps them, as init does; what still runs when it ends passes to the lead.
+  if (testRunner) {
+    environment[testRunner] = `python3 ${LINUX_PROCESS_BOUNDARY} reap-exec`;
+  }
   environment.DURE_HMUX_TEST_STATE_ROOT = stateRoot;
   environment.HMUX_DISCOVERY_ROOT = discoveryRoot;
   configureLocalGhosttyProof(environment);
@@ -451,22 +469,12 @@ export async function runGuardian(
   let reaperReceipt;
   let ownedProcessSnapshot;
 
-  // On Linux the lead adopts orphans as a child subreaper and reaps only its
-  // own children, so an orphan that ended (a Host's descendant, a route's hop)
-  // would stay a zombie until the run ends, and a test that waits for it to end
-  // would fail. There the command runs under a subreaper that reaps them, as
-  // init does.
-  const supervised =
-    process.platform === "linux"
-      ? ["python3", LINUX_PROCESS_BOUNDARY, "reap-exec", ...command]
-      : command;
-
   try {
     await requireNativeProcessGroupSupport();
     const status = await superviseCommand(
       descriptor,
-      supervised[0],
-      supervised.slice(1),
+      command[0],
+      command.slice(1),
       {
         async beforeWitnessCheck({ ownedProcesses }) {
           ownedProcessSnapshot = await captureOwnedProcessSnapshot(
@@ -542,6 +550,11 @@ export async function runGuardian(
       delete environment.TMPDIR;
     } else {
       environment.TMPDIR = previous.temporaryDirectory;
+    }
+    if (testRunner && previous.testRunner === undefined) {
+      delete environment[testRunner];
+    } else if (testRunner) {
+      environment[testRunner] = previous.testRunner;
     }
     if (previous.zshConfigDirectory === undefined) {
       delete environment.ZDOTDIR;

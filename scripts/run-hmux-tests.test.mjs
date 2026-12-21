@@ -792,6 +792,9 @@ describe("Hmux test guardian", () => {
             environment.DURE_HMUX_TEST_STATE_ROOT,
           ),
           temporaryDirectory: environment.TMPDIR,
+          testRunners: Object.fromEntries(
+            Object.entries(environment).filter(([name]) => /^CARGO_TARGET_\w+_RUNNER$/.test(name)),
+          ),
           zshConfigDirectory: environment.ZDOTDIR,
           options,
         };
@@ -800,13 +803,21 @@ describe("Hmux test guardian", () => {
     });
 
     expect(status).toBe(23);
-    // On Linux the command runs under the reaper (the next test).
-    const reaper =
-      process.platform === "linux"
-        ? ["python3", path.join(directory, "native/linux-process-boundary.py"), "reap-exec"]
-        : [];
-    expect([observed.command, ...observed.args]).toEqual([...reaper, "fixture", "argument"]);
+    expect(observed.command).toBe("fixture");
     expect(observed.concurrentSweep).toEqual([]);
+    expect(observed.args).toEqual(["argument"]);
+    // On Linux cargo runs each test program under the reaper (the next test).
+    const runner = { arm64: "AARCH64", x64: "X86_64" }[process.arch];
+    expect(observed.testRunners).toEqual(
+      process.platform === "linux" && runner
+        ? {
+            [`CARGO_TARGET_${runner}_UNKNOWN_LINUX_GNU_RUNNER`]: `python3 ${path.join(
+              fs.realpathSync(path.join(directory, "..")),
+              "scripts/native/linux-process-boundary.py",
+            )} reap-exec`,
+          }
+        : {},
+    );
     expect(observed.descriptor).toBe(
       path.join(observed.stateRoot, "test-process-group.json"),
     );
@@ -841,7 +852,7 @@ describe("Hmux test guardian", () => {
   });
 
   test.runIf(process.platform === "linux")(
-    "the Linux reaper adopts an orphan, reaps it once it ends, and exits as its command did",
+    "the Linux reaper adopts an orphan, reaps it once it ends, and ends as its command did",
     () => {
       const orphan = path.join(temporaryDirectory(), "orphan.pid");
       // The subshell leaves `sleep` orphaned at once. While it runs, its parent
@@ -855,12 +866,16 @@ describe("Hmux test guardian", () => {
         "[ -e /proc/$pid ] && exit 9",
         "exit 7",
       ].join("; ");
-      const reaped = spawnSync(
-        "python3",
-        [path.join(directory, "native/linux-process-boundary.py"), "reap-exec", "sh", "-c", script, orphan],
-        { encoding: "utf8", timeout: 10_000 },
-      );
+      const reap = (...command) =>
+        spawnSync("python3", [path.join(directory, "native/linux-process-boundary.py"), "reap-exec", ...command], {
+          encoding: "utf8",
+          timeout: 10_000,
+        });
+      const reaped = reap("sh", "-c", script, orphan);
       expect(reaped.status, reaped.stderr).toBe(7);
+      // A program a signal ends ends the reaper by the same signal, so cargo
+      // reports it as it would without one.
+      expect(reap("sh", "-c", "kill -TERM $$")).toMatchObject({ signal: "SIGTERM", status: null });
     },
   );
 
