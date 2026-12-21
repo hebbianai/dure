@@ -13,7 +13,7 @@
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow } from "@/lib/team/recentConversations";
 import type { UnifiedSource } from "./allSessions";
-import type { ApprovalAnswer } from "./chat";
+import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
@@ -74,28 +74,37 @@ export function askingTalk(list: WorkList, rowKey: string): RecentListRow | unde
  * is the row's own (`renderApprovalRow`): Allow and Deny where the computer
  * takes them from the phone, else why not and Open the terminal. A question
  * says what the row says it waits for, and opens the agent, where it is
- * answered.
+ * answered. The person is in the agent's conversation already, so the way
+ * out is to its terminal, and says so; an agent its chat owns has none, and
+ * opens as the row opens it.
  */
 export function renderTalkAsk(
 	card: NeedsYouCard,
 	answers: Readonly<Record<string, ApprovalAnswer>>,
 	actions: WaitActions,
 ): HTMLElement | undefined {
+	const { source } = card.view.row;
+	const terminal = opensChatOnly(source.session) ? undefined : actions.openTerminal;
+	const opens: WaitActions = terminal ? { ...actions, open: terminal, openLabel: t("chat.openTerminal") } : actions;
 	if (waitsOnApproval(card)) {
 		if (!waitShown(card, answers)) return undefined;
 		// The conversation's header names the agent already.
 		const head = element("div", "work-approval__head");
 		head.append(element("span", "work-approval__tag", t("agents.status.approvalRequired")));
-		return renderApprovalRow(card, answers, actions, head);
+		return renderApprovalRow(card, answers, opens, head);
 	}
 	const item = element("li", "needs-you__card talk-ask");
 	item.dataset.request = needsYouKey(card);
 	const line = element("div", "needs-you__line");
 	const ask = element("p", "needs-you__ask");
 	ask.append(...drawParts(waitParts(card)));
-	const open = element("button", "needs-you__action needs-you__action--primary", t("home.needsYou.open"));
+	const open = element(
+		"button",
+		"needs-you__action needs-you__action--primary",
+		opens.openLabel ?? t("home.needsYou.open"),
+	);
 	open.type = "button";
-	open.addEventListener("click", () => actions.open(card.view.row.source));
+	open.addEventListener("click", () => opens.open(source));
 	line.append(ask, open);
 	item.append(line);
 	return item;

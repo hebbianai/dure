@@ -8,7 +8,7 @@ import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
 import { projectWork, type WorkList, workItems } from "./workList";
-import { needsYouKey, type WaitActions } from "./workWaits";
+import { needsYouKey, renderApprovalRow, type WaitActions } from "./workWaits";
 
 const now = 1_700_000_000_000;
 const approval: PendingApproval = {
@@ -150,8 +150,29 @@ describe("the card above the box (#3113)", () => {
 		expect(node?.textContent).toContain(t("agents.status.approvalRequired"));
 		expect(node?.textContent).toContain(t("chat.approval.title", { tool: "Bash" }));
 		expect(node?.textContent).toContain("cargo test -p dure");
-		expect(buttons(node)).toEqual([t("home.needsYou.open"), t("home.needsYou.deny"), t("home.needsYou.approve")]);
+		expect(buttons(node)).toEqual([t("chat.openTerminal"), t("home.needsYou.deny"), t("home.needsYou.approve")]);
 		expect(node?.dataset.request).toBe(needsYouKey(card));
+		node?.querySelector("button")?.click();
+		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
+		expect(act.open).not.toHaveBeenCalled();
+	});
+
+	it("keeps the Work row's Open, which says nothing new there (#3113 review)", () => {
+		const list = listOf([agent("approves", "blocked", { presentation: { approval } })], ["approves"]);
+		const card = talkAsk(list, talkKey("approves"))!;
+		const row = renderApprovalRow(card, {}, actions(), document.createElement("div"));
+		expect(buttons(row)).toEqual([t("home.needsYou.open"), t("home.needsYou.deny"), t("home.needsYou.approve")]);
+	});
+
+	it("opens an agent its chat owns as its row does: it has no terminal", () => {
+		const list = listOf([agent("asks", "input", { agent_chat: true })], ["asks"]);
+		const card = talkAsk(list, talkKey("asks"))!;
+		const act = actions();
+		const node = renderTalkAsk(card, {}, act);
+		expect(buttons(node)).toEqual([t("home.needsYou.open")]);
+		node?.querySelector("button")?.click();
+		expect(act.open).toHaveBeenCalledWith(card.view.row.source);
+		expect(act.openTerminal).not.toHaveBeenCalled();
 	});
 
 	it("leads an approval the phone can't answer to the terminal, with no Allow", () => {
@@ -170,15 +191,15 @@ describe("the card above the box (#3113)", () => {
 		expect(renderTalkAsk(card, answer("sent"), actions())).toBeUndefined();
 	});
 
-	it("says what a question waits for, as its row does, and opens the agent", () => {
+	it("says what a question waits for, as its row does, and opens the terminal it is answered in", () => {
 		const list = listOf([agent("asks", "input")], ["asks"]);
 		const card = talkAsk(list, talkKey("asks"))!;
 		const act = actions();
 		const node = renderTalkAsk(card, {}, act);
 		expect(node?.textContent).toContain(t("home.needsYou.input"));
-		expect(buttons(node)).toEqual([t("home.needsYou.open")]);
+		expect(buttons(node)).toEqual([t("chat.openTerminal")]);
 		node?.querySelector("button")?.click();
-		expect(act.open).toHaveBeenCalledWith(card.view.row.source);
+		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
 		expect(act.answerApproval).not.toHaveBeenCalled();
 	});
 });
