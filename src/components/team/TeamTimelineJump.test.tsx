@@ -112,6 +112,24 @@ describe("going to a message of a conversation", () => {
 		expect(toast.showToast).not.toHaveBeenCalled();
 	});
 
+	it("leaves the focus where it is for someone who is writing, and marks the message all the same", async () => {
+		render(
+			<>
+				<textarea aria-label="box" />
+				{timeline(held(1, 3))}
+			</>,
+		);
+		const box = screen.getByRole("textbox", { name: "box" });
+		box.focus();
+		await act(async () => useChannelsView.getState().goToMessage(C, 2, { focusStays: true }));
+		expect(shown()).toEqual(["message:2"]);
+		expect(marked(2)).toBe(true);
+		expect(document.activeElement).toBe(box);
+		// The next one asked for the usual way takes the focus.
+		await goTo(C, 3);
+		expect(document.activeElement).toBe(screen.getByText("message 3").parentElement);
+	});
+
 	it("goes to the same message again, and to another while one is marked", async () => {
 		render(timeline(held(1, 3)));
 		await goTo(C, 2);
