@@ -68,12 +68,24 @@ class DoctorFailure extends Error {
 }
 
 /** A failed request as a step: the backend's code where it answered, or
- * the transport's own code and message where it did not. */
+ * the transport's own code and message where it did not. When a newer backend
+ * names the refused recipe and field path (#2267), include them; older
+ * backends keep the code's hint alone. */
 function failedStep(step, error, extra = {}) {
   if (error instanceof DoctorFailure) return { step, ok: false, code: error.code, detail: hint(error.code), ...extra };
   const { error: reported } = backendTransportErrorReport(error);
   const code = reported.remoteCode ?? reported.code;
-  return { step, ok: false, code, detail: reported.remoteCode ? hint(code) : reported.message, ...extra };
+  const fieldPrefix = reported.field ? `${reported.field}: ` : "";
+  const detail = reported.remoteCode ? `${fieldPrefix}${hint(code)}` : reported.message;
+  return {
+    step,
+    ok: false,
+    code,
+    ...(reported.recipe ? { recipe: reported.recipe } : {}),
+    ...(reported.field ? { field: reported.field } : {}),
+    detail,
+    ...extra,
+  };
 }
 
 /** `ssh` and its remote command for one login to `connection`. Host keys go

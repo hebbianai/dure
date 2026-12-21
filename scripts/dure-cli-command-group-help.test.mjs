@@ -7,12 +7,16 @@ import { afterAll, describe, expect, it } from "vitest";
 import { BACKEND_COMMANDS } from "../cli/lib/backend-commands-help.mjs";
 import { CLIENT_COMMANDS } from "../cli/lib/client-commands-help.mjs";
 import { formatCommandRows } from "../cli/lib/command-help.mjs";
+import { INTEGRATION_COMMANDS } from "../cli/lib/integration-commands-help.mjs";
 import { ORCH_COMMANDS } from "../cli/lib/orchestration-commands-help.mjs";
 import { PROFILES_COMMANDS } from "../cli/lib/profiles-commands-help.mjs";
+import { PROJECTS_COMMANDS } from "../cli/lib/projects-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "../cli/lib/provider-defaults-commands-help.mjs";
+import { SCHEDULE_COMMANDS } from "../cli/lib/schedule-commands-help.mjs";
 import { SESSIONS_COMMANDS } from "../cli/lib/sessions-commands-help.mjs";
 import { SKILLS_COMMANDS } from "../cli/lib/skills-commands-help.mjs";
 import { SPACES_COMMANDS } from "../cli/lib/spaces-commands-help.mjs";
+import { WORKFLOW_COMMANDS } from "../cli/lib/workflow-commands-help.mjs";
 
 const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 // A disposable HOME and DURE_HOME, and none of this agent's own DURE_ or
@@ -62,6 +66,18 @@ const GROUPS = [
   { group: SPACES_COMMANDS, words: ["spaces"], topLevel: "all", refused: usageRefusal(SPACES_COMMANDS) },
   { group: SESSIONS_COMMANDS, words: ["sessions"], topLevel: "all", refused: usageRefusal(SESSIONS_COMMANDS) },
   { group: SKILLS_COMMANDS, words: ["skills"], topLevel: "all", refused: usageRefusal(SKILLS_COMMANDS, () => 2) },
+  {
+    group: INTEGRATION_COMMANDS,
+    words: ["integration"],
+    topLevel: "all",
+    refused: (name) =>
+      name === "launch"
+        ? { args: [name, "--provider", "nosuch"], code: 1, says: "launch-delivered orchestration integration" }
+        : usageRefusal(INTEGRATION_COMMANDS)(name),
+  },
+  { group: WORKFLOW_COMMANDS, words: ["workflow"], topLevel: "all", refused: usageRefusal(WORKFLOW_COMMANDS) },
+  { group: PROJECTS_COMMANDS, words: ["projects"], topLevel: "all", refused: usageRefusal(PROJECTS_COMMANDS) },
+  { group: SCHEDULE_COMMANDS, words: ["schedule"], topLevel: "all", refused: usageRefusal(SCHEDULE_COMMANDS) },
   {
     group: PROVIDER_DEFAULTS_COMMANDS,
     words: ["provider-defaults"],
@@ -175,6 +191,46 @@ describe("dure orch", () => {
 });
 
 // Runs after every case above, in file order.
+describe("option-followed --help and dure help <group> (#2100)", () => {
+  it("never lets a value-taking option swallow --help or -h", () => {
+    for (const args of [
+      ["skills", "install", "dure", "--provider", "--help"],
+      ["skills", "install", "dure", "--provider", "-h"],
+      ["projects", "register", "demo", "--path", "--help"],
+      ["integration", "install", "--provider", "--help"],
+      ["schedule", "create", "--cron", "--help"],
+      ["run", "--provider", "--help"],
+      ["run", "--cloud", "--env", "--help"],
+      ["run", "review this", "--help"],
+      ["spawn", "review this", "--provider", "-h"],
+    ]) {
+      const result = runCli(args);
+      expect(result.status, `${args.join(" ")}: ${result.stderr}`).toBe(0);
+      expect(result.stdout).toContain("Usage:");
+    }
+  });
+
+  it("answers dure help <group> and dure help <group> <sub> from the command tables", () => {
+    for (const [helpArgs, directArgs] of [
+      [["help", "backend"], ["backend", "--help"]],
+      [["help", "backend", "repin"], ["backend", "repin", "--help"]],
+      [["help", "orch"], ["orchestration", "--help"]],
+      [["help", "orch", "status"], ["orchestration", "status", "--help"]],
+      [["help", "profiles"], ["profiles", "--help"]],
+      [["help", "skills", "install"], ["skills", "install", "--help"]],
+      [["help", "integration"], ["integration", "--help"]],
+      [["help", "workflow", "delegate"], ["workflow", "delegate", "--help"]],
+      [["help", "projects", "register"], ["projects", "register", "--help"]],
+      [["help", "schedule", "create"], ["schedule", "create", "--help"]],
+    ]) {
+      const fromHelp = runCli(helpArgs);
+      const direct = runCli(directArgs);
+      expect(fromHelp.status, helpArgs.join(" ")).toBe(0);
+      expect(fromHelp.stdout, helpArgs.join(" ")).toBe(direct.stdout);
+    }
+  });
+});
+
 describe("help and the refusals above", () => {
   it("write nothing under the disposable HOME, DURE_HOME or Hmux discovery root", () => {
     expect(readdirSync(root)).toEqual([]);

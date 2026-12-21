@@ -3207,6 +3207,17 @@ describe("dure run and spawn CLI", () => {
     expect(result.stdout + result.stderr + JSON.stringify(calls.map(({ argv }) => argv))).not.toContain("검토해 줘");
   });
 
+  it.each([["--", "-"], ["--prompt-file", "-"]])("keeps a literal dash as prompt text with %s", (flag, value) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const result = runCli(root, [
+      "run", "--project", "dure", "--provider", "codex", "--backend", "remote-a", "--json", flag, value,
+    ], { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` }, root,
+    flag === "--prompt-file" ? "-" : "this input must be ignored");
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(JSON.parse(readFileSync(remote.log, "utf8")).at(-1).request.body.note).toBe("-");
+  });
+
   it("sends the composed lead brief, not the bare goal, with --lead and never serializes it", async () => {
     // The brief is composed in cmdRun from the positional goal; what proves
     // it reached the Run is the backend's view: the start note and the
@@ -3975,6 +3986,184 @@ describe("dure run and spawn CLI", () => {
       "dure run [--project <project> | --path <path>]",
     );
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
+  });
+
+  it("opens no Space pane by default when started by a known agent across zero, one, two panes and incomplete layouts (#2999)", async () => {
+    const cases = [
+      ["zero matching panes", clientPresentation([{ id: "space-a", name: "A", kind: "desktop", panes: [] }])],
+      ["one matching pane", clientPresentation([{ id: "space-a", name: "A", kind: "desktop", panes: [managedPresentationPane()] }])],
+      ["two matching panes", clientPresentation([
+        { id: "space-a", name: "A", kind: "desktop", panes: [managedPresentationPane({ id: "agent:source-a" })] },
+        { id: "space-b", name: "B", kind: "desktop", panes: [managedPresentationPane({ id: "agent:source-b" })] },
+      ])],
+      ["an incomplete layout", {
+        ...clientPresentation([{ id: "space-a", name: "A", kind: "desktop", panes: [managedPresentationPane()] }]),
+        complete: false,
+        truncation: { spaces: true, panes: false, omittedSpaceCount: 1, omittedPaneCount: 0 },
+      }],
+    ];
+
+    for (const [label, layout] of cases) {
+      const root = temporaryRoot();
+      const remote = installRunRemoteFixture(root);
+      const client = await installClientControlFixture(root);
+      writeFileSync(join(root, "agents.json"), JSON.stringify({
+        version: 3,
+        updatedAt: Date.now(),
+        agents: [{ id: "agent-lead-1", name: "lead", provider: "claude", sessionId: "source-session" }],
+        projects: [],
+        clientPresentation: layout,
+      }), { mode: 0o600 });
+      try {
+        const result = await runCliAsync(root, [
+          "run", "--project", "dure", "--provider", "codex",
+          "--idempotency-key", `run-agent-caller-${label.replaceAll(" ", "-")}`,
+          "--backend", "remote-a", "--json", prompt,
+        ], {
+          DURE_AGENT_SPAWN_LOG: remote.log,
+          HMUX_SESSION_ID: "source-session",
+          HMUX_WORKSPACE_ID: "source-workspace",
+          PATH: `${remote.bin}:${process.env.PATH}`,
+        });
+        expect(result.status, `${label}: ${result.stdout}\n${result.stderr}`).toBe(0);
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          summary: { state: "succeeded", presentation: "headless", panelId: null, spaceId: null },
+          presentation: { state: "headless", reason: "agent_caller" },
+        });
+        expect(client.requests, label).toEqual([]);
+      } finally {
+        await client.close();
+      }
+    }
+
+    // Explicit --space still validates before launch and refuses an unknown Space.
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const client = await installClientControlFixture(root);
+    writeFileSync(join(root, "agents.json"), JSON.stringify({
+      version: 3,
+      updatedAt: Date.now(),
+      agents: [{ id: "agent-lead-1", name: "lead", provider: "claude", sessionId: "source-session" }],
+      projects: [],
+      clientPresentation: clientPresentation([{ id: "space-a", name: "A", kind: "desktop", panes: [managedPresentationPane()] }]),
+    }), { mode: 0o600 });
+    try {
+      const unknown = await runCliAsync(root, [
+        "run", "--project", "dure", "--provider", "codex",
+        "--space", "NoSuchSpace", "--backend", "remote-a", "--json", prompt,
+      ], {
+        DURE_AGENT_SPAWN_LOG: remote.log,
+        HMUX_SESSION_ID: "source-session",
+        HMUX_WORKSPACE_ID: "source-workspace",
+        PATH: `${remote.bin}:${process.env.PATH}`,
+      });
+      expect(unknown.status).toBe(2);
+      expect(JSON.parse(unknown.stderr)).toMatchObject({ error: { code: "client_space_not_found" } });
+      expect(existsSync(remote.log)).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("opens no Space pane when started from a Chat agent shell (DURE_AGENT_ID) (#2999)", async () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const client = await installClientControlFixture(root);
+    try {
+      const result = await runCliAsync(root, [
+        "run", "--project", "dure", "--provider", "codex",
+        "--idempotency-key", "run-chat-caller-1", "--backend", "remote-a", "--json", prompt,
+      ], {
+        DURE_AGENT_SPAWN_LOG: remote.log,
+        DURE_AGENT_ID: "agent-chat-lead-1",
+        HMUX_SESSION_ID: "source-session",
+        HMUX_WORKSPACE_ID: "source-workspace",
+        PATH: `${remote.bin}:${process.env.PATH}`,
+      });
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        summary: { state: "succeeded", presentation: "headless", panelId: null },
+        presentation: { state: "headless", reason: "agent_caller" },
+      });
+      expect(client.requests).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("reads dure run and spawn briefs from --prompt-file or stdin (-) without exposing them on argv (#2179)", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const briefPath = join(root, "brief.md");
+    const briefText = "Brief from file with secret-marker-2179\nand a second line.";
+    writeFileSync(briefPath, briefText, { mode: 0o600 });
+    const env = {
+      ...process.env,
+      DURE_APP_CHANNEL: "stable",
+      DURE_HOME: root,
+      DURE_AGENT_SPAWN_LOG: remote.log,
+      PATH: `${remote.bin}:${process.env.PATH}`,
+    };
+
+    const fromFile = spawnSync(process.execPath, [
+      cliPath, "run", "--project", "dure", "--provider", "codex",
+      "--backend", "remote-a", "--json", "--prompt-file", briefPath,
+    ], { encoding: "utf8", env });
+    expect(fromFile.status, `${fromFile.stdout}\n${fromFile.stderr}`).toBe(0);
+    let requests = JSON.parse(readFileSync(remote.log, "utf8"));
+    expect(requests.find(({ request }) => request.operation === "agent_spawn.start" && !request.body.prepareOnly).request.body.note).toBe(briefText);
+    rmSync(remote.log);
+
+    for (const stdinArgs of [["--prompt-file", "-"], ["-"]]) {
+      const fromStdin = spawnSync(process.execPath, [
+        cliPath, "run", "--project", "dure", "--provider", "codex",
+        "--backend", "remote-a", "--json", ...stdinArgs,
+      ], { encoding: "utf8", env, input: "Brief from stdin 2179" });
+      expect(fromStdin.status, `${stdinArgs}: ${fromStdin.stdout}\n${fromStdin.stderr}`).toBe(0);
+      requests = JSON.parse(readFileSync(remote.log, "utf8"));
+      expect(requests.find(({ request }) => request.operation === "agent_spawn.start" && !request.body.prepareOnly).request.body.note).toBe("Brief from stdin 2179");
+      rmSync(remote.log);
+    }
+
+    // --lead prepends the lead brief to the file content.
+    const leadFromFile = spawnSync(process.execPath, [
+      cliPath, "run", "--project", "dure", "--provider", "codex",
+      "--lead", "--backend", "remote-a", "--json", "--prompt-file", briefPath,
+    ], { encoding: "utf8", env });
+    expect(leadFromFile.status, `${leadFromFile.stdout}\n${leadFromFile.stderr}`).toBe(0);
+    requests = JSON.parse(readFileSync(remote.log, "utf8"));
+    const leadNote = requests.find(({ request }) => request.operation === "agent_spawn.start" && !request.body.prepareOnly).request.body.note;
+    expect(leadNote).toContain("dure-lead");
+    expect(leadNote).toContain(briefText);
+    rmSync(remote.log);
+
+    // dure spawn also accepts --prompt-file.
+    const spawnFile = spawnSync(process.execPath, [
+      cliPath, "spawn", "--project", "dure", "--provider", "codex",
+      "--backend", "remote-a", "--json", "--prompt-file", briefPath,
+    ], { encoding: "utf8", env });
+    expect(spawnFile.status, `${spawnFile.stdout}\n${spawnFile.stderr}`).toBe(0);
+    requests = JSON.parse(readFileSync(remote.log, "utf8"));
+    expect(requests.find(({ request }) => request.operation === "agent_spawn.apply").request.body.prompt).toBe(briefText);
+    rmSync(remote.log);
+
+    // Conflicting --prompt-file + positional prompt is refused before launch.
+    const conflict = spawnSync(process.execPath, [
+      cliPath, "run", "--project", "dure", "--provider", "codex",
+      "--backend", "remote-a", "--prompt-file", briefPath, "extra words",
+    ], { encoding: "utf8", env });
+    expect(conflict.status).toBe(2);
+    expect(conflict.stderr).toContain("--prompt-file");
+    expect(existsSync(remote.log)).toBe(false);
+
+    // Missing file is refused cleanly before launch.
+    const missing = spawnSync(process.execPath, [
+      cliPath, "run", "--project", "dure", "--provider", "codex",
+      "--backend", "remote-a", "--json", "--prompt-file", join(root, "missing.md"),
+    ], { encoding: "utf8", env });
+    expect(missing.status).toBe(2);
+    expect(JSON.parse(missing.stderr)).toMatchObject({ error: { code: "run_prompt_input_failed" } });
+    expect(existsSync(remote.log)).toBe(false);
   });
 });
 
