@@ -729,6 +729,22 @@ impl AgentTimelineStore for SqliteDomainStore {
         Box::pin(agent_timeline::record_provider_gap(&self.pool, gap))
     }
 
+    fn backfill_agent_timeline_assistant_message<'a>(
+        &'a self,
+        interaction_session_id: &'a dure_app::AgentInteractionSessionIdV1,
+        timeline_epoch: &'a dure_app::AgentTimelineEpochV1,
+        item_id: &'a dure_app::AgentTimelineItemIdV1,
+        markdown: &'a str,
+    ) -> DomainStoreFuture<'a, Option<dure_app::AgentTimelineCursorV1>> {
+        Box::pin(agent_timeline::backfill_assistant_message(
+            &self.pool,
+            interaction_session_id,
+            timeline_epoch,
+            item_id,
+            markdown,
+        ))
+    }
+
     fn agent_history_hydration_authority<'a>(
         &'a self,
         interaction_session_id: &'a dure_app::AgentInteractionSessionIdV1,

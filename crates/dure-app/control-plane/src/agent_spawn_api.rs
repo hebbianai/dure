@@ -356,52 +356,59 @@ async fn preview_inner(
             draft,
             event_id,
             recorded_at_ms,
-            |plan| match if plan.request.interaction_preference
-                == Some(AgentSpawnInteractionPreferenceV1::NativeCli)
-            {
-                // Caller pinned the PTY surface (basic interface mode) — do
-                // not consult the structured session plan at all.
-                Ok(None)
-            } else {
-                agent_providers.structured_session_plan(AgentProviderStructuredSessionRequestV1 {
-                    provider_id: &plan.request.provider_id,
-                    execution_profile: &plan.request.execution_profile,
-                    permission_mode: &plan.request.permission_mode,
-                    model: plan.request.model.as_ref(),
-                    effort: plan.request.effort.as_ref(),
-                    has_setup_command: plan.request.setup_command.is_some(),
-                    provider_conversation_ref: &plan.request.provider_conversation_ref,
-                })
-            } {
-                Ok(Some(_)) => plan
-                    .with_launch(AgentSpawnLaunchPlanV1::StructuredProtocol)
-                    .map_err(|_| DomainStoreErrorV1::InvalidRecord {
-                        field: "agentSpawnPlan",
-                        reason: "structured launch selection is invalid".into(),
-                    }),
-                Ok(None) => match agent_providers.launch_plan(
-                    &plan.request.provider_id,
-                    &plan.request.permission_mode,
-                    plan.request.model.as_ref(),
-                    plan.request.effort.as_ref(),
-                    plan.request.provider_conversation_ref.as_option(),
-                ) {
-                    Ok(Some(_)) => Ok(plan),
-                    Ok(None) => Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
-                        code: "agent_spawn_provider_unavailable",
-                    }),
+            |plan| {
+                if matches!(plan.launch, AgentSpawnLaunchPlanV1::StructuredProtocol) {
+                    return Ok(plan);
+                }
+                match if plan.request.interaction_preference
+                    == Some(AgentSpawnInteractionPreferenceV1::NativeCli)
+                {
+                    // Caller pinned the PTY surface (basic interface mode) — do
+                    // not consult the structured session plan at all.
+                    Ok(None)
+                } else {
+                    agent_providers.structured_session_plan(
+                        AgentProviderStructuredSessionRequestV1 {
+                            provider_id: &plan.request.provider_id,
+                            execution_profile: &plan.request.execution_profile,
+                            permission_mode: &plan.request.permission_mode,
+                            model: plan.request.model.as_ref(),
+                            effort: plan.request.effort.as_ref(),
+                            has_setup_command: plan.request.setup_command.is_some(),
+                            provider_conversation_ref: &plan.request.provider_conversation_ref,
+                        },
+                    )
+                } {
+                    Ok(Some(_)) => plan
+                        .with_launch(AgentSpawnLaunchPlanV1::StructuredProtocol)
+                        .map_err(|_| DomainStoreErrorV1::InvalidRecord {
+                            field: "agentSpawnPlan",
+                            reason: "structured launch selection is invalid".into(),
+                        }),
+                    Ok(None) => match agent_providers.launch_plan(
+                        &plan.request.provider_id,
+                        &plan.request.permission_mode,
+                        plan.request.model.as_ref(),
+                        plan.request.effort.as_ref(),
+                        plan.request.provider_conversation_ref.as_option(),
+                    ) {
+                        Ok(Some(_)) => Ok(plan),
+                        Ok(None) => Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
+                            code: "agent_spawn_provider_unavailable",
+                        }),
+                        Err(error) => {
+                            provider_failure = Some(error.code);
+                            Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
+                                code: PROVIDER_PREFLIGHT_FAILED,
+                            })
+                        }
+                    },
                     Err(error) => {
                         provider_failure = Some(error.code);
                         Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
                             code: PROVIDER_PREFLIGHT_FAILED,
                         })
                     }
-                },
-                Err(error) => {
-                    provider_failure = Some(error.code);
-                    Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
-                        code: PROVIDER_PREFLIGHT_FAILED,
-                    })
                 }
             },
         )
@@ -512,6 +519,15 @@ fn build_intent_draft(
     identities: PlanIdentities,
     runtime: AgentSpawnRuntimePlanV1,
 ) -> AgentSpawnPlanIntentDraftV1 {
+    let launch = match request.worktree {
+        dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. } => {
+            AgentSpawnLaunchPlanV1::StructuredProtocol
+        }
+        _ => AgentSpawnLaunchPlanV1::NativeCli {
+            session_id: identities.session_id,
+            runtime,
+        },
+    };
     AgentSpawnPlanIntentDraftV1 {
         schema_version: AGENT_SPAWN_SCHEMA_VERSION_V1,
         operation_id: identities.operation_id,
@@ -519,10 +535,7 @@ fn build_intent_draft(
         request,
         agent_id: identities.agent_id,
         workspace_id: identities.workspace_id,
-        launch: AgentSpawnLaunchPlanV1::NativeCli {
-            session_id: identities.session_id,
-            runtime,
-        },
+        launch,
     }
 }
 

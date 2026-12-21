@@ -200,6 +200,7 @@ describe("option-followed --help and dure help <group> (#2100)", () => {
       ["integration", "install", "--provider", "--help"],
       ["schedule", "create", "--cron", "--help"],
       ["run", "--provider", "--help"],
+      ["run", "--cloud", "--env", "--help"],
       ["run", "review this", "--help"],
       ["spawn", "review this", "--provider", "-h"],
     ]) {

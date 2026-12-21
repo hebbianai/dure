@@ -69,6 +69,13 @@ export interface WorkConversationList<A extends ListAgent = ListAgent, D extends
 export const RESTING_SHOWN = 8;
 
 /** An agent among all backends': two may have the same id. */
+/** What the list calls a row: the app's `title` for its agent, else the name
+ * its conversation gives it. */
+export function workRowName(row: WorkConversationRow | undefined, title: string | undefined): string {
+	const party = row?.direct?.with.find((each) => each.kind === "agent");
+	return title ?? party?.name ?? party?.agentId ?? "";
+}
+
 export function agentKey(profile: string, agentId: string): string {
 	return `${profile}\n${agentId}`;
 }

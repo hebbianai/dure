@@ -74,6 +74,7 @@
       "agent_spawn.child_result_delivery.parent_agent.v1",
       "agent_spawn.child_result_delivery.policy.v1",
       "agent_spawn.children.v1",
+      "agent_spawn.cloud.v1",
       "agent_spawn.cloud_reader.v1",
       "agent_spawn.conversation_observation.v1",
       "agent_spawn.existing_checkout_path.v1",

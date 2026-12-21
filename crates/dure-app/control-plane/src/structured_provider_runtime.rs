@@ -262,6 +262,15 @@ pub(crate) fn replacement_target_conversation_matches(
 /// Provider-private process ownership behind the provider-neutral spawn,
 /// inspect, and runtime-transition journals.
 pub(crate) trait StructuredProviderRuntime: Send + Sync {
+    fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
+        Box::pin(async {
+            Err(StructuredProviderRuntimeErrorV1::new(
+                StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+                "cloud_runtime_unsupported",
+            ))
+        })
+    }
+
     /// Marks the backend as ending: from then on a provider whose
     /// connection ends is left to the next backend rather than stopped
     /// (#2467).

@@ -260,6 +260,18 @@ describe("agent spawn query contract", () => {
     expect(formatAgentSpawnQuery(report)).not.toContain("undefined");
   });
 
+  it.each([["cloud_cli_missing", "Install"], ["cloud_cli_old", "Update to"]])(
+    "explains the required Cloud CLI for %s", async (code, action) => {
+      const report = await collectAgentSpawnQuery({
+        action: "status", idempotencyKey: "spawn-request-1", backend: { profile: profile() },
+        requestBackend: async () => {
+          throw new BackendTransportError("backend_transport_remote_error", { details: { code, message: "private path" } });
+        },
+      });
+      expect(formatAgentSpawnQuery(report)).toContain(`${action} Codex CLI 0.179.0 or later`);
+      expect(JSON.stringify(report)).not.toContain("private path");
+    });
+
   it("says what a refused account login means instead of a bare backend refusal", () => {
     const refused = (remoteCode) => formatAgentSpawnQuery({ kind: "dure.agent_spawn.error",
       error: { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" } });
@@ -2028,6 +2040,68 @@ async function installClientControlFixture(
 }
 
 describe("dure run and spawn CLI", () => {
+  it.each([undefined, "scope~asenvcfg_sample"])("starts a Cloud chat through New with environment %s", async (environmentId) => {
+    const root = temporaryRoot();
+    const capabilities = ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"];
+    const { profile, socketPath } = managedLocalCatalog(root, [...capabilities, "account_recovery.v1"], { backendId: "fixture" });
+    const backend = localBackendServer(profile, ({ operation, body }) => {
+      if (operation === "provider_recovery.get") {
+        return { schemaVersion: 1, profiles: [{ schemaVersion: 1, providerId: "codex",
+          referenceId: "work", credentialGeneration: "generation-2" }] };
+      }
+      const { note, place, name, prepareOnly, ...settings } = body;
+      const intent = { ...settings, agentName: name, agentNameSupplied: true, projectId: place.projectId,
+        promptDigest: `sha256:${createHash("sha256").update(note).digest("hex")}` };
+      const applied = succeededStructuredReceipt(intent);
+      const preview = receipt(intent);
+      preview.plan = applied.plan;
+      return { schemaVersion: 1, receipt: prepareOnly ? preview : applied,
+        place: { kind: "project", projectId: place.projectId, path: root },
+        conversation: prepareOnly ? null : { conversation: "personal-start", seq: 1 } };
+    });
+    try {
+      await listen(backend.server, socketPath);
+      const file = join(root, "cloud-brief.txt");
+      if (environmentId) writeFileSync(file, prompt);
+      const result = await runCliAsync(root, [
+        "run", "--cloud", "--project", "dure", "--name", "worker", "--no-parent", "--json",
+        ...(environmentId ? ["--account", "work", "--env", environmentId, "--prompt-file", file] : [prompt]),
+      ], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).summary).toMatchObject({ state: "succeeded", interactionProfile: "structured_protocol" });
+      const starts = backend.requests.filter(({ operation }) => operation === "agent_spawn.start");
+      expect(starts.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
+      for (const { expected, body } of starts) {
+        expect(expected.requiredCapabilities).toEqual(expect.arrayContaining(capabilities));
+        expect(body).toMatchObject({ providerId: "codex", note: prompt, name: "worker", executionProfile: environmentId
+          ? { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" }
+          : { kind: "provider_default" } });
+        expect(body.worktree).toStrictEqual(environmentId ? { kind: "cloud", environmentId } : { kind: "cloud" });
+        expect(body.interactionPreference).toBeUndefined();
+      }
+    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+  });
+
+  it("never falls back to local when Cloud is unavailable or options conflict", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    for (const [args, message] of [
+      [["--cloud"], "Update the backend"],
+      [["--env", "scope~asenvcfg_example"], "--env requires --cloud"],
+      [["--cloud", "--env", "https://example.com"], "published environment ID"],
+      [["--cloud", "--provider", "claude"], "Codex only"],
+      [["--cloud", "--runtime", "terminal"], "Cloud agents use chat"],
+      [["--cloud", "--worktree", "worker"], "Cloud agents use chat"],
+      [["--cloud", "--skip-permissions"], "Cloud agents use chat"],
+    ]) {
+      const result = runCli(root, ["run", "--backend", "remote-a", "--project", "dure", "--no-parent", ...args, prompt],
+        { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` });
+      expect(result.status, result.stdout + result.stderr).toBe(2);
+      expect(result.stderr + result.stdout).toContain(message);
+      expect(existsSync(remote.log)).toBe(false);
+    }
+  });
+
   it.each(["run", "spawn"])("checks argv prompt options before %s starts anything", (command) => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
