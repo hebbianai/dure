@@ -1,4 +1,5 @@
 use crate::exact_pin_build::{
+    MAC_ZIG_ARCHIVE_SHA256, MAC_ZIG_EXECUTABLE_SHA256, ZIG_ARCHIVE_SHA256, ZIG_EXECUTABLE_SHA256,
     expose_pinned_terminal_internals, hermetic_command, normalize_static_archive, run_zig,
     validate_file_shape,
 };
@@ -52,9 +53,6 @@ const HISTORY_ITERATOR_SOURCE_SHA256: &str =
 const BUILD_FLAGS: &str = "-Demit-lib-vt=true,-Demit-xcframework=false,-Dsimd=true,-Doptimize=ReleaseFast,-Dstrip=true,-Dversion-string=1.3.2-dev";
 
 const ZIG_VERSION: &str = "0.16.0";
-const ZIG_ARCHIVE_SHA256: &str = "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489";
-const ZIG_EXECUTABLE_SHA256: &str =
-    "e6cd688d25664983833aae272f501d4bceeae304875b8f1741209d15fd13a4ec";
 
 const UUCODE_PACKAGE: &str = "uucode-0.2.0-ZZjBPlK5VADj7fdoq7G8LIHzD5o6FSkcBXXrRWr4jnrA";
 const UUCODE_ARCHIVE_SHA256: &str =
@@ -644,8 +642,8 @@ rust_objcopy_sha256={RUST_OBJCOPY_SHA256}\n\
 build_environment={BUILD_ENVIRONMENT}\n\
 input_staging={INPUT_STAGING}\n\
 zig_version={ZIG_VERSION}\n\
-zig_archive_sha256={ZIG_ARCHIVE_SHA256}\n\
-zig_executable_sha256={ZIG_EXECUTABLE_SHA256}\n\
+zig_archive_sha256={MAC_ZIG_ARCHIVE_SHA256}\n\
+zig_executable_sha256={MAC_ZIG_EXECUTABLE_SHA256}\n\
 uucode_package={UUCODE_PACKAGE}\n\
 uucode_archive_sha256={UUCODE_ARCHIVE_SHA256}\n\
 highway_package={HIGHWAY_PACKAGE}\n\
