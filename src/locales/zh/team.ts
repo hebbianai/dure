@@ -28,6 +28,7 @@ export const team: Record<string, string> = {
 	"team.message.edited": "已编辑",
 	"team.message.deleted": "此消息已删除。",
 	"team.message.removed": "此消息已被移除。",
+	"team.message.notHere": "该消息已不在此对话中。",
 	"team.message.react": "添加表情回应",
 	"team.message.reply": "在话题中回复",
 	"team.message.answer": "回复",

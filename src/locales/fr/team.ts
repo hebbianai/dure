@@ -28,6 +28,7 @@ export const team: Record<string, string> = {
 	"team.message.edited": "modifié",
 	"team.message.deleted": "Ce message a été supprimé.",
 	"team.message.removed": "Ce message a été retiré.",
+	"team.message.notHere": "Ce message n'est plus dans cette conversation.",
 	"team.message.react": "Ajouter une réaction",
 	"team.message.reply": "Répondre dans le fil",
 	"team.message.answer": "Répondre",

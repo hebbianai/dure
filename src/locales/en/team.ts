@@ -29,6 +29,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.message.edited": "edited",
 	"team.message.deleted": "This message was deleted.",
 	"team.message.removed": "This message was removed.",
+	"team.message.notHere": "That message is no longer in this conversation.",
 	"team.message.react": "Add a reaction",
 	"team.message.reply": "Reply in thread",
 	"team.message.answer": "Reply",
