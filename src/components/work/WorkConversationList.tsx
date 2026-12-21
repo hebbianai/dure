@@ -1,10 +1,10 @@
-import { WorkNewRow } from "./WorkNewRow";
-import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { Paperclip, Pin, TriangleAlert } from "lucide-react";
+import { ChevronRight, Paperclip, Pin, TriangleAlert } from "lucide-react";
+import { useMemo, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { WorkListHead } from "@/components/work/WorkListHead";
+import { WorkNewRow } from "@/components/work/WorkNewRow";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { WorkStarts } from "@/components/work/WorkStarts";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
@@ -17,6 +17,10 @@ import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { workShortIds } from "@/lib/work/workIdentity";
+import { clearWorkReminder } from "@/lib/work/workListActions";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { rowChoices } from "@/lib/work/workSections";
 
 /** The new Work screen's list (#2651): one row for each agent the person
  * works with, including pinned conversations. While they search, every agent
@@ -31,13 +35,40 @@ export function WorkConversationList({ className }: { className?: string }) {
 	useLocalDayTick();
 	const starts = useWorkStarts();
 	const found = useWorkFound(list);
+	const [showHidden, setShowHidden] = useState(false);
+	const shortId = useMemo(() => workShortIds(list.every), [list.every]);
 	const rows = found ?? (all ? list.rows : list.rows.slice(0, list.shown));
+	const hasHidden = !found && list.hidden.length > 0;
+	const renderRow = (row: WorkRow) => {
+		const heading = !found ? list.headings.get(row.key) : undefined;
+		return (
+			<li key={row.key}>
+				{heading !== undefined && (
+					<h3 className="truncate px-2 pt-3 pb-1 text-meta font-medium text-muted-foreground" title={heading ?? undefined}>
+						{heading ?? t("work.row.ungrouped")}
+					</h3>
+				)}
+				<WorkRowMenu row={row} names={list.names} choices={list.choices} shortId={shortId}>
+					<WorkConversationRow
+						row={row}
+						markedUnread={rowChoices(row, list.choices).markedUnread}
+						selected={!newOpen && row.key === list.selected?.key}
+						onSelect={() => {
+							useWorkNewStore.getState().close();
+							clearWorkReminder(row);
+							select(row.key);
+						}}
+					/>
+				</WorkRowMenu>
+			</li>
+		);
+	};
 	return (
 		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
 			<WorkListHead />
 			<WorkNewRow />
 			{!found && <WorkStarts starts={starts} />}
-			{rows.length === 0 ? (
+			{rows.length === 0 && !hasHidden ? (
 				starts.length === 0 || found ? (
 					<p className="px-3 py-2 text-meta text-muted-foreground">
 						{t(found ? "work.conversations.noMatches" : "work.list.empty")}
@@ -46,17 +77,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 			) : (
 				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pb-3">
 					<ul className="flex flex-col gap-px px-1.5">
-						{rows.map((row) => (
-							<li key={row.key}>
-								<WorkRowMenu row={row}>
-									<WorkConversationRow
-										row={row}
-										selected={!newOpen && row.key === list.selected?.key}
-										onSelect={() => { useWorkNewStore.getState().close(); select(row.key); }}
-									/>
-								</WorkRowMenu>
-							</li>
-						))}
+						{rows.map(renderRow)}
 					</ul>
 					{!found && !all && list.shown < list.rows.length && (
 						<button
@@ -66,6 +87,20 @@ export function WorkConversationList({ className }: { className?: string }) {
 						>
 							{t("work.conversations.showAll", { count: list.rows.length })}
 						</button>
+					)}
+					{hasHidden && (
+						<>
+							<button
+								type="button"
+								aria-expanded={showHidden}
+								className="mx-1.5 mt-1 flex items-center gap-1 rounded-md px-2 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground"
+								onClick={() => setShowHidden(!showHidden)}
+							>
+								<ChevronRight aria-hidden className={cn("size-3", showHidden && "rotate-90")} />
+								{t("work.row.hidden", { count: list.hidden.length })}
+							</button>
+							{showHidden && <ul className="flex flex-col gap-px px-1.5">{list.hidden.map(renderRow)}</ul>}
+						</>
 					)}
 				</SidebarScrollArea>
 			)}
@@ -88,10 +123,12 @@ function rowTime(atMs: number, nowMs: number): string {
 
 function WorkConversationRow({
 	row,
+	markedUnread,
 	selected,
 	onSelect,
 }: {
 	row: WorkRow;
+	markedUnread: boolean;
 	selected: boolean;
 	onSelect(): void;
 }) {
@@ -99,7 +136,8 @@ function WorkConversationRow({
 	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
 	const words = rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
-	const unread = row.direct?.unread ?? 0;
+	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
+	const waits = row.waits || markedUnread;
 	return (
 		<button
 			type="button"
@@ -116,12 +154,12 @@ function WorkConversationRow({
 				agent
 				size={14}
 				provider={row.agent?.app.provider}
-				activity={rowMarkState(row.waits, session)}
+				activity={rowMarkState(waits, session)}
 				className="h-4 items-center"
 			/>
 			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 				<span className="flex min-w-0 items-center gap-1.5">
-					<span className={cn("min-w-0 flex-1 truncate text-xs", row.waits ? "font-medium text-foreground" : "text-foreground/90")}>
+					<span className={cn("min-w-0 flex-1 truncate text-xs", waits ? "font-medium text-foreground" : "text-foreground/90")}>
 						{name}
 					</span>
 					{row.agent?.pinned && (
@@ -150,7 +188,7 @@ function WorkConversationRow({
 						<span
 							className={cn(
 								"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
-								row.waits ? "line-clamp-2 text-foreground/90" : "truncate text-muted-foreground",
+								waits ? "line-clamp-2 text-foreground/90" : "truncate text-muted-foreground",
 							)}
 						>
 							{words}

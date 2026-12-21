@@ -30,12 +30,13 @@ use target_wait::{TargetFacts, TargetStep};
 use dure_app::{
     AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
     AgentInteractionProfileV1, AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1,
-    AgentNativeTurnFailureV1, AgentRecoveryAttemptV1, AgentRecoverySetAsideV1, AgentRecoveryStopV1,
-    AgentRecoveryStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
-    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
-    AgentRuntimeTransitionStore, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
-    AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnFailureReasonV1,
-    OperationIdV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1,
+    AgentNativeTurnFailureV1, AgentQueuedTurnStore, AgentRecoveryAttemptV1,
+    AgentRecoverySetAsideV1, AgentRecoveryStopV1, AgentRecoveryStore,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
+    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
+    AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnFailureReasonV1, OperationIdV1,
+    ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1,
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 
@@ -421,6 +422,8 @@ fn login_refused_before_admission(code: &str) -> bool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MayStartV1 {
     Yes,
+    /// The provider exited and no queued input authorizes a start.
+    OnNextStart,
     /// The failure is no longer current, or the policy no longer covers the
     /// attempt: a person, a new turn or another failure took over.
     Superseded,
@@ -474,11 +477,11 @@ async fn may_start(
             interaction_session_id: record.source.interaction_session_id.clone(),
             direction: AgentTimelineReadDirectionV1::Tail,
             cursor: None,
-            limit: 1,
+            limit: crate::agent_conversation_outcome::OUTCOME_TAIL_ROWS,
         })
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let current = matches!(read, AgentTimelineReadV1::Page { page }
+    let current = matches!(&read, AgentTimelineReadV1::Page { page }
         if page.binding.interaction_session_id == record.source.interaction_session_id
             && page.binding.agent_id == record.source.agent_id
             && page.binding.provider_id == record.source.provider_id
@@ -488,11 +491,37 @@ async fn may_start(
             && page.latest_failure.as_ref() == Some(&record.failure)
             && page.active_turn.is_none() && page.pending_requests.is_empty()
             && page.goal.as_ref().map(|goal| goal.revision) == record.goal_revision);
-    Ok(if current {
-        MayStartV1::Yes
-    } else {
-        MayStartV1::Superseded
-    })
+    if !current {
+        return Ok(MayStartV1::Superseded);
+    }
+    // A saved failed turn is not queued work. In particular, the old
+    // conversation may outlive the process its owner replaced elsewhere.
+    // An unavailable runtime alone proves no exit: wait for its observation
+    // or attachment instead of launching another process on that inference.
+    if !after_failed_target
+        && !state
+            .store
+            .has_queued_agent_turns(&record.source.interaction_session_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+    {
+        if let AgentTimelineReadV1::Page { page } = &read {
+            if crate::agent_conversation_outcome::ConversationOutcome::from_page(page)
+                .provider_exit
+                .is_some()
+            {
+                return Ok(MayStartV1::OnNextStart);
+            }
+            if state
+                .agent_conversation_runtimes
+                .resolve(&page.binding)
+                .is_err()
+            {
+                return Err("agent_recovery_host_unavailable");
+            }
+        }
+    }
+    Ok(MayStartV1::Yes)
 }
 
 /// What a native terminal's Host says of the failure an attempt recorded.
@@ -650,6 +679,16 @@ async fn advance_locked(
             .agent_runtime_transition(&operation_id)
             .await
             .map_err(|_| "agent_recovery_store_failed")?;
+        // The deferred journal owns only the next explicit start. Even if
+        // this process stopped before settling its attempt, recovery must
+        // never wake it or resend the old failure, now or after that start.
+        if transition
+            .as_ref()
+            .is_some_and(|transition| transition.deferred_target.is_some())
+        {
+            return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
+        }
+        let mut on_next_start = false;
         match transition.as_ref().map(|transition| transition.state) {
             Some(AgentRuntimeTransitionStateV1::RepairRequired) => {
                 if let Some(code) = transition.as_ref().and_then(failure_every_account_meets) {
@@ -691,7 +730,8 @@ async fn advance_locked(
                 MayStartV1::Yes if record.resume_at_ms().is_some() => {}
                 // With every login set aside before any apply, the store may
                 // have turned the switch into a wait for the reported reset.
-                MayStartV1::Yes => {
+                allowed @ (MayStartV1::Yes | MayStartV1::OnNextStart) => {
+                    on_next_start = allowed == MayStartV1::OnNextStart;
                     record = check_target(state, record).await?;
                     if record.stopped().is_some() {
                         continue;
@@ -699,6 +739,9 @@ async fn advance_locked(
                 }
             },
             _ => {}
+        }
+        if on_next_start && record.target().is_none() {
+            return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
         }
         if let (None, Some(_)) = (record.target(), record.resume_at_ms()) {
             // The same runtime continues; only the provider's reset is awaited.
@@ -717,24 +760,34 @@ async fn advance_locked(
         };
         // The conversation stays in the runtime mode it failed in. Preserve
         // stops a native source only at its exact settled failure.
-        let applied = agent_runtime_transition_apply::apply_locked(
+        let body = AgentRuntimeTransitionApplyBodyV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            target_interaction_profile: record.source_interaction_profile(),
+            expected_source_revision: Some(record.source_selection_revision()),
+            expected_operation_id: None,
+            source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: false,
+            share_conversations: false,
+            target_execution_profile: Some(target.execution_profile()),
+            target_launch_selection: None,
+            target_provider_id: None,
+        };
+        // Keep the large transition future off the recovery caller's stack.
+        let applied = Box::pin(agent_runtime_transition_apply::apply_recovery_locked(
             state,
             &record.runtime_attempt_id(),
-            AgentRuntimeTransitionApplyBodyV1 {
-                schema_version: 1,
-                agent_id: agent_id.clone(),
-                target_interaction_profile: record.source_interaction_profile(),
-                expected_source_revision: Some(record.source_selection_revision()),
-                expected_operation_id: None,
-                source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
-                only_if_ended: false,
-                share_conversations: false,
-                target_execution_profile: Some(target.execution_profile()),
-                target_launch_selection: None,
-                target_provider_id: None,
-            },
-        )
+            body,
+            on_next_start,
+        ))
         .await;
+        if on_next_start
+            && applied
+                .as_ref()
+                .is_err_and(|error| error.code == "agent_runtime_target_deferred")
+        {
+            return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
+        }
         // The target check may have chosen another target since this pass
         // began, and with it another operation.
         let operation_id = record
@@ -770,7 +823,7 @@ async fn advance_locked(
     };
     let record = match record {
         AgentRecoveryAttemptV1::Native(native) => {
-            return continue_native(state, &native, &operation_id).await;
+            return Box::pin(continue_native(state, &native, &operation_id)).await;
         }
         AgentRecoveryAttemptV1::Conversation(record) => record,
     };
