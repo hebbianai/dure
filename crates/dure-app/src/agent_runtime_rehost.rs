@@ -680,7 +680,7 @@ mod tests {
                 advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
                     failure: AgentRuntimeTargetFailureV1::new(
                         AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
-                        "agent_runtime_transition_commit_refused",
+                        "agent_runtime_transition_commit_failed",
                     )
                     .unwrap(),
                     replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {

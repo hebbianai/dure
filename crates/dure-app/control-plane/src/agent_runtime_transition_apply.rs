@@ -68,7 +68,7 @@ pub(crate) use workspace::{
 
 /// Fixed diagnostic code recorded on `repair_required` when a started target's
 /// commit is refused for a deterministic reason that retrying cannot change.
-pub(crate) const COMMIT_REFUSED_CODE: &str = "agent_runtime_transition_commit_refused";
+pub(crate) const COMMIT_REFUSED_CODE: &str = "agent_runtime_transition_commit_failed";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

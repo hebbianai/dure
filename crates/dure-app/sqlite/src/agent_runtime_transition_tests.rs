@@ -1255,7 +1255,7 @@ async fn non_workspace_post_start_rejection_persists_and_rehost_advances_past_re
             advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
                 failure: AgentRuntimeTargetFailureV1::new(
                     AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
-                    "agent_runtime_transition_commit_refused",
+                    "agent_runtime_transition_commit_failed",
                 )
                 .unwrap(),
                 replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {

@@ -870,7 +870,7 @@ pub(crate) async fn hand_off_before_stop(
 }
 
 pub(crate) const NATIVE_REPLACEMENT_STOP_REFUSED_CODE: &str =
-    "agent_runtime_native_replacement_stop_refused";
+    "agent_runtime_native_target_identity_mismatch";
 
 pub(crate) enum ReplacementStopFailure {
     Refused,

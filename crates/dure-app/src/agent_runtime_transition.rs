@@ -3031,7 +3031,7 @@ mod tests {
 
         let failure = AgentRuntimeTargetFailureV1::new(
             AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
-            "agent_runtime_transition_commit_refused",
+            "agent_runtime_transition_commit_failed",
         )
         .unwrap();
         // Post-start rejection must retain the exact started target authority.
