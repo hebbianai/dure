@@ -8,8 +8,15 @@ const actions = (context: Partial<Parameters<typeof workRowMenuEntries>[0]>) =>
 
 describe("a Work row's menu (#2965)", () => {
 	it("mutes alerts for an agent of this app", () => {
-		expect(actions({ appAgent: true, notificationsMuted: false })).toEqual(["openBeside", "mute", "hide", "delete"]);
-		expect(actions({ appAgent: true, notificationsMuted: true })).toEqual(["openBeside", "unmute", "hide", "delete"]);
+		expect(actions({ appAgent: true, notificationsMuted: false })).toEqual(["pin", "openBeside", "mute", "hide", "delete"]);
+		expect(actions({ appAgent: true, pinned: true, notificationsMuted: true })).toEqual(["unpin", "openBeside", "unmute", "hide", "delete"]);
+	});
+
+	it("offers session ID copying only in the header with an app session, and nothing beside there", () => {
+		expect(actions({ appAgent: true, inHeader: true, hasSessionId: true })).toEqual(["pin", "copySessionId"]);
+		expect(actions({ appAgent: true, inHeader: true, hasSessionId: false })).toEqual(["pin"]);
+		expect(actions({ appAgent: false, inHeader: true, hasSessionId: true })).toEqual([]);
+		expect(actions({ appAgent: true, hasSessionId: true })).toEqual(["pin", "openBeside", "hide", "delete"]);
 	});
 
 	it("offers nothing that needs the agent's record for an agent this app doesn't list", () => {
@@ -26,6 +33,6 @@ describe("a Work row's menu (#2965)", () => {
 
 	it("keeps a waiting request visible and opens only a bound window", () => {
 		expect(actions({ appAgent: true, hasWindow: true, canHide: false, unread: true }))
-			.toEqual(["read", "openBeside", "openWindow", "copy", "delete"]);
+			.toEqual(["pin", "read", "openBeside", "openWindow", "copy", "delete"]);
 	});
 });

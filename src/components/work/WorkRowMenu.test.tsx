@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 	muted: false as boolean | undefined,
 	renaming: vi.fn(),
 	remove: vi.fn(),
+	pin: vi.fn(),
 	copy: vi.fn(),
 	openWindow: vi.fn(),
 }));
@@ -30,6 +31,7 @@ vi.mock("@/components/work/useWorkConversations", () => ({
 		return { ...list, ...organizeWorkRows(list, choices), choices, selected: undefined };
 	},
 	useRowName: (row: WorkRow | undefined) => row?.key ?? "",
+	setWorkRowPinned: mocks.pin,
 	workRowKeyOf: (agent: { id: string }) => `local\n${agent.id}`,
 }));
 vi.mock("@/lib/agents/nextUpNavigation", () => ({
@@ -56,6 +58,7 @@ vi.mock("@/components/agents/AgentRenameDialog", () => ({
 	},
 }));
 
+import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 
 afterEach(() => {
@@ -66,7 +69,7 @@ afterEach(() => {
 	useWorkConversationStore.setState({ ...NONE_OPEN, dragged: null, room: Number.POSITIVE_INFINITY });
 });
 
-function row(key: string, inApp: boolean): WorkRow {
+function row(key: string, inApp: boolean, app = agentFixture({ id: key, provider: "claude" })): WorkRow {
 	return {
 		key,
 		waits: false,
@@ -91,7 +94,7 @@ function row(key: string, inApp: boolean): WorkRow {
 						leads: false,
 						needsPerson: false,
 						session: "live" as const,
-						app: agentFixture({ id: key, provider: "claude" }),
+						app,
 					},
 				}
 			: {}),
@@ -110,6 +113,7 @@ describe("the menu of a Work row (#2965)", () => {
 			t("common.agentRename.menu"),
 			t("work.row.section"),
 			t("agents.manager.moveUnder"),
+			t("workspace.pane.pin"),
 			t("work.row.markUnread"),
 			t("work.conversations.openBeside"),
 			t("agents.notifications.mute"),
@@ -121,6 +125,22 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.click(screen.getByRole("menuitem", { name: t("work.row.markUnread") }));
 		expect(mocks.revealAgent).not.toHaveBeenCalled();
 		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("pins from the row and unpins from the title through the same action", () => {
+		const current = row("mine", true);
+		mocks.rows = [current];
+		const list = render(<WorkConversationList />);
+		fireEvent.contextMenu(named("mine"));
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.pin") }));
+		expect(mocks.pin).toHaveBeenCalledExactlyOnceWith(current, true);
+		list.unmount();
+		if (!current.agent) throw new Error("Missing agent");
+		const pinned = { ...current, agent: { ...current.agent, pinned: true } };
+		render(<WorkConversationTitle row={pinned} name="Dure lead" />);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.unpin") }));
+		expect(mocks.pin).toHaveBeenLastCalledWith(pinned, false);
 	});
 
 	it("mutes and unmutes the agent's alerts through their owner", () => {
@@ -266,5 +286,69 @@ describe("the menu of a Work row (#2965)", () => {
 		render(<WorkConversationList />);
 		fireEvent.keyDown(named("mine"), { key: "F10" });
 		expect(screen.queryByRole("menu")).toBeNull();
+	});
+});
+
+describe("the Work conversation title", () => {
+	it("omits the window action for an unsupported session and restores focus on Escape", async () => {
+		const current = row("mine", true);
+		render(<WorkConversationTitle row={current} name="Dure lead" />);
+		const title = screen.getByRole("button", { name: "Dure lead" });
+		title.focus();
+		fireEvent.keyDown(title, { key: "Enter" });
+		expect(title.getAttribute("aria-expanded")).toBe("true");
+		expect(entries()).toEqual([
+			t("common.agentRename.menu"),
+			t("workspace.pane.pin"),
+			t("work.conversation.copySessionId"),
+			t("agents.notifications.mute"),
+			`${t("agents.fork.toLabel", { label: PROVIDERS.codex.label })} · ${t("common.newConversation")}`,
+			t("common.deleteAgent"),
+		]);
+		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+		await waitFor(() => expect(document.activeElement).toBe(title));
+		expect(title.getAttribute("aria-expanded")).toBe("false");
+	});
+
+	it("opens the existing session view with the title and source pane from Open in new window", () => {
+		const current = row("mine", true, managedAgentFixture({ id: "mine" }));
+		render(<WorkConversationTitle row={current} name="Dure lead" />);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "ArrowDown" });
+		expect(entries()).not.toContain(t("work.detail.showInSpace"));
+		fireEvent.click(screen.getByRole("menuitem", { name: t("common.openInNewWindow") }));
+		expect(mocks.openWindow).toHaveBeenCalledExactlyOnceWith("mine", "Dure lead", "main:pane-1");
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("copies the selected session ID directly, keeping the conversation ID separate", () => {
+		const app = agentFixture({ id: "mine", sessionId: "session-mine", conversationId: "provider-id" });
+		render(<WorkConversationTitle row={row("mine", true, app)} name="Dure lead" />);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("work.conversation.copySessionId") }));
+		expect(mocks.copy).toHaveBeenCalledExactlyOnceWith("session-mine");
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("closes the menu before requesting confirmation for this agent", async () => {
+		const app = managedAgentFixture({ id: "mine" });
+		render(<WorkConversationTitle row={row("mine", true, app)} name="Dure lead" />);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("common.deleteAgent") }));
+		expect(screen.queryByRole("menu")).toBeNull();
+		await waitFor(() => expect(mocks.remove).toHaveBeenCalledExactlyOnceWith(app));
+	});
+
+	it("opens Rename after closing the dropdown", async () => {
+		render(<WorkConversationTitle row={row("mine", true)} name="Dure lead" />);
+		fireEvent.pointerDown(screen.getByRole("button", { name: "Dure lead" }), { button: 0 });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("common.agentRename.menu") }));
+		expect(screen.queryByRole("menu")).toBeNull();
+		await waitFor(() => expect(mocks.renaming).toHaveBeenCalled());
+	});
+
+	it("keeps a conversation without an app agent as a plain heading", () => {
+		render(<WorkConversationTitle row={row("elsewhere", false)} name="Remote" />);
+		expect(screen.getByRole("heading", { name: "Remote" })).toBeTruthy();
+		expect(screen.queryByRole("button")).toBeNull();
 	});
 });
