@@ -82,8 +82,11 @@ beforeEach(() => {
   document.body.replaceChildren(root);
 });
 afterEach(() => {
+  // Let go of the terminal fields' caret polls, as app.test.ts does.
+  (document.activeElement as HTMLElement | null)?.blur();
   dispose?.();
   dispose = undefined;
+  document.dispatchEvent(new Event("selectionchange"));
   root.remove();
   vi.useRealTimers();
 });

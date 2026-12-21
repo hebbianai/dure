@@ -328,6 +328,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             app_caps,
+            crate::app_update::app_update_check,
             home_dir,
             crate::durable_writes::durable_write_take,
             crate::durable_writes::durable_write_newest,
@@ -422,6 +423,7 @@ pub fn run() {
             crate::shell_corner::set_shell_glass,
             crate::shell_corner::native_window_corner_radius,
             crate::traffic_lights::set_traffic_light_drop,
+            crate::menu_bar::menu_bar_show,
             crate::dropped_files::save_temp_file,
             crate::dropped_files::save_temp_files,
             crate::dropped_files::save_received_file,

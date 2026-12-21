@@ -8734,7 +8734,6 @@ fn verified_recipe_restores_an_exited_shell_as_a_new_session() {
 }
 
 #[test]
-#[ignore = "fails on the shipping terminal core: #3241"]
 fn verified_recipe_recovers_a_ready_manifest_after_abrupt_host_loss() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
@@ -8930,7 +8929,6 @@ fn ghostty_column_shrink_through_a_wide_pair_keeps_checkpointing() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
-#[ignore = "fails on the shipping terminal core: #3241"]
 fn ghostty_native_rehost_preserves_history_then_resizes_and_scrolls() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");

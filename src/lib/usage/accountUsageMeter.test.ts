@@ -12,10 +12,12 @@ import {
 	providerAccountMeter,
 	providerAccountWeeklyUse,
 	supportsProviderAccountMeter,
+	withCodexCheck,
 } from "@/lib/usage/accountUsageMeter";
+import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
-import { claudeLogin } from "@/test/claudeLoginUsageFixture";
+import { servedLogin, withCodexLogins } from "@/test/loginUsageFixture";
 
 const usage = (input: number): ProviderUsage => ({
 	input,
@@ -84,6 +86,16 @@ describe("account usage meters", () => {
 		claudeLogins,
 		claudeAccountSnapshots,
 	});
+	const codexReport = (
+		codexAccounts: CodexAccountUsage[],
+		codexAccountSnapshots: CodexUsageSnapshot[],
+	): UsageRecentReport =>
+		withCodexLogins({
+			claude: usage(0),
+			codex: usage(0),
+			codexAccounts,
+			codexAccountSnapshots,
+		});
 	const fable = {
 		limitId: "model:Fable 5.1",
 		limitName: "Fable 5.1",
@@ -106,8 +118,8 @@ describe("account usage meters", () => {
 
 	it("reads the selected weekly limit from the backend login observation", () => {
         const report = claudeReport([
-            claudeLogin(null, { capturedAt: nowSec, weekly: { usedPercent: 12, resetsAt: nowSec + 100 } }),
-            claudeLogin("work", { capturedAt: nowSec, weekly: { usedPercent: 42, resetsAt: nowSec + 100 } }),
+            servedLogin(null, { capturedAt: nowSec, weekly: { usedPercent: 12, resetsAt: nowSec + 100 } }),
+            servedLogin("work", { capturedAt: nowSec, weekly: { usedPercent: 42, resetsAt: nowSec + 100 } }),
         ]);
         expect(providerAccountWeeklyUse("claude", report, undefined, nowSec)).toBe(12);
         expect(providerAccountWeeklyUse("claude", report, "work", nowSec)).toBe(42);
@@ -116,11 +128,11 @@ describe("account usage meters", () => {
     });
 	it("draws a Claude account's limits as the report serves them, by its ID alone", () => {
 		const report = claudeReport([
-			claudeLogin("acc-b", {
+			servedLogin("acc-b", {
 				capturedAt: nowSec,
 				fiveHour: { usedPercent: 90, resetsAt: nowSec + 3_600 },
 			}),
-			claudeLogin("acc-a", {
+			servedLogin("acc-a", {
 				capturedAt: nowSec - 60,
 				fiveHour: { usedPercent: 20, resetsAt: nowSec + 3_600 },
 				weekly: { usedPercent: 40, resetsAt: nowSec + 3 * 86_400 },
@@ -184,7 +196,7 @@ describe("account usage meters", () => {
 		const meter = claudeAccountMeter(
 			claudeReport(
 				[
-					claudeLogin("acc-a", {
+					servedLogin("acc-a", {
 						capturedAt: nowSec - 6 * 86_400,
 						resetWindows: [
 							{ kind: "fiveHour", resetAt: nowSec - 5 * 86_400 },
@@ -216,7 +228,7 @@ describe("account usage meters", () => {
 		expect(
 			claudeAccountMeter(
 				claudeReport(
-					[claudeLogin("acc-a", { capturedAt: null, lastCheck })],
+					[servedLogin("acc-a", { capturedAt: null, lastCheck })],
 					[expired(null)],
 				),
 				"acc-a",
@@ -235,7 +247,7 @@ describe("account usage meters", () => {
 		const fresher = claudeAccountMeter(
 			claudeReport(
 				[
-					claudeLogin("acc-a", {
+					servedLogin("acc-a", {
 						capturedAt: nowSec - 60,
 						fiveHour: { usedPercent: 55, resetsAt: nowSec + 1_800 },
 						resetWindows: [fableReset],
@@ -273,12 +285,11 @@ describe("account usage meters", () => {
 				],
 			},
 		];
-		const meter = codexAccountMeter(
+		const report = codexReport(
 			[codexBucket("acct-a", { ...usage(10), usedPercent: 77 })],
 			snapshots,
-			"acct-a",
-			nowSec,
 		);
+		const meter = codexAccountMeter(report, "acct-a", nowSec);
 		expect(meter).toEqual({
 			pct: 18,
 			window: "weekly",
@@ -287,7 +298,7 @@ describe("account usage meters", () => {
 			resetWindows: [],
 			unchecked: null,
 		});
-		expect(codexAccountMeter([], snapshots, "acct-b", nowSec)).toBeNull();
+		expect(codexAccountMeter(report, "acct-b", nowSec)).toBeNull();
 	});
 
 	it("lists a Codex account's separate model limits in use", () => {
@@ -300,29 +311,83 @@ describe("account usage meters", () => {
 			weeklyResetsAt: null,
 		});
 		const meter = codexAccountMeter(
-			[],
-			[
-				{
-					credentialId: "acct-a",
-					capturedAt: nowSec,
-					attemptedAt: nowSec,
-					error: null,
-					rateLimits: [bucket("codex", 5), bucket("spark", 12), bucket("idle", 0)],
-				},
-			],
+			codexReport(
+				[],
+				[
+					{
+						credentialId: "acct-a",
+						capturedAt: nowSec,
+						attemptedAt: nowSec,
+						error: null,
+						rateLimits: [bucket("codex", 5), bucket("spark", 12), bucket("idle", 0)],
+					},
+				],
+			),
 			"acct-a",
 			nowSec,
 		);
 		expect(meter?.pct).toBe(5);
 		expect(meter?.separate).toEqual([
 			{
-				limitId: "spark",
+				limitId: "separate:0",
 				limitName: "Model spark",
 				pct: 12,
 				window: "5h",
 				resetLabel: "10m",
 				weeklyPct: null,
 				weeklyResetLabel: null,
+			},
+		]);
+	});
+
+	it("keeps the session logs' tokens under the limits the check last read", () => {
+		const login = parseLoginUsage(
+			servedLogin("cx", {
+				capturedAt: 100,
+				fiveHour: { usedPercent: 42, resetsAt: 300 },
+				weekly: { usedPercent: 55, resetsAt: 400 },
+			}).usage,
+		);
+		const merged = withCodexCheck({ ...usage(30), usedPercent: 9 }, login, 110);
+		expect(merged).toMatchObject({
+			total: 30,
+			usedPercent: 42,
+			usedPercentWeekly: 55,
+			resetsAt: 300,
+			weeklyResetsAt: 400,
+			usedPercentCapturedAt: 100,
+		});
+		// Without a check, or once every window it read has reset, the
+		// session logs' reading is the account's.
+		expect(withCodexCheck({ ...usage(30), usedPercent: 9 }, null, 110).usedPercent).toBe(9);
+		expect(
+			withCodexCheck({ ...usage(30), usedPercent: 9 }, login, 500).usedPercent,
+		).toBe(9);
+	});
+
+	it("does not present a logged general limit as part of a check that read only a model's", () => {
+		const login = parseLoginUsage(
+			servedLogin("cx", {
+				capturedAt: 100,
+				separateLimits: [
+					{
+						name: "Model",
+						fiveHour: { usedPercent: 12, resetsAt: 300 },
+						weekly: null,
+					},
+				],
+			}).usage,
+		);
+		const merged = withCodexCheck({ ...usage(0), usedPercent: 77 }, login, 110);
+		expect(merged.usedPercent).toBeNull();
+		expect(merged.rateLimits).toEqual([
+			{
+				limitId: "separate:0",
+				limitName: "Model",
+				usedPercent: 12,
+				usedPercentWeekly: null,
+				resetsAt: 300,
+				weeklyResetsAt: null,
 			},
 		]);
 	});

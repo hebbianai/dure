@@ -27,6 +27,8 @@
  *   it. `&list=long`: more files than a card lists, so only Deny.
  * - `reconnect`: a connector the provider asks to reconnect (#2712).
  *   `&open`: its page was opened.
+ * - `markdown`: an answer with a heading, a list, a command, a table and a
+ *   link (#3014).
  */
 import "../src/styles.css";
 import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
@@ -35,6 +37,7 @@ import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWir
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
+import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -256,6 +259,9 @@ if (shown === "notices") {
     said("user", "Run the login suite now.", "prompt-2"),
     ...ran("Bash:running"),
   );
+} else if (shown === "markdown") {
+  items.length = 0;
+  items.push(...turn("prompt-1", markdownQuestion(), undefined, markdownAnswer()));
 } else if (shown === "none" || shown === "files" || shown === "hooks" || shown === "reconnect") {
   items.push(...turn("prompt-2", "Run the login suite now.", undefined, "All 42 login tests pass."));
 } else {

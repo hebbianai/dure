@@ -120,6 +120,16 @@ macro_rules! upload_where {
     };
 }
 
+macro_rules! decision_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT number, project, question, answer, asked_by, decided_at_ms, conversation, seq
+             FROM decision WHERE ",
+            $condition
+        )
+    };
+}
+
 macro_rules! relation_where {
     ($condition:literal) => {
         concat!(
@@ -320,6 +330,20 @@ statements! {
         "DELETE FROM upload WHERE conversation = ?1 AND attached_to = ?2 RETURNING id";
     /// Only a file that no message carries goes for having waited.
     DROP_UPLOAD = "DELETE FROM upload WHERE conversation = ?1 AND id = ?2 AND attached_to IS NULL";
+
+    /// What the person decided for a project, oldest first; one by its
+    /// number, or by the question it came from.
+    DECISIONS = decision_where!("project = ?1 ORDER BY number LIMIT ?2");
+    DECISION = decision_where!("number = ?1");
+    DECISION_FROM = decision_where!("conversation = ?1 AND seq = ?2");
+    /// The highest number a decision was given, also one taken away since.
+    LAST_DECISION = "SELECT decided FROM organization WHERE one = 1";
+    DECIDED = "UPDATE organization SET decided = max(decided, ?1) WHERE one = 1";
+    ADD_DECISION =
+        "INSERT INTO decision (number, project, question, answer, asked_by, decided_at_ms,
+                               conversation, seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+    DROP_DECISION = "DELETE FROM decision WHERE number = ?1";
     /// The files of a conversation that no message carries and that came
     /// before a time, oldest first.
     STALE_UPLOADS =
