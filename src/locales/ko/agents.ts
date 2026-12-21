@@ -810,4 +810,5 @@ export const agents: Record<string, string> = {
 	"agents.update.state.asked": "백그라운드 작업을 끝내 달라고 요청했습니다. 끝낼 때까지 기다립니다.",
 	"agents.update.state.tryingAgain": "다시 시작이 거부되었습니다. 다시 시도합니다.",
 	"agents.update.state.updatedUntold": "업데이트됨. Dure가 백그라운드 작업을 다시 시작하라고 알려 줍니다.",
+	"agents.remove.keptFolder": "폴더는 유지됩니다: {path}",
 };

@@ -1,3 +1,5 @@
+import { WorkNewComposer } from "./WorkNewComposer";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { WorkDetailColumn, WorkDetailEmpty } from "@/components/work/WorkDetail";
@@ -19,13 +21,15 @@ import { useWorkViewStore } from "@/lib/work/workViewStore";
 /** The Work view in the main area, in front of the Spaces deck (which stays
  * mounted behind it). */
 export function WorkMain() {
-	return useWorkPreview() ? <WorkConversationsMain /> : <WorkColumnsMain />;
+	const newOpen = useWorkNewStore((state) => state.open);
+	return useWorkPreview() || newOpen ? <WorkConversationsMain /> : <WorkColumnsMain />;
 }
 
 /** The new Work screen's main area (#2651), while it is turned on (#2863):
  * the conversation of the row the list shows. */
 function WorkConversationsMain() {
 	const { selected } = useWorkConversations();
+	const newOpen = useWorkNewStore((state) => state.open);
 	const chosen = useWorkConversationStore((state) => state.selected);
 	const select = useWorkConversationStore((state) => state.select);
 	// What shows stays until the person picks another: read, it drops in the
@@ -39,9 +43,12 @@ function WorkConversationsMain() {
 			data-slot="work-main"
 			className="pane-card-surface absolute inset-0 flex overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane"
 		>
-			<WorkConversationSource key={profile ?? ""} profile={profile}>
+			{newOpen || !selected ? <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <header className="flex h-10 shrink-0 items-center border-b border-glass-hairline px-4"><h1 className="m-0 text-xs font-medium">{t("work.new.title")}</h1></header>
+                <WorkNewComposer onCancel={() => useWorkNewStore.getState().close()} />
+            </section> : <WorkConversationSource key={profile ?? ""} profile={profile}>
 				<WorkDirectConversation key={selected?.key} row={selected} />
-			</WorkConversationSource>
+			</WorkConversationSource>}
 			<WindowContentPainted />
 		</div>
 	);

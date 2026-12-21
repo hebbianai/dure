@@ -811,4 +811,5 @@ export const agents: Record<string, string> = {
 	"agents.update.state.asked": "Se le pidió que termine su trabajo en segundo plano. Espera a que lo haga.",
 	"agents.update.state.tryingAgain": "Reinicio rechazado. Se vuelve a intentar.",
 	"agents.update.state.updatedUntold": "Actualizado. Dure le dice que reanude su trabajo en segundo plano.",
+	"agents.remove.keptFolder": "Su carpeta se conserva: {path}",
 };

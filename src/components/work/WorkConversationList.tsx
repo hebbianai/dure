@@ -1,3 +1,5 @@
+import { WorkNewRow } from "./WorkNewRow";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { Bot, Paperclip } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
@@ -15,6 +17,7 @@ import { useWorkConversationStore } from "@/lib/work/workConversationStore";
  * works with, what waits for them first. */
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
+	const newOpen = useWorkNewStore((state) => state.open);
 	const all = useWorkConversationStore((state) => state.all);
 	const showAll = useWorkConversationStore((state) => state.showAll);
 	const select = useWorkConversationStore((state) => state.select);
@@ -24,6 +27,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 	return (
 		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
 			<SectionHeaderRow as="h2" className="shrink-0" label={t("work.title")} />
+			<WorkNewRow />
 			{list.rows.length === 0 ? (
 				<p className="px-3 py-2 text-meta text-muted-foreground">{t("work.list.empty")}</p>
 			) : (
@@ -33,8 +37,8 @@ export function WorkConversationList({ className }: { className?: string }) {
 							<li key={row.key}>
 								<WorkConversationRow
 									row={row}
-									selected={row.key === list.selected?.key}
-									onSelect={() => select(row.key)}
+									selected={!newOpen && row.key === list.selected?.key}
+									onSelect={() => { useWorkNewStore.getState().close(); select(row.key); }}
 								/>
 							</li>
 						))}

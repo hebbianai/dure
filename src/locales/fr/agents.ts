@@ -810,4 +810,5 @@ export const agents: Record<string, string> = {
 	"agents.update.state.asked": "Invité à terminer son travail en arrière-plan. Attend qu’il le fasse.",
 	"agents.update.state.tryingAgain": "Redémarrage refusé. Nouvel essai en cours.",
 	"agents.update.state.updatedUntold": "Mis à jour. Dure lui dit de reprendre son travail en arrière-plan.",
+	"agents.remove.keptFolder": "Son dossier est conservé : {path}",
 };

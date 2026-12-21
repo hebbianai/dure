@@ -38,6 +38,11 @@ const direct = (
 const keys = (list: ReturnType<typeof workConversationList>) => list.rows.map((row) => row.key);
 
 describe("workConversationList", () => {
+    it("opens the just-started conversation first without mixing identical ids on another backend", () => {
+        const list = workConversationList([agent("waiting", { needsPerson: true })],
+            [direct("new", 10), direct("new", 20, { profile: "server" })], "local\nnew");
+        expect(keys(list)).toEqual(["local\nnew", "local\nwaiting", "server\nnew"]);
+    });
 	it("puts what waits for the person first, then the newest words, then agents that said nothing yet", () => {
 		const list = workConversationList(
 			[agent("quiet-1"), agent("old"), agent("asks"), agent("new"), agent("quiet-2"), agent("blocked", { needsPerson: true })],

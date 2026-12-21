@@ -101,7 +101,8 @@ export function ChatComposerShell({
 									if (
 										event.key === "Enter" &&
 										!event.shiftKey &&
-										!event.nativeEvent.isComposing
+										!event.nativeEvent.isComposing &&
+										event.nativeEvent.keyCode !== 229
 									) {
 										event.preventDefault();
 										onSubmit();
@@ -131,13 +132,13 @@ export function ChatComposerShell({
 	);
 }
 
-export function ChatComposerSendButton({ disabled }: { disabled: boolean }) {
+export function ChatComposerSendButton({ disabled, label }: { disabled: boolean; label?: string }) {
 	return (
 		<Button
 			type="submit"
 			size="icon-sm"
 			className="rounded-full"
-			title={t("agents.chat.send")}
+			title={label ?? t("agents.chat.send")}
 			disabled={disabled}
 		>
 			<ArrowUp aria-hidden="true" />

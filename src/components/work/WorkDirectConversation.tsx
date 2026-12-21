@@ -1,3 +1,4 @@
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { PanelRight } from "lucide-react";
 import {
 	type ReactNode,
@@ -71,7 +72,7 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 					workShown={workShown}
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
 				/>
-				{row.direct && <DirectConversationBody conversation={row.direct.conversation} name={name} />}
+				{row.direct && <DirectConversationBody profile={row.direct.source.profile} conversation={row.direct.conversation} name={name} />}
 			</section>
 			{agent && workShown && (
 				<div className="flex min-h-0 w-[min(28rem,45%)] shrink-0 border-l border-glass-hairline">
@@ -190,7 +191,7 @@ function ClientSource({
 }
 
 /** The conversation once its workspace listed it. */
-function DirectConversationBody({ conversation, name }: { conversation: string; name: string }) {
+function DirectConversationBody({ profile, conversation, name }: { profile: string; conversation: string; name: string }) {
 	const source = useOptionalTeamChannels();
 	if (!source) return <PaneEmptyState title={t("work.conversation.reading")} />;
 	const { snapshot } = source;
@@ -202,16 +203,18 @@ function DirectConversationBody({ conversation, name }: { conversation: string; 
 					.get(organization)
 					?.find((each) => each.key === conversationKey(organization, conversation));
 	return listed ? (
-		<DirectTimeline listed={listed} name={name} />
+		<DirectTimeline profile={profile} listed={listed} name={name} />
 	) : (
 		<PaneEmptyState title={t("work.conversation.reading")} />
 	);
 }
 
-function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name: string }) {
+function DirectTimeline({ profile, listed, name }: { profile: string; listed: TeamListedConversation; name: string }) {
 	const { snapshot, actions } = useTeamChannels();
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
+	const started = useWorkNewStore((state) => state.started);
+	const startedHere = started?.profile === profile && started.conversation === conversationOf(key).conversation;
 	const [latest, setLatest] = useState(true);
 	const told = useTellChatView({ ...conversationOf(key), latest });
 	const readMark = useReadingMark(listed, told);
@@ -251,6 +254,7 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 				/>
 			)}
 			<TeamAgentNow listed={listed} />
+			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}
 			<TeamComposer
 				key={String(key)}
 				conversation={key}

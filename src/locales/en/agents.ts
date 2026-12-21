@@ -665,6 +665,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.remove.uncommittedCheckFailed": "Could not check for uncommitted changes. Please verify manually before deleting.",
 	"agents.remove.worktreeUsersChanged": "Disk deletion was stopped because the agents using this worktree changed.",
 	"agents.remove.worktreeWithAgents": "Delete this worktree together with the {n} agent(s) listed below.",
+	"agents.remove.keptFolder": "Its folder stays: {path}",
 	"agents.settings.title": "Agent Settings",
 	"agents.status.approvalRequired": "Approval required",
 	"agents.status.signedOut": "Signed out",

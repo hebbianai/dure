@@ -1,0 +1,190 @@
+// @vitest-environment jsdom
+import type { StartNewAgent } from "@/lib/work/startNewAgent";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WorkNewComposer } from "./WorkNewComposer";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import {
+	useComposerDrafts,
+	draftAt,
+	draftPlace,
+} from "@/lib/team/composerDrafts";
+import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
+import { conversationKey } from "@/lib/team/teamModel";
+import { t } from "@/lib/i18n";
+
+const fixture = vi.hoisted(() => ({
+	lead: undefined as unknown,
+	opened: vi.fn(async () => ({})),
+}));
+vi.mock("./useWorkNew", async () => {
+	const { useWorkNewStore } = await import("@/lib/work/workNewStore");
+	return {
+		useWorkNew: () => ({
+			...useWorkNewStore(),
+			projects: [],
+			hosts: [],
+			conversations: { rows: [] },
+			lead: fixture.lead,
+			show: vi.fn(),
+		}),
+	};
+});
+vi.mock("@/components/ssh/SshHostDialogs", () => ({
+	AddSshHostDialog: () => null,
+	AddRemoteProjectDialog: () => null,
+}));
+vi.mock("./useNewAgentName", () => ({
+	useNewAgentName: () => "suggested-name",
+}));
+vi.mock("./WorkNewRunLine", () => ({
+	WorkNewRunLine: ({ error }: { error?: string }) => <span>{error}</span>,
+}));
+vi.mock("./WorkNewRecovery", () => ({ WorkNewRecovery: () => null }));
+vi.mock("./useWorkConversations", () => ({ useRowName: () => "Cedar lead" }));
+vi.mock("@/lib/work/startNewAgent", () => ({
+	startNewAgent: vi.fn(),
+	NewAgentNotStarted: class extends Error {},
+}));
+vi.mock("@/lib/team/direct/appDirectConversations", () => ({
+	directConversations: () => ({
+		openWith: fixture.opened,
+		workspaceOf: () => ({ organization: "mine" }),
+	}),
+}));
+vi.mock("@/components/agents/quickDispatch/QuickDispatchFolderDialog", () => ({
+	QuickDispatchFolderDialog: () => null,
+}));
+vi.mock("@/lib/spaces/projectAdd", () => ({ inspectLocalProject: vi.fn() }));
+
+beforeEach(() => {
+	fixture.lead = undefined;
+	fixture.opened.mockClear();
+	useComposerDrafts.setState({ drafts: new Map() });
+	useWorkNewStore.setState({
+		open: true,
+		attempt: null,
+		started: null,
+		choices: {
+			projectId: null,
+			hostId: null,
+			provider: "codex",
+			accountId: null,
+			model: null,
+			effort: null,
+			permission: "inherit",
+			name: null,
+			reportsTo: null,
+		},
+	});
+});
+afterEach(cleanup);
+const box = () =>
+	screen.getByRole("textbox", { name: t("agents.chat.composerLabel") });
+const write = (body: string) =>
+	fireEvent.change(box(), { target: { value: body } });
+const result = {
+	requestId: "request-1",
+	agentId: "helper",
+	name: "helper",
+	profile: "local",
+	conversation: "dm-helper",
+	seq: 1,
+	place: "/agent",
+};
+
+describe("New's shared conversation box", () => {
+	it("starts nothing on open and admits Enter only once while sending", async () => {
+		let finish!: (value: typeof result) => void;
+		const launch = vi.fn<StartNewAgent>(
+			() =>
+				new Promise<typeof result>((resolve) => {
+					finish = resolve;
+				}),
+		);
+		render(<WorkNewComposer launch={launch} />);
+		expect(launch).not.toHaveBeenCalled();
+		write("Review this note");
+		fireEvent.keyDown(box(), { key: "Enter" });
+		fireEvent.keyDown(box(), { key: "Enter" });
+		expect(launch).toHaveBeenCalledTimes(1);
+		expect(launch.mock.calls[0]?.[0]).toMatchObject({
+			body: "Review this note",
+			projectId: null,
+			reportsTo: null,
+		});
+		await act(async () => finish(result));
+		expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe(
+			"",
+		);
+		expect(fixture.opened).not.toHaveBeenCalled();
+		expect(launch.mock.calls[0]?.[0].name).toBeNull();
+	});
+	it("does not send Shift+Enter or either form of IME confirmation", () => {
+		const launch = vi.fn<StartNewAgent>();
+		render(<WorkNewComposer launch={launch} />);
+		write("한글 note");
+		fireEvent.keyDown(box(), { key: "Enter", shiftKey: true });
+		fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
+		fireEvent.keyDown(box(), { key: "Enter", keyCode: 229 });
+		expect(launch).not.toHaveBeenCalled();
+	});
+	it("keeps the same request and note through an uncertain send and a remount", async () => {
+		const launch = vi.fn<StartNewAgent>(async () => {
+			throw new Error("Offline");
+		});
+		const view = render(<WorkNewComposer launch={launch} />);
+		write("Keep these words");
+		await act(async () => fireEvent.keyDown(box(), { key: "Enter" }));
+		const original = launch.mock.calls[0]?.[0];
+		view.unmount();
+		render(<WorkNewComposer launch={launch} />);
+		await act(async () => fireEvent.keyDown(box(), { key: "Enter" }));
+		expect(launch.mock.calls[1]?.[0]).toEqual(original);
+		expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe(
+			"Keep these words",
+		);
+	});
+	it("appends the note and files to a lead's existing draft and sends nothing", () => {
+		const destination = draftPlace(conversationKey("mine", "dm-lead"));
+		fixture.lead = {
+			key: "local\nlead",
+			direct: { conversation: "dm-lead", source: { profile: "local" } },
+		};
+		const file = {
+			fileName: "note.txt",
+			dataB64: "YQ==",
+			bytes: 1,
+			mediaType: "text/plain",
+		};
+		useComposerDrafts
+			.getState()
+			.change(destination, () => ({ body: "Existing words" }));
+		useComposerDrafts
+			.getState()
+			.change(NEW_AGENT_DRAFT, () => ({ body: "New words", files: [file] }));
+		const launch = vi.fn<StartNewAgent>();
+		render(<WorkNewComposer launch={launch} />);
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("work.new.writeToLead", { name: "Cedar lead" }),
+			}),
+		);
+		expect(draftAt(useComposerDrafts.getState(), destination)).toMatchObject({
+			body: "Existing words\n\nNew words",
+			files: [file],
+			sending: false,
+		});
+		expect(
+			draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).files,
+		).toEqual([]);
+		expect(launch).not.toHaveBeenCalled();
+		expect(fixture.opened).not.toHaveBeenCalled();
+	});
+});

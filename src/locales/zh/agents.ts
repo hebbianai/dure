@@ -811,4 +811,5 @@ export const agents: Record<string, string> = {
 	"agents.update.state.asked": "已请它结束后台工作，正在等它结束。",
 	"agents.update.state.tryingAgain": "重新启动被拒绝，正在重试。",
 	"agents.update.state.updatedUntold": "已更新。Dure 会告诉它重新开始后台工作。",
+	"agents.remove.keptFolder": "文件夹将保留：{path}",
 };
