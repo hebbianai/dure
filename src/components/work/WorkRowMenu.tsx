@@ -1,4 +1,4 @@
-import { Bell, BellOff, Columns2, Copy, Eye, EyeOff, type LucideIcon, Mail, MailOpen, SquareArrowOutUpRight, Trash2 } from "lucide-react";
+import { Bell, BellOff, Columns2, Copy, Eye, EyeOff, type LucideIcon, Mail, MailOpen, Pin, PinOff, SquareArrowOutUpRight, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
@@ -10,6 +10,7 @@ import {
 	ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { type WorkRow, useRowName, workRowKeyOf } from "@/components/work/useWorkConversations";
+import { pinWorkRow, useWorkRowPinned } from "@/components/work/useWorkRowPinned";
 import { WorkSectionDialog, WorkSectionMenu } from "@/components/work/WorkSectionMenu";
 import { useAgentNotificationsMute } from "@/lib/agents/agentNotificationMute";
 import { openAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
@@ -28,6 +29,8 @@ import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWin
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 
 const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
+	pin: Pin,
+	unpin: PinOff,
 	openBeside: Columns2,
 	mute: BellOff,
 	unmute: Bell,
@@ -63,7 +66,10 @@ export function WorkRowMenu({ row, children, choices, names, shortId }: {
 	const notifications = useAgentNotificationsMute(agent?.id);
 	const select = useWorkConversationStore((state) => state.select);
 	const roomBeside = useWorkConversationStore((state) => hasRoomBeside(state, row.key, state.room));
+	const pinned = useWorkRowPinned(row);
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
+		pin: () => pinWorkRow(row, true),
+		unpin: () => pinWorkRow(row, false),
 		openBeside: () => openWorkRowBeside(row),
 		mute: notifications.toggle,
 		unmute: notifications.toggle,
@@ -89,6 +95,7 @@ export function WorkRowMenu({ row, children, choices, names, shortId }: {
 		hidden,
 		canHide,
 		roomBeside,
+		pinned,
 	}).map(({ action, label, disabled }) => {
 		const Icon = ICONS[action];
 		return (

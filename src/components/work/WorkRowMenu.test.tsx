@@ -3,11 +3,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
+import { isAgentPinned } from "@/lib/agents/agentPin";
 import { t } from "@/lib/i18n";
 import { NONE_OPEN } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
+import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 import { PROVIDERS } from "@/types";
 
@@ -64,6 +66,7 @@ afterEach(() => {
 	mocks.muted = false;
 	useWorkListChoices.setState(noChoices);
 	useWorkConversationStore.setState({ ...NONE_OPEN, dragged: null, room: Number.POSITIVE_INFINITY });
+	useStore.setState({ pinnedPanes: {} });
 });
 
 function row(key: string, inApp: boolean): WorkRow {
@@ -111,6 +114,7 @@ describe("the menu of a Work row (#2965)", () => {
 			t("work.row.section"),
 			t("agents.manager.moveUnder"),
 			t("work.row.markUnread"),
+			t("workspace.pane.pin"),
 			t("work.conversations.openBeside"),
 			t("agents.notifications.mute"),
 			t("sessions.actions.copyConversationId"),
@@ -121,6 +125,21 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.click(screen.getByRole("menuitem", { name: t("work.row.markUnread") }));
 		expect(mocks.revealAgent).not.toHaveBeenCalled();
 		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("pins the row's agent and unpins it, in the record its pane's pin reads (#2651)", () => {
+		mocks.rows = [row("mine", true)];
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(named("mine"));
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.pin") }));
+		expect(isAgentPinned(useStore.getState().pinnedPanes, "local", "mine")).toBe(true);
+		// The row shows its pin before its time.
+		expect(named("mine").querySelector(`[aria-label="${t("spaces.pane.pinned")}"]`)).not.toBeNull();
+		fireEvent.contextMenu(named("mine"));
+		expect(entries()).not.toContain(t("workspace.pane.pin"));
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.unpin") }));
+		expect(isAgentPinned(useStore.getState().pinnedPanes, "local", "mine")).toBe(false);
+		expect(named("mine").querySelector(`[aria-label="${t("spaces.pane.pinned")}"]`)).toBeNull();
 	});
 
 	it("mutes and unmutes the agent's alerts through their owner", () => {

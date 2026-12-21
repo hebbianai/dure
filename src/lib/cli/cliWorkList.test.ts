@@ -2,6 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { withAgentPinned } from "@/lib/agents/agentPin";
 import { workListCommand } from "@/lib/cli/cliWorkList";
 import { type ListAgent, workConversationList } from "@/lib/work/conversationList";
 import { workShortIds } from "@/lib/work/workIdentity";
@@ -28,6 +29,7 @@ vi.mock("@/lib/agents/agentAttentionStore", () => ({}));
 vi.mock("@/lib/agents/relations/agentRelationFacts", () => ({}));
 vi.mock("@/lib/work/workListAgents", () => ({}));
 const app = vi.hoisted(() => ({
+	pinned: {} as Record<string, boolean>,
 	projects: [
 		{ id: "p-web", name: "web-app", path: "/repo/web-app", repositoryKey: "example.com/team/web-app" },
 		{ id: "p-web-on-server", name: "web-app", path: "/srv/web-app", sshHostId: "server", repositoryKey: "example.com/team/web-app" },
@@ -36,7 +38,7 @@ const app = vi.hoisted(() => ({
 	],
 }));
 vi.mock("@/store", () => ({
-	useStore: { getState: () => ({ pinnedPanes: {}, projects: app.projects, sessionTitle: {}, sessionCwd: {} }) },
+	useStore: { getState: () => ({ pinnedPanes: app.pinned, projects: app.projects, sessionTitle: {}, sessionCwd: {} }) },
 }));
 
 const conversation = "dm-0123456789abcdef";
@@ -72,6 +74,7 @@ describe("Work list controls", () => {
 		vi.clearAllMocks();
 		directs = [direct("local"), direct("server")];
 		agents = [];
+		app.pinned = {};
 		useWorkListChoices.setState(noChoices);
 		await workListStorage.flush();
 	});
@@ -128,6 +131,18 @@ describe("Work list controls", () => {
 		expect(answer.rows.map((row) => [row.agentId, row.place])).toEqual([
 			["agent-one-aaaaaaaa", { kind: "project", key: "project:p-web", name: "web-app" }],
 			["agent-two-aaaaaaaa", { kind: "project", key: "project:p-web-other", name: "web-app" }],
+		]);
+	});
+
+	it("places the pinned rows after what waits, in the order they were pinned", async () => {
+		agents = [listed("agent-one-aaaaaaaa", "p-web"), listed("agent-two-aaaaaaaa", "p-web"), listed("agent-three-aaaaaaaa", "p-web")];
+		directs = [];
+		app.pinned = withAgentPinned(withAgentPinned({}, "local", "agent-three-aaaaaaaa", true), "local", "agent-one-aaaaaaaa", true);
+		const answer = await run("list", { profile: undefined });
+		expect(answer.rows.map((row) => [row.agentId, row.place?.kind, row.pinned])).toEqual([
+			["agent-three-aaaaaaaa", "pinned", true],
+			["agent-one-aaaaaaaa", "pinned", true],
+			["agent-two-aaaaaaaa", "project", false],
 		]);
 	});
 

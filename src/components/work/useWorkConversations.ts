@@ -23,6 +23,7 @@ import {
 } from "@/lib/work/conversationList";
 import type { AppAgent } from "@/lib/work/directConversationView";
 import { workListAgents } from "@/lib/work/workListAgents";
+import { pinnedWorkRows } from "@/lib/work/workIdentity";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { organizeWorkRows, repositoryProject } from "@/lib/work/workSections";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -61,7 +62,12 @@ export function useWorkConversations() {
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);
 	const projectOf = useCallback((row: WorkRow) => repositoryProject(projects, row.agent?.app.projectId), [projects]);
-	const list = useMemo(() => ({ ...base, ...organizeWorkRows(base, choices, projectOf) }), [base, choices, projectOf]);
+	const pinnedPanes = useStore((state) => state.pinnedPanes);
+	const pinned = useMemo(() => pinnedWorkRows(pinnedPanes), [pinnedPanes]);
+	const list = useMemo(
+		() => ({ ...base, ...organizeWorkRows(base, choices, projectOf, pinned) }),
+		[base, choices, projectOf, pinned],
+	);
 	// One that search found stays the one that shows, though the list
 	// leaves it out.
 	const { row: selected, waiting } = shownWorkRow(list, {

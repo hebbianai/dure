@@ -154,6 +154,36 @@ describe("the Work list's groups (#2651)", () => {
 		expect(repositoryProject(projects, undefined)).toBeUndefined();
 	});
 
+	it("puts the pinned rows first among the groups, in the order they were pinned", () => {
+		const rows = [agent("a", "web"), agent("b", "docs"), agent("c", "web", "a"), agent("d", "web")];
+		const waits = { ...agent("waits", "web"), waits: true };
+		const ended = agent("ended", "web");
+		const hidden = agent("hidden", "web");
+		let choices = changeRow(noChoices, rows[3], { operation: "move", section: "Release" });
+		choices = changeRow(choices, hidden, { operation: "hide" });
+		const pinned = ["local\nd", "local\nc", "local\nwaits", "local\nended", "local\nhidden", "local\ngone"];
+		const list = { rows: [...rows, waits, hidden], every: [...rows, waits, hidden, ended] };
+		const organized = organizeWorkRows(list, choices, projectOf, pinned);
+		expect(organized.groups.map((group) => [group.pinned ? "(pinned)" : group.name, ...group.rows.map((each) => each.agent?.id)])).toEqual([
+			// Out of its section and from under its lead, with no lead's indent; and
+			// one the list left out shows, since the person pinned it.
+			["(pinned)", "d", "c", "ended"],
+			["docs", "b"],
+			["web", "a"],
+		]);
+		expect(organized.groups[0]).toMatchObject({ key: "pinned", section: false, under: new Set() });
+		// What waits stays on top, and what is hidden stays hidden, pinned or not.
+		expect(organized.urgent.map((each) => each.agent?.id)).toEqual(["waits"]);
+		expect(organized.hidden.map((each) => each.agent?.id)).toEqual(["hidden"]);
+		expect(placedWorkRows(list, choices, projectOf, pinned).slice(0, 3).map(({ place }) => place.kind)).toEqual([
+			"waiting",
+			"pinned",
+			"pinned",
+		]);
+		// No pin, no such group.
+		expect(organizeWorkRows(list, choices, projectOf).groups.some((group) => group.pinned)).toBe(false);
+	});
+
 	it("says what a row dropped on a group changes: into a section, or out of one on its own project's group", () => {
 		const plain = agent("plain", "web");
 		const grouped = agent("grouped", "web");

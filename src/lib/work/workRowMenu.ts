@@ -4,6 +4,7 @@
 import { t } from "@/lib/i18n";
 
 export type WorkRowMenuAction =
+	| "pin" | "unpin"
 	| "openBeside"
 	| "mute" | "unmute" | "openWindow"
 	| "read" | "unread" | "copy" | "hide" | "restore" | "delete";
@@ -28,6 +29,9 @@ export interface WorkRowMenuContext {
 	readonly canHide: boolean;
 	/** The main area has room for it beside the open conversations. */
 	readonly roomBeside: boolean;
+	/** Whether the person pinned its agent; absent for a conversation that
+	 * names no agent. */
+	readonly pinned?: boolean;
 }
 
 /** The entries of a row, in the order they show. A conversation whose agent
@@ -38,6 +42,11 @@ export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRo
 		entries.push(context.unread
 			? { action: "read", label: t("work.row.markRead") }
 			: { action: "unread", label: t("work.row.markUnread") });
+	}
+	if (context.pinned !== undefined) {
+		entries.push(context.pinned
+			? { action: "unpin", label: t("workspace.pane.unpin") }
+			: { action: "pin", label: t("workspace.pane.pin") });
 	}
 	// Every row has a place among the open conversations, with or without
 	// the agent's record.

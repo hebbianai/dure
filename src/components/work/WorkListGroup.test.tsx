@@ -6,8 +6,10 @@ import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
 import { RESTING_SHOWN } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { pinnedWorkRows } from "@/lib/work/workIdentity";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { changeRow, noChoices, organizeWorkRows } from "@/lib/work/workSections";
+import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
 const listed = vi.hoisted(() => ({ rows: [] as WorkRow[] }));
@@ -19,7 +21,8 @@ vi.mock("@/components/work/useWorkConversations", () => ({
 			const id = row.agent?.app.projectId;
 			return id ? { id, name: id } : undefined;
 		};
-		return { ...list, ...organizeWorkRows(list, choices, projectOf), choices, projectOf, selected: undefined };
+		const pinned = pinnedWorkRows(useStore((state) => state.pinnedPanes));
+		return { ...list, ...organizeWorkRows(list, choices, projectOf, pinned), choices, projectOf, selected: undefined };
 	},
 	useRowName: (row: WorkRow | undefined) => row?.agent?.id ?? "",
 	workRowKeyOf: (agent: { id: string }) => `local\n${agent.id}`,
@@ -31,6 +34,7 @@ afterEach(() => {
 	cleanup();
 	useWorkListChoices.setState(noChoices);
 	useWorkConversationStore.setState({ all: false, dragged: null });
+	useStore.setState({ pinnedPanes: {} });
 });
 
 /** One of the app's agents in `project`, under `manager`. */
@@ -103,6 +107,34 @@ describe("the Work list in groups (#2651)", () => {
 			["web", "a"],
 		]);
 		expect(heading("Release").className).toBe(heading("web").className);
+	});
+
+	it("puts the pinned rows first under their own heading, where the heading is their pin (#2651)", () => {
+		const waits = { ...agent("waits", "web"), waits: true };
+		listed.rows = [agent("a", "web"), agent("b", "data"), agent("c", "web"), waits];
+		const pinMarks = () =>
+			[...document.querySelectorAll(`[aria-label="${t("spaces.pane.pinned")}"]`)].map(
+				(mark) => mark.closest("li")?.textContent,
+			);
+		render(<WorkConversationList />);
+		expect(pinMarks()).toEqual([]);
+		// In the order they were pinned, whatever their projects.
+		act(() => {
+			useStore.getState().setAgentPinned("local", "c", true);
+			useStore.getState().setAgentPinned("local", "b", true);
+			useStore.getState().setAgentPinned("local", "waits", true);
+		});
+		expect(groups()).toEqual([
+			[t("spaces.pane.pinned"), "c", "b"],
+			["web", "a"],
+		]);
+		// One that waits stays on top, and says by its mark that it is pinned.
+		expect(pinMarks()).toEqual(["waits"]);
+		act(() => useStore.getState().setAgentPinned("local", "c", false));
+		expect(groups()).toEqual([
+			[t("spaces.pane.pinned"), "b"],
+			["web", "a", "c"],
+		]);
 	});
 
 	it("shows a long group's first rows until Show all", () => {

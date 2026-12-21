@@ -1,4 +1,4 @@
-import { ChevronRight, Paperclip, TriangleAlert } from "lucide-react";
+import { ChevronRight, Paperclip, Pin, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
@@ -9,6 +9,7 @@ import { WorkNewRow } from "@/components/work/WorkNewRow";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
+import { useWorkRowPinned } from "@/components/work/useWorkRowPinned";
 import { useWorkFound } from "@/components/work/useWorkFound";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
@@ -51,13 +52,15 @@ export function WorkConversationList({ className }: { className?: string }) {
 			? () => void changeWorkRow(row, change).catch(() => showErrorToast(t("work.row.saveFailed")))
 			: undefined;
 	};
-	const renderRow = (row: WorkRow, under = false) => {
+	// `headedPinned`: it stands under the heading that says it is pinned.
+	const renderRow = (row: WorkRow, under = false, headedPinned = false) => {
 		return (
 			<li key={row.key}>
 				<WorkRowMenu row={row} names={list.names} choices={list.choices} shortId={shortId}>
 					<WorkConversationRow
 						row={row}
 						under={under}
+						pinMark={!headedPinned}
 						markedUnread={rowChoices(row, list.choices).markedUnread}
 						selected={!newOpen && row.key === list.selected?.key}
 						onSelect={() => {
@@ -95,7 +98,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 									folded={headed && list.choices.folded[group.key] !== undefined}
 									all={all}
 									showAll={showAll}
-									renderRow={renderRow}
+									renderRow={(row, under) => renderRow(row, under, headed && group.pinned === true)}
 									dropOf={dropOn(group)}
 								/>
 							))}
@@ -137,6 +140,7 @@ function rowTime(atMs: number, nowMs: number): string {
 function WorkConversationRow({
 	row,
 	under,
+	pinMark,
 	markedUnread,
 	selected,
 	onSelect,
@@ -144,12 +148,15 @@ function WorkConversationRow({
 	row: WorkRow;
 	/** It stands under its lead, the row before it. */
 	under: boolean;
+	/** A pinned one shows its pin: not under the heading that says so. */
+	pinMark: boolean;
 	markedUnread: boolean;
 	selected: boolean;
 	onSelect(): void;
 }) {
 	const name = useRowName(row);
 	const opens = useOpenBesideRow(row, onSelect);
+	const pinned = useWorkRowPinned(row) === true && pinMark;
 	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
 	const words = rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
@@ -193,6 +200,7 @@ function WorkConversationRow({
 							className="size-3 shrink-0 text-muted-foreground"
 						/>
 					)}
+					{pinned && <Pin aria-label={t("spaces.pane.pinned")} className="size-3 shrink-0 text-muted-foreground" />}
 					{row.atMs !== undefined && (
 						<time className="shrink-0 text-meta text-muted-foreground tabular-nums">
 							{rowTime(row.atMs, Date.now())}
