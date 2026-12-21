@@ -5,6 +5,8 @@ import { beginsWith, idBeginning, shortIds } from "./short-id.mjs";
 const operations = {
   list: "List Work identities, sections and marks, including hidden rows",
   get: "Show the row's section and marks",
+  pin: "Pin the agent in this app",
+  unpin: "Remove the agent's pin",
   move: "Move to a section, creating it if needed",
   ungroup: "Take out of its section",
   read: "Mark the current messages as read",
@@ -52,7 +54,7 @@ export function confirmedWorkRows(work, command) {
       && (row.agentId === undefined || safeId(row.agentId))
       && (row.conversationId === undefined || safeId(row.conversationId))
       && (row.section === undefined || safeId(row.section))
-      && typeof row.hidden === "boolean" && typeof row.unread === "boolean")) {
+      && typeof row.pinned === "boolean" && typeof row.hidden === "boolean" && typeof row.unread === "boolean")) {
     throw new AppControlClientError("client_response_invalid", "Inspect the Work list before trying again.");
   }
   return work;
@@ -62,6 +64,6 @@ export function formatWorkRows({ rows }) {
   const show = shortIds(rows.flatMap(({ agentId, conversationId }) => [agentId, conversationId].filter(Boolean)));
   return rows.map((row) => [
     row.profile, row.agentId && `agent ${show(row.agentId)}`, row.conversationId && `conversation ${show(row.conversationId)}`,
-    row.section ?? "Ungrouped", row.unread ? "unread" : "read", row.hidden && "hidden",
+    row.section ?? "Ungrouped", row.pinned && "pinned", row.unread ? "unread" : "read", row.hidden && "hidden",
   ].filter(Boolean).join(" · ")).join("\n") || "No Work conversations.";
 }

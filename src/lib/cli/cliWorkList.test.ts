@@ -25,7 +25,7 @@ vi.mock("@/lib/agents/needsPersonFacts", () => ({}));
 vi.mock("@/lib/agents/agentAttentionStore", () => ({}));
 vi.mock("@/lib/agents/relations/agentRelationFacts", () => ({}));
 vi.mock("@/lib/work/workListAgents", () => ({}));
-vi.mock("@/store", () => ({}));
+vi.mock("@/store", () => ({ useStore: { getState: () => ({ pinnedPanes: {} }) } }));
 
 const conversation = "dm-0123456789abcdef";
 const agentId = "agent-01234567aaaaaaaa";

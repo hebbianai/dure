@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
 import { useWorkListChoices } from "@/lib/work/workListStore";
-import { noChoices } from "@/lib/work/workSections";
-import { agentFixture } from "@/test/agentFixtures";
+import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
+import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 
 const mocks = vi.hoisted(() => ({
 	rows: [] as WorkRow[],
@@ -16,15 +16,24 @@ const mocks = vi.hoisted(() => ({
 	renaming: vi.fn(),
 	remove: vi.fn(),
 	copy: vi.fn(),
+	openWindow: vi.fn(),
 }));
 vi.mock("@/lib/agents/agentRemovalDialog", () => ({ openAgentRemovalDialog: mocks.remove }));
 vi.mock("@/lib/platform/clipboardWrite", () => ({ copyTextToClipboard: mocks.copy }));
 vi.mock("@/components/work/useWorkConversations", () => ({
-	useWorkConversations: () => ({ rows: mocks.rows, shown: mocks.rows.length, selected: undefined }),
+	useWorkConversations: () => {
+		const choices = useWorkListChoices();
+		const list = { rows: mocks.rows, every: mocks.rows };
+		return { ...list, ...organizeWorkRows(list, choices), choices, selected: undefined };
+	},
 	useRowName: (row: WorkRow | undefined) => row?.key ?? "",
 	workRowKeyOf: (agent: { id: string }) => `local\n${agent.id}`,
 }));
-vi.mock("@/lib/agents/nextUpNavigation", () => ({ revealAgent: mocks.revealAgent }));
+vi.mock("@/lib/agents/nextUpNavigation", () => ({
+	revealAgent: mocks.revealAgent,
+	agentSourcePaneOwnerId: () => "main:pane-1",
+}));
+vi.mock("@/lib/workspace/window/windows", () => ({ openAgentSessionWindow: mocks.openWindow }));
 vi.mock("@/lib/agents/agentNotificationMute", () => ({
 	useAgentNotificationsMute: (agentId: string | undefined) => ({
 		muted: agentId === undefined ? undefined : mocks.muted,
@@ -95,6 +104,7 @@ describe("the menu of a Work row (#2965)", () => {
 			t("work.row.moveTo"),
 			t("work.row.markUnread"),
 			t("work.detail.showInSpace"),
+			t("agents.manager.moveUnder"),
 			t("agents.notifications.mute"),
 			t("sessions.actions.copyConversationId"),
 			t("common.hideFromList"),
@@ -132,6 +142,37 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.click(screen.getByText(t("work.row.restore")));
 		expect(named("elsewhere")).toBeTruthy();
 		expect(mocks.remove).not.toHaveBeenCalled();
+	});
+
+	it("opens the bound agent with its pane owner without navigating to its Space", () => {
+		const bound = row("mine", true);
+		if (!bound.agent) throw new Error("Missing agent");
+		bound.agent.app = managedAgentFixture({ id: "mine" });
+		mocks.rows = [bound];
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(named("mine"));
+		fireEvent.click(screen.getByText(t("common.openInNewWindow")));
+		expect(mocks.openWindow).toHaveBeenCalledExactlyOnceWith("mine", "mine", "main:pane-1");
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
+	});
+
+	it("moves to a named section and shows the checked choice until ungrouped", async () => {
+		mocks.rows = [row("mine", true), row("another", false)];
+		render(<WorkConversationList />);
+		const openMove = () => {
+			fireEvent.contextMenu(named("mine"));
+			fireEvent.click(screen.getByText(t("work.row.moveTo")));
+		};
+		openMove();
+		fireEvent.click(screen.getByText(`${t("work.row.create")}…`));
+		const input = await screen.findByRole("textbox");
+		fireEvent.change(input, { target: { value: "Build" } });
+		fireEvent.keyDown(input, { key: "Enter" });
+		expect(screen.getByRole("heading", { name: "Build" })).toBeTruthy();
+		openMove();
+		expect(screen.getByRole("menuitemradio", { name: "Build", checked: true })).toBeTruthy();
+		fireEvent.click(screen.getByRole("menuitemradio", { name: t("work.row.ungrouped") }));
+		expect(screen.queryByRole("heading", { name: "Build" })).toBeNull();
 	});
 
 	it("takes removal through the agent confirmation dialog", async () => {

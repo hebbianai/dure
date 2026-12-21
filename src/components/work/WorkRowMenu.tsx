@@ -1,6 +1,7 @@
 import { Bell, BellOff, Copy, Eye, EyeOff, LayoutGrid, type LucideIcon, Mail, MailOpen, SquareArrowOutUpRight, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
+import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
 import {
 	ContextMenu,
 	ContextMenuContent,
@@ -92,6 +93,7 @@ export function WorkRowMenu({ row, children, choices, names, shortId }: {
 				<ContextMenuItem onSelect={run[action]} variant={action === "delete" ? "destructive" : "default"}>
 					<Icon /> {label}
 				</ContextMenuItem>
+				{action === "showInSpace" && agent && <AgentManagerMenuItems agentIds={[agent.id]} />}
 			</Fragment>
 		);
 	});

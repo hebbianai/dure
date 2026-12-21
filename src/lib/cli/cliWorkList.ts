@@ -1,4 +1,5 @@
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { isAgentPinned } from "@/lib/agents/agentPin";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -8,7 +9,7 @@ import { workListAgents } from "@/lib/work/workListAgents";
 import { selectWorkRow, workIdentity } from "@/lib/work/workIdentity";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { rowChoices, sectionName } from "@/lib/work/workSections";
-import { useStore } from "@/store";
+import { durableAppStorage, useStore } from "@/store";
 
 function currentRows() {
 	if (!useStore.persist.hasHydrated() || !useWorkListChoices.persist.hasHydrated()) {
@@ -16,12 +17,15 @@ function currentRows() {
 	}
 	const state = useStore.getState();
 	const listed = workListAgents(state.agents, agentRelationsOfState(state), readNeedsPerson(), useAgentAttention.getState().displayStates);
-	return workConversationList(listed, directConversations().getState().rows).rows;
+	return workConversationList(listed, directConversations().getState().rows).every;
 }
 
 function describe(row: WorkConversationRow) {
 	const { section, hidden, markedUnread } = rowChoices(row, useWorkListChoices.getState());
-	return { ...workIdentity(row), section, hidden, unread: markedUnread || (row.direct?.unread ?? 0) > 0 };
+	const identity = workIdentity(row);
+	const pinned = !!identity.profile && !!identity.agentId &&
+		isAgentPinned(useStore.getState().pinnedPanes, identity.profile, identity.agentId);
+	return { ...identity, section, hidden, pinned, unread: markedUnread || (row.direct?.unread ?? 0) > 0 };
 }
 
 export async function workListCommand(
@@ -37,7 +41,12 @@ export async function workListCommand(
 	if (operation === "list") return { schemaVersion, operation, rows: rows.map(describe) };
 	if (typeof id !== "string" || !id.trim()) throw new Error("A conversation or agent ID is required.");
 	const row = selectWorkRow(rows, id);
-	if (operation === "move") {
+	if (operation === "pin" || operation === "unpin") {
+		const target = workIdentity(row);
+		if (!target.agentId || !target.profile) throw new Error("The conversation has no agent to pin.");
+		useStore.getState().setAgentPinned(target.profile, target.agentId, operation === "pin");
+		await durableAppStorage.flush();
+	} else if (operation === "move") {
 		const section = sectionName(params.section);
 		if (!section) throw new Error("Enter a section name of 1 to 80 characters.");
 		await changeWorkRow(row, { operation, section });

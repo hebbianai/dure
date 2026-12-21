@@ -5,6 +5,7 @@ import * as backend from "@/lib/ipc/dureBackend";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { durableAppStorage, useStore } from "@/store";
 import { noChoices } from "@/lib/work/workSections";
+import { pinnedAgents } from "@/lib/agents/agentPin";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { startCliServer } from "./cliServer";
@@ -170,6 +171,20 @@ it("claims Work changes once, updates the row menu's state and leaves the agent 
 		expect(mocks.send).not.toHaveBeenCalled();
 	} finally {
 		useWorkListChoices.setState(noChoices);
+	}
+});
+
+it("pins and unpins through the same owner as agent panes", async () => {
+	stops.push(await startCliServer());
+	const listener = mocks.listeners.get("cli:request");
+	for (const [id, operation] of ["pin", "unpin"].entries()) {
+		await listener?.({
+			event: "cli:request", id,
+			payload: { reqId: operation, action: "work.list", params: { schemaVersion: 1, operation, id: "entry-chat" } },
+		});
+		const pinned = operation === "pin";
+		expect(mocks.complete.mock.lastCall?.[1]).toMatchObject({ ok: true, work: { rows: [{ pinned }] } });
+		expect(pinnedAgents(useStore.getState().pinnedPanes)).toEqual(pinned ? [{ profile: "local", agentId: "entry-chat" }] : []);
 	}
 });
 

@@ -304,7 +304,7 @@ describe("Dure Chat failed-message action", () => {
 describe("Work list commands", () => {
   const agentId = "agent-12345678aaaaaaaa";
   const conversationId = "cnv-123456789bbbbbbb";
-  const row = { profile: "server", agentId, conversationId, hidden: false, unread: true };
+  const row = { profile: "server", agentId, conversationId, hidden: false, unread: true, pinned: true };
 
   it("uses a single connected-client call, with short IDs in text and full IDs in JSON", async () => {
     const fixture = await fixtureClient(({ body }) => ({ status: 200, body: {
@@ -314,6 +314,7 @@ describe("Work list commands", () => {
     expect(list.code, list.stderr).toBe(0);
     expect(list.stdout).toContain("agent 12345678a · conversation 123456789");
     expect(list.stdout).not.toContain(agentId);
+    expect(list.stdout).toContain("pinned");
     const move = await runCli(["client", "work", "move", "123456789", "--section", "My work", "--profile", "server", "--json"], fixture.environment);
     expect(move.code, move.stderr).toBe(0);
     expect(JSON.parse(move.stdout)).toMatchObject({ work: { rows: [{ ...row, section: "My work" }] } });
