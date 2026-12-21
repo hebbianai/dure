@@ -819,6 +819,8 @@ struct ServiceState {
     credential_aware_workflow_launcher:
         Arc<dyn workflow_launch::CredentialAwareWorkflowSessionLauncher>,
     workflow_prompt_deliverer: Arc<dyn WorkflowPromptDeliverer>,
+    /// Messages typed into terminals that have no inbox (#1925).
+    typed_messages: agent_inbox::TypedMessages,
     workflow_prompt_activity_observer: Arc<dyn WorkflowPromptActivityObserver>,
     workspace_acquirer: Arc<dyn workspace_git::WorkspaceAcquirer>,
     pull_requests: pull_requests::PullRequestService,
@@ -4074,6 +4076,15 @@ async fn dispatch_context_target(
 /// so it has no durable inbox yet. Only the Session's own context lookup can
 /// enroll it; a message to it cannot be delivered until then. Exact-session
 /// methods report this as terminal.
+/// Whether `error` says what [`session_dispatch_unassigned`] says.
+fn is_session_dispatch_unassigned(error: &BackendDispatchError) -> bool {
+    error
+        .details
+        .as_ref()
+        .and_then(|details| details.get("reasonCode"))
+        .is_some_and(|code| code == "session_dispatch_unassigned")
+}
+
 fn session_dispatch_unassigned() -> BackendDispatchError {
     BackendDispatchError {
         code: "orchestration_generation_conflict".into(),

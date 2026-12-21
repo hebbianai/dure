@@ -139,6 +139,7 @@ mod team_personal_files_tests;
 mod team_personal_phone_tests;
 mod team_personal_route_tests;
 mod team_personal_tests;
+mod terminal_inbox_tests;
 mod work_claim_tests;
 
 #[derive(Clone)]
@@ -1587,6 +1588,7 @@ async fn fixture_with_source_launch_authority(
         )),
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
+        typed_messages: crate::agent_inbox::TypedMessages::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
@@ -1892,6 +1894,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         )),
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
+        typed_messages: crate::agent_inbox::TypedMessages::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),

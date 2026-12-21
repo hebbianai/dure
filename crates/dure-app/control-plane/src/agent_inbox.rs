@@ -1,9 +1,12 @@
 //! Where a Message the backend writes reaches the Agent or Session that
 //! started a Run. A terminal Session receives one durable Message through the
-//! same path as `dure send --track` and is woken to read it. A Chat Agent
-//! receives the text as input in its conversation. What Dure writes itself
-//! reaches a running turn at the provider's next step, as messages from
-//! people and other agents do. What no running turn takes waits for the
+//! same path as `dure send --track` and is woken to read it. A terminal
+//! Session that no Dispatch binds has no inbox, as an Antigravity Session
+//! whose plugin was not installed (#2222): its agent is given the Message as
+//! text typed into its terminal, the way a wake is written (#1925). A Chat
+//! Agent receives the text as input in its conversation. What Dure writes
+//! itself reaches a running turn at the provider's next step, as messages
+//! from people and other agents do. What no running turn takes waits for the
 //! next turn. A message never answers an open request or interrupts a turn.
 //!
 //! Each Message carries IDs its sender derives from what it reports, which
@@ -13,6 +16,9 @@
 //! ([`crate::child_result_delivery`]) to a terminal parent. A Chat parent
 //! hears its children in one notice ([`crate::child_result_notices`]), which
 //! is given as input the way [`input_intent`] writes it.
+
+use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
 
 use dure_app::{
     AgentClientMessageIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
@@ -24,8 +30,9 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::{
-    BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, exact_orchestration_context,
-    now_ms, open_session_message, query_hmux_sessions,
+    BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, dispatch_context_target,
+    exact_orchestration_context, interaction_wake, is_session_dispatch_unassigned, now_ms,
+    open_session_message, query_hmux_sessions,
 };
 use agent_orchestration::domain::InteractionSender;
 
@@ -105,6 +112,9 @@ pub(crate) struct InboxMessageIds {
 pub(crate) enum AgentInbox {
     /// A terminal Session's durable inbox; the Session is woken to read it.
     Session(WorkflowSessionGenerationV1),
+    /// A live terminal Session that no Dispatch binds, so it has no inbox:
+    /// its agent is given the Message as typed text (#1925).
+    Terminal(WorkflowSessionGenerationV1),
     /// A Chat conversation, which takes the Message as its agent's input.
     Conversation(AgentInteractionBindingV1),
 }
@@ -141,7 +151,7 @@ impl AgentInbox {
                         workspace_id: authority.runtime_workspace_id,
                     };
                     match current_session(state, &session).await? {
-                        Some(session) => Ok(Some(Self::Session(session))),
+                        Some(session) => Ok(Some(terminal_inbox(state, session).await)),
                         None => Err(RECIPIENT_UNAVAILABLE.into()),
                     }
                 }
@@ -175,6 +185,7 @@ impl AgentInbox {
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Session(session) => open_message(state, session, message).await,
+            Self::Terminal(session) => type_message(state, session, message).await,
             Self::Conversation(binding) => {
                 give_input(
                     state,
@@ -195,9 +206,19 @@ async fn session_inbox(
     state: &ServiceState,
     session: &AgentSpawnParentV1,
 ) -> Result<Option<AgentInbox>, BackendDispatchError> {
-    Ok(current_session(state, session)
-        .await?
-        .map(AgentInbox::Session))
+    Ok(match current_session(state, session).await? {
+        Some(session) => Some(terminal_inbox(state, session).await),
+        None => None,
+    })
+}
+
+/// A live Session's inbox, or its terminal when no Dispatch binds it. Any
+/// other answer of the lookup is the inbox's to give when the Message opens.
+async fn terminal_inbox(state: &ServiceState, session: WorkflowSessionGenerationV1) -> AgentInbox {
+    match dispatch_context_target(state, &session).await {
+        Err(error) if is_session_dispatch_unassigned(&error) => AgentInbox::Terminal(session),
+        _ => AgentInbox::Session(session),
+    }
 }
 
 /// The Session's current generation, or `None` once it has exited.
@@ -282,6 +303,103 @@ async fn open_message(
         // The stable ID already opened this Message, before a restart.
         Err(error) if already_opened(&error) => Ok(()),
         Err(error) => Err(error),
+    }
+}
+
+/// Types one Message into a terminal that has no inbox: its title, then its
+/// body, which says how to answer. It goes as an inbox wake does
+/// ([`interaction_wake::prepare_wake_request`]): the Host types it at the
+/// agent's next step, and refuses while a question, an approval, a dialog or
+/// the person's unsent input is open, so the sender tries again. A Message
+/// typed, or that the Host may have typed, is never typed again while this
+/// backend runs ([`TypedMessages`]).
+async fn type_message(
+    state: &ServiceState,
+    session: WorkflowSessionGenerationV1,
+    message: InboxMessage,
+) -> Result<(), BackendDispatchError> {
+    let key = message.ids.input_id;
+    let Some(claim) = state.typed_messages.claim(&key) else {
+        return Ok(());
+    };
+    let text = typed_text(&format!("{}\n\n{}", message.title, message.markdown));
+    let request =
+        interaction_wake::prepare_wake_request(state, &session, format!("typed:{key}"), text, None)
+            .await
+            .map_err(BackendDispatchError::from)?;
+    match state.workflow_prompt_deliverer.deliver(request).await {
+        Err(failure) if !failure.may_have_written => Err(failure.code.into()),
+        _ => {
+            claim.keep();
+            Ok(())
+        }
+    }
+}
+
+/// `text` as it is typed: lines, without what could steer a terminal.
+fn typed_text(text: &str) -> String {
+    text.chars()
+        .filter_map(|char| match char {
+            '\n' => Some('\n'),
+            '\t' => Some(' '),
+            char if char.is_control() => None,
+            char => Some(char),
+        })
+        .collect()
+}
+
+/// The most Message keys [`TypedMessages`] remembers.
+const TYPED_MESSAGES_KEPT: usize = 4096;
+
+/// The Messages typed into terminals that have no inbox, by key, the oldest
+/// first. A sender hands a Message on again until all of its Messages are
+/// handed on, as an inbox's idempotency keys allow; a typed one must not be
+/// typed twice. Kept while the backend runs: one typed just before a restart
+/// that its sender had not yet recorded as handed on is typed once more.
+#[derive(Default)]
+pub(crate) struct TypedMessages(Mutex<VecDeque<String>>);
+
+impl TypedMessages {
+    /// Holds `key` for one typing, or `None` when it was typed or is being
+    /// typed now.
+    fn claim(&self, key: &str) -> Option<TypedClaim<'_>> {
+        let mut keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if keys.iter().any(|kept| kept == key) {
+            return None;
+        }
+        if keys.len() == TYPED_MESSAGES_KEPT {
+            keys.pop_front();
+        }
+        keys.push_back(key.to_owned());
+        Some(TypedClaim {
+            typed: self,
+            key: Some(key.to_owned()),
+        })
+    }
+}
+
+/// One typing's hold on its key, let go unless it [`Self::keep`]s it.
+struct TypedClaim<'a> {
+    typed: &'a TypedMessages,
+    key: Option<String>,
+}
+
+impl TypedClaim<'_> {
+    /// The Message was typed, or may have been.
+    fn keep(mut self) {
+        self.key = None;
+    }
+}
+
+impl Drop for TypedClaim<'_> {
+    fn drop(&mut self) {
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        let mut keys = self.typed.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = keys.iter().position(|kept| *kept == key) {
+            keys.remove(at);
+        }
     }
 }
 
