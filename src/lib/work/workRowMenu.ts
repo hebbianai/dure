@@ -4,12 +4,14 @@
 import { t } from "@/lib/i18n";
 
 export type WorkRowMenuAction =
-	| "pin" | "unpin" | "copySessionId" | "mute" | "unmute" | "openWindow"
+	| "pin" | "unpin" | "copySessionId" | "openBeside" | "mute" | "unmute" | "openWindow"
 	| "read" | "unread" | "copy" | "hide" | "restore" | "delete";
 
 export interface WorkRowMenuEntry {
 	readonly action: WorkRowMenuAction;
 	readonly label: string;
+	/** It can't be chosen now, and its label says why. */
+	readonly disabled?: boolean;
 }
 
 export interface WorkRowMenuContext {
@@ -27,6 +29,8 @@ export interface WorkRowMenuContext {
 	readonly unread?: boolean;
 	readonly hidden: boolean;
 	readonly canHide: boolean;
+	/** The main area has room for it beside the open conversations. */
+	readonly roomBeside: boolean;
 }
 
 /** The entries of a row, in the order they show. A conversation whose agent
@@ -45,6 +49,15 @@ export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRo
 		entries.push(context.unread
 			? { action: "read", label: t("work.row.markRead") }
 			: { action: "unread", label: t("work.row.markUnread") });
+	}
+	// Every row has a place among the open conversations, with or without
+	// the agent's record. The title is of one that is open already.
+	if (!context.inHeader) {
+		entries.push(
+			context.roomBeside
+				? { action: "openBeside", label: t("work.conversations.openBeside") }
+				: { action: "openBeside", label: t("work.conversations.noRoomBeside"), disabled: true },
+		);
 	}
 	if (context.appAgent && context.hasWindow) {
 		entries.push({ action: "openWindow", label: t("common.openInNewWindow") });

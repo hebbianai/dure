@@ -51,29 +51,39 @@ describe("canResumeEndedAgent", () => {
 		).toBe(false);
 	});
 
-	it("rejects legacy non-managed and SSH terminal bindings without exact local resume", () => {
+	it("rejects legacy non-managed and already-started SSH terminal bindings without exact local resume, while allowing SSH agents awaiting first start", () => {
 		expect(
 			canResumeEndedAgent(agentFixture({ conversationId: "conv-1" }), projects),
 		).toBe(false);
+		const sshBinding = {
+			schemaVersion: 1 as const,
+			runtime: "hmux_managed_v1" as const,
+			source: "ssh" as const,
+			hostId: "build-box",
+			sessionId: "session-1",
+			workspaceId: "workspace-1",
+			createIdempotencyKey: "create-1",
+			commandBridgeNonce: "nonce-1",
+		};
 		expect(
 			canResumeEndedAgent(
 				agentFixture({
 					conversationId: "conv-1",
 					sessionKind: "ssh",
-					runtimeBinding: {
-						schemaVersion: 1,
-						runtime: "hmux_managed_v1",
-						source: "ssh",
-						hostId: "build-box",
-						sessionId: "session-1",
-						workspaceId: "workspace-1",
-						createIdempotencyKey: "create-1",
-						commandBridgeNonce: "nonce-1",
-					},
+					runtimeBinding: { ...sshBinding, stopFence: stopFenceFixture() },
 				}),
 				projects,
 			),
 		).toBe(false);
+		expect(
+			canResumeEndedAgent(
+				agentFixture({
+					sessionKind: "ssh",
+					runtimeBinding: sshBinding,
+				}),
+				projects,
+			),
+		).toBe(true);
 	});
 
 	it("allows Chat agents while their project still exists and rejects them once it is gone", () => {

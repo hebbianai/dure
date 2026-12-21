@@ -1,4 +1,4 @@
-import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
+import { normalizeSpacesViewOptions, type SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import type { UnifiedRow } from "./allSessions";
 import { element, fadeWhileScrollable, groupHeading } from "./dom";
 import { type HomeGroup, silentComputers } from "./homeProjection";
@@ -8,7 +8,12 @@ import { t } from "./i18n";
 /** A group of sessions the switcher can open; Home's Ended fold is not drawn here. */
 export type SessionSibling = Pick<HomeGroup, "key" | "label" | "rows">;
 
-/** The switcher uses Home's row projection and display preferences. */
+/** How the switcher groups and shows its rows: by Space, with the default
+ * fields. Home's View options are gone with its Spaces (#3089), so nothing
+ * saved can hide a session here. */
+export const SWITCHER_VIEW_OPTIONS: SpacesViewOptions = normalizeSpacesViewOptions(undefined, "space");
+
+/** The switcher uses Home's row projection. */
 export function renderSessionSwitcher(
 	groups: readonly SessionSibling[],
 	options: SpacesViewOptions,

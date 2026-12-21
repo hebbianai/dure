@@ -512,3 +512,46 @@ it("offers Close without Resume when an ended session cannot be resumed (#2181)"
 	expect(close).toHaveBeenCalledOnce();
 	expect(resume).not.toHaveBeenCalled();
 });
+
+it("shows a failed first start's cause in the pane body after Resume from Spaces and after Reconnect", async () => {
+	const healthId = hmuxPaneHealthId(undefined, "agent:first-start");
+	const missingCli = "Claude Code isn't installed on Build box.";
+	const startSession = vi.fn(async (): Promise<boolean> => {
+		throw new Error("Claude Code still missing on Build box.");
+	});
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:first-start"
+			error="remote_hmux_session_not_found"
+			attachRecovery={{
+				ownerKey: "fixture-first-start",
+				intent: "reconnect",
+				context: "pane=agent:first-start",
+				resume: async () => startSession(),
+				startSession,
+			}}
+		/>,
+	);
+	let recovery!: HmuxPaneRecovery;
+	act(() => {
+		recovery = beginHmuxPaneRecovery(healthId, "first_start");
+	});
+	act(() => recovery.fail(missingCli));
+
+	// Failed Resume from Spaces shows the localized sentence with the cause
+	// muted beneath, without requiring hover or Reconnect (#2392).
+	const status = screen.getByRole("status").textContent;
+	expect(status).toContain(t("terminal.recovery.reconnectFailed"));
+	expect(status).toContain(missingCli);
+
+	// Reconnect failing shows the new cause in the pane body too.
+	await act(async () =>
+		screen
+			.getByRole("button", { name: t("terminal.recovery.reconnect") })
+			.click(),
+	);
+	const afterReconnect = screen.getByRole("status").textContent;
+	expect(afterReconnect).toContain(t("terminal.recovery.reconnectFailed"));
+	expect(afterReconnect).toContain("Claude Code still missing on Build box.");
+	act(() => clearHmuxPaneHealth(healthId));
+});

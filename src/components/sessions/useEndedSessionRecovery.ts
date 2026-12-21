@@ -1,6 +1,10 @@
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
+import {
+	managedAgentAwaitsFirstStart,
+	startManagedAgentFirstSession,
+} from "@/lib/sessions/launch/managedAgentFirstStart";
 import { canResumeEndedAgent } from "@/lib/sessions/managed/endedAgentResumability";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
@@ -39,6 +43,7 @@ export function useEndedSessionRecovery(
 	const resumable = canResumeEndedAgent(agent, projects);
 	const conversationId = managedConversationId(agent) ?? "";
 	const panelId = paneId ?? `agent:${agent.id}`;
+	const awaitsFirstStart = managedAgentAwaitsFirstStart(agent);
 	const recovery: TerminalAttachRecovery = {
 		ownerKey: JSON.stringify([agent.id, agent.sessionId, conversationId]),
 		intent: "resume",
@@ -65,7 +70,12 @@ export function useEndedSessionRecovery(
 			: {}),
 		close,
 		resume: () =>
-			recoverManagedConversationPane(agent.id, panelId, conversationId),
+			awaitsFirstStart
+				? startManagedAgentFirstSession(agent.id)
+				: recoverManagedConversationPane(agent.id, panelId, conversationId),
+		...(awaitsFirstStart
+			? { startSession: () => startManagedAgentFirstSession(agent.id) }
+			: {}),
 	};
 	return { recovery, signInRequired };
 }

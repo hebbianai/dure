@@ -7,11 +7,12 @@ import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import { t } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
 const narrow = scene === "narrow";
+if (scene === "cloud") setLang("en");
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const original = bridge.invoke.bind(bridge);
 const route = testDureBackendRouteAuthority("qa-backend", "qa-generation");
@@ -26,12 +27,17 @@ bridge.invoke = async (command, args = {}) => {
       profiles: [{ schemaVersion: 1, providerId: "codex", referenceId: "codex-personal", credentialGeneration: "credential-1" }],
       logins: [{ credentialGeneration: "credential-1", signedIn: true, usage: { capturedAtMs: Date.now(), fiveHour: { usedPercent: 12, resetsAtMs: Date.now() + 3600000 }, weekly: { usedPercent: scene === "limit" ? 100 : 42, resetsAtMs: Date.now() + 86400000 } } }],
     });
+    if (args.operation === "agent_spawn.cloud_environments") return answer({ schemaVersion: 1, environments: [
+      { id: "qa~asenvcfg_cedar", project: "cedar", at: Date.UTC(2026, 11, 18) },
+      { id: "qa~asenvcfg_grove", project: "grove", at: Date.UTC(2026, 11, 15) },
+    ] });
     if (args.operation === "provider_catalog.read") return answer({ schemaVersion: 1, models: [] });
   }
   return original(command, args);
 };
 const project = { id: "cedar", name: "cedar", path: "/work/cedar", kind: "local" as const, isRepo: true };
-useStore.setState((state) => ({ projects: scene === "empty" ? [] : [project], agents: [], sshHosts: [],
+useStore.setState((state) => ({ projects: scene === "empty" ? [] : [project], agents: [], sshHosts: scene === "cloud"
+    ? [{ id: "lab", name: "Lab server", host: "lab.example.org", port: 22, user: "qa", auth: "auto" }] : [],
   accounts: [{ id: "codex-personal", name: "Personal", provider: "codex", dir: "/qa/accounts/codex-personal" }],
   installedAgents: ["codex"], activeAccounts: { codex: "codex-personal" },
   uiPrefs: { ...state.uiPrefs, defaultProvider: "codex" },

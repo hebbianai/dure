@@ -89,17 +89,17 @@ export function renderKeyAskCard(
 	// A key the computer refused, or wants a closer look at, is accepted
 	// there: Accept here would only be refused again.
 	const acceptable = ask.plain && !(answer?.problem && REFUSED.has(answer.problem));
-	const item = element("li", "needs-you__card key-ask");
+	// Framed and headed as an approval's row on the Work list: it waits on
+	// the person as one does.
+	const item = element("li", "needs-you__card work-approval key-ask");
 	item.dataset.keyAsk = ask.host_id;
 	item.dataset.request = key;
 
-	const head = element("div", "home-card__head");
-	const who = element("span", "home-card__who");
-	const names = element("span", "home-card__names");
-	names.append(element("span", "home-card__agent", ask.host_label ?? readableName(ask.name)));
-	names.append(element("span", "home-card__project", card.hubLabel));
-	who.append(names);
-	head.append(who);
+	const head = element("div", "work-approval__head");
+	head.append(
+		element("span", "work-approval__agent", ask.host_label ?? readableName(ask.name)),
+		element("span", "work-approval__where", card.hubLabel),
+	);
 	item.append(head);
 
 	item.append(element("p", "needs-you__ask", t("home.keyAsk.ask")));

@@ -3,8 +3,9 @@ import { preserveHomeScroll } from "./homeScroll";
 
 const VIEW = 600;
 
-/** Home with a header, requests and agents of the given heights, laid out as a
- * browser would: `body.scrollTop` stays within what there is. */
+/** Home with requests and agents of the given heights in its list, and a
+ * notice above it, laid out as a browser would: `body.scrollTop` stays within
+ * what there is. */
 function home() {
 	document.body.innerHTML =
 		'<div class="home"><div class="home__body"></div></div>';
@@ -27,7 +28,7 @@ function home() {
 	const draw = (
 		requests: readonly [string, number][],
 		agents: readonly string[] = ["x", "y", "z"],
-		finished = 0,
+		notice = 0,
 	) =>
 		preserveHomeScroll(document.body, () => {
 			let above = 0;
@@ -38,39 +39,31 @@ function home() {
 				return element;
 			};
 			const stack = (
-				className: string,
+				tag: string,
+				data: Record<string, string>,
 				head: number,
 				rows: readonly [Record<string, string>, number][],
 			) => {
-				const section = document.createElement("section");
-				section.className = className;
+				const section = document.createElement(tag);
+				Object.assign(section.dataset, data);
 				const begins = above;
 				above += head;
-				for (const [data, tall] of rows) {
-					const row = document.createElement("div");
-					Object.assign(row.dataset, data);
+				for (const [row$, tall] of rows) {
+					const row = document.createElement("li");
+					Object.assign(row.dataset, row$);
 					section.append(at(row, above, tall));
 					above += tall;
 				}
 				return at(section, begins, above - begins);
 			};
 			body.replaceChildren(
-				stack("home__pull", 0, []),
-				...(requests.length
-					? [
-							stack(
-								"needs-you",
-								40,
-								requests.map(([request, tall]) => [{ request }, tall]),
-							),
-						]
-					: []),
-				...(finished ? [stack("home-cards finished", finished, [])] : []),
-				stack(
-					"home__list",
-					0,
-					agents.map((sessionId) => [{ sessionId }, 400]),
-				),
+				stack("div", {}, 0, []),
+				...(notice ? [stack("p", {}, notice, [])] : []),
+				// The requests wait first in the list, as the rows that wait do.
+				stack("ul", { list: "rest" }, 0, [
+					...requests.map(([request, tall]): [Record<string, string>, number] => [{ request }, tall]),
+					...agents.map((sessionId): [Record<string, string>, number] => [{ sessionId }, 400]),
+				]),
 			);
 			height = above;
 		});
@@ -111,9 +104,9 @@ describe("home's place across a render", () => {
 			["b", 300],
 		]);
 		body.scrollTop = 600;
-		expect(place("b")).toBe(340);
+		expect(place("b")).toBe(300);
 		draw([["b", 300]]);
-		expect(place("b")).toBe(40);
+		expect(place("b")).toBe(0);
 	});
 
 	it.each([
@@ -153,34 +146,34 @@ describe("home's place across a render", () => {
 			["b", 1200],
 		];
 		draw([z, a, b]);
-		body.scrollTop = 40 + 900 + 800 - 10;
+		body.scrollTop = 900 + 800 - 10;
 		expect(place("b")).toBe(10);
 		draw([z, b]);
 		expect(place("b")).toBe(10);
 		// At the answers of "a", it is "a" one reads: "z" follows from its start.
 		draw([z, a, b]);
-		body.scrollTop = 40 + 900 + 800 - 400;
+		body.scrollTop = 900 + 800 - 400;
 		draw([z, b]);
 		expect(place("z")).toBe(0);
 	});
 
-	it("keeps the list in its place as finished work comes and goes above it", () => {
+	it("keeps the list in its place as a notice comes and goes above it", () => {
 		const { body, draw, place } = home();
 		draw([]);
 		body.scrollTop = 300;
 		expect(place("x")).toBe(-300);
-		draw([["a", 500]], undefined, 200);
+		draw([], undefined, 200);
 		expect(place("x")).toBe(-300);
 		draw([], undefined, 350);
 		expect(place("x")).toBe(-300);
 	});
 
-	it("shows what comes in when home stands just below its top", () => {
+	it("stays where it stands just below its top, so what comes in shows", () => {
 		const { body, draw, place } = home();
 		draw([]);
 		body.scrollTop = 20;
 		draw([["new", 300]]);
-		expect(place("new")).toBe(20);
+		expect(place("new")).toBe(-20);
 	});
 
 	it("shows what comes in when home stands at its top", () => {
@@ -208,7 +201,7 @@ describe("the focus across a render", () => {
 	}
 	/** Home's rows beside `beside`, as a wide window shows them. */
 	const draw = (beside: HTMLElement, rows: readonly string[] = ["one"]) => {
-		document.body.innerHTML = `<div class="home" data-group="all"><div class="home__body">${rows
+		document.body.innerHTML = `<div class="home"><div class="home__body">${rows
 			.map((id) => `<button data-session-id="${id}">${Math.random()}</button>`)
 			.join("")}</div></div>`;
 		document.body.append(beside);
@@ -280,34 +273,18 @@ describe("the focus across a render", () => {
 		expect(document.activeElement).toBe(document.body);
 	});
 
-	it("goes back to the finished card it was on, and to neither of two that look the same", () => {
-		const cards = (...finished: string[]) => {
-			const open = document.createElement("section");
-			open.innerHTML = finished
-				.map((id) => `<div data-finished="${id}"><button>Done.</button></div>`)
-				.join("");
-			return open;
+	it("goes back to the Search scope it was on, not from the list into Search", () => {
+		const scopes = (search: boolean) => {
+			document.body.innerHTML = `<div class="home">${search ? '<input class="work-search__input">' : ""}<div class="home__body"><button class="work-scope">Waiting</button></div></div>`;
 		};
-		const card = (index: number) =>
-			document.querySelectorAll<HTMLElement>("[data-finished] button")[index];
-		draw(cards("one", "two"));
-		card(1).focus();
-		render(() => draw(cards("one", "two")));
-		expect(document.activeElement).toBe(card(1));
-		render(() => draw(cards("two", "two")));
+		const scope = () => document.querySelector<HTMLElement>(".work-scope");
+		scopes(true);
+		scope()?.focus();
+		render(() => scopes(true));
+		expect(document.activeElement).toBe(scope());
+		scopes(false);
+		scope()?.focus();
+		render(() => scopes(true));
 		expect(document.activeElement).toBe(document.body);
-	});
-
-	it("stays on the option in home's menu, not on the row that says the same", () => {
-		const menu = () => {
-			document.body.innerHTML =
-				'<div class="home" data-group="all"><div class="home-menu"><button>Environment</button>' +
-				'<button role="menuitemcheckbox">Environment</button></div></div>';
-		};
-		const option = () => document.querySelector<HTMLElement>("[role]");
-		menu();
-		option()?.focus();
-		render(menu);
-		expect(document.activeElement).toBe(option());
 	});
 });

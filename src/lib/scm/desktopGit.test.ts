@@ -180,6 +180,17 @@ describe("a request git never answered", () => {
 		expect(ipc.ssh).toHaveBeenCalledTimes(1);
 	});
 
+	it("says the connection dropped when the Host disconnects after git starts", async () => {
+		ipc.ssh.mockRejectedValue("ssh_exec_connection_lost: Transport read: eof");
+
+		const error = await syncBranch(remote).catch((failure: unknown) => failure);
+
+		expect(actionError("sync", error)).toEqual({
+			message: t("scm.hostDisconnected", { host: "Build box" }),
+			detail: "Transport read: eof",
+		});
+	});
+
 	it("leads anything else with the action's sentence, in its own words", () => {
 		expect(actionError("commit", new Error("ipc closed"))).toEqual({
 			message: t("scm.commit.failed"),
