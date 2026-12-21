@@ -470,6 +470,9 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "Não foi possível compartilhar as conversas ({code}).",
 	"agents.accountSwitch.unfinished": "Não foi possível concluir a troca de conta.",
 	"agents.accountSwitch.stateUnknown": "O Dure ainda não sabe se o agente está ocioso, porque ele não informou nada desde que iniciou. Envie uma mensagem e troque de conta quando ele responder.",
+	"agents.accountSwitch.accountFolder":
+		"A pasta da nova conta já tem {entries} onde o Dure vincula o que é compartilhado. Tire esses itens da pasta e troque de conta de novo.",
+	"agents.accountSwitch.moreEntries": "mais {count}",
 	"agents.accountSwitch.unchanged": "{reason} Nada foi alterado.",
 	"agents.accountSwitch.stopped": "{reason} O agente parou. Ao retomar, ele volta com a conta anterior.",
 	"agents.accountSharing.oldFolders": "Os logins e as permissões dos projetos continuam em suas contas. As pastas antigas ficam como estavam:",
