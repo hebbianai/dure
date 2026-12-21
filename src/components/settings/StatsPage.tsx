@@ -24,6 +24,7 @@ import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { Button, ConfirmationButton } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
+import { compactDuration } from "@/lib/ui/moment";
 import {
   claudeCollectorInstall,
   usageStats,
@@ -53,7 +54,9 @@ const fmtDur = (ms: number) => {
   const d = Math.floor(totalMin / 1440);
   const h = Math.floor((totalMin % 1440) / 60);
   const m = totalMin % 60;
-  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+  return compactDuration(
+    d > 0 ? [[d, "day"], [h, "hour"]] : h > 0 ? [[h, "hour"], [m, "minute"]] : [[m, "minute"]],
+  );
 };
 
 const fmtKDate = (ms: number) => {

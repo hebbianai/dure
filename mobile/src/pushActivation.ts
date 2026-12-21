@@ -68,6 +68,8 @@ export interface AlertActions {
 	/** The line naming the server a relayed notice came from, `{server}`
 	 * where its name goes: the extension puts it in. */
 	readonly via: string;
+	readonly summaryOne: string;
+	readonly summaryMany: string;
 }
 
 /** The alert actions under these settings, in the app's language. */
@@ -88,6 +90,8 @@ export function alertActions(settings: {
 		replyFailed: t("notifications.push.reply.failed"),
 		answerFailed: t("notifications.push.message.failed"),
 		via: t("notifications.push.messageVia"),
+		summaryOne: t("notifications.push.summaryOne"),
+		summaryMany: t("notifications.push.summaryMany"),
 	};
 }
 

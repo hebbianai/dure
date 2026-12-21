@@ -213,6 +213,11 @@ pub struct AlertActions {
     /// a notice then keeps the relay's sentence.
     #[serde(default)]
     via: String,
+    /// Work summary copy, absent in older mirrors.
+    #[serde(default)]
+    summary_one: String,
+    #[serde(default)]
+    summary_many: String,
 }
 
 impl AlertActions {
@@ -246,6 +251,17 @@ impl AlertActions {
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn via(&self) -> &str {
         &self.via
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn notice_summary(&self, count: u32) -> Option<String> {
+        match count {
+            1 if !self.summary_one.is_empty() => Some(self.summary_one.clone()),
+            2.. if self.summary_many.contains("{count}") => {
+                Some(self.summary_many.replace("{count}", &count.to_string()))
+            }
+            _ => None,
+        }
     }
 
     fn load_for(app: &tauri::AppHandle) -> Option<Self> {
@@ -1039,6 +1055,8 @@ mod tests {
             reply_failed: "Dure could not send that reply.".into(),
             answer_failed: "Dure could not send your answer.".into(),
             via: "via {server}".into(),
+            summary_one: "1 new message in Work".into(),
+            summary_many: "{count} new messages in Work".into(),
         });
         (context, actions)
     }

@@ -1,7 +1,7 @@
 use super::manifest_store::read_current_manifest_at;
 use super::private_storage;
 use super::{DiscoveryError, DiscoveryKey, DiscoveryManifest, DiscoveryRoot, ManifestGeneration};
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 use super::{PRESENTATION_CHECKPOINT_MAX_BYTES, PresentationCheckpoint};
 use crate::local_protocol::ProcessProof;
 use fs2::FileExt;
@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,13 +21,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(super) const MAINTENANCE_LOCK_FILE_NAME: &str = ".state-gc.lock";
 const REGISTRATION_LOCK_FILE_NAME: &str = ".registration.lock";
 const QUARANTINE_SESSION_PREFIX: &str = ".gc-session_";
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 const COLD_HISTORY_DIRECTORY_NAME: &str = ".terminal-history-v2";
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 const COLD_HISTORY_LEASE_FILE_NAME: &str = "lease.lock";
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 const QUARANTINE_COLD_HISTORY_PREFIX: &str = ".gc-history_";
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 const PRESENTATION_CHECKPOINT_FILE_NAME: &str = "presentation.json";
 const MANIFEST_FILE_NAME: &str = "manifest.json";
 const LIFETIME_LOCK_FILE_NAME: &str = "lifetime.lock";
@@ -188,7 +188,7 @@ struct QuarantinedCandidate {
 #[derive(Debug)]
 enum QuarantineKind {
     Session,
-    #[cfg(feature = "ghostty-core")]
+    #[cfg(feature = "session-host")]
     ColdHistory {
         _lease: File,
     },
@@ -263,7 +263,7 @@ impl DiscoveryGcSweep {
                             self.report.removed_bytes =
                                 self.report.removed_bytes.saturating_add(quarantined.bytes);
                         }
-                        #[cfg(feature = "ghostty-core")]
+                        #[cfg(feature = "session-host")]
                         QuarantineKind::ColdHistory { .. } => {
                             self.report.removed_cold_archives += 1;
                             self.report.removed_cold_history_bytes = self
@@ -645,7 +645,7 @@ impl DiscoveryRoot {
                 private_storage::sync_directory(self.path())?;
             }
         }
-        #[cfg(feature = "ghostty-core")]
+        #[cfg(feature = "session-host")]
         quarantine_cold_history_garbage(
             self,
             mode,
@@ -1105,7 +1105,7 @@ impl DiscoveryRoot {
     }
 }
 
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 struct ColdHistoryGcCandidate {
     path: PathBuf,
     directory_name: String,
@@ -1114,7 +1114,7 @@ struct ColdHistoryGcCandidate {
     directory_identity: DirectoryIdentity,
 }
 
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 fn quarantine_cold_history_garbage(
     root: &DiscoveryRoot,
     mode: DiscoveryGcMode,
@@ -1357,7 +1357,7 @@ fn quarantine_cold_history_garbage(
     Ok(())
 }
 
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 fn quarantine_cold_history_candidate(
     history_root: &Path,
     candidate: ColdHistoryGcCandidate,
@@ -1393,7 +1393,7 @@ fn quarantine_cold_history_candidate(
     })
 }
 
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 fn collect_cold_history_references(
     root: &DiscoveryRoot,
     policy: &DiscoveryGcPolicy,
@@ -1484,7 +1484,7 @@ fn collect_cold_history_references(
     Ok(Some(references))
 }
 
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 fn read_gc_presentation_checkpoint(path: &Path) -> Result<PresentationCheckpoint, DiscoveryError> {
     let mut file = private_storage::open_existing_file(path)?;
     let length = file
@@ -1528,7 +1528,7 @@ fn read_gc_presentation_checkpoint(path: &Path) -> Result<PresentationCheckpoint
     Ok(checkpoint)
 }
 
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 fn inspect_cold_history_tree(
     path: &Path,
     policy: &DiscoveryGcPolicy,
@@ -1582,14 +1582,14 @@ fn inspect_cold_history_tree(
     TreeInspection::Valid(facts)
 }
 
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 fn record_census_entry(aggregate: &mut usize, census: &mut usize, maximum: usize) -> bool {
     *aggregate = aggregate.saturating_add(1);
     *census = census.saturating_add(1);
     *census <= maximum
 }
 
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 fn is_cold_history_directory_name(name: &str) -> bool {
     name.strip_prefix("h_").is_some_and(|digest| {
         digest.len() == 64
