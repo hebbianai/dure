@@ -146,7 +146,6 @@ mod tests {
             .unwrap();
         std::fs::rename(&replacement, &path).unwrap();
         // Same length and modification time: only a Unix inode tells.
-        #[cfg(unix)]
         assert_ne!(credential_file_stamp(&path), rewritten);
 
         std::fs::remove_file(&path).unwrap();

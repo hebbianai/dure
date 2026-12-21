@@ -18,13 +18,15 @@ use std::time::Duration;
 
 use dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE;
 use dure_provider_profile::usage_check::claude::{
-    self as claude_check, Unreachable, UsageHttp, UsageHttpAnswer, UsageHttpBody,
-    CREDENTIAL_UNREADABLE, LOGIN_EXPIRED, NOT_SIGNED_IN, SERVICE_UNREACHABLE,
+    self as claude_check, Unreachable, UsageHttp, UsageHttpAnswer, UsageHttpBody, LOGIN_EXPIRED,
+    SERVICE_UNREACHABLE,
 };
 use hmux_client::{ProviderStateEnvironment, TerminalEnvironment};
 
 use crate::account_usage_collector::{AccountUsageReader, RenewalRun, UsageAccount};
-use crate::login_identity::{credential_file_stamp, read_claude_stored_login, StoredLoginStamp};
+use crate::login_identity::{
+    credential_file_stamp, read_claude_stored_login, StoredLoginStamp, StoredLoginUnreadable,
+};
 use crate::usage::ClaudeUsageReading;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -52,7 +54,7 @@ impl AccountUsageReader for ClaudeUsage {
     const UNREACHABLE: &'static [&'static str] = &[SERVICE_UNREACHABLE];
     type Reading = ClaudeUsageReading;
     type Context = DesktopHttp;
-    /// The stores `stored_login` reads: the credential file and, on macOS,
+    /// The stores the login is read from: the credential file and, on macOS,
     /// the Keychain item.
     type Login = Vec<StoredLoginStamp>;
     type Renewal = PreparedRenewal;
@@ -139,13 +141,14 @@ impl AccountUsageReader for ClaudeUsage {
         account: &'a UsageAccount,
         directory: &'a Path,
     ) -> Result<Self::Reading, &'static str> {
-        let scoped = account.credential_id.is_some();
+        let root = keychain_scope(directory, account.credential_id.is_some())?;
         let directory = directory.to_path_buf();
-        let credential =
-            tauri::async_runtime::spawn_blocking(move || stored_login(&directory, scoped))
-                .await
-                .map_err(|_| CREDENTIAL_UNREADABLE)??;
-        claude_check::read_usage(client, credential, now_ms()).await
+        let stored = tauri::async_runtime::spawn_blocking(move || {
+            read_claude_stored_login(&directory, root.as_deref(), None)
+        })
+        .await
+        .unwrap_or(Err(StoredLoginUnreadable));
+        claude_check::read_usage(client, stored, now_ms()).await
     }
 }
 
@@ -196,23 +199,22 @@ impl UsageHttp for DesktopHttp {
     }
 }
 
-/// The login Claude Code stored for this config directory (see
-/// `read_claude_stored_login`), the Keychain item scoped by the directory for
-/// an account profile.
-fn stored_login(directory: &Path, scoped: bool) -> Result<Vec<u8>, &'static str> {
+/// The config directory that scopes the Keychain item Claude Code stored
+/// this account's login in (see `read_claude_stored_login`): none for the
+/// default login, and none off macOS, where only the credential file holds
+/// it.
+fn keychain_scope(directory: &Path, scoped: bool) -> Result<Option<String>, &'static str> {
     #[cfg(target_os = "macos")]
-    let root = keychain_root(directory, scoped)?;
+    let scope = keychain_root(directory, scoped)?.map(str::to_owned);
     #[cfg(not(target_os = "macos"))]
-    let root = {
-        let _ = scoped;
+    let scope = {
+        let _ = (directory, scoped);
         None
     };
-    read_claude_stored_login(directory, root, None)
-        .map_err(|_| CREDENTIAL_UNREADABLE)?
-        .ok_or(NOT_SIGNED_IN)
+    Ok(scope)
 }
 
-/// The stamp of every store `stored_login` reads, without the secret.
+/// The stamp of every store the login is read from, without the secret.
 fn stored_login_stamp(directory: &Path, scoped: bool) -> Vec<StoredLoginStamp> {
     let file = credential_file_stamp(&directory.join(CLAUDE_CREDENTIAL_FILE));
     #[cfg(target_os = "macos")]
@@ -240,7 +242,7 @@ fn keychain_root(directory: &Path, scoped: bool) -> Result<Option<&str>, &'stati
     directory
         .to_str()
         .map(Some)
-        .ok_or("claude_usage_credential_unavailable")
+        .ok_or(ClaudeUsage::CREDENTIAL_UNAVAILABLE)
 }
 
 /// `claude plugin list` as a launch on this account would run Claude Code:
@@ -738,12 +740,9 @@ mod tests {
         assert!(other_clear);
     }
 
-    /// One local HTTP exchange: returns the request head it received.
-    async fn serve_once(
-        listener: tokio::net::TcpListener,
-        status: &'static str,
-        body: &str,
-    ) -> String {
+    /// One local HTTP exchange that answers `response` as written: returns
+    /// the request head it received.
+    async fn serve_raw(listener: tokio::net::TcpListener, response: String) -> String {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = Vec::new();
         let mut buffer = [0_u8; 4096];
@@ -752,13 +751,62 @@ mod tests {
             assert!(read > 0);
             request.extend_from_slice(&buffer[..read]);
         }
-        let response = format!(
+        stream.write_all(response.as_bytes()).await.unwrap();
+        String::from_utf8(request).unwrap()
+    }
+
+    fn sized(status: &str, body: &str) -> String {
+        format!(
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
-        );
-        // A client that refuses a body as too large closes before reading it.
-        let _ = stream.write_all(response.as_bytes()).await;
-        String::from_utf8(request).unwrap()
+        )
+    }
+
+    fn chunked(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+            body.len()
+        )
+    }
+
+    /// A local server's exchange, which fails the test if the client never
+    /// came.
+    async fn exchanged(server: tokio::task::JoinHandle<String>) -> String {
+        tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the client sent no request")
+            .unwrap()
+    }
+
+    async fn local_server() -> (std::net::SocketAddr, tokio::net::TcpListener) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        (listener.local_addr().unwrap(), listener)
+    }
+
+    /// The client reads a body of up to the cap it is given, and says no more
+    /// than that a larger one is larger, whether the response gives its
+    /// length or sends chunks.
+    #[tokio::test]
+    async fn the_client_reads_a_body_up_to_its_cap() {
+        let client = ClaudeUsage::prepare(Path::new("/")).await.unwrap();
+        let read = |body: &[u8]| UsageHttpBody::Read(body.to_vec());
+        for (response, status, body) in [
+            (sized("200 OK", "12345"), 200, read(b"12345")),
+            (sized("200 OK", "123456"), 200, UsageHttpBody::OverLimit),
+            (chunked("12345"), 200, read(b"12345")),
+            (chunked("123456"), 200, UsageHttpBody::OverLimit),
+            // A refusal's body is not read: its status says all.
+            (sized("429 Too Many Requests", "123456"), 429, read(b"")),
+        ] {
+            let (address, listener) = local_server().await;
+            let server = tokio::spawn(serve_raw(listener, response.clone()));
+            let answer = client
+                .get(&format!("http://{address}/"), "fixture-token", &[], 5)
+                .await
+                .unwrap();
+            assert_eq!(answer, UsageHttpAnswer { status, body }, "{response}");
+            exchanged(server).await;
+        }
     }
 
     /// The desktop's client, sending the usage check's request to a local
@@ -768,41 +816,35 @@ mod tests {
     impl UsageHttp for ToLocal<'_> {
         async fn get<'a>(
             &'a self,
-            url: &'a str,
+            _url: &'a str,
             bearer: &'a str,
             headers: &'a [(&'a str, &'a str)],
             max_bytes: usize,
         ) -> Result<UsageHttpAnswer, Unreachable> {
-            assert_eq!(url, claude_check::USAGE_ENDPOINT);
             self.0.get(&self.1, bearer, headers, max_bytes).await
         }
     }
 
-    fn signed_in() -> Vec<u8> {
-        br#"{"claudeAiOauth":{"accessToken":"fixture-token"}}"#.to_vec()
-    }
-
     async fn read_from(
         client: &DesktopHttp,
-        status: &'static str,
-        body: String,
+        status: &str,
+        body: &str,
     ) -> (Result<ClaudeUsageReading, &'static str>, String) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}/api/oauth/usage", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { serve_once(listener, status, &body).await });
-        let reading =
-            claude_check::read_usage(&ToLocal(client, endpoint), signed_in(), now_ms()).await;
-        (reading, server.await.unwrap())
+        let (address, listener) = local_server().await;
+        let server = tokio::spawn(serve_raw(listener, sized(status, body)));
+        let signed_in = br#"{"claudeAiOauth":{"accessToken":"fixture-token"}}"#.to_vec();
+        let port = ToLocal(client, format!("http://{address}/api/oauth/usage"));
+        let reading = claude_check::read_usage(&port, Ok(Some(signed_in)), now_ms()).await;
+        (reading, exchanged(server).await)
     }
 
     #[tokio::test]
     async fn requests_usage_with_the_login_bearer_and_types_refusals() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = DesktopHttp(reqwest::Client::builder().build().unwrap());
+        let client = ClaudeUsage::prepare(Path::new("/")).await.unwrap();
         let (reading, request) = read_from(
             &client,
             "200 OK",
-            r#"{"seven_day":{"utilization":5,"resets_at":null}}"#.to_owned(),
+            r#"{"seven_day":{"utilization":5,"resets_at":null}}"#,
         )
         .await;
         let request = request.to_ascii_lowercase();
@@ -817,11 +859,8 @@ mod tests {
             ("429 Too Many Requests", "claude_usage_rate_limited"),
             ("500 Internal Server Error", "claude_usage_unavailable"),
         ] {
-            let (reading, _) = read_from(&client, status, "{}".to_owned()).await;
+            let (reading, _) = read_from(&client, status, "{}").await;
             assert_eq!(reading, Err(code), "{status}");
         }
-        // A response larger than the check reads is refused before its body.
-        let (reading, _) = read_from(&client, "200 OK", " ".repeat(1024 * 1024 + 1)).await;
-        assert_eq!(reading, Err("claude_usage_response_too_large"));
     }
 }

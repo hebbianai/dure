@@ -120,9 +120,10 @@ fn read_claude_keychain_login(
         return Ok(None);
     }
     if output.exceeded_limit {
-        return Err(
-            "credential_transfer_too_large: Claude Keychain credential exceeds 4 MiB".to_string(),
-        );
+        return Err(format!(
+            "credential_transfer_too_large: Claude Keychain credential exceeds {} MiB",
+            MAX_CREDENTIAL_BYTES / (1024 * 1024)
+        ));
     }
     if !output.status.success() {
         return Err("credential_transfer_unavailable: Claude Keychain access failed".to_string());
