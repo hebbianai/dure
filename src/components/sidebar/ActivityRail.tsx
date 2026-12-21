@@ -169,17 +169,20 @@ function RailHideMenu({
 export function ActivityRail({
 	onOpenSettings,
 	pluginContainers = [],
-	activePluginContainerKey = null,
 }: {
 	onOpenSettings: () => void;
 	pluginContainers?: DurePluginViewContainer[];
-	activePluginContainerKey?: string | null;
 }) {
 	useSurfaceCommit("commit.rail");
 	const sidebarOpen = useWindowSidebarStore((state) => state.open);
 	const sidebarTab = useEffectiveSidebarTab();
 	const showTab = useWindowSidebarStore((state) => state.showTab);
 	const openPluginSelection = useWindowSidebarStore((state) => state.openPluginView);
+	// The selected plugin view, as search reads it; a key no plugin offers
+	// matches no icon.
+	const activePluginContainerKey = useWindowSidebarStore(
+		(state) => state.pluginSelection?.containerKey ?? null,
+	);
 	const toggleSidebar = useWindowSidebarStore((state) => state.toggle);
 	// The same needs-person map as Next up, the Dock badge and the Spaces
 	// rollups, so the count never disagrees with the list it leads to: Work's
