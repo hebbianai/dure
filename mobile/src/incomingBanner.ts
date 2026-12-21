@@ -59,7 +59,6 @@ export interface IncomingActions {
 /** The card: the row's mark, its agent, when, and the message's words. */
 export function renderIncoming(item: WorkItem, now: number, actions: IncomingActions, entering = false): HTMLElement {
 	const holder = element("div", "incoming");
-	holder.setAttribute("role", "status");
 	const card = element("div", entering ? "incoming__card incoming__card--entering" : "incoming__card");
 	const open = element("button", "incoming__open");
 	open.type = "button";
@@ -142,26 +141,34 @@ export function createIncomingBanner(options: {
 	readonly root: ParentNode;
 	/** Every row of the Work list now. */
 	readonly items: () => readonly WorkItem[];
-	/** The conversation on screen, if one is. */
+	/** The conversation on screen as the list names it, if one is. */
 	readonly open: () => LastConversation | undefined;
+	/** Names the conversation on screen, of a computer or of an SSH host,
+	 * while it shows alone: none over the list, or beside it. */
+	readonly over: () => string | undefined;
 	readonly openTalk: (talk: RecentListRow) => void;
 }): IncomingBanner {
 	let heard: Heard | undefined;
 	let since = Date.now();
-	let shown: WorkItem | undefined;
+	/** The card, and the conversation it was shown over: it goes as that does. */
+	let shown: { readonly item: WorkItem; readonly over: string } | undefined;
+	// Said once as a card comes. The card itself is drawn again with the screen,
+	// and a live region drawn again would be said again, or not at all.
+	const said = element("div", "incoming__said");
+	said.setAttribute("aria-live", "polite");
+	document.body.append(said);
 	const take = () => {
 		shown = undefined;
 		options.root.querySelector(".incoming")?.remove();
 	};
 	const place = (entering = false) => {
 		options.root.querySelector(".incoming")?.remove();
-		const open = options.open();
-		// The card is of the conversation it was shown over: it goes as that does.
-		if (!shown || !open || holdsConversation(shown, open)) {
+		const over = options.over();
+		if (!shown || over === undefined || over !== shown.over) {
 			shown = undefined;
 			return;
 		}
-		const item = shown;
+		const { item } = shown;
 		const header = options.root.querySelector(".session > .session__header");
 		header?.after(
 			renderIncoming(item, Date.now(), { open: () => item.talk && options.openTalk(item.talk), dismiss: take }, entering),
@@ -176,16 +183,24 @@ export function createIncomingBanner(options: {
 	document.addEventListener("visibilitychange", visibility);
 	return {
 		heard: () => {
-			const next = nextIncoming(heard, options.items(), options.open(), since);
+			const items = options.items();
+			const next = nextIncoming(heard, items, options.open(), since);
 			heard = next.heard;
-			if (!next.incoming || document.visibilityState === "hidden" || !options.open()) return;
-			shown = next.incoming;
+			// Read elsewhere, or gone from the list: the card has nothing left to say.
+			const key = shown?.item.talk?.key;
+			if (key !== undefined && !items.some((item) => item.talk?.key === key && item.talk.row.unread > 0)) take();
+			const over = options.over();
+			if (!next.incoming || document.visibilityState === "hidden" || over === undefined) return;
+			shown = { item: next.incoming, over };
 			place(true);
+			const text = workItemWords(next.incoming);
+			said.textContent = [workItemName(next.incoming) ?? t("talk.agent"), text].filter(Boolean).join(": ");
 		},
 		place: () => place(),
 		dispose: () => {
 			document.removeEventListener("visibilitychange", visibility);
 			take();
+			said.remove();
 		},
 	};
 }

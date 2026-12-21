@@ -120,3 +120,13 @@
   background: var(--muted-foreground);
   opacity: 0.5;
 }
+
+/* What a screen reader says as a card comes, kept off the screen. */
+.incoming__said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

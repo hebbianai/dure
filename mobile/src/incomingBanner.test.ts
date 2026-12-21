@@ -86,7 +86,9 @@ describe("renderIncoming", () => {
 describe("createIncomingBanner", () => {
 	let hidden = false;
 	Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+	const made: { dispose(): void }[] = [];
 	afterEach(() => {
+		for (const banner of made.splice(0)) banner.dispose();
 		hidden = false;
 		vi.useRealTimers();
 	});
@@ -106,10 +108,27 @@ describe("createIncomingBanner", () => {
 		const root = document.createElement("div");
 		screen(root);
 		let items = [talkItem("a", "atlas", 1, 0, NOW - 100), talkItem("b", "birch", 1, 0, NOW - 100)];
+		// The talk open, an SSH host's terminal open instead, and the list beside it in a wide window.
 		let current: { talk: string } | undefined = open("a");
+		let ssh: string | undefined;
+		let beside = false;
 		const openTalk = vi.fn();
-		const banner = createIncomingBanner({ root, items: () => items, open: () => current, openTalk });
+		const banner = createIncomingBanner({
+			root,
+			items: () => items,
+			open: () => current,
+			over: () => (beside ? undefined : (ssh ?? current?.talk)),
+			openTalk,
+		});
+		made.push(banner);
 		banner.heard();
+		const show = (next: { talk: string } | undefined, how: { ssh?: string; beside?: boolean } = {}) => {
+			current = next;
+			ssh = how.ssh;
+			beside = how.beside ?? false;
+			screen(root);
+			banner.place();
+		};
 		return {
 			root,
 			banner,
@@ -118,11 +137,7 @@ describe("createIncomingBanner", () => {
 				items = next;
 				banner.heard();
 			},
-			show: (next: { talk: string } | undefined) => {
-				current = next;
-				screen(root);
-				banner.place();
-			},
+			show,
 		};
 	}
 
@@ -136,6 +151,40 @@ describe("createIncomingBanner", () => {
 		root.querySelector<HTMLButtonElement>(".incoming__open")?.click();
 		expect(openTalk).toHaveBeenCalledWith(expect.objectContaining({ key: JSON.stringify(["laptop", "b"]) }));
 		show(open("b"));
+		expect(root.querySelector(".incoming")).toBeNull();
+	});
+
+	it("says a card once as it comes, in a region the screen's redraws leave alone", () => {
+		const { say, show, banner } = setup();
+		say([talkItem("a", "atlas", 1, 0), talkItem("b", "birch", 2, 1, NOW + 5, "Skip rows?")]);
+		const region = document.querySelector(".incoming__said");
+		expect(region?.getAttribute("aria-live")).toBe("polite");
+		expect(region?.textContent).toBe("birch: Skip rows?");
+		show(open("a"));
+		expect(document.querySelectorAll(".incoming__said")).toHaveLength(1);
+		expect(document.querySelector(".incoming [aria-live], .incoming [role]")).toBeNull();
+		banner.dispose();
+		expect(document.querySelector(".incoming__said")).toBeNull();
+	});
+
+	it("shows over an SSH host's terminal, and not while the list shows beside the conversation", () => {
+		const { root, say, show } = setup();
+		show(undefined, { ssh: "ssh-terminal" });
+		say([talkItem("a", "atlas", 1, 0), talkItem("b", "birch", 2, 1, NOW + 5)]);
+		expect(root.querySelector(".incoming .incoming__name")?.textContent).toBe("birch");
+		show(open("a"), { beside: true });
+		say([talkItem("a", "atlas", 1, 0), talkItem("b", "birch", 3, 2, NOW + 6)]);
+		expect(root.querySelector(".incoming")).toBeNull();
+	});
+
+	it("goes when another conversation opens, or when what it said is read elsewhere", () => {
+		const { root, say, show } = setup();
+		say([talkItem("a", "atlas", 1, 0), talkItem("b", "birch", 2, 1, NOW + 5)]);
+		show(open("c"));
+		expect(root.querySelector(".incoming")).toBeNull();
+		say([talkItem("a", "atlas", 1, 0), talkItem("b", "birch", 3, 2, NOW + 6)]);
+		expect(root.querySelector(".incoming")).not.toBeNull();
+		say([talkItem("a", "atlas", 1, 0), talkItem("b", "birch", 3, 0, NOW + 6)]);
 		expect(root.querySelector(".incoming")).toBeNull();
 	});
 
