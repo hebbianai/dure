@@ -13,14 +13,15 @@ import { useWorkFound } from "@/components/work/useWorkFound";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { dayLabel } from "@/lib/team/teamTime";
+import { showErrorToast } from "@/lib/toast";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workShortIds } from "@/lib/work/workIdentity";
-import { clearWorkReminder } from "@/lib/work/workListActions";
+import { changeWorkRow, clearWorkReminder } from "@/lib/work/workListActions";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { rowChoices } from "@/lib/work/workSections";
+import { groupDropChange, rowChoices, type WorkGroup } from "@/lib/work/workSections";
 
 /** The new Work screen's list (#2651): one row for each agent the person
  * works with, what waits for them first, the rest in groups: the person's
@@ -41,6 +42,15 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const hasHidden = !found && list.hidden.length > 0;
 	// One project and no section of the person's is a plain list.
 	const headed = list.groups.length > 1 || list.groups.some((group) => group.section);
+	// A row dropped on a group: into a section, or out of one on its own
+	// project's group.
+	const dropOn = (group: WorkGroup<WorkRow>) => (key: string) => {
+		const row = list.every.find((each) => each.key === key);
+		const change = row && groupDropChange(row, list.choices, group, list.projectOf);
+		return row && change
+			? () => void changeWorkRow(row, change).catch(() => showErrorToast(t("work.row.saveFailed")))
+			: undefined;
+	};
 	const renderRow = (row: WorkRow, under = false) => {
 		return (
 			<li key={row.key}>
@@ -86,6 +96,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 									all={all}
 									showAll={showAll}
 									renderRow={renderRow}
+									dropOf={dropOn(group)}
 								/>
 							))}
 						</>
