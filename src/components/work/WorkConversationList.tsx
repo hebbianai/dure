@@ -5,12 +5,13 @@ import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
-import { WorkNewRow } from "@/components/work/WorkNewRow";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
+import { WorkStarts } from "@/components/work/WorkStarts";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
 import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
 import { useWorkFound } from "@/components/work/useWorkFound";
+import { useWorkStarts } from "@/components/work/useWorkStarts";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { t } from "@/lib/i18n";
@@ -37,6 +38,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const select = useWorkConversationStore((state) => state.select);
 	// Times say "Yesterday" from midnight on.
 	useLocalDayTick();
+	const starts = useWorkStarts();
 	const found = useWorkFound(list);
 	const [showHidden, setShowHidden] = useState(false);
 	const shortId = useMemo(() => workShortIds(list.every), [list.every]);
@@ -77,13 +79,15 @@ export function WorkConversationList({ className }: { className?: string }) {
 	return (
 		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
 			<WorkListHead />
-			<WorkNewRow />
+			{!found && <WorkStarts starts={starts} />}
 			{rows.length === 0 && !hasHidden ? (
-				<p className="px-3 py-2 text-meta text-muted-foreground">
-					{t(found ? "work.conversations.noMatches" : "work.list.empty")}
-				</p>
+				starts.length === 0 || found ? (
+					<p className="px-3 py-2 text-meta text-muted-foreground">
+						{t(found ? "work.conversations.noMatches" : "work.list.empty")}
+					</p>
+				) : null
 			) : (
-				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pb-3">
+				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pt-1.5 pb-3">
 					{found ? (
 						<ul className="flex flex-col gap-px px-1.5">{found.map((row) => renderRow(row))}</ul>
 					) : (

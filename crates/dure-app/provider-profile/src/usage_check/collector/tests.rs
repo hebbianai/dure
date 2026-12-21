@@ -875,3 +875,265 @@ async fn a_login_that_keeps_changing_leaves_the_snapshot_as_it_was() {
     assert_eq!(check.await, None);
     assert_eq!(accounts.snapshots(), before);
 }
+
+/// A host that defers to another host's check of the same Dure home shows
+/// that host's latest readings, and writes none of its own over them.
+#[test]
+fn a_host_that_defers_reads_the_other_hosts_readings_and_writes_none() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join(CLAUDE_USAGE_CHECK);
+    let checking = in_home::<ClaudeShaped>(root.path());
+    let deferring = in_home::<ClaudeShaped>(root.path());
+    let account = UsageAccount {
+        credential_id: Some("acc-a".into()),
+        directory: Some(root.path().join("claude-a")),
+    };
+    let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account.clone())]);
+    checking.sync(catalog.clone()).1.unwrap();
+    deferring.sync(catalog.clone()).1.unwrap();
+    deferring.check_here(false);
+    let captured = |accounts: &ProviderAccounts<ClaudeShaped>| {
+        accounts
+            .snapshots()
+            .iter()
+            .map(|snapshot| snapshot.captured_at)
+            .collect::<Vec<_>>()
+    };
+    let stored = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap()
+    };
+
+    checking.record_result(&account, 100, Ok(reading(10.0)));
+    assert_eq!(captured(&deferring), [Some(100)]);
+    // Its own result, as from a check under way when it began to defer,
+    // never reaches the file.
+    deferring.record_result(&account, 300, Ok(reading(90.0)));
+    assert_eq!(stored()["snapshots"][0]["capturedAt"], 100);
+    // Each read is the other host's latest.
+    checking.record_result(&account, 200, Ok(reading(20.0)));
+    assert_eq!(captured(&deferring), [Some(200)]);
+    // The other host keeps its own schedule, and its catalog's file.
+    assert!(!deferring.behind(u64::MAX));
+    assert_eq!(deferring.sync(BTreeMap::new()), (true, Ok(())));
+    assert_eq!(stored()["snapshots"].as_array().unwrap().len(), 1);
+
+    // Checking again, it goes on from the file's readings and writes them.
+    deferring.sync(catalog).1.unwrap();
+    deferring.check_here(true);
+    assert_eq!(captured(&deferring), [Some(200)]);
+    deferring.record_result(&account, 400, Ok(reading(40.0)));
+    assert_eq!(stored()["snapshots"][0]["capturedAt"], 400);
+    assert!(deferring.behind(u64::MAX));
+}
+
+/// A host that checks here again goes on from the other host's latest file,
+/// read or not while it deferred, and keeps nothing of its own from then.
+#[test]
+fn a_host_that_checks_here_again_goes_on_from_the_other_hosts_latest_file() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join(CLAUDE_USAGE_CHECK);
+    let checking = in_home::<ClaudeShaped>(root.path());
+    let deferring = in_home::<ClaudeShaped>(root.path());
+    let account = |name: &str| UsageAccount {
+        credential_id: Some(name.into()),
+        directory: Some(root.path().join(name)),
+    };
+    let (a, b) = (account("acc-a"), account("acc-b"));
+    let catalog = BTreeMap::from([
+        (credential_key(Some("acc-a")), a.clone()),
+        (credential_key(Some("acc-b")), b.clone()),
+    ]);
+    checking.sync(catalog.clone()).1.unwrap();
+    deferring.sync(catalog).1.unwrap();
+    deferring.record_result(&a, 100, Ok(reading(10.0)));
+    deferring.record_result(&b, 100, Ok(reading(10.0)));
+    deferring.check_here(false);
+    // The other host checks, with nothing here reading the file meanwhile.
+    checking.record_result(&a, 200, Ok(reading(20.0)));
+    checking.record_result(&b, 300, Ok(reading(30.0)));
+    let started = LoginRenewal {
+        requested_at: 300,
+        outcome: LoginRenewalOutcome::Started,
+        exit_code: None,
+        error: None,
+    };
+    assert!(!deferring.record_renewal(&b, started), "no renewal starts");
+
+    deferring.check_here(true);
+    deferring.record_result(&a, 400, Ok(reading(40.0)));
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    let captured: BTreeMap<_, _> = stored["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|snapshot| {
+            (
+                snapshot["credentialId"].as_str().unwrap().to_string(),
+                snapshot["capturedAt"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        captured,
+        BTreeMap::from([("acc-a".to_string(), 400), ("acc-b".to_string(), 300)])
+    );
+    let renewals: Vec<_> = deferring
+        .snapshots()
+        .into_iter()
+        .map(|snapshot| snapshot.renewal)
+        .collect();
+    assert_eq!(renewals, [None, None]);
+}
+
+/// A reader that counts its reads in the account's directory.
+struct CountingUsage;
+
+impl AccountUsageReader for CountingUsage {
+    const PROVIDER: &'static str = "counting";
+    const CACHE_FILE_NAME: &'static str = "counting-usage-snapshots.json";
+    const HOME_UNAVAILABLE: &'static str = "counting_usage_home_unavailable";
+    const CREDENTIAL_UNAVAILABLE: &'static str = "counting_usage_credential_unavailable";
+    type Reading = GatedReading;
+    type Context = ();
+    type Login = ();
+    type Renewal = ();
+
+    fn default_directory(home: &Path) -> PathBuf {
+        home.join(".counting")
+    }
+
+    async fn prepare(_home: &Path) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    async fn login<'a>(_account: &'a UsageAccount, _directory: &'a Path) {}
+
+    async fn read<'a>(
+        _context: &'a (),
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> Result<GatedReading, &'static str> {
+        use std::io::Write as _;
+        let mut reads = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(directory.join("reads"))
+            .unwrap();
+        reads.write_all(b"x").unwrap();
+        Ok(GatedReading::default())
+    }
+}
+
+/// Reads in each of `directories`, as [`CountingUsage`] counts them.
+fn reads(directories: &[PathBuf]) -> Vec<usize> {
+    directories
+        .iter()
+        .map(|directory| {
+            std::fs::read(directory.join("reads"))
+                .map(|reads| reads.len())
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
+/// A counting provider with one account in each of `names`.
+fn counting_accounts(
+    root: &Path,
+    names: &[&str],
+) -> (ProviderAccounts<CountingUsage>, Vec<PathBuf>) {
+    let accounts = in_home::<CountingUsage>(root);
+    let mut catalog = BTreeMap::new();
+    let mut directories = Vec::new();
+    for name in names {
+        let directory = root.join(name);
+        std::fs::create_dir(&directory).unwrap();
+        let account = UsageAccount {
+            credential_id: Some((*name).into()),
+            directory: Some(directory.clone()),
+        };
+        catalog.insert(credential_key(Some(name)), account);
+        directories.push(directory);
+    }
+    accounts.sync(catalog).1.unwrap();
+    (accounts, directories)
+}
+
+/// Polls `run` until `until` holds, for at most ten seconds.
+async fn run_until(
+    run: &mut std::pin::Pin<&mut impl Future<Output = ()>>,
+    until: impl Fn() -> bool,
+) {
+    let until = async {
+        while !until() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        _ = run.as_mut() => unreachable!(),
+        held = tokio::time::timeout(Duration::from_secs(10), until) => held.unwrap(),
+    }
+}
+
+/// Polls `run` for `period`.
+async fn run_for(run: &mut std::pin::Pin<&mut impl Future<Output = ()>>, period: Duration) {
+    tokio::select! {
+        _ = run.as_mut() => unreachable!(),
+        _ = tokio::time::sleep(period) => {}
+    }
+}
+
+/// A schedule that defers runs no round and a refresh checks nothing; each
+/// time it checks here again it checks at once, without waiting out its
+/// interval, and saying it checks here once more checks nothing.
+#[tokio::test]
+async fn a_schedule_that_defers_runs_no_round_and_checks_at_once_when_it_checks_here_again() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
+    accounts.check_here(false);
+    let providers = [&accounts.signals];
+    let run = accounts.run(&providers);
+    tokio::pin!(run);
+    run_for(&mut run, Duration::from_millis(200)).await;
+    assert_eq!(reads(&directories), [0]);
+    assert_eq!(accounts.refresh().await, Round::Read);
+    assert_eq!(reads(&directories), [0]);
+    // Wakes for its rounds, as a changed catalog sends, start none later.
+    accounts.wake();
+    accounts.wake();
+    run_for(&mut run, Duration::from_millis(50)).await;
+    assert_eq!(reads(&directories), [0]);
+
+    accounts.check_here(true);
+    run_until(&mut run, || reads(&directories) == [1]).await;
+    accounts.check_here(true);
+    run_for(&mut run, Duration::from_millis(200)).await;
+    assert_eq!(reads(&directories), [1]);
+
+    accounts.check_here(false);
+    run_for(&mut run, Duration::from_millis(200)).await;
+    assert_eq!(reads(&directories), [1]);
+    // Its next round was a scheduled interval away.
+    accounts.check_here(true);
+    run_until(&mut run, || reads(&directories) == [2]).await;
+}
+
+/// A round under way when its host begins to defer reads no further account.
+#[tokio::test]
+async fn a_round_stops_before_its_next_account_when_its_host_defers() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a", "counting-b"]);
+    let providers = [&accounts.signals];
+    let run = accounts.run(&providers);
+    tokio::pin!(run);
+    run_until(&mut run, || reads(&directories) == [1, 0]).await;
+    accounts.check_here(false);
+    // Past the stagger before the next account's check.
+    run_for(
+        &mut run,
+        INACTIVE_PROBE_STAGGER + Duration::from_millis(500),
+    )
+    .await;
+    assert_eq!(reads(&directories), [1, 0]);
+}

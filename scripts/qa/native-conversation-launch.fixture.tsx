@@ -18,7 +18,9 @@ import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import { setLang, t } from "@/lib/i18n";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { agentKey } from "@/lib/work/conversationList";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { useStore } from "@/store";
 import {
@@ -365,7 +367,9 @@ if (workView) {
 	if (scene !== "work-elsewhere") {
 		publishAgentSessionLaunchSelection(paneId, launchSelection);
 	}
-	useWorkViewStore.getState().select(agent.id);
+	useWorkConversationStore
+		.getState()
+		.select(agentKey(LOCAL_BACKEND_PROFILE, agent.id));
 }
 createRoot(document.getElementById("root") as HTMLElement).render(
 	workView ? <Work /> : <Pane />,

@@ -16,6 +16,7 @@ const POST = { do: "post", conversation: CNV, body: "B, please.", mentions: [], 
 /** A keeper in memory, as the app's own is over its storage. */
 function keeper(posts: KeptPost[] = []): KeptPosts {
 	let held = posts;
+	let busy = false;
 	const listeners = new Set<() => void>();
 	const become = (now: KeptPost[]) => {
 		held = now;
@@ -28,6 +29,16 @@ function keeper(posts: KeptPost[] = []): KeptPosts {
 		onChange: (listener) => {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
+		},
+		// As the app's lock, taken only when it is free.
+		alone: async (work) => {
+			if (busy) return undefined;
+			busy = true;
+			try {
+				return await work();
+			} finally {
+				busy = false;
+			}
 		},
 	};
 }
@@ -446,6 +457,17 @@ describe("a post that got no answer", () => {
 		const stops = [asked.watch(ORG, () => {}), asked.watch(ORG, () => {})];
 		await Promise.all([there.answers(), there.answers()]);
 		expect(there.calls.command).toHaveBeenCalledTimes(1);
+		for (const stop of stops) stop();
+	});
+
+	it("is settled by one window at a time, since the windows keep it together", async () => {
+		const there = server();
+		const posts = keeper([kept()]);
+		const stops = [client(there.calls, posts), client(there.calls, posts)].map((window) => window.watch(ORG, () => {}));
+		await Promise.all([there.answers(), there.answers()]);
+		expect(there.calls.query).toHaveBeenCalledTimes(1);
+		expect(there.calls.command).toHaveBeenCalledTimes(1);
+		expect(posts.list()).toEqual([]);
 		for (const stop of stops) stop();
 	});
 

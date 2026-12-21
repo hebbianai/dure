@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import type { MenuBarNativeModel, MenuBarPixels } from "@/lib/ipc/menuBar";
 
@@ -23,8 +23,6 @@ import { type MenuBarPicture, pictureKey } from "@/lib/menuBar/menuBarPictures";
 import { useQuickMessageShortcutState } from "@/lib/quickMessage/quickMessageShortcut";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
-import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
 
 interface List {
@@ -136,10 +134,6 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	useWindowSidebarStore.setState({ tab: "spaces" });
 	useWorkConversationStore.setState({ selected: null, opening: null });
-});
-
-afterEach(() => {
-	if (!workPreviewOn()) turnWorkPreview();
 });
 
 describe("installMenuBarItem", () => {
@@ -328,18 +322,6 @@ describe("what the person chooses", () => {
 		expect(useWorkConversationStore.getState().selected).toBe("local\nworker");
 		expect(useWindowSidebarStore.getState().tab).toBe("work");
 		expect(mocks.openWorkConversation).not.toHaveBeenCalled();
-		item.stop();
-	});
-
-	it("selects the agent in the old Work screen while the new one is off", async () => {
-		turnWorkPreview();
-		const item = install();
-		item.change({ rows: [row("worker", { agentId: "worker" })] });
-		await settle();
-		await item.choose(item.idOf("worker"));
-		expect(useWorkViewStore.getState().selected).toBe("worker");
-		expect(useWorkConversationStore.getState().selected).toBeNull();
-		expect(useWindowSidebarStore.getState().tab).toBe("work");
 		item.stop();
 	});
 

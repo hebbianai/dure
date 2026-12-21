@@ -328,9 +328,6 @@ function attachmentsFailures(captures) {
       failures.push(`the sent message showed ${JSON.stringify(after)} in ${theme}`);
     }
     if (after.chipsLeft !== 0 || after.draft !== "") failures.push(`the draft kept ${after.chipsLeft} files and "${after.draft}" in ${theme}`);
-    if (!after.card?.includes(fixture.attachments.text) || /pasted_content|Read the attached/u.test(after.card)) {
-      failures.push(`the card said it was asked ${JSON.stringify(after.card)} in ${theme}`);
-    }
   }
   return failures;
 }

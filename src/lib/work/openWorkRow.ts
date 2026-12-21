@@ -5,24 +5,18 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
-import { workPreviewOn } from "@/lib/work/workPreview";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 
-/** Brings this window forward and opens the row in Work, or its
- * conversation in Channels while Work shows the old screen. */
+/** Brings this window forward and opens the row in Work. */
 export async function openWorkRow(row: {
 	key: string;
 	/** Where its backend keeps the person's conversation with it, once there
 	 * is one. */
 	place?: WorkConversationPlace;
-	/** The app's agent, when the app runs it. */
-	agentId?: string;
 }): Promise<void> {
 	if (row.place) return openWorkConversation(row.place);
 	await bringWindowForward();
-	if (workPreviewOn()) useWorkConversationStore.getState().select(row.key);
-	else if (row.agentId !== undefined) useWorkViewStore.getState().select(row.agentId);
+	useWorkConversationStore.getState().select(row.key);
 	// As a conversation opens: a folded sidebar stays folded.
 	useWindowSidebarStore.getState().setTab("work");
 }

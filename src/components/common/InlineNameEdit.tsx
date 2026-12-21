@@ -14,7 +14,7 @@ const NAME_INSET = "-mx-1 max-w-[calc(100%+0.5rem)] px-1";
  * automatic one). The name and its field take the text of where they stand,
  * and the field is as wide as what it holds, so the line keeps its place and
  * its weight while the name is edited. The caller holds `editing`, so a menu
- * can start an edit too (useEditFromMenu). */
+ * can start an edit too. */
 export function InlineNameEdit({
 	name,
 	tooltip,
@@ -133,27 +133,4 @@ function InlineNameField({
 			/>
 		</span>
 	);
-}
-
-/** Props for a menu item that starts an in-place edit (InlineNameEdit) and
- * for its menu's content. The edit starts once the menu has closed and given
- * up its focus return: started any earlier, the closing menu hands focus back
- * to its trigger, which blurs the new field and saves the untouched name. */
-export function useEditFromMenu(startEdit: () => void) {
-	const requested = useRef(false);
-	return {
-		item: {
-			onSelect: () => {
-				requested.current = true;
-			},
-		},
-		content: {
-			onCloseAutoFocus: (event: Event) => {
-				if (!requested.current) return;
-				requested.current = false;
-				event.preventDefault();
-				startEdit();
-			},
-		},
-	};
 }

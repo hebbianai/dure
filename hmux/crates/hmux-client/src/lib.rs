@@ -75,6 +75,8 @@ pub const SESSION_FILE_ROUTE_CAPABILITY: &str = "session_file_route_v1";
 #[cfg(feature = "local-runtime")]
 mod session_builds;
 mod session_liveness;
+#[cfg(all(any(unix, windows), feature = "local-runtime"))]
+mod session_processes;
 mod shell_bridge;
 #[cfg(feature = "local-runtime")]
 mod standalone_completed_target;
@@ -160,6 +162,8 @@ pub use session_liveness::{
     LivenessState, Recoverability, SessionLiveness, SessionLivenessInput, liveness_state_name,
     project_session_liveness, recoverability_name,
 };
+#[cfg(all(any(unix, windows), feature = "local-runtime"))]
+pub use session_processes::local_session_processes_gone;
 #[cfg(feature = "terminal-state-stream")]
 pub use terminal_surface::{
     FrameHold, FreshAgentPromptDelivery, TerminalAgentPromptError, TerminalAgentPromptHeld,
