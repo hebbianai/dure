@@ -1,4 +1,4 @@
-import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
 import { t } from "@/lib/i18n";
 import type { MessageQuote } from "@/lib/team/messageQuote";
 import { nameInWords } from "@/lib/team/principalLine";
@@ -19,20 +19,24 @@ const GONE = {
  * a press on it goes to that message. */
 export function TeamMessageQuote({
 	quote,
+	authorName,
 	onGo,
 	className,
 }: {
 	quote: MessageQuote;
+	/** Who wrote it, where no team source is there to say: the quick message
+	 * box (#3098) is told the name with the quote. */
+	authorName?: string;
 	/** Goes to the message quoted. */
 	onGo(): void;
 	className?: string;
 }) {
-	const { snapshot } = useTeamChannels();
+	const source = useOptionalTeamChannels();
 	const gone = quote.is !== "words";
 	const said = gone
 		? t(GONE[quote.is])
 		: t("team.message.quote", {
-				name: nameInWords(principalName(snapshot.directory, quote.author)),
+				name: nameInWords(authorName ?? (source ? principalName(source.snapshot.directory, quote.author) : undefined)),
 				words: quote.words,
 			});
 	return (

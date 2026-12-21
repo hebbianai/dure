@@ -20,7 +20,11 @@ export type WindowRole =
 	| { kind: "panel"; panel: string }
 	/** One agent's Terminal or Chat in a large window; `source` is the
 	 *  window and pane it returns to. */
-	| { kind: "sessionWindow"; agentId: string; source: AgentSessionSource };
+	| { kind: "sessionWindow"; agentId: string; source: AgentSessionSource }
+	/** The quick message box (#3098): a small floating window over any app,
+	 *  shown by the person's shortcut. It reaches no backend and keeps
+	 *  nothing; the window that shows the app's alerts holds its draft. */
+	| { kind: "quickMessage" };
 
 type SecondaryWindowRole = Exclude<WindowRole, { kind: "main" }>;
 type SecondaryWindowKind = SecondaryWindowRole["kind"];
@@ -34,6 +38,7 @@ const DECODE_ROLE: {
 		search: string,
 	) => Extract<SecondaryWindowRole, { kind: K }>;
 } = {
+	quickMessage: () => ({ kind: "quickMessage" }),
 	panel: (panel) => ({ kind: "panel", panel }),
 	popout: (desktopId) => ({ kind: "popout", desktopId }),
 	sessionWindow: (agentId, search) => ({
@@ -62,6 +67,8 @@ function roleParams(role: SecondaryWindowRole): Array<[string, string]> {
 				[role.kind, role.agentId],
 				...agentSessionSourceSearchParams(role.source),
 			];
+		case "quickMessage":
+			return [[role.kind, "1"]];
 	}
 }
 

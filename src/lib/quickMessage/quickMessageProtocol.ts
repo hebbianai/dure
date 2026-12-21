@@ -38,7 +38,7 @@ export interface QuickRecipient {
 
 /** A file in the draft, by the main window's id for it: its bytes stay
  * there. */
-export interface QuickFile {
+interface QuickFile {
 	id: string;
 	fileName: string;
 	mediaType: string;
@@ -72,7 +72,7 @@ export interface QuickMessageState {
 }
 
 /** A file the box read in, with its bytes. */
-export interface QuickFileAdded {
+interface QuickFileAdded {
 	fileName: string;
 	mediaType: string;
 	bytes: number;
@@ -95,6 +95,10 @@ export type QuickMessageIntent = { from: string } & (
 	| { kind: "openInDure"; id: string }
 	| { kind: "newAgent" }
 );
+
+type WithoutFrom<Intent> = Intent extends unknown ? Omit<Intent, "from"> : never;
+/** What the box asks, before it names its run. */
+export type QuickMessageAsk = WithoutFrom<QuickMessageIntent>;
 
 type Fields = Record<string, unknown>;
 

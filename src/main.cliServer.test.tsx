@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	createRoot: vi.fn(() => ({ render: vi.fn() })),
 	startCliServer: vi.fn(() => Promise.resolve(vi.fn())),
+	installAppRestartParticipant: vi.fn(() => Promise.resolve(vi.fn())),
 }));
 
 vi.mock("@/lib/platform/reactDomClient", () => ({
@@ -39,6 +40,12 @@ vi.mock("@/lib/cli/cliServer", () => ({
 vi.mock("@/lib/team/teamWindowServices", () => ({
 	attachTeamWindowServices: vi.fn(() => () => {}),
 }));
+vi.mock("./components/quickMessage/QuickMessageRoot", () => ({
+	QuickMessageRoot: () => null,
+}));
+vi.mock("@/lib/workspace/window/appRestart", () => ({
+	installAppRestartParticipant: mocks.installAppRestartParticipant,
+}));
 
 describe("WebView entry services", () => {
 	beforeEach(() => {
@@ -56,5 +63,22 @@ describe("WebView entry services", () => {
 		await import("./main");
 
 		expect(mocks.startCliServer).toHaveBeenCalledOnce();
+	});
+
+	it("starts none of a full window's services in the quick message box", async () => {
+		window.history.replaceState(null, "", "/?quickMessage=1");
+		const { removeRetiredInteractionInboxProjection } = await import("@/lib/persistence/persistStorage");
+		const { installWindowPerformanceReporter } = await import(
+			"@/lib/workspace/performance/windowPerformanceReporter"
+		);
+		const { installQa } = await import("./qa");
+
+		await import("./main");
+
+		expect(mocks.startCliServer).not.toHaveBeenCalled();
+		expect(mocks.installAppRestartParticipant).not.toHaveBeenCalled();
+		expect(removeRetiredInteractionInboxProjection).not.toHaveBeenCalled();
+		expect(installWindowPerformanceReporter).not.toHaveBeenCalled();
+		expect(installQa).not.toHaveBeenCalled();
 	});
 });
