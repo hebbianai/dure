@@ -113,7 +113,10 @@ pub(crate) fn confirm_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
                 .title(copy.title)
                 .buttons(MessageDialogButtons::OkCancelCustom(copy.confirm, copy.cancel));
             let windows = app.webview_windows();
+            // Never the quick message box: a prompt hung on it would be lost
+            // when it hides.
             if let Some(parent) = windows.values()
+                .filter(|window| window.label() != crate::quick_message::QUICK_MESSAGE_LABEL)
                 .find(|window| window.is_focused().unwrap_or(false))
             {
                 dialog = dialog.parent(parent);
@@ -244,26 +247,35 @@ impl DurableWindowExitCoordinator {
         app: &tauri::AppHandle<R>,
         has_visible_windows: bool,
     ) {
-        if has_visible_windows {
+        // The quick message box floats over other apps: while it is the only
+        // window on screen, the Dock still brings the app's window back.
+        if has_visible_windows && !crate::quick_message::shows_alone(app) {
             return;
         }
-        let Some(config) = app.config().app.windows.iter().find(|window| window.create) else {
-            eprintln!("[durable-window-exit] reopen failed: primary window config is missing");
-            return;
-        };
-        if let Some(window) = app.get_webview_window(&config.label) {
-            reveal_window(&window);
-            return;
-        }
-        match tauri::WebviewWindowBuilder::from_config(app, config)
-            .and_then(tauri::WebviewWindowBuilder::build)
-        {
-            Ok(window) => reveal_window(&window),
-            Err(error) => eprintln!(
-                "[durable-window-exit] reopen failed: label={} error={error}",
-                config.label
-            ),
-        }
+        reopen_main(app);
+    }
+}
+
+/// Brings the app's window back as a click on the macOS Dock icon does: the
+/// configured window, revealed, or built from the configuration when it is
+/// gone.
+pub(crate) fn reopen_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(config) = app.config().app.windows.iter().find(|window| window.create) else {
+        eprintln!("[durable-window-exit] reopen failed: primary window config is missing");
+        return;
+    };
+    if let Some(window) = app.get_webview_window(&config.label) {
+        reveal_window(&window);
+        return;
+    }
+    match tauri::WebviewWindowBuilder::from_config(app, config)
+        .and_then(tauri::WebviewWindowBuilder::build)
+    {
+        Ok(window) => reveal_window(&window),
+        Err(error) => eprintln!(
+            "[durable-window-exit] reopen failed: label={} error={error}",
+            config.label
+        ),
     }
 }
 

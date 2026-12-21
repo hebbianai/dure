@@ -34,6 +34,27 @@ fn no_capability_file_names_a_page_outside_the_app() {
     }
 }
 
+/// The quick message box runs the app's page on Tauri's core alone, and no
+/// page holds a system-wide shortcut: only the app's own commands do.
+#[test]
+fn the_quick_message_box_has_tauris_core_alone_and_no_page_holds_a_shortcut() {
+    let capabilities: serde_json::Map<String, Value> =
+        serde_json::from_str(BUILT_CAPABILITIES).unwrap();
+    let quick = &capabilities["quick-message"];
+    assert_eq!(
+        quick["windows"],
+        json!([crate::quick_message::QUICK_MESSAGE_LABEL])
+    );
+    assert_eq!(quick["permissions"], json!(["core:default"]));
+    for (name, capability) in &capabilities {
+        let permissions = capability["permissions"].to_string();
+        assert!(
+            !permissions.contains("global-shortcut"),
+            "the capability {name:?} lets a page hold a system-wide shortcut: {permissions}"
+        );
+    }
+}
+
 #[test]
 fn no_configuration_opens_the_app_to_another_page() {
     let mut configurations = 0;
@@ -102,6 +123,7 @@ fn a_page_outside_the_app_calls_nothing_from_any_window() {
         "win-diff-agent-a",
         "win-presentation",
         "desktop-hmux-qa-run-a",
+        crate::quick_message::QUICK_MESSAGE_LABEL,
     ] {
         pages.push(window(&app, label));
     }

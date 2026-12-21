@@ -62,6 +62,25 @@ pub(crate) fn invoke_from(
     command: &str,
     body: Value,
 ) -> Result<(), String> {
+    respond(window, url, command, body).map(|_| ())
+}
+
+/// `command`'s answer to `window`'s page; an error is its JSON text.
+pub(crate) fn answer(
+    window: &WebviewWindow<MockRuntime>,
+    command: &str,
+    body: Value,
+) -> Result<Value, String> {
+    respond(window, LOCAL_ORIGIN, command, body)
+        .map(|answer| answer.deserialize().expect("an answer is JSON"))
+}
+
+fn respond(
+    window: &WebviewWindow<MockRuntime>,
+    url: &str,
+    command: &str,
+    body: Value,
+) -> Result<tauri::ipc::InvokeResponseBody, String> {
     tauri::test::get_ipc_response(
         window,
         tauri::webview::InvokeRequest {
@@ -74,7 +93,6 @@ pub(crate) fn invoke_from(
             invoke_key: tauri::test::INVOKE_KEY.into(),
         },
     )
-    .map(|_| ())
     .map_err(|error| error.to_string())
 }
 
