@@ -250,9 +250,12 @@ jobs:
         if: ${{ hashFiles('hmux/crates/hmux-runtime/tests/windows_native_runtime/session_files.rs') != '' }}
         # A hung ssh.exe must not hold the job.
         timeout-minutes: 15
+        env:
+          # The runtime links the terminal core.
+          HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ runner.temp }}/windows-desktop-supply/ghostty-proof
         run: >-
           cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
-          --test windows_native_runtime session_files
+          --features terminal-state-stream --test windows_native_runtime session_files
 
   # Nothing else builds the Windows app on main, so a failed night opens an issue.
   report:

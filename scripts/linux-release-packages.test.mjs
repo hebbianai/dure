@@ -294,11 +294,68 @@ test("restores the exact bundled executables linuxdeploy rewrote, adds the Dure 
   expect(finishAppImage({
     root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64",
     repack: () => { throw new Error("must not repack"); },
-  })).toEqual({ restored: [], addedDureCli: false });
+  })).toEqual({ restored: [], addedDureCli: false, settledModes: 0 });
   // An AppDir holding another payload is refused.
   fs.appendFileSync(path.join(cli, "current/install.json"), " ");
   expect(() => finishAppImage({ root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64" }))
     .toThrow("holds a different Dure CLI payload");
+});
+
+/** Entries below a tree, links aside, with group or other write access. */
+const writableBelow = (directory, prefix = "") => fs.readdirSync(path.join(directory, prefix)).sort().flatMap((name) => {
+  const relative = path.join(prefix, name);
+  const stat = fs.lstatSync(path.join(directory, relative));
+  if (stat.isSymbolicLink()) return [];
+  return [...(stat.mode & 0o022 ? [relative] : []), ...(stat.isDirectory() ? writableBelow(directory, relative) : [])];
+});
+const modeOf = (file) => (fs.lstatSync(file).mode & 0o777).toString(8);
+
+test("packs every AppImage entry with standard modes, and repacks when only modes change", () => {
+  const value = patchedBundle();
+  // linuxdeploy copies some library docs and GTK schemas with modes no package should carry.
+  const doc = path.join(value.appDir, "usr/share/doc/libfixture/copyright");
+  const schemas = path.join(value.appDir, "usr/share/glib-2.0/schemas");
+  fs.mkdirSync(path.dirname(doc), { recursive: true });
+  fs.writeFileSync(doc, "copyright\n");
+  fs.chmodSync(doc, 0o777);
+  fs.symlinkSync("copyright", path.join(path.dirname(doc), "LICENSE"));
+  fs.mkdirSync(schemas, { recursive: true });
+  fs.writeFileSync(path.join(schemas, "gschemas.compiled"), "schemas\n");
+  fs.chmodSync(path.join(schemas, "gschemas.compiled"), 0o666);
+  fs.chmodSync(schemas, 0o777);
+  fs.chmodSync(value.appDir, 0o775);
+  const image = imageOf(value.appDir);
+
+  const first = finishAppImage({ root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64", ...image });
+  expect(first.settledModes).toBeGreaterThanOrEqual(4);
+  expect([value.appDir, doc, schemas, path.join(schemas, "gschemas.compiled")].map(modeOf)).toEqual(["755", "755", "755", "644"]);
+  expect(fs.readlinkSync(path.join(path.dirname(doc), "LICENSE"))).toBe("copyright");
+  expect(writableBelow(value.appDir)).toEqual([]);
+
+  // A mode alone is reason to repack.
+  fs.chmodSync(doc, 0o666);
+  const repack = vi.fn(image.repack);
+  expect(finishAppImage({ root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64", repack, extract: image.extract }))
+    .toEqual({ restored: [], addedDureCli: false, settledModes: 1 });
+  expect(repack).toHaveBeenCalledOnce();
+  expect(modeOf(doc)).toBe("644");
+});
+
+test("keeps the original AppImage when the repacked one has an entry with group or other write access", () => {
+  const value = patchedBundle();
+  const image = imageOf(value.appDir);
+  expect(() => finishAppImage({
+    root: value.root,
+    bundleRoot: value.bundleRoot,
+    arch: "x86_64",
+    repack: image.repack,
+    extract(repacked, scratch) {
+      const tree = image.extract(repacked, scratch);
+      fs.chmodSync(path.join(tree, "usr/bin/dure"), 0o666);
+      return tree;
+    },
+  })).toThrow("the repacked AppImage has entries with group or other write access: usr/bin/dure");
+  expect(fs.readFileSync(path.join(value.bundleRoot, "appimage/Dure_0.2.63_amd64.AppImage"), "utf8")).toBe("patched image");
 });
 
 test("refuses an unstaged Dure CLI or one built for the other architecture", () => {
@@ -329,10 +386,9 @@ test("checks the Dure CLI payload in the repacked AppImage", () => {
 
 const dpkgDeb = spawnSync("dpkg-deb", ["--version"]).status === 0;
 
-test.skipIf(!dpkgDeb)("adds the Dure CLI to the Debian package with its links, modes and checksums", () => {
-  const root = checkout();
-  stageCli(root);
-  // A package shaped like Tauri's: resources below usr/lib/<product>.
+/** A Debian package shaped like Tauri's, resources below usr/lib/<product>,
+ * with a document copied with a mode no package should carry. */
+function tauriDeb(root) {
   const tree = path.join(root, "tree");
   fs.mkdirSync(path.join(tree, "DEBIAN"), { recursive: true });
   fs.mkdirSync(path.join(tree, "usr/lib/Dure/resources/hmux-remote"), { recursive: true });
@@ -344,12 +400,38 @@ test.skipIf(!dpkgDeb)("adds the Dure CLI to the Debian package with its links, m
     "Maintainer: fixture", "Description: fixture", "",
   ].join("\n"));
   fs.writeFileSync(path.join(tree, "DEBIAN/md5sums"), `${createHash("md5").update("app\n").digest("hex")}  usr/bin/dure\n`);
+  fs.mkdirSync(path.join(tree, "usr/share/doc/dure"), { recursive: true });
+  fs.writeFileSync(path.join(tree, "usr/share/doc/dure/copyright"), "copyright\n");
+  // Standard modes whatever the umask, then the one document that has none.
+  const standard = (directory) => {
+    fs.chmodSync(directory, 0o755);
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) standard(file);
+      else fs.chmodSync(file, fs.statSync(file).mode & 0o111 ? 0o755 : 0o644);
+    }
+  };
+  standard(tree);
+  fs.chmodSync(path.join(tree, "usr/share/doc/dure/copyright"), 0o666);
   const bundleRoot = path.join(root, "bundle");
   fs.mkdirSync(path.join(bundleRoot, "deb"), { recursive: true });
   const deb = path.join(bundleRoot, "deb/Dure_0.2.63_amd64.deb");
   execFileSync("dpkg-deb", ["--root-owner-group", "--build", tree, deb], { stdio: "ignore" });
+  return { bundleRoot, deb };
+}
+
+/** Entries of `dpkg-deb --contents`, links aside, with group or other write access. */
+const writableInDeb = (deb) => execFileSync("dpkg-deb", ["--contents", deb], { encoding: "utf8" })
+  .split("\n").filter((line) => line && line[0] !== "l" && (line[5] === "w" || line[8] === "w"));
+
+test.skipIf(!dpkgDeb)("adds the Dure CLI to the Debian package with its links, modes and checksums", () => {
+  const root = checkout();
+  stageCli(root);
+  const { bundleRoot, deb } = tauriDeb(root);
+  expect(writableInDeb(deb)).toHaveLength(1);
 
   expect(finishDeb({ root, bundleRoot, arch: "x86_64" })).toBe(true);
+  expect(writableInDeb(deb)).toEqual([]);
   const unpacked = path.join(root, "unpacked");
   execFileSync("dpkg-deb", ["--raw-extract", deb, unpacked]);
   const cli = path.join(unpacked, "usr/lib/Dure/resources/dure-cli");
@@ -364,10 +446,41 @@ test.skipIf(!dpkgDeb)("adds the Dure CLI to the Debian package with its links, m
   expect(sums.some((line) => line.endsWith("dure-cli/current") || line.endsWith("fixture/bin/dure"))).toBe(false);
   const contents = execFileSync("dpkg-deb", ["--contents", deb], { encoding: "utf8" });
   expect(contents).toMatch(/^lrwxrwxrwx root\/root .* \.\/usr\/lib\/Dure\/resources\/dure-cli\/current -> versions\/0\.2\.63\+fixture$/m);
+  expect(contents).toMatch(/^-rw-r--r-- root\/root .* \.\/usr\/share\/doc\/dure\/copyright$/m);
   // A finished package is left as it is.
   const before = fs.readFileSync(deb);
   expect(finishDeb({ root, bundleRoot, arch: "x86_64" })).toBe(false);
   expect(fs.readFileSync(deb).equals(before)).toBe(true);
+});
+
+test.skipIf(!dpkgDeb)("rebuilds a package that holds the Dure CLI when an entry has group or other write access", () => {
+  const root = checkout();
+  stageCli(root);
+  const { bundleRoot, deb } = tauriDeb(root);
+  expect(finishDeb({ root, bundleRoot, arch: "x86_64" })).toBe(true);
+  // A package finished before modes were packed: the same payload, a writable document.
+  const tree = path.join(root, "finished");
+  execFileSync("dpkg-deb", ["--raw-extract", deb, tree]);
+  fs.chmodSync(path.join(tree, "usr/share/doc/dure/copyright"), 0o666);
+  execFileSync("dpkg-deb", ["--root-owner-group", "-Zgzip", "--build", tree, deb], { stdio: "ignore" });
+  const sums = fs.readFileSync(path.join(tree, "DEBIAN/md5sums"), "utf8");
+
+  expect(finishDeb({ root, bundleRoot, arch: "x86_64" })).toBe(false);
+  expect(writableInDeb(deb)).toEqual([]);
+  const unpacked = path.join(root, "unpacked");
+  execFileSync("dpkg-deb", ["--raw-extract", deb, unpacked]);
+  expect(fs.readFileSync(path.join(unpacked, "DEBIAN/md5sums"), "utf8")).toBe(sums);
+  expect(listing(path.join(unpacked, "usr/lib/Dure/resources/dure-cli"))).toEqual(PACKAGED_CLI);
+
+  // A rebuilt package that still has such an entry is refused, and the package is kept.
+  fs.chmodSync(path.join(tree, "usr/share/doc/dure/copyright"), 0o666);
+  execFileSync("dpkg-deb", ["--root-owner-group", "-Zgzip", "--build", tree, deb], { stdio: "ignore" });
+  const kept = fs.readFileSync(deb);
+  expect(() => finishDeb({
+    root, bundleRoot, arch: "x86_64",
+    contents: () => "-rw-rw-rw- root/root 10 2026-12-21 00:00 ./usr/share/doc/dure/copyright\n",
+  })).toThrow("the rebuilt Debian package has entries with group or other write access: ./usr/share/doc/dure/copyright");
+  expect(fs.readFileSync(deb).equals(kept)).toBe(true);
 });
 
 test("writes the Dure CLI alone as the backend payload, with its links and package modes", async () => {

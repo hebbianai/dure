@@ -26,6 +26,8 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "No se pudo confirmar la entrega del mensaje. Revisa la conversación antes de volver a enviarlo.",
 	"ipc.dureBackend.generationChanged": "La generación del backend de Dure cambió. Reintenta con la misma solicitud.",
 	"ipc.dureBackend.operationNotListed": "Esta versión de Dure no puede hacer esto. Actualiza Dure y vuelve a intentarlo.",
+	"ipc.dureBackend.projectRootUnsafe": "La carpeta del proyecto debe ser un directorio de tu propiedad, indicado por su ruta real sin enlaces simbólicos y en el que otros usuarios no puedan escribir. Corrige la carpeta o elige otra e inténtalo de nuevo.",
+	"ipc.dureBackend.projectRootWritableByOthers": "Otros usuarios pueden escribir en la carpeta del proyecto, por lo que Dure no ejecutará agentes en ella. Quita su permiso de escritura con chmod go-w <project-folder> e inténtalo de nuevo. La escritura de grupo solo se acepta cuando el grupo de la carpeta es tu grupo privado.",
 	"ipc.dureBackend.stoppedOnTheWay": "No se pudo conectar con el backend a través de sus hosts de salto. Ajustes → Servidores indica por qué.",
 	"ipc.dureCoordinator.bindingMismatch": "La respuesta del enlace del coordinador no coincide con el panel actual.",
 	"ipc.dureDelegation.invalidResponse": "El backend de Dure devolvió una respuesta de delegación no válida.",
