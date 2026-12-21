@@ -315,14 +315,18 @@
   color: var(--foreground);
 }
 
+/* A long address wraps inside the column instead of running past it. */
 .chat__link {
   display: inline;
+  max-width: 100%;
   border: 0;
   padding: 0;
   background: none;
   color: var(--link);
   font: inherit;
-  text-align: inherit;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
