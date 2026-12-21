@@ -8,6 +8,7 @@ export const work: Record<string, string> = {
 	"work.list.idle": "空闲",
 	"work.row.section": "分组",
 	"work.row.ungrouped": "未分组",
+	"work.row.other": "其他",
 	"work.row.create": "创建分组",
 	"work.row.sectionName": "分组名称",
 	"work.row.move": "移动",
