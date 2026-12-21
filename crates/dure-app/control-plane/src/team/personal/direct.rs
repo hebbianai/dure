@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dure_team::conversation::Message;
 use dure_team::home::HomeChange;
 use dure_team::host::{Command, Reply, Served};
 use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, ResourceId};
@@ -17,6 +18,22 @@ use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, Resou
 use super::{Decided, Opened, PersonalError, Who, refused_as_unavailable};
 
 impl Opened {
+    /// The person's own words at this exact place, while the message is
+    /// still present. An agent speaking on their behalf is not the person.
+    pub(crate) async fn person_message(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<Option<Message>, PersonalError> {
+        let person = self.person.clone();
+        self.look(move |facts| {
+            facts
+                .message(&conversation, seq)
+                .filter(|message| message.author == person && message.deleted_at_ms.is_none())
+        })
+        .await
+    }
+
     /// Makes `agent`, one of this backend's agents here now, known with no
     /// managers, and opens the person's direct conversation with it: the
     /// conversation and the agent's principal. Keeps `name` as the one it
