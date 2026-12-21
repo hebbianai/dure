@@ -1,4 +1,8 @@
-import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
+import {
+	followDeliveryWait,
+	hasDeliveryWait,
+	hasUnansweredReceipt,
+} from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
  * `dure notify`, the person's answers, and what became of each.
@@ -20,25 +24,48 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
  */
 
 import "./talkView.css";
-import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
+import {
+	readHostAnswer,
+	readHostReply,
+	type TeamMessagePage,
+	type TeamRange,
+} from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
-import type { TeamRecentConversation } from "@/lib/team/teamModel";
-import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
+import {
+	type MessageWindow,
+	withNewest,
+	withPage,
+} from "@/lib/team/client/workspaceState";
 import { recentAgent } from "@/lib/team/recentConversations";
-import type { TeamMessage } from "@/lib/team/teamModel";
+import type { TeamMessage, TeamRecentConversation } from "@/lib/team/teamModel";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
-import { CLOCK, dayLabelIn, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
+import {
+	CLOCK,
+	dayLabelIn,
+	formatMomentIn,
+	momentLabelIn,
+} from "@/lib/ui/clockMoment";
 import type { CopyText } from "./chatCodeBlock";
 import { composerProblemText } from "./chatCopy";
 import { createChatFrame, type LogRow } from "./chatFrame";
 import type { ImageCache } from "./chatImages";
 import { createChatImages } from "./chatImagesView";
 import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
-import { type ComposerItem, type ComposerProblem, createComposerPictures, pictureStrip } from "./composerPictures";
+import {
+	type ComposerItem,
+	type ComposerProblem,
+	createComposerPictures,
+	pictureStrip,
+} from "./composerPictures";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./launch";
-import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
+import {
+	type PersonalCommand,
+	type PersonalOutcome,
+	type PersonalQuery,
+	readPersonal,
+} from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
 import { createTalkUploads } from "./talkUploads";
@@ -60,7 +87,10 @@ export interface TalkViewOptions {
 	readonly kept?: Kept;
 	readonly keep: (kept: Kept) => void;
 	/** What the person left in the field, kept while the conversation is closed. */
-	readonly draft: { readonly read: () => Draft | undefined; readonly write: (draft: Draft) => void };
+	readonly draft: {
+		readonly read: () => Draft | undefined;
+		readonly write: (draft: Draft) => void;
+	};
 	/** What a code block's copy button calls. */
 	readonly copyText: CopyText;
 	/** Shows a file in the phone's own viewer. */
@@ -90,7 +120,10 @@ const UNCONFIRMED = "talk.refused.unconfirmed";
 const FILES_LOST = "talk.filesLost";
 
 /** Reasons that leave open whether an answer was taken. */
-const UNSURE: ReadonlySet<string | undefined> = new Set(["computer.unavailable", "computer.unknown"]);
+const UNSURE: ReadonlySet<string | undefined> = new Set([
+	"computer.unavailable",
+	"computer.unknown",
+]);
 
 /** Why an answer was not taken, in words. An answer the phone could not send
  * at all has no reason. */
@@ -111,7 +144,9 @@ const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
 function after(answer: string, typed: string): string | undefined {
 	if (answer === "") return typed;
 	if (typed.trim() === answer) return "";
-	return typed.startsWith(`${answer}\n`) ? typed.slice(answer.length + 1) : undefined;
+	return typed.startsWith(`${answer}\n`)
+		? typed.slice(answer.length + 1)
+		: undefined;
 }
 
 /** What an answer says, and the files it carries. */
@@ -144,14 +179,20 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	const agentName = agent?.name ?? t("talk.agent");
 	const others = new Set(row.with.map((party) => party.principal));
 	const readPage = (answer: unknown): TeamMessagePage | undefined => {
-		const read = readHostAnswer(answer, (message) => (others.has(message.author) ? "agent" : "local"));
+		const read = readHostAnswer(answer, (message) =>
+			others.has(message.author) ? "agent" : "local",
+		);
 		if (!("answer" in read) || read.answer !== "messages") return undefined;
 		// A conversation with one agent has no threads: a reply is one more message.
-		return { ...read, messages: read.messages.map(({ threadRoot: _, ...message }) => message) };
+		return {
+			...read,
+			messages: read.messages.map(({ threadRoot: _, ...message }) => message),
+		};
 	};
 
 	const keptPage = options.kept && readPage(options.kept.answer);
-	let pages: MessageWindow | undefined = keptPage && withNewest(undefined, keptPage);
+	let pages: MessageWindow | undefined =
+		keptPage && withNewest(undefined, keptPage);
 	let readAtMs = pages && options.kept?.readAtMs;
 	/** The last read did not go through. */
 	let stale = false;
@@ -170,7 +211,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** Answers the computer took, until a read shows them. */
 	let posted: readonly Sending[] = [];
 	/** What the composer's line says: a locale key, or why a file was not added. */
-	let problem: string | { readonly added: ComposerProblem } | undefined = answer && UNCONFIRMED;
+	let problem: string | { readonly added: ComposerProblem } | undefined =
+		answer && UNCONFIRMED;
 	/** The files the field held when the app ended, until others are attached or
 	 * the person sends it without. */
 	let lost = left?.filesLost ?? [];
@@ -181,19 +223,29 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let disposed = false;
 	let stopDeliveryWait: (() => void) | undefined;
 	function followWait(): void {
-		const waiting = visible && !disposed && (hasDeliveryWait(pages?.messages ?? []) || hasUnansweredReceipt(pages?.messages ?? []));
+		const waiting =
+			visible &&
+			!disposed &&
+			(hasDeliveryWait(pages?.messages ?? []) ||
+				hasUnansweredReceipt(pages?.messages ?? []));
 		if (!waiting) {
 			stopDeliveryWait?.();
 			stopDeliveryWait = undefined;
 		} else {
-			stopDeliveryWait ??= followDeliveryWait(() => refresh(true), () => document.visibilityState !== "hidden");
+			stopDeliveryWait ??= followDeliveryWait(
+				() => refresh(true),
+				() => document.visibilityState !== "hidden",
+			);
 		}
 	}
 
 	const older = element("button", "agent-chat__older", t("agentChat.older"));
 	older.type = "button";
 	/** Stands for the composer where the agent takes no more messages. */
-	const closed = agent?.here === false ? element("div", "chat__closed talk__closed") : undefined;
+	const closed =
+		agent?.here === false
+			? element("div", "chat__closed talk__closed")
+			: undefined;
 	const picker = createComposerPictures({
 		offered: true,
 		files: { most: MOST_FILES, maxBytes: MAX_FILE_BYTES },
@@ -239,7 +291,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** The computer has this answer, whether or not it got to say so. */
 	const arrived = (one: Answer | undefined) =>
-		one !== undefined && pages?.messages.some((message) => message.clientId === one.clientId) === true;
+		one !== undefined &&
+		pages?.messages.some((message) => message.clientId === one.clientId) ===
+			true;
 
 	/** Keeps the field as the person would find it again. */
 	function keepField(): void {
@@ -267,7 +321,11 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** What stands under a message: the time, after the last of several said
 	 * together. */
-	function caption(message: TeamMessage, last: boolean): readonly TextPart[] {
+	function caption(
+		message: TeamMessage,
+		last: boolean,
+		next?: TeamMessage,
+	): readonly TextPart[] {
 		const parts: TextPart[] = (message.notDelivered ?? []).map(
 			({ agent: principal, reason }) => ({
 				text: t(DELIVERY_TEXT.get(reason) ?? "talk.delivery.other", {
@@ -277,35 +335,51 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				}),
 			}),
 		);
-		if (!others.has(message.author) && message.deletedAtMs === undefined) {
-			parts.push({ text: t(`talk.receipt.${message.receipt ?? "sent"}`) });
-		}
-		if (last)
-			parts.push({
-				text: formatMomentIn(
-					currentLanguage(),
-					"clock",
-					CLOCK,
-					message.createdAtMs,
-				),
-			});
+		const continues =
+			next?.author === message.author &&
+			next.deletedAtMs === undefined &&
+			(next.receipt ?? "sent") === (message.receipt ?? "sent");
+		const receipt =
+			!others.has(message.author) &&
+			message.deletedAtMs === undefined &&
+			!continues;
+		const stamp = [];
+		if (receipt) stamp.push(t(`talk.receipt.${message.receipt ?? "sent"}`));
+		if (last || receipt)
+			stamp.push(
+				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
+			);
+		if (stamp.length > 0) parts.push({ text: stamp.join(" · ") });
 		return parts;
 	}
 
-	function logRow(item: TimelineRow, next: TimelineRow | undefined): LogRow | undefined {
+	function logRow(
+		item: TimelineRow,
+		next: TimelineRow | undefined,
+	): LogRow | undefined {
 		switch (item.kind) {
 			case "day": {
 				const label = dayLabelIn(currentLanguage(), item.dayStartMs, now(), {
 					today: t("talk.day.today"),
 					yesterday: t("talk.day.yesterday"),
 				});
-				return { key: `${item.key}:${label}`, draw: () => element("p", "talk__line", label) };
+				return {
+					key: `${item.key}:${label}`,
+					draw: () => element("p", "talk__line", label),
+				};
 			}
 			case "unread":
-				return { key: item.key, draw: () => element("p", "talk__line talk__line--new", t("talk.new")) };
+				return {
+					key: item.key,
+					draw: () => element("p", "talk__line talk__line--new", t("talk.new")),
+				};
 			case "message": {
 				const { message } = item;
-				const meta = caption(message, !(next?.kind === "message" && next.grouped));
+				const meta = caption(
+					message,
+					!(next?.kind === "message" && next.grouped),
+					next?.kind === "message" ? next.message : undefined,
+				);
 				return {
 					key: JSON.stringify([message, meta]),
 					draw: () => {
@@ -317,7 +391,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 							gone ? t("talk.deleted") : message.body,
 							false,
 							options.copyText,
-							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,
+							pictures.length > 0
+								? images.render(row.conversation, pictures)
+								: undefined,
 							files.others(message),
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
@@ -341,26 +417,47 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const messages = pages?.messages ?? [];
 		older.hidden = pages?.older !== true;
 		older.disabled = loadingOlder;
-		const person = messages.find((message) => !others.has(message.author))?.author ?? "";
+		const person =
+			messages.find((message) => !others.has(message.author))?.author ?? "";
 		const rows = timelineRows(messages, [], {
 			kind: "conversation",
 			lastReadSeq: row.lastReadSeq,
 			viewer: person,
 		});
 		frame.keepPlace(() => {
-			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? []));
+			frame.showRows(
+				rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? []),
+			);
 			images.prune();
 		});
 		const mine = ({ text, items }: Said) => {
-			const pictures = items.flatMap((item) => ("picture" in item ? [item.picture] : []));
-			const others = items.flatMap((item) => ("file" in item ? [{ name: item.name, label: item.name }] : []));
-			return messageRow("user", text, false, options.copyText, pictureStrip(pictures), others);
+			const pictures = items.flatMap((item) =>
+				"picture" in item ? [item.picture] : [],
+			);
+			const others = items.flatMap((item) =>
+				"file" in item ? [{ name: item.name, label: item.name }] : [],
+			);
+			return messageRow(
+				"user",
+				text,
+				false,
+				options.copyText,
+				pictureStrip(pictures),
+				others,
+			);
 		};
 		if (!uploading) progress.textContent = t("chat.queue.sending");
 		outgoing.replaceChildren(
 			...posted.filter((one) => !arrived(one.answer)).map(mine),
 			...(sending && !arrived(sending.answer)
-				? [queuedLook(mine(sending), loader(12), progress, ...(uploading ? [stop] : []))]
+				? [
+						queuedLook(
+							mine(sending),
+							loader(12),
+							progress,
+							...(uploading ? [stop] : []),
+						),
+					]
 				: []),
 		);
 		paintStatus();
@@ -372,15 +469,25 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const parts: Node[] = [];
 		if (!pages) {
 			if (!stale) parts.push(loader(12));
-			const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
+			const said = stale
+				? t("talk.unreachable", { computer })
+				: t("chat.loading");
 			parts.push(element("span", undefined, said));
 		}
 		status.replaceChildren(...parts);
 		status.hidden = parts.length === 0;
-		const old = stale && readAtMs !== undefined ? staleText(computer, readAtMs, now()) : undefined;
+		const old =
+			stale && readAtMs !== undefined
+				? staleText(computer, readAtMs, now())
+				: undefined;
 		if (closed) {
-			const said = [t("talk.gone", { agent: agentName }), ...(old ? [old] : [])];
-			closed.replaceChildren(...said.map((line) => element("p", undefined, line)));
+			const said = [
+				t("talk.gone", { agent: agentName }),
+				...(old ? [old] : []),
+			];
+			closed.replaceChildren(
+				...said.map((line) => element("p", undefined, line)),
+			);
 		} else frame.showHint(old);
 	}
 
@@ -394,7 +501,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			return;
 		}
 		// The line under this one says already that the computer can't be reached.
-		const said = problem === UNREACHABLE && stale && pages ? "talk.refused.unsent" : problem;
+		const said =
+			problem === UNREACHABLE && stale && pages
+				? "talk.refused.unsent"
+				: problem;
 		// Sent again as it is now, it would go without them.
 		const line = lost.length > 0 ? FILES_LOST : said;
 		note.textContent = line ? t(line, { computer }) : "";
@@ -420,13 +530,21 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const taken = posted;
 		// An older loaded page can still show a wait after newer messages arrive.
 		// Follow that page, one bounded read at a time.
-		const waiting = deliveryWait && pages?.messages.find((message) => hasDeliveryWait([message]) || hasUnansweredReceipt([message]));
+		const waiting =
+			deliveryWait &&
+			pages?.messages.find(
+				(message) =>
+					hasDeliveryWait([message]) || hasUnansweredReceipt([message]),
+			);
 		const range = waiting ? { after: waiting.seq - 1 } : "latest";
 		const read = await ask(range);
 		if (disposed) return;
 		stale = read === undefined;
 		if (read) {
-			pages = range === "latest" ? withNewest(pages, read.page) : withPage(pages, range, read.page);
+			pages =
+				range === "latest"
+					? withNewest(pages, read.page)
+					: withPage(pages, range, read.page);
 			if (range === "latest") {
 				posted = posted.filter((one) => !taken.includes(one));
 				readAtMs = now();
@@ -439,7 +557,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		void markRead();
 	}
 
-	async function ask(range: TeamRange): Promise<{ page: TeamMessagePage; answer: unknown } | undefined> {
+	async function ask(
+		range: TeamRange,
+	): Promise<{ page: TeamMessagePage; answer: unknown } | undefined> {
 		try {
 			const outcome = await options.query({
 				read: "timeline",
@@ -447,7 +567,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				range,
 				limit: PAGE,
 			});
-			const said = readPersonal<unknown>(outcome, (document) => document.answer);
+			const said = readPersonal<unknown>(
+				outcome,
+				(document) => document.answer,
+			);
 			const page = readPage(said);
 			return page && { page, answer: said };
 		} catch {
@@ -470,21 +593,39 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** The newest message of the agent, as far as it was read. */
 	const newestSaid = () =>
-		(pages?.messages ?? []).reduce((seq, message) => (others.has(message.author) ? message.seq : seq), 0);
+		(pages?.messages ?? []).reduce(
+			(seq, message) => (others.has(message.author) ? message.seq : seq),
+			0,
+		);
 
 	/** What is on screen was read. One that fails is told with the next read. */
 	async function markRead(): Promise<void> {
 		const seq = newestSaid();
-		if (!visible || marking || stale || document.visibilityState === "hidden" || seq <= readThrough) return;
+		if (
+			!visible ||
+			marking ||
+			stale ||
+			document.visibilityState === "hidden" ||
+			seq <= readThrough
+		)
+			return;
 		marking = true;
-		if ((await told({ do: "mark_read", conversation: row.conversation, seq })) === "done") readThrough = seq;
+		if (
+			(await told({ do: "mark_read", conversation: row.conversation, seq })) ===
+			"done"
+		)
+			readThrough = seq;
 		marking = false;
 	}
 
 	/** What became of a command: done, or why not (no reason: not sent). */
-	async function told(command: PersonalCommand): Promise<"done" | { readonly refused: string | undefined }> {
+	async function told(
+		command: PersonalCommand,
+	): Promise<"done" | { readonly refused: string | undefined }> {
 		try {
-			const reply = readPersonal(await options.command(command), (document) => readHostReply(document.reply));
+			const reply = readPersonal(await options.command(command), (document) =>
+				readHostReply(document.reply),
+			);
 			return "refused" in reply ? { refused: reply.refused.reason } : "done";
 		} catch {
 			return { refused: undefined };
@@ -494,17 +635,30 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** What may go out in place of an answer whose confirmation was lost: what
 	 * the field holds, or what was added to that answer where it had arrived. If
 	 * neither is certain, why not, as a locale key. */
-	async function inPlaceOf(unconfirmed: Answer, said: Said): Promise<Said & { readonly why?: string }> {
+	async function inPlaceOf(
+		unconfirmed: Answer,
+		said: Said,
+	): Promise<Said & { readonly why?: string }> {
 		await refresh();
 		if (stale) return { ...said, why: UNREACHABLE };
 		answer = undefined;
 		if (!arrived(unconfirmed)) return said;
-		const items = said.items.filter(({ id }) => !unconfirmed.files?.includes(id));
+		const items = said.items.filter(
+			({ id }) => !unconfirmed.files?.includes(id),
+		);
 		const added = after(unconfirmed.text, said.text)?.trim();
 		// It had files, and only others are here: they may be the same, attached again.
-		const anew = unconfirmed.files !== undefined && items.length > 0 && items.length === said.items.length;
-		const something = added !== undefined && !anew && (added !== "" || items.length > 0);
-		return { text: added ?? said.text, items, ...(something ? {} : { why: "talk.refused.arrived" }) };
+		const anew =
+			unconfirmed.files !== undefined &&
+			items.length > 0 &&
+			items.length === said.items.length;
+		const something =
+			added !== undefined && !anew && (added !== "" || items.length > 0);
+		return {
+			text: added ?? said.text,
+			items,
+			...(something ? {} : { why: "talk.refused.arrived" }),
+		};
 	}
 
 	/** It goes back into the field, before what was typed and attached since. */
@@ -523,16 +677,24 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	 * locale key, or none where the person stopped it. */
 	async function bring(
 		items: readonly ComposerItem[],
-	): Promise<{ readonly attachments: readonly string[] } | { readonly problem: string | undefined }> {
+	): Promise<
+		| { readonly attachments: readonly string[] }
+		| { readonly problem: string | undefined }
+	> {
 		const own = new AbortController();
 		uploading = own;
 		const show = (share: number) => {
-			progress.textContent = t("talk.sending", { percent: Math.floor(share * 100) });
+			progress.textContent = t("talk.sending", {
+				percent: Math.floor(share * 100),
+			});
 		};
 		show(0);
 		paint();
 		try {
-			return await uploads.send(items, { signal: own.signal, onProgress: show });
+			return await uploads.send(items, {
+				signal: own.signal,
+				onProgress: show,
+			});
 		} catch {
 			return { problem: undefined };
 		}
@@ -541,7 +703,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	async function sendAnswer(): Promise<void> {
 		const said: Said = { text: input.value.trim(), items: picker.items };
 		const { length } = said.items;
-		if (sending || picker.preparing || (said.text === "" && length === 0)) return;
+		if (sending || picker.preparing || (said.text === "" && length === 0))
+			return;
 		if (length > MOST_FILES) {
 			problem = { added: "many" };
 			return paintComposer();
@@ -595,7 +758,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (outcome === "done" && field?.answer?.clientId === name) {
 				const { text, items = [] } = field;
 				const since = items.filter(({ id }) => !own.answer.files?.includes(id));
-				options.draft.write({ text: after(own.text, text) ?? text, ...(since.length > 0 ? { items: since } : {}) });
+				options.draft.write({
+					text: after(own.text, text) ?? text,
+					...(since.length > 0 ? { items: since } : {}),
+				});
 			}
 			return;
 		}
@@ -625,7 +791,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		loadingOlder = false;
 		if (disposed) return;
 		// A read that landed meanwhile may begin elsewhere: the two would leave a gap.
-		if (read && pages?.messages[0]?.seq === first) pages = withPage(pages, { before: first }, read.page);
+		if (read && pages?.messages[0]?.seq === first)
+			pages = withPage(pages, { before: first }, read.page);
 		paint();
 	});
 	send.addEventListener("click", () => {
@@ -670,6 +837,13 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 }
 
 /** Why these words may be old: their computer can't be reached, and since when. */
-export function staleText(computer: string, readAtMs: number, nowMs: number): string {
-	return t("talk.stale", { computer, time: momentLabelIn(currentLanguage(), readAtMs, nowMs) });
+export function staleText(
+	computer: string,
+	readAtMs: number,
+	nowMs: number,
+): string {
+	return t("talk.stale", {
+		computer,
+		time: momentLabelIn(currentLanguage(), readAtMs, nowMs),
+	});
 }
