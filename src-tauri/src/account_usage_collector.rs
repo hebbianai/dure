@@ -1385,7 +1385,6 @@ mod tests {
         assert_eq!(
             usage["separateLimits"],
             serde_json::json!([{
-                "id": "codex_spark",
                 "name": "GPT-5.3-Codex-Spark",
                 "fiveHour": {"usedPercent": 70.0, "resetsAtMs": (now + 3600) * 1000,
                     "capturedAtMs": (now - 60) * 1000},

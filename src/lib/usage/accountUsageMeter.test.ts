@@ -288,7 +288,7 @@ describe("account usage meters", () => {
 		expect(meter?.pct).toBe(5);
 		expect(meter?.separate).toEqual([
 			{
-				limitId: "spark",
+				limitId: "separate:0",
 				limitName: "Model spark",
 				pct: 12,
 				window: "5h",
@@ -330,7 +330,6 @@ describe("account usage meters", () => {
 				capturedAt: 100,
 				separateLimits: [
 					{
-						id: "codex_model",
 						name: "Model",
 						fiveHour: { usedPercent: 12, resetsAt: 300 },
 						weekly: null,
@@ -342,7 +341,7 @@ describe("account usage meters", () => {
 		expect(merged.usedPercent).toBeNull();
 		expect(merged.rateLimits).toEqual([
 			{
-				limitId: "codex_model",
+				limitId: "separate:0",
 				limitName: "Model",
 				usedPercent: 12,
 				usedPercentWeekly: null,

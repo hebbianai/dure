@@ -739,7 +739,6 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
                 five_hour: Some(window(100.0, Some(NOW_S + 60), captured)),
                 weekly: Some(window(20.0, Some(NOW_S + 600), captured)),
                 separate_limits: vec![SeparateLimitV1 {
-                    id: "codex_spark".into(),
                     name: Some("GPT-5.3-Codex-Spark".into()),
                     five_hour: Some(window(100.0, Some(NOW_S + 60), captured)),
                     weekly: None,
@@ -921,6 +920,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
             }],
             group_windows: Vec::new(),
             quota_groups: Vec::new(),
+            separate_limits: Vec::new(),
             reset_windows: vec![ResetUsageWindowV1 {
                 kind: ResetWindowKindV1::ModelWeekly,
                 name: Some("Opus".into()),

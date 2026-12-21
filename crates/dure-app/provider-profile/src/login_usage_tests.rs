@@ -179,8 +179,9 @@ fn codex_serves_each_limit_beside_its_general_one_by_its_identifier() {
                 {"limitId": "codex_other", "limitName": "<b>Other</b>",
                     "usedPercent": 50.0, "resetsAt": NOW_S - 1,
                     "usedPercentWeekly": 5.0, "weeklyResetsAt": NOW_S + 600},
-                // Every window reset since, or an identifier not fit to show.
+                // Every window reset since.
                 {"limitId": "codex_reset", "usedPercent": 50.0, "resetsAt": NOW_S - 1},
+                // An identifier, never shown, keeps no limit out.
                 {"limitId": "Codex-Model", "usedPercent": 50.0, "resetsAt": NOW_S + 60},
             ]},
         ]}))
@@ -205,16 +206,19 @@ fn codex_serves_each_limit_beside_its_general_one_by_its_identifier() {
         usage.separate_limits,
         [
             SeparateLimitV1 {
-                id: "codex_spark".into(),
                 name: Some("GPT-5.3-Codex-Spark".into()),
                 five_hour: window(100.0, NOW_S + 60),
                 weekly: window(30.0, NOW_S + 600),
             },
             SeparateLimitV1 {
-                id: "codex_other".into(),
                 name: None,
                 five_hour: None,
                 weekly: window(5.0, NOW_S + 600),
+            },
+            SeparateLimitV1 {
+                name: None,
+                five_hour: window(50.0, NOW_S + 60),
+                weekly: None,
             },
         ]
     );
@@ -223,10 +227,13 @@ fn codex_serves_each_limit_beside_its_general_one_by_its_identifier() {
     assert_eq!(usage.credits, None);
     assert_eq!(
         serde_json::to_value(&usage).unwrap()["separateLimits"][1],
-        serde_json::json!({"id": "codex_other", "name": null, "fiveHour": null,
+        serde_json::json!({"name": null, "fiveHour": null,
             "weekly": {"usedPercent": 5.0, "resetsAtMs": (NOW_S + 600) * 1000,
                 "capturedAtMs": captured * 1000}})
     );
+    // Other providers' logins, which have none, are served as before.
+    let none = serde_json::to_value(LoginUsageV1::default()).unwrap();
+    assert!(none.get("separateLimits").is_none());
 }
 
 #[test]

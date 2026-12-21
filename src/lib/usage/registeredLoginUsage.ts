@@ -27,10 +27,9 @@ interface LoginResetWindow {
 }
 
 /** One of a login's limits beside its general one, as Codex reports a
- * limit of its own for some models: by the provider's identifier, and its
- * name when the provider gives one fit to show. */
+ * limit of its own for some models, by its name when the provider gives one
+ * fit to show. */
 export interface LoginSeparateLimit {
-	id: string;
 	name: string | null;
 	fiveHour: LoginUsageWindow | null;
 	weekly: LoginUsageWindow | null;
@@ -111,10 +110,9 @@ function separateLimits(value: unknown): LoginSeparateLimit[] {
 		const limit = asRecord(entry);
 		const fiveHour = usageWindow(limit?.fiveHour);
 		const weekly = usageWindow(limit?.weekly);
-		if (typeof limit?.id !== "string" || !limit.id || !(fiveHour || weekly))
-			return [];
+		if (!limit || !(fiveHour || weekly)) return [];
 		const name = typeof limit.name === "string" && limit.name ? limit.name : null;
-		return [{ id: limit.id, name, fiveHour, weekly }];
+		return [{ name, fiveHour, weekly }];
 	});
 }
 

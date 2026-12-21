@@ -77,14 +77,14 @@ pub struct GroupUsageWindowV1 {
 }
 
 /// One of a login's limits beside its general one, as Codex reports a
-/// limit of its own for some models, by the provider's identifier for it and
-/// its name when the provider gives one fit to show, with its 5-hour and
-/// weekly windows that had not reset. Codex names a limit, not the models it
-/// covers, so recovery never matches one to a model.
+/// limit of its own for some models, by its name when the provider gives
+/// one fit to show, with its 5-hour and weekly windows that had not reset.
+/// Codex names a limit, not the models it covers, so recovery never matches
+/// one to a model. Its identifier is never shown, so none is served and none
+/// keeps a limit out.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeparateLimitV1 {
-    pub id: String,
     pub name: Option<String>,
     pub five_hour: Option<UsageWindowV1>,
     pub weekly: Option<UsageWindowV1>,
@@ -167,6 +167,8 @@ pub struct LoginUsageV1 {
     /// all of them, as the app does.
     #[serde(skip)]
     pub quota_groups: Vec<String>,
+    /// Left out when empty, as for every provider but Codex.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub separate_limits: Vec<SeparateLimitV1>,
     #[serde(serialize_with = "shown_reset_windows")]
     pub reset_windows: Vec<ResetUsageWindowV1>,
@@ -801,11 +803,10 @@ fn codex_check(
     let (five_hour, weekly) = general.map(windows).unwrap_or_default();
     let separate_limits = limits
         .iter()
+        .filter(|limit| limit_id(limit) != Some("codex"))
         .filter_map(|limit| {
-            let id = limit_id(limit).filter(|id| *id != "codex" && shown_identifier(id))?;
             let (five_hour, weekly) = windows(limit);
             (five_hour.is_some() || weekly.is_some()).then(|| SeparateLimitV1 {
-                id: id.to_owned(),
                 name: text(limit.get("limitName")).filter(|name| shown_model_name(name)),
                 five_hour,
                 weekly,

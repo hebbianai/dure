@@ -14,7 +14,6 @@ interface FixtureLoginUsage {
 	modelWeekly?: (FixtureWindow & { model: string })[];
 	otherWindows?: (FixtureWindow & { name: string })[];
 	separateLimits?: {
-		id: string;
 		name: string | null;
 		fiveHour: FixtureWindow | null;
 		weekly: FixtureWindow | null;
@@ -68,7 +67,6 @@ export function servedLogin(
 			})),
 			groupWindows: [],
 			separateLimits: separateLimits.map((limit) => ({
-				id: limit.id,
 				name: limit.name,
 				fiveHour: limit.fiveHour && window(limit.fiveHour),
 				weekly: limit.weekly && window(limit.weekly),
@@ -111,7 +109,6 @@ export function codexLogin(snapshot: CodexUsageSnapshot): AccountLoginUsage {
 		separateLimits: limits
 			.filter((limit) => limit.limitId !== "codex")
 			.map((limit) => ({
-				id: limit.limitId,
 				name: limit.limitName,
 				fiveHour: window(limit.usedPercent, limit.resetsAt),
 				weekly: window(limit.usedPercentWeekly, limit.weeklyResetsAt),

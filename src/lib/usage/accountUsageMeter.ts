@@ -226,13 +226,14 @@ export function withCodexCheck(
 ): ProviderUsage {
 	if (!login) return usage;
 	const general = loginGeneralLimits(login, nowSec);
-	const rateLimits = login.separateLimits.flatMap((limit) => {
+	// A limit is known by its place: its identifier is not served.
+	const rateLimits = login.separateLimits.flatMap((limit, index) => {
 		const fiveHour = current(limit.fiveHour, nowSec);
 		const weekly = current(limit.weekly, nowSec);
 		if (!fiveHour && !weekly) return [];
 		return [
 			{
-				limitId: limit.id,
+				limitId: `separate:${index}`,
 				limitName: limit.name,
 				usedPercent: fiveHour?.usedPercent ?? null,
 				usedPercentWeekly: weekly?.usedPercent ?? null,
