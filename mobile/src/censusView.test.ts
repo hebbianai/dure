@@ -848,21 +848,23 @@ describe("an approval in its row", () => {
 });
 
 describe("an agent that exited unexpectedly", () => {
-  it("leads to its session's details instead of attaching", () => {
+  it("stands in Search alone, waiting on no one, and leads to its session's details instead of attaching", () => {
     const info = vi.fn();
     const open = vi.fn();
+    const gone = agent("gone", "exited", 3, {
+      ready: false,
+      terminal_epoch: "epoch-gone",
+      failure: { code: "provider_exited", terminal_epoch: "epoch-gone", occurred_unix_ms: String(NOW) },
+    });
+    // Its session ended: the list leaves it out, as the desktop's does.
+    expect(rowOf(renderHomeScreen(model(onLaptop([gone])), noActions), "gone")).toBeUndefined();
     const screen = renderHomeScreen(
-      model(onLaptop([
-        agent("gone", "exited", 3, {
-          ready: false,
-          terminal_epoch: "epoch-gone",
-          failure: { code: "provider_exited", terminal_epoch: "epoch-gone", occurred_unix_ms: String(NOW) },
-        }),
-      ])),
+      model({ ...onLaptop([gone]), search: { query: "" } }),
       { ...noActions, info, open },
     );
     const row = rowOf(screen, "gone")!;
-    expect(row.classList.contains("work-row--waits")).toBe(true);
+    expect(row.classList.contains("work-row--waits")).toBe(false);
+    expect(row.querySelector(".work-row__unread")).toBeNull();
     expect(row.querySelector(".work-row__words")?.textContent).toBe(t("home.needsYou.unexpectedExit"));
     row.querySelector<HTMLButtonElement>(".work-row__open")?.click();
     expect(info).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "gone" }));

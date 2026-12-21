@@ -7,9 +7,11 @@
  * Its rows are the agents home lists (`homeRows`) and the conversations their
  * computers keep (`personalInbox.ts`, #2824). An agent only a person can move
  * forward carries its Needs you card (`needsYou`), whose approval the row
- * answers in place. Agents the desktop's list leaves out, such as a lead's
- * workers and ended ones, are found by Search. This file decides and draws
- * nothing on screen.
+ * answers in place. Only a card that asks the person something waits
+ * (`cardWaits`): an error or an exit only says what happened. Agents the
+ * desktop's list leaves out, ended ones that said nothing, are found by
+ * Search, and none of them waits. This file decides and draws nothing on
+ * screen.
  */
 
 import {
@@ -32,6 +34,7 @@ import type { CensusModel } from "./censusView";
 import { type KeyAskCard, keyAskCards } from "./homeKeyAsk";
 import { homeNodeOf, managerNodeOf } from "./homeRelations";
 import {
+	cardWaits,
 	type HomeRow,
 	homeRowDisplayState,
 	homeRows,
@@ -48,7 +51,8 @@ export interface WorkItem {
 	readonly view?: HomeRow;
 	/** Its conversation with the person, when the agent said something. */
 	readonly talk?: RecentListRow;
-	/** Why only the person can move its agent forward, when that is so. */
+	/** What its agent asks the person, or why it stopped, when its computer
+	 * says. */
 	readonly card?: NeedsYouCard;
 	/** Something waits for the person: words not read, a question with no
 	 * answer, or a wait only they can end. */
@@ -93,10 +97,12 @@ interface WorkAgent extends ListAgent {
 	readonly view: HomeRow;
 }
 
-/** An agent this phone can't reach, or hasn't yet, is not called ended. */
+/** An agent this phone can't reach, or hasn't yet, is not called ended. One
+ * whose computer lists it ended is, and so is one whose provider the Host
+ * recorded exiting on its own: that terminal has no agent left in it. */
 function sessionOf(view: HomeRow): ListAgent["session"] {
 	const state = homeRowDisplayState(view);
-	if (state === "exited") return "ended";
+	if (state === "exited" || view.need?.reason === "unexpected_exit") return "ended";
 	return !view.row.source.reachable || state === "unknown" ? "unreached" : "live";
 }
 
@@ -136,6 +142,7 @@ function workList(
 	const agents = listed.map(({ view, id }): WorkAgent => {
 		const manager = managerNodeOf(view);
 		const lead = manager === undefined ? undefined : idOfNode.get(manager);
+		const card = cardOf.get(view.row.key);
 		if (view.projectName) projectOfAgent.set(id, view.projectName);
 		return {
 			id,
@@ -146,7 +153,7 @@ function workList(
 			managed: (view.agent?.path?.length ?? 0) > 0,
 			...(lead === undefined || lead === id ? {} : { lead: agentKey("", lead) }),
 			leads: view.agent?.managed !== undefined,
-			needsPerson: cardOf.has(view.row.key),
+			needsPerson: card !== undefined && cardWaits(card),
 			session: sessionOf(view),
 			...(view.activityAt === undefined ? {} : { activityAt: view.activityAt }),
 			view,
@@ -205,10 +212,7 @@ function workList(
 	}
 	const others = rows
 		.filter((view) => !shown.has(view.row.key))
-		.map((view) => {
-			const card = cardOf.get(view.row.key);
-			return item(rowKey(view), view, undefined, card, card !== undefined, undefined);
-		})
+		.map((view) => item(rowKey(view), view, undefined, cardOf.get(view.row.key), false, undefined))
 		.sort((a, b) => (b.atMs ?? 0) - (a.atMs ?? 0));
 	return { top, groups, others, waiting: [...itemOf.values()].filter((each) => each.waits).length };
 }
