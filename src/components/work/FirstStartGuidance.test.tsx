@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
 		rows: [],
 	} as FirstStartFacts,
 	selected: undefined as { direct: { key: string } } | undefined,
+	every: [] as { key: string; direct: { key: string } }[],
 	newRequested: vi.fn(),
 	openConversation: vi.fn(async () => {}),
 	settings: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock("@/components/work/useFirstStartFacts", () => ({
 vi.mock("@/components/work/useWorkConversations", () => ({
 	useWorkConversations: () => ({
 		selected: state.selected,
+		every: state.every,
 		waiting: false,
 		direct: {},
 	}),
@@ -57,6 +59,7 @@ vi.mock("@/lib/work/workPreview", () => ({ useWorkPreview: () => true }));
 import { FirstStartGuidance } from "./FirstStartGuidance";
 import { t } from "@/lib/i18n";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useStore } from "@/store";
 
@@ -105,6 +108,12 @@ beforeEach(() => {
 	state.hydrated = true;
 	state.facts = { read: true, hasAgents: false, started: false, rows: [] };
 	state.selected = undefined;
+	state.every = [];
+	useWorkConversationStore.setState({
+		columns: [],
+		selected: null,
+		compose: null,
+	});
 	state.newRequested.mockClear();
 	state.openConversation.mockClear();
 	state.settings.mockClear();
@@ -301,6 +310,37 @@ describe("one nonblocking first-start card", () => {
 			{ organization: "exact-org", conversation: "exact-conversation" },
 			{ focusComposer: true },
 		);
+	});
+	it("defers Reply without consuming it while its conversation is open beside another", async () => {
+		state.facts = {
+			read: true,
+			started: true,
+			hasAgents: true,
+			rows: [{ row, facts: { answered: true, replied: false } }],
+		};
+		state.selected = { direct: { key: "another-conversation" } };
+		state.every = [{ key: "backend\nagent-id", direct: { key: row.key } }];
+		useWorkConversationStore.setState({
+			columns: ["backend\nagent-id", "another-agent"],
+		});
+		useWindowSidebarStore.getState().setTab("work");
+		render(<Fixture />);
+		expect(
+			screen.queryByRole("button", {
+				name: t("onboarding.firstSteps.reply.action"),
+			}),
+		).toBeNull();
+		expect(useStore.getState().uiPrefs.firstStartHintsSeen).not.toContain(
+			"reply",
+		);
+		act(() =>
+			useWorkConversationStore.setState({ columns: ["another-agent"] }),
+		);
+		expect(
+			await screen.findByRole("button", {
+				name: t("onboarding.firstSteps.reply.action"),
+			}),
+		).not.toBeNull();
 	});
 	it("keeps the Phone card visible after recording its exposure, then opens the existing settings page", async () => {
 		state.facts = {

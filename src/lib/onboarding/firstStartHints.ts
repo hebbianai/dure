@@ -77,7 +77,7 @@ export type FirstStartOffer =
 export function firstStartOffer(
 	facts: FirstStartFacts,
 	seen: readonly FirstStartHint[],
-	view: { newOpen: boolean; conversation?: string },
+	view: { newOpen: boolean; conversations?: readonly string[] },
 ): FirstStartOffer | undefined {
 	const completed = completedFirstStartHints(facts);
 	if (completed.includes("reply"))
@@ -96,7 +96,7 @@ export function firstStartOffer(
 				words?.answered &&
 				words.replied === false &&
 				row.unread > 0 &&
-				row.key !== view.conversation &&
+				!view.conversations?.includes(row.key) &&
 				row.with.some(
 					(party) =>
 						party.kind === "agent" && party.principal === row.newest.author,

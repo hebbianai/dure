@@ -53,7 +53,7 @@ const empty: FirstStartFacts = {
 };
 const outside = {
 	newOpen: false,
-	conversation: "another-backend\nanother-conversation",
+	conversations: ["another-backend\nanother-conversation"],
 };
 const answered: FirstStartFacts = {
 	...empty,
@@ -113,7 +113,10 @@ describe("the next action from authoritative facts", () => {
 			row,
 		});
 		expect(
-			firstStartOffer(answered, [], { newOpen: false, conversation: row.key }),
+			firstStartOffer(answered, [], {
+				newOpen: false,
+				conversations: [row.key],
+			}),
 		).toBeUndefined();
 		expect(
 			firstStartOffer(

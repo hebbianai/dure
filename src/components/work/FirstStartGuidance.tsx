@@ -25,6 +25,7 @@ import { windowSidebarScope } from "@/lib/sidebar/windowSidebarState";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkPreview } from "@/lib/work/workPreview";
 import {
@@ -95,6 +96,7 @@ function FirstStartSession({
 	const newOpen = useWorkNewStore((state) => state.open);
 	const tab = useWindowSidebarStore((state) => state.tab);
 	const list = useWorkConversations();
+	const columns = useWorkConversationStore((state) => state.columns);
 	const visible = useDocumentVisible();
 	const [focused, setFocused] = useState(() => document.hasFocus());
 	const [fits, setFits] = useState(false);
@@ -127,8 +129,15 @@ function FirstStartSession({
 	}, [container]);
 	const view = {
 		newOpen: tab === "work" && (newOpen || (!list.selected && !list.waiting)),
-		conversation:
-			tab === "work" && !newOpen ? list.selected?.direct?.key : undefined,
+		conversations:
+			tab === "work" && !newOpen
+				? [
+						...(list.selected?.direct ? [list.selected.direct.key] : []),
+						...list.every.flatMap((row) =>
+							row.direct && columns.includes(row.key) ? [row.direct.key] : [],
+						),
+					]
+				: [],
 	};
 	const completed = completedFirstStartHints(facts);
 	useEffect(() => {
