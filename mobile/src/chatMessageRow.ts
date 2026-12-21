@@ -9,11 +9,21 @@ import { messageLang, t } from "./i18n";
 import { openExternal } from "./openExternal";
 
 /** A link in a message: a button that hands its address to the system
- * browser, never an anchor the app's own view could follow. */
+ * browser, never an anchor the app's own view could follow. If the browser
+ * can't take it, the line after it says why, until the next tap. */
 function link(text: string, url: string): HTMLElement {
   const button = element("button", "chat__link", text);
   button.type = "button";
-  button.addEventListener("click", () => void openExternal(url));
+  let failed: HTMLElement | undefined;
+  button.addEventListener("click", async () => {
+    failed?.remove();
+    failed = undefined;
+    const failure = await openExternal(url);
+    if (!failure) return;
+    failed = element("span", "chat__link-failed", t("링크를 열지 못했습니다: {message}", { message: failure }));
+    failed.setAttribute("role", "status");
+    button.after(failed);
+  });
   return button;
 }
 

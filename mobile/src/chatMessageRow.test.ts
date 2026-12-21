@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { messageRow } from "./chatMessageRow";
+import { t } from "./i18n";
 import { openExternal } from "./openExternal";
 import {
 	DEFAULT_SETTINGS_PREFERENCES,
@@ -77,5 +78,18 @@ describe("an agent's message", () => {
 		expect(link.textContent).toBe("the policy");
 		link.click();
 		expect(openExternal).toHaveBeenCalledWith("https://example.com/policy");
+	});
+
+	it("says why a link did not open, beside it, until the next tap", async () => {
+		const drawn = row("agent", "See [the policy](https://example.com/policy).");
+		const link = drawn.querySelector(".chat__link") as HTMLButtonElement;
+		vi.mocked(openExternal).mockResolvedValueOnce("Not allowed to open url");
+		link.click();
+		await vi.waitFor(() => expect(drawn.querySelector('[role="status"]')).not.toBeNull());
+		expect(drawn.querySelector('[role="status"]')?.textContent).toBe(
+			t("링크를 열지 못했습니다: {message}", { message: "Not allowed to open url" }),
+		);
+		link.click();
+		await vi.waitFor(() => expect(drawn.querySelector('[role="status"]')).toBeNull());
 	});
 });

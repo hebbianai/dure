@@ -331,6 +331,12 @@
   text-underline-offset: 2px;
 }
 
+.chat__link-failed {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: calc(13 * var(--type));
+}
+
 .chat__inline-code {
   padding: 1px 4px;
   border-radius: 4px;
