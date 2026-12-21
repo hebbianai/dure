@@ -16,22 +16,6 @@ import {
 } from "@/lib/sessions/launch/spawnSagaRequest";
 import type { Project } from "@/types";
 
-export function artifactDispositionFromReceipt(
-	receipt: SpawnReceipt,
-	stepName: string,
-	kind: string,
-): "created" | "reused" | undefined {
-	const entry = receipt.steps.find((step) => step.step === stepName);
-	const found = entry?.artifacts?.find((candidate) => candidate.kind === kind);
-	return found?.disposition === "created" || found?.disposition === "reused"
-		? found.disposition
-		: found?.created_by_request === true
-			? "created"
-			: found?.created_by_request === false
-				? "reused"
-				: undefined;
-}
-
 export function worktreeArtifactFromReceipt(
 	receipt: SpawnReceipt,
 ): ProvisionedAgentWorktree | undefined {

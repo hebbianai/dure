@@ -1,5 +1,5 @@
 import { CircleSlash } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -21,6 +21,9 @@ import { showToast } from "@/lib/toast";
 
 /** How long the message the person went to stays marked. */
 export const JUMP_MARK_MS = 1800;
+/** How long a page of earlier messages may take before the timeline says it
+ * is being read. */
+export const EARLIER_QUIET_MS = 300;
 
 /** A line across the timeline with its words at the start: a day, how many
  * replies follow a thread's root, or where the reader's unread messages
@@ -144,6 +147,25 @@ export function TeamTimeline({
 		};
 		// `pagesRead`: the page that came is followed by the one before it.
 	}, [wanted, place, pagesRead, actions, conversation]);
+	// Earlier messages are read as the person scrolls up to the first row
+	// held: a page for each row they reach as the first, so a page that
+	// leaves them there is followed by the one before it, and one that
+	// could not be read is asked for again only when they come back.
+	// A page that takes longer than a moment says so at the top until it
+	// lands; one that comes at once shows nothing.
+	const [startShown, setStartShown] = useState<string>();
+	const [readingEarlier, setReadingEarlier] = useState(false);
+	useEffect(() => {
+		if (startShown === undefined || !earlier) return;
+		const slow = setTimeout(() => setReadingEarlier(true), EARLIER_QUIET_MS);
+		void actions.showEarlier(conversation).then((outcome) => {
+			clearTimeout(slow);
+			setReadingEarlier(false);
+			if (!outcome.taken) showToast(t(noticeKey(outcome.notice.reason)));
+		});
+		// Away from the start before then: nothing is said of it.
+		return () => clearTimeout(slow);
+	}, [startShown, earlier, actions, conversation]);
 	// Its own effect: taking the request above ends that one, and would end
 	// this timer with it.
 	useEffect(() => {
@@ -232,13 +254,20 @@ export function TeamTimeline({
 			};
 		});
 	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked]);
+	// The lines before the first message stand above the list, not in it.
+	// The list keeps the row at its top where it is when rows come before
+	// it, and a day's line stays first when earlier messages of that day
+	// are read: it would hold the top, and every message would move down.
+	const lead = rows.findIndex((row) => row.kind !== "day" && row.kind !== "missing");
+	const head = lead < 0 ? rows.length : lead;
 	const shown = useMemo(() => {
-		if (!extra) return items;
+		const listed = items.slice(head);
+		if (!extra) return listed;
 		const row = { key: extra.key, content: extra.content };
-		if (extra.beforeSeq === undefined) return [...items, row];
-		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq);
-		return at < 0 ? items : [...items.slice(0, at), row, ...items.slice(at)];
-	}, [items, rows, extra]);
+		if (extra.beforeSeq === undefined) return [...listed, row];
+		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq) - head;
+		return at < 0 ? listed : [...listed.slice(0, at), row, ...listed.slice(at)];
+	}, [items, rows, extra, head]);
 	const pictures = useMemo(
 		() =>
 			teamPictures(
@@ -252,9 +281,28 @@ export function TeamTimeline({
 		<MessagePictures pictures={pictures}>
 			<AgentChatVirtualTimeline
 				items={shown}
+				header={
+					(readingEarlier || head > 0) && (
+						<>
+							{readingEarlier && (
+								<p
+									role="status"
+									data-slot="team-earlier-reading"
+									className="m-0 py-1 text-center text-meta text-muted-foreground"
+								>
+									{t("common.loading")}
+								</p>
+							)}
+							{items.slice(0, head).map((item) => (
+								<Fragment key={item.key}>{item.content}</Fragment>
+							))}
+						</>
+					)
+				}
 				layout="start"
 				rowsAtEnd={rowsAtEnd}
 				onAtEndChange={onLatestShown}
+				onStartShown={setStartShown}
 				showRow={showRow}
 			/>
 		</MessagePictures>

@@ -8,6 +8,7 @@ export function resolveQuickDispatchProject(input: {
 	focusCtx: FocusContext | null;
 	agents: readonly Agent[];
 	projects: readonly Project[];
+	allowFallback?: boolean;
 }): Project | null {
 	const { focusCtx, agents, projects } = input;
 	if (focusCtx?.agentId) {
@@ -31,7 +32,7 @@ export function resolveQuickDispatchProject(input: {
 			.sort((a, b) => b.path.length - a.path.length);
 		if (byCwd[0]) return byCwd[0];
 	}
-	if (focusCtx?.source === "ssh") return null;
+	if (focusCtx?.source === "ssh" || input.allowFallback === false) return null;
 	return (
 		projects.find((candidate) => candidate.kind === "local") ??
 		projects[0] ??

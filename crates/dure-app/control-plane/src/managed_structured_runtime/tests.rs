@@ -862,9 +862,12 @@ async fn a_backend_that_goes_lets_go_of_its_provider_without_stopping_it() {
 }
 
 /// A connection that breaks while the backend runs on is handled as
-/// before: the provider is stopped and its runtime released.
+/// before: the provider is stopped and its runtime released. The backend's
+/// log names the lost connection and what the stop found, so a provider
+/// stopped in its turn shows (#3099); this fixture's stop fails.
 #[tokio::test]
 async fn a_connection_that_breaks_while_the_backend_runs_stops_its_provider() {
+    let _ = crate::backend_log::take_recorded();
     let fixture = detach_fixture(&[Peer::Breaks]).await;
     let (slot, bridge, _) = &fixture.runtimes[0];
 
@@ -874,6 +877,25 @@ async fn a_connection_that_breaks_while_the_backend_runs_stops_its_provider() {
         fs::read_to_string(fixture.executable.with_extension("calls"))
             .is_ok_and(|calls| !calls.is_empty()),
         "a broken connection's provider is stopped"
+    );
+    let binding = fixture
+        .manager
+        .store
+        .agent_interaction_for_agent(&AgentIdV1::new("agent-codex-scale-0").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let lost = crate::backend_log::event::chat_connection_lost(
+        None,
+        crate::backend_log::event::RuntimeRef::of(&binding.runtime.runtime_generation),
+        Some(crate::backend_log::event::ChatProvider::Codex),
+        crate::backend_log::event::LostProvider::StopFailed,
+    );
+    let recorded = crate::backend_log::take_recorded();
+    assert_eq!(
+        recorded.iter().filter(|line| line.repeats(&lost)).count(),
+        1,
+        "{recorded:?}"
     );
 }
 
