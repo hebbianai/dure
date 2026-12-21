@@ -1345,6 +1345,70 @@ async fn queued_input_holds_the_next_and_withdrawn_consent_takes_it_back() {
     }
 }
 
+#[tokio::test]
+async fn refused_steers_count_once_until_withdrawn() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let (mut chat, provider) = chat_coordinator(&state).await;
+    provider.refuse_steers("steer_unsupported");
+    let agent = chat.binding.agent_id.clone();
+    busy_with_a_question(&state, &mut chat, "question-1").await;
+    let budgets = budgets();
+    let held: Vec<Held> = (1..=3).map(|n| entry(n, to(&agent), "hi")).collect();
+    let (interactions, (prefix, suffix)) =
+        crate::client_link::waiting_patterns(&consent.profile_id, &agent, Kind::Message);
+    for (n, held) in held[..2].iter().enumerate() {
+        for _ in 0..2 {
+            assert_eq!(decided(&state, &consent, held, &budgets).await, DELIVERED);
+        }
+        let fallback = format!("{}-queued", input_id(&consent, held, &agent));
+        assert_eq!(
+            queued_state(&state, &chat, &fallback).await,
+            Some(AgentQueuedTurnStateV1::Queued)
+        );
+        assert_eq!(
+            state
+                .store
+                .client_link_waiting(&interactions, (&prefix, &suffix), 0)
+                .await
+                .unwrap(),
+            (0, u32::try_from(n + 1).unwrap()),
+            "each refused input counts once, including when its entry is retried"
+        );
+    }
+    assert!(matches!(
+        decided(&state, &consent, &held[2], &budgets).await,
+        Decision::Wait {
+            recipient: Some(_),
+            ..
+        }
+    ));
+    link_request(
+        &state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": "remote-a" }),
+    )
+    .await
+    .unwrap();
+    for held in &held[..2] {
+        let fallback = format!("{}-queued", input_id(&consent, held, &agent));
+        assert_eq!(
+            queued_state(&state, &chat, &fallback).await,
+            Some(AgentQueuedTurnStateV1::Canceled)
+        );
+    }
+    assert_eq!(
+        state
+            .store
+            .client_link_waiting(&interactions, (&prefix, &suffix), 0)
+            .await
+            .unwrap(),
+        (0, 0),
+        "withdrawing the queued fallbacks releases the recipient's budget"
+    );
+    assert!(provider.inputs().is_empty());
+    assert!(provider.steered().is_empty());
+}
+
 /// The link waits for no operation on a recipient (#2512). An entry for an
 /// agent that is being removed waits in that agent's lane, since the stop can
 /// still be refused. One for its name goes to a namesake that launches or runs

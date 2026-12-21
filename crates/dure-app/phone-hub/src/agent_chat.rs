@@ -917,7 +917,7 @@ fn project(
                 user_input: failure.user_input.clone(),
             })
     });
-    // A refused remote steer stays in the journal. Its queued fallback is
+    // A refused notice stays in the journal. Its queued fallback is
     // the one visible input, including after that fallback was dispatched.
     let requeued: BTreeSet<String> = page
         .rows
@@ -938,7 +938,7 @@ fn project(
     let mut tools: HashMap<String, usize> = HashMap::new();
     for row in page.rows {
         if matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
-            if notice.kind == dure_app::AgentNoticeKindV1::RemoteMessage)
+            if matches!(notice.kind, AgentNoticeKindV1::RemoteMessage | AgentNoticeKindV1::ChildResults | AgentNoticeKindV1::AccountMove))
             && row
                 .item
                 .client_message_id
