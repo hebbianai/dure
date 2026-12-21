@@ -218,7 +218,7 @@ describe("files an agent links in Chat", () => {
 		const view = render(transcript(agent, sent));
 		fireEvent.click(screen.getByRole("button", { name: "standup 50%#2 10:30" }));
 		await waitFor(() =>
-			expect(presentLocalFile).toHaveBeenCalledExactlyOnceWith(kept, "session-1", undefined),
+			expect(presentLocalFile).toHaveBeenCalledExactlyOnceWith(kept, "session-1", { reveal: undefined }),
 		);
 		view.rerender(transcript(agent, sent, "space-1"));
 		fireEvent.click(screen.getByRole("button", { name: "standup 50%#2 10:30" }));
