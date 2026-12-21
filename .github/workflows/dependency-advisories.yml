@@ -15,7 +15,7 @@ permissions:
 jobs:
   audit:
     name: Audit the shipped lockfiles
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,14 +43,6 @@ jobs:
         # - RUSTSEC-2026-0194, RUSTSEC-2026-0195: quick-xml under plist, which
         #   tauri uses for the app's own bundled property lists; no plist
         #   release on quick-xml 0.41 exists yet.
-        # - RUSTSEC-2026-0459: SQLite before 3.54 bundled by libsqlite3-sys
-        #   0.37 (SQLite 3.51) under sqlx 0.9.0 can return stale memory for a
-        #   database opened with a crafted -wal file. Dure opens only the
-        #   user's own local databases (its own, and a provider CLI's state
-        #   read-only), never files a less trusted party wrote. sqlx 0.9.0
-        #   admits libsqlite3-sys below 0.38 only; the fix is the next sqlx
-        #   release, which admits the patched 0.39 (SQLite 3.54), tracked in
-        #   issue 442.
         # Each failed audit is recorded for the last step.
         #
         # Every audit fetches the advisory database from GitHub. A failed fetch
@@ -81,9 +73,8 @@ jobs:
             echo "::endgroup::"
           }
           audit src-tauri/Cargo.lock \
-            --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195 \
-            --ignore RUSTSEC-2026-0459
-          audit crates/dure-app/Cargo.lock --ignore RUSTSEC-2026-0459
+            --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195
+          audit crates/dure-app/Cargo.lock
           audit hmux/Cargo.lock
           audit mobile/src-tauri/Cargo.lock
           exit "$status"

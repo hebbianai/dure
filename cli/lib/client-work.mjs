@@ -78,6 +78,7 @@ export function confirmedWorkRows(work, command) {
 function placeHeading({ kind, name }) {
   switch (kind) {
     case "waiting": return "Waiting for you";
+    case "pinned": return "Pinned";
     case "section": case "project": return name;
     case "other": return "Other";
     case "not_shown": return "Not in the list";
@@ -95,7 +96,8 @@ function sectionShown({ place, section }) {
 
 /** The rows as the app orders them, each led by its agent's name. Where the
  * app says each row's place (it groups its Work list), a heading stands over
- * each group's rows, as in the app. */
+ * each group's rows, as in the app, and a row repeats nothing its heading
+ * says. */
 export function formatWorkRows({ rows }) {
   const show = shortIds(rows.flatMap(({ agentId, conversationId }) => [agentId, conversationId].filter(Boolean)));
   const lines = [];
@@ -111,7 +113,8 @@ export function formatWorkRows({ rows }) {
     const line = [
       row.name, row.profile, row.agentId && `agent ${show(row.agentId)}`,
       row.conversationId && `conversation ${show(row.conversationId)}`,
-      sectionShown(row), row.pinned && "pinned", row.unread ? "unread" : "read", row.hidden && "hidden",
+      sectionShown(row), row.pinned && row.place?.kind !== "pinned" && "pinned",
+      row.unread ? "unread" : "read", row.hidden && "hidden",
     ].filter(Boolean).join(" · ");
     lines.push(heading ? `  ${line}` : line);
   }

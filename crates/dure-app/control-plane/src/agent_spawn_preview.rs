@@ -125,6 +125,17 @@ pub(crate) async fn preview_agent_spawn_at(
             &incoming.provider_id,
             environment_id.as_deref(),
         )?;
+        if incoming.provider_id.as_str() == "antigravity"
+            && !matches!(
+                &incoming.execution_profile,
+                AgentExecutionProfileV1::CredentialReference {
+                    credential_generation: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err("cloud_remote_login".into());
+        }
     }
     let catalog = projects_catalog_before_effects(state).await?;
     let project = resolved
@@ -225,7 +236,7 @@ pub(crate) async fn preview_agent_spawn_at(
         send_delivery: incoming.send_delivery,
         agent_name_supplied: incoming.agent_name_supplied,
     };
-    state
+    let credential = state
         .credential_profiles
         .resolve(&request.provider_id, &request.execution_profile)
         .await
@@ -238,6 +249,14 @@ pub(crate) async fn preview_agent_spawn_at(
             .cloud_preflight()
             .await
             .map_err(|e| e.code)?;
+        if request.provider_id.as_str() == "claude" {
+            crate::claude_structured_runtime::cloud::checkout(
+                project.root(),
+                credential.as_ref().map(|profile| profile.directory()),
+            )
+            .await
+            .map_err(|error| error.code)?;
+        }
     }
     if !cloud
         && !state

@@ -25,6 +25,7 @@ import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow, RecentSource } from "@/lib/team/recentConversations";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
 import type { NeedsYouCard } from "./homeProjection";
+import { loadWorkFolds, saveWorkFold } from "./workFolds";
 import { namesOnSeveralComputers, projectWork, type WorkSearch, workItems } from "./workList";
 import {
   type CurrentConversation,
@@ -96,8 +97,10 @@ export interface CensusActions extends PhoneUpdateActions {
   readonly openTerminal?: (source: UnifiedSource) => void;
   readonly pair: () => void;
   readonly settings: () => void;
-  /** The add sheet the foot's + opens. */
-  readonly add?: () => void;
+  /** The computers sheet the foot's computers entry opens. */
+  readonly computers?: () => void;
+  /** New, which the foot's + opens. */
+  readonly startNew?: () => void;
   /**
    * Ask every computer again.
    *
@@ -187,6 +190,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     ...(model.opening ? { opening: model.opening } : {}),
     ...(model.current ? { current: model.current } : {}),
     shared: namesOnSeveralComputers(list),
+    folded: loadWorkFolds(),
   };
   const body = element("div", "home__body");
   // Search draws its results in place as the words change: a redraw of the
@@ -223,8 +227,8 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   if (search) {
     drawResults(search.query);
     body.append(results);
-  } else body.append(...renderWorkList(rowsModel, actions));
-  const listed = list.pinned.length + list.rest.length + list.others.length;
+  } else body.append(...renderWorkList(rowsModel, { ...actions, fold: saveWorkFold }));
+  const listed = workItems(list).length;
   if (!search && listed === 0) {
     const unread = !model.census.length && model.hubs.every((hub) => hub.sessions.length === 0);
     // Sessions on a computer this version can't read may be running. With no
@@ -247,7 +251,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     screen.append(
       renderWorkFoot(
         { computers },
-        { settings: actions.settings, add: () => actions.add?.() },
+        { settings: actions.settings, computers: () => actions.computers?.(), startNew: () => actions.startNew?.() },
       ),
     );
   }

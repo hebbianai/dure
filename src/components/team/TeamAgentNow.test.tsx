@@ -10,6 +10,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { TeamAgent, TeamListedConversation, TeamPrincipal } from "@/lib/team/teamModel";
+import { compactDuration } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -47,8 +48,11 @@ const shows = (other: TeamPrincipal = { ...helper, agentId: "agent-helper" }, op
 const showWork = () => screen.queryByRole("button", { name: t("work.conversation.showWork") });
 const line = () => document.querySelector("[data-slot=team-agent-now]")?.textContent ?? null;
 
-function runtime(programStatus: HmuxAgentRuntimeState["programStatus"]): HmuxAgentRuntimeState {
+function runtime(programStatus: HmuxAgentRuntimeState["programStatus"], quiet: boolean): HmuxAgentRuntimeState {
 	return {
+		...(quiet
+			? { progress: { progress_unconfirmed: true } as NonNullable<HmuxAgentRuntimeState["progress"]> }
+			: {}),
 		terminalEpoch: "terminal-1",
 		revision: "3",
 		observedThroughOutputSeq: "9",
@@ -61,15 +65,16 @@ function runtime(programStatus: HmuxAgentRuntimeState["programStatus"]): HmuxAge
 }
 
 /** The helper runs on this app, shown as `display`, its program reporting
- * `programStatus` through a live stream. */
-function runsHere(display: AgentDisplayState, programStatus?: HmuxAgentRuntimeState["programStatus"]) {
+ * `programStatus` through a live stream; `quiet` once its Host has had no
+ * sign of activity for long. */
+function runsHere(display: AgentDisplayState, programStatus?: HmuxAgentRuntimeState["programStatus"], quiet = false) {
 	useAgentAttention.setState({ ...useAgentAttention.getInitialState(), displayStates: { "agent-helper": display } });
 	useStore.setState({
 		agents: [agentFixture({ id: "agent-helper", sessionId: "session-helper" })],
 		agentActivity: {},
-		// The session's last activity is no measure of the person's wait.
-		sessionActivity: { "session-helper": { text: "Review this", at: Date.now() - 5_000 } },
-		sessionAgentRuntimeState: programStatus ? { "session-helper": runtime(programStatus) } : {},
+		// When the Host showed its turn start: no measure of the person's wait.
+		sessionActivity: { "session-helper": { text: "Review this", at: Date.now() - 185_000 } },
+		sessionAgentRuntimeState: programStatus ? { "session-helper": runtime(programStatus, quiet) } : {},
 		sessionAgentRuntimeObservers: programStatus ? { "session-helper": { stream: "terminal-1" } } : {},
 	});
 }
@@ -85,19 +90,46 @@ afterEach(() => {
 });
 
 describe("TeamAgentNow", () => {
-	it("is the Chat's responding line while the agent works: its program's words, then how long the person's message waits", () => {
+	it("says the agent works, as its mark names it: how long the person's message waits, then its program's words", () => {
 		runsHere("working", { state: "working", message: "Reading files" });
 		shows();
 		expect(line()).toBe(
-			`${t("agents.chat.streaming")}${t("agents.row.programQuote", { message: "Reading files" })}1m 05s`,
+			`${t("common.working")}·${compactDuration([[1, "minute"]])}·${t("agents.row.programQuote", { message: "Reading files" })}`,
 		);
+		cleanup();
+		runsHere("connecting");
+		shows();
+		expect(line()).toBe(`${t("common.connecting")}·${compactDuration([[1, "minute"]])}`);
 	});
 
-	it("counts no time once the agent answered the person's last message", () => {
+	it("keeps counting once the agent wrote back and works on: since its Host showed the running turn start", () => {
+		said = [[viewer, 600], ["prn-helper", 65]];
+		runsHere("working", { state: "working" });
+		shows();
+		expect(line()).toBe(`${t("common.working")}·${compactDuration([[3, "minute"]])}`);
+	});
+
+	it("says no time in a turn's first minute", () => {
+		said = [["prn-helper", 600], [viewer, 40]];
+		runsHere("working", { state: "working" });
+		shows();
+		expect(line()).toBe(t("common.working"));
+	});
+
+	it("counts no time for a turn no Host dates, once the agent wrote back", () => {
 		said = [[viewer, 600], ["prn-helper", 65]];
 		runsHere("working");
 		shows();
-		expect(line()).toBe(t("agents.chat.streaming"));
+		expect(line()).toBe(t("common.working"));
+	});
+
+	it("says its Host has had no sign of activity for long, in the pane's own words, and stops moving", () => {
+		runsHere("working", { state: "working" }, true);
+		shows();
+		expect(line()).toBe(`${t("agents.progress.unconfirmed")}·${compactDuration([[1, "minute"]])}`);
+		expect(screen.getByText(t("agents.progress.unconfirmed")).getAttribute("title")).toBe(
+			t("agents.progress.unconfirmedDescription"),
+		);
 	});
 
 	it("names the wait as the agent's mark does, with the question its program asks", () => {
@@ -155,7 +187,7 @@ describe("TeamAgentNow", () => {
 
 	it("reads an agent this app doesn't run as its workspace says", () => {
 		shows({ ...helper, state: "working" });
-		expect(line()).toBe(`${t("agents.chat.streaming")}1m 05s`);
+		expect(line()).toBe(`${t("common.working")}·${compactDuration([[1, "minute"]])}`);
 		cleanup();
 		shows({ ...helper, state: "needs_owner" });
 		expect(line()).toBe(t("agents.status.approvalRequired"));

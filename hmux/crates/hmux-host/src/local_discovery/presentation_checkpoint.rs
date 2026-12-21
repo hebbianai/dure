@@ -455,7 +455,6 @@ impl PresentationCheckpoint {
         }
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub(crate) fn with_cold_history(
         mut self,
         cold_history: Option<TerminalColdHistoryCheckpoint>,

@@ -5338,6 +5338,39 @@ describe("페어링한 컴퓨터", () => {
     expect(again.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
   });
 
+  /** #3089: a conversation's back counts what waits on the list, and a swipe right opens the list. */
+  it("counts on its back what waits on the list, and a swipe right opens the list", async () => {
+    hubRows = [hubRow()];
+    const asking = { ...remoteSession(), session_id: "hub-asks", session_name: "질문", box_id: "this-laptop", box_label: "맥북" };
+    hubCatalogSessions = [
+      { ...remoteSession(), session_id: "hub-live", session_name: "배선", workspace_id: "agent-ide", provider_id: "claude-code",
+        launch_program: null, box_id: "this-laptop", box_label: "맥북", conversation: true },
+      { ...asking, presentation: { displayState: "error", kind: "agent", activityAt: Date.now() } },
+    ];
+    const root = await launch();
+    expect(root.querySelectorAll(".work-row--waits")).toHaveLength(1);
+    [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("배선"))?.click();
+    await settle();
+    await vi.waitFor(() => expect(root.querySelectorAll(".chat__row")).toHaveLength(2));
+
+    const back = pick(root, ".session__header .session__back");
+    expect(back.querySelector(".list-back__count")?.textContent).toBe("1");
+    expect(back.getAttribute("aria-label")).toBe(t("work.back.waiting", { n: 1 }));
+
+    const swipe = (type: string, x: number, at: number) => {
+      const event = new Event(type, { bubbles: true });
+      const point = [{ clientX: x, clientY: 300 }];
+      Object.defineProperties(event, { touches: { value: type === "touchend" ? [] : point }, changedTouches: { value: point }, timeStamp: { value: at } });
+      root.querySelector(".chat__row")?.dispatchEvent(event);
+    };
+    swipe("touchstart", 20, 0);
+    swipe("touchmove", 70, 150);
+    swipe("touchmove", 140, 300);
+    swipe("touchend", 140, 300);
+    await settle();
+    expect(root.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
+  });
+
   /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */
   it("opens an ended agent on its last conversation without attaching a terminal", async () => {
     hubRows = [hubRow()];
@@ -5997,50 +6030,78 @@ describe("페어링한 컴퓨터", () => {
 });
 
 /**
- * 추가 시트 — Figma 3096:86354.
- *
- * FAB 이 글자를 잃고 시트를 여는 버튼이 됐다. 그 시트가 여는 두 곳은 둘 다 이미
- * 있던 화면이다: 새 에이전트는 FAB 이 바로 열던 곳이고, SSH 호스트 추가는 설정
- * 안에 숨어 있던 폼이다. 새로 생긴 것은 능력이 아니라, 둘이 같은 자리에서
- * 제안된다는 사실이다.
+ * The Work list's foot (#3089): + opens New itself, and the computers entry
+ * opens the sheet where a computer is paired or an SSH host added. Each button
+ * does what its name says, and nothing else leads to the same place.
  */
-describe("추가 시트", () => {
+describe("the foot's + and computers entry", () => {
   beforeEach(() => {
     invocations.length = 0;
     censusReports = [];
   });
 
-  it("the foot's + has no words, only its name, and opens the sheet", async () => {
+  it("+ has no words, only its name, and opens New itself", async () => {
     hubRows = [hubRow()];
     const root = await launch();
 
-    const fab = pick(root, ".work-foot__add");
-    expect(fab.textContent).toBe("");
-    expect(fab.getAttribute("aria-label")).toBe(t("새로 만들기"));
-    expect(root.querySelector(".sheet--add")).toBeNull();
+    const plus = pick(root, ".work-foot__add");
+    expect(plus.textContent).toBe("");
+    expect(plus.getAttribute("aria-label")).toBe(t("새로 만들기"));
 
-    fab.click();
+    plus.click();
     await settle();
 
-    expect(root.querySelector(".sheet--add")).not.toBeNull();
-    const names = [...root.querySelectorAll(".add-sheet__name")].map((node) => node.textContent);
-    expect(names).toEqual([t("새 에이전트"), t("SSH 호스트 추가")]);
+    expect(root.querySelector(".sheet")).toBeNull();
+    expect(root.querySelector(".new-agent .chat__input")).not.toBeNull();
   });
 
-  /** 시안의 요점: 아래 목록이 계속 보인다. 무엇에 더하는지가 그 목록이다. */
-  it("시트 아래로 세션 목록이 계속 보이고, 바깥을 누르면 닫힌다", async () => {
+  /** The list stays in sight under the sheet: it is what the computers serve. */
+  it("the computers entry names each computer over the list, and closes from outside", async () => {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".work-foot__add").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
 
-    expect(root.querySelector(".home")).not.toBeNull();
+    // The paired computer that answered, and an SSH host the census has not
+    // found down: as Settings says it, also when a computer lists it instead.
+    const computers = () => [...root.querySelectorAll(".computers-sheet__computer")].map((item) => [
+      item.querySelector(".computers-sheet__label")?.textContent,
+      item.querySelector(".computers-sheet__state")?.textContent,
+    ]);
+    expect(computers()).toEqual([["맥북", t("연결됨")], ["Loopback lab", t("연결됨")]]);
+    const names = [...root.querySelectorAll(".computers-sheet__name")].map((node) => node.textContent);
+    expect(names).toEqual([t("컴퓨터 연결"), t("SSH 호스트 추가")]);
     expect(root.querySelectorAll(".work-row__open").length).toBeGreaterThan(0);
 
-    root.querySelector<HTMLElement>(".sheet--add")?.click();
+    root.querySelector<HTMLElement>(".sheet--computers")?.click();
     await settle();
 
-    expect(root.querySelector(".sheet--add")).toBeNull();
+    expect(root.querySelector(".sheet--computers")).toBeNull();
+  });
+
+  it("names a host the census found down, as the foot counts it", async () => {
+    hubRows = [hubRow()];
+    censusReports = [{ server_id: "lab", server_label: "Loopback lab", outcome: { state: "unreachable", code: "x", detail: "y" } }];
+    const root = await launch();
+    await vi.waitFor(() =>
+      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.someComputers", { n: 1, of: 2 })));
+    pick(root, ".work-foot__computers").click();
+    await settle();
+
+    const lab = root.querySelector('.computers-sheet__computer[data-id="lab"] .computers-sheet__state');
+    expect(lab?.textContent).toBe(t("연결 안 됨"));
+  });
+
+  it("Connect a computer opens the scanner", async () => {
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, ".work-foot__computers").click();
+    await settle();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[0]?.click();
+    await settle();
+
+    expect(root.querySelector(".sheet--computers")).toBeNull();
+    expect(root.querySelector(".scan")).not.toBeNull();
   });
 
   it("opens the returned New conversation with its returned name and never posts its note again", async () => {
@@ -6064,7 +6125,6 @@ describe("추가 시트", () => {
     try {
       const root = await launch();
       pick(root, ".work-foot__add").click(); await settle();
-      pick(root, ".add-sheet__row").click(); await settle();
       const input = root.querySelector<HTMLTextAreaElement>(".new-agent .chat__input")!;
       input.value = note; input.dispatchEvent(new Event("input"));
       await vi.waitFor(() => expect(pick(root, ".chat__send").disabled, root.textContent ?? "").toBe(false));
@@ -6085,10 +6145,7 @@ describe("추가 시트", () => {
     const root = await launch();
     pick(root, ".work-foot__add").click();
     await settle();
-    pick(root, ".add-sheet__row").click();
     await settle();
-    await settle();
-    expect(root.querySelector(".sheet--add")).toBeNull();
     const input = root.querySelector<HTMLTextAreaElement>(".new-agent .chat__input");
     expect(input).not.toBeNull();
     if (!input) throw new Error("New composer missing");
@@ -6107,12 +6164,12 @@ describe("추가 시트", () => {
   it("SSH 호스트 추가는 새 연결 폼을 연다", async () => {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".work-foot__add").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".add-sheet__row")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[1]?.click();
     await settle();
 
-    expect(root.querySelector(".sheet--add")).toBeNull();
+    expect(root.querySelector(".sheet--computers")).toBeNull();
     expect(root.querySelector(".ssh-add")).not.toBeNull();
     expect(root.querySelector<HTMLInputElement>(".ssh-add__input")?.value).toBe("");
   });
@@ -6124,9 +6181,9 @@ describe("추가 시트", () => {
   it("시트에서 연 폼은 취소하면 목록으로 돌아간다", async () => {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".work-foot__add").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".add-sheet__row")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[1]?.click();
     await settle();
 
     pick(root, ".ssh-add .icon-tap").click();
@@ -6152,9 +6209,9 @@ describe("SSH 호스트 추가", () => {
   async function openAdd(): Promise<HTMLElement> {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".work-foot__add").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".add-sheet__row")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[1]?.click();
     await settle();
     return root;
   }
@@ -6630,7 +6687,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(invocations.find((entry) => entry.command === "hub_session_accounts")?.args)
       .toMatchObject({ sessionId: "hub-live" });
     expect(sheet()?.querySelector('[data-account="acct-work"] .account-sheet__detail')?.textContent)
-      .toBe("100% of the 5-hour limit used · resets in 1h\u00a020m");
+      .toBe("100% of the 5-hour limit used · resets in 1\u00a0hr\u00a020\u00a0min");
 
     const choose = async () => {
       sheet()?.querySelector<HTMLButtonElement>('[data-account="acct-spare"]')?.click();
@@ -7394,7 +7451,7 @@ describe("입장 모션 (#851)", () => {
 
   it("a sheet enters with motion on the render it opens and stands still when rebuilt", async () => {
     const root = await launch();
-    pick(root, ".work-foot__add").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
     const sheet = root.querySelector(".sheet");
     expect(sheet?.classList.contains("motion-enter")).toBe(true);

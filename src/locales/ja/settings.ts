@@ -601,6 +601,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.teamMessages.desc": "チームメンバーがダイレクトメッセージを送るか、チャンネルであなたをメンションします。",
 	"notifications.agentMessage.personTitle": "コマンドからのメッセージ",
 	"notifications.agentMessage.serverCommandTitle": "{server} のコマンドからのメッセージ",
+	"notifications.agentMessage.summaryOne": "作業に新着メッセージが1件あります",
+	"notifications.agentMessage.summaryMany": "作業に新着メッセージが{count}件あります",
 	"settings.notifications.enable.desc": "バックグラウンドイベントに対する標準のシステム通知です。",
 	"settings.nav.keyword.version": "バージョン",
 	"settings.appearance.scheme.bundledCredit": "同梱の {n} 種のスキームは iTerm2-Color-Schemes（MIT ライセンス）により提供されています",

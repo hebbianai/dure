@@ -202,32 +202,45 @@ impl crate::SqliteDomainStore {
     }
 
     /// Whether this provider conversation went on in another terminal Session
-    /// after `session` held it: an Agent's binding names it in another
-    /// Session, later than any Agent's binding of `session` itself (#2958).
-    /// An older record of the conversation, or one only `session` holds, is
-    /// not.
+    /// after `lineage` held it: an Agent's binding names it in a Session
+    /// outside `lineage`, later than any Agent's binding of a Session in it
+    /// (#2958). `lineage` is a Session and the Sessions it was rehosted from:
+    /// an Agent still bound to a predecessor holds the conversation through
+    /// its successor until that rehost is published. An older record of the
+    /// conversation, or one only `lineage` holds, is not.
     pub async fn conversation_went_on_elsewhere(
         &self,
         provider_id: &dure_app::ProviderIdV1,
         conversation: &str,
-        session: &AgentSpawnParentV1,
+        lineage: &[AgentSpawnParentV1],
     ) -> Result<bool, DomainStoreErrorV1> {
+        let lineage = serde_json::to_string(
+            &lineage
+                .iter()
+                .map(|session| [&session.session_id, &session.workspace_id])
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|error| serialization("rehost lineage", error))?;
         sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS ( \
+            "WITH lineage(session_id, workspace_id) AS ( \
+                SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') \
+                FROM json_each(?3)) \
+             SELECT EXISTS ( \
                 SELECT 1 FROM {AUTHORITY_TABLES} \
                 JOIN agents ON agents.agent_id = sb.agent_id \
                 WHERE agents.provider_id = ?1 \
                   AND sb.provider_conversation_id = ?2 \
-                  AND NOT (authority.session_id = ?3 AND authority.runtime_workspace_id = ?4) \
+                  AND NOT EXISTS (SELECT 1 FROM lineage \
+                      WHERE lineage.session_id = authority.session_id \
+                        AND lineage.workspace_id = authority.runtime_workspace_id) \
                   AND sb.bound_at_ms > COALESCE(( \
                       SELECT MAX(sb.bound_at_ms) FROM {AUTHORITY_TABLES} \
-                      WHERE authority.session_id = ?3 \
-                        AND authority.runtime_workspace_id = ?4), -1))"
+                      JOIN lineage ON lineage.session_id = authority.session_id \
+                        AND lineage.workspace_id = authority.runtime_workspace_id), -1))"
         )))
         .bind(provider_id.as_str())
         .bind(conversation)
-        .bind(&session.session_id)
-        .bind(&session.workspace_id)
+        .bind(lineage)
         .fetch_one(&self.pool)
         .await
         .map(|went_on| went_on != 0)

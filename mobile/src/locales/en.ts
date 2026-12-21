@@ -46,7 +46,6 @@ export const en: Record<string, string> = {
   "new.permission.require_approvals": "Ask for approval",
   "new.permission.auto_edit": "Allow edits",
   "new.permission.bypass_approvals": "Full access",
-  "new.entryHint": "Start with a note",
 
   "terminal.enableInput": "Enable input",
   "terminal.reconnectNow": "Reconnect now",
@@ -71,6 +70,8 @@ export const en: Record<string, string> = {
   "notifications.push.messageBody": "An agent sent you a message.",
   "notifications.push.commandMessageBody": "A command sent you a message.",
   "notifications.push.messageVia": "via {server}",
+  "notifications.push.summaryOne": "1 new message in Work",
+  "notifications.push.summaryMany": "{count} new messages in Work",
   "notifications.push.setupBody": "Dure alerts are on for this iPhone.",
   "notifications.push.description": "Receive approvals, finished turns and agents' messages even when Dure is closed. The paired computer must be running Dure.",
   "notifications.push.syncing": "Updating push notifications…",
@@ -160,9 +161,6 @@ export const en: Record<string, string> = {
   "account.usage.separate": "{percent}% of the {name} limit used",
   "account.usage.another": "{percent}% of another limit used",
   "account.noAgentRanYet": "No agent has run on this account through Dure yet",
-  "account.duration.days": "{count}d",
-  "account.duration.hours": "{count}h",
-  "account.duration.minutes": "{count}m",
   "account.confirm.title": "Restart on {account}?",
   "account.confirm.description": "The session restarts on {account} and continues the same conversation. If a turn is running, the switch waits until it ends.",
   "account.confirm.action": "Restart",
@@ -447,7 +445,6 @@ export const en: Record<string, string> = {
   "표시할 세션 없음": "No sessions to show",
   "{hub}에 연결됨.": "Connected to {hub}.",
   "+를 눌러 에이전트를 시작하세요.": "Press + to start an agent.",
-  추가: "Add",
   "SSH 호스트 추가": "Add an SSH host",
   // 홈 목록의 길게 누르기 메뉴와 연결 실패 카드 (Figma 3356:85254 / 85402 / 85606)
   "세션 열기": "Open session",
@@ -573,7 +570,6 @@ export const en: Record<string, string> = {
   "커밋에 포함됨": "Included",
 
   "새로 만들기": "New",
-  "새 에이전트": "New agent",
   "짝지은 컴퓨터가 없습니다": "No paired computer",
 
 
@@ -692,6 +688,7 @@ export const en: Record<string, string> = {
   "home.phoneUpdate.empty": "Sessions appear here once Dure on this phone is updated.",
   "settings.update.available": "Update available",
   "settings.privacyPolicy": "Privacy policy",
+  "work.row.other": "Other",
   "work.search": "Search",
   "work.search.clear": "Clear search",
   "work.search.scopes": "Search in",
@@ -712,6 +709,7 @@ export const en: Record<string, string> = {
   "work.foot.computers.one": "1 computer connected",
   "work.foot.computers.other": "{n} computers connected",
   "work.peek": "Back to {name}",
+  "work.back.waiting": "Back, {n} waiting",
   "home.needsYou.approval": "Waiting for your approval",
   "home.needsYou.input": "Waiting for your answer",
   "notification.signedOut.body": "{session} is signed out",

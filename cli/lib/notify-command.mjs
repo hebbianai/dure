@@ -70,9 +70,10 @@ their phones through that computer (the receipt there says phone not_sent).
 
 An agent's message is kept: it stays in the agent's conversation with the
 person in Dure until they read it, and they can answer there. It may be up to
-16 KiB; the notification shows its beginning. Over this computer's limits, or
-with notifications off, it is kept without a notification, and the receipt
-names the limit and when notifications go again. An agent's first 3 messages
+16 KiB; the notification shows its beginning. After this computer's daily
+limit, Dure bundles new messages in a Work summary at most once every 10
+minutes. The receipt gives the summary time. A burst over the pace limit or
+notifications turned off can still leave a message quiet. An agent's first 3 messages
 after the person wrote to it answer them: this computer's limits do not hold
 back their notifications (on a server, the phone part still counts against
 the person's computer's limits). A message from anywhere else is shown and not
@@ -337,6 +338,13 @@ function describeKeptReceipt(receipt) {
   // An app was told and has not said what it did: it may still show it.
   const unconfirmed = receipt.desktop.status === "unconfirmed";
   if (receipt.kept) {
+    if (receipt.summary) {
+      const { atMs, pending } = receipt.summary;
+      const time = new Date(atMs).toISOString().slice(11, 19);
+      const kept = `Kept for the person from ${sender}. Alert bundled in the Work summary`;
+      if (pending) return `${kept} scheduled for ${time} UTC.`;
+      return `${kept} at ${time} UTC. Desktop ${surface(receipt.desktop)}, phone ${surface(receipt.phone)}.`;
+    }
     if (receipt.status === "delivered") return `Kept for the person and delivered from ${sender}: ${surfaces}.`;
     const held = heldByComputer(receipt.computerLimit);
     if (held) return `Kept for the person from ${sender}, with no notification: ${held}.`;
@@ -472,7 +480,7 @@ function withAppDesktop(backend, app) {
     phone: backend.phone,
     status: shown || queued ? "delivered" : backend.kept ? "kept" : app.status,
   };
-  for (const field of ["kept", "notKept", "refusal"]) {
+  for (const field of ["kept", "notKept", "refusal", "summary", "computerLimit"]) {
     if (field in backend) merged[field] = backend[field];
   }
   if ("kept" in backend) merged.alerted = shown || queued;

@@ -95,6 +95,8 @@ export function readNewAgentAttempt(
 						request.provider as keyof typeof PROVIDERS,
 						request.cloud as CloudPlace,
 						request.files.length,
+						place?.kind === "folder" || place?.kind === "project",
+						typeof request.accountId === "string" ? request.accountId : null,
 					))) ||
 			!Array.isArray(body.attachments) ||
 			body.attachments.length !== request.files.length ||

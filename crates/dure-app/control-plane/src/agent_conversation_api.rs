@@ -31,7 +31,6 @@ use crate::{
     requests_persistent_connection, validate_request,
 };
 
-pub const CREATE_OPERATION: &str = "agent_conversation.create";
 pub const INSPECT_OPERATION: &str = "agent_conversation.inspect";
 pub const INSPECT_INPUT_OPERATION: &str = "agent_conversation.inspect_input";
 pub const READ_QUEUE_OPERATION: &str = "agent_conversation.read_queue";
@@ -519,7 +518,6 @@ where
         S: dure_app::AgentQueuedTurnStore,
     {
         match operation {
-            CREATE_OPERATION => Some(self.create(body).await),
             INSPECT_OPERATION => Some(self.inspect(body).await),
             READ_OPERATION => Some(self.read(body, form).await),
             READ_QUEUE_OPERATION => Some(self.read_queue(body, form).await),
@@ -665,24 +663,6 @@ where
             .start_recovery_turn(commands.as_ref(), &record.attempt_id)
             .await
             .map_err(Into::into)
-    }
-
-    async fn create(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct CreateBody {
-            schema_version: u16,
-            binding: AgentInteractionBindingV1,
-        }
-
-        let body: CreateBody = serde_json::from_value(body.clone())
-            .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        if body.schema_version != AGENT_TIMELINE_SCHEMA_VERSION_V1 {
-            return Err(AgentConversationApiErrorV1::RequestInvalid);
-        }
-        self.runtime_registry.preflight(&body.binding)?;
-        let binding = self.service.create(&body.binding).await?;
-        Ok(json!({ "schemaVersion": 1, "binding": binding }))
     }
 
     async fn inspect(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1> {
@@ -949,7 +929,8 @@ where
         Ok(match receipt {
             None => InputState::Undelivered,
             Some(dure_app::AgentInputReceiptV1::Turn { receipt })
-                if receipt.state == dure_app::AgentTurnEffectStateV1::Failed =>
+                if receipt.state == dure_app::AgentTurnEffectStateV1::Failed
+                    && !deliver_input::unconfirmed(&receipt) =>
             {
                 InputState::SteerRefused
             }

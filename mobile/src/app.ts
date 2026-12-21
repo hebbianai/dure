@@ -3,13 +3,14 @@ import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifica
 import { createAlertTaps } from "./alertTaps";
 import { alertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation } from "./lastConversation";
-import type { WorkSearch } from "./workList";
+import { projectWork, type WorkSearch } from "./workList";
+import { countListBack } from "./listBack";
+import { swipeOpensList } from "./swipeToList";
 import { preserveHomeScroll } from "./homeScroll";
 import {
   type RememberedListing,
   type ServerReport,
   emptyMessage,
-  answeredCount,
   failures,
 } from "./census";
 import { createSessionCensus } from "./sessionCensus";
@@ -140,9 +141,9 @@ import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RowFilter } from "./sessionRows";
 import { attachPullToRefresh } from "./pullToRefresh";
-import { renderAddSheet } from "./addSheetView";
+import { type SheetComputer, renderComputersSheet } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
-import { behindKey, type ConversationBehind, conversationBehind, drawerParts } from "./workDrawer";
+import { behindKey, type ConversationBehind, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -521,13 +522,13 @@ interface State {
   /** The tray this phone has saved. */
   tray: keyTray.KeyGroup;
   /**
-   * The 추가 sheet is open over the list. Figma 3096:86354.
+   * The computers sheet is open over the list.
    *
    * Lives beside `banner` rather than inside `Screen` because the Work list's
-   * + that opens it is drawn over two screen kinds, and a sheet that belongs to
-   * one of them would vanish on the other while its own button stayed.
+   * foot that opens it is drawn over two screen kinds, and a sheet that belongs
+   * to one of them would vanish on the other while its own button stayed.
    */
-  addSheet: boolean;
+  computersSheet: boolean;
   /**
    * The menu a long press opened, over one session row. Figma 3356:85254.
    *
@@ -737,7 +738,7 @@ export function startApp(root: HTMLElement): () => void {
     commands: commandHistory.load(),
     panel: "none",
     tray: keyTray.load(),
-    addSheet: false,
+    computersSheet: false,
     attachFailures: {},
     homeApprovals: {},
     lastConversation: loadLastConversation(),
@@ -844,7 +845,8 @@ export function startApp(root: HTMLElement): () => void {
   let chatKey: string | undefined;
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
-    agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId) });
+    agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId),
+    asks: { listing: () => home.current(), answers: () => state.homeApprovals, open: actionsOpenSession, answer: answerHomeCard } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -1069,8 +1071,8 @@ export function startApp(root: HTMLElement): () => void {
     return { ...state.hubSessions, [hub.id]: hubListing(hub, probe) };
   }
 
-  const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" ||
-    Boolean(view.querySelector(".workspace__list")?.getClientRects().length)) && !state.addSheet &&
+  const listBeside = () => Boolean(view.querySelector(".workspace__list")?.getClientRects().length);
+  const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.computersSheet &&
     !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.workSearch && !state.opening &&
     document.visibilityState !== "hidden";
   /**
@@ -1083,6 +1085,7 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     writeState(patch);
+    for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen));
     if (!visible) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
@@ -1497,8 +1500,8 @@ export function startApp(root: HTMLElement): () => void {
         break;
       case "agent-chat":
       case "talk": {
-        const { returnTo } = state.screen;
-        detail.append(chatOnly.render(state.screen, nativeBack.bind(() => setState({ screen: returnTo }))));
+        const { returnTo } = state.screen, back = nativeBack.bind(() => setState({ screen: returnTo }));
+        detail.append(swipeOpensList(chatOnly.render(state.screen, back, listWaiting(state.screen)), swipeToList(returnTo, back)));
         break;
       }
     }
@@ -1512,7 +1515,7 @@ export function startApp(root: HTMLElement): () => void {
       nativeBack.bind(() => openTrayPanel("none"));
     }
     if (hasWorkspace) {
-      if (state.addSheet) view.append(addSheet());
+      if (state.computersSheet) view.append(computersSheet());
       if (state.rowMenu) {
         const menu = rowMenu(state.rowMenu);
         if (menu) view.append(menu);
@@ -2039,14 +2042,13 @@ export function startApp(root: HTMLElement): () => void {
     });
   }
 
-  /**
-   * Every session on the home list, as the list itself derives them.
-   *
-   * The same merge `currentBranch` uses — the remembered listings folded in, so
-   * a machine that stopped answering still yields its rows. A menu opened over
-   * one of those rows has to find it again, and finding nothing would close a
-   * menu that is standing over a row still on screen.
-   */
+  /** A back to the Work list counts what waits besides the conversation `open`; a swipe right opens it unless the list shows beside or a drawer is open. */
+  const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
+  const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing(), Date.now()).list, conversationOf(open)) : 0);
+  const swipeToList = (to: Screen, back: () => void) => (toList(to) ? () => { if (!listBeside() && (state.screen.kind !== "terminal" || state.panel === "none")) back(); } : undefined);
+
+  /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):
+   * a menu over a row of a machine that stopped answering must still find that row, or it would close. */
   function listedRows() {
     return flattenRows(homeListing());
   }
@@ -2325,38 +2327,45 @@ export function startApp(root: HTMLElement): () => void {
     writeState({ attachFailures: withAttachFailure(state.attachFailures, sessionId, detail, Date.now()) });
   }
 
-  /** Where 추가's two rows lead. The sheet itself is `addSheetView.ts`. */
-  function addSheet(): HTMLElement {
-    return renderAddSheet({
-      dismiss: nativeBack.bind(() => setState({ addSheet: false })),
-      startAgent: () => {
-        const from = state.screen;
-        const hubId = from.kind === "talk" ? from.talk.source.id
-          : (from.kind === "terminal" || from.kind === "agent-chat") && from.source.kind === "hub" ? from.source.id : undefined;
-        const agentId = from.kind === "talk" ? from.talk.row.with.find((party) => party.kind === "agent")?.agentId : undefined;
-        const session = from.kind === "terminal" || from.kind === "agent-chat" ? from.session
-          : hubId && agentId ? state.hubSessions[hubId]?.sessions.find((row) => row.presentation?.agentId === agentId || row.session_id === agentId) : undefined;
-        const projectId = (session as HubProbeSession | undefined)?.presentation?.projectId;
-        leaveForHomeAction(() => {
-          setState({ addSheet: false });
-          setState({ screen: { kind: "new" } });
-          newAgent.open(hubId ? { hubId, projectId, projectName: (session as HubProbeSession | undefined)?.presentation?.projectName } : undefined);
-        });
-      },
-      // The form, not the server list: the row promises a new connection, and
-      // 설정 would land the person one tap short of it.
+  /** The paired computers and this phone's SSH hosts, and whether each answers now. */
+  function computerStates(): SheetComputer[] {
+    return [
+      ...sortHubs(state.hubs).map((hub) => ({ id: hub.id, label: hubListLabel(hub), connected: !!state.hubSessions[hub.id]?.reachable })),
+      ...state.servers.map((server) => ({ id: server.id, label: server.label, connected: !hostDown(server.id) })),
+    ];
+  }
+
+  /** An SSH host is down when its own check failed, or the census asked it and it listed nothing. The census
+   * never asks one a paired computer lists: that one answers through the computer. */
+  function hostDown(id: string): boolean {
+    const check = state.hostChecks[id];
+    const report = state.reports?.find((candidate) => candidate.server_id === id);
+    return check ? !check.reachable : report !== undefined && report.outcome.state !== "listed";
+  }
+
+  /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
+  function computersSheet(): HTMLElement {
+    return renderComputersSheet(computerStates(), {
+      dismiss: nativeBack.bind(() => setState({ computersSheet: false })),
+      pair: () => leaveForHomeAction(() => { setState({ computersSheet: false }); void startScan(); }),
+      // The form, not 설정's list: the row promises a new connection. Back leads to the list the sheet was over.
       addHost: () => leaveForHomeAction(() =>
-        setState({
-          addSheet: false,
-          screen: {
-            kind: "ssh-host-add",
-            form: EMPTY_SSH_HOST_FORM,
-            // Back to the list the sheet was drawn over, not to 설정 — the
-            // person never opened 설정, and landing there reads as the app
-            // having wandered off.
-            returnTo: { kind: "home" },
-          },
-        })),
+        setState({ computersSheet: false, screen: { kind: "ssh-host-add", form: EMPTY_SSH_HOST_FORM, returnTo: { kind: "home" } } })),
+    });
+  }
+
+  /** New, from the foot's +: on the computer and in the project of the agent open beside the list. */
+  function openNew(): void {
+    const from = state.screen;
+    const hubId = from.kind === "talk" ? from.talk.source.id
+      : (from.kind === "terminal" || from.kind === "agent-chat") && from.source.kind === "hub" ? from.source.id : undefined;
+    const agentId = from.kind === "talk" ? from.talk.row.with.find((party) => party.kind === "agent")?.agentId : undefined;
+    const session = from.kind === "terminal" || from.kind === "agent-chat" ? from.session
+      : hubId && agentId ? state.hubSessions[hubId]?.sessions.find((row) => row.presentation?.agentId === agentId || row.session_id === agentId) : undefined;
+    const presentation = (session as HubProbeSession | undefined)?.presentation;
+    leaveForHomeAction(() => {
+      setState({ screen: { kind: "new" }, banner: undefined });
+      newAgent.open(hubId ? { hubId, projectId: presentation?.projectId, projectName: presentation?.projectName } : undefined);
     });
   }
 
@@ -2388,6 +2397,7 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
+    const computers = computerStates();
     const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
@@ -2400,11 +2410,8 @@ export function startApp(root: HTMLElement): () => void {
         current: conversationOf(selectedTerminal(state.screen) ?? state.screen) ??
           (state.screen.kind === "home" || state.screen.kind === "sessions" ? state.lastConversation : undefined),
         search: state.workSearch,
-        // The paired computers and this phone's SSH servers, and how many of them answer.
-        computers: {
-          paired: state.hubs.length + state.servers.length,
-          connected: state.hubs.filter((hub) => state.hubSessions[hub.id]?.reachable).length + answeredCount(reports ?? []),
-        },
+        // The paired computers and this phone's SSH hosts, and how many of them answer.
+        computers: { paired: computers.length, connected: computers.filter((each) => each.connected).length },
         unread,
         // Not having asked and having asked and found nothing are different
         // facts, and so is "no server answered". `census.ts` owns that
@@ -2422,7 +2429,8 @@ export function startApp(root: HTMLElement): () => void {
         openTerminal: (source) => actionsOpenSession(source, "terminal"),
         pair: () => leaveForHomeAction(() => void startScan()),
         settings: () => leaveForHomeAction(() => setState({ screen: { kind: "settings" } })),
-        add: () => setState({ addSheet: true, banner: undefined }),
+        computers: () => setState({ computersSheet: true, banner: undefined }),
+        startNew: openNew,
         search: (workSearch) => {
           const opening = workSearch !== undefined && state.workSearch === undefined;
           setState({ workSearch });
@@ -2447,7 +2455,6 @@ export function startApp(root: HTMLElement): () => void {
   const tapAlert = createAlertTaps({
     listing: homeListing,
     rows: listedRows,
-    needsYou: () => projectedHome().needsYou,
     readHubs: () => readHubs(),
     screen: () => (disposed ? undefined : state.screen),
     shows: ({ hub, sessionId }) => {
@@ -3542,18 +3549,9 @@ export function startApp(root: HTMLElement): () => void {
   function renderServers(): HTMLElement {
     return renderHostListScreen(
       {
-        hosts: state.servers.map((server) => {
-          const report = state.reports?.find((candidate) => candidate.server_id === server.id);
-          const check = state.hostChecks[server.id];
-          return {
-            id: server.id,
-            label: server.label,
-            endpoint: formatEndpoint(server),
-            disconnected: check
-              ? !check.reachable
-              : report !== undefined && report.outcome.state !== "listed",
-          };
-        }),
+        hosts: state.servers.map((server) => ({
+          id: server.id, label: server.label, endpoint: formatEndpoint(server), disconnected: hostDown(server.id),
+        })),
       },
       {
         back: nativeBack.bind(() => setState({ screen: { kind: "settings" } })),
@@ -4103,9 +4101,11 @@ export function startApp(root: HTMLElement): () => void {
       attached.role === "controller" && liveAttachment(state.screen) === attachmentId &&
       state.terminalUnavailable?.attachmentId !== attachmentId;
 
-    return renderSessionScreen(
+    const back = nativeBack.bind(() => leaveForHomeAction(() => setState({ screen: returnTo, panel: "none", armed: undefined })));
+    return swipeOpensList(renderSessionScreen(
       {
         machineLabel: source.label,
+        waiting: listWaiting(screenState),
         trail: sessionTrail(session.session_id),
         branch: currentBranch(session.session_id),
         ...(screenState.watchReason === undefined ? {} : { watchReason: screenState.watchReason }),
@@ -4127,11 +4127,7 @@ export function startApp(root: HTMLElement): () => void {
         ...(screenState.view === undefined ? {} : { view: screenState.view }),
       },
       {
-        back: nativeBack.bind(() => {
-          leaveForHomeAction(() => {
-            setState({ screen: returnTo, panel: "none", armed: undefined });
-          });
-        }),
+        back,
         transcript: stage => transcriptHost(attached, session, stage),
         chat: container => chatFor(screenState)?.mount(container),
         switchView: next => switchSessionView(next),
@@ -4215,7 +4211,7 @@ export function startApp(root: HTMLElement): () => void {
           void loadChanges(screen);
         },
       },
-    );
+    ), swipeToList(returnTo, back));
   }
 
   /** Put the reset question away, optionally alongside the answer to it. */

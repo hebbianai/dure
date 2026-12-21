@@ -189,13 +189,12 @@ use agent_orchestration::domain::{
 };
 use agent_orchestration::service::{create_run_target, worker_session_identity};
 use dure_app::{
-    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_SPAWN_SCHEMA_VERSION_V1,
-    AgentCheckpointBindingAuthorityV1, AgentCheckpointIdentityV1, AgentCheckpointWriteRequestV1,
-    AgentExecutionProfileV1, AgentIdV1, AgentProviderConversationPlanV1, AgentProviderRegistry,
-    AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1, AgentSpawnLaunchPlanV1,
-    AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1, AgentSpawnParentClientV1,
-    AgentSpawnParentV1, AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1,
-    AgentSpawnSendDeliveryV1, AgentSpawnWorktreePolicyV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
+    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1,
+    AgentIdV1, AgentProviderConversationPlanV1, AgentProviderRegistry, AgentSpawnEffortSelectionV1,
+    AgentSpawnInteractionPreferenceV1, AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1,
+    AgentSpawnParentAgentV1, AgentSpawnParentClientV1, AgentSpawnParentV1,
+    AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1, AgentSpawnSendDeliveryV1,
+    AgentSpawnWorktreePolicyV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
     ClientViewGenerationAdvanceRequestV1, ClientViewIdentityV1, ClientViewNamespaceV1,
     ClientViewWriteRequestV1, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
@@ -549,13 +548,6 @@ struct BindingEnsureBody {
     display_name: String,
     worktree_path: String,
     stop_fence: HmuxStopFence,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ObserveBody {
-    schema_version: u16,
-    agent_ids: Vec<AgentIdV1>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -4139,79 +4131,6 @@ async fn ensure_binding(state: &ServiceState, body: BindingEnsureBody) -> Result
     agent_checkpoint_binding::ensure(state, body).await
 }
 
-async fn write_checkpoint(
-    state: &ServiceState,
-    request: AgentCheckpointWriteRequestV1,
-) -> Result<Value, String> {
-    let _guard = state
-        .agent_operations
-        .acquire(&request.identity.agent_id)
-        .await;
-    let authority = binding_authority(&state.store, &request.identity.agent_id)
-        .await?
-        .ok_or_else(|| "agent_checkpoint_binding_stale".to_string())?;
-    if authority.binding.session_id != request.identity.session_id
-        || authority.binding.binding_generation != request.identity.binding_generation
-    {
-        return Err("agent_checkpoint_binding_stale".into());
-    }
-    probe_runtime_binding(&state.runtime_adapters, authority).await?;
-    let receipt = state
-        .store
-        .write_agent_checkpoint(&request)
-        .await
-        .map_err(|error| format!("agent_checkpoint_write_failed:{error}"))?;
-    Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
-}
-
-async fn observe_checkpoints(state: &ServiceState, body: ObserveBody) -> Result<Value, String> {
-    if body.schema_version != AGENT_CHECKPOINT_SCHEMA_VERSION_V1 || body.agent_ids.len() > 256 {
-        return Err("agent_checkpoint_observe_invalid".into());
-    }
-    let mut unique = std::collections::BTreeSet::new();
-    if body
-        .agent_ids
-        .iter()
-        .any(|agent_id| !unique.insert(agent_id.clone()))
-    {
-        return Err("agent_checkpoint_observe_invalid".into());
-    }
-    let observations = state
-        .store
-        .agent_checkpoint_observations(&body.agent_ids)
-        .await
-        .map_err(|_| "agent_checkpoint_observe_failed".to_string())?;
-    // Observation is a durable-state read and carries no runtime probe. The
-    // authorization fence (exact binding CAS + live hmux probe) belongs to
-    // ensure/write — the charter says the identity "is not a claim about
-    // runtime liveness". Probing here also let one retired fence fail the
-    // whole batch, starving every agent's sidebar projection after a rehost
-    // with no newer write (2026-08-13 frozen-checkpoint defect).
-    let mut records = Vec::new();
-    for observation in observations {
-        let Some(record) = observation.checkpoint else {
-            continue;
-        };
-        let authority = observation.authority;
-        let fence = authority_stop_fence(&authority);
-        records.push(json!({
-            "record": record,
-            "binding": {
-                "sessionId": authority.binding.session_id,
-                "workspaceId": authority.runtime_workspace_id,
-                "bindingGeneration": authority.binding.binding_generation,
-                "stopFence": fence,
-            }
-        }));
-    }
-    records.sort_by(|left, right| {
-        left["record"]["agentId"]
-            .as_str()
-            .cmp(&right["record"]["agentId"].as_str())
-    });
-    Ok(json!({ "schemaVersion": 1, "records": records }))
-}
-
 /// Starts one routed backend operation on the heap for its router to await.
 ///
 /// A router that awaits each operation inline keeps a separate stack slot for
@@ -4439,6 +4358,12 @@ async fn dispatch_authorized(
                 .iter()
                 .any(|capability| {
                     capability == agent_start::CAPABILITY
+                        || (capability == "agent_spawn.cloud_antigravity.v1"
+                            && request.body["providerId"] == "antigravity"
+                            && request.body["worktree"]["kind"] == "cloud")
+                        || (capability == "agent_spawn.cloud_claude.v1"
+                            && request.body["providerId"] == "claude"
+                            && request.body["worktree"]["kind"] == "cloud")
                         || (capability == "agent_spawn.cloud.v1"
                             && request.body["worktree"]["kind"] == "cloud")
                 })
@@ -4547,7 +4472,6 @@ async fn dispatch_authorized(
         "agent_runtime.project_move.preview.v1"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
-        | "agent_runtime.repair"
         | "agent_runtime.repair_intent.inspect.v1"
         | "agent_runtime.inspect"
         | "agent_runtime.projection.inspect"
@@ -4575,39 +4499,6 @@ async fn dispatch_authorized(
             boxed_operation(|| ensure_binding(state, body))
                 .await
                 .map_err(binding_ensure_error)
-        }
-        "agent_checkpoint.observe" => {
-            let body: ObserveBody = serde_json::from_value(request.body.clone())
-                .map_err(|_| "agent_checkpoint_observe_invalid".to_string())?;
-            boxed_operation(|| observe_checkpoints(state, body))
-                .await
-                .map_err(Into::into)
-        }
-        "agent_checkpoint.read" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct ReadBody {
-                schema_version: u16,
-                identity: AgentCheckpointIdentityV1,
-            }
-            let body: ReadBody = serde_json::from_value(request.body.clone())
-                .map_err(|_| "agent_checkpoint_request_invalid".to_string())?;
-            if body.schema_version != AGENT_CHECKPOINT_SCHEMA_VERSION_V1 {
-                return Err("agent_checkpoint_request_invalid".into());
-            }
-            let record = state
-                .store
-                .agent_checkpoint(&body.identity)
-                .await
-                .map_err(|error| format!("agent_checkpoint_read_failed:{error}"))?;
-            Ok(json!({ "schemaVersion": 1, "record": record }))
-        }
-        "agent_checkpoint.write" => {
-            let body: AgentCheckpointWriteRequestV1 = serde_json::from_value(request.body.clone())
-                .map_err(|_| "agent_checkpoint_request_invalid".to_string())?;
-            boxed_operation(|| write_checkpoint(state, body))
-                .await
-                .map_err(Into::into)
         }
         "client_view.authority.read" => {
             #[derive(Deserialize)]
