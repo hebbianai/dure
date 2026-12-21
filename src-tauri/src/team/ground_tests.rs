@@ -23,6 +23,7 @@ fn direct(id: &str, last_seq: u64) -> Conversation {
 fn messages_on(messages: Vec<Message>, more: bool) -> Value {
     answered(Answer::Messages(MessagePage {
         messages,
+        receipts: Vec::new(),
         more,
         following: None,
     }))
