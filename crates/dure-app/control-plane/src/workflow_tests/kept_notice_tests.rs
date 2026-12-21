@@ -915,6 +915,7 @@ async fn a_question_s_project_is_its_repository_and_one_without_a_name_goes_out(
             "{ask}"
         );
     }
+}
 
 /// An agent's notice exposes per-step backend timings, keeps steady-state
 /// follow-up notices in the same conversation, and caps the desktop-receipt
