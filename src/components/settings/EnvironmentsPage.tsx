@@ -6,7 +6,10 @@ import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
-import { connectWorkspaceEnvironment } from "@/lib/environments/connectWorkspaceEnvironment";
+import {
+	connectWorkspaceEnvironment,
+	WorkspaceEnvironmentConnectError,
+} from "@/lib/environments/connectWorkspaceEnvironment";
 import { useWorkspaceEnvironments } from "@/lib/environments/useWorkspaceEnvironments";
 import {
 	type EnvironmentOperation,
@@ -28,6 +31,7 @@ export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 	const [connectFailure, setConnectFailure] = useState<{
 		id: string;
 		message: string;
+		hostId?: string;
 	} | null>(null);
 	const [confirm, setConfirm] = useState<{
 		environment: WorkspaceEnvironment;
@@ -57,7 +61,14 @@ export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 		try {
 			setProject(await connectWorkspaceEnvironment(environment));
 		} catch (cause) {
-			setConnectFailure({ id: environment.id, message: errorMessage(cause) });
+			setConnectFailure({
+				id: environment.id,
+				message: errorMessage(cause),
+				hostId:
+					cause instanceof WorkspaceEnvironmentConnectError
+						? cause.hostId
+						: undefined,
+			});
 		} finally {
 			setBusy(false);
 		}
@@ -116,6 +127,7 @@ export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 						{connectFailure?.id === environment.id && (
 							<SshFailure
 								error={connectFailure.message}
+								hostId={connectFailure.hostId}
 								onRetry={() => void connect(environment)}
 								busy={busy}
 								leaveDialog={onClose}

@@ -43,7 +43,7 @@ import {
 import {
   preflightDisplay,
   type PreflightDisplay,
-} from "@/lib/settings/providerPreflightStatus";
+} from "@/lib/agents/providerPreflightStatus";
 import {
   providerCapabilities,
   type ProviderCapabilityKey,

@@ -274,6 +274,23 @@ describe("readDiffReview on an SSH Host", () => {
 		expect(captures()).toBe(2);
 	});
 
+	it("says the connection dropped when the Host disconnects mid-read", async () => {
+		const request = { reviewId: "review-ssh-dropped", path: worktree() };
+		await readDiffReview("host-a", request);
+		mocks.sshExecOnce.mockRejectedValueOnce(
+			"ssh_exec_connection_lost: Transport read: eof",
+		);
+
+		const failure = await readDiffReview("host-a", request).catch(
+			(error: unknown) => error,
+		);
+
+		expect(diffReviewFailureView(failure)).toEqual({
+			message: "The connection to “Build box” dropped.",
+			detail: "Transport read: eof",
+		});
+	});
+
 	it("says a change too large for the SSH route is too large, as locally", async () => {
 		const request = { reviewId: "review-ssh-large", path: worktree() };
 		await readDiffReview("host-a", request);

@@ -31,18 +31,21 @@ export function useSshKeyAskerName(ask: {
 	});
 }
 
-/** The one Host this app lists whose key is filed under `name`, the
- *  known_hosts name a refused connection names; none where no Host, or more
- *  than one, is. */
+/** The Host this app lists whose key is filed under `name`, the known_hosts
+ *  name a refused connection names. When the screen knows which Host it is
+ *  opening (`hostId`), only that Host matches; otherwise only a unique match
+ *  does, never an arbitrary one among several Hosts sharing an address. */
 export function useSshHostFiledUnder(
 	name: string | undefined,
+	hostId?: string | null,
 ): SshHostConfig | undefined {
 	const hosts = useStore((state) => state.sshHosts);
 	return useMemo(() => {
 		if (!name) return undefined;
 		const filed = hostsFiledUnder(hosts, name);
+		if (hostId) return filed.find((candidate) => candidate.id === hostId);
 		return filed.length === 1 ? filed[0] : undefined;
-	}, [hosts, name]);
+	}, [hosts, name, hostId]);
 }
 
 /** Tells the app every Host whose key waits on the person in `waiting`, for
