@@ -1,8 +1,9 @@
 /**
  * The Work list's parts (#3089): Search with its quick scopes at the top, a
  * row per conversation under its group's heading, an approval answered in
- * its row, and the foot with Settings, the connected computers and +. What the rows are and their order
- * is `workList.ts`; the screen around them is `censusView.ts`.
+ * its row, and the foot with Settings, the connected computers and +. What
+ * the rows are, their order and their groups is `workList.ts`; the screen
+ * around them is `censusView.ts`.
  */
 
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
