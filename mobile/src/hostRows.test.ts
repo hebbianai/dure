@@ -345,14 +345,18 @@ describe("a computer's rows on a full Host's account", () => {
     expect(listed([laptop([chat()]), own], [], seats)).toHaveLength(2);
   });
 
-  /** Hidden here means hidden on the computer's word alone: a row no computer
-   *  placed is not brought back by the Host, unless the Host lists it too. */
-  it("bring no row home did not list before", () => {
+  /** Every row stands, placed or not (#3089). One no computer placed sits in
+   *  its Host's group only where the Host lists it too, and once. */
+  it("bring a row no computer placed home, in the Host's group where the Host lists it", () => {
     const unplaced: HubLayout = { placements: {}, desktop_order: ["Work"] };
     const computer = laptop([onBox("s-new")]);
-    expect(listed([computer], [], unplaced)).toEqual([]);
+    const alone = listed([computer], [], unplaced);
+    expect(alone).toHaveLength(1);
+    expect(alone[0].from).toBe("SHA256:laptop");
+    expect(alone[0].in).toBeUndefined();
     const away = listed([computer, host(false, [session("s-new")])], [], unplaced);
     expect(away).toMatchObject([{ from: "SHA256:laptop", in: HOST.label, on: HOST.label }]);
+    expect(away).toHaveLength(1);
   });
 
   /** One row, from whichever side can say what the agent does, the Host

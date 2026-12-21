@@ -369,7 +369,7 @@ export function projectWork(
 	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said">,
 	options: WorkListOptions = {},
 ): { readonly rows: readonly HomeRow[]; readonly list: WorkList; readonly keys: readonly KeyAskCard[] } {
-	const { rows } = homeRows(model, true);
+	const { rows } = homeRows(model);
 	return {
 		rows,
 		list: workList(rows, model.said ?? [], needsYou(rows), options),
