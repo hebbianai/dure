@@ -1,7 +1,7 @@
-//! Where the desktop app's phone connection lives: in the app, as every release
-//! before the backend could host it, or in the backend, with the app attached
-//! as its screen. Never both: the relay keeps the last registration of one
-//! identity, so two hosts would take the phones from each other.
+//! Where the desktop app's phone connection lives: in the backend, with the app
+//! attached as its screen, or nowhere while it can't (#1246). The app hosts no
+//! hub of its own any more. An app from before that hosted one; its identity is
+//! moved to the backend once ([`Decision::HandOver`]).
 //!
 //! [`decide`] is the whole rule, as a table. It reads facts and does nothing.
 //! [`task`] is the one task that acts on it, and [`app_data`] what the app's
@@ -75,29 +75,46 @@ pub struct AppFacts {
     /// released app's phones out.
     pub stable: bool,
     /// This app's phone connection moved to the backend, now or earlier. From
-    /// then on the app hosts none and mints no identity, whatever it sees.
+    /// then on nothing waits to move, whatever the app sees.
     pub handed_over: bool,
-    /// The hub was turned on in the app, and its identity is still there.
+    /// An earlier version turned a hub on in the app, and its identity is still
+    /// there, to move.
     pub in_app_on: bool,
-    /// The server id of that identity.
-    pub in_app_server_id: Option<String>,
+}
+
+impl AppFacts {
+    /// An earlier version's identity waits in the app's data to move. Until it
+    /// has, nothing reaches the backend's hub for this app: a pairing could give
+    /// the backend a second identity and leave the phones of the first behind.
+    #[must_use]
+    pub fn waits_to_move(&self) -> bool {
+        self.in_app_on && !self.handed_over
+    }
+
+    /// Whether the backend's hub may serve this app's phones before the
+    /// backend says whose its home is: the released app's, with nothing left
+    /// to move. Its pairing may make the home, and that home is its own.
+    /// Another channel's would lock the released app's phones out.
+    #[must_use]
+    pub fn may_pair_first(&self) -> bool {
+        self.stable && !self.waits_to_move()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
-    /// Host in the app, as before the backend could. What was never turned on
-    /// stays off.
-    InApp,
     /// Keep what is, and ask the backend again soon.
     AskAgain,
     /// The backend hosts this app's phones: attach as its screen.
     Attach,
-    /// Move the app's hub to the backend, then attach.
+    /// Move the identity an earlier version hosted in the app to the backend,
+    /// then attach.
     HandOver,
     /// Nothing runs until the person pairs a phone, which turns the backend's
     /// hub on.
     WaitForPairing,
-    /// No hub can run. The person is told why, if there is something to do.
+    /// No hub serves this app's phones. The person is told why, and what to
+    /// do. Without a notice the home is not this app's to reach at all.
     Off(Option<Notice>),
 }
 
@@ -113,7 +130,8 @@ pub enum Notice {
     /// The running backend does not host phones, and they moved to one that
     /// does.
     BackendUnsupported,
-    /// The move failed, and the app hosts again.
+    /// The move failed. The identity stays whole in the app's data, and the
+    /// phones are off until it moves.
     HandoverFailed { reason: String },
 }
 
@@ -148,10 +166,14 @@ impl Notice {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Route {
+    /// Nothing reaches the backend's hub for this app: the task has not said
+    /// yet whose the phones are, an identity waits to move or is on its way, or
+    /// the home is another channel's. A pairing now could make the backend a
+    /// new identity and leave the phones of the old one behind.
     #[default]
-    InApp,
-    /// The hub is on its way to the backend. Nobody serves for a moment.
-    Moving,
+    Waiting,
+    /// The backend's hub serves this app's phones, or will once the person
+    /// pairs one.
     Backend,
 }
 
@@ -165,32 +187,26 @@ pub struct HostState {
 
 #[must_use]
 pub fn decide(app: &AppFacts, backend: &BackendHub) -> Decision {
-    let unsupported = || {
-        if app.handed_over {
-            Decision::Off(Some(Notice::BackendUnsupported))
-        } else {
-            Decision::InApp
-        }
-    };
+    let unsupported = Decision::Off(Some(Notice::BackendUnsupported));
     let status = match backend {
-        BackendHub::Undeclared => return unsupported(),
-        BackendHub::NotYet => return Decision::AskAgain,
-        // A computer whose backend does not start still serves its phones, as
-        // it did before a backend could.
-        BackendHub::NoAnswer if app.handed_over => return Decision::AskAgain,
-        BackendHub::NoAnswer => return Decision::InApp,
+        BackendHub::Undeclared => return unsupported,
+        // The app starts its own backend at every launch, so one that does not
+        // answer is a failure, and the phones are off until it does. Nothing
+        // stands in for it: a second hub would be a second owner of the phones'
+        // identity.
+        BackendHub::NotYet | BackendHub::NoAnswer => return Decision::AskAgain,
         BackendHub::Status(status) => status,
     };
     if !NEEDED
         .iter()
         .all(|needed| status.features.iter().any(|feature| feature == needed))
     {
-        return unsupported();
+        return unsupported;
     }
     let owner = status.owner_channel.as_deref() == Some(&app.channel);
     match status.home {
         Home::Hosted if owner => Decision::Attach,
-        Home::Absent if app.stable && app.in_app_on && !app.handed_over => Decision::HandOver,
+        Home::Absent if app.stable && app.waits_to_move() => Decision::HandOver,
         Home::Absent if app.stable || owner => Decision::WaitForPairing,
         Home::Copied if app.stable => Decision::Off(Some(Notice::Copied)),
         Home::Broken if app.stable => Decision::Off(Some(Notice::Broken {
@@ -200,17 +216,11 @@ pub fn decide(app: &AppFacts, backend: &BackendHub) -> Decision {
         Home::Unknown if owner || (app.stable && status.owner_channel.is_none()) => {
             Decision::AskAgain
         }
-        // Another channel's home, or one only the stable app may act on.
+        // Another channel's home, or one only the stable app may act on. Such an
+        // app serves no phones and reaches no hub: only the released app makes
+        // the backend's home.
         Home::Absent | Home::Hosted | Home::Copied | Home::Broken | Home::Unknown => {
-            let hosted_there =
-                app.in_app_server_id.is_some() && app.in_app_server_id == status.server_id;
-            // A channel that only once owned a home has none here to wait for.
-            let moved = app.handed_over && (app.stable || owner);
-            if moved || hosted_there {
-                Decision::Off(None)
-            } else {
-                Decision::InApp
-            }
+            Decision::Off(None)
         }
     }
 }

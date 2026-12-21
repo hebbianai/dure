@@ -176,17 +176,26 @@ export type MobileStage = "install" | "pair";
  * What the page body draws.
  * - `notice`: phones cannot connect, and pairing here would not help.
  * - `readFailed`: the backend holds the device list and could not read it.
- * - `loading`: the list has not been read yet.
+ * - `loading`: the list has not been read yet, or nothing serves the phones
+ *   yet.
  */
-export type MobilePageBody = MobileStage | "devices" | "notice" | "readFailed" | "loading";
+export type MobilePageBody =
+	| MobileStage
+	| "devices"
+	| "notice"
+	| "readFailed"
+	| "loading"
+	| "waiting";
 
 /**
  * The page body for what the host task published and what the device read
  * returned (#1246, design v2 4.6).
  *
- * Before the handover a failed read falls back to the install wizard, as it
- * always did. After it, an empty list from a failed read would invite pairing
- * a phone that is still paired, so the failure is what the page shows.
+ * While nothing serves the phones (`waiting`), nothing is offered: a pairing
+ * then could give the backend a second identity. The page says it is getting
+ * the connection ready for as long as that lasts; a failure is a notice. An empty list from a failed read would
+ * invite pairing a phone that is still paired, so the failure is what the
+ * page shows.
  */
 export function mobilePageBody({
 	host,
@@ -201,11 +210,12 @@ export function mobilePageBody({
 	deviceCount: number;
 	readFailed: boolean;
 }): MobilePageBody {
-	if (host.notice && HUB_NOTICES[host.notice.cause].replacesPage) return "notice";
+	if (host.notice) return "notice";
+	if (host.route === "waiting") return "waiting";
 	if (stage === "pair") return "pair";
 	if (!loaded) return "loading";
 	if (stage) return stage;
-	if (readFailed && host.route === "backend") return "readFailed";
+	if (readFailed) return "readFailed";
 	return deviceCount > 0 ? "devices" : "install";
 }
 
@@ -223,9 +233,6 @@ export interface HubNoticeCopy {
 	 *  off every member of a team workspace it hosts until they are invited
 	 *  again (#1286 amendment: the Start over screen warns while one is). */
 	resetsIdentity?: true;
-	/** Whether the notice stands in for the wizard and the device list. A
-	 *  failed handover leaves the in-app hub serving, so the page stays. */
-	replacesPage: boolean;
 }
 
 export const HUB_NOTICES: Record<HubHostNotice["cause"], HubNoticeCopy> = {
@@ -236,7 +243,6 @@ export const HUB_NOTICES: Record<HubHostNotice["cause"], HubNoticeCopy> = {
 			title: "settings.mobile.connection.turnOnHereTitle",
 			description: "settings.mobile.connection.turnOnHereDescription",
 		},
-		replacesPage: true,
 	},
 	broken: {
 		sentence: "settings.mobile.connection.broken",
@@ -247,17 +253,14 @@ export const HUB_NOTICES: Record<HubHostNotice["cause"], HubNoticeCopy> = {
 			destructive: true,
 		},
 		resetsIdentity: true,
-		replacesPage: true,
 	},
 	backend_unsupported: {
 		sentence: "settings.mobile.connection.backendUnsupported",
 		action: "settings.mobile.connection.useThisAppsBackend",
-		replacesPage: true,
 	},
 	handover_failed: {
 		sentence: "settings.mobile.connection.handoverFailed",
 		action: "common.retry",
-		replacesPage: false,
 	},
 };
 
