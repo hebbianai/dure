@@ -67,4 +67,3 @@ export function spawnFailureDetail(detail, request) {
   }
   return detail;
 }
-
