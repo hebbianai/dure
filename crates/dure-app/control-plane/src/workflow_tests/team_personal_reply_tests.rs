@@ -413,7 +413,7 @@ async fn recovery_discovery_stops_after_four_pages_of_fifty_conversations() {
 }
 
 #[tokio::test]
-async fn chat_reads_the_completed_turns_start_and_steered_inputs_across_a_new_turn() {
+async fn chat_reads_inputs_past_a_repeated_start_and_keeps_the_completed_turn() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (mut chat, _) = chat_coordinator(&state).await;
     let identify = |mut row: AgentTimelineMutationV1, turn: &str, input: &str| {
@@ -436,6 +436,14 @@ async fn chat_reads_the_completed_turns_start_and_steered_inputs_across_a_new_tu
                     "input-1",
                     AgentTimelineMessageRoleV1::User,
                     "The first question",
+                ),
+                "turn-1",
+                "team-mention-one",
+            ),
+            identify(
+                chat.lifecycle(
+                    "provider-start-1",
+                    AgentTimelineLifecycleStateV1::TurnStarted,
                 ),
                 "turn-1",
                 "team-mention-one",
