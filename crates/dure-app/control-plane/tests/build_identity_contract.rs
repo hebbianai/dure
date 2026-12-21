@@ -18,11 +18,21 @@ fn manifest_rust_identity_and_node_projection_conform() {
     let root = repository_root();
     let manifest_path = root.join("cli/lib/control-plane-build-identity.json");
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    // This platform's build says the shared list, then its own names; Rust
+    // and Node must list them in the same order.
+    let mut capabilities = manifest["identity"]["capabilities"]
+        .as_array()
+        .unwrap()
+        .clone();
+    if let Some(own) = manifest["identity"]["platformCapabilities"][std::env::consts::OS].as_array()
+    {
+        capabilities.extend(own.iter().cloned());
+    }
     let rust = serde_json::to_value(control_plane_identity()).unwrap();
     assert_eq!(rust["buildId"], manifest["currentBuildId"]);
     assert_eq!(rust["apiVersion"], manifest["identity"]["apiVersion"]);
     assert_eq!(rust["kind"], manifest["identity"]["kind"]);
-    assert_eq!(rust["capabilities"], manifest["identity"]["capabilities"]);
+    assert_eq!(rust["capabilities"], json!(capabilities));
 
     let module = root.join("cli/lib/control-plane-contract.mjs");
     let observed = Command::new("node")
@@ -48,7 +58,7 @@ fn manifest_rust_identity_and_node_projection_conform() {
             "previousBuildId": manifest["previousBuildId"],
             "apiVersion": manifest["identity"]["apiVersion"],
             "kind": manifest["identity"]["kind"],
-            "capabilities": manifest["identity"]["capabilities"]
+            "capabilities": capabilities
         })
     );
 }

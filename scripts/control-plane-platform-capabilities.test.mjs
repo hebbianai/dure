@@ -1,0 +1,89 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 } from "../cli/lib/backend-capabilities.mjs";
+import {
+  CONTROL_PLANE_CAPABILITIES,
+  KNOWN_CONTROL_PLANE_CAPABILITIES,
+  capabilitiesForPlatform,
+  capabilitiesOnAnyPlatform,
+  parseBuildIdentityManifest,
+} from "../cli/lib/control-plane-contract.mjs";
+
+const REPOSITORY_MANIFEST = JSON.parse(
+  readFileSync(new URL("../cli/lib/control-plane-build-identity.json", import.meta.url), "utf8"),
+);
+
+/** The repository manifest with two shared names and `platformCapabilities`. */
+function manifest(platformCapabilities) {
+  const value = structuredClone(REPOSITORY_MANIFEST);
+  value.identity.capabilities = ["shared.one", "shared.two"];
+  value.identity.platformCapabilities = platformCapabilities;
+  return value;
+}
+
+describe("a backend's own platform names", () => {
+  const identity = parseBuildIdentityManifest(
+    manifest({ linux: ["linux.only", "linux.also"] }),
+  );
+  const linuxBackend = capabilitiesForPlatform(identity, "linux");
+
+  it("a Linux CLI's local backend says the shared list, then the Linux names", () => {
+    // The exact probe compares the local backend with this list.
+    expect(linuxBackend).toEqual(["shared.one", "shared.two", "linux.only", "linux.also"]);
+  });
+
+  it("a macOS or Windows CLI's local backend says the shared list alone", () => {
+    expect(capabilitiesForPlatform(identity, "darwin")).toEqual(["shared.one", "shared.two"]);
+    expect(capabilitiesForPlatform(identity, "win32")).toEqual(["shared.one", "shared.two"]);
+  });
+
+  it("a macOS CLI knows every name of a remote Linux backend", () => {
+    // What it keeps of what that backend serves is what it knows: nothing
+    // the Linux backend says is dropped because the CLI runs elsewhere.
+    const known = capabilitiesOnAnyPlatform(identity);
+    expect(linuxBackend.filter((capability) => known.includes(capability))).toEqual(linuxBackend);
+  });
+
+  it("this CLI's lists are the repository manifest's for its own platform", () => {
+    const repository = parseBuildIdentityManifest(REPOSITORY_MANIFEST);
+    expect(CONTROL_PLANE_CAPABILITIES).toEqual(
+      capabilitiesForPlatform(repository, process.platform),
+    );
+    expect(KNOWN_CONTROL_PLANE_CAPABILITIES).toEqual(capabilitiesOnAnyPlatform(repository));
+  });
+
+  it("a manifest without the map lists the shared names everywhere", () => {
+    const value = structuredClone(REPOSITORY_MANIFEST);
+    delete value.identity.platformCapabilities;
+    const shared = parseBuildIdentityManifest(value);
+    expect(capabilitiesForPlatform(shared, "linux")).toEqual(value.identity.capabilities);
+  });
+
+  it("refuses an entry unless it adds new names within the limit, as the backend does", () => {
+    const tooMany = Array.from(
+      { length: MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 - 1 },
+      (_, index) => `linux.${index}`,
+    );
+    for (const platformCapabilities of [
+      { freebsd: ["bsd.only"] },
+      { darwin: ["macos.only"] },
+      { linux: [] },
+      { linux: ["shared.one"] },
+      { linux: ["linux.only", "linux.only"] },
+      { linux: ["not a token"] },
+      { linux: tooMany },
+      ["linux.only"],
+      null,
+    ]) {
+      expect(() => parseBuildIdentityManifest(manifest(platformCapabilities)), JSON.stringify(platformCapabilities))
+        .toThrow("the control-plane build identity manifest is invalid");
+    }
+    const atTheLimit = tooMany.slice(1);
+    expect(() => parseBuildIdentityManifest(manifest({ linux: atTheLimit }))).not.toThrow();
+    const unknown = manifest({ linux: ["linux.only"] });
+    unknown.identity.other = true;
+    expect(() => parseBuildIdentityManifest(unknown)).toThrow(
+      "the control-plane build identity manifest is invalid",
+    );
+  });
+});

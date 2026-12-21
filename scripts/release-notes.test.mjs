@@ -99,11 +99,11 @@ describe("a release source read from git", () => {
   const env = withoutLocalGitOverrides();
   const git = (cwd, ...argv) =>
     execFileSync("git", argv, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  const commit = (capabilities) => {
+  const commit = (capabilities, platformCapabilities) => {
     const manifest = path.join(repository, "cli/lib/control-plane-build-identity.json");
     fs.mkdirSync(path.dirname(manifest), { recursive: true });
     const names = Array.from({ length: capabilities }, (_, index) => `test.c${index}.v1`);
-    fs.writeFileSync(manifest, JSON.stringify({ identity: { capabilities: names } }));
+    fs.writeFileSync(manifest, JSON.stringify({ identity: { capabilities: names, platformCapabilities } }));
     git(repository, "add", ".");
     git(repository, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", `${capabilities} capabilities`);
     return git(repository, "rev-parse", "HEAD");
@@ -113,6 +113,11 @@ describe("a release source read from git", () => {
   git(repository, "config", "core.hooksPath", "/dev/null");
   git(repository, "config", "user.name", "Release notes test");
   git(repository, "config", "user.email", "release-notes@example.test");
+  // One platform's own names take its build past the limit.
+  const platformed = commit(OLDER_READER_LIMITS.capabilities - 1, {
+    linux: ["test.linux.a.v1", "test.linux.b.v1"],
+    macos: ["test.macos.v1"],
+  });
   const older = commit(OLDER_READER_LIMITS.capabilities);
   const newer = commit(OLDER_READER_LIMITS.capabilities + 1);
   const read = (sha, cwd = repository) => releaseSource(sha, { cwd, env });
@@ -121,6 +126,11 @@ describe("a release source read from git", () => {
     expect(read(older).advertisedCapabilities()).toBe(OLDER_READER_LIMITS.capabilities);
     expect(read(newer).advertisedCapabilities()).toBe(OLDER_READER_LIMITS.capabilities + 1);
     expect(releaseCompatibilityNotes(read(newer), [])).toContain(CAPABILITIES_NOTE);
+  });
+
+  it("counts the platform whose build lists the most", () => {
+    expect(read(platformed).advertisedCapabilities()).toBe(OLDER_READER_LIMITS.capabilities + 1);
+    expect(releaseCompatibilityNotes(read(platformed), [])).toContain(CAPABILITIES_NOTE);
   });
 
   it("contains the commits in its history and no commit a full checkout lacks", () => {

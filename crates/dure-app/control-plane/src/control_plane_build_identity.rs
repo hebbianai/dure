@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use dure_app::MAX_ADVERTISED_BACKEND_CAPABILITIES_V1;
@@ -26,11 +26,41 @@ struct IdentityManifest {
     api_version: String,
     kind: String,
     capabilities: Vec<String>,
+    /// What a build for one platform says beyond `capabilities`, by
+    /// [`std::env::consts::OS`]: work only that platform's backend does.
+    #[serde(default)]
+    platform_capabilities: BTreeMap<String, Vec<String>>,
 }
+
+/// The platforms a manifest may name. The CLI reads the same names
+/// (`cli/lib/control-plane-contract.mjs`).
+const PLATFORMS: [&str; 3] = ["linux", "macos", "windows"];
 
 static BUILD_IDENTITY: LazyLock<BuildIdentityManifest> = LazyLock::new(|| {
     parse(SOURCE).unwrap_or_else(|error| panic!("invalid control-plane build identity: {error}"))
 });
+
+/// This build's list: the shared one, then its own platform's names.
+static CAPABILITIES: LazyLock<Vec<String>> =
+    LazyLock::new(|| capabilities_for(&BUILD_IDENTITY, std::env::consts::OS));
+
+/// What a build for `platform` advertises: the shared list, then the names
+/// that platform's own entry adds, each list in its manifest order.
+fn capabilities_for(manifest: &BuildIdentityManifest, platform: &str) -> Vec<String> {
+    let identity = &manifest.identity;
+    identity
+        .capabilities
+        .iter()
+        .chain(
+            identity
+                .platform_capabilities
+                .get(platform)
+                .into_iter()
+                .flatten(),
+        )
+        .cloned()
+        .collect()
+}
 
 static RELEASE_VERSION: LazyLock<String> = LazyLock::new(|| {
     parse_release_version(RELEASE_SOURCE)
@@ -104,6 +134,18 @@ fn parse(source: &str) -> Result<BuildIdentityManifest, String> {
     {
         return Err("manifest fields are invalid".into());
     }
+    for (platform, added) in &manifest.identity.platform_capabilities {
+        if !PLATFORMS.contains(&platform.as_str())
+            || added.is_empty()
+            || added
+                .iter()
+                .any(|capability| !safe_token(capability) || capabilities.contains(capability))
+            || added.iter().collect::<BTreeSet<_>>().len() != added.len()
+            || capabilities.len() + added.len() > MAX_ADVERTISED_BACKEND_CAPABILITIES_V1
+        {
+            return Err(format!("the {platform} capabilities are invalid"));
+        }
+    }
     Ok(manifest)
 }
 
@@ -120,7 +162,7 @@ pub(super) fn identity_kind() -> &'static str {
 }
 
 pub(super) fn capabilities() -> &'static [String] {
-    &BUILD_IDENTITY.identity.capabilities
+    &CAPABILITIES
 }
 
 pub(super) fn release_version() -> &'static str {
@@ -153,6 +195,55 @@ mod tests {
         manifest["identity"]["capabilities"] =
             serde_json::json!(listing(MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 + 1));
         assert!(parse(&manifest.to_string()).is_err());
+    }
+
+    fn with_platforms(platforms: serde_json::Value) -> Result<BuildIdentityManifest, String> {
+        let mut manifest: serde_json::Value = serde_json::from_str(SOURCE).unwrap();
+        manifest["identity"]["capabilities"] = serde_json::json!(["shared.one", "shared.two"]);
+        manifest["identity"]["platformCapabilities"] = platforms;
+        parse(&manifest.to_string())
+    }
+
+    #[test]
+    fn a_platform_build_says_the_shared_list_then_its_own_names() {
+        let manifest =
+            with_platforms(serde_json::json!({ "linux": ["linux.only", "linux.also"] })).unwrap();
+        assert_eq!(
+            capabilities_for(&manifest, "linux"),
+            ["shared.one", "shared.two", "linux.only", "linux.also"]
+        );
+        for platform in ["macos", "windows"] {
+            assert_eq!(
+                capabilities_for(&manifest, platform),
+                ["shared.one", "shared.two"]
+            );
+        }
+        assert_eq!(
+            capabilities_for(&parse(SOURCE).unwrap(), std::env::consts::OS),
+            capabilities()
+        );
+    }
+
+    #[test]
+    fn a_platform_entry_is_refused_unless_it_adds_new_names_within_the_limit() {
+        let too_many = (0..MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 - 1)
+            .map(|index| format!("linux.{index}"))
+            .collect::<Vec<_>>();
+        for platforms in [
+            serde_json::json!({ "freebsd": ["bsd.only"] }),
+            serde_json::json!({ "linux": [] }),
+            serde_json::json!({ "linux": ["shared.one"] }),
+            serde_json::json!({ "linux": ["linux.only", "linux.only"] }),
+            serde_json::json!({ "linux": ["not a token"] }),
+            serde_json::json!({ "linux": too_many }),
+            serde_json::json!(["linux.only"]),
+        ] {
+            assert!(with_platforms(platforms.clone()).is_err(), "{platforms}");
+        }
+        let at_the_limit = (0..MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 - 2)
+            .map(|index| format!("linux.{index}"))
+            .collect::<Vec<_>>();
+        assert!(with_platforms(serde_json::json!({ "linux": at_the_limit })).is_ok());
     }
 
     #[test]

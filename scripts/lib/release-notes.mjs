@@ -70,13 +70,17 @@ export function releaseSource(sha, { cwd, env = process.env } = {}) {
       if (result.status === 0 || result.status === 1) return result.status === 0;
       return fail(result, "git merge-base failed");
     },
-    /** How many capabilities the source's control plane advertises. */
+    /** How many capabilities the source's control plane advertises on the
+     * platform whose build lists the most: the shared list and that
+     * platform's own names. */
     advertisedCapabilities() {
       const result = git("show", `${sha}:${BUILD_IDENTITY_PATH}`);
       if (result.status !== 0) return fail(result, `${BUILD_IDENTITY_PATH} is unreadable`);
-      const capabilities = JSON.parse(result.stdout)?.identity?.capabilities;
+      const identity = JSON.parse(result.stdout)?.identity;
+      const capabilities = identity?.capabilities;
       if (!Array.isArray(capabilities)) return fail(result, `${BUILD_IDENTITY_PATH} lists no capabilities`);
-      return capabilities.length;
+      const added = Object.values(identity.platformCapabilities ?? {});
+      return capabilities.length + Math.max(0, ...added.map((names) => names.length));
     },
   };
 }
