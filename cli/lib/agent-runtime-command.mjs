@@ -48,7 +48,6 @@ Idle set persists a backend policy across restarts
 (1000..2592000000 milliseconds); idle disable persists an opt-out.
 Use idle to read the policy revision before configuring. Host-measured idle time
 survives policy changes; enabling can admit an already-idle source after fresh checks.
-Legacy backend-observed intervals restart when the policy revision changes.
 DURE_SESSION_IDLE_AFTER_MS seeds only a missing policy; saved settings take precedence.
 Switch preserves the conversation and selected credential. A busy source is
 retained; a running turn or unsent input is never discarded. Background work a

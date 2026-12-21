@@ -225,26 +225,23 @@ export function currentRunPresentationPlan(report, inspection) {
       !validProjectPath(context.project?.rootPath)) {
     fail("client_run_runtime_unavailable", "Inspect this Run's current runtime before opening it.");
   }
-  // It opens with the account and permission mode it has now (#2905).
+  // It opens as the kind, account and permission mode it has now (#2905).
   const selected = current.authority;
   const request = { ...projected.request, executionProfile: current.executionProfile,
     permissionMode: current.permissionMode };
-  if (selected?.interactionProfile !== projected.interactionProfile) {
-    fail("client_run_runtime_changed", "The Run's interaction profile has changed; use its current runtime controls.");
-  }
-  if (selected.interactionProfile === "structured_protocol") {
+  if (selected?.interactionProfile === "structured_protocol") {
     const binding = selected.binding;
     if (binding?.agentId !== current.agentId || binding?.providerId !== current.providerId ||
         !SAFE_TOKEN.test(binding?.interactionSessionId ?? "")) {
       fail("client_run_runtime_invalid", "The current conversation binding is invalid.");
     }
-    return { ...projected, request, binding };
+    return { ...projected, interactionProfile: selected.interactionProfile, request, binding };
   }
-  const source = selected.authority;
+  const source = selected?.authority;
   const binding = source?.binding;
   const sessionId = binding?.sessionId;
   const launchIdempotencyKey = current.launchIdempotencyKey ??
-    (sessionId === projected.runtimeGeneration.sessionId ? projected.launchIdempotencyKey : undefined);
+    (sessionId === projected.runtimeGeneration?.sessionId ? projected.launchIdempotencyKey : undefined);
   const runtimeGeneration = {
     sessionId, workspaceId: source?.runtimeWorkspaceId, providerId: current.providerId,
     ...Object.fromEntries(["runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"]
@@ -256,7 +253,7 @@ export function currentRunPresentationPlan(report, inspection) {
       Object.values(runtimeGeneration).some((value) => typeof value !== "string" || !SAFE_TOKEN.test(value))) {
     fail("client_run_runtime_invalid", "The current native runtime binding is invalid.");
   }
-  return { ...projected, request, runtimeGeneration, launchIdempotencyKey,
+  return { ...projected, interactionProfile: "native_cli", request, runtimeGeneration, launchIdempotencyKey,
     providerConversationRef: current.providerConversationRef ?? null };
 }
 
