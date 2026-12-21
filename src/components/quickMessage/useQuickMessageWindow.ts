@@ -1,0 +1,125 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { type QuickMessageSession, useQuickMessageMirror } from "@/components/quickMessage/useQuickMessageMirror";
+import { onQuickMessageShown, onQuickMessageState, quickMessageHide, quickMessageTell } from "@/lib/ipc/quickMessage";
+import { disposableListener } from "@/lib/platform/disposableListener";
+import type { QuickMessageAsk, QuickMessageIntent } from "@/lib/quickMessage/quickMessageProtocol";
+import { readSavedSettings } from "@/lib/quickMessage/quickMessageSettings";
+
+/** How often a shown box that has not heard the main window asks again. */
+const ASK_AGAIN_MS = 1_000;
+/** How long a choice or a Send waits for an answer before the box asks the
+ * main window again what to show: it may have started again, or another
+ * window may hold the box now. */
+const ANSWER_MS = 2_000;
+
+/** The quick message box's window (#3098) and the main window, joined: what
+ * the box says goes in order, a shown box asks until it is answered, and a
+ * hidden box says nothing more after it said it closed. */
+export function useQuickMessageWindow(me: string): {
+	session: QuickMessageSession;
+	/** Counts the times the box was shown: each takes the focus. */
+	shown: number;
+	/** The main window has not answered this showing yet. */
+	opening: boolean;
+} {
+	const hidden = useRef(false);
+	const told = useRef(Promise.resolve());
+	const say = useCallback(
+		(ask: QuickMessageAsk) => {
+			if (hidden.current && ask.kind !== "closed") return;
+			const intent = { ...ask, from: me } as QuickMessageIntent;
+			told.current = told.current
+				.then(() => quickMessageTell(intent))
+				.catch((error) => console.warn("[quick-message] could not tell the main window", error));
+		},
+		[me],
+	);
+
+	const asking = useRef<ReturnType<typeof setInterval>>(undefined);
+	const stopAsking = useCallback(() => {
+		clearInterval(asking.current);
+		asking.current = undefined;
+	}, []);
+	const goHidden = useCallback(() => {
+		hidden.current = true;
+		stopAsking();
+		say({ kind: "closed" });
+	}, [say, stopAsking]);
+
+	const session = useQuickMessageMirror({
+		me,
+		tell: say,
+		hide: () => {
+			goHidden();
+			quickMessageHide().catch((error) => console.warn("[quick-message] could not hide", error));
+		},
+	});
+	const now = useRef(session);
+	now.current = session;
+
+	const [shown, setShown] = useState(0);
+	const [opening, setOpening] = useState(false);
+	const heard = useRef<number | undefined>(undefined);
+	useEffect(() => {
+		/** The choice or Send waited on, and since when nothing answered it. */
+		let waited: { seq: number; since: number } | undefined;
+		const ask = () => {
+			const at = Date.now();
+			if (heard.current === undefined) {
+				setOpening(true);
+				say({ kind: "opened" });
+				return;
+			}
+			const { awaits } = now.current.latest();
+			if (!awaits) {
+				waited = undefined;
+				return;
+			}
+			if (waited?.seq !== awaits.seq) waited = { seq: awaits.seq, since: at };
+			// Asked again, never sent again: the first may have arrived.
+			if (at - Math.max(waited.since, heard.current) >= ANSWER_MS) {
+				waited.since = at;
+				say({ kind: "opened" });
+			}
+		};
+		const open = () => {
+			hidden.current = false;
+			heard.current = undefined;
+			setShown((count) => count + 1);
+			void readSavedSettings().catch(() => {});
+			say({ kind: "opened" });
+			stopAsking();
+			asking.current = setInterval(ask, ASK_AGAIN_MS);
+		};
+		const stopState = disposableListener(
+			onQuickMessageState((state) => {
+				// A hidden box hears nothing: shown again, it is told afresh.
+				if (hidden.current) return;
+				heard.current = Date.now();
+				setOpening(false);
+				now.current.receive(state);
+			}),
+		);
+		const stopShown = disposableListener(onQuickMessageShown(open));
+		// Shown with no word from the native side, it says so; hidden, what
+		// was typed goes, then that it closed, and nothing after.
+		const visibility = () => {
+			if (document.visibilityState === "visible") {
+				open();
+			} else {
+				now.current.flush();
+				goHidden();
+			}
+		};
+		document.addEventListener("visibilitychange", visibility);
+		if (document.visibilityState === "visible") open();
+		return () => {
+			stopState();
+			stopShown();
+			document.removeEventListener("visibilitychange", visibility);
+			stopAsking();
+		};
+	}, [say, goHidden, stopAsking]);
+
+	return { session, shown, opening };
+}

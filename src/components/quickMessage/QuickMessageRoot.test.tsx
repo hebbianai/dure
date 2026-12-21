@@ -1,0 +1,178 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
+import type { QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
+import {
+	answerQuickWindow,
+	lastQuickKind,
+	quickAsks,
+	quickBoxRun,
+	quickWindow,
+	settleQuickWindow,
+} from "@/test/quickMessageWindowFake";
+
+const language = vi.hoisted(() => ({ value: "en", changed: new Set<() => void>() }));
+
+vi.mock("@/lib/ipc/quickMessage", async () => (await import("@/test/quickMessageWindowFake")).fakeQuickMessageIpc);
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setTitle: async () => {} }) }));
+vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	startWebviewKeyboardFocus: () => () => {},
+}));
+vi.mock("@/lib/quickMessage/quickMessageSettings", () => ({ readSavedSettings: async () => {} }));
+// A language that loads after the box is drawn draws it again.
+vi.mock("@/components/settings/useAppLanguage", async () => {
+	const { useSyncExternalStore } = await import("react");
+	return {
+		useAppLanguage: () =>
+			useSyncExternalStore(
+				(changed) => {
+					language.changed.add(changed);
+					return () => language.changed.delete(changed);
+				},
+				() => language.value,
+			),
+	};
+});
+
+import { QuickMessageRoot } from "@/components/quickMessage/QuickMessageRoot";
+
+const lead: QuickRecipient = { id: "local\nlead", name: "lead", waits: false, kind: "message", files: true };
+const fixer: QuickRecipient = { id: "local\nfixer", name: "fixer", waits: false, kind: "message", files: true };
+
+let rev = 0;
+const nextRev = () => {
+	rev += 1;
+	return rev;
+};
+const state = (more: Partial<QuickMessageState> = {}): QuickMessageState => ({
+	host: "host-1",
+	rev: nextRev(),
+	recipients: [lead, fixer],
+	chosen: lead.id,
+	draft: { body: "", files: [], sending: false },
+	applied: { from: quickBoxRun(), seq: 0 },
+	...more,
+});
+
+/** What the box watches to size the window, and a way to say it changed. */
+const watched: { node: Element; report(): void }[] = [];
+class WatchedSize {
+	constructor(private readonly changed: () => void) {}
+	observe(node: Element) {
+		watched.push({ node, report: () => this.changed() });
+	}
+	unobserve() {}
+	disconnect() {}
+}
+
+let visibility: DocumentVisibilityState = "visible";
+async function becomes(next: DocumentVisibilityState) {
+	visibility = next;
+	await act(async () => {
+		document.dispatchEvent(new Event("visibilitychange"));
+	});
+	await settleQuickWindow();
+}
+
+async function show(first?: QuickMessageState) {
+	render(<QuickMessageRoot />);
+	await settleQuickWindow();
+	if (first) await answerQuickWindow({ ...first, applied: { ...first.applied, from: quickBoxRun() } });
+}
+
+const field = () => screen.getByPlaceholderText(t("team.composer.placeholder", { name: "lead" })) as HTMLTextAreaElement;
+const kinds = () => quickWindow.told.map((intent) => intent.kind);
+const wait = async (ms: number) => {
+	await act(async () => {
+		vi.advanceTimersByTime(ms);
+	});
+	await settleQuickWindow();
+};
+
+beforeEach(() => {
+	rev = 0;
+	language.value = "en";
+	watched.length = 0;
+	visibility = "visible";
+	vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+	vi.stubGlobal("ResizeObserver", WatchedSize);
+	quickWindow.reset();
+});
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
+
+describe("the quick message box's window (#3098)", () => {
+	it("follows the box's height and keeps what was typed when a language loads and draws it again", async () => {
+		await show(state());
+		fireEvent.change(field(), { target: { value: "Typed before" } });
+		act(() => {
+			language.value = "ko";
+			for (const changed of language.changed) changed();
+		});
+		const [size] = watched;
+		expect(size?.node.isConnected).toBe(true);
+		vi.spyOn(size?.node as Element, "getBoundingClientRect").mockReturnValue({ height: 120.4 } as DOMRect);
+		act(() => size?.report());
+		expect(quickWindow.resize).toHaveBeenCalledWith(121);
+		// A state that answers none of what was typed since leaves it.
+		await answerQuickWindow(state());
+		expect(field()).toHaveProperty("value", "Typed before");
+	});
+
+	it("shows none of a state older than one it showed", async () => {
+		await show(state({ rev: 1 }));
+		await answerQuickWindow(state({ rev: 3, draft: { body: "Ship it", files: [], sending: false, notice: { reason: "denied" } } }));
+		await answerQuickWindow(state({ rev: 2, draft: { body: "Ship it", files: [], sending: true } }));
+		expect(field()).toHaveProperty("readOnly", false);
+		expect(screen.getByRole("alert")).toBeTruthy();
+	});
+
+	it("keeps its words when the main window started again, and gives them to the new one", async () => {
+		await show(state());
+		fireEvent.change(field(), { target: { value: "Unsaid" } });
+		await answerQuickWindow({ ...state(), host: "host-2", rev: 1, chosen: null, draft: null, applied: { from: "", seq: 0 } });
+		expect(field()).toHaveProperty("value", "Unsaid");
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([
+			{ kind: "choose", seq: 2, id: lead.id },
+			{ kind: "write", seq: 3, to: lead.id, body: "Unsaid" },
+		]);
+	});
+
+	it("says nothing once hidden but that it closed, and says it opened when shown again", async () => {
+		vi.useFakeTimers();
+		// Nobody answers: no main window holds the box.
+		await show();
+		await wait(1_500);
+		expect(kinds()).toEqual(["opened", "opened"]);
+		await becomes("hidden");
+		await wait(5_000);
+		expect(kinds()).toEqual(["opened", "opened", "closed"]);
+		await becomes("visible");
+		expect(lastQuickKind()).toBe("opened");
+	});
+
+	it("asks the main window again, never sending twice, when a choice or a Send goes unanswered", async () => {
+		vi.useFakeTimers();
+		await show(state());
+		fireEvent.keyDown(field(), { key: "Tab" });
+		fireEvent.keyDown(screen.getByRole("combobox", { name: t("app.quickMessage.findAgent") }), { key: "ArrowDown" });
+		fireEvent.keyDown(screen.getByRole("combobox", { name: t("app.quickMessage.findAgent") }), { key: "Enter" });
+		await wait(3_500);
+		expect(kinds()).toEqual(["opened", "choose", "opened"]);
+		// The main window that answers is a new one; the box sends again only by the person.
+		await answerQuickWindow({ ...state(), host: "host-2", rev: 1, chosen: lead.id, applied: { from: "", seq: 0 } });
+		fireEvent.change(field(), { target: { value: "Ship it" } });
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await wait(3_500);
+		expect(kinds().filter((kind) => kind === "send")).toHaveLength(1);
+		expect(lastQuickKind()).toBe("opened");
+	});
+});

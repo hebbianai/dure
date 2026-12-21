@@ -4,9 +4,6 @@
 // sendWriteFirstDraft), and tells the box what to show. The window that shows
 // the app's alerts keeps it, beside the menu bar item
 // (alertingWindowServices.ts).
-import { requestQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchActivation";
-import { draftFilesToAdd } from "@/lib/files/externalFileDrop";
-import { t } from "@/lib/i18n";
 import { isTauri } from "@/lib/ipc/core";
 import { onQuickMessageIntent, quickMessageHide, quickMessagePublish } from "@/lib/ipc/quickMessage";
 import { openQuickConversations, type QuickConversations } from "@/lib/quickMessage/quickMessageConversation";
@@ -15,11 +12,12 @@ import {
 	type QuickTarget,
 	quickDraft,
 	quickQuote,
-	quickTargets,
+	quickFilesToAdd,
 } from "@/lib/quickMessage/quickMessageModel";
-import type { QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
+import type { QuickFileAdded, QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
+import { openNewAgent, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
 import { disposableListener } from "@/lib/platform/disposableListener";
-import { draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
+import { type DraftPlace, draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { sendComposerDraft } from "@/lib/team/composerSend";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { messageQuote } from "@/lib/team/messageQuote";
@@ -27,10 +25,7 @@ import { nameInWords } from "@/lib/team/principalLine";
 import { conversationKey, type TeamDraftFile, type TeamNotice, type TeamOutcome } from "@/lib/team/teamModel";
 import { openWorkRow } from "@/lib/work/openWorkRow";
 import { sendWriteFirstDraft } from "@/lib/work/sendWriteFirst";
-import { followWorkListedRows, readWorkListedRows } from "@/lib/work/workListedRows";
-import { workRowBox } from "@/lib/work/workRowBox";
-import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
-import { useStore } from "@/store";
+import { followWorkListedRows } from "@/lib/work/workListedRows";
 
 /** What a post the device keeps says in the box, which lists no kept posts:
  * its words went from the box and go again once the host answers. */
@@ -90,6 +85,9 @@ export function installQuickMessageHost({
 	let rev = 0;
 	let sent: string | undefined;
 	let pending = false;
+	/** A state is on its way to the box; `again` sends one more after it. */
+	let publishing = false;
+	let again = false;
 	let following: (() => void) | undefined;
 	/** The workspace written into while one of its conversations is chosen. */
 	let held: { profile: string; conversations: QuickConversations; read?: string; stop: () => void } | undefined;
@@ -154,8 +152,14 @@ export function installQuickMessageHost({
 		return quickDraft(draft, { fileId, quote, notice: kept.get(target.recipient.id) });
 	};
 
+	// One state at a time, in order: a change while one goes sends one more
+	// after it, so an older state never reaches the box after a newer one.
 	const send = async () => {
 		if (over || !open) return;
+		if (publishing) {
+			again = true;
+			return;
+		}
 		const { targets, target } = current();
 		hold(target);
 		const state: QuickMessageState = {
@@ -170,11 +174,18 @@ export function installQuickMessageHost({
 		if (signature === sent) return;
 		sent = signature;
 		rev += 1;
+		publishing = true;
 		try {
 			await publish({ ...state, rev });
 		} catch (error) {
 			sent = undefined;
 			console.warn("[quick-message] could not tell the box what to show", error);
+		} finally {
+			publishing = false;
+		}
+		if (again) {
+			again = false;
+			void send();
 		}
 	};
 	function sync() {
@@ -186,6 +197,16 @@ export function installQuickMessageHost({
 		});
 	}
 
+	/** The box is shown: it is told what to show, and changes, until it
+	 * closes. */
+	const opens = () => {
+		if (open) return;
+		open = true;
+		const stops = [follow(sync), useComposerDrafts.subscribe(sync)];
+		following = () => {
+			for (const stop of stops) stop();
+		};
+	};
 	const close = () => {
 		open = false;
 		following?.();
@@ -221,8 +242,10 @@ export function installQuickMessageHost({
 		}
 		if (!outcome) return;
 		if (outcome.taken) {
-			last = recipient.id;
-			if (open) await hideBox();
+			// One picked while it went is the newer choice: it stays, and so
+			// does the box, with what is being written to them.
+			if (open && last === recipient.id) await hideBox();
+			else sync();
 			return;
 		}
 		// Work lists a post it keeps above its box; the box lists none.
@@ -238,25 +261,41 @@ export function installQuickMessageHost({
 		const { target } = current();
 		return target?.recipient.id === to && target.place ? { target, place: target.place } : undefined;
 	};
+	/** The chosen recipient while its draft is not on its way: what goes is
+	 * what the box showed at Send. */
+	const idle = (to: string) => {
+		const here = shown(to);
+		return here && !draftAt(useComposerDrafts.getState(), here.place).sending ? here : undefined;
+	};
+	/** Adds the box's files to the draft by the box's own ids for them. */
+	const attach = (place: DraftPlace, added: readonly QuickFileAdded[]) => {
+		const draft = draftAt(useComposerDrafts.getState(), place);
+		if (draft.sending) return;
+		try {
+			const { files, named } = quickFilesToAdd(draft.files, added, fileId);
+			for (const [file, id] of named) ids.set(file, id);
+			useComposerDrafts.getState().change(place, (now) => ({ files: [...now.files, ...files] }));
+		} catch (error) {
+			// The box checked the same limits against the files it showed.
+			console.warn("[quick-message] files the draft can't take", error);
+		}
+	};
 
 	const heard = (intent: QuickMessageIntent) => {
 		if (over) return;
+		// A box that says anything but that it closed is shown, even when this
+		// window started after it opened, or took it over from another.
+		if (intent.kind !== "closed") opens();
 		const { change } = useComposerDrafts.getState();
 		switch (intent.kind) {
+			case "closed":
+				close();
+				return;
 			case "opened":
-				if (!open) {
-					open = true;
-					const stops = [follow(sync), useComposerDrafts.subscribe(sync)];
-					following = () => {
-						for (const stop of stops) stop();
-					};
-				}
+				opens();
 				// A box that opens again is told at once, changed or not.
 				sent = undefined;
 				sync();
-				return;
-			case "closed":
-				close();
 				return;
 			case "choose": {
 				edit(intent);
@@ -277,26 +316,21 @@ export function installQuickMessageHost({
 				return;
 			}
 			case "attach": {
+				// Answered either way: the box stops showing what it added once
+				// the draft has it, or did not take it.
+				edit(intent);
 				const here = shown(intent.to);
-				if (!here?.target.recipient.files) return;
-				change(here.place, (draft) => {
-					try {
-						return { files: [...draft.files, ...draftFilesToAdd(draft.files, intent.files)] };
-					} catch (error) {
-						// The box checked the same limits against the files it showed.
-						console.warn("[quick-message] files the draft can't take", error);
-						return {};
-					}
-				});
+				if (here?.target.recipient.files) attach(here.place, intent.files);
+				sync();
 				return;
 			}
 			case "detach": {
-				const here = shown(intent.to);
+				const here = idle(intent.to);
 				if (here) change(here.place, (draft) => ({ files: draft.files.filter((file) => fileId(file) !== intent.id) }));
 				return;
 			}
 			case "unquote": {
-				const here = shown(intent.to);
+				const here = idle(intent.to);
 				if (here) change(here.place, () => ({ answers: undefined }));
 				return;
 			}
@@ -332,21 +366,4 @@ export function installQuickMessageHost({
 		over = true;
 		stopHearing();
 	};
-}
-
-/** Work's rows, with the box Work shows for each. */
-function readQuickTargets(): readonly QuickTarget[] {
-	const runtime = useStore.getState().sessionAgentRuntimeState;
-	const list = directConversations();
-	return quickTargets(readWorkListedRows().rows, {
-		boxOf: (row) => workRowBox(row, row.app && runtime[row.app.sessionId]),
-		filesOn: (profile) => list.workspaceOf(profile)?.files !== undefined,
-		withDetail: (name, detail) => t("app.menuBar.rowDetail", { name, detail }),
-	});
-}
-
-/** Work's New box, in this window brought forward. */
-async function openNewAgent(): Promise<void> {
-	await bringWindowForward();
-	requestQuickDispatch();
 }
