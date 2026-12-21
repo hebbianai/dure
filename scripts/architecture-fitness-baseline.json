@@ -81,7 +81,7 @@
   "barrelReexportExcess": {},
   "koreanTestTitles": {
     "mobile/src/allSessions.test.ts": 22,
-    "mobile/src/app.test.ts": 182,
+    "mobile/src/app.test.ts": 180,
     "mobile/src/census.test.ts": 11,
     "mobile/src/commandHistory.test.ts": 2,
     "mobile/src/dom.test.ts": 2,
