@@ -70,10 +70,22 @@ fn app(answers: Answers) -> App {
 /// is the local end of a connection kept open, so while the returned sockets
 /// are kept no other socket can listen there, and a connection to it is
 /// refused at once. A port that is only bound does not do: macOS ignores a
-/// connection to it instead of refusing (#2862).
+/// connection to it instead of refusing (#2862). It is bound before it
+/// connects: Linux may give a port that `connect` picked to another connection
+/// as well, and the hook's could then reach itself.
 fn closed_port() -> ((TcpListener, TcpStream), u16) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let kept = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let kept = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let socket = tokio::net::TcpSocket::new_v4()?;
+            socket.bind("127.0.0.1:0".parse().unwrap())?;
+            socket.connect(address).await?.into_std()
+        })
+        .unwrap();
     let port = kept.local_addr().unwrap().port();
     ((listener, kept), port)
 }

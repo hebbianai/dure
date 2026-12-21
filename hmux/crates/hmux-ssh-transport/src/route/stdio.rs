@@ -412,9 +412,22 @@ mod tests {
         // The local end of a connection kept until the test ends: no other
         // socket can listen there, and every connection to it is refused. A
         // port that is only bound does not do: macOS ignores a connection to
-        // it, and this test then passed only by its time limit (#2862).
+        // it, and this test then passed only by its time limit (#2862). It is
+        // bound before it connects: Linux may give a port that `connect`
+        // picked to another connection as well, and the dial could then reach
+        // itself.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let kept = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let kept = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let socket = tokio::net::TcpSocket::new_v4()?;
+                socket.bind("127.0.0.1:0".parse().unwrap())?;
+                socket.connect(address).await?.into_std()
+            })
+            .unwrap();
         let port = kept.local_addr().unwrap().port();
         let Err(error) = Destination::direct(endpoint(port), "dev").join(Duration::from_secs(5))
         else {
