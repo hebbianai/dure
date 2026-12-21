@@ -1,6 +1,6 @@
 import type { NewAgentChoices } from "./newAgentDraft";
 export type { NewAgentChoices } from "./newAgentDraft";
-import type { StartedNewAgent, StartNewAgentRequest } from "./startNewAgent";
+import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 import { create } from "zustand";
 import type { QuickDispatchPrefill } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
@@ -32,13 +32,11 @@ export const useWorkNewStore = create<WorkNewState>((set) => ({
 	setStarted: (started) => set({ started }),
 	setAttempt: (attempt) => set({ attempt }),
 	restoreAttempt: (attempt) => {
-		useComposerDrafts
-			.getState()
-			.change(NEW_AGENT_DRAFT, () => ({
-				body: attempt.body,
-				files: attempt.files,
-				sending: false,
-			}));
+		useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({
+			body: attempt.body,
+			files: attempt.files,
+			sending: false,
+		}));
 		set({ attempt, choices: attempt });
 	},
 	choices: null,

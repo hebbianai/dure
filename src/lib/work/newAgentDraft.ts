@@ -95,3 +95,13 @@ export interface StartNewAgentRequest extends NewAgentChoices {
 	body: string;
 	files: readonly TeamDraftFile[];
 }
+
+export interface StartedNewAgent {
+	requestId: string;
+	agentId: string;
+	name: string;
+	profile: string;
+	conversation: string;
+	seq: number;
+	place: string;
+}

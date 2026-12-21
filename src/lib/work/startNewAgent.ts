@@ -34,20 +34,11 @@ import {
 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import { t } from "@/lib/i18n";
-import type { StartNewAgentRequest } from "./newAgentDraft";
-export type { StartNewAgentRequest } from "./newAgentDraft";
+import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
+export type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useStore } from "@/store";
 
-export interface StartedNewAgent {
-	requestId: string;
-	agentId: string;
-	name: string;
-	profile: string;
-	conversation: string;
-	seq: number;
-	place: string;
-}
 export type StartNewAgent = (
 	request: StartNewAgentRequest,
 ) => Promise<StartedNewAgent>;
