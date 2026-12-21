@@ -511,7 +511,7 @@ describe("what is kept of a post without an answer", () => {
 			conversation: "cnv-1",
 			body: "The plan.",
 			mentions: ["prn-a"],
-			answers: { seq: 4, value: { kind: "text", text: "B" } },
+			answers: { seq: 4, value: { kind: "select", optionIds: ["o2"] as string[] } },
 			attachments: [{ id: "att-1", name: "plan.md", mediaType: "text/markdown", bytes: 9, sha256: "ab" }],
 		} as const;
 		expect(keptChange({ do: "post", clientId: "c-1", ...said })).toEqual({ change: "post", message: "c-1", ...said });

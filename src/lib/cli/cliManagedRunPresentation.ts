@@ -11,6 +11,7 @@ import {
 	ensureRunProject,
 	resolveRunPresentationProject,
 } from "@/lib/agents/runPresentationProject";
+import { rereadRunOnConflict } from "@/lib/agents/runRuntimeReread";
 import {
 	presentationSshHostId,
 	resolveBackendPresentationSshHost,
@@ -28,7 +29,6 @@ import {
 	projectManagedRunPresentationAgent,
 	requireManagedRunPresentationGeneration,
 } from "@/lib/cli/managedRunPresentationModel";
-import { refreshManagedRunProjection } from "@/lib/cli/refreshManagedRunProjection";
 import { waitForExactHmuxPaneAttachment } from "@/lib/hmux/hmuxPaneAttachment";
 import { inspectHmuxSessionExact } from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import { hmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
@@ -93,7 +93,8 @@ export class ManagedRunPaneCommittedError extends CliManagedRunPresentationError
 
 export interface CliManagedRunPresentationDependencies {
 	claim(reqId: string): Promise<boolean>;
-	refreshRuntime?(request: ManagedRunProjectionInput): Promise<void>;
+	/** Reads the Agent from its backend once when its record refuses the Run. */
+	refreshRuntime?: typeof rereadRunOnConflict;
 	windowLabel(): string;
 	readState(): CliManagedRunPresentationState;
 	setState(
@@ -240,7 +241,7 @@ async function resolveProject(
 
 export const cliManagedRunPresentationDependencies: CliManagedRunPresentationDependencies = {
 	claim: claimCliRequest,
-	refreshRuntime: refreshManagedRunProjection,
+	refreshRuntime: rereadRunOnConflict,
 	windowLabel: () => getCurrentWebviewWindow().label,
 	readState: () => useStore.getState(),
 	setState: (project) => useStore.setState((state) => project(state)),
@@ -314,7 +315,6 @@ async function commitManagedRunPane(
 	initial: CliManagedRunPresentationState,
 	turn: RunPresentationTurn,
 ): Promise<ManagedRunPaneCommit | ManagedRunUnplaced> {
-	await dependencies.refreshRuntime?.(request);
 	const binding = await dependencies.inspectBinding(
 		request,
 		dependencies.readState(),
@@ -356,17 +356,20 @@ async function commitManagedRunPane(
 		preferredPanelId = reference.panelId;
 	}
 	await turn.wait();
+	const projectRun = () =>
+		projectManagedRunPresentationAgent(
+			dependencies.readState(),
+			{ ...request, presentationWorktree },
+			project,
+			binding,
+		);
+	await dependencies.refreshRuntime?.(request, projectRun);
 	requireTargetSpaceWindow(
 		request,
 		dependencies.readState(),
 		dependencies.windowLabel(),
 	);
-	const projected = projectManagedRunPresentationAgent(
-		dependencies.readState(),
-		{ ...request, presentationWorktree },
-		project,
-		binding,
-	);
+	const projected = projectRun();
 	dependencies.setState(() => projected.patch);
 	const opened = dependencies.openAgent(
 		request.spaceId,

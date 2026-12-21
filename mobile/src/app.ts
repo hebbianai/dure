@@ -1,6 +1,7 @@
 import { notificationPermission, sendLocalNotification } from "./notificationDelivery";
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
-import { activatedApproval, activatedRow, alertActions, saidTheWhole, type PushActivation } from "./pushActivation";
+import { createAlertTaps } from "./alertTaps";
+import { alertActions } from "./pushActivation";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { withKey, withoutKey } from "@/lib/state/orderedKeys";
 import type { HomeMenuSection } from "./homeViewMenu";
@@ -2622,7 +2623,7 @@ export function startApp(root: HTMLElement): () => void {
       },
       {
         open: actionsOpenSession,
-        openTalk: (talk) => leaveForHomeAction(() => setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } })),
+        openTalk,
         openTerminal: (source) => actionsOpenSession(source, "terminal"),
         selectDesktop: (label) => setState({ desktop: label }),
         viewMenu: (homeMenu) => setState({ homeMenu }),
@@ -2647,49 +2648,28 @@ export function startApp(root: HTMLElement): () => void {
     );
   }
 
-  /**
-   * A tap on a phone alert: its agent opens as a tap on its row would. An
-   * agent the list does not hold yet is looked for in one fresh read, and
-   * opened only if the person has not moved on meanwhile; one no paired
-   * computer lists leaves the phone where it is, with the reason.
-   */
-  async function openActivatedAgent(activation: PushActivation): Promise<void> {
-    if (activation.answer) return answerActivatedApproval(activation);
-    const screen = state.screen;
-    if (disposed || (screen.kind === "terminal" && screen.source.kind === "hub"
-      && screen.source.id === activation.hub && screen.session.session_id === activation.sessionId)) return;
-    let row = activatedRow(listedRows(), activation, homeListing());
-    if (!row) {
-      await readHubs();
-      if (disposed || state.screen !== screen) return;
-      row = activatedRow(listedRows(), activation, homeListing());
-    }
-    if (row) actionsOpenSession(row.source);
-    else setState({ banner: t("notifications.push.open.unavailable") });
-  }
+  /** A conversation from home's list, or from its alert. */
+  const openTalk = (talk: RecentListRow) =>
+    leaveForHomeAction(() => setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } }));
 
-  /**
-   * Allow once or Deny pressed on an alert while approvals need Face ID: the
-   * app opened, and the answer goes through that approval's Needs you card,
-   * past the same sheet. One that was answered or replaced meanwhile is not
-   * answered, and the phone says so. Allow once on an alert that did not say
-   * the whole request opens the agent instead, as a tap does.
-   */
-  async function answerActivatedApproval(activation: PushActivation): Promise<void> {
-    const answer = activation.answer;
-    if (disposed || !answer) return;
-    let card = activatedApproval(projectedHome().needsYou, activation, homeListing());
-    if (!card) {
-      const screen = state.screen;
-      await readHubs();
-      if (disposed || state.screen !== screen) return;
-      card = activatedApproval(projectedHome().needsYou, activation, homeListing());
-    }
-    if (!card?.approval) setState({ banner: t("notifications.push.answer.gone") });
-    else if (answer.choice === "approve" && !saidTheWhole(answer, card.approval.request))
-      await openActivatedAgent({ hub: activation.hub, sessionId: activation.sessionId });
-    else await answerHomeCard(card, answer.choice);
-  }
+  const tapAlert = createAlertTaps({
+    listing: homeListing,
+    rows: listedRows,
+    needsYou: () => projectedHome().needsYou,
+    readHubs: () => readHubs(),
+    screen: () => (disposed ? undefined : state.screen),
+    shows: ({ hub, sessionId }) => {
+      const { screen } = state;
+      return screen.kind === "terminal" && screen.source.kind === "hub"
+        && screen.source.id === hub && screen.session.session_id === sessionId;
+    },
+    openAgent: (source) => actionsOpenSession(source),
+    talk: home.talk,
+    openTalk,
+    putBack: chatOnly.putBack,
+    answer: answerHomeCard,
+    say: (banner) => setState({ banner }),
+  });
 
   /**
    * The alert actions follow the approval sheet's preference and the app's
@@ -4812,7 +4792,7 @@ export function startApp(root: HTMLElement): () => void {
     // After the first read, so a tap that launched the app finds its row.
     // A shell that cannot listen leaves alerts opening the app as before.
     try {
-      await ipc.pushActivations((activation) => void openActivatedAgent(activation));
+      await ipc.pushActivations((activation) => void tapAlert(activation));
     } catch {
       return;
     }

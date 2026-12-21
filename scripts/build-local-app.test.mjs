@@ -24,7 +24,6 @@ test.each([true, false])("the macOS build prepares its native library before pac
     writeFileSync(join(packageRoot, "dist", "middleware.mjs"), "");
     if (inputPresent) writeFileSync(join(native, "serve-sim-native.node"), bytes);
     copyFileSync(fileURLToPath(new URL("./stage-mobile-runtime.mjs", import.meta.url)), join(scripts, "stage-mobile-runtime.mjs"));
-    writeFileSync(join(scripts, "stage-dure-cli.mjs"), `import fs from 'node:fs'; fs.appendFileSync(process.env.DURE_TEST_RECEIPT, 'cli\\n');\n`);
     const build = `const fs = require('node:fs');
 if (process.argv.slice(2).join(' ') !== 'build') throw new Error('unexpected package command');
 if (fs.readFileSync(${JSON.stringify(library)}, 'utf8') !== ${JSON.stringify(bytes)}) throw new Error('native library was not staged');
@@ -35,7 +34,10 @@ fs.appendFileSync(process.env.DURE_TEST_RECEIPT, 'build\\n');\n`;
     } else {
       writeFileSync(join(bin, "pnpm"), `#!/usr/bin/env node\n${build}`, { mode: 0o755 });
     }
-    const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.macos.conf.json", import.meta.url), "utf8"));
+    // macOS builds with the common command; `pnpm build` stages the CLI itself.
+    const macos = JSON.parse(readFileSync(new URL("../src-tauri/tauri.macos.conf.json", import.meta.url), "utf8"));
+    expect(macos.build?.beforeBuildCommand).toBeUndefined();
+    const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
     const result = spawnSync(config.build.beforeBuildCommand, {
       cwd: root,
       shell: true,
@@ -45,7 +47,7 @@ fs.appendFileSync(process.env.DURE_TEST_RECEIPT, 'build\\n');\n`;
     if (inputPresent) {
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(library, "utf8")).toBe(bytes);
-      expect(readFileSync(receipt, "utf8")).toBe("build\ncli\n");
+      expect(readFileSync(receipt, "utf8")).toBe("build\n");
     } else {
       expect(result.status).not.toBe(0);
       expect(existsSync(library)).toBe(false);
@@ -54,6 +56,18 @@ fs.appendFileSync(process.env.DURE_TEST_RECEIPT, 'build\\n');\n`;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("the macOS build stages the CLI after the sidecars it carries, then the frontend, beside the programs for SSH hosts", () => {
+  const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  // The frontend follows the CLI rather than running in a lane of its own:
+  // its typecheck needs about 2 GB, which the 7 GB hosted Mac then shares
+  // with one compiler, not two.
+  expect(scripts["build:implementation"]).toBe([
+    "node scripts/side-by-side.mjs",
+    "--lane 'Hmux, CLI and frontend' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs && pnpm typecheck && pnpm build:frontend'",
+    "--lane 'SSH host programs' 'pnpm remote-tools:stage:release'",
+  ].join(" "));
 });
 
 test.each([

@@ -6,6 +6,7 @@
 //! pass one table, `testdata/notice-text-v1.json`.
 
 use crate::frame::{self, FrameError};
+use crate::push::PushId;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -14,6 +15,18 @@ pub const MAX_NOTICE_CODE_POINTS: usize = 280;
 
 /// The longest name a notice's server is shown by, in Unicode code points.
 pub const MAX_SERVER_CODE_POINTS: usize = 64;
+
+/// The longest id of a notice, in bytes.
+const MAX_NOTICE_ID_BYTES: usize = 64;
+
+/// Whether `id` may name a notice, the app that answers for it or the key
+/// the phones list its sender under: a short push id. A kept notice's id is
+/// its place, `<conversation>:<seq>`. The backend that takes such an id and
+/// the app that sends one read it by this one rule.
+#[must_use]
+pub fn is_notice_id(id: &str) -> bool {
+    id.len() <= MAX_NOTICE_ID_BYTES && PushId::try_from(id.to_string()).is_ok()
+}
 
 /// The version of [`HubNoticeAnswer`] this build speaks.
 pub const HUB_NOTICE_VERSION: u16 = 1;
@@ -214,6 +227,18 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notice_is_named_by_a_short_push_id_a_kept_ones_place_included() {
+        let kept = format!("cnv-{}:{}", "a".repeat(32), 1_234_567);
+        for id in ["n.1", "s.0f", "agent-1", kept.as_str()] {
+            assert!(is_notice_id(id), "{id}");
+        }
+        let long = "n".repeat(MAX_NOTICE_ID_BYTES + 1);
+        for id in ["", "n 1", "n\n1", "n/1", long.as_str()] {
+            assert!(!is_notice_id(id), "{id:?}");
+        }
+    }
 
     #[test]
     fn a_kept_notice_may_be_long_and_keeps_the_character_rules() {

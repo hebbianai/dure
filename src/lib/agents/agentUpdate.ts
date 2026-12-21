@@ -39,6 +39,12 @@ export type AgentUpdateWaitReason =
 	/** Not a backend code: a restart asked to wait for the agent's scheduled
 	 * tasks was refused for them alone. It waits for the person. */
 	| "scheduled_tasks"
+	/** Not a backend code: background work holds the agent, and it was asked
+	 * to end it for this release (`agentUpdateAsk`). */
+	| "asked_to_finish"
+	/** Not a backend code: the restart of an agent asked to end its work was
+	 * refused for no known reason, and the run tries it again. */
+	| "trying_again"
 	/** Not backend codes: the person queued an account switch or a move to
 	 * Chat for when the agent rests. That restarts it on the installed
 	 * release itself, and a restart first would undo it. */
@@ -58,7 +64,9 @@ const WAIT_REASONS: ReadonlySet<string> = new Set<AgentUpdateWaitReason>([
 export type AgentUpdateRowState =
 	| { kind: "ready"; scheduled: boolean }
 	| { kind: "updating" }
-	| { kind: "updated" }
+	/** `untold`: it was asked to end its background work for the restart, and
+	 * the message to start it again didn't reach it so far. */
+	| { kind: "updated"; untold?: true }
 	/** `message` stands in for a reason this client does not know: a
 	 * sentence of the app's, or none. */
 	| { kind: "waiting"; reason: AgentUpdateWaitReason | null; message: string }
@@ -273,27 +281,28 @@ export function restingState(
 }
 
 /** What a refusal's `backgroundWork` says of scheduled work: `only` when it
- * alone holds the agent, `unknown` when it names some without saying
- * whether only that is pending, which a Host too old to tell leaves out. */
-function scheduledWork(backgroundWork: unknown): "only" | "unknown" | null {
+ * alone holds the agent, `beside` when it holds it beside other work, and
+ * `unknown` when it names some without saying whether only that is pending,
+ * which a Host too old to tell leaves out. */
+function scheduledWork(
+	backgroundWork: unknown,
+): "only" | "beside" | "unknown" | null {
 	if (!backgroundWork || typeof backgroundWork !== "object") return null;
 	const { scheduled, scheduledOnly } = backgroundWork as Record<
 		string,
 		unknown
 	>;
 	if (scheduledOnly === true) return "only";
-	return Array.isArray(scheduled) &&
-		scheduled.length > 0 &&
-		typeof scheduledOnly !== "boolean"
-		? "unknown"
-		: null;
+	if (!Array.isArray(scheduled) || scheduled.length === 0) return null;
+	return typeof scheduledOnly === "boolean" ? "beside" : "unknown";
 }
 
 /** A busy refusal's row, from its `reasonCode` and `backgroundWork`. A reason
  * that only says the agent moved between two looks waits like a turn; one
  * this client does not know waits with no reason, and its caller says what
- * it can (`agentUpdateRefusal`). Scheduled tasks alone hold only a restart
- * asked to wait for them (`scheduledWorkHolds`). */
+ * it can (`agentUpdateRefusal`). Scheduled tasks hold only a restart asked to
+ * wait for them (`scheduledWorkHolds`), alone or beside other work: such an
+ * agent waits for the person and isn't asked to end its work. */
 export function refusedForNow(
 	reasonCode: unknown,
 	backgroundWork?: unknown,
@@ -304,7 +313,7 @@ export function refusedForNow(
 		reasonCode === "agent_background_work"
 	) {
 		const scheduled = scheduledWork(backgroundWork);
-		if (scheduled === "only" && scheduledWorkHolds)
+		if (scheduledWorkHolds && (scheduled === "only" || scheduled === "beside"))
 			return waiting("scheduled_tasks");
 		if (scheduled === "unknown") return waiting("scheduled_beside_unknown");
 	}
@@ -313,6 +322,12 @@ export function refusedForNow(
 	return typeof reasonCode === "string" && WAIT_REASONS.has(reasonCode)
 		? waiting(reasonCode as AgentUpdateWaitReason)
 		: { kind: "waiting", reason: null, message: "" };
+}
+
+/** Background work alone holds the agent: its own turn is over, and it was
+ * not asked to end that work. */
+export function waitsForBackgroundWork(state: AgentUpdateRowState): boolean {
+	return state.kind === "waiting" && state.reason === "agent_background_work";
 }
 
 /** A row the run still has to take. */

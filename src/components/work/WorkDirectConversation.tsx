@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
+import { FileDropArea } from "@/components/files/FileDropArea";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import {
 	TeamChannelsProvider,
@@ -232,8 +233,9 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 	const steps = useWorkAgentStepsRow(listed);
 	// Threads come with replies to one message (#2651), not before.
 	const noThread = useCallback(() => {}, []);
+	// A file dropped anywhere on the conversation goes to its box.
 	return (
-		<div className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize, lineHeight }}>
+		<FileDropArea className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize, lineHeight }}>
 			{rows.length === 0 ? (
 				<PaneEmptyState title={t("work.conversation.nothingYet")} />
 			) : (
@@ -255,6 +257,6 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 				granted={granted}
 				placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
 			/>
-		</div>
+		</FileDropArea>
 	);
 }

@@ -41,18 +41,35 @@ export function isAgentProjectMoveReceipt(result, plan) {
   }
   // Structured bindings have no Hmux workspace ID. Require the committed
   // workspace and exact journal lineage, rather than trusting the requested cwd.
-  const workspace = result.workspace;
-  const target = plan.workspaceMove.targetWorkspace;
   const sourceSession = plan.sourceAuthority?.binding?.interactionSessionId;
   const binding = receipt.authority.binding;
   return plan.targetInteractionProfile === "structured_protocol" &&
     isDureDomainIdV1(sourceSession) && binding?.interactionSessionId === sourceSession &&
     binding.agentId === plan.source.agentId && binding.providerId === plan.source.providerId &&
     binding.providerConversationRef === plan.providerConversationRef &&
-    receipt.transitionLineage?.operationId === plan.operationId &&
-    workspace?.workspaceId === target.workspaceId && workspace.projectId === target.projectId &&
+    receipt.transitionLineage?.operationId === plan.operationId && isMoveTarget(result.workspace, plan);
+}
+
+/** Whether `workspace` is the one the plan moves its Agent into. */
+function isMoveTarget(workspace, plan) {
+  const target = plan.workspaceMove.targetWorkspace;
+  return workspace?.workspaceId === target.workspaceId && workspace.projectId === target.projectId &&
     workspace.rootPath === target.rootPath;
 }
+
+/** This plan's move as `agentRuntimeChangeOutcome` finds it in a read of the
+ * Agent's runtime, for the CLI and the move dialog alike (#2662). It is done
+ * when the read's receipt passes the same check as the apply's answer and the
+ * Agent is in the destination workspace, which the apply also checks last
+ * (`agent_project_move_target_workspace_mismatch`). The backend names that
+ * workspace for the plan's operation (`move-<operationId>`), so another move
+ * to the same project is not this one. */
+export const agentProjectMoveChange = (plan) => ({
+  sourceRevision: plan.source.revision,
+  ours: (transition) => transition.operationId === plan.operationId,
+  done: ({ receipt, projectionContext }) => isMoveTarget(projectionContext?.workspace, plan) &&
+    isAgentProjectMoveReceipt({ schemaVersion: 1, receipt, workspace: projectionContext.workspace }, plan),
+});
 
 /** Answers to a move's apply that came before anything stopped and leave
  * only a new preview sure to move the agent: its source changed since the

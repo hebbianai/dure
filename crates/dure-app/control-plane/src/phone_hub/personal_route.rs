@@ -58,10 +58,11 @@ const LONGEST_REST: Duration = Duration::from_secs(10);
 pub(crate) enum AgentTurns {
     /// Its process is gone, or it was stopped.
     Ended,
-    /// It was removed from this backend, or is being removed.
+    /// It was removed from this backend: no record of it is kept, or its
+    /// removal stopped it.
     Removed,
-    /// Nothing can be told now: it is between runtimes, or its Host did not
-    /// answer or reports no state.
+    /// Nothing can be told now: it is between runtimes, being stopped or
+    /// removed, or its Host did not answer or reports no state.
     Unknown,
     /// A Chat Agent that hibernated: no turn runs, and its conversation
     /// takes a Message and wakes it.
@@ -707,8 +708,11 @@ fn message(
             seq = mention.seq,
             thread = item.thread,
         ),
+        // The person waits on the answer and sees nothing until it comes
+        // (#2967): a long one first says what it checks.
         (None, Author::Person) => "To answer the user, run `dure notify -- <text>`: it is kept \
-             in this conversation and the user is told."
+             in this conversation and the user is told. If the answer takes longer than about a \
+             minute, first say in one line what you are going to check."
             .to_owned(),
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };

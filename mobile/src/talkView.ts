@@ -30,7 +30,7 @@ import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./launch";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
-import type { Answer, Draft, Kept } from "./personalKept";
+import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { drawParts, type TextPart } from "./textParts";
 
 /** How many messages one read asks for. */
@@ -77,9 +77,6 @@ const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	...[...UNSURE].map((reason) => [reason, UNCONFIRMED] as const),
 	["invalid_body.too_long", "talk.refused.tooLong"],
 ]);
-
-/** An answer given back stands before what was typed since. */
-const before = (answer: string, typed: string) => (typed.trim() === "" ? answer : `${answer}\n${typed}`);
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
 const after = (answer: string, typed: string) =>

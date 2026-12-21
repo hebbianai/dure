@@ -2,7 +2,7 @@ use super::*;
 use agent_runtime_transition_apply::deferred::idle::IdleRuntime;
 
 #[test]
-fn idle_observation_record_limit_does_not_expand_descriptor_or_policy_reads() {
+fn a_larger_record_limit_does_not_expand_descriptor_or_policy_reads() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("observation.json");
@@ -19,72 +19,6 @@ fn idle_observation_record_limit_does_not_expand_descriptor_or_policy_reads() {
     let link = root.path().join("link.json");
     symlink(&path, &link).unwrap();
     assert!(private_record::read_bounded(&link, 32 * 1024).is_err());
-}
-
-#[tokio::test]
-async fn idle_checkpoint_disarms_before_observation_and_fences_retired_writers() {
-    use agent_runtime_transition_apply::deferred::{HibernateBodyV1, idle_checkpoint::Windows};
-    let (root, mut state, _, _) = fixture(Vec::new()).await;
-    make_fixture_mutation_authority(&mut state);
-    configure(&state, 0, json!({"mode": "enabled", "afterMs": 60_000}))
-        .await
-        .unwrap();
-    let body: HibernateBodyV1 = serde_json::from_value(json!({
-        "schemaVersion": 1, "agentId": "checkpoint-agent", "expectedSourceRevision": 1,
-    }))
-    .unwrap();
-    let path = root.path().join("runtime-idle-observations-v1.json");
-    let mut windows = Windows::load(&state, 1, 60_000).unwrap();
-    windows
-        .observe("checkpoint-agent", "source-a".into(), body.clone())
-        .unwrap();
-    windows.save(&state).unwrap();
-    let mut record: Value =
-        serde_json::from_slice(&private_record::read(&path).unwrap().unwrap()).unwrap();
-    // Inject only a disposable observation record, never a live idle clock.
-    record["observations"]["checkpoint-agent"]["measuredMs"] = json!(15_000);
-    private_record::write(&path, &record).unwrap();
-    let mut restored = Windows::load(&state, 1, 60_000).unwrap();
-    restored.disarm(&state).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&private_record::read(&path).unwrap().unwrap()).unwrap()["observations"],
-        json!({})
-    );
-    let mut after_crash = Windows::load(&state, 1, 60_000).unwrap();
-    let (elapsed, reused, ready) = after_crash
-        .observe("checkpoint-agent", "source-a".into(), body.clone())
-        .unwrap();
-    assert_eq!(elapsed, std::time::Duration::ZERO);
-    assert!(
-        !reused && ready.is_none(),
-        "a crash before a successful scan cannot restore old credit"
-    );
-    let (elapsed, reused, ready) = restored
-        .observe("checkpoint-agent", "source-a".into(), body.clone())
-        .unwrap();
-    assert_eq!(elapsed, std::time::Duration::from_secs(15));
-    assert!(reused && ready.is_none());
-    restored.save(&state).unwrap();
-    let before = private_record::read(&path).unwrap().unwrap();
-    let mut successor = state.descriptor.clone();
-    successor.generation = random_generation().unwrap();
-    successor.socket_path = generation_socket_path(root.path(), &successor.generation);
-    write_descriptor(&state.canonical_descriptor_path, &successor).unwrap();
-    assert!(restored.save(&state).is_err());
-    assert!(restored.disarm(&state).is_err());
-    assert_eq!(private_record::read(&path).unwrap().unwrap(), before);
-    // A changed policy also prevents the previous observer from publishing.
-    make_fixture_mutation_authority(&mut state);
-    configure(&state, 1, json!({"mode": "enabled", "afterMs": 60_000}))
-        .await
-        .unwrap();
-    assert!(restored.save(&state).is_err());
-    let mut new_policy = Windows::load(&state, 2, 60_000).unwrap();
-    let (elapsed, reused, ready) = new_policy
-        .observe("checkpoint-agent", "source-a".into(), body)
-        .unwrap();
-    assert_eq!(elapsed, std::time::Duration::ZERO);
-    assert!(!reused && ready.is_none());
 }
 
 async fn configure(

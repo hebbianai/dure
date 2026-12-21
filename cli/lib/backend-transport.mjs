@@ -730,6 +730,14 @@ function mapExchangeFailure(result, transportKind) {
   fail("backend_transport_unavailable");
 }
 
+/** How long a client waits for an operation that the backend answers within
+ * its workflow deadline of 180 seconds (`WORKFLOW_REQUEST_DEADLINE`), such as
+ * one that changes an Agent's runtime. That one first waits for the Agent's
+ * lock, which an attach to a running provider may hold for 90 seconds. A
+ * client that gives up sooner reports an outcome as unknown that the backend
+ * is still working on. */
+export const BACKEND_WORKFLOW_DEADLINE_MS = 185_000;
+
 export async function performBackendProfileRequest(
   profile,
   requestOptions,
@@ -849,6 +857,9 @@ export function backendTransportErrorReport(error, profile) {
       ...(typed.details?.code ? { remoteCode: typed.details.code } : {}),
       ...(validToken(typed.details?.reasonCode)
         ? { reasonCode: typed.details.reasonCode }
+        : {}),
+      ...(validToken(typed.details?.providerCode)
+        ? { providerCode: typed.details.providerCode }
         : {}),
       ...(typed.details?.jumpHost ? { jumpHost: typed.details.jumpHost } : {}),
       ...integrationRefusalDetails(typed.details),
