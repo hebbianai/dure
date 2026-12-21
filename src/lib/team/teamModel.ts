@@ -465,9 +465,10 @@ export interface TeamDraftFile {
 	fileName: string;
 	mediaType: string;
 	bytes: number;
-	/** The person's file, read only as it is sent. In memory only, as the
-	 * draft is. */
-	source?: Blob;
+	/** The person's file as it was read in when picked, pasted or dropped,
+	 * base64: a copy, so it still goes once the system removed its own (a
+	 * file pasted from another device). In memory only, as the draft is. */
+	dataB64?: string;
 	/** Sent already, with a message that did not go out: it goes again as
 	 * it is. */
 	sent?: TeamAttachment;

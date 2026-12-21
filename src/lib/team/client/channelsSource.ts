@@ -1,7 +1,7 @@
 // The client state as the Channels view reads it (`TeamChannelsSnapshot`),
 // and the view's requests as contract commands. The view's components do
 // not change between the fixture and the wire: this is where they meet.
-import { bytesToBase64 } from "@/lib/platform/base64";
+import { base64ToBytes, bytesToBase64 } from "@/lib/platform/base64";
 import type { TeamRefused } from "@/lib/team/client/contract";
 import { placeNotice } from "@/lib/team/client/placeConflicts";
 import { UNREACHABLE } from "@/lib/team/client/reads";
@@ -186,19 +186,13 @@ export function channelsActions(
 				sent.push(draft.sent);
 				continue;
 			}
-			if (!draft.source) return { refused: { reason: "unknown_attachment" } };
-			// Not read at all past what a workspace keeps.
+			if (draft.dataB64 === undefined) return { refused: { reason: "unknown_attachment" } };
+			// Not decoded at all past what a workspace keeps.
 			if (draft.bytes > MAX_FILE_BYTES) return { refused: { reason: "invalid_file.too_large" } };
-			let bytes: Uint8Array<ArrayBuffer>;
-			try {
-				bytes = new Uint8Array(await draft.source.arrayBuffer());
-			} catch {
-				return { refused: { reason: "unreadable" } };
-			}
 			const one = await files.files.send(conversation, {
 				name: draft.fileName,
 				mediaType: draft.mediaType,
-				bytes,
+				bytes: base64ToBytes(draft.dataB64),
 				clientId: `${clientId}-f${at}`,
 			});
 			if ("refused" in one) return one;
