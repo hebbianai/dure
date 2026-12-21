@@ -1705,7 +1705,9 @@ the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. Desktop
 message, which it may have: do not send it again. A
 `queued` phone part means this computer took it for the phone; past the
 phone's own limits (about 100 a day, 10 at once from one computer) it arrives
-late or not at all.
+late or not at all. When a Dure app was told of an agent's message, a phone
+paired with this computer gets it 10 seconds later, and not at all when the
+person reads it in the app first.
 
 The sender is self-declared. As with `dure send`, any process of the same OS
 user can claim a pane's Session, so a notification does not prove who sent it.
