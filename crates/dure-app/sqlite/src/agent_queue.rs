@@ -33,6 +33,17 @@ CREATE TABLE IF NOT EXISTS agent_queued_turns (
 pub(crate) const QUEUED_ORDER: &str = "CREATE INDEX IF NOT EXISTS agent_queued_turns_pending \
     ON agent_queued_turns(interaction_session_id, state, queued_sequence)";
 
+// Older backends queued a retry even when the provider may have taken the
+// input. Keep those words available to withdraw, but never replay them.
+pub(crate) const NEXT_INPUT: &str = "SELECT queued.record_json FROM agent_queued_turns AS queued \
+    WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' \
+      AND NOT EXISTS (SELECT 1 FROM agent_turn_effects AS source \
+        WHERE source.interaction_session_id = queued.interaction_session_id \
+          AND source.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - 7) \
+          AND substr(queued.client_message_id, -7) = '-queued' \
+          AND json_extract(source.provider_receipt_json, '$.errorCode') = ?2) \
+    ORDER BY queued.queued_sequence LIMIT 1";
+
 fn encode(record: &AgentQueuedTurnRecordV1) -> Result<String, DomainStoreErrorV1> {
     serde_json::to_string(record).map_err(|error| serialization("queued agent input", error))
 }
@@ -158,9 +169,12 @@ pub(crate) async fn has_pending_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
 ) -> Result<bool, DomainStoreErrorV1> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_queued_turns WHERE interaction_session_id = ?1 AND state = 'queued')",
-    ).bind(session.as_str()).fetch_one(&mut *connection).await
+    sqlx::query_scalar::<_, String>(NEXT_INPUT)
+        .bind(session.as_str())
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_optional(&mut *connection)
+        .await
+        .map(|input| input.is_some())
         .map_err(|error| map_sqlx("read_queued_turns", error))
 }
 
@@ -590,8 +604,12 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             {
                 return Ok(None);
             }
-            let source: Option<String> = sqlx::query_scalar("SELECT record_json FROM agent_queued_turns WHERE interaction_session_id = ?1 AND state = 'queued' ORDER BY queued_sequence LIMIT 1")
-                .bind(session.as_str()).fetch_optional(&mut *tx).await.map_err(|error| map_sqlx("claim_queued_turn", error))?;
+            let source: Option<String> = sqlx::query_scalar(NEXT_INPUT)
+                .bind(session.as_str())
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| map_sqlx("claim_queued_turn", error))?;
             let Some(source) = source else {
                 return Ok(None);
             };

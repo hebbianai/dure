@@ -48,7 +48,7 @@ async fn a_refused_drain_keeps_origin_and_notice_through_retry_and_recovery() {
                 runtime: input.runtime.clone(),
                 client_message_id: input.client_message_id.clone(),
                 state: AgentTurnEffectStateV1::Failed,
-                provider_receipt: Some(json!({"code": "turn_not_running"})),
+                provider_receipt: Some(json!({"errorCode": "turn_not_running"})),
                 updated_at_ms: 201,
             })
             .await
@@ -198,7 +198,6 @@ async fn the_drain_selects_one_input_through_existing_indexes() {
     .await
     .unwrap();
     let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
-    println!("{}", details.join("\n"));
     assert!(
         details
             .iter()
