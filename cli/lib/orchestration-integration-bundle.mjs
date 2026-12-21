@@ -126,6 +126,9 @@ try {
     provider: request.provider,
     approval: request.approval,
     transportRef: request.transportRef,
+    // The server's own Dure CLI may have installed its integration, as
+    // another build: a status there reads it by content (#3093).
+    byContent: true,
   });
   process.stdout.write(JSON.stringify({
     schemaVersion: 1,
