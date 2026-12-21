@@ -10,8 +10,7 @@ const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
 const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
   "channel_epoch", "host_instance_id", "terminal_epoch"];
 const conversationIdPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu;
-/** The `terminationReason`s agy (1.5.30) is known to end a turn with. */
-// Every Stop `terminationReason` Antigravity documents (antigravity.google/docs/hooks).
+/** Every Stop `terminationReason` Antigravity documents (antigravity.google/docs/hooks). */
 const knownTerminations = new Set(["NO_TOOL_CALL", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS",
   "MAX_TOKEN_BUDGET_EXCEEDED", "ERROR", "USER_CANCELED", "TERMINAL_STEP_TYPE", "TERMINAL_CUSTOM_HOOK",
   "INJECTED_RESPONSE"]);
