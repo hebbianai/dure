@@ -132,7 +132,7 @@ describe("dure send to a Chat agent the app lists", () => {
         details: { code: "backend_busy", disposition: "retry_same" },
       }) };
       const f = sendBackend({ answers });
-      const send = () => command(["chatty", "hello", "--idempotency-key", "same-key", "--json"], { f });
+      const send = () => command(["chatty", "--idempotency-key", "same-key", "--json", "hello"], { f });
       const first = await send();
       expect(first.send).not.toHaveBeenCalled();
       expect(JSON.parse(first.printed)).toMatchObject({ ok: false, error: { deliveryState: "not_sent",
@@ -153,7 +153,7 @@ describe("dure send to a Chat agent the app lists", () => {
 
   it("does not send a malformed key or reuse a receipt for different text", async () => {
     const f = sendBackend();
-    const send = (text, key) => command(["chatty", text, "--idempotency-key", key, "--json"], { f });
+    const send = (text, key) => command(["chatty", "--idempotency-key", key, "--json", text], { f });
     expect(JSON.parse((await send("hello", "bad key")).printed).error.code).toBe("dure_send_invalid_arguments");
     expect(f.requests).toEqual([]);
     expect((await send("hello", "key")).failures).toEqual([]);
@@ -169,7 +169,7 @@ describe("dure send to a Chat agent the app lists", () => {
       if (args[1].operation.endsWith(".start_turn")) throw new BackendTransportError("backend_transport_timeout");
       return response;
     };
-    const send = () => command(["chatty", "hello", "--json", "--idempotency-key", "lost"], { f });
+    const send = () => command(["chatty", "--json", "--idempotency-key", "lost", "hello"], { f });
     expect(JSON.parse((await send()).printed).error.deliveryState).toBe("outcome_unknown");
     expect(JSON.parse((await send()).printed).receipt.delivery).toBe("sent");
     expect(f.writes()).toHaveLength(1);

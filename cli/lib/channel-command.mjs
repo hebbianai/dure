@@ -12,7 +12,7 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 // backend that runs their agents (#2651). A command from an agent's own shell
 // or terminal speaks as that agent; any other speaks as the person.
 
-const TEAM_CAPABILITY = "team.v1";
+export const TEAM_CAPABILITY = "team.v1";
 /** The most channels one page lists: the backend's own page bound. */
 const PAGE = 50;
 /** The most pages a name is looked for in. */
@@ -364,7 +364,7 @@ async function findChannel(ask, named) {
 }
 
 /** What the backend's answer came to: what was done, or a refusal. */
-function decided(result) {
+export function decided(result) {
   if (result?.refused) {
     return { refused: { code: result.refused.refused, why: result.refused.why } };
   }

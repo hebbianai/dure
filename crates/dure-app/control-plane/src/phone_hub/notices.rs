@@ -46,6 +46,7 @@ use dure_hub_protocol::notice::{
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
 use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, SenderBudgets};
+use dure_team::ask::Question;
 use dure_team::conversation::{MAX_BODY_BYTES, beginning};
 use dure_team::file::MAX_ATTACHMENTS;
 use dure_team::host::RECENT_TEXT_CHARACTERS;
@@ -62,6 +63,7 @@ use super::personal_direct::{Keeping, KeptAt, keep_notice};
 use super::{Alerting, PhoneHubService};
 use crate::agent_conversation_api::{serve_subscription, write_subscription_event};
 use crate::caller_agent_claim::CallerAgentClaimV1;
+use crate::team::Said;
 use crate::{BackendDispatchError, BackendRequest, ServiceState, private_record};
 
 pub(crate) const NOTIFY: &str = "phone_hub.notify";
@@ -239,9 +241,13 @@ struct NotifyRequest {
     /// person with `team.personal_upload` (#2651).
     #[serde(default)]
     attachments: Vec<AttachmentId>,
+    /// What an agent's notice asks the person, with choices or fields
+    /// (#2843): it goes only with a notice that is kept.
+    #[serde(default)]
+    ask: Option<Question>,
 }
 
-/// Its `Debug` leaves the text out.
+/// Its `Debug` leaves the text out, and what it asks.
 impl std::fmt::Debug for NotifyRequest {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -250,6 +256,7 @@ impl std::fmt::Debug for NotifyRequest {
             .field("sender", &self.sender)
             .field("origin", &self.origin)
             .field("attachments", &self.attachments.len())
+            .field("asks", &self.ask.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -905,8 +912,11 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
     if attachments.len() > MAX_ATTACHMENTS {
         return Err(invalid("attachments"));
     }
+    let ask = request.ask;
     match (request.sender, request.origin) {
         (Some(_), Some(_)) => Err(invalid("request")),
+        // Only an agent's notice, which is kept, asks.
+        (None, Some(_)) if ask.is_some() => Err(invalid("ask")),
         // Only a notice that is kept carries files.
         (None, Some(_)) if !attachments.is_empty() => Err(invalid("attachments")),
         (None, Some(origin)) => {
@@ -924,6 +934,9 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
                 if !attachments.is_empty() {
                     return Err(invalid("attachments"));
                 }
+                if ask.is_some() {
+                    return Err(invalid("ask"));
+                }
                 check_short(&request.text)?;
                 let answer = send(state, request.text, "command".to_string(), None, None).await?;
                 return Ok(with_keeping(
@@ -933,7 +946,12 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
             };
             check_kept_notice_text(&request.text, MAX_BODY_BYTES)
                 .map_err(|refusal| invalid(refusal_name(refusal)))?;
-            from_agent(state, request.text, attachments, sender).await
+            let said = Said {
+                text: request.text,
+                attachments,
+                ask,
+            };
+            from_agent(state, said, sender).await
         }
     }
 }
@@ -956,8 +974,7 @@ fn check_short(text: &str) -> Result<(), BackendDispatchError> {
 /// kept or shown.
 async fn from_agent(
     state: &ServiceState,
-    text: String,
-    attachments: Vec<AttachmentId>,
+    said: Said,
     sender: Sender,
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
@@ -971,11 +988,12 @@ async fn from_agent(
             &Keeping::NotKept("rate_limited", None),
         ));
     }
-    let redacted = redact(&text).text;
+    let redacted = redact(&said.text).text;
     let shown = beginning(&redacted, RECENT_TEXT_CHARACTERS);
-    // Files go only with a notice that is kept.
-    let whole = shown == redacted && attachments.is_empty();
-    let keeping = keep_notice(state, &sender, text, attachments).await;
+    // Files go only with a notice that is kept, and so does a question: one
+    // shown as words alone would be answered without its choices.
+    let whole = shown == redacted && said.attachments.is_empty() && said.ask.is_none();
+    let keeping = keep_notice(state, &sender, said).await;
     let mut answer = match &keeping {
         Keeping::Kept(at) => {
             notices.spend_sender(&key, now);
@@ -1008,9 +1026,10 @@ async fn from_agent(
                 }
             }
         }
-        // Not kept, and an alert would carry only its beginning, or none of
-        // its files: nothing is shown, so the person never takes a part for
-        // the whole, and the agent can send it again.
+        // Not kept, and an alert would carry only its beginning, none of
+        // its files, or its question without the choices: nothing is shown,
+        // so the person never takes a part for the whole, and the agent can
+        // send it again.
         Keeping::NotKept(..) if !whole => {
             let id = format!("n.{}", random_hex()?);
             let held = DesktopReceipt::not_sent("not_kept");
