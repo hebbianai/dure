@@ -2,8 +2,9 @@ import { notificationPermission, sendLocalNotification } from "./notificationDel
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
 import { alertActions } from "./pushActivation";
-import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation } from "./lastConversation";
-import { projectWork, type WorkSearch } from "./workList";
+import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
+import { projectWork, type WorkSearch, workItems } from "./workList";
+import { createIncomingBanner } from "./incomingBanner";
 import { countListBack } from "./listBack";
 import { swipeOpensList } from "./swipeToList";
 import { preserveHomeScroll } from "./homeScroll";
@@ -141,7 +142,7 @@ import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RowFilter } from "./sessionRows";
 import { attachPullToRefresh } from "./pullToRefresh";
-import { type SheetComputer, renderComputersSheet } from "./computersSheetView";
+import { hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
 import { behindKey, type ConversationBehind, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
@@ -892,8 +893,12 @@ export function startApp(root: HTMLElement): () => void {
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible());
     chatOnly.told(hubId);
+    incoming.heard();
   });
   const homeListing = home.current;
+  /** A message from another conversation, over the one open (`incomingBanner.ts`). */
+  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing(), Date.now()).list),
+    open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
 
@@ -1561,6 +1566,7 @@ export function startApp(root: HTMLElement): () => void {
     // to matter once a drawer opening became a scroll rather than a resize,
     // because then a render is how a drawer opens. Put back before the fit, so
     // the fit can still take somebody at the bottom back to the bottom.
+    incoming.place();
     if (keeping) {
       queueMicrotask(() => {
         if (!transcriptNode?.isConnected) return;
@@ -2327,25 +2333,9 @@ export function startApp(root: HTMLElement): () => void {
     writeState({ attachFailures: withAttachFailure(state.attachFailures, sessionId, detail, Date.now()) });
   }
 
-  /** The paired computers and this phone's SSH hosts, and whether each answers now. */
-  function computerStates(): SheetComputer[] {
-    return [
-      ...sortHubs(state.hubs).map((hub) => ({ id: hub.id, label: hubListLabel(hub), connected: !!state.hubSessions[hub.id]?.reachable })),
-      ...state.servers.map((server) => ({ id: server.id, label: server.label, connected: !hostDown(server.id) })),
-    ];
-  }
-
-  /** An SSH host is down when its own check failed, or the census asked it and it listed nothing. The census
-   * never asks one a paired computer lists: that one answers through the computer. */
-  function hostDown(id: string): boolean {
-    const check = state.hostChecks[id];
-    const report = state.reports?.find((candidate) => candidate.server_id === id);
-    return check ? !check.reachable : report !== undefined && report.outcome.state !== "listed";
-  }
-
   /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
   function computersSheet(): HTMLElement {
-    return renderComputersSheet(computerStates(), {
+    return renderComputersSheet(sheetComputers(state), {
       dismiss: nativeBack.bind(() => setState({ computersSheet: false })),
       pair: () => leaveForHomeAction(() => { setState({ computersSheet: false }); void startScan(); }),
       // The form, not 설정's list: the row promises a new connection. Back leads to the list the sheet was over.
@@ -2397,7 +2387,7 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
-    const computers = computerStates();
+    const computers = sheetComputers(state);
     const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
@@ -3550,7 +3540,7 @@ export function startApp(root: HTMLElement): () => void {
     return renderHostListScreen(
       {
         hosts: state.servers.map((server) => ({
-          id: server.id, label: server.label, endpoint: formatEndpoint(server), disconnected: hostDown(server.id),
+          id: server.id, label: server.label, endpoint: formatEndpoint(server), disconnected: hostDown(state, server.id),
         })),
       },
       {
@@ -4605,6 +4595,7 @@ export function startApp(root: HTMLElement): () => void {
     connectionEpoch += 1;
     sessionCensus.dispose();
     home.dispose();
+    incoming.dispose();
     seenResults.dispose();
     window.removeEventListener("resize", refit);
     window.visualViewport?.removeEventListener("resize", refit);

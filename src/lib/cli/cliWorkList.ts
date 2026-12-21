@@ -1,22 +1,9 @@
-import { agentsActivityAt } from "@/lib/agents/agentActivityTimes";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { isAgentPinned } from "@/lib/agents/agentPin";
-import { agentTitle } from "@/lib/agents/agentTitle";
-import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
-import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
-import { directConversations } from "@/lib/team/direct/appDirectConversations";
-import {
-	type ListAgent,
-	type WorkConversationList,
-	type WorkConversationRow,
-	workConversationList,
-	workRowName,
-} from "@/lib/work/conversationList";
+import type { ListAgent, WorkConversationList, WorkConversationRow } from "@/lib/work/conversationList";
 import { changeWorkRow } from "@/lib/work/workListActions";
-import { workListAgents } from "@/lib/work/workListAgents";
 import { selectWorkRow, workIdentity } from "@/lib/work/workIdentity";
 import { useWorkListChoices } from "@/lib/work/workListStore";
-import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
+import { readWorkConversationList, readWorkRowName } from "@/lib/work/workRows";
 import { placedWorkRows, repositoryProject, rowChoices, sectionName, type WorkRowPlace } from "@/lib/work/workSections";
 import { durableAppStorage, useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -29,18 +16,9 @@ function currentList() {
 	if (!useStore.persist.hasHydrated() || !useWorkListChoices.persist.hasHydrated()) {
 		throw new Error("Work is still loading. Try again when the list opens.");
 	}
-	const state = useStore.getState();
 	// Every input the screen's list has (`useWorkConversations`), so both
 	// stand in one order.
-	const listed = workListAgents(
-		state.agents,
-		agentRelationsOfState(state),
-		readNeedsPerson(),
-		useAgentAttention.getState().displayStates,
-		agentsActivityAt(state.agents, state.sessionActivity),
-		state.pinnedPanes,
-	);
-	return workConversationList(listed, directConversations().getState().rows, startedRowKey(useWorkNewStore.getState()));
+	return readWorkConversationList();
 }
 
 /** The longest name a row says; the list cuts a longer one where it ends. */
@@ -49,8 +27,7 @@ const NAME_CHARACTERS = 120;
 /** What the list calls the row (`useRowName`), as text for one line of a
  * terminal: a control character in it is a space. */
 function rowName(row: WorkListRow): string | undefined {
-	const app = row.agent?.app;
-	const name = workRowName(row, app && agentTitle(app, useStore.getState()));
+	const name = readWorkRowName(row);
 	const shown = [...name]
 		.map((character) => ((character.codePointAt(0) ?? 0) < 32 || character === "\u007f" ? " " : character))
 		.join("")
