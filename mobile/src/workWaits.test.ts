@@ -611,7 +611,9 @@ describe("what waits on the Work list", () => {
 	it("says the agent waits without inventing a request it was not given, and sends it to the terminal", () => {
 		const { openTerminal } = draw([session("plan", "blocked")]);
 		const card = document.querySelector('[data-needs-you="plan"]')!;
-		expect(card.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.approval"));
+		// The head's badge says it once; no line under it says it again.
+		expect(card.textContent).not.toContain(t("home.needsYou.approval"));
+		expect(card.querySelector(".needs-you__ask")).toBeNull();
 		expect(card.querySelector(".needs-you__elsewhere")?.textContent).toBe(
 			t("chat.approval.inTerminal"),
 		);

@@ -23,7 +23,7 @@ import type { HomeKeyAskAnswers } from "./homeKeyAskAnswer";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import { createRequestPresses } from "./requestPress";
-import { drawParts, type TextPart } from "./textParts";
+import type { TextPart } from "./textParts";
 import "./workWaits.css";
 
 /** The row's answers, least committal first: Deny, then Allow once. */
@@ -155,13 +155,10 @@ export function renderApprovalRow(
 	// answered.
 	const chat = opensChatOnly(row.source.session);
 	const inTerminal = !chat && choices.length === 0;
-	const ask = element(
-		"p",
-		"needs-you__ask",
-		approval ? t("chat.approval.title", { tool: approval.request.toolName }) : undefined,
-	);
-	if (!approval) ask.append(...drawParts(needsPersonParts(card.status, card.server)));
-	item.append(ask);
+	// The head's badge already says it waits for an approval; only a request
+	// read in full adds its question.
+	if (approval)
+		item.append(element("p", "needs-you__ask", t("chat.approval.title", { tool: approval.request.toolName })));
 	if (approval?.request.summary)
 		item.append(
 			withMessageLang(
