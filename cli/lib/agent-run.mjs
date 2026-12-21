@@ -221,6 +221,8 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
 }
 
 export async function collectAgentRun({
+  newAgent = false,
+  implicitProject = false,
   projectId,
   projectPath,
   providerId,
@@ -285,6 +287,8 @@ export async function collectAgentRun({
   }
   const preview = (selectedPreference) => collectAgentSpawnQuery({
     action: "preview",
+    newAgent,
+    implicitProject,
     projectId,
     projectPath,
     providerId,
@@ -385,6 +389,10 @@ export async function collectAgentRun({
   // backend only now that it started there (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {
     await introduce({ profileId: backend.profile.id, caller: { agentId: parent.agentId } });
+  }
+  if (newAgent && previewReport.place) {
+    report.place = previewReport.place;
+    report.conversation = previewReport.conversation;
   }
   return { report, presentationProject: presentationProject ?? null, interactionFallback };
 }

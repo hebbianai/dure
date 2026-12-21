@@ -83,6 +83,7 @@
       "agent_spawn.preview.v2",
       "agent_spawn.send_delivery.v1",
       "agent_spawn.status",
+      "agent_spawn.start.v1",
       "backend.connection.persistent",
       "backend.release.v1",
       "backend.transport.ssh_gateway",

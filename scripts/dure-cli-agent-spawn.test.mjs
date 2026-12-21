@@ -1510,6 +1510,7 @@ function installRunRemoteFixture(root) {
   const profilesPath = join(root, "backend-profiles.json");
   const profiles = JSON.parse(readFileSync(profilesPath, "utf8"));
   profiles.profiles[0].expected.capabilities.push(
+    "agent_spawn.start.v1",
     "agent_spawn.apply",
     "agent_spawn.presentation_project.v1",
     "agent_spawn.send_delivery.v1",
@@ -1527,7 +1528,8 @@ if (request.operation === "backend.release" && process.env.DURE_AGENT_SPAWN_FIXT
     requestId: request.requestId,
     backend: { id: request.expected.backendId, generation: request.expected.generation, protocol: { major: 1, minor: 0 },
       // Listed apart from the plan's own list, which other tests rewrite.
-      capabilities: ["agent_spawn.apply", "agent_spawn.presentation_project.v1", "agent_spawn.preview.v2",
+      capabilities: ["agent_spawn.start.v1",
+    "agent_spawn.apply", "agent_spawn.presentation_project.v1", "agent_spawn.preview.v2",
         "agent_spawn.status", "agent_spawn.send_delivery.v1"], observedAtMs: Date.now() },
     result: { schemaVersion: 1, version: process.env.DURE_AGENT_SPAWN_FIXTURE_RELEASE },
   }));
@@ -1541,6 +1543,14 @@ const operationId = "spawn-0123456789abcdef0123456789abcdef";
 const planToken = "sha256:${"b".repeat(64)}";
 const selectorRequest = observations[0].request.body;
 const spawnRequest = { ...selectorRequest };
+if (observations[0].request.operation === "agent_spawn.start") {
+  const { createHash } = require("node:crypto");
+  spawnRequest.agentName = selectorRequest.name ?? "check-the-work";
+  spawnRequest.agentNameSupplied = true;
+  spawnRequest.projectId = selectorRequest.place.projectId ?? "dure";
+  spawnRequest.promptDigest = "sha256:" + createHash("sha256").update(selectorRequest.note).digest("hex");
+  for (const field of ["place", "note", "name", "attachments", "prepareOnly"]) delete spawnRequest[field];
+}
 const permissionOverride = selectorRequest.permissionOverride ?? null;
 delete spawnRequest.permissionOverride;
 delete spawnRequest.includePresentationProject;
@@ -1699,7 +1709,8 @@ process.stdout.write(JSON.stringify({
     generation: request.expected.generation,
     protocol: { major: 1, minor: 0 },
     capabilities: [
-      "agent_spawn.apply",
+      "agent_spawn.start.v1",
+    "agent_spawn.apply",
       "agent_spawn.presentation_project.v1",
       "agent_spawn.preview.v2",
       "agent_spawn.send_delivery.v1",
@@ -1710,7 +1721,11 @@ process.stdout.write(JSON.stringify({
   result: {
     schemaVersion: 1,
     receipt,
-    ...(request.operation === "agent_spawn.preview" && request.body.includePresentationProject
+    ...(request.operation === "agent_spawn.start" ? {
+      place: { kind: "project", projectId: "dure", path: "/remote/dure" },
+      conversation: { conversation: "personal-start", seq: 1 },
+    } : {}),
+    ...((request.operation === "agent_spawn.preview" && request.body.includePresentationProject) || request.operation === "agent_spawn.start"
       ? {
           presentationProject: {
             projectId: plan.authority.projectId,
@@ -1937,7 +1952,7 @@ describe("dure run and spawn CLI", () => {
       expect(client.requests.map(({ url }) => url)).toEqual(["/agent/launch-preference", "/hmux/attach"]);
       const observations = JSON.parse(readFileSync(remote.log, "utf8"));
       expect(observations[0].request.body.interactionPreference).toBe(interactionPreference ?? undefined);
-      expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.preview", "agent_spawn.apply"]);
+      expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.start", "agent_spawn.apply"]);
       expect(JSON.parse(result.stdout).presentation.state).toBe("opened");
     } finally { await client.close(); }
   });
@@ -2332,7 +2347,7 @@ describe("dure run and spawn CLI", () => {
     expect(result.stderr).toContain("Usage: dure spawn preview");
   });
 
-  it("runs one prompt through preview and apply without app-owned state", () => {
+  it("runs one note through start and apply without app-owned state", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     const result = runCli(
@@ -2367,17 +2382,17 @@ describe("dure run and spawn CLI", () => {
         plan: {
           request: {
             idempotencyKey: "run-request-1",
-            agentName: expect.stringMatching(/^codex-[a-f0-9]{12}$/),
+            agentName: "check-the-work",
           },
         },
       },
     });
     expect(observations.map(({ request }) => request.operation)).toEqual([
-      "agent_spawn.preview",
+      "agent_spawn.start",
       "agent_spawn.apply",
     ]);
-    expect(observations[0].request.body.promptDigest).toBe(promptDigest);
-    expect(JSON.stringify(observations[0])).not.toContain(prompt);
+    expect(observations[0].request.body.note).toBe(prompt);
+    expect(report.receipt.plan.request.promptDigest).toBe(promptDigest);
     expect(observations[1].request.body).toMatchObject({
       schemaVersion: 1,
       operationId: "spawn-0123456789abcdef0123456789abcdef",
@@ -2411,15 +2426,15 @@ describe("dure run and spawn CLI", () => {
     );
     expect(replay.status, `${replay.stdout}\n${replay.stderr}`).toBe(0);
     const replayedObservations = JSON.parse(readFileSync(remote.log, "utf8"));
-    expect(replayedObservations[2].request.body.agentName).toBe(
-      replayedObservations[0].request.body.agentName,
+    expect(replayedObservations[2].request.body.name).toBe(
+      replayedObservations[0].request.body.name,
     );
   });
 
   it("starts once on the named account and lists the Run when the app answers again", async () => {
     const root = temporaryRoot();
     const { profile, socketPath } = managedLocalCatalog(root, [
-      "account_recovery.v1", "agent_spawn.preview.v2", "agent_spawn.apply", "agent_spawn.presentation_project.v1",
+      "account_recovery.v1", "agent_spawn.start.v1", "agent_spawn.preview.v2", "agent_spawn.apply", "agent_spawn.presentation_project.v1",
     ], { backendId: "fixture" });
     const applied = succeededNativeReceipt();
     const backend = localBackendServer(profile, ({ operation, body }) => {
@@ -2427,14 +2442,18 @@ describe("dure run and spawn CLI", () => {
         return { schemaVersion: 1, profiles: [{ schemaVersion: 1, providerId: body.providerId,
           referenceId: "work", credentialGeneration: "generation-2" }] };
       }
-      if (operation === "agent_spawn.preview") {
-        const { includePresentationProject, ...intent } = body;
+      if (operation === "agent_spawn.start") {
+        const { note, place, name, prepareOnly, ...settings } = body;
+        const intent = { ...settings, agentName: name ?? "check-the-work", agentNameSupplied: true,
+          projectId: place.projectId, promptDigest: `sha256:${createHash("sha256").update(note).digest("hex")}` };
         const preview = canonicalNativeReceipt(intent);
         preview.plan.request.executionProfile = intent.executionProfile;
         applied.plan = preview.plan;
         const { projectId, rootId, repositoryId } = preview.plan.authority;
-        return { schemaVersion: 1, receipt: preview, ...(includePresentationProject
-          ? { presentationProject: { projectId, rootId, repositoryId, root } } : {}) };
+        return { schemaVersion: 1, receipt: preview,
+          place: { kind: "project", projectId, path: root },
+          conversation: { conversation: "personal-start", seq: 1 },
+          presentationProject: { projectId, rootId, repositoryId, root } };
       }
       return { schemaVersion: 1, receipt: applied };
     });
@@ -2465,7 +2484,7 @@ describe("dure run and spawn CLI", () => {
       expect(summary).toMatchObject({ state: "succeeded", presentation: "opened" });
       expect(registration.state).toBe("registered");
       expect(backend.requests.map(({ operation }) => operation)).toEqual([
-        "provider_recovery.get", "agent_spawn.preview", "agent_spawn.apply",
+        "provider_recovery.get", "agent_spawn.start", "agent_spawn.apply",
       ]);
       const executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" };
       expect(backend.requests[1].body).toMatchObject({ executionProfile, interactionPreference: "native_cli" });
@@ -2512,7 +2531,7 @@ describe("dure run and spawn CLI", () => {
       });
       expect(readFileSync(`${remote.log}.operations`, "utf8").trim().split("\n")).toEqual([
         "provider_recovery.get",
-        "agent_spawn.preview",
+        "agent_spawn.start",
         "agent_spawn.apply",
       ]);
       expect(app.connections()).toBe(1);
@@ -2692,7 +2711,7 @@ describe("dure run and spawn CLI", () => {
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     const [preview] = JSON.parse(readFileSync(remote.log, "utf8"));
     expect(preview.request.body).toMatchObject({ sendDelivery: "inbox", interactionPreference: "native_cli" });
-    expect(preview.request.expected.requiredCapabilities).toContain("agent_spawn.send_delivery.v1");
+    expect(preview.request.expected.requiredCapabilities).toContain("agent_spawn.start.v1");
     expect(JSON.parse(result.stdout).summary).toMatchObject({ sendDelivery: "inbox", interactionProfile: "native_cli" });
 
     // An inbox needs a terminal session, and only known deliveries exist.
@@ -2749,12 +2768,12 @@ describe("dure run and spawn CLI", () => {
         DURE_AGENT_SPAWN_FIXTURE_RELEASE: "0.2.139" },
     );
     const [preview] = JSON.parse(readFileSync(remote.log, "utf8"));
-    expect(preview.request.operation).toBe("agent_spawn.preview");
+    expect(preview.request.operation).toBe("agent_spawn.start");
     expect(preview.request.body).toMatchObject({ providerId: "antigravity", sendDelivery: "inbox",
       interactionPreference: "native_cli" });
   });
 
-  it("records a Run's name as given only when the caller gave one", () => {
+  it("lets the backend name a Run unless the caller gives a name", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     const profilesPath = join(root, "backend-profiles.json");
@@ -2781,11 +2800,11 @@ describe("dure run and spawn CLI", () => {
     for (const [extra, agentName] of [[["--name", "lead-auth"], "lead-auth"],
       [["--worktree", "lead-auth"], "lead-auth"]]) {
       const preview = run(extra, "run-named-1");
-      expect(preview.body).toMatchObject({ agentName, agentNameSupplied: true });
-      expect(preview.expected.requiredCapabilities).toContain("agent_spawn.agent_name_supplied.v1");
+      expect(preview.body).toMatchObject({ name: agentName });
+      expect(preview.expected.requiredCapabilities).toContain("agent_spawn.start.v1");
     }
     const madeUp = run([], "run-made-up-1");
-    expect(madeUp.body.agentName).toMatch(/^codex-[0-9a-f]{12}$/);
+    expect(madeUp.body).not.toHaveProperty("name");
     expect(madeUp.body).not.toHaveProperty("agentNameSupplied");
   });
 
@@ -2805,7 +2824,7 @@ describe("dure run and spawn CLI", () => {
     };
 
     const selected = run(["--name", "migration-review", "--model", "gpt-6-sol", "--effort", "high"], "run-model-1");
-    expect(selected.preview).toMatchObject({ agentName: "migration-review", model: "gpt-6-sol", effort: "high" });
+    expect(selected.preview).toMatchObject({ name: "migration-review", model: "gpt-6-sol", effort: "high" });
     expect(selected.output.summary.state).toBe("succeeded");
     expect(selected.output.receipt.plan.request).toMatchObject({ model: "gpt-6-sol", effort: "high" });
     const modelOnly = run(["--model", "gpt-6-sol"], "run-model-2");
@@ -2918,7 +2937,7 @@ describe("dure run and spawn CLI", () => {
       const report = JSON.parse(result.stdout);
       const observations = JSON.parse(readFileSync(remote.log, "utf8"));
       expect(observations[0].request.body).toMatchObject({
-        projectPath: explicitPath ? selectorPath : realpathSync(selectorPath),
+        place: { kind: explicitPath ? "registered_path" : "current_directory", path: explicitPath ? selectorPath : realpathSync(selectorPath) },
       });
       expect(observations[0].request.body).not.toHaveProperty("projectId");
       expect(report.receipt.plan).toMatchObject({
@@ -2958,7 +2977,7 @@ describe("dure run and spawn CLI", () => {
 
   it("sends the composed lead brief, not the bare goal, with --lead and never serializes it", async () => {
     // The brief is composed in cmdRun from the positional goal; what proves
-    // it reached the Run is the backend's view: the preview digest and the
+    // it reached the Run is the backend's view: the start note and the
     // apply prompt are those of leadRunPrompt(goal). The receipt stays free
     // of prompt text either way.
     const root = temporaryRoot();
@@ -2974,8 +2993,9 @@ describe("dure run and spawn CLI", () => {
     const composed = leadRunPrompt(goal);
     expect(composed).not.toBe(goal);
     const observations = JSON.parse(readFileSync(remote.log, "utf8"));
-    expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.preview", "agent_spawn.apply"]);
-    expect(observations[0].request.body.promptDigest).toBe(`sha256:${createHash("sha256").update(composed).digest("hex")}`);
+    expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.start", "agent_spawn.apply"]);
+    expect(observations[0].request.body.note).toBe(composed);
+    expect(JSON.parse(result.stdout).receipt.plan.request.promptDigest).toBe(`sha256:${createHash("sha256").update(composed).digest("hex")}`);
     expect(observations[1].request.body.prompt).toBe(composed);
     expect(JSON.parse(result.stdout)).toMatchObject({
       receipt: { state: "succeeded", plan: { request: { providerId: "codex" } } },
@@ -2998,7 +3018,8 @@ describe("dure run and spawn CLI", () => {
     const composed = leadRunPrompt(goal, { mergePolicy: "review" });
     expect(composed).not.toBe(leadRunPrompt(goal));
     const observations = JSON.parse(readFileSync(remote.log, "utf8"));
-    expect(observations[0].request.body.promptDigest).toBe(`sha256:${createHash("sha256").update(composed).digest("hex")}`);
+    expect(observations[0].request.body.note).toBe(composed);
+    expect(JSON.parse(result.stdout).receipt.plan.request.promptDigest).toBe(`sha256:${createHash("sha256").update(composed).digest("hex")}`);
     expect(observations[1].request.body.prompt).toBe(composed);
     expect(result.stdout).not.toContain("Merge policy");
   });
@@ -3077,7 +3098,7 @@ describe("dure run and spawn CLI", () => {
           },
         },
       });
-      expect(result.stdout).not.toContain("/remote/dure");
+      expect(JSON.parse(result.stdout).place).toEqual({ kind: "project", projectId: "dure", path: "/remote/dure" });
       expect(client.requests).toEqual([
         expect.objectContaining({
           method: "POST",
@@ -3107,20 +3128,17 @@ describe("dure run and spawn CLI", () => {
       ]);
       const backendRequests = JSON.parse(readFileSync(remote.log, "utf8"));
       expect(backendRequests[0].request).toMatchObject({
-        operation: "agent_spawn.preview",
-        body: { includePresentationProject: true },
+        operation: "agent_spawn.start",
+        body: { place: { kind: "project", projectId: "dure" }, prepareOnly: true },
         expected: {
-          requiredCapabilities: expect.arrayContaining([
-            "agent_spawn.presentation_project.v1",
-            "agent_spawn.preview.v2",
-          ]),
+          requiredCapabilities: ["agent_spawn.start.v1"],
         },
       });
       expect(
         backendRequests.map(
           ({ request }) => request.operation,
         ),
-      ).toEqual(["agent_spawn.preview", "agent_spawn.apply"]);
+      ).toEqual(["agent_spawn.start", "agent_spawn.apply"]);
     } finally {
       await client.close();
     }
@@ -3298,7 +3316,7 @@ describe("dure run and spawn CLI", () => {
         JSON.parse(readFileSync(remote.log, "utf8")).map(
           ({ request }) => request.operation,
         ),
-      ).toEqual(["agent_spawn.preview", "agent_spawn.apply"]);
+      ).toEqual(["agent_spawn.start", "agent_spawn.apply"]);
       expect(client.requests).toHaveLength(1);
     } finally {
       await client.close();

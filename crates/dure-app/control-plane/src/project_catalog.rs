@@ -87,6 +87,15 @@ pub(crate) struct ProjectAuthority {
 }
 
 impl ProjectAuthority {
+    /// An execution directory with the existing folder authority checks,
+    /// without adding it to the registered-project catalog.
+    pub(crate) fn for_folder(id: String, name: String, root: String) -> Result<Self, &'static str> {
+        let entry = project_entry(ProjectSource {
+            id, display_name: name, root, root_id: None, repository_id: None,
+        })?;
+        Ok(Self::from(&entry))
+    }
+
     pub(crate) fn projection(&self) -> &ProjectProjection {
         &self.projection
     }

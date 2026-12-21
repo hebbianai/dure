@@ -1,4 +1,5 @@
 mod interaction_progress;
+mod new_agent_tests;
 mod project_move_tests;
 mod provider_move_tests;
 
@@ -1598,6 +1599,8 @@ async fn fixture_with_source_launch_authority(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
+        agent_start_names: tokio::sync::Mutex::new(()),
+        agent_directory_root: root.path().join("Dure/Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
@@ -1900,6 +1903,8 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
+        agent_start_names: tokio::sync::Mutex::new(()),
+        agent_directory_root: state.agent_directory_root.clone(),
         run_links: Default::default(),
         child_hosts: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),

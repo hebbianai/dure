@@ -1857,7 +1857,9 @@ Usage:
 
 --project selects a registered backend project by ID. --path selects the registered
 project containing the directory; it does not register a project or change its root.
-Without either selector, the current directory selects the containing project.
+Without either selector, the current directory selects the containing registered project.
+Outside registered projects, it starts a No-project agent in ~/Dure/Agents/<agent-id>/ on the
+execution computer. The folder remains after agent removal; no repository or Space is created.
 Local paths resolve from the current directory; SSH paths must be absolute on that host.
 Register explicitly with dure projects register <project-id> --path PATH first,
 keeping the same --backend selection. Use dure projects register --help for flags.
@@ -1865,7 +1867,7 @@ keeping the same --backend selection. Use dure projects register --help for flag
 A branch that already exists is refused before anything starts.
 --name NAME names the agent, and the app titles its pane and rows with that name ahead of the
 provider's title; --worktree NAME without --name names it the same. Without either, Dure makes a
-name up, and the title follows the provider's title, then the folder.
+short kebab-case name from the note, unique among live agents on that backend.
 When --space is omitted inside an exact Hmux pane, the new pane opens in the same Space.
 ${RUN_HEADLESS_HELP}
 --runtime chat|terminal chooses the interface wherever the command runs, overriding those defaults.
@@ -2211,6 +2213,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     return;
   }
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
+    newAgent: !legacySpawn,
+    implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
     providerId,
@@ -2248,13 +2252,14 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
-  const registration = await registerAgentRunInBackground({ report, profile: backend.profile,
+  const noProject = report.place?.kind === "no_project";
+  const registration = noProject ? undefined : await registerAgentRunInBackground({ report, profile: backend.profile,
     projectPath: presentationProject?.root ?? projectPath, descriptor: loadServer() });
   let presentation;
   try {
     presentation = await presentAgentRunRuntime({
       report,
-      target: presentationTarget,
+      target: noProject ? { state: "headless", reason: "no_project" } : presentationTarget,
       profile: backend.profile,
       projectPath: presentationProject?.root ?? projectPath,
       descriptor: loadServer(), workerColumnFloor: true,
