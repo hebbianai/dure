@@ -570,7 +570,7 @@ async fn recovery_discovery_stops_after_four_pages_of_fifty_conversations() {
             .run(
                 &home,
                 crate::team::Who::Person {
-                    present: std::collections::BTreeSet::from([agent]),
+                    present: std::collections::BTreeSet::from([agent.clone()]),
                 },
                 Command::Post {
                     conversation,
@@ -587,6 +587,15 @@ async fn recovery_discovery_stops_after_four_pages_of_fifty_conversations() {
             .await
             .unwrap();
         assert!(matches!(posted, crate::team::Decided::Done(_)));
+        assert_eq!(
+            opened
+                .reply_candidates(home.clone(), agent)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "conversation {number} has one unanswered input"
+        );
     }
     let discovered = crate::phone_hub::personal_replies::discover(&opened, &home)
         .await
