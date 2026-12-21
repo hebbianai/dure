@@ -43,7 +43,6 @@ export const work: Record<string, string> = {
 	"work.conversation.copySessionId": "Copier l’ID de la session",
 	"work.new.greeting": "Sur quoi allons-nous travailler ?",
 	"work.new.title": "Nouveau",
-	"work.new.draft": "Brouillon",
 	"work.new.agent": "Nouvel agent",
 	"work.new.to": "À",
 	"work.new.noProject": "Sans projet",

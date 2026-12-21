@@ -209,16 +209,6 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 			);
 		})
 		.catch((error) => renderEntryFailure(error, "session-window"));
-} else if (import.meta.env.DEV && qaParams.has("qaSlackShare")) {
-	import("./qa/slackShare")
-		.then(({ SlackShareQaRoot }) => root.render(<SlackShareQaRoot />))
-		.catch((error) => renderEntryFailure(error));
-} else if (import.meta.env.DEV && qaParams.has("qaSlackConnections")) {
-	import("./qa/slackConnections")
-		.then(({ SlackConnectionsQaRoot }) =>
-			root.render(<SlackConnectionsQaRoot />),
-		)
-		.catch((error) => renderEntryFailure(error));
 } else if (import.meta.env.DEV && qaParams.has("qaWebviewDiagnostics")) {
 	import("./qa/webviewDiagnostics")
 		.then(({ WebviewDiagnosticsQaRoot }) => root.render(<WebviewDiagnosticsQaRoot />))
