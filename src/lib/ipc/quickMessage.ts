@@ -22,6 +22,38 @@ import {
  * full window. */
 export const quickMessageHide = () => invoke<void>("quick_message_hide");
 
+/** Shows the box, as the person's shortcut does. From a full window. */
+export const quickMessageShow = () => invoke<void>("quick_message_show");
+
+/** Whether the native side holds the quick message shortcut: `off` when none
+ * was asked for, `registered` while it holds the one asked for, `taken` when
+ * another app holds it, `unsupported` when this desktop session lets no app
+ * hold one. `invalid` is the native side's refusal of text that is no
+ * shortcut it can hold, and `failed` any other failure. */
+export type QuickMessageShortcutState = "off" | "registered" | "taken" | "unsupported" | "invalid" | "failed";
+
+const SHORTCUT_ANSWERS: ReadonlySet<string> = new Set(["off", "registered", "taken", "unsupported"]);
+/** How the native side's refusal of the text itself begins. */
+const SHORTCUT_REFUSED_AS_TEXT = "quick_message_shortcut_invalid:";
+
+/** Asks the native side to hold `accelerator` system-wide (null: hold none)
+ * and reads its answer here. It never throws: a refusal and a failure are
+ * answers too. From a full window; asking again for the shortcut already held
+ * changes nothing, so any full window may ask. */
+export async function quickMessageShortcutSet(accelerator: string | null): Promise<QuickMessageShortcutState> {
+	let answer: unknown;
+	try {
+		answer = await invoke<unknown>("quick_message_shortcut_set", { accelerator });
+	} catch (error) {
+		console.warn("[quick-message] the shortcut was not held", error);
+		const text = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+		return text.startsWith(SHORTCUT_REFUSED_AS_TEXT) ? "invalid" : "failed";
+	}
+	if (typeof answer === "string" && SHORTCUT_ANSWERS.has(answer)) return answer as QuickMessageShortcutState;
+	console.warn("[quick-message] the shortcut's answer reads as none", answer);
+	return "failed";
+}
+
 /** The box's height in logical pixels, as its content needs: the native side
  * keeps it within what it allows. From the box only. */
 export const quickMessageResize = (height: number) => invoke<void>("quick_message_resize", { height });
