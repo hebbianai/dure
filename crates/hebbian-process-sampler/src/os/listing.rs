@@ -252,8 +252,8 @@ mod imp {
     /// NUL padding, then the arguments and the environment.
     pub(super) fn command_line(bytes: &[u8]) -> Option<String> {
         // Fewer arguments than counted is not read.
-        let (arguments, _) = crate::os::procargs2(bytes)?;
-        let arguments: Vec<_> = arguments
+        let arguments: Vec<_> = crate::os::procargs2(bytes)?
+            .arguments
             .iter()
             .map(|argument| String::from_utf8_lossy(argument))
             .collect();

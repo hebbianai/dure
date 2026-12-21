@@ -211,7 +211,7 @@ fn macos_process_arguments(bytes: &[u8]) -> Option<Vec<String>> {
 /// empty string ends the environment. `None` when fewer arguments than
 /// counted are whole.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn procargs2(bytes: &[u8]) -> Option<(Vec<&[u8]>, Vec<&[u8]>)> {
+pub(crate) fn procargs2(bytes: &[u8]) -> Option<StartStrings<'_>> {
     let count = libc::c_int::from_ne_bytes(bytes.get(..4)?.try_into().ok()?);
     let count = usize::try_from(count).ok()?;
     let rest = bytes.get(4..)?;
@@ -227,7 +227,18 @@ pub(crate) fn procargs2(bytes: &[u8]) -> Option<(Vec<&[u8]>, Vec<&[u8]>)> {
     while let Some(entry) = take_nul_ended(&mut rest).filter(|entry| !entry.is_empty()) {
         environment.push(entry);
     }
-    Some((arguments, environment))
+    Some(StartStrings {
+        arguments,
+        environment,
+    })
+}
+
+/// What a program was started with: its arguments, then its environment.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct StartStrings<'a> {
+    pub(crate) arguments: Vec<&'a [u8]>,
+    pub(crate) environment: Vec<&'a [u8]>,
 }
 
 /// The string `rest` starts with, up to its NUL, which `rest` is moved past.
@@ -802,13 +813,16 @@ mod tests {
         bytes.extend_from_slice(
             b"/bin/claude\0\0\0claude\0\0--resume\0CLAUDE_CONFIG_DIR=/a\0HOME=/h\0\0LATER=1\0",
         );
-        let (arguments, environment) = procargs2(&bytes).unwrap();
-        assert_eq!(arguments, [&b"claude"[..], b"", b"--resume"]);
+        let strings = procargs2(&bytes).unwrap();
+        assert_eq!(strings.arguments, [&b"claude"[..], b"", b"--resume"]);
         // An empty string ends the environment, as does the block's end.
-        assert_eq!(environment, [&b"CLAUDE_CONFIG_DIR=/a"[..], b"HOME=/h"]);
+        assert_eq!(
+            strings.environment,
+            [&b"CLAUDE_CONFIG_DIR=/a"[..], b"HOME=/h"]
+        );
         let mut unended = (1_i32).to_ne_bytes().to_vec();
         unended.extend_from_slice(b"/bin/claude\0claude\0HOME=/h\0");
-        assert_eq!(procargs2(&unended).unwrap().1, [&b"HOME=/h"[..]]);
+        assert_eq!(procargs2(&unended).unwrap().environment, [&b"HOME=/h"[..]]);
         // Fewer arguments than counted are not read.
         let mut cut = (3_i32).to_ne_bytes().to_vec();
         cut.extend_from_slice(b"/bin/claude\0\0claude\0--resume");

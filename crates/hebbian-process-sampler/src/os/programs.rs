@@ -80,7 +80,12 @@ mod imp {
         crate::os::process_argument_bytes(pid)
             .as_deref()
             .and_then(crate::os::procargs2)
-            .map(|(arguments, environment)| (super::owned(arguments), super::owned(environment)))
+            .map(|strings| {
+                (
+                    super::owned(strings.arguments),
+                    super::owned(strings.environment),
+                )
+            })
             .unwrap_or_default()
     }
 }
