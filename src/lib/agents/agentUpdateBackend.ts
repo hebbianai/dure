@@ -186,7 +186,12 @@ function host(agentId: string) {
 	return {
 		session: agent?.interactionProfile ? undefined : agent?.sessionId,
 		revision: runtime?.revision,
-		reported: runtime?.source === "provider_event",
+		// Its hooks' start report can be lost, as under load; the program then
+		// still says itself, in its status line, that it rests at its prompt.
+		reported:
+			runtime?.source === "provider_event" ||
+			runtime?.programStatus?.state === "idle" ||
+			runtime?.programStatus?.state === "done",
 		resting: restingState(runtime, agent),
 	};
 }

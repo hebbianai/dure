@@ -8,6 +8,7 @@ import {
 	onDurePluginPermissionEvent,
 } from "@/lib/ipc";
 import type { DurePluginPermissionSnapshot } from "@/lib/ipc/plugins";
+import { isIssueTrackerPermissionEnabled } from "@/lib/plugins/issueTrackerClaimConfiguration";
 import { KeyedExternalStoreRegistry } from "@/lib/plugins/keyedExternalStoreRegistry";
 
 export interface PluginPermissionWorkspaceInput {
@@ -300,6 +301,54 @@ export function usePluginPermissionWorkspace(
 	);
 	const getSnapshot = useCallback(() => resources.snapshot(key), [key]);
 	return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** Which of these plugins are turned on for one workspace, read from the
+ * same resources usePluginPermissionWorkspace reads, one per plugin. */
+export function usePluginsEnabled(
+	pluginIds: readonly string[],
+	workspaceRoot: string | null,
+): ReadonlySet<string> {
+	const ids = [...new Set(pluginIds)].sort().join("\n");
+	const inputs = useMemo(
+		() =>
+			workspaceRoot && ids
+				? ids.split("\n").map((pluginId) => ({ pluginId, workspaceRoot }))
+				: [],
+		[ids, workspaceRoot],
+	);
+	const subscribe = useCallback(
+		(listener: () => void) => {
+			const stops = inputs.map((input) =>
+				resources.subscribe(
+					resourceKey(input),
+					input,
+					listener,
+					createResource,
+					startResource,
+				),
+			);
+			return () => {
+				for (const stop of stops) stop();
+			};
+		},
+		[inputs],
+	);
+	// A string, so an unchanged answer is the same snapshot.
+	const getSnapshot = useCallback(
+		() =>
+			inputs
+				.filter((input) =>
+					isIssueTrackerPermissionEnabled(
+						resources.snapshot(resourceKey(input)).permission,
+					),
+				)
+				.map((input) => input.pluginId)
+				.join("\n"),
+		[inputs],
+	);
+	const enabled = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+	return useMemo(() => new Set(enabled ? enabled.split("\n") : []), [enabled]);
 }
 
 export function publishPluginPermissionSnapshot(

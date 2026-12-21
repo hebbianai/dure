@@ -143,10 +143,10 @@ async fn an_expired_deadline_skips_the_query() {
 
 #[test]
 fn guidance_keeps_a_failed_report_from_hiding_it() {
-    assert_eq!(completed(Err(HookFailure::Rejected), true), Ok(()));
+    assert_eq!(completed(Err(HookFailure::RuntimeMissing), true), Ok(()));
     assert_eq!(
-        completed(Err(HookFailure::Rejected), false),
-        Err(HookFailure::Rejected)
+        completed(Err(HookFailure::RuntimeMissing), false),
+        Err(HookFailure::RuntimeMissing)
     );
     assert_eq!(completed(Ok(()), false), Ok(()));
 }
@@ -157,10 +157,10 @@ fn only_misconfiguration_fails_the_hook() {
         (HookFailure::InputUnavailable, true),
         (HookFailure::InvalidInput, true),
         (HookFailure::InvalidFence, true),
-        (HookFailure::AppNotFound, true),
-        (HookFailure::Rejected, true),
+        (HookFailure::RuntimeMissing, true),
         (HookFailure::Unavailable, false),
         (HookFailure::Timeout, false),
+        (HookFailure::NotApplied, false),
     ] {
         let expected = if fails { Err(failure) } else { Ok(()) };
         assert_eq!(completed(Err(failure), false), expected, "{failure:?}");

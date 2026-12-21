@@ -162,8 +162,9 @@ pub(super) async fn refuse_pending_scheduled_prompts(
 /// The wakeup a restarted Claude conversation had set, which Claude Code
 /// (2.1.353) drops as it resumes it, read from the records of the account
 /// it ran on as of `as_of_unix_ms`, when the restart was asked for; `None`
-/// when they name none or can't be read.
-pub(super) async fn dropped_wakeup(
+/// when they name none or can't be read. A Chat's move to this build waits
+/// for it instead (#2553).
+pub(crate) async fn dropped_wakeup(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     conversation: &str,

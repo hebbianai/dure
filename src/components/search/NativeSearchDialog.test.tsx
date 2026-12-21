@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 	requestFeedback: vi.fn(),
 	runAppCommand: vi.fn(),
 	readAppCommandContext: vi.fn(),
+	pluginsEnabled: [] as string[],
 	panels: [] as Array<{
 		id: string;
 		params: Record<string, unknown>;
@@ -60,6 +61,23 @@ vi.mock("@/lib/feedback/feedbackActivation", () => ({
 	requestFeedback: mocks.requestFeedback,
 }));
 
+// GitHub's view and Beads', from the catalog; which plugins are on, from
+// the permission store. The gate between them is the rail's, unmocked.
+vi.mock("@/components/plugins/usePluginViewCatalog", () => {
+	const view = (pluginId: string, title: string) => ({
+		plugin: { manifest: { id: pluginId } },
+		contributionId: `${pluginId}.views`,
+		container: { id: `${pluginId}.work`, title: { default: title }, icon: "list_todo" },
+		views: [],
+	});
+	const containers = [view("dure.github", "GitHub"), view("dure.beads", "Beads")];
+	return { usePluginViewCatalog: () => ({ containers }) };
+});
+vi.mock("@/lib/plugins/usePluginPermissionWorkspace", () => ({
+	usePluginsEnabled: (pluginIds: readonly string[]) =>
+		new Set(pluginIds.filter((id) => mocks.pluginsEnabled.includes(id))),
+}));
+
 vi.mock("@/lib/commands/appCommandRunner", () => ({
 	readAppCommandContext: mocks.readAppCommandContext,
 	runAppCommand: mocks.runAppCommand,
@@ -80,6 +98,7 @@ function containing(text: string): RegExp {
 describe("NativeSearchDialog", () => {
 	beforeEach(async () => {
 		vi.clearAllMocks();
+		mocks.pluginsEnabled = [];
 		const actual = await vi.importActual<
 			typeof import("@/lib/commands/appCommandRunner")
 		>("@/lib/commands/appCommandRunner");
@@ -330,6 +349,36 @@ describe("NativeSearchDialog", () => {
 				}),
 			);
 			expect(screen.queryByRole("dialog")).toBeNull();
+		});
+
+		it("opens a plugin's view by name only once the person can see it (#2847)", async () => {
+			mocks.pluginsEnabled = [];
+			const view = render(<NativeSearchDialog request={{ revision: 1, initialQuery: "" }} />);
+			const input = await screen.findByRole("combobox");
+			fireEvent.change(input, { target: { value: "> sidebar" } });
+			const showBeads = t("search.appCommand.showView", { name: "Beads" });
+			await screen.findByRole("option", {
+				name: containing(t("search.appCommand.showView", { name: "GitHub" })),
+			});
+			expect(screen.queryByRole("option", { name: containing(showBeads) })).toBeNull();
+			view.unmount();
+
+			mocks.pluginsEnabled = ["dure.beads"];
+			render(<NativeSearchDialog request={{ revision: 2, initialQuery: "" }} />);
+			const reopened = await screen.findByRole("combobox");
+			fireEvent.change(reopened, { target: { value: "> beads" } });
+			await screen.findByRole("option", { selected: true, name: containing(showBeads) });
+			fireEvent.keyDown(reopened, { key: "Enter" });
+			await waitFor(() =>
+				expect(useWindowSidebarStore.getState()).toMatchObject({
+					tab: "plugin",
+					open: true,
+					pluginSelection: {
+						containerKey: JSON.stringify(["dure.beads", "dure.beads.views", "dure.beads.work"]),
+						viewId: null,
+					},
+				}),
+			);
 		});
 
 		it("offers no switch to the Space already shown", async () => {

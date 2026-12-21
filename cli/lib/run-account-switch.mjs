@@ -17,6 +17,8 @@ import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntim
 import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked, sharingUnsupported,
   staysBehindLines } from "./account-conversation-sharing.mjs";
 import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
+import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
+import { agentRunningConversation } from "./conversation-holders.mjs";
 import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
@@ -224,8 +226,12 @@ export async function collectRunAccountSwitch({
   // A busy source or a kept one changed nothing, so the switch can be named
   // again (#2662).
   if (report.unsent || isSourceBusyRefusal(report.error) || isSourceRetained(report.error)) {
-    return { ...applied, ok: false, state: "refused", execution: "refused",
-      error: withSourceBusyGuidance(report.error, run.providerId, mode) };
+    const error = withSourceBusyGuidance(report.error, run.providerId, mode);
+    const holder = await writerNow({ run, sourceRevision, error: report.error, backend, requestBackend, native })
+      .catch(() => undefined);
+    return { ...applied, ok: false, state: "refused", execution: "refused", ...(holder ? {
+      runningAgentId: holder, error: { ...error, message: `${error.message} Agent ${holder} runs this conversation ` +
+        "now. Open that Agent, below, to continue the conversation there." } } : { error }) };
   }
   // Asked only for an ended source, the backend found none and stopped nothing.
   if (report.error?.remoteCode === "agent_runtime_source_not_ended") {
@@ -339,6 +345,24 @@ export async function collectRunAccountSwitch({
   return { ...completed, ok: restart.ok && !exitedAgain, targetExited: true, restart,
     ...(restart.ok && !exitedAgain ? {} : { state: restart.state === "running" ? "running" : "exited", error,
       continuation: { ...completed.continuation, resume: resumeCommand(run.agentId, backend) } }) };
+}
+
+/** The one Agent that runs here, on this computer, the conversation another
+ * session's claim kept `run`'s session for, or undefined (#2880). The
+ * conversation is read again first: admitting the try recorded on the binding
+ * the successor its Host follows, which is the one the switch resumed. A
+ * runtime another change replaced since names nobody. Only Hmux on this
+ * computer says which sessions run a conversation. */
+async function writerNow({ run, sourceRevision, error, backend, requestBackend, native }) {
+  if (!isSourceRetained(error) || !CONVERSATION_WRITER_REASONS.includes(error.reasonCode) ||
+      backend.profile.transport?.kind !== "local") return undefined;
+  const current = await collectAgentRuntimeCommand({ args: ["get", run.agentId],
+    resolveBackend: async () => backend, requestBackend });
+  const latest = current.ok && current.result.state === "stable" ? current.result.receipt : undefined;
+  const conversationId = latest?.selectionRevision === sourceRevision ? latest.providerConversationRef : undefined;
+  if (typeof conversationId !== "string" || !conversationId.trim()) return undefined;
+  return agentRunningConversation({ providerId: run.providerId, conversationId, backend, requestBackend, native,
+    except: run.agentId });
 }
 
 /** The conversation a running terminal session on this computer names. */
@@ -468,6 +492,8 @@ export function formatRunAccountSwitch(report, reference) {
     ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +
       namedMessage(report.error.message ?? "Account switch failed", reference)] : []),
+    ...(report.runningAgentId ? [`Open: ${runCommandLine({ selector: report.runningAgentId,
+      backendId: reference.backendId }, "open")} --space <space-id>`] : []),
     ...(NEXT_STEPS[report.state]?.(report, reference, account) ?? []),
   ], reference).join("\n");
 }
