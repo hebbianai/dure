@@ -139,18 +139,6 @@ export function rowMarkState(
 	return !waits || tone === "attention" || tone === "danger" ? session : "input";
 }
 
-/** What a row's mark carries on its corner: its session's state, and orange
- * while the row waits for the person. Words not read yet and a question
- * still open wait too, and no session state knows them. A session that
- * asks for the person itself, or failed, keeps its own sign and name. */
-export function rowMarkState(
-	waits: boolean,
-	session: AgentDisplayState | undefined,
-): AgentDisplayState | undefined {
-	const tone = session && AGENT_STATUS_MARK[session].tone;
-	return !waits || tone === "attention" || tone === "danger" ? session : "input";
-}
-
 /** What waits comes first, then the newest words. Among those that said
  * nothing yet: a session that goes on before one this app can't reach, then
  * agents that lead others, then the one active last. The sort is stable, so
