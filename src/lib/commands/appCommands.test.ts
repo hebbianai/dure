@@ -3,6 +3,7 @@ import {
 	type AppCommandContext,
 	appCommandApplies,
 	appCommandSpaceTargets,
+	appCommandViewTargets,
 	appCommands,
 } from "@/lib/commands/appCommands";
 import { t } from "@/lib/i18n";
@@ -26,6 +27,8 @@ const EVERYTHING: AppCommandContext = {
 	hasNextUp: true,
 	devBuild: true,
 	proInterface: true,
+	views: ["work", "spaces", "channels", "recovery", "files", "ssh"],
+	shownView: "spaces",
 };
 
 const NOTHING: AppCommandContext = {
@@ -37,6 +40,8 @@ const NOTHING: AppCommandContext = {
 	hasNextUp: false,
 	devBuild: false,
 	proInterface: false,
+	views: [],
+	shownView: null,
 };
 
 function itemFor(id: string, context = EVERYTHING, overrides = {}) {
@@ -140,6 +145,40 @@ describe("app command context", () => {
 	});
 });
 
+function viewRows(context = EVERYTHING) {
+	return appCommandSearchItems(context, {}).filter((item) =>
+		item.id.startsWith("command:app:open-view:"),
+	);
+}
+
+describe("view commands (#2847)", () => {
+	it("opens every view the window can open but the one on screen, in the rail's order", () => {
+		const rows = viewRows();
+		expect(rows.map(({ title }) => title)).toEqual([
+			t("search.appCommand.openView", { name: t("work.title") }),
+			t("search.appCommand.openView", { name: t("team.title") }),
+			t("search.appCommand.openView", { name: t("common.session") }),
+			t("search.appCommand.openView", { name: t("common.file") }),
+			t("search.appCommand.openView", { name: "SSH" }),
+		]);
+		expect(rows[2]?.action).toEqual({
+			type: "app-command",
+			command: "open-view",
+			view: "recovery",
+		});
+	});
+
+	it("offers the view on screen once the sidebar is folded", () => {
+		expect(appCommandViewTargets({ ...EVERYTHING, shownView: null })).toContain(
+			"spaces",
+		);
+	});
+
+	it("offers no view the window cannot open", () => {
+		expect(viewRows(NOTHING)).toEqual([]);
+	});
+});
+
 describe("Space commands", () => {
 	it("offers a switch to every other Space, in tab-strip order", () => {
 		const rows = spaceRows();
@@ -217,6 +256,13 @@ describe("app command matching", () => {
 		expect(
 			rankNativeSearchItems(items, "> equalize").map(({ id }) => id),
 		).toContain("command:app:balance-panes");
+	});
+
+	it("finds a view off the rail by its name", () => {
+		expect(firstId(`> ${t("common.session")}`)).toBe(
+			"command:app:open-view:recovery",
+		);
+		expect(firstId("> ssh")).toBe("command:app:open-view:ssh");
 	});
 
 	it("finds a Space by its name", () => {

@@ -69,6 +69,7 @@ import { NativeSearchDialog } from "@/components/search/NativeSearchDialog";
 import { t } from "@/lib/i18n";
 import { resolveShortcuts } from "@/lib/settings/shortcutBindings";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
 
 /** Matches an accessible name that contains this text literally. */
@@ -221,6 +222,8 @@ describe("NativeSearchDialog", () => {
 			hasNextUp: true,
 			devBuild: true,
 			proInterface: true,
+			views: [],
+			shownView: null,
 		};
 
 		it("shows every shortcut on the Shortcuts page with its keys", async () => {
@@ -303,6 +306,30 @@ describe("NativeSearchDialog", () => {
 				),
 			);
 			expect(closedWhenRun).toEqual([true]);
+		});
+
+		it("opens a view by its name, on the rail or not, once the palette has closed (#2847)", async () => {
+			const sidebar = useWindowSidebarStore.getState();
+			sidebar.setTab("spaces");
+			if (sidebar.open) sidebar.toggle();
+			render(<NativeSearchDialog request={{ revision: 1, initialQuery: "" }} />);
+			const input = await screen.findByRole("combobox");
+			fireEvent.change(input, { target: { value: `> ${t("common.session")}` } });
+			await screen.findByRole("option", {
+				selected: true,
+				name: containing(
+					t("search.appCommand.openView", { name: t("common.session") }),
+				),
+			});
+			fireEvent.keyDown(input, { key: "Enter" });
+
+			await waitFor(() =>
+				expect(useWindowSidebarStore.getState()).toMatchObject({
+					tab: "recovery",
+					open: true,
+				}),
+			);
+			expect(screen.queryByRole("dialog")).toBeNull();
 		});
 
 		it("offers no switch to the Space already shown", async () => {
