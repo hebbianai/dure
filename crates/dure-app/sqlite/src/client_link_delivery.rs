@@ -600,7 +600,6 @@ mod tests {
         .unwrap();
         let details: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
         let plan = details.join("\n");
-        println!("{plan}");
         assert_eq!(details.len(), 1, "{plan}");
         assert!(
             plan.contains(
