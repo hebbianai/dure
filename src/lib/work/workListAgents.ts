@@ -30,6 +30,7 @@ export function workListAgents(
 			needsPerson: needsPerson.has(id),
 			session: state === "exited" ? "ended" : !state || state === "unknown" ? "unreached" : "live",
 			...(activityAt === undefined ? {} : { activityAt }),
+			...(app.startedAtMs === undefined ? {} : { startedAt: app.startedAtMs }),
 		};
 	});
 }

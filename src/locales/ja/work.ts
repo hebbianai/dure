@@ -93,4 +93,12 @@ export const work: Record<string, string> = {
 	"work.new.recoverySaveFailed": "復旧用に開始リクエストを保存できませんでした。このウィンドウを開いたまま、もう一度お試しください。",
 	"work.new.notStarted": "何も開始されていません。下書きを編集して再送できます。",
 	"work.new.promptUncertain": "エージェントは開始しましたが、メモはまだ確認されていません。再送する前に会話を確認してください。",
+	"work.side.label": "エージェントの作業と詳細",
+	"work.side.tabsLabel": "エージェントの表示",
+	"work.side.tab.work": "作業",
+	"work.side.tab.about": "概要",
+	"work.side.about.agent": "エージェント",
+	"work.side.about.account": "アカウント",
+	"work.side.about.runsOn": "実行先",
+	"work.side.about.worksFor": "担当先",
 };

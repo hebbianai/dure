@@ -94,4 +94,12 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.new.recoverySaveFailed": "Could not keep this start for recovery. Keep this window open and try again.",
 	"work.new.notStarted": "Nothing started. You can edit this draft and send it again.",
 	"work.new.promptUncertain": "The agent started, but has not confirmed the note. Check its conversation before sending again.",
+	"work.side.label": "Agent work and details",
+	"work.side.tabsLabel": "Agent views",
+	"work.side.tab.work": "Work",
+	"work.side.tab.about": "About",
+	"work.side.about.agent": "Agent",
+	"work.side.about.account": "Account",
+	"work.side.about.runsOn": "Runs on",
+	"work.side.about.worksFor": "Works for",
 };

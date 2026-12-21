@@ -93,4 +93,12 @@ export const work: Record<string, string> = {
 	"work.new.recoverySaveFailed": "无法保存启动请求以供恢复。请保持此窗口打开，然后重试。",
 	"work.new.notStarted": "尚未启动任何内容。你可以编辑草稿并重新发送。",
 	"work.new.promptUncertain": "代理已启动，但尚未确认便笺。重新发送前请检查其对话。",
+	"work.side.label": "智能体工作与详情",
+	"work.side.tabsLabel": "智能体视图",
+	"work.side.tab.work": "工作",
+	"work.side.tab.about": "关于",
+	"work.side.about.agent": "智能体",
+	"work.side.about.account": "账户",
+	"work.side.about.runsOn": "运行于",
+	"work.side.about.worksFor": "隶属于",
 };

@@ -93,4 +93,12 @@ export const work: Record<string, string> = {
 	"work.new.recoverySaveFailed": "Impossible d’enregistrer ce démarrage pour le récupérer. Gardez cette fenêtre ouverte et réessayez.",
 	"work.new.notStarted": "Rien n’a démarré. Vous pouvez modifier ce brouillon et le renvoyer.",
 	"work.new.promptUncertain": "L’agent a démarré, mais n’a pas confirmé la note. Consultez sa conversation avant de la renvoyer.",
+	"work.side.label": "Travail et détails de l’agent",
+	"work.side.tabsLabel": "Vues de l’agent",
+	"work.side.tab.work": "Travail",
+	"work.side.tab.about": "À propos",
+	"work.side.about.agent": "Agent",
+	"work.side.about.account": "Compte",
+	"work.side.about.runsOn": "S’exécute sur",
+	"work.side.about.worksFor": "Travaille pour",
 };

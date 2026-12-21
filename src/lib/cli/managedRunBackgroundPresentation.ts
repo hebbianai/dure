@@ -116,6 +116,8 @@ export async function presentManagedRunInBackground(
 		projectPath: string;
 		route: AgentRunRoute;
 		presentationWorktree?: AgentRunPresentationWorktree;
+		/** When the Run's spawn operation started; the Agent keeps it. */
+		startedAtMs?: number;
 	},
 	dependencies: BackgroundManagedRunPresentationDependencies = backgroundManagedRunPresentationDependencies,
 ): Promise<Agent> {
@@ -125,6 +127,9 @@ export async function presentManagedRunInBackground(
 			...(target.presentationWorktree
 				? { presentationWorktree: target.presentationWorktree }
 				: {}),
+			...(target.startedAtMs === undefined
+				? {}
+				: { startedAtMs: target.startedAtMs }),
 		},
 		dependencies,
 	);
