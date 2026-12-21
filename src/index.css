@@ -862,6 +862,19 @@
     -webkit-user-select: text !important;
     user-select: text !important;
     }
+  /* A box in selectable content that only lays it out, such as a
+     conversation row. WebKit paints a selection that runs past the words
+     across the box's own space, and lets it end in an empty box, so the box
+     itself is not selectable and everything in it is (#2858). The box rule
+     comes last, so a box inside another one is still not selectable. */
+  body [data-selectable] [data-layout-only] * {
+    -webkit-user-select: text !important;
+    user-select: text !important;
+    }
+  body [data-selectable] [data-layout-only] {
+    -webkit-user-select: none !important;
+    user-select: none !important;
+    }
 }
 /* 셸 유리의 채도·명도 보정 — 시안의 glass/base는 틴트 한 장이 아니라
    "뒤를 흐리고, 채도를 손보고, 한 단 밝힌" 유리다. 틴트 색과 알파(0.88)는
