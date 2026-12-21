@@ -1,3 +1,4 @@
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { LayoutGrid, PanelRight } from "lucide-react";
 import {
 	type ReactNode,
@@ -147,6 +148,7 @@ function ConversationArea({
 					// What the agent wrote opens the files it names, as its Chat does.
 					<ChatFileLinks agent={agent}>
 						<DirectConversationBody
+							profile={row.direct.source.profile}
 							conversation={row.direct.conversation}
 							name={name}
 							// The right side is read-only, so approvals and questions stay answerable here.
@@ -328,10 +330,12 @@ function ClientSource({
 
 /** The conversation once its workspace listed it. */
 function DirectConversationBody({
+	profile,
 	conversation,
 	name,
 	asking,
 }: {
+	profile: string;
 	conversation: string;
 	name: string;
 	/** The app's agent whose requests the conversation shows on their card:
@@ -350,17 +354,19 @@ function DirectConversationBody({
 					.get(organization)
 					?.find((each) => each.key === conversationKey(organization, conversation));
 	return listed ? (
-		<DirectTimeline listed={listed} name={name} asking={asking} />
+		<DirectTimeline profile={profile} listed={listed} name={name} asking={asking} />
 	) : (
 		<PaneEmptyState title={t("work.conversation.reading")} />
 	);
 }
 
 function DirectTimeline({
+	profile,
 	listed,
 	name,
 	asking,
 }: {
+	profile: string;
 	listed: TeamListedConversation;
 	name: string;
 	asking?: Agent;
@@ -368,6 +374,8 @@ function DirectTimeline({
 	const { snapshot, actions } = useTeamChannels();
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
+	const started = useWorkNewStore((state) => state.started);
+	const startedHere = started?.profile === profile && started.conversation === conversationOf(key).conversation;
 	const [latest, setLatest] = useState(true);
 	const told = useTellChatView({ ...conversationOf(key), latest });
 	const readMark = useReadingMark(listed, told);
@@ -413,6 +421,7 @@ function DirectTimeline({
 			)}
 			{/* What the agent asks, answered here, in place of the line that names its wait. */}
 			<WorkAgentAsks agent={asking} title={name} line={<TeamAgentNow listed={listed} />} />
+			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}
 			<TeamComposer
 				key={String(key)}
 				conversation={key}
