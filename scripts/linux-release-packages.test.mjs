@@ -402,6 +402,16 @@ function tauriDeb(root) {
   fs.writeFileSync(path.join(tree, "DEBIAN/md5sums"), `${createHash("md5").update("app\n").digest("hex")}  usr/bin/dure\n`);
   fs.mkdirSync(path.join(tree, "usr/share/doc/dure"), { recursive: true });
   fs.writeFileSync(path.join(tree, "usr/share/doc/dure/copyright"), "copyright\n");
+  // Standard modes whatever the umask, then the one document that has none.
+  const standard = (directory) => {
+    fs.chmodSync(directory, 0o755);
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) standard(file);
+      else fs.chmodSync(file, fs.statSync(file).mode & 0o111 ? 0o755 : 0o644);
+    }
+  };
+  standard(tree);
   fs.chmodSync(path.join(tree, "usr/share/doc/dure/copyright"), 0o666);
   const bundleRoot = path.join(root, "bundle");
   fs.mkdirSync(path.join(bundleRoot, "deb"), { recursive: true });
