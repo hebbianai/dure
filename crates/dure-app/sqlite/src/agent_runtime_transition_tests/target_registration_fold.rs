@@ -437,17 +437,33 @@ async fn a_commit_parks_the_targets_empty_registration_and_moves_the_agents_disp
             .session_identity,
         crate::orchestration_session_identity(&moved.source).unwrap()
     );
+
+    // The registration's createdAtMs is its client's clock, which may read
+    // before target_started: the binding generation shows it is the target's.
+    let moved = move_at_target_started().await;
+    let registration = moved
+        .register_target("clock-behind", TARGET_STARTED_AT_MS - 5)
+        .await;
+    moved.commit().await.unwrap();
+    assert_eq!(moved.session_of(&moved.agent).await, moved.target);
+    assert_eq!(moved.session_of(&registration).await, moved.source);
 }
 
 /// A Dispatch on the target that is not its own new, empty registration is
 /// kept: the commit is refused as before and changes nothing.
 #[tokio::test]
 async fn a_commit_keeps_refusing_a_target_registration_that_is_not_new_empty_and_its_own() {
-    // Registered before the move recorded target_started.
+    // Registered by the target Session under an older binding generation,
+    // which this move did not start.
     let moved = move_at_target_started().await;
     let registration = moved
-        .register_target("early", TARGET_STARTED_AT_MS - 1)
+        .register_target("older-binding", TARGET_STARTED_AT_MS + 1)
         .await;
+    sqlx::query("UPDATE workflow_runs SET coordinator_binding_generation = 1 WHERE run_id = ?1")
+        .bind(registration.target.run_id.as_str())
+        .execute(&moved.store.pool)
+        .await
+        .unwrap();
     moved.assert_refused(&registration).await;
 
     // The worker wrote a Message.
@@ -619,13 +635,9 @@ async fn a_replayed_commit_and_a_second_fold_change_nothing() {
 
     // The fold itself, a second time, at a later time.
     let mut connection = moved.store.pool.acquire().await.unwrap();
-    crate::agent_runtime_dispatch::rebind_committed_transition_on(
-        &mut connection,
-        &committed,
-        TARGET_STARTED_AT_MS,
-    )
-    .await
-    .unwrap();
+    crate::agent_runtime_dispatch::rebind_committed_transition_on(&mut connection, &committed)
+        .await
+        .unwrap();
     drop(connection);
     assert_eq!(moved.launches_and_endpoints().await, after);
 

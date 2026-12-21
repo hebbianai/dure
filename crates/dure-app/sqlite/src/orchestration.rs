@@ -168,10 +168,9 @@ pub(crate) struct OrchestrationDispatchSessionRebindMutationV1 {
     expected_target_dispatch_authority: Option<OrchestrationDispatchRuntimeAuthorityV1>,
     target_launch_idempotency_key: Option<String>,
     rebound_at_ms: i64,
-    /// Set only by a committing runtime transition: when it recorded
-    /// `target_started`. The target's own registration since then may be
-    /// folded in ([`target_registration_fold`]).
-    target_registered_since_ms: Option<i64>,
+    /// Set only by a committing runtime transition: the target's own
+    /// registration may be folded in ([`target_registration_fold`]).
+    folds_target_registration: bool,
 }
 
 impl OrchestrationDispatchSessionRebindMutationV1 {
@@ -201,7 +200,7 @@ impl OrchestrationDispatchSessionRebindMutationV1 {
             expected_target_dispatch_authority: None,
             target_launch_idempotency_key,
             rebound_at_ms,
-            target_registered_since_ms: None,
+            folds_target_registration: false,
         })
     }
 
@@ -293,15 +292,14 @@ impl OrchestrationDispatchSessionRebindMutationV1 {
             }),
             target_launch_idempotency_key,
             rebound_at_ms,
-            target_registered_since_ms: None,
+            folds_target_registration: false,
         }))
     }
 
     /// Lets this commit fold in the Dispatch its target registered for
-    /// itself at or after `target_started_at_ms`, while that Dispatch holds
-    /// nothing yet.
-    pub(crate) fn folding_target_registration_since(mut self, target_started_at_ms: i64) -> Self {
-        self.target_registered_since_ms = Some(target_started_at_ms);
+    /// itself, while that Dispatch holds nothing yet.
+    pub(crate) fn folding_target_registration(mut self) -> Self {
+        self.folds_target_registration = true;
         self
     }
 

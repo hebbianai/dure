@@ -24,10 +24,9 @@ pub(super) async fn fold(
     source: &DispatchSessionMatch,
     target: &DispatchSessionMatch,
 ) -> Result<bool, DomainStoreErrorV1> {
-    let Some(since) = request.target_registered_since_ms else {
-        return Ok(false);
-    };
-    if !is_empty_target_registration(connection, request, target, Some(since)).await? {
+    if !request.folds_target_registration
+        || !is_empty_target_registration(connection, request, target).await?
+    {
         return Ok(false);
     }
     // Park the registration first, so the target never holds two active
@@ -49,7 +48,7 @@ pub(super) async fn forget_parked_registration(
 ) -> Result<(), DomainStoreErrorV1> {
     let mut kept = Vec::with_capacity(source_active.len());
     for matched in source_active.drain(..) {
-        if !is_empty_target_registration(connection, request, &matched, None).await? {
+        if !is_empty_target_registration(connection, request, &matched).await? {
             kept.push(matched);
         }
     }
@@ -69,14 +68,13 @@ impl OrchestrationDispatchSessionRebindMutationV1 {
             expected_target_dispatch_authority: self.expected_source_dispatch_authority.clone(),
             target_launch_idempotency_key: None,
             rebound_at_ms: self.rebound_at_ms,
-            target_registered_since_ms: None,
+            folds_target_registration: false,
         }
     }
 }
 
 /// Whether `candidate` is the durable inbox the move's target registered for
-/// itself, at or after `registered_since_ms` when one is given, holding
-/// nothing yet:
+/// itself, holding nothing yet:
 /// - the same Agent, enrolled by the target Session under the target's own
 ///   binding generation;
 /// - never completed and never blocked on a Decision;
@@ -86,12 +84,18 @@ impl OrchestrationDispatchSessionRebindMutationV1 {
 ///   registration, one to its coordinator and one to its worker, and neither
 ///   of those acknowledged.
 ///
+/// The binding generation is what shows the registration came from the
+/// target this move started, never from before it. `run.create` registers
+/// only under the exact Session's current binding and records that binding's
+/// generation, and `target_started` recorded the binding at this generation
+/// as the target this move started. A clock is no proof: the registration's
+/// `createdAtMs` is its client's, so it is not compared.
+///
 /// Only a rebind that carries the committed target's authority asks.
 async fn is_empty_target_registration(
     connection: &mut SqliteConnection,
     request: &OrchestrationDispatchSessionRebindMutationV1,
     candidate: &DispatchSessionMatch,
-    registered_since_ms: Option<i64>,
 ) -> Result<bool, DomainStoreErrorV1> {
     let Some(target_authority) = &request.expected_target_dispatch_authority else {
         return Ok(false);
@@ -105,7 +109,6 @@ async fn is_empty_target_registration(
             dispatch.state AS dispatch_state,
             dispatch.completion_result,
             dispatch.runtime_kind_id,
-            dispatch.created_at_ms,
             run.coordinator_agent_id,
             run.coordinator_session_id,
             run.coordinator_binding_generation,
@@ -161,7 +164,6 @@ async fn is_empty_target_registration(
     let completion_result: Option<String> =
         row.try_get("completion_result").map_err(undecodable)?;
     let runtime_kind_id: String = row.try_get("runtime_kind_id").map_err(undecodable)?;
-    let created_at_ms: i64 = row.try_get("created_at_ms").map_err(undecodable)?;
     let coordinator_agent_id: Option<String> =
         row.try_get("coordinator_agent_id").map_err(undecodable)?;
     let coordinator_session_id: Option<String> =
@@ -178,7 +180,6 @@ async fn is_empty_target_registration(
             && coordinator_binding_generation == Some(target_authority.binding_generation)
             && coordinator_session_id.as_deref() == Some(request.target.session_id.as_str())
             && runtime_kind_id == target_authority.runtime_kind_id.as_str()
-            && registered_since_ms.is_none_or(|since| created_at_ms >= since)
             && dispatch_state == "starting"
             && completion_result.is_none()
             && blocked_by.is_none()

@@ -20,13 +20,11 @@ use crate::orchestration::{
 use crate::schema::{begin_immediate, finish_transaction};
 
 /// Moves the Agent's Dispatch onto the target `record` commits, in the
-/// commit's transaction. A Dispatch the target registered for itself since
-/// `target_started_at_ms`, the time the move recorded `target_started`, is
+/// commit's transaction. A Dispatch the target registered for itself is
 /// folded in while it holds nothing (#3243).
 pub(crate) async fn rebind_committed_transition_on(
     connection: &mut SqliteConnection,
     record: &AgentRuntimeTransitionRecordV1,
-    target_started_at_ms: i64,
 ) -> Result<(), DomainStoreErrorV1> {
     let Some(request) =
         OrchestrationDispatchSessionRebindMutationV1::from_committed_native_runtime_transition(
@@ -36,7 +34,7 @@ pub(crate) async fn rebind_committed_transition_on(
     else {
         return Ok(());
     };
-    let request = request.folding_target_registration_since(target_started_at_ms);
+    let request = request.folding_target_registration();
     rebind_dispatch_session_on(connection, &request).await?;
     Ok(())
 }
