@@ -6,6 +6,7 @@ mod generation_evidence;
 mod launch_release;
 mod legacy_successor_index;
 mod observed_conversation;
+mod older_runtimes;
 mod pending_cleanup;
 mod predecessor_coverage;
 mod retired_cleanup;
