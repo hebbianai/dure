@@ -27,7 +27,7 @@ use crate::hub_conversation::{self, AgentChatTarget, HubStream, SessionInput};
 use crate::CommandError;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::watch::WatchSignal;
-use dure_hub_protocol::{agent_chat, conversation};
+use dure_hub_protocol::{agent_chat, conversation, personal};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Read;
@@ -99,6 +99,12 @@ fn agent_chat_signal<S: Read>(stream: &mut S) -> Option<WatchSignal> {
 
 fn conversation_signal<S: Read>(stream: &mut S) -> Option<WatchSignal> {
     conversation::read_watch_event(stream)
+        .ok()
+        .map(|event| event.signal)
+}
+
+fn personal_signal<S: Read>(stream: &mut S) -> Option<WatchSignal> {
+    personal::read_watch_event(stream)
         .ok()
         .map(|event| event.signal)
 }
@@ -184,6 +190,19 @@ pub async fn hub_conversation_watch(
     watch(app, id, request, conversation_signal, channel).await
 }
 
+/// What agents say to the person is shown: be told when something was said or
+/// read. Asked only where the computer's catalog says `personal`.
+#[tauri::command]
+pub async fn hub_personal_watch(
+    app: tauri::AppHandle,
+    id: String,
+    box_id: String,
+    channel: Channel<WatchNotice>,
+) -> Result<u64, CommandError> {
+    let request = HubRequest::PersonalWatchV1 { box_id };
+    watch(app, id, request, personal_signal, channel).await
+}
+
 /// The chat no longer wants to be told. False when the watch already ended.
 #[tauri::command]
 pub fn hub_unwatch(watches: tauri::State<'_, HubWatches>, watch_id: u64) -> bool {
@@ -197,6 +216,7 @@ mod tests {
         encode_watch_event, AgentChatRefusal, HubAgentChatWatchEvent,
     };
     use dure_hub_protocol::conversation::{ConversationRefusal, HubConversationWatchEvent};
+    use dure_hub_protocol::personal::{HubPersonalWatchEvent, PersonalFailure};
     use std::cell::RefCell;
 
     fn frames(signals: &[WatchSignal]) -> Vec<u8> {
@@ -244,6 +264,32 @@ mod tests {
         );
         assert_eq!(
             heard_as(&frames(&[WatchSignal::Changed]), conversation_signal),
+            [WatchNotice::Ended]
+        );
+    }
+
+    #[test]
+    fn a_watch_of_what_agents_say_reads_its_own_documents_frames() {
+        let mut incoming = Vec::new();
+        for event in [
+            HubPersonalWatchEvent::signal(WatchSignal::Watching),
+            HubPersonalWatchEvent::signal(WatchSignal::Quiet),
+            HubPersonalWatchEvent::signal(WatchSignal::Changed),
+            HubPersonalWatchEvent::refused(PersonalFailure::Unavailable),
+            HubPersonalWatchEvent::signal(WatchSignal::Changed),
+        ] {
+            incoming.extend(personal::encode_watch_event(&event).expect("encodes"));
+        }
+        assert_eq!(
+            heard_as(&incoming, personal_signal),
+            [
+                WatchNotice::Changed,
+                WatchNotice::Changed,
+                WatchNotice::Ended
+            ]
+        );
+        assert_eq!(
+            heard_as(&incoming, conversation_signal),
             [WatchNotice::Ended]
         );
     }

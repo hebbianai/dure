@@ -12,10 +12,11 @@ import {
 	agentLaunchSelectionPresentation,
 } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { resolveAgentState } from "@/lib/agents/agentStateModel";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
-import { setLang } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
@@ -41,6 +42,12 @@ import "@/index.css";
 // the pane ran it, refused it and publishes what it says, in its
 // Conversation once the pane is free again (`refused`, `refused-narrow`),
 // and while it is still busy (`terminal-refused-busy`, `work-refused-busy`).
+// `menu` opens the model menu, which says a pick restarts the agent and
+// the conversation continues.
+// In `background` its last turn ended with a shell it started still running,
+// also in the Work view (`work-background`); in `scheduled` only a prompt it
+// scheduled for later is left. The Host still reports both as working, and
+// the agent reads as the attention watch resolves that.
 const scene = new URLSearchParams(location.search).get("scene") ?? "few";
 const sessionId = "fixture-session";
 const workspaceId = "fixture-workspace";
@@ -49,6 +56,8 @@ const conversationId = "fixture-conversation";
 const working = scene.includes("pending");
 const refused = scene.includes("refused");
 const busy = scene.includes("busy");
+const scheduled = scene === "scheduled";
+const background = scene.endsWith("background") || scheduled;
 const workView = scene.startsWith("work");
 const paneId = "agent:fixture-agent";
 
@@ -158,14 +167,42 @@ tauri.invoke = (cmd, args) => {
 		case "follow_provider_conversation_transcript":
 			return Promise.reject(new Error("not followed in this fixture"));
 		case "read_agent_background_work":
-			return Promise.resolve({
-				items: [],
-				counts: { subagents: 0, workflows: 0, shells: 0, monitors: 0 },
-				truncated: false,
-			});
+			return Promise.resolve(
+				background && !scheduled
+					? {
+							items: [
+								{
+									id: "shell-1",
+									kind: "shell",
+									label: "Run the Linux package smoke",
+									startedUnixMs: Date.now() - 4 * 60_000,
+								},
+							],
+							counts: { subagents: 0, workflows: 0, shells: 1, monitors: 0 },
+							truncated: false,
+						}
+					: {
+							items: [],
+							counts: { subagents: 0, workflows: 0, shells: 0, monitors: 0 },
+							truncated: false,
+						},
+			);
 		default:
 			return cannedInvoke(cmd, args);
 	}
+};
+
+const hostState = {
+	terminalEpoch,
+	revision: "1",
+	observedThroughOutputSeq: "1",
+	source: "provider_event" as const,
+	lifecycle: "running" as const,
+	activity: working || background ? ("working" as const) : ("waiting" as const),
+	attention: "none" as const,
+	turnCompletedCount: "2",
+	...(background ? { backgroundWork: true as const } : {}),
+	...(scheduled ? { scheduledOnly: true as const } : {}),
 };
 
 setLang("en");
@@ -198,21 +235,12 @@ useStore.setState({
 			isRepo: true,
 		},
 	],
-	sessionAgentRuntimeState: {
-		[sessionId]: {
-			terminalEpoch,
-			revision: "1",
-			observedThroughOutputSeq: "1",
-			source: "provider_event",
-			lifecycle: "running",
-			activity: working ? "working" : "waiting",
-			attention: "none",
-			turnCompletedCount: "2",
-		},
-	},
+	sessionAgentRuntimeState: { [sessionId]: hostState },
 });
 useAgentAttention.setState({
-	displayStates: { [agent.id]: working ? "working" : "waiting" },
+	displayStates: {
+		[agent.id]: resolveAgentState({ hmux: hostState, hmuxObserved: true }),
+	},
 });
 setNativeAgentView(agent.id, agent.nativeView ?? "terminal");
 
@@ -342,3 +370,14 @@ if (workView) {
 createRoot(document.getElementById("root") as HTMLElement).render(
 	workView ? <Work /> : <Pane />,
 );
+if (scene === "menu") {
+	window.setTimeout(() => {
+		const trigger = document.querySelector<HTMLElement>(
+			`[role="combobox"][aria-label^="${t("agents.chat.modelLabel")}"]`,
+		);
+		trigger?.focus();
+		trigger?.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+		);
+	}, 300);
+}

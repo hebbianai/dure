@@ -264,6 +264,15 @@ export interface TeamNotDelivered {
 	untilMs?: number;
 }
 
+/** What became of the person's words for one agent they were for. */
+export interface TeamDelivery {
+	agent: PrincipalId;
+	/** `waiting` for the agent's turn, `taken` by it, or `undelivered`. */
+	state: "waiting" | "taken" | "undelivered";
+	/** Why it was not delivered, by the host's word. */
+	reason?: string;
+}
+
 /** A message of kind `question` (design 9.5): the one option shape and
  * answer shape Dure already uses for Decisions. */
 export interface TeamQuestion {
@@ -275,6 +284,32 @@ export interface TeamQuestion {
 		value: DecisionAnswerProjection;
 		atMs: number;
 	};
+}
+
+/** What an agent's message asks the person, and where that stands. The host
+ * keeps the state, so every client shows the same one. */
+export interface TeamAsk {
+	/** The choices or fields, in the host's own form: whoever draws them
+	 * reads them, and says so for a form this build does not know. */
+	response?: unknown;
+	/** `passed`: no answer came in time. `unknown`: a state this build has no
+	 * word for. */
+	state: "open" | "answered" | "withdrawn" | "passed" | "unknown";
+	/** The person's message that settled it. */
+	settledBy?: number;
+	settledAtMs?: number;
+	/** What the agent goes on with when no answer came by `byMs`. */
+	otherwise?: string;
+	byMs?: number;
+}
+
+/** The message this one answers: a question, or any other one before it in
+ * the same conversation. */
+export interface TeamAnswers {
+	seq: number;
+	/** What was chosen or filled in for a question, in the host's own form;
+	 * absent for an answer in words alone. */
+	value?: unknown;
 }
 
 export interface TeamMessage {
@@ -306,7 +341,45 @@ export interface TeamMessage {
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
+	/** What became of the person's words in their personal workspace, one per
+	 * agent they were for. */
+	deliveries?: readonly TeamDelivery[];
 	question?: TeamQuestion;
+	ask?: TeamAsk;
+	answers?: TeamAnswers;
+}
+
+/** Someone in a conversation besides the one who asks. */
+export interface TeamParty {
+	principal: PrincipalId;
+	/** `unknown`: a kind this build has no word for. */
+	kind: "person" | "agent" | "unknown";
+	/** An agent's id on its own backend. */
+	agentId?: string;
+	name?: string;
+	/** False once the agent was removed from its backend. */
+	here?: boolean;
+}
+
+/** A conversation as a list shows it, by its newest message. */
+export interface TeamRecentConversation {
+	conversation: ConversationId;
+	kind: TeamConversation["kind"];
+	with: readonly TeamParty[];
+	newest: {
+		seq: number;
+		atMs: number;
+		author: PrincipalId;
+		/** The beginning of it. */
+		text: string;
+		/** How many files it carries. */
+		files: number;
+	};
+	unread: number;
+	lastReadSeq: number;
+	/** How many questions in it wait for an answer, where the host counts
+	 * them. */
+	asking?: number;
 }
 
 /** What an agent did, as members may see it (design 10): a kind from the
@@ -373,11 +446,14 @@ export interface TeamUnsent {
 	body?: string;
 	/** Whom a post mentions. */
 	mentions?: readonly PrincipalId[];
+	/** The message a post answers, and the files it carries. */
+	answers?: TeamAnswers;
+	attachments?: readonly TeamAttachment[];
 }
 
-/** A change this device kept until the host answered it, and the host then
- * refused: it is kept no longer, so its words stay here until the person
- * takes them back or closes it. */
+/** A change that did not go out: the host refused it, or did not confirm an
+ * answer to an agent in time. Its words stay here until the person takes them
+ * back or closes it. */
 export interface TeamRefusedChange extends TeamUnsent {
 	/** This refusal: one message can have several. */
 	id: string;
@@ -389,6 +465,12 @@ export interface TeamDraftFile {
 	fileName: string;
 	mediaType: string;
 	bytes: number;
+	/** The person's file, read only as it is sent. In memory only, as the
+	 * draft is. */
+	source?: Blob;
+	/** Sent already, with a message that did not go out: it goes again as
+	 * it is. */
+	sent?: TeamAttachment;
 }
 
 /** A post as the composer hands it over: the text, the principals chosen in
@@ -467,13 +549,16 @@ export interface TeamChannelsActions {
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt. */
 	takeDown(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
-	/** The bytes of one attachment, for an inline image. Rejects when they
-	 * cannot be read; the thumbnail says so. */
+	/** The bytes of one attachment of message `seq`, for an inline image.
+	 * Rejects when they cannot be read; the thumbnail says so. */
 	readAttachment(
 		conversation: ConversationKey,
 		attachment: TeamAttachment,
+		seq: number,
 	): Promise<{ mime: string; dataB64: string }>;
-	openAttachment(conversation: ConversationKey, attachment: TeamAttachment): void;
+	/** Puts one attachment of message `seq` in front of the person. Rejects
+	 * when it can't; its chip says so. */
+	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<void>;
 	createChannel(
 		organization: OrganizationId,
 		channel: TeamChannelDraft,

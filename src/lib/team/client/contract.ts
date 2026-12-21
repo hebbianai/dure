@@ -6,11 +6,15 @@
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
-import { LATEST_MS, moment } from "@/lib/team/client/wireReaders";
+import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
+import { readAnswers, readAsk } from "@/lib/team/client/askContract";
+import { readDelivery } from "@/lib/team/client/delivery";
+import { count, type Document, each, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
 import type {
 	ConversationId,
 	OrganizationId,
 	PrincipalId,
+	TeamAnswers,
 	TeamAttachment,
 	TeamConversation,
 	TeamListedConversation,
@@ -43,6 +47,9 @@ interface TeamResourceRef {
 
 export type TeamQuery =
 	| { read: "conversations"; after?: ConversationId; limit: number }
+	/** The conversations with the newest messages, newest first. A host
+	 * offers it with `conversations.recent.v1`. */
+	| { read: "recent"; kinds: readonly TeamConversation["kind"][]; after?: TeamRecentPlace; limit: number }
 	| { read: "timeline"; conversation: ConversationId; range: TeamRange; limit: number }
 	| {
 			read: "thread";
@@ -80,6 +87,10 @@ export type TeamCommand =
 			clientId: string;
 			/** For a reply: the root the window shows it under. */
 			target?: TeamTarget;
+			/** In a direct conversation: the message it answers. */
+			answers?: TeamAnswers;
+			/** In a personal workspace: files that were sent there for it. */
+			attachments?: readonly TeamAttachment[];
 	  }
 	| {
 			do: "edit";
@@ -187,6 +198,8 @@ export type TeamAnswer =
 			 * this time: a later list read does. */
 			unasked?: number;
 	  }
+	/** A page of the newest conversations; `next` while more may follow. */
+	| ({ answer: "recent" } & TeamRecentPage)
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
 	| {
@@ -216,21 +229,6 @@ export interface TeamRefused {
 
 // --- reading what a host sends --------------------------------------------
 
-type Document = Record<string, unknown>;
-
-const record = (value: unknown): Document | undefined =>
-	typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Document)
-		: undefined;
-const text = (value: unknown): value is string => typeof value === "string";
-const count = (value: unknown): value is number =>
-	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-const texts = (value: unknown): readonly string[] | undefined =>
-	Array.isArray(value) && value.every(text) ? value : undefined;
-/** Each item `read` can read; an item it cannot is left out. */
-const each = <T>(value: unknown, read: (item: unknown) => T | undefined): T[] =>
-	Array.isArray(value) ? value.flatMap((item) => read(item) ?? []) : [];
-
 const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
 
 function readConversation(value: unknown): TeamConversation | undefined {
@@ -256,7 +254,7 @@ function readReaction(value: unknown): TeamReaction | undefined {
 	return doc && text(doc.emoji) && by ? { emoji: doc.emoji, by } : undefined;
 }
 
-function readAttachment(value: unknown): TeamAttachment | undefined {
+export function readAttachment(value: unknown): TeamAttachment | undefined {
 	const doc = record(value);
 	if (!doc || !text(doc.id) || !text(doc.name) || !text(doc.mediaType) || !count(doc.bytes))
 		return undefined;
@@ -297,6 +295,9 @@ function readMessage(value: unknown): TeamMessage | undefined {
 	const reactions = each(doc.reactions, readReaction);
 	const attachments = each(doc.attachments, readAttachment);
 	const notDelivered = each(doc.notDelivered, readNotDelivered);
+	const ask = readAsk(doc.ask);
+	const answers = readAnswers(doc.answers);
+	const deliveries = each(doc.deliveries, readDelivery);
 	return {
 		id: doc.id,
 		conversation: doc.conversation,
@@ -318,6 +319,9 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		...(reactions.length ? { reactions } : {}),
 		...(attachments.length ? { attachments } : {}),
 		...(notDelivered.length ? { notDelivered } : {}),
+		...(ask ? { ask } : {}),
+		...(answers ? { answers } : {}),
+		...(deliveries.length ? { deliveries } : {}),
 	};
 }
 
@@ -472,7 +476,16 @@ function readShownMessage(value: unknown): TeamMessage | undefined {
 	const shownAs = record(value)?.shownAs;
 	if (!message) return undefined;
 	if (shownAs === "removed")
-		return { ...message, body: "", mentions: [], reactions: [], attachments: [], shownAs };
+		return {
+			...message,
+			body: "",
+			mentions: [],
+			reactions: [],
+			attachments: [],
+			ask: undefined,
+			answers: undefined,
+			shownAs,
+		};
 	return shownAs === "signed" || shownAs === "agent" ? { ...message, shownAs } : undefined;
 }
 
@@ -527,6 +540,8 @@ function readAnswer(
 				...(count(body.unasked) && body.unasked > 0 ? { unasked: body.unasked } : {}),
 			};
 		}
+		case "recent":
+			return body ? { answer: "recent", ...readRecentPage(body) } : UNREADABLE;
 		case "messages": {
 			if (!body) return UNREADABLE;
 			// A page is of one conversation, the place it was checked in.
@@ -815,13 +830,20 @@ export interface TeamUnsentChange {
 	body?: string;
 	/** Whom a post mentions. */
 	mentions?: readonly PrincipalId[];
+	/** The message a post answers. */
+	answers?: TeamAnswers;
+	/** The files a post carries. */
+	attachments?: readonly TeamAttachment[];
+	/** For a post that did not go out and stays kept until the person lets go
+	 * of it: why. */
+	notSent?: TeamNotice;
 }
 
 /** What the device keeps of a change until the host answers it: nothing of
  * one that is no message's. */
 export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
 	if (command.do === "post") {
-		const { conversation, clientId: message, thread, body, mentions } = command;
+		const { conversation, clientId: message, thread, body, mentions, answers, attachments } = command;
 		return {
 			conversation,
 			change: "post",
@@ -829,6 +851,8 @@ export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
 			...(thread === undefined ? {} : { thread }),
 			body,
 			...(mentions.length ? { mentions } : {}),
+			...(answers ? { answers } : {}),
+			...(attachments?.length ? { attachments } : {}),
 		};
 	}
 	if (command.do !== "edit" && command.do !== "delete") return undefined;
@@ -858,7 +882,7 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 /** What trying every kept change again came to. */
 export interface TeamAgain {
 	answered: number;
-	/** The messages whose change the host refused, kept no longer, and why. */
+	/** The messages whose change the host refused, sent again no more, and why. */
 	refused: readonly { message: string; notice: TeamNotice }[];
 	/** Those still not sent: the first got no answer, and the rest wait. */
 	unsent: number;

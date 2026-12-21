@@ -33,18 +33,9 @@ import {
 	cancelDeferredCredentialSwitch,
 } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
+import { getManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { useStore } from "@/store";
-import type { Agent, Project } from "@/types";
-
-export function useAgentRepositoryUsable(
-	agentId: string,
-	project: Project | undefined,
-) {
-	return useStore((state) =>
-		!state.gitStatusErrors[agentId] &&
-		(state.gitStatuses[agentId]?.isRepo ?? project?.isRepo ?? false),
-	);
-}
+import type { Agent } from "@/types";
 
 type PanelRuntimeTransitionRequest = Omit<
 	AgentRuntimeTransitionRequest,
@@ -295,6 +286,7 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 						error: agent.pendingCredentialSwitch.lastError,
 					},
 					cancelPending: () =>
+						!getManagedCredentialSwitchTransition(agentId) &&
 						cancelDeferredCredentialSwitch(
 							agentId,
 							agent.pendingCredentialSwitch?.requestId,

@@ -12,9 +12,9 @@ pushes to `main`, pull requests targeting `main`, entries of `main`'s merge
 queue, and manual dispatches.
 Documentation-only changes run change classification and documentation checks;
 code suites are skipped. Code, dependency and CI changes, uncertain comparisons,
-and manual dispatches run the complete public checks, except that the Hmux job
-runs only when Hmux, a crate it links, the terminal-state protocol or the one CLI
-command its tests run is affected,
+and manual dispatches on a branch run the complete public checks, except that the Hmux job
+runs only when Hmux, a crate it links, the terminal-state protocol, a file its tests
+read or the one CLI command they run is affected,
 the app core job only when the app core, a crate it links or a file its tests
 read, such as a module of the `dure` CLI, is affected, the desktop job only when `src-tauri` or
 a crate it links or tests against is affected, the relay job only when the
@@ -24,13 +24,13 @@ build is affected, the phone Rust job only when the phone's native crate
 (`mobile/src-tauri`), its lockfile, a crate or file it compiles in, or the
 `hmux pair start` code its pairing tests run is affected, and the sampler job
 only when the process sampler (`crates/hebbian-process-sampler`, with its agent
-provider crate and the executable vector its tests read) or the bounded process
-crate it links is affected. The Hmux local
+provider crate and the executable vector its tests read) is affected. The Hmux local
 runtime modules the classifier lists, which the phone's build leaves out with
 its features, do not select the phone Rust job. The desktop job also runs the
 sampler's tests on macOS, so a change that selects the sampler job selects it
 too. Shared inputs, CI changes, uncertain
-comparisons and manual dispatches select all seven. A change that selects no job on a hosted macOS
+comparisons and manual dispatches select all seven. Of these, the app core, Hmux and
+desktop jobs run [before or after the merge](#what-runs-after-the-merge). A change that selects no job on a hosted macOS
 runner, such as a frontend change, waits for none. The existing
 [scope classifier](../../scripts/lib/push-gate-scope.mjs) owns path classification, and
 a test holds it to each Rust job's `Cargo.lock`: when a job starts to link another
@@ -40,16 +40,42 @@ On a pull request, the selected jobs that run on macOS wait for its merge queue
 entry unless it has the label `ci: macos`, as
 [macOS checks on a pull request](#macos-checks-on-a-pull-request) says.
 
+## What runs after the merge
+
+The app core, Hmux and desktop jobs take longer than every change should wait
+(#2866). A pull request and its merge queue entry run such a job only for a change
+to a file that the job's tests cover themselves: the part's own code, or a file
+elsewhere that they start, read or compile in, such as a module of the `dure` CLI
+(`suiteOwnsPath` in the [scope classifier](../../scripts/lib/push-gate-scope.mjs)). A
+new version of Dure in a manifest or lockfile is no such change. For a change that
+only reaches the part, through a crate it links or a shared file, the lints, types
+and compile checks run before the merge and the job after it.
+
+[after-merge.yml](../../.github/workflows/after-merge.yml) runs the three jobs on
+`main`, for everything since its last successful run, whether or not the queue ran
+them. One run goes on while a newer push replaces the one waiting behind it. Its
+macOS jobs stand in the line for hosted runners, behind the merge queue and a
+release. Neither of those waits for it, and its result is no release evidence: a
+dispatch of `public-repository.yml` on `main` or on a release's tag leaves these jobs
+out as well. A release with `verification=full` runs their suites itself before it
+makes its tag. A run that doesn't pass opens an issue, or adds a comment to the open
+one, with the changes it covered. To run the three jobs without a new commit on
+`main`, dispatch `after-merge.yml`. On any other branch a dispatch of
+`public-repository.yml` runs every check, so a change to these jobs can run them first.
+
 ## The required result
 
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
 checks, plus every selected frontend, script, mobile web, dependency advisory,
 Linux lint, shared-protocol, phone Rust, Windows compile, sampler, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
-cancelled required job cannot pass this result. A newer update to the same pull
+cancelled required job cannot pass this result. In the merge queue, a change that
+does not compile, or fails the types or lints, ends its run as soon as those jobs
+are done, so that it does not hold up the entries behind it; on a pull request the
+other jobs go on, and its author sees everything that fails. A newer update to the same pull
 request cancels its older run, and that cancelled run fails this result. A merge
 queue entry checks its own change on top of `main` and the entries ahead of it,
-and its run finishes unless GitHub replaces or removes the entry. Pushes to `main` share one queue: the running push run always finishes, and a newer
+and its run finishes unless it stops itself that way or GitHub replaces or removes the entry. Pushes to `main` share one queue: the running push run always finishes, and a newer
 push replaces the push run waiting behind it, so push runs no longer overlap. A
 rerun of an older push run queues on its own and replaces nothing. Pushes and
 manual dispatches, including dispatches on a tag or another branch, check from
@@ -58,12 +84,13 @@ workflow on `main` checked, so they also cover the range of any run that was
 replaced; a failed or cancelled run never moves that starting point. From there
 the starting point moves up through the commits the merge queue checked on top
 of their parent. When that covers every pushed commit, the push run repeats no
-code check; a commit that skipped the queue, and everything above it, is checked
-by the push run. The lookup
+code check, except the jobs whose Rust cache on `main` a dependency or toolchain
+change left behind: only `main`'s runs save it. A commit that skipped the queue,
+and everything above it, is checked by the push run. The lookup
 reads the 100 newest successful push, dispatch and merge queue runs each and
-searches the 500 first-parent commits before the run's commit. If the lookup
-fails, the run fails; if it finds no checked commit, the run starts from the
-oldest commit searched and runs the complete checks. Manual dispatches are never
+searches the 500 first-parent commits before the run's commit. If it finds no
+checked commit, or GitHub can't be read twice in a row, the run starts from the
+oldest commit searched and runs every check that a change on `main` can wait for. Manual dispatches are never
 cancelled. Mobile web, app core and relay
 checks run on Linux, and the shared desktop/mobile protocol and the hub client
 that speaks it are formatted, tested and linted on Linux, Windows and macOS. The
@@ -125,8 +152,8 @@ on that branch.
 The label and the dispatch both wait for a free Mac behind the merge queue. In
 these checks the label decides only where the selected macOS checks run; a
 change that selects none still runs none there. It also builds the Windows
-installer on the pull request (below). Every other event runs all the checks it
-selects, and only those runs count as evidence for a commit of `main`.
+installer on the pull request (below). Every other event runs the macOS checks its
+change waits for, and only those runs count as evidence for a commit of `main`.
 Maintainers can [switch this
 off](ci-switches.md) without a merge.
 
@@ -176,16 +203,24 @@ work gets them first: the Release workflow on `main`, and the public checks on
 `main`, on an entry of its merge queue or on a release tag. Every other run with
 a job on a hosted macOS runner (the macOS supply of the Windows installer and
 of the Linux packages, a dispatch on another branch such as the checks the
-Dependabot jobs start, the release build rehearsal, a control-plane build for
-macOS QA, and a pull request that runs
-its macOS checks itself, such as one with the label `ci: macos`) first waits for its [hosted macOS
-turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
+Dependabot jobs start, a control-plane build for macOS QA, and a pull request
+that runs its macOS checks itself, such as one with the label `ci: macos`)
+first waits for its [hosted macOS turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
 oldest first. Only the run at the front uses a runner to wait, because the
 number of jobs the account may run at once is limited. It starts its macOS jobs
 when no release still has to get the runners for its builds, when neither `main`
 nor its merge queue has a hosted macOS job waiting for a runner, and when the
 run that had its turn before has its runners. So at most one run's jobs stand in
 front of the merge queue's.
+
+A new version goes out as soon as it is built, so the release comes first. An
+entry of the merge queue starts its hosted macOS jobs at once, unless a hosted
+macOS job of the release waits for a runner, or the release is about to queue its
+builds and none of its jobs holds such a runner. The entry then waits, for at
+most 30 minutes, so that the build finds a free runner. It doesn't wait while
+the release's verification runs on a Mac or its build waits for an approval.
+Entries of the queue don't wait for each other or for anything else. If GitHub
+can't be read, the entry doesn't wait.
 
 The wait can delay checks but never skips or fails them. It ends when neither
 `main` nor the merge queue has moved for 90 minutes and the run before has
@@ -266,8 +301,10 @@ dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the
 [merge queue cleanup](../../.github/workflows/merge-queue-cleanup.yml) then cancels the
-old ones, which nothing waits for. It has a [switch](ci-switches.md)
-as well.
+old ones, which nothing waits for. It also removes the copies of `main`'s caches
+that a newer copy of the same cache replaced, so that they don't push the ones in
+use out of GitHub's room for a repository's caches. It has a
+[switch](ci-switches.md) as well.
 
 ## Pushes to `main`
 
@@ -278,9 +315,9 @@ remain in the separate branch-protection ruleset. The existing administrator
 `komojini` retains the previously configured full ruleset bypass.
 
 Every push to `main` starts a run of the same checks. A maintainer's direct push
-gets every check its range selects. For commits the merge queue put there, the
+gets every check its range waits for. For commits the merge queue put there, the
 run confirms that the queue checked each of them on top of a checked commit and
-repeats no code check. These runs do not block the push and nobody needs to
+repeats no code check, unless one of `main`'s caches needs a refill. These runs do not block the push and nobody needs to
 wait for them; they record exact-commit evidence, which official releases require
 (see the [release guide](releasing.md)). Contributors with lower
 access remain subject to the required checks and the pull-request workflow in

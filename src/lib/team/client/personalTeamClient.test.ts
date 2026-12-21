@@ -20,7 +20,7 @@ const message = (seq: number, author: string, body = "hello") => ({
 	createdAtMs: 1_000 + seq,
 });
 
-function calls(overrides: Partial<PersonalCalls> = {}): PersonalCalls {
+function calls(overrides: Partial<PersonalCalls> = {}): Required<PersonalCalls> {
 	return {
 		query: vi.fn(async () => ({ schemaVersion: 1, answer: { answer: "granted", with: [] } })),
 		command: vi.fn(async () => ({ schemaVersion: 1, reply: { reply: "done" } })),
@@ -43,6 +43,140 @@ describe("the personal workspace's client", () => {
 		const [joined, ...more] = await client(calls()).workspaces();
 		expect(more).toEqual([]);
 		expect(joined).toMatchObject({ id: "org-mine", principal: "prn-me", personal: true, founded: true, manages: true });
+	});
+
+	it("lists the newest conversations by who is in them, leaving out a kind it does not know", async () => {
+		const row = {
+			conversation: "cnv-0b",
+			kind: "dm",
+			with: [{ principal: "prn-c3", kind: "agent", agentId: "agent-login", name: "login-fix", here: true }],
+			newest: { seq: 9, atMs: 1_797_763_200_000, author: "prn-c3", text: "Two ways to fix it.", files: 1 },
+			unread: 2,
+			lastReadSeq: 7,
+		};
+		const next = { atMs: 1_797_763_200_000, conversation: "cnv-0b" };
+		const given = calls({
+			query: vi.fn(async () => ({
+				schemaVersion: 1,
+				answer: {
+					answer: "recent",
+					with: {
+						organizationId: "org-mine",
+						kinds: ["dm"],
+						items: [row, { ...row, conversation: "cnv-room", kind: "room" }, { ...row, newest: undefined }],
+						next,
+					},
+				},
+			})),
+		});
+		const asked = { read: "recent", kinds: ["dm"], limit: 50 } as const;
+		expect(await client(given).query("org-mine", asked)).toEqual({ answer: "recent", items: [row], next });
+		expect(given.query).toHaveBeenCalledWith(asked);
+	});
+
+	it("does not ask who an agent is when that is known already", async () => {
+		const given = calls();
+		const known = [
+			{ id: "agent-a", name: "login-fix", principal: "prn-a" },
+			{ id: "agent-b", name: "docs" },
+		];
+		const people = async (from: PersonalCalls) => {
+			const read = await client(from, known).query("org-mine", { read: "people" });
+			if (!("answer" in read) || read.answer !== "people") throw new Error(`no people: ${JSON.stringify(read)}`);
+			return read.people.map((each) => each.id);
+		};
+		expect(await people(given)).toEqual(["prn-me", "prn-a"]);
+		expect(given.agents).toHaveBeenCalledExactlyOnceWith({ agents: ["agent-b"], principals: [] });
+		// A server is not asked at all.
+		expect(await people({ ...given, agents: undefined })).toEqual(["prn-me", "prn-a"]);
+	});
+
+	it("counts the open questions of a conversation, and reads what a message asks and answers", async () => {
+		const ask = {
+			response: { kind: "masked" },
+			state: "answered",
+			settledBy: 2,
+			settledAtMs: 1_500,
+			otherwise: "Start fresh",
+			byMs: 9_000,
+		};
+		const answers = { seq: 1, value: { kind: "select", optionIds: ["o2"] } };
+		const row = {
+			conversation: "cnv-1",
+			kind: "dm",
+			with: [],
+			newest: { seq: 2, atMs: 5, author: "prn-me", text: "Start fresh", files: 0 },
+			unread: 0,
+			lastReadSeq: 2,
+			asking: 3,
+		};
+		const given = calls({
+			query: vi.fn(async (query: unknown) => ({
+				schemaVersion: 1,
+				answer:
+					(query as { read: string }).read === "recent"
+						? { answer: "recent", with: { items: [row] } }
+						: {
+								answer: "messages",
+								with: {
+									messages: [
+										{ ...message(1, "prn-agent"), ask },
+										{ ...message(2, "prn-me"), answers },
+										{ ...message(3, "prn-agent"), ask: { state: "paused" }, answers: { value: 1 } },
+									],
+									more: false,
+								},
+							},
+			})),
+		});
+		const list = await client(given).query("org-mine", { read: "recent", kinds: ["dm"], limit: 50 });
+		expect(list).toEqual({ answer: "recent", items: [row] });
+		const read = await client(given).query("org-mine", {
+			read: "timeline",
+			conversation: "cnv-1",
+			range: "latest",
+			limit: 50,
+		});
+		if (!("answer" in read) || read.answer !== "messages") throw new Error(`no messages: ${JSON.stringify(read)}`);
+		// A state this build has no word for is not read as a settled question.
+		expect(read.messages.map((each) => [each.ask, each.answers])).toEqual([
+			[ask, undefined],
+			[undefined, answers],
+			[{ state: "unknown" }, undefined],
+		]);
+	});
+
+	it("keeps someone in a conversation it can't name an agent by", async () => {
+		const given = calls({
+			query: vi.fn(async () => ({
+				schemaVersion: 1,
+				answer: {
+					answer: "recent",
+					with: {
+						items: [
+							{
+								conversation: "cnv-1",
+								kind: "dm",
+								with: [{ principal: "prn-c3", kind: "robot" }],
+								newest: { seq: 1, atMs: 5, author: "prn-c3", text: "" },
+							},
+						],
+					},
+				},
+			})),
+		});
+		const read = await client(given).query("org-mine", { read: "recent", kinds: ["dm"], limit: 50 });
+		if (!("answer" in read) || read.answer !== "recent") throw new Error(`no list: ${JSON.stringify(read)}`);
+		expect(read.items).toEqual([
+			{
+				conversation: "cnv-1",
+				kind: "dm",
+				with: [{ principal: "prn-c3", kind: "unknown" }],
+				newest: { seq: 1, atMs: 5, author: "prn-c3", text: "", files: 0 },
+				unread: 0,
+				lastReadSeq: 0,
+			},
+		]);
 	});
 
 	it("shows the person's messages as their own and the rest as agents', since nobody signs there", async () => {
@@ -96,6 +230,15 @@ describe("the personal workspace's client", () => {
 				state: "working",
 			},
 		]);
+	});
+
+	it("makes an agent's handle of the words given for it, so a new name leaves its handle", async () => {
+		const known: KnownAgent[] = [
+			{ id: "ag-lead", name: "Fix the phone login", handle: "claude-resume-2", principal: "prn-lead" },
+		];
+		const read = await client(calls(), known).query("org-mine", { read: "people" });
+		if (!("answer" in read) || read.answer !== "people") throw new Error(`not people: ${JSON.stringify(read)}`);
+		expect(read.people[1]).toMatchObject({ name: "Fix the phone login", handle: "claude-resume-2" });
 	});
 
 	it("asks about an app's many agents in pages the backend takes, and names those of every page", async () => {
@@ -330,9 +473,318 @@ describe("the personal workspace's watch", () => {
 		stop();
 	});
 
+	it("asks no more often than its pace, whatever a host answers at once, and at once after a wait", async () => {
+		vi.useFakeTimers();
+		let cursor = 0;
+		const watch = vi.fn(async () => {
+			cursor += 1;
+			return cursor === 1 ? page("k1", { gap: true }) : page(`k${cursor}`);
+		});
+		const stop = client(calls({ watch }), [], { paceMs: 1_000 }).watch("org-mine", () => {});
+		await vi.advanceTimersByTimeAsync(0);
+		// The gap that begins it is followed at once.
+		expect(watch).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(watch).toHaveBeenCalledTimes(12);
+		watch.mockImplementation(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 6_000));
+			return page(`k${++cursor}`);
+		});
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(watch).toHaveBeenCalledTimes(13);
+		await vi.advanceTimersByTimeAsync(6_000);
+		expect(watch).toHaveBeenCalledTimes(14);
+		stop();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(watch).toHaveBeenCalledTimes(14);
+	});
+
+	it("goes on at once after a window seen again cut a pause short", async () => {
+		vi.useFakeTimers();
+		let again: () => void = () => {};
+		let down = true;
+		const watch = vi.fn(async () => {
+			if (down) throw { code: "team_unreachable" };
+			return watch.mock.calls.length > 5 ? new Promise<unknown>(() => {}) : page("k1", { gap: true });
+		});
+		const stop = client(calls({ watch }), [], {
+			restartMs: 1_000,
+			maxRestartMs: 30_000,
+			onVisible: (told: () => void) => {
+				again = told;
+				return () => {};
+			},
+		}).watch("org-mine", () => {});
+		// Failed at 0, 1, 3 and 7 s: the next pause is 8 s.
+		await vi.advanceTimersByTimeAsync(7_000);
+		expect(watch).toHaveBeenCalledTimes(4);
+		down = false;
+		again();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(watch).toHaveBeenCalledTimes(6);
+		// And what was left of that pause starts no watch beside it.
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(watch).toHaveBeenCalledTimes(6);
+		stop();
+	});
+
+	it("keeps its pace also when what is done with a page takes longer than that", async () => {
+		vi.useFakeTimers();
+		let cursor = 0;
+		const watch = vi.fn(async () => page(`k${++cursor}`, { events: [{ event: "posted", ...message(cursor, "prn-agent") }] }));
+		const stop = client(calls({ watch }), [], { paceMs: 1_000 }).watch(
+			"org-mine",
+			() => new Promise((resolve) => setTimeout(resolve, 2_000)),
+		);
+		await vi.advanceTimersByTimeAsync(29_999);
+		expect(watch).toHaveBeenCalledTimes(10);
+		stop();
+	});
+
+	it("is taken up again only once what it told of was taken in", async () => {
+		const watch = vi.fn((cursor: string | undefined) =>
+			cursor === undefined ? Promise.resolve(page("k1", { gap: true })) : new Promise<unknown>(() => {}),
+		);
+		let taken = () => {};
+		const stop = client(calls({ watch })).watch(
+			"org-mine",
+			() =>
+				new Promise<void>((resolve) => {
+					taken = resolve;
+				}),
+		);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(watch).toHaveBeenCalledTimes(1);
+		taken();
+		await vi.waitFor(() => expect(watch).toHaveBeenCalledTimes(2));
+		stop();
+	});
+
+	it("tells that the host is away when it refuses a watch from now on, not when a place in it expired", async () => {
+		vi.useFakeTimers();
+		const refused = { schemaVersion: 1, refused: { refused: "cursor_expired" } };
+		const answers: unknown[] = [page("k1"), refused, page("k2")];
+		const watch = vi.fn(async () => answers.shift() ?? refused);
+		const onAway = vi.fn();
+		const stop = client(calls({ watch }), [], { restartMs: 100, onAway }).watch("org-mine", () => {});
+		await vi.advanceTimersByTimeAsync(99);
+		expect(onAway).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		// Its new place expired as well, and then nothing could be watched.
+		expect(watch).toHaveBeenCalledTimes(4);
+		expect(onAway).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(onAway).toHaveBeenCalledTimes(1);
+		stop();
+	});
+
 	it("watches no other workspace", () => {
 		const watch = vi.fn(() => new Promise<unknown>(() => {}));
 		client(calls({ watch })).watch("org-other", () => {})();
 		expect(watch).not.toHaveBeenCalled();
+	});
+
+	/** A backend whose watch answers once it is told to, with `page(cursor)`
+	 * and what else it is given. */
+	function heldWatch() {
+		const asked: (string | undefined)[] = [];
+		const waiting: ((answer: unknown) => void)[] = [];
+		const watch = vi.fn(
+			(cursor: string | undefined) =>
+				new Promise<unknown>((resolve) => {
+					asked.push(cursor);
+					waiting.push(resolve);
+				}),
+		);
+		const answer = (cursor: string, extra: Record<string, unknown> = {}) => waiting.shift()?.(page(cursor, extra));
+		return { asked, watch, answer };
+	}
+	const posted = (seq: number) => ({ events: [{ event: "posted", ...message(seq, "prn-agent") }] });
+
+	it("holds one watch for all who watch the workspace, and tells each what came", async () => {
+		const backend = heldWatch();
+		const mine = client(calls({ watch: backend.watch }));
+		const list: unknown[] = [];
+		const open: unknown[] = [];
+		const stopList = mine.watch("org-mine", (watched) => list.push(watched));
+		const stopOpen = mine.watch("org-mine", (watched) => open.push(watched));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined]));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1"]));
+		backend.answer("k2", posted(4));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2"]));
+		const told = [
+			{ gap: true, events: [] },
+			{ gap: false, events: [{ event: "posted", message: expect.objectContaining({ seq: 4 }) }] },
+		];
+		expect(list).toEqual(told);
+		expect(open).toEqual(told);
+		stopList();
+		stopOpen();
+	});
+
+	it("tells one that comes once the watch is held a gap of its own at once, and asks nothing more for it", async () => {
+		const backend = heldWatch();
+		const mine = client(calls({ watch: backend.watch }));
+		const stopList = mine.watch("org-mine", () => {});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1"]));
+		const open: unknown[] = [];
+		const stopOpen = mine.watch("org-mine", (watched) => open.push(watched));
+		await vi.waitFor(() => expect(open).toEqual([{ gap: true, events: [] }]));
+		backend.answer("k2", posted(5));
+		await vi.waitFor(() => expect(open).toHaveLength(2));
+		expect(open[1]).toEqual({ gap: false, events: [expect.objectContaining({ event: "posted" })] });
+		expect(backend.asked).toEqual([undefined, "k1", "k2"]);
+		stopList();
+		stopOpen();
+	});
+
+	it("tells one that comes while the host is away the next page as a gap", async () => {
+		vi.useFakeTimers();
+		const answers: unknown[] = [page("k1", { gap: true })];
+		const watch = vi.fn(async () => {
+			const next = answers.shift();
+			if (next === undefined) throw { code: "team_unreachable" };
+			return next === "held" ? new Promise<unknown>(() => {}) : next;
+		});
+		const mine = client(calls({ watch }), [], { restartMs: 1_000 });
+		const stopList = mine.watch("org-mine", () => {});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(watch).toHaveBeenCalledTimes(2);
+		const open: unknown[] = [];
+		const stopOpen = mine.watch("org-mine", (watched) => open.push(watched));
+		// It is asked at once for the one that came, and is still away.
+		await vi.advanceTimersByTimeAsync(0);
+		expect(watch).toHaveBeenCalledTimes(3);
+		expect(open).toEqual([]);
+		// Back from where it was: what came meanwhile, and a gap for the one
+		// that has read nothing yet.
+		answers.push(page("k2", posted(6)), "held");
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(watch).toHaveBeenCalledTimes(5);
+		expect(open).toEqual([{ gap: true, events: [expect.objectContaining({ event: "posted" })] }]);
+		stopList();
+		stopOpen();
+	});
+
+	it("tells nothing more to one that stopped watching while it took in what it was told", async () => {
+		const backend = heldWatch();
+		const mine = client(calls({ watch: backend.watch }));
+		const stopList = mine.watch("org-mine", () => {});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1"]));
+		let taken = () => {};
+		const open = vi.fn(
+			() =>
+				new Promise<void>((resolve) => {
+					taken = resolve;
+				}),
+		);
+		const stopOpen = mine.watch("org-mine", open);
+		await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+		backend.answer("k2", posted(7));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		stopOpen();
+		taken();
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2"]));
+		expect(open).toHaveBeenCalledTimes(1);
+		stopList();
+	});
+
+	it("goes on for the others, and for itself, when one fails to take in a page", async () => {
+		const said = vi.spyOn(console, "error").mockImplementation(() => {});
+		const backend = heldWatch();
+		const mine = client(calls({ watch: backend.watch }));
+		const list: unknown[] = [];
+		let pages = 0;
+		const stopList = mine.watch("org-mine", (watched) => list.push(watched));
+		const stopOpen = mine.watch("org-mine", () => {
+			pages += 1;
+			if (pages === 2) throw new Error("taken in badly");
+		});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(2));
+		backend.answer("k2", posted(8));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2"]));
+		backend.answer("k3", posted(9));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2", "k3"]));
+		expect(list).toHaveLength(3);
+		expect(pages).toBe(3);
+		expect(said).toHaveBeenCalledTimes(1);
+		said.mockRestore();
+		stopList();
+		stopOpen();
+	});
+
+	it("asks at once for one that comes while it waits to ask again after a failure", async () => {
+		vi.useFakeTimers();
+		let away = true;
+		const asked: number[] = [];
+		const watch = vi.fn(async (): Promise<unknown> => {
+			asked.push(Date.now());
+			if (away) throw { code: "team_unreachable" };
+			return asked.length === 2 ? page("k1", { gap: true }) : new Promise<unknown>(() => {});
+		});
+		const mine = client(calls({ watch }), [], { restartMs: 30_000 });
+		const stopOpen = mine.watch("org-mine", () => {});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(watch).toHaveBeenCalledTimes(1);
+		away = false;
+		const list: unknown[] = [];
+		const stopList = mine.watch("org-mine", (watched) => list.push(watched));
+		await vi.advanceTimersByTimeAsync(0);
+		// Asked when it came, not 30 s after the failure; the gap is followed
+		// at once.
+		expect(asked).toEqual([asked[0], asked[0], asked[0]]);
+		expect(list).toEqual([{ gap: true, events: [] }]);
+		stopOpen();
+		stopList();
+	});
+
+	it("tells one that comes while nobody sees the window nothing until there is a page", async () => {
+		const backend = heldWatch();
+		let seen = true;
+		const mine = client(calls({ watch: backend.watch }), [], { visible: () => seen });
+		const stopList = mine.watch("org-mine", () => {});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1"]));
+		seen = false;
+		const open: unknown[] = [];
+		const stopOpen = mine.watch("org-mine", (watched) => open.push(watched));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(open).toEqual([]);
+		seen = true;
+		backend.answer("k2", posted(10));
+		await vi.waitFor(() => expect(open).toEqual([{ gap: true, events: [expect.objectContaining({ event: "posted" })] }]));
+		stopList();
+		stopOpen();
+	});
+
+	it("goes on while anyone watches, stops with the last, and starts from now after that", async () => {
+		const backend = heldWatch();
+		const mine = client(calls({ watch: backend.watch }));
+		const stopList = mine.watch("org-mine", () => {});
+		const stopOpen = mine.watch("org-mine", () => {});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1"]));
+		stopOpen();
+		backend.answer("k2");
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2"]));
+		stopList();
+		backend.answer("k3");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(backend.asked).toEqual([undefined, "k1", "k2"]);
+		const again: unknown[] = [];
+		const stopAgain = mine.watch("org-mine", (watched) => again.push(watched));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2", undefined]));
+		backend.answer("k4", { gap: true });
+		await vi.waitFor(() => expect(again).toEqual([{ gap: true, events: [] }]));
+		stopAgain();
 	});
 });

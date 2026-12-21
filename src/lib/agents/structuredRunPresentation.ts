@@ -182,7 +182,6 @@ export function projectStructuredRunAgent(
 			existing.projectId !== project.id ||
 			existing.worktreePath !== location.path ||
 			existing.branch !== location.branch ||
-			(existing.conversationId ?? null) !== run.providerConversationRef ||
 			existing.runtimeBinding !== undefined ||
 			(existing.canonicalSpawn !== undefined &&
 				!sameAgentCanonicalSpawn(existing.canonicalSpawn, canonicalSpawn))

@@ -24,6 +24,9 @@ interface AgentLaunchSelectionOptionV1 {
 	readonly label: string;
 	readonly tone?: "danger";
 	readonly unavailableReason?: string;
+	/** In a menu whose picks the runtime takes from its next turn, this pick
+	 * restarts it instead (#2718). A window that predates it reads none. */
+	readonly restarts?: true;
 }
 
 /** Everything the launch pills (model, effort, permissions) present, computed
@@ -80,6 +83,10 @@ export interface AgentLaunchSelectionPresentationV1 {
 	/** A turn runs on such a runtime: why Auto and a permission mode, which
 	 * restart it, wait for the turn to end. */
 	readonly restartsAfterTurn?: string;
+	/** The pane records the conversation a restart resumes, so a pick that
+	 * restarts the agent keeps it (#2718). Without it the menus say only that
+	 * the agent restarts. A window that predates it ignores it. */
+	readonly keepsConversation?: true;
 }
 
 /** Where a pick the runtime has not said it runs stands (#2718). */
@@ -173,11 +180,13 @@ export function agentLaunchSelectionPresentation({
 		label,
 		tone,
 		unavailableReason,
+		restarts,
 	}: AgentLaunchSelectionOptionV1): AgentLaunchSelectionOptionV1 => ({
 		value,
 		label,
 		...(tone ? { tone } : {}),
 		...(unavailableReason !== undefined ? { unavailableReason } : {}),
+		...(restarts ? { restarts } : {}),
 	});
 	return {
 		loaded: launch.loaded,
@@ -219,6 +228,7 @@ export function agentLaunchSelectionPresentation({
 		...(settings.restartsAfterTurn !== undefined
 			? { restartsAfterTurn: settings.restartsAfterTurn }
 			: {}),
+		...(launch.conversationId !== undefined ? { keepsConversation: true } : {}),
 	};
 }
 
@@ -304,7 +314,8 @@ function parseOptions(
 			!text(candidate.label) ||
 			(candidate.tone !== undefined && candidate.tone !== "danger") ||
 			(candidate.unavailableReason !== undefined &&
-				!text(candidate.unavailableReason))
+				!text(candidate.unavailableReason)) ||
+			(candidate.restarts !== undefined && candidate.restarts !== true)
 		)
 			return undefined;
 		options.push({
@@ -314,6 +325,7 @@ function parseOptions(
 			...(candidate.unavailableReason !== undefined
 				? { unavailableReason: candidate.unavailableReason }
 				: {}),
+			...(candidate.restarts ? { restarts: true } : {}),
 		});
 	}
 	return options;
@@ -391,7 +403,8 @@ export function parseAgentLaunchSelectionPresentation(
 		!effortOptions ||
 		!permissionOptions ||
 		nextTurn === null ||
-		(value.restartsAfterTurn !== undefined && !text(value.restartsAfterTurn))
+		(value.restartsAfterTurn !== undefined && !text(value.restartsAfterTurn)) ||
+		(value.keepsConversation !== undefined && value.keepsConversation !== true)
 	)
 		return undefined;
 	return {
@@ -418,6 +431,7 @@ export function parseAgentLaunchSelectionPresentation(
 		...(value.restartsAfterTurn !== undefined
 			? { restartsAfterTurn: value.restartsAfterTurn }
 			: {}),
+		...(value.keepsConversation === true ? { keepsConversation: true } : {}),
 	};
 }
 

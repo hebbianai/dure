@@ -4,6 +4,7 @@ import type {
 	AgentInteractionBindingV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import type { Provider } from "@/lib/agents/providerContracts";
+import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import type { HmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { DureBackendIdentity } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
@@ -69,6 +70,9 @@ export type DureAgentRuntimeTransitionResultV1 =
 		selectionRevision: number;
 		transitionLineage?: RuntimeTransitionLineageV1;
 		projectionContext?: DureAgentRuntimeProjectionContextV1;
+		/** Why the source's turn had stopped, when the change tells its new
+		 * session or Chat to continue that turn (#2790). */
+		continuesTurnStoppedBy?: TurnFailureReason;
 	};
 
 type AgentRuntimeTransitionStageV1 =

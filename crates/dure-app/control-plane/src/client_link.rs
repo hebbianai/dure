@@ -29,17 +29,17 @@
 //! `dure profiles remove` records each profile it takes out
 //! (`backend-profile-removals.d/`, one file each, beside the catalog). No consent or
 //! relay given for a recorded profile holds, and the next change drops them
-//! the way a withdrawal does, forgets who was introduced to its backend and
-//! the Runs started there until then, and takes the profile out of the record:
+//! the way a withdrawal does, forgets who was introduced to its backend, the
+//! Runs started there and its server's ID ([`servers`]) until then, and takes
+//! the profile out of the record:
 //! one added again under the same ID, for the same server or another, starts
 //! with none of them, even when this backend was down meanwhile. A
 //! record this backend can't read holds every consent back until it is
 //! repaired.
-//! - `client_link.introduce`, `client_link.record_run`, `client_link.runs`
-//!   and `client_link.client`: this computer's CLI names an agent of this
+//! - `client_link.introduce`, `client_link.record_run` and
+//!   `client_link.client`: this computer's CLI names an agent of this
 //!   computer, records a Run it starts on a remote backend, and introduces
-//!   it there; a client reads the recorded Runs back to draw each under its
-//!   parent ([`introduce`]).
+//!   it there ([`introduce`]).
 //!
 //! This backend asks the person itself, so who sent the request doesn't
 //! matter, and how it asks is fixed by the platform it runs on
@@ -99,6 +99,7 @@ mod link;
 mod message;
 mod reach;
 mod relay;
+pub(crate) mod servers;
 pub(crate) use budget::Rates;
 #[cfg(test)]
 pub(crate) use budget::{Budgets, Rate};
@@ -106,7 +107,7 @@ pub(crate) use consent_key::ConsentKeys;
 use consent_key::{Key, KeyError, SwapError};
 #[cfg(test)]
 pub(crate) use deliver::{Decision, Held, decide, refuse};
-pub(crate) use introduce::{CLIENT, INTRODUCE, RECORD_RUN, RUNS};
+pub(crate) use introduce::{CLIENT, INTRODUCE, RECORD_RUN};
 #[cfg(test)]
 pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
@@ -755,7 +756,6 @@ pub(crate) async fn invoke(
         }
         INTRODUCE => introduce::introduce(state, WIRE.parse(body)?).await,
         RECORD_RUN => introduce::record_run(state, WIRE.parse(body)?).await,
-        RUNS => introduce::runs(state, WIRE.parse(body)?).await,
         CLIENT => introduce::client(state, WIRE.parse(body)?).await,
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;
@@ -1360,10 +1360,10 @@ async fn settle_removals(
 }
 
 /// Forgets who was introduced to the backends of profiles this computer no
-/// longer has, and the Runs started there: what was left before removing a
-/// profile forgot it, and what a catalog edited by hand leaves. The last
-/// profile removed takes the catalog with it. One that can't be read says
-/// nothing of what is gone.
+/// longer has, the Runs started there and their servers' IDs: what was left
+/// before removing a profile forgot it, and what a catalog edited by hand
+/// leaves. The last profile removed takes the catalog with it. One that can't
+/// be read says nothing of what is gone.
 pub(crate) async fn forget_missing_profiles(state: &ServiceState) {
     let catalog = match read_catalog(&state.home) {
         Ok(catalog) => Some(catalog),
@@ -1515,12 +1515,7 @@ async fn relay_ends_now(
     if !(holds(from) && holds(to)) {
         return Err(relay_needs_consents());
     }
-    let end = |now: Reached| ClientLinkRelayEndV1 {
-        profile_id: now.profile_id,
-        destination: now.destination,
-        host_key_pin: now.host_key_pin,
-    };
-    Ok((end(from_now), end(to_now)))
+    Ok((from_now.end(), to_now.end()))
 }
 
 /// A relay consent at a terminal, on Linux: the host the person

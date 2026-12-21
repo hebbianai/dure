@@ -9,6 +9,7 @@ import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
 import { ChatStatusCardMessage } from "@/components/agents/chat/ChatStatusCardMessage";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions";
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
@@ -37,6 +38,7 @@ import {
 	useAgentLargeViewSource,
 } from "@/components/workspace/AgentLargeViewSourceProxy";
 import { useAgentSessionPanePublication } from "@/components/workspace/useAgentSessionPaneChannel";
+import { useAgentSessionLaunchSelectionPublication } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
 import { StructuredAgentView } from "@/components/panels/StructuredAgentView";
 import {
 	type StructuredAgentPaneSurface,
@@ -64,7 +66,10 @@ import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePrese
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
+import {
+	switchResume,
+	usageLimitHandoffState,
+} from "@/lib/agents/usageLimitHandoffState";
 import {
 	providerLoginCmd,
 	supportsAccounts,
@@ -183,6 +188,19 @@ export function StructuredAgentPanel({
 	const projectMoveBusy = ownedProjectMoveBusy ?? false;
 	const chatInputLocked = accountBusy || profileBusy || projectMoveBusy;
 	const paneId = panelProps.api.id;
+	// The pane owns the Agent's launch pills and keeps them while its large
+	// window or the Work view shows the conversation, or its status card does:
+	// those follow the pills it publishes, and every pick runs here (#2718).
+	const launchControls = useChatLaunchSelectionOwner(session, {
+		agentId: agent.id,
+		launch: launchSelection,
+		catalogSource: agentProviderCatalogSource(agent, project, accounts),
+		busy: chatInputLocked,
+	});
+	useAgentSessionLaunchSelectionPublication(
+		paneId,
+		launchControls.launchSelection,
+	);
 	const paneDesktopId = useWorkspaceRuntimeDesktopId();
 	const largeView = useAgentLargeViewSource(
 		{
@@ -350,6 +368,7 @@ export function StructuredAgentPanel({
 						outcome: {
 							fromName: currentAccount?.name,
 							toName: targetAccount?.name ?? t("agents.account.defaultCli"),
+							...switchResume(result),
 						},
 					});
 				}
@@ -657,11 +676,8 @@ export function StructuredAgentPanel({
 				transitioning: false,
 				setTransitioning: setProjectMoveBusy,
 				paneStatus,
-				composer: {
-					paneApi: panelProps.api,
-					launchSelection,
-					catalogSource: agentProviderCatalogSource(agent, project, accounts),
-				},
+				launchSelection: launchControls.launchSelection,
+				composer: { ...launchControls.composer, paneApi: panelProps.api },
 				history,
 			}}
 		/>

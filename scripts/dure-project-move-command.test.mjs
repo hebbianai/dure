@@ -7,10 +7,11 @@ import { describe, it, expect, vi } from "vitest";
 import { collectAgentProjectMove, formatAgentProjectMove } from "../cli/lib/agent-project-move-command.mjs";
 import { collectRunsCommand, parseRunsOptions } from "../cli/lib/runs-command.mjs";
 import { collectAgentRuntimeCommand, RUNTIME_HELP } from "../cli/lib/agent-runtime-command.mjs";
-import { agentRuntimeBackendEnvelope, nativeRuntimeReceipt } from "../src/test/dureAgentRuntimeFixtures.ts";
+import { agentRuntimeBackendEnvelope, agentRuntimeProjectionContext, nativeRuntimeReceipt } from "../src/test/dureAgentRuntimeFixtures.ts";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import { assertNoConversationProjectOptions } from "../cli/lib/conversation-project-options.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { dureCommandLine } from "../cli/lib/dure-command-line.mjs";
 
 function fixture(profile = "native_cli") {
   const plan = { schemaVersion: 1, operationId: "move-1", idempotencyKey: "request-1",
@@ -150,22 +151,106 @@ describe("conversation project move command", () => {
     expect(formatAgentProjectMove(result, { agentId: "agent-1", name: "worker", selector: "worker" }))
       .toContain(`${code}: ${result.error.message}`);
   });
-  /** The apply of a previewed plan, answered by `refusal`. */
-  async function applyAnswered(refusal) {
+  /** The apply of a previewed plan, answered by `refusal`. A read of the
+   * agent's runtime after it answers `observed`, or fails without one;
+   * `read: false` asserts that none is made. */
+  async function applyAnswered(refusal, observed, { read = true } = {}) {
     const f = fixture(); const preview = await collectAgentProjectMove(f);
-    f.requestBackend.mockRejectedValue(refusal);
+    f.requestBackend.mockImplementation(async (_, request) => {
+      if (request.operation === "agent_runtime.projection.inspect" && observed) return { result: observed };
+      throw refusal;
+    });
     const opts = parseRunsOptions(preview.continuation.apply.slice(1));
     const result = await collectAgentProjectMove({ ...f, movePlan: opts.movePlan, confirmRestart: opts.confirmRestart });
-    expect(f.requestBackend).toHaveBeenCalledTimes(2);
-    return { preview, result, text: formatAgentProjectMove(result, { agentId: "agent-1", name: "worker", selector: "worker" }) };
+    const operations = f.requestBackend.mock.calls.slice(1).map(([, request]) => request.operation);
+    // The plan is applied once, never again, and read once after when its
+    // answer leaves the outcome open.
+    expect(operations).toEqual(["agent_runtime.project_move.apply.v1", ...(read ? ["agent_runtime.projection.inspect"] : [])]);
+    return { preview, result, operations,
+      text: formatAgentProjectMove(result, { agentId: "agent-1", name: "worker", selector: "worker" }) };
   }
+  /** The agent's runtime as `dure runtime get` reads it. */
+  const projectionContext = agentRuntimeProjectionContext("agent-1", "codex");
+  const stable = (selectionRevision, transitionLineage) => ({ schemaVersion: 1, state: "stable", projectionContext,
+    receipt: { ...nativeRuntimeReceipt({ kind: "provider_default" }, selectionRevision), providerId: "codex",
+      ...(transitionLineage ? { transitionLineage } : {}) } });
+  /** The runtime after this plan's move committed, its Agent in `workspace`. */
+  const committed = (workspace = { workspaceId: "new-workspace", projectId: "new", rootPath: "/new" }) => {
+    const value = stable(8, { operationId: "move-1" });
+    value.receipt.authority.authority.runtimeWorkspaceId = "new-workspace";
+    return { ...value, projectionContext: { ...projectionContext, workspace,
+      agent: { ...projectionContext.agent, workspaceId: workspace.workspaceId },
+      project: { projectId: workspace.projectId, rootPath: workspace.rootPath } } };
+  };
+  const transitioning = (operationId, stage) => ({ schemaVersion: 1, state: "transitioning", agentId: "agent-1",
+    projectionContext, operationId, stage, journalRevision: 1, targetInteractionProfile: "native_cli",
+    targetExecutionProfile: { kind: "provider_default" } });
   const answered = (code, reasonCode) => new BackendTransportError("backend_transport_remote_error",
     { details: { code, ...(reasonCode ? { reasonCode } : {}) } });
 
-  it("leaves an apply refused for the agent's own login unconfirmed with its exact plan, naming the login (#2662)", async () => {
-    // The backend also checks that login after it admitted the move, which
-    // it then finishes on its own: only the stop is known not to have run.
-    const { preview, result, text } = await applyAnswered(answered("provider_credential_profile_unavailable"));
+  it("refuses an apply whose login was refused when the agent's runtime is as it was, with the same plan (#2662, #2877)", async () => {
+    // A backend refuses that login before it admits a new move: the source
+    // still reads the revision the plan was previewed at.
+    const { preview, result, operations, text } = await applyAnswered(
+      answered("provider_credential_profile_unavailable"), stable(7));
+    expect(operations).toEqual(["agent_runtime.project_move.apply.v1", "agent_runtime.projection.inspect"]);
+    expect(result).toMatchObject({ ok: false, state: "refused", execution: "refused",
+      error: { remoteCode: "provider_credential_profile_unavailable" } });
+    expect(result.error.message).toContain("folder is missing");
+    expect(result.error.message).toContain("Nothing was stopped or moved. Once that account can be used again, run the same command again.");
+    expect(result.continuation).toEqual(preview.continuation);
+    expect(text).toContain(`project move refused`);
+    expect(text).toContain(`Apply again: ${dureCommandLine(preview.continuation.apply)}`);
+    expect(text).not.toContain("After response loss");
+  });
+  it("says a move whose login was refused is under way when its runtime shows it admitted (#2662, #2877)", async () => {
+    // An older backend, or a retry of a move it already admitted, refuses
+    // that login after admission, and recovery finishes the move once the
+    // login can be used.
+    const { result, text } = await applyAnswered(answered("provider_credential_profile_unavailable"),
+      transitioning("move-1", "admitted"));
+    expect(result).toMatchObject({ ok: false, state: "waiting", execution: "admitted" });
+    expect(result.error.message).toContain("folder is missing");
+    expect(result.error.message).toContain("The move is under way: Dure finishes it on its own once that is resolved.");
+    expect(result.error.message).not.toContain("run the same command again");
+    expect(text).toContain("Status: dure runs show worker");
+    expect(text).not.toContain("--move-plan");
+  });
+  it.each([
+    ["parked for repair", transitioning("move-1", "repair_required"), "repair_required",
+      "Resume in the source folder: dure runs resume worker --confirm-restart"],
+    ["done meanwhile", committed(), "completed", "project move completed"],
+  ])("reads a move %s after a refusal whose outcome its answer leaves open (#2662, #2877)", async (_, observed, state, line) => {
+    const { result, text } = await applyAnswered(answered("provider_credential_profile_unavailable"), observed);
+    expect(result.state).toBe(state);
+    expect(text).toContain(line);
+    if (state === "completed") expect(result.result).toEqual({ schemaVersion: 1, receipt: observed.receipt, workspace: observed.projectionContext.workspace });
+  });
+  it("refuses an apply whose login was registered again when the runtime is as it was, and offers no plan that stays old (#2662)", async () => {
+    const { result, text } = await applyAnswered(answered("provider_credential_profile_stale_generation"), stable(7));
+    expect(result).toMatchObject({ ok: false, state: "refused", execution: "refused" });
+    expect(result.error.message).toContain("registered again");
+    expect(result.error.message).toMatch(/Nothing was stopped or moved\.$/);
+    expect(text).not.toContain("Apply again");
+    expect(text).not.toContain("--move-plan");
+  });
+  it.each([
+    ["registered again", "provider_credential_profile_stale_generation"],
+    ["refused for another reason", "agent_runtime_transition_store_failed"],
+  ])("leaves a move unconfirmed that is under way with a login %s, which promises no end (#2662)", async (_, code) => {
+    const { preview, result, text } = await applyAnswered(answered(code), transitioning("move-1", "admitted"));
+    expect(result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed", error: { remoteCode: code } });
+    expect(result.continuation).toEqual(preview.continuation);
+    expect(text).not.toContain("under way");
+    expect(text).toContain("After response loss, inspect status and retain this exact plan; do not create another move.");
+  });
+  it.each([
+    ["the read fails", undefined],
+    ["another change is under way", transitioning("move-2", "admitted")],
+    ["another change came since", stable(8, { operationId: "switch-1" })],
+    ["its move committed outside the destination", committed({ workspaceId: "workspace-1", projectId: "old", rootPath: "/old" })],
+  ])("leaves an apply refused for the agent's own login unconfirmed when %s, with its exact plan (#2662)", async (_, observed) => {
+    const { preview, result, text } = await applyAnswered(answered("provider_credential_profile_unavailable"), observed);
     expect(result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed",
       error: { remoteCode: "provider_credential_profile_unavailable" } });
     expect(result.error.message).toContain("folder is missing");
@@ -183,7 +268,7 @@ describe("conversation project move command", () => {
     ["its stop kept the source", "agent_runtime_source_retained", undefined, "as a new request: repeating this one only repeats this answer."],
     ["the source changed since the preview", "agent_project_move_preview_stale", undefined, "changed since this move was previewed, so the plan no longer matches them. Nothing was stopped or moved. Preview the move again."],
   ])("refuses an apply when %s and offers only a new preview (#2662)", async (_, code, reasonCode, words) => {
-    const { result, text } = await applyAnswered(answered(code, reasonCode));
+    const { result, text } = await applyAnswered(answered(code, reasonCode), undefined, { read: false });
     expect(result).toMatchObject({ ok: false, state: "refused", execution: "refused", error: { remoteCode: code } });
     expect(result.error.message).toContain(words);
     // That answer ended the plan: no exact apply is offered again.
@@ -192,11 +277,19 @@ describe("conversation project move command", () => {
     expect(text).not.toContain("--move-plan");
     expect(text).not.toContain("After response loss");
   });
-  it("keeps an apply the backend failed for another reason unconfirmed, with its exact plan (#2662)", async () => {
+  it("keeps an apply the backend failed for another reason unconfirmed when its runtime can't be read, with its exact plan (#2662)", async () => {
     const { preview, result, text } = await applyAnswered(answered("agent_runtime_transition_store_failed"));
     expect(result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed" });
     expect(result.continuation).toEqual(preview.continuation);
     expect(text).toContain("After response loss, inspect status and retain this exact plan; do not create another move.");
+  });
+  it("refuses an apply the backend failed for another reason when the runtime is as it was, with the same plan (#2662, #2877)", async () => {
+    const { preview, result, text } = await applyAnswered(answered("agent_runtime_transition_store_failed"), stable(7));
+    expect(result).toMatchObject({ ok: false, state: "refused", execution: "refused",
+      error: { remoteCode: "agent_runtime_transition_store_failed" } });
+    expect(result.error.message).toMatch(/ Nothing was stopped or moved\.$/);
+    expect(text).toContain(`Apply again: ${dureCommandLine(preview.continuation.apply)}`);
+    expect(text).not.toContain("After response loss");
   });
   it("rejects switching the backend of an existing preview before effects", async () => {
     const f = fixture(); const preview = await collectAgentProjectMove(f);

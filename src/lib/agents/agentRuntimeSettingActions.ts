@@ -86,12 +86,18 @@ export function agentRuntimeSettingActions({
 	const restartsAfterTurn = restartWaits
 		? t("agents.runtime.restartsAfterTurn")
 		: undefined;
-	const modelOptions = restartsAfterTurn
+	// Where the others are taken from the next turn, a model whose pick
+	// restarts the runtime says so, as one that takes the effort back to Auto.
+	// The selected one is no pick, whatever its catalog now offers.
+	const modelOptions = takesNextTurn
 		? catalogModels.map((option) =>
-				option.unavailableReason === undefined &&
-				!inPlace(option.value, keptEffort(option.value, launch.effort))
-					? { ...option, unavailableReason: restartsAfterTurn }
-					: option,
+				option.unavailableReason !== undefined ||
+				option.value === launch.model ||
+				inPlace(option.value, keptEffort(option.value, launch.effort))
+					? option
+					: restartsAfterTurn
+						? { ...option, unavailableReason: restartsAfterTurn }
+						: { ...option, restarts: true as const },
 			)
 		: catalogModels;
 	const busyReason = {
@@ -173,6 +179,7 @@ export function agentRuntimeSettingActions({
 						: {}),
 				}),
 		);
+	// A pending change waits for a turn or the switch: only its request fences it.
 	const pendingAction = (
 		description: string,
 		run: (() => Promise<PaneActionExecution>) | undefined,
@@ -183,14 +190,13 @@ export function agentRuntimeSettingActions({
 				parameters: { expectedRequestId: { type: "string" } },
 				current: launch.pending ? { requestId: launch.pending.requestId } : {},
 				unavailable:
-					unavailable ??
-					(!launch.pending || !run
+					!launch.pending || !run
 						? {
 								code: "settings_pending_missing",
 								message: "There is no pending settings change.",
 								retryable: false,
 							}
-						: undefined),
+						: undefined,
 			},
 			async ({ expectedRequestId }) => {
 				if (
@@ -314,6 +320,8 @@ export function agentRuntimeSettingActions({
 	};
 	return {
 		actions,
+		/** `restarts`: on a runtime that takes the others from its next turn,
+		 * this one's pick restarts it. */
 		modelOptions,
 		modelRuntimeNote,
 		effortOptions,

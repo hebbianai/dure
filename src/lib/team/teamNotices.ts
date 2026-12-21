@@ -45,6 +45,17 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["name_taken", "team.notice.nameTaken"],
 	["invalid_name.invisible_character", "team.notice.nameInvisible"],
 	["invalid_name.too_long", "team.notice.nameLong"],
+	["invalid_file.no_bytes", "team.notice.fileEmpty"],
+	["invalid_file.too_large", "team.notice.fileTooLarge"],
+	["invalid_file.path", "team.notice.fileName"],
+	["invalid_file.hidden_character", "team.notice.fileName"],
+	["invalid_file.control_character", "team.notice.fileName"],
+	["invalid_file.not_one_line", "team.notice.fileName"],
+	["invalid_file.too_long", "team.notice.fileName"],
+	["unknown_attachment", "team.notice.fileGone"],
+	["too_many_attachments", "team.notice.tooManyFiles"],
+	["member.storage", "team.notice.noRoom"],
+	["disk_low", "team.notice.noRoom"],
 	[UNAVAILABLE, "team.notice.unavailable"],
 	// The workspace flows' reasons (`flows/flowsModel.ts` lists the app's own).
 	["presence.cancelled", "team.notice.presenceCancelled"],
@@ -76,6 +87,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["frozen", "team.notice.frozen"],
 	["memory_holds", "team.notice.memoryHolds"],
 	["not_sent", "team.notice.notSent"],
+	["not_confirmed", "team.notice.notConfirmed"],
 	["earlier_not_sent", "team.notice.earlierNotSent"],
 	["kept_edit_closed", "team.notice.keptEditClosed"],
 	["too_many_unsent", "team.notice.tooManyUnsent"],
@@ -100,8 +112,16 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	// This computer's personal workspace (#2651).
 	["hosting.personal_off", "team.notice.personalOff"],
 	["hosting.personal_switch_off", "team.notice.personalSwitchOff"],
+	// What a server of the person's could not do (#2825).
+	["hosting.server_storage", "team.notice.serverStorage"],
+	["hosting.server_update", "team.notice.serverUpdate"],
+	["hosting.server_agent_unknown", "team.notice.serverAgentUnknown"],
+	// A file on its way to either.
+	["hosting.upload_busy", "team.notice.uploadBusy"],
+	["hosting.upload_lost", "team.notice.uploadLost"],
 	// What this computer's backend, as the home of its agents, would not do.
 	["home.unknown_agent", "team.notice.agentUnknown"],
+	["hosting.agent_unknown", "team.notice.agentUnknown"],
 	["not_founded", "team.notice.notFounded"],
 	["founding_unsettled", "team.notice.foundingUnsettled"],
 ]);

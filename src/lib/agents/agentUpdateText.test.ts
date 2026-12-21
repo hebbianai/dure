@@ -12,6 +12,15 @@ import { sentences, t } from "@/lib/i18n";
 const versions = { from: "0.2.142", to: "0.2.150" };
 
 describe("Update agents texts", () => {
+	it("says when a restarted agent wasn't told to start its background work again", () => {
+		expect(
+			agentUpdateRowText({ kind: "updated", untold: true }, versions),
+		).toBe(t("agents.update.state.updatedUntold"));
+		expect(agentUpdateRowText({ kind: "updated" }, versions)).toBe(
+			t("agents.update.state.updated"),
+		);
+	});
+
 	it("says in a pane where the run has its agent, and names Refresh only where it is a way past", () => {
 		const waits = (reason: AgentUpdateWaitReason | null, message = "") =>
 			agentUpdatePaneText({ kind: "waiting", reason, message }, versions);
@@ -23,6 +32,12 @@ describe("Update agents texts", () => {
 		);
 		expect(waits("agent_background_work")).toBe(
 			`${sentence(t("agents.update.state.backgroundWork"))} ${t("agents.update.refreshNow")}`,
+		);
+		expect(waits("trying_again")).toBe(
+			t("agents.update.state.tryingAgain"),
+		);
+		expect(waits("asked_to_finish")).toBe(
+			`${sentence(t("agents.update.state.asked"))} ${t("agents.update.refreshNow")}`,
 		);
 		// Refresh is no way past the others: it would not send the unsent
 		// text, lift a limit, or do what the person queued.

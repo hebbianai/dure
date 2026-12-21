@@ -20,6 +20,29 @@ describe("resource monitor preference", () => {
   });
 });
 
+describe("rail view marks (#2847)", () => {
+  it("start empty on a new install and stay empty once it saved", () => {
+    const fresh = normalizePersistedState(undefined);
+    expect(fresh.uiPrefs.railViews).toEqual({});
+    expect(normalizePersistedState(persistedSlice(fresh)).uiPrefs.railViews).toEqual({});
+  });
+
+  it("keep every icon of an install that saved before the rail had marks", () => {
+    const restored = normalizePersistedState({ uiPrefs: { theme: "light" } });
+    expect(restored.uiPrefs.railViews).toMatchObject({
+      recovery: "shown",
+      ssh: "shown",
+      automations: "shown",
+    });
+    // Saved once, the kept marks are the person's from then on.
+    const saved = persistedSlice({
+      ...restored,
+      uiPrefs: { ...restored.uiPrefs, railViews: { ssh: "hidden" } },
+    });
+    expect(normalizePersistedState(saved).uiPrefs.railViews).toEqual({ ssh: "hidden" });
+  });
+});
+
 describe("kept port forwards", () => {
   const host = {
     id: "dev", name: "dev", host: "192.0.2.10", port: 22, user: "me", auth: "key",
@@ -180,6 +203,10 @@ describe("legacy provider permission authority migration", () => {
 
 describe("migratePersistedState — v8 인터페이스 모드", () => {
   it("does not synthesize a new Pro preference for pre-v8 state", () => {
+    const ask = { sessionId: "s1", version: "0.2.150" };
+    const asked = { a: ask, b: "s1" };
+    expect(normalizePersistedState({ uiPrefs: { agentUpdateAsks: asked } }).uiPrefs.agentUpdateAsks).toEqual({ a: ask });
+    expect(normalizePersistedState({ uiPrefs: { agentUpdateAsks: {} } }).uiPrefs).not.toHaveProperty("agentUpdateAsks");
     const state = migratePersistedState({ uiPrefs: { tabOrder: "manual" } }, 7);
     expect(state.uiPrefs.interfaceMode).toBe("basic");
   });
@@ -409,6 +436,20 @@ describe("normalizePersistedState — 새 영속 필드", () => {
       }).terminalPrefs,
     ).toEqual({ copyOnSelect: false, osc52: true });
   });
+
+	it("keeps a usage ring hidden that its former preference hid", () => {
+		const prefs = (uiPrefs: Record<string, unknown>) =>
+			normalizePersistedState({ uiPrefs }).uiPrefs;
+		const former = prefs({ showClaudeUsage: true, showCodexUsage: false });
+		expect(former.hiddenUsageProviders).toEqual(["codex"]);
+		expect("showClaudeUsage" in former || "showCodexUsage" in former).toBe(false);
+		expect(prefs({}).hiddenUsageProviders).toEqual([]);
+		// The list outranks a former preference an older window wrote back.
+		expect(
+			prefs({ hiddenUsageProviders: ["antigravity"], showCodexUsage: false })
+				.hiddenUsageProviders,
+		).toEqual(["antigravity"]);
+	});
 
 	it("migrates the former Spaces grouping preference into view options", () => {
 		const legacySpaceFirst = normalizePersistedState({

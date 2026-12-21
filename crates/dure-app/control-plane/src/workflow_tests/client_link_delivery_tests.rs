@@ -178,13 +178,23 @@ async fn decided(
     held: &Held,
     budgets: &std::sync::Mutex<Budgets>,
 ) -> Decision {
+    decided_again(state, consent, &mut held.clone(), budgets).await
+}
+
+/// [`decided`], for an entry the link goes on holding.
+async fn decided_again(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    held: &mut Held,
+    budgets: &std::sync::Mutex<Budgets>,
+) -> Decision {
     let gate = state.client_links.gate(&consent.profile_id);
     let generation = *gate.read().await;
     decide(
         state,
         consent,
         (&gate, generation),
-        &mut held.clone(),
+        held,
         budgets,
         &std::collections::HashMap::new(),
         Instant::now(),
@@ -1110,6 +1120,97 @@ async fn queued_input_holds_the_next_and_withdrawn_consent_takes_it_back() {
     }
 }
 
+/// The link waits for no operation on a recipient (#2512). An entry for an
+/// agent that is being removed waits in that agent's lane, since the stop can
+/// still be refused. One for its name goes to a namesake that launches or runs
+/// by the time it is tried again.
+#[tokio::test]
+async fn an_entry_for_an_agent_being_removed_waits_in_its_lane() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let budgets = budgets();
+    let removed = coordinator();
+    let mut by_id = entry(1, to(&removed), "hi");
+    let mut by_name = entry(2, named("Coordinator"), "hi");
+    super::agent_stake_tests::remove(&state, &removed).await;
+
+    let removal = state.agent_operations.acquire(&removed).await;
+    for held in [&mut by_id, &mut by_name] {
+        waits_in_lane(&state, &consent, held, &budgets, &removed).await;
+    }
+    let launching = namesake(&state, "agent-launching").await;
+    let launch = state.agent_operations.acquire(&launching).await;
+    waits_in_lane(&state, &consent, &mut by_name, &budgets, &launching).await;
+
+    let (chat, _provider) = chat_coordinator(&state).await;
+    namesake(&state, chat.binding.agent_id.as_str()).await;
+    let decision = decided_again(&state, &consent, &mut by_name, &budgets).await;
+    assert_eq!(decision, DELIVERED);
+    waits_in_lane(&state, &consent, &mut by_id, &budgets, &removed).await;
+
+    super::agent_stake_tests::finish_stop(&state, &removed).await;
+    let decision = decided_again(&state, &consent, &mut by_id, &budgets).await;
+    assert_eq!(decision, NOT_DELIVERED);
+    drop((removal, launch));
+}
+
+/// An entry for an agent that is still launching waits in that agent's lane;
+/// one that never ran here, with nothing under way, is told as not here.
+#[tokio::test]
+async fn an_entry_for_a_launching_agent_waits_in_its_lane() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let budgets = budgets();
+    let launching = namesake(&state, "agent-launching").await;
+    let mut held = entry(1, to(&launching), "hi");
+
+    let launch = state.agent_operations.acquire(&launching).await;
+    waits_in_lane(&state, &consent, &mut held, &budgets, &launching).await;
+    drop(launch);
+    let decision = decided_again(&state, &consent, &mut held, &budgets).await;
+    assert_eq!(decision, NOT_DELIVERED);
+}
+
+/// Records `agent`, as it is or like the coordinator, under the
+/// coordinator's name.
+async fn namesake(state: &ServiceState, agent: &str) -> AgentIdV1 {
+    let agent_id = AgentIdV1::new(agent).unwrap();
+    let coordinator = state.store.agent(&coordinator()).await.unwrap().unwrap();
+    let name = coordinator.display_name.clone();
+    let mut record = state
+        .store
+        .agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap_or(coordinator);
+    record.agent_id = agent_id.clone();
+    record.display_name = name;
+    state.store.upsert_agent(&record).await.unwrap();
+    agent_id
+}
+
+/// Decides `held`, which must wait in `agent`'s lane, and at once.
+async fn waits_in_lane(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    held: &mut Held,
+    budgets: &std::sync::Mutex<Budgets>,
+    agent: &AgentIdV1,
+) {
+    let decision = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        decided_again(state, consent, held, budgets),
+    )
+    .await
+    .expect("the link waits for no operation");
+    let Decision::Wait {
+        recipient: Some(lane),
+        ..
+    } = decision
+    else {
+        panic!("it waits in no lane: {decision:?}");
+    };
+    assert_eq!(&lane.agent, agent);
+}
+
 /// An entry this computer can't read, but whose ID it can report, is
 /// reported as not delivered.
 #[tokio::test]
@@ -1538,33 +1639,21 @@ async fn the_recorded_runs_are_read_back_for_the_children_asked_about() {
         .await
         .unwrap();
     assert_ne!(consent.destination.backend_id, "backend-replaced-since");
-    let read = |agent_ids: Value| {
-        link_request(
-            &state,
-            "client_link.runs",
-            json!({ "schemaVersion": 1, "agentIds": agent_ids }),
-        )
-    };
-    assert_eq!(
-        read(json!([CHILD, "agent-child-old", "agent-not-a-child"]))
-            .await
-            .unwrap(),
-        json!({
-            "schemaVersion": 1,
-            "runs": [{
-                "profileId": "remote-a",
-                "childAgentId": CHILD,
-                "parentAgentId": "coordinator-1",
-            }],
-        })
-    );
-    for invalid in [
-        json!([]),
-        json!((0..129).map(|n| format!("agent-{n}")).collect::<Vec<_>>()),
+    for (profile, links) in [
+        (
+            "remote-a",
+            json!([{ "agentId": CHILD, "runParent": { "agentId": "coordinator-1" } }]),
+        ),
+        ("remote-b", json!([])),
     ] {
         assert_eq!(
-            backend_error_body(read(invalid).await.unwrap_err())["code"],
-            "client_link_request_invalid"
+            super::agent_manager_tests::server_links(
+                &state,
+                profile,
+                &[CHILD, "agent-child-old", "agent-not-a-child"],
+            )
+            .await,
+            links
         );
     }
 }

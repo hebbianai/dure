@@ -16,6 +16,13 @@
 //! - `agent_manager.changes.subscribe` names the Agents whose choice
 //!   changed, so a client that did not make the change reads them again.
 //!
+//! Asked with `profileId`, the first two are about the Agents of the server
+//! that profile reaches, and answer only with this computer's own agents as
+//! their managers ([`client_link::servers`]): one that started the Agent
+//! there, or one a person put it under. `{ "runParent": true }` then takes it
+//! out from under the latter. No loop is possible, as an Agent here is never
+//! under one of a server.
+//!
 //! A link carries no authority: who may act on an Agent still comes from
 //! ownership and grants, never from who manages it.
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,9 +41,10 @@ use tokio::net::UnixStream;
 
 use crate::agent_change_feed::{self, AgentChangeTopic};
 use crate::agent_spawn_parents::{self, RunParent, RunParents};
-use crate::{BackendDispatchError, BackendRequest, ServiceState, now_ms};
+use crate::{BackendDispatchError, BackendRequest, ServiceState, client_link, now_ms};
 
-// All three operations are gated by the one `agent_manager.v1` capability.
+// All three operations are gated by the one `agent_manager.v1` capability, and
+// naming a server in `profileId` by `agent_manager.servers.v1` (#2823).
 pub(crate) const LINKS_OPERATION: &str = "agent_manager.links";
 pub(crate) const CHOOSE_OPERATION: &str = "agent_manager.choose";
 pub const SUBSCRIBE_OPERATION: &str = "agent_manager.changes.subscribe";
@@ -68,6 +76,8 @@ pub(super) async fn handle_subscription(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LinksBodyV1 {
     schema_version: u16,
+    #[serde(default)]
+    profile_id: Option<String>,
     agent_ids: Vec<AgentIdV1>,
 }
 
@@ -75,6 +85,8 @@ struct LinksBodyV1 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChooseBodyV1 {
     schema_version: u16,
+    #[serde(default)]
+    profile_id: Option<String>,
     agent_ids: Vec<AgentIdV1>,
     manager_choice: AgentManagerChoiceV1,
 }
@@ -107,6 +119,21 @@ fn requested(
     Ok(agent_ids)
 }
 
+/// The recorded choice of each of these Agents of this backend that has one.
+async fn own_choices(
+    state: &ServiceState,
+    agent_ids: &[AgentIdV1],
+) -> Result<BTreeMap<AgentIdV1, AgentManagerChoiceV1>, BackendDispatchError> {
+    Ok(state
+        .store
+        .agent_manager_choices(agent_ids)
+        .await
+        .map_err(|_| unavailable())?
+        .into_iter()
+        .map(|record| (record.agent_id, record.manager_choice))
+        .collect())
+}
+
 /// Each requested Agent's manager facts. An Agent with neither a choice nor
 /// a Run parent is left out; one whose Run record can't be read now is
 /// listed only in `unread`, so its facts are asked again whole.
@@ -116,15 +143,15 @@ pub(crate) async fn links(
 ) -> Result<Value, BackendDispatchError> {
     let body: LinksBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
     let agent_ids = requested(body.schema_version, body.agent_ids)?;
-    let choices = state
-        .store
-        .agent_manager_choices(&agent_ids)
-        .await
-        .map_err(|_| unavailable())?;
-    let RunParents { parents, unread } =
-        agent_spawn_parents::run_parents(&state.store, agent_ids.iter().cloned())
-            .await
-            .map_err(|_| unavailable())?;
+    let (choices, RunParents { parents, unread }) = match &body.profile_id {
+        Some(profile_id) => client_link::servers::managers(state, profile_id, &agent_ids).await?,
+        None => (
+            own_choices(state, &agent_ids).await?,
+            agent_spawn_parents::run_parents(&state.store, agent_ids.iter().cloned())
+                .await
+                .map_err(|_| unavailable())?,
+        ),
+    };
     let links: Vec<Value> = agent_ids
         .iter()
         .filter(|agent_id| !unread.contains(agent_id))
@@ -133,8 +160,8 @@ pub(crate) async fn links(
             if let Some((_, parent)) = parents.iter().find(|(child, _)| child == agent_id) {
                 link["runParent"] = parent.to_json();
             }
-            if let Some(choice) = choices.iter().find(|choice| choice.agent_id == *agent_id) {
-                link["managerChoice"] = json!(choice.manager_choice);
+            if let Some(choice) = choices.get(agent_id) {
+                link["managerChoice"] = json!(choice);
             }
             (link.as_object()?.len() > 1).then_some(link)
         })
@@ -316,31 +343,18 @@ async fn check_choice(
     Ok(())
 }
 
-/// Records where a person put these Agents, all in one change, and names
-/// each Agent whose choice changed to the clients that show it.
-pub(crate) async fn choose(
+/// Records `choice` for these Agents of this backend, and says whose it
+/// changed. The caller holds the choice lock.
+async fn choose_own(
     state: &ServiceState,
-    body: &Value,
-) -> Result<Value, BackendDispatchError> {
-    let body: ChooseBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
-    let agent_ids = requested(body.schema_version, body.agent_ids)?;
-    let choice = body.manager_choice;
-    // One choice at a time: two crossing moves checked side by side could
-    // each pass and together store a loop.
-    let _serial = state.agent_manager_lock.lock().await;
-    check_choice(&state.store, &agent_ids, &choice).await?;
-    let earlier = state
-        .store
-        .agent_manager_choices(&agent_ids)
-        .await
-        .map_err(|_| unavailable())?;
+    agent_ids: &[AgentIdV1],
+    choice: &AgentManagerChoiceV1,
+) -> Result<Vec<bool>, BackendDispatchError> {
+    check_choice(&state.store, agent_ids, choice).await?;
+    let earlier = own_choices(state, agent_ids).await?;
     let changed: Vec<bool> = agent_ids
         .iter()
-        .map(|agent_id| {
-            !earlier
-                .iter()
-                .any(|record| record.agent_id == *agent_id && record.manager_choice == choice)
-        })
+        .map(|agent_id| earlier.get(agent_id) != Some(choice))
         .collect();
     let updated_at_ms =
         now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
@@ -362,8 +376,42 @@ pub(crate) async fn choose(
             .await
             .map_err(|_| unavailable())?;
     }
-    for record in &records {
-        state.agent_manager_changes.announce(&record.agent_id);
+    Ok(changed)
+}
+
+/// Records where a person put these Agents, all in one change, and names
+/// each Agent whose choice changed to the clients that show it.
+pub(crate) async fn choose(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let body: ChooseBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
+    let agent_ids = requested(body.schema_version, body.agent_ids)?;
+    let choice = body.manager_choice;
+    // One choice at a time: two crossing moves checked side by side could
+    // each pass and together store a loop.
+    let _serial = state.agent_manager_lock.lock().await;
+    let changed = match &body.profile_id {
+        Some(profile_id) => {
+            let manager = match &choice {
+                AgentManagerChoiceV1::Agent(manager) => {
+                    known(&state.store, manager, "agent_manager_manager_not_found").await?;
+                    Some(manager)
+                }
+                AgentManagerChoiceV1::RunParent => None,
+                // The server keeps that one.
+                AgentManagerChoiceV1::TopLevel => return Err(request_invalid()),
+            };
+            client_link::servers::put_under(state, profile_id, &agent_ids, manager).await?
+        }
+        None => choose_own(state, &agent_ids, &choice).await?,
+    };
+    for (agent_id, _) in agent_ids
+        .iter()
+        .zip(&changed)
+        .filter(|(_, changed)| **changed)
+    {
+        state.agent_manager_changes.announce(agent_id);
     }
     Ok(json!({
         "schemaVersion": 1,

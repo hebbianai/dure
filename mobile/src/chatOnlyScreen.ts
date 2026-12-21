@@ -1,34 +1,67 @@
 /**
  * The session screens that are a chat and nothing else, and the one chat
  * such a screen keeps: a chat-owned agent's (#562), which has no terminal,
- * and an ended agent's last conversation, read only (#844), whose terminal
- * is gone. Both open from a computer's row without attaching anything, and
- * stand on one screen: a header over the chat (`renderAgentChatScreen`).
- * Which rows open on one is `chat.opensChatOnly`.
+ * an ended agent's last conversation, read only (#844), whose terminal
+ * is gone, and the conversation with an agent that said something to the
+ * person (#2824). All open without attaching anything, and stand on one
+ * screen: a header over the chat (`renderAgentChatScreen`). Which rows open
+ * on one of the first two is `chat.opensChatOnly`.
  */
 
+import { type RecentListRow, recentAgent, recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
+import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
+import { personalCommands } from "./personalCommands";
+import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
 import { type RemoteSession, sessionTitle } from "./sessions";
+import { createTalkView } from "./talkView";
 
-/** A chat-only screen: the computer's row it opened from. */
-interface ChatOnlyScreen {
+/** The computer's row a chat-only screen opened from. */
+interface SessionChat {
   readonly source: { readonly id: string; readonly label: string; readonly boxId: string };
   readonly session: RemoteSession;
 }
 
+/** The conversation one opened on (`homeTalks.ts`). */
+interface TalkChat {
+  readonly talk: RecentListRow;
+}
+
+type ChatOnlyScreen = SessionChat | TalkChat;
+
 interface ChatOnlyController {
   mount(container: HTMLElement): void;
   setVisible(visible: boolean): void;
+  /** Its computer told of a change in what agents said to the person. */
+  told?(): void;
   dispose(): void;
 }
 
+function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+  return createTalkView({
+    row,
+    computer: source.label,
+    query: (query) => personalCommands.hubPersonalQuery(source.id, query),
+    command: (command) => personalCommands.hubPersonalCommand(source.id, command),
+    kept: keptTalk(localStorage, source.id, row.conversation),
+    keep: (kept) => keepTalk(localStorage, source.id, row.conversation, kept),
+    draft: {
+      read: () => keptDraft(localStorage, source.id, row.conversation),
+      write: (draft) => keepDraft(localStorage, source.id, row.conversation, draft),
+    },
+    copyText: deps.copyText,
+  });
+}
+
 /** The chat a chat-only screen shows, made for its row. */
-function chatOf({ source, session }: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController {
+function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController {
+  if ("talk" in screen) return talkOf(screen.talk, deps);
+  const { source, session } = screen;
   const offers = session as Partial<HubProbeSession>;
   if (offers.agent_chat === true) {
     const target = { boxId: source.boxId, agentId: session.session_id };
@@ -55,6 +88,11 @@ interface ChatOnlyDeps {
   /** Opens a page in the system browser, and says so when it can't. */
   readonly openLink: (url: string) => void;
   readonly holdBack: (close: () => void) => () => void;
+  /** The way to the session of the agent a conversation is with, and its
+   * project, as home lists it. */
+  readonly agent: (agentId: string) => { readonly project?: string; readonly open?: () => void };
+  /** A conversation with an agent of this computer is open, or none. */
+  readonly talking: (hubId: string | undefined) => void;
 }
 
 /**
@@ -63,25 +101,54 @@ interface ChatOnlyDeps {
  * once another screen is up.
  */
 export function createChatOnlyScreens(deps: ChatOnlyDeps) {
-  let kept: { readonly key: string; readonly chat: ChatOnlyController } | undefined;
-  const keyOf = ({ source, session }: ChatOnlyScreen) =>
-    JSON.stringify([source.id, source.boxId, session.session_id]);
+  let kept: { readonly key: string; readonly hubId: string; readonly chat: ChatOnlyController } | undefined;
+  const keyOf = (screen: ChatOnlyScreen) =>
+    "talk" in screen
+      ? screen.talk.key
+      : JSON.stringify([screen.source.id, screen.source.boxId, screen.session.session_id]);
   const letGo = () => {
-    kept?.chat.dispose();
+    if (!kept) return;
+    kept.chat.dispose();
     kept = undefined;
+    deps.talking(undefined);
   };
   return {
     render(screen: ChatOnlyScreen, back: () => void): HTMLElement {
       const key = keyOf(screen);
       if (kept?.key !== key) {
         letGo();
-        kept = { key, chat: chatOf(screen, deps) };
+        const { source } = "talk" in screen ? screen.talk : screen;
+        kept = { key, hubId: source.id, chat: chatOf(screen, deps) };
+        if ("talk" in screen) deps.talking(source.id);
       }
       const { chat } = kept;
+      const mount = (container: HTMLElement) => chat.mount(container);
+      if (!("talk" in screen)) {
+        return renderAgentChatScreen(
+          { title: sessionTitle(screen.session), machine: screen.source.label },
+          { back, chat: mount },
+        );
+      }
+      const { source, row } = screen.talk;
+      const party = recentAgent(row);
+      const agent = party?.agentId ? deps.agent(party.agentId) : undefined;
       return renderAgentChatScreen(
-        { title: sessionTitle(screen.session), machine: screen.source.label },
-        { back, chat: (container) => chat.mount(container) },
+        {
+          title: party?.name ?? t("talk.agent"),
+          machine: [agent?.project, source.label].filter(Boolean).join(" · "),
+        },
+        { back, chat: mount, ...(agent?.open ? { work: agent.open } : {}) },
       );
+    },
+    /** An answer typed on an alert was not sent: it goes into the conversation's
+     * field. One that is open is made again, to show it. */
+    putBack(hubId: string, conversation: string, unsent: Unsent): void {
+      if (kept?.key === recentKey(hubId, conversation)) letGo();
+      putBack(localStorage, hubId, conversation, unsent);
+    },
+    /** This computer told of a change in what agents said to the person. */
+    told(hubId: string): void {
+      if (kept?.hubId === hubId) kept.chat.told?.();
     },
     /** After a render: the chat-only screen now up, or none. Its chat is
      * shown; any other is let go. */

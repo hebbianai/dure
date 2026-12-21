@@ -1165,12 +1165,19 @@ fn map_event(
                 )?,
             });
         }
-        "turn_completed" | "turn_failed" => {
-            let client_message_id =
-                client_message_id(string(payload, "clientMessageId", "turn_terminal_invalid")?)?;
+        // A turn Claude ran on its own, with no host turn open, fails as a
+        // host turn does, under the ID the driver named it by: no prompt of
+        // the host's started it (#2790).
+        "turn_completed" | "turn_failed" | "provider_turn_failed" => {
+            let failed = event.kind != "turn_completed";
+            let client_message_id = client_message_id(if event.kind == "provider_turn_failed" {
+                string(payload, "turnId", "provider_turn_failed_invalid")?
+            } else {
+                string(payload, "clientMessageId", "turn_terminal_invalid")?
+            })?;
             // When the provider said its limit resets, that time stays in the
             // failed turn for backend recovery; the failure row is unchanged.
-            if event.kind == "turn_failed"
+            if failed
                 && let Some(resets_at_ms) = payload
                     .get("resetsAtMs")
                     .and_then(Value::as_i64)
@@ -1195,7 +1202,7 @@ fn map_event(
             // What Claude itself said stays with the failed turn, before its
             // failure: its class and status for readers that word the cause,
             // and its own words as the error row every reader shows.
-            let (cause, words) = if event.kind == "turn_failed" {
+            let (cause, words) = if failed {
                 turn_failure_cause(payload)
             } else {
                 (None, None)
@@ -1235,15 +1242,15 @@ fn map_event(
                     event.sequence,
                     "turn-terminal",
                     AgentTimelineItemBodyV1::Lifecycle {
-                        state: if event.kind == "turn_completed" {
-                            AgentTimelineLifecycleStateV1::TurnCompleted
-                        } else {
+                        state: if failed {
                             AgentTimelineLifecycleStateV1::TurnFailed
+                        } else {
+                            AgentTimelineLifecycleStateV1::TurnCompleted
                         },
                         // The host forwards the driver's classified reason as a
                         // token; anything outside the shared vocabulary is
                         // dropped rather than rendered as prose.
-                        detail: if event.kind == "turn_failed" {
+                        detail: if failed {
                             payload
                                 .get("reason")
                                 .and_then(Value::as_str)
@@ -1260,6 +1267,10 @@ fn map_event(
             });
         }
         "query_exited" => {
+            // A close Dure asked for (a switch, an idle stop) is a clean end,
+            // which says nothing to act on; any other end keeps its status
+            // (#2790).
+            let closed = event.payload.get("reason").and_then(Value::as_str) == Some("closed");
             mutations.push(AgentTimelineMutationV1::Append {
                 item: item(
                     identity,
@@ -1267,7 +1278,7 @@ fn map_event(
                     "query-exited",
                     AgentTimelineItemBodyV1::Lifecycle {
                         state: AgentTimelineLifecycleStateV1::SessionExited,
-                        detail: Some(event.payload.to_string()),
+                        detail: (!closed).then(|| event.payload.to_string()),
                     },
                     None,
                     None,

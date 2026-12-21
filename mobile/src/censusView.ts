@@ -14,7 +14,7 @@ import { t } from "./i18n";
 import { dureWordmark } from "./logo";
 import type { RestSighting } from "@/lib/agents/agentIdle";
 import type { TreeFold } from "@/lib/agents/relations/endedFold";
-import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
+import { EMPTY_SPACES_FILTERS, type SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import iconList from "./assets/icon-list.svg";
 import { loadHomeViewOptions } from "./homeViewPreferences";
 import {
@@ -27,6 +27,7 @@ import {
   type SentReadMarks,
 } from "./homeProjection";
 import { renderHomeSessionRow, renderSilentComputerNotice } from "./homeSessionRow";
+import { renderHomeTalks, TALKS_FOLD } from "./homeTalks";
 import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
 import { renderHomeViewMenu, type HomeMenuSection } from "./homeViewMenu";
 import { renderNeedsYou } from "./homeNeedsYou";
@@ -35,6 +36,7 @@ import type { HomeKeyAskAnswers } from "./homeKeyAskAnswer";
 import { renderRecentlyFinished } from "./homeFinished";
 import type { ApprovalAnswer } from "./chat";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import type { RecentListRow, RecentSource } from "@/lib/team/recentConversations";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
 
 export interface CensusModel {
@@ -93,6 +95,8 @@ export interface CensusModel {
   /** The read marks this phone sent its computers (`sharedReadMarks.ts`):
    * a result read through them has no card, before the next catalog. */
   readonly sentReadMarks?: SentReadMarks;
+  /** What each computer's agents said to the person (`personalInbox.ts`). */
+  readonly said?: readonly RecentSource[];
   /** The folds, by key (`HomeFold.key`), the person opened. Every other
    * fold stays closed. */
   readonly foldsOpen?: readonly string[];
@@ -102,6 +106,8 @@ export interface CensusModel {
 }
 
 export interface CensusActions extends PhoneUpdateActions {
+  /** Opens the conversation with an agent that said something. */
+  readonly openTalk?: (talk: RecentListRow) => void;
   readonly changeView?: (value: SpacesViewOptions) => void;
   readonly viewMenu?: (section: HomeMenuSection | undefined) => void;
   readonly open: (source: UnifiedSource) => void;
@@ -293,6 +299,8 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     answers: model.keyAnswers ?? {},
   });
   if (waiting) body.append(waiting);
+  const talks = renderHomeTalks(projected.talks, model.foldsOpen?.includes(TALKS_FOLD) === true, now, actions);
+  if (talks) body.append(talks);
   // Below what waits, read the same way: the results the person came for.
   actions.readFinished?.(projected.finished);
   const finished = renderRecentlyFinished(projected.finished, model.finishedAnswers ?? {}, now, actions);
@@ -324,8 +332,6 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   body.append(list);
   if (!pins.length && !selected?.rows.length && !folds.length) {
     const hidden = projected.hidden > 0 ? t("세션 {count}개가 모두 사이드바 밖에 있습니다 — 노트북 앱에서 데스크탑에 올려 둔 것이 여기 보입니다", { count: projected.hidden }) : undefined;
-    const filtered = Object.values(options.filters).some(values => values.length);
-    // A filter hides nothing while no session has been read.
     const unread = !model.census.length && model.hubs.every((hub) => hub.sessions.length === 0);
     // Sessions on a computer this version can't read may be running. With no
     // other computer, an agent started there wouldn't show either.
@@ -337,8 +343,11 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
         ? awaitingBody(model, model.unread.awaiting)
         : emptyBody(
             model,
-            unreadable ? t("home.phoneUpdate.empty") : filtered ? t("spaces.empty.noMatches") : hidden,
+            unreadable ? t("home.phoneUpdate.empty") : projected.filteredOut ? t("home.filtered") : hidden,
             startable,
+            projected.filteredOut
+              ? () => actions.changeView?.({ ...options, filters: EMPTY_SPACES_FILTERS })
+              : undefined,
           ),
     );
   }
@@ -401,9 +410,15 @@ function foldToggle(kind: TreeFold, count: number, open: boolean, toggle: () => 
  * The second line points at the FAB, which `app.ts` draws for every home
  * screen that gets this far. It is left out (`startable`) only where every
  * paired computer lists in a format this version can't read: an agent started
- * there would not show either.
+ * there would not show either, and where the filters hide every session: the
+ * way out of them (`resetFilters`) stands in its place.
  */
-function emptyBody(model: CensusModel, note: string | undefined, startable: boolean): HTMLElement {
+function emptyBody(
+  model: CensusModel,
+  note: string | undefined,
+  startable: boolean,
+  resetFilters: (() => void) | undefined,
+): HTMLElement {
   const block = element("div", "home__empty");
   // The Dure mark, not `loader()`. This screen has finished asking; a spinner
   // here would say it is still fetching the list it just finished fetching.
@@ -427,11 +442,19 @@ function emptyBody(model: CensusModel, note: string | undefined, startable: bool
         : t("{hub}에 연결됨.", { hub: connected }),
     ),
   );
-  if (startable) {
+  if (startable && !resetFilters) {
     body.append(element("br"));
     body.append(element("span", undefined, t("+를 눌러 에이전트를 시작하세요.")));
   }
   block.append(body);
+  // One can name a project or a computer that is listed no more, so the way
+  // back stands here and not only in the view menu.
+  if (resetFilters) {
+    const reset = element("button", "button", t("spaces.pane.resetFilters"));
+    reset.type = "button";
+    reset.addEventListener("click", resetFilters);
+    block.append(reset);
+  }
   return block;
 }
 

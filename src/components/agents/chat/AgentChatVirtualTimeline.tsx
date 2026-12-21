@@ -81,11 +81,15 @@ export function AgentChatVirtualTimeline({
 	items,
 	header,
 	layout = "centered",
+	rowsAtEnd = false,
 	onAtEndChange,
 }: {
 	items: readonly ChatTimelineContent[];
 	header?: ReactNode;
 	layout?: ChatColumnLayout;
+	/** Rows that don't fill the view sit at its end, above what is written
+	 * below, as in a conversation; by default they start at its top. */
+	rowsAtEnd?: boolean;
 	/** Told whether the newest row is on screen, the same test that hides
 	 * the scroll-to-latest button, whenever that changes. */
 	onAtEndChange?: (atEnd: boolean) => void;
@@ -312,14 +316,19 @@ export function AgentChatVirtualTimeline({
 		>
 			<div
 				ref={scrollRef}
-				className="h-full overflow-y-auto [overflow-anchor:none]"
+				className={`h-full overflow-y-auto [overflow-anchor:none] ${rowsAtEnd ? "flex flex-col" : ""}`}
 			>
 				<div
 					ref={contentLayerRef}
-					className={`relative ${COLUMN[layout].column}`}
+					className={`relative ${COLUMN[layout].column} ${rowsAtEnd ? "mt-auto shrink-0" : ""}`}
 				>
+					{/* The header and every row only lay out what they hold: a
+					    selection that runs past the words paints nothing in a row's
+					    own space, such as the end inset, and cannot end in an empty
+					    row (#2858). */}
 					<div
 						ref={headerRef}
+						data-layout-only
 						className="absolute top-2.5 left-0 w-full px-2.5 @2xl/chat:px-4"
 					>
 						{header}
@@ -329,6 +338,7 @@ export function AgentChatVirtualTimeline({
 							key={item.key}
 							ref={virtualizer.measureElement}
 							data-index={item.index}
+							data-layout-only
 							className="absolute top-0 left-0 w-full px-2.5 @2xl/chat:px-4"
 							onFocusCapture={() => setFocusedKey(items[item.index]!.key)}
 							onBlurCapture={(event) => {

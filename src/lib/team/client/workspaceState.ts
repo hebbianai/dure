@@ -87,7 +87,8 @@ export interface WorkspaceState {
 	unchecked: ReadonlySet<ConversationId>;
 	/** The person's changes the host has not answered, oldest first. */
 	unsent: readonly TeamUnsentChange[];
-	/** Those of them the host refused since, which the device keeps no longer. */
+	/** Those that did not go out: what the host refused since, which is only
+	 * here, and the posts this device still keeps, with `notSent`. */
 	refused: readonly (TeamUnsentChange & { id: string; notice: TeamNotice })[];
 }
 
@@ -144,6 +145,17 @@ export function withPage(
 			: { ...window, messages, atLatest: !page.more },
 		page.missing,
 	);
+}
+
+/** The newest page read again, into a window that keeps the older pages read
+ * before it. They go when so much was said since that the two don't meet. */
+export function withNewest(window: MessageWindow | undefined, page: TeamMessagePage): MessageWindow {
+	const first = page.messages[0]?.seq;
+	const last = window?.messages[window.messages.length - 1]?.seq;
+	const meets = page.more && first !== undefined && last !== undefined && last >= first;
+	return meets
+		? withPage(window, { after: first - 1 }, { ...page, more: false })
+		: withPage(window, "latest", page);
 }
 
 /** `window` with a message missing at `seq`: only the newest is told. */

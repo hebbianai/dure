@@ -1,6 +1,9 @@
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { isMonoRowDetail, isMonoRowField } from "@/lib/spaces/rowInfoLine";
-import { visibleSpacesRowMetadata } from "@/lib/spaces/spacesViewProjection";
+import {
+	spacesRowFacets,
+	visibleSpacesRowMetadata,
+} from "@/lib/spaces/spacesViewProjection";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { agentPathText, managedText, recoveryText } from "./agentRowText";
 import { opensChatOnly } from "./chat";
@@ -147,24 +150,26 @@ export function renderHomeSessionRow(
 	const recovery = view.agent && recoveryText(view.agent, now);
 	if (recovery)
 		metadata.append(recoveryField(recovery, view.agent?.heldReason === "pinned"));
+	// A row on a server says which, whatever the visible fields.
 	for (const field of visibleSpacesRowMetadata(
-		view,
+		{ ...view, computer: spacesRowFacets(view).machine.label },
 		options.visibleFields,
 		{ groupBy: options.groupBy, spaceHeading: options.groupBy === "space", showSpaces: options.showSpaces },
 	)) {
 		// The desktop's info line (SpacesRows.tsx) is words joined by a middle
 		// dot, no glyph before the branch; this row reads the same way
 		// (2026-09-15 승연: "웹에서는 이런 구조라 모바일에서도 비슷하게").
-		const part = element("span", "session-row__field");
-		part.append(
+		metadata.append(
 			infoText(
 				field.field === "environment"
 					? environmentLabel(field.value)
-					: field.value,
+					: field.field === "machine"
+						? t("agents.row.runsOn", { location: field.value })
+						: field.value,
 				isMonoRowField(field.field),
+				"session-row__field",
 			),
 		);
-		metadata.append(part);
 	}
 	if (options.visibleFields.includes("details") && view.detail)
 		metadata.append(
@@ -191,20 +196,6 @@ export function renderHomeSessionRow(
 	} else open.addEventListener("click", () => actions.open(row.source));
 	open.append(body);
 	const stats = element("span", "session-row__stats");
-	const git = element("span", "session-row__git");
-	if (options.visibleFields.includes("gitStatus") && view.git) {
-		const dirty = view.git.worktree;
-		if (view.git.committed)
-			git.append(
-				element("span", "session-row__committed", `C${view.git.committed}`),
-			);
-		if (dirty) git.append(element("span", "session-row__dirty", `W${dirty}`));
-		if (view.git.ahead)
-			git.append(element("span", undefined, `↑${view.git.ahead}`));
-		if (view.git.behind)
-			git.append(element("span", undefined, `↓${view.git.behind}`));
-	}
-	if (git.childElementCount) stats.append(git);
 	// The desktop hides the age while the agent is working — the breathing
 	// mark in the lead says "now" — and shows it once the session is waiting.
 	if (

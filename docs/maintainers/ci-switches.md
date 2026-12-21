@@ -13,7 +13,8 @@ macOS runners and start one at a time, behind the merge queue
 [decision](../../scripts/lib/hosted-macos-line.mjs)). While the repository has
 the label `ci: macos line off`, the rule before it applies: a run yields to a
 release for 5 hours and to `main` and the merge queue for 90 minutes, counted
-from when it asked, and to no other run.
+from when it asked, and to no other run. Merge queue entries then no longer let
+a release go first.
 
 ```sh
 # off
@@ -56,7 +57,8 @@ gh label delete "ci: macos on every pull request" --repo hebbianai/dure --yes
 ```
 
 Runs read it when they start, so it counts for the next push, or for a rerun of
-all jobs. The merge queue and `main` run every check either way. If GitHub can't
+all jobs. The merge queue runs the checks a change waits for, and `main` the others
+after the merge, either way. If GitHub can't
 be read, a pull request runs its macOS checks itself.
 
 Go back to the old rule when real macOS failures take more than one in twenty
@@ -77,4 +79,5 @@ gh workflow enable merge-queue-cleanup.yml --repo hebbianai/dure
 ```
 
 Nothing else depends on it. While it is off, old runs keep their runners until
-they finish; `gh run cancel <run>` ends one by hand.
+they finish; `gh run cancel <run>` ends one by hand. The replaced copies of
+`main`'s caches stay too, until GitHub needs the room.

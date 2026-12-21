@@ -39,4 +39,13 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.backgroundWork.failedAgo": "failed {age}",
 	"work.backgroundWork.stoppedAgo": "stopped {age}",
 	"work.backgroundWork.readOnly": "Read-only. For parallel work you can watch and steer, ask the agent to start it with dure run.",
+	"work.preview.on": "The new Work screen is on.",
+	"work.preview.off": "The new Work screen is off.",
+	"work.conversations.showAll": "Show all · {count}",
+	"work.conversations.yours": "You: {text}",
+	"work.conversations.files": "Has files",
+	"work.conversations.unread": "{count} unread",
+	"work.conversation.showWork": "Show its work",
+	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",
+	"work.conversation.reading": "Reading…",
 };

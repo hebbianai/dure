@@ -782,6 +782,7 @@ printf '%s\n' '{account}'"#
     fn failure_keeps_the_last_success_snapshot_fields() {
         let mut snapshot = CodexUsageSnapshot {
             credential_id: Some("acc-a".into()),
+            profile_directory_name: None,
             captured_at: Some(100),
             attempted_at: Some(100),
             error: None,

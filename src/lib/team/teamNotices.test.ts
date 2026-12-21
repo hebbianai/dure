@@ -54,6 +54,13 @@ describe("notice tables", () => {
 		}
 	});
 
+	it("names the server, not this computer, for what a server could not do", () => {
+		for (const reason of ["hosting.server_storage", "hosting.server_update"]) {
+			expect(noticeKey(reason)).not.toBe("team.notice.notDone");
+			expect(en[noticeKey(reason)], reason).toMatch(/\bserver\b/);
+		}
+	});
+
 	it("warns before sending a mention an agent will not take", () => {
 		expect(
 			draftWarnings({ directory, viewer: "ray" }, ["theo", "quiet", "away", "mina"]),

@@ -229,8 +229,18 @@ as an agent a schedule started, the command says so (`listed: false` in
 `dure runs show` prints who manages an agent now. The backend refuses
 the agent itself, a manager below it and a manager on another backend; a
 manager in another project is refused by the CLI when the app's Agent list names
-both. Its Run keeps the parent it was started with, which `dure wait
---children` and child result Messages follow.
+both. With `--backend SERVER`, a server's agent also goes under an agent of this
+computer (`agent_manager.servers.v1`): only this computer keeps that, and it
+only changes where the agent is listed. Its Run keeps the parent it was started
+with, which `dure wait --children` and child result Messages follow.
+
+`dure runs rename AGENT "NAME"` gives an agent a name in plain words, in any
+language and up to 60 characters. The backend keeps it (`agent_name.v1`), and
+`dure runs list` and `dure runs show` print it. Its worktree, branch, handle
+and Agent ID stay as they were, and the handle and ID still select it. Only a
+person changes a name a person gave; a rename from an agent's own shell is that
+agent's. Until the app reads names from the backend, it goes on showing its own
+name.
 
 ```sh
 dure run --worktree fix-12 "fix #12"
@@ -403,7 +413,8 @@ Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and
 wait for its next finished turn with `dure wait <agent-id>`, not `dure read`. A local Run the connected app adopts stays a terminal
-session. If that exact Session
+session, unless `--runtime chat` asks for its chat runtime; the app lists either without a pane.
+If that exact Session
 is visible in multiple Spaces, specify `--space`; Dure will not guess. A pane
 failure never replays or stops a successful Run: `dure run` exits 3 with
 `presentation.state: failed`, and the agent keeps working headlessly, so do not
@@ -577,9 +588,10 @@ The backend protects busy turns and unsubmitted input. A switch does not resend
 failed work or enable automatic switching. When the Agent stopped on a failure, for
 example at a usage limit, the preview and the result say so and print the `dure send`
 that continues its work (`accountSwitch.lastTurnFailure`: `reason` and `continueWith`).
-A Terminal Agent whose account's limit or sign-in stopped its turn is told by its new
-session's first prompt to continue, and the result says so (`continued: true`); send
-the command only if it does not go on. Any other Agent stays idle until you send it.
+An Agent whose account's limit or sign-in stopped its turn is told to continue by its
+new session's first prompt, or in Chat by Dure's next message, and the result says so
+(`continued: true`); send the command only if it does not go on. Any other Agent stays
+idle until you send it.
 Codex in a terminal reports
 only a stop at its sign-in, so after any other failure read it with `dure read`. A busy refusal is `refused`: nothing
 changed, and `error.reasonCode` says why (`agent_working`, `agent_background_work`,
@@ -590,11 +602,12 @@ workflows its records show still running (kind, id and description; at most
 cron jobs still pending (id, schedule and `recurring`). Wait for that work,
 then run the same retry command; never force-stop a source to change accounts.
 Cron jobs and wakeups alone do not hold a Terminal session's switch, so do not
-delete them first. Claude Code usually brings cron jobs back when it resumes; a
-pending ScheduleWakeup does not come back. The resumed conversation is told the
-jobs' ids and schedules: check CronList and create only what is missing. Where a
-refusal lists only cron jobs (a Chat session, or an older session Host), delete
-them inside the session (CronDelete with the id) and create them again after.
+delete them first. Claude Code usually brings cron jobs back when it resumes,
+but drops a pending ScheduleWakeup. The resumed conversation is told the jobs'
+ids and schedules, to check CronList and create only what is missing, and is
+given the ScheduleWakeup call that sets its wakeup again, with the time left.
+Where a refusal lists only cron jobs (a Chat session, or an older session Host),
+delete them inside the session (CronDelete with the id) and create them again after.
 In a Terminal session, exiting Claude Code stops background tasks, and "Move to
 background and exit" keeps the conversation running without a pane on the old
 account.
@@ -718,6 +731,11 @@ files and original launch provenance are preserved. It does not migrate hosts.
 An apply refused before anything stopped because the source was busy, kept or
 changed since the preview reports `state: "refused"` and returns only
 `continuation.preview`: that plan is spent, so preview again.
+When an apply's refusal doesn't say whether the move began, as for a login
+that can't be used, the CLI reads the Agent's runtime once: `state: "refused"`
+with the same `continuation.apply` means nothing changed, and `state: "waiting"`
+means the move is under way and finishes on its own. Only `state: "unconfirmed"`
+leaves it open; then keep the exact plan.
 
 A live source requires a preview of its exact idle revision and output position.
 Any activity after preview refuses the move; preview again only after the source
@@ -1633,7 +1651,32 @@ agent's pane, it is titled "Message from a command" and is shown but not kept.
 ```sh
 dure notify "Release v1.4 is published"
 dure notify "I need your decision on the schema migration; the options are in my pane" --json
+dure notify "The chart you asked for" --file ./chart.png
 ```
+
+The conversation shows your message as Markdown, as Chat does: headings,
+lists, tables, **bold**, `code` and links. A command the person should paste
+into a terminal goes in a fenced code block, which gets a copy button, never
+inside a sentence. Begin with a plain sentence that says what you need: the
+notification shows the message's beginning as written. Pass several lines as
+one argument:
+
+````sh
+dure notify "$(cat <<'EOF'
+The release job needs you: the GitHub CLI on the build Mac is signed out.
+Paste this into Terminal, then answer here:
+
+```sh
+gh auth login --web
+```
+EOF
+)"
+````
+
+`--file PATH` sends a file with your message, up to 10 of them, each a file
+you can read of at most 32 MiB; the person opens it in your conversation. A file
+the person sends you comes with their message as a path on this computer: open
+it there.
 
 Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are

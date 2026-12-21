@@ -1,17 +1,23 @@
 /**
  * What home lists, from every computer and server this phone asked, and what
- * the phone remembers of it across reads: when each agent came to rest, and
- * how a computer's sidebar arranged a full Host's agents (#2247).
+ * the phone remembers of it across reads: when each agent came to rest, how a
+ * computer's sidebar arranged a full Host's agents (#2247), and what each
+ * computer's agents said to the person (#2824).
  */
 
 import type { RestSighting } from "@/lib/agents/agentIdle";
-import { type HubSessions, heldAgentKey, mergeLayouts } from "./allSessions";
+import { recentList } from "@/lib/team/recentConversations";
+import { type HubSessions, heldAgentKey, mergeLayouts, type UnifiedSource } from "./allSessions";
 import { mergeSessions } from "./census";
-import { nextHomeRests } from "./homeProjection";
-import { heldAccounts } from "./hostAccounts";
+import { homeRows, nextHomeRests } from "./homeProjection";
+import { agentWay } from "./homeTalks";
+import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
 import type { HubLayout, HubRow, ServerRow } from "./ipc";
+import { personalCommands } from "./personalCommands";
+import { createPersonalInbox } from "./personalInbox";
+import { watchCommands } from "./watchCommands";
 
 /** What of the app's state home's list is made of. */
 interface ListingState {
@@ -20,11 +26,20 @@ interface ListingState {
 	readonly hubs: readonly HubRow[];
 	readonly servers: readonly ServerRow[];
 	readonly hubSessions: Readonly<Record<string, HubSessions>>;
+	readonly hubErrors: Readonly<Record<string, string>>;
 	readonly hubLayouts: Record<string, HubLayout>;
 }
 
-export function createHomeListing(state: () => ListingState) {
+/** @param said is told that a computer's agents said something, or that what
+ * they said was read. */
+export function createHomeListing(state: () => ListingState, said: (hubId: string) => void) {
 	const arrangements = createHostArrangements();
+	const inbox = createPersonalInbox({
+		query: personalCommands.hubPersonalQuery,
+		watch: watchCommands.hubPersonalWatch,
+		storage: localStorage,
+		changed: said,
+	});
 	/**
 	 * When this phone saw each listed agent come to rest, for the app's whole
 	 * life (`nextHomeRests`). In memory only: a rest is timed from what this
@@ -36,17 +51,24 @@ export function createHomeListing(state: () => ListingState) {
 	const current = () => {
 		const { reports, serverListings, hubs, servers, hubSessions, hubLayouts } = state();
 		const listings = Object.values(hubSessions);
+		const held = heldAccounts(hubs, servers, listings, hubTitle);
 		return {
 			census: reports ? mergeSessions(reports, serverListings) : [],
 			hubs: listings,
-			held: heldAccounts(hubs, servers, listings, hubTitle),
+			held,
 			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
+			rests,
+			said: oneOfEachAccount(inbox.sources(), held.hubs),
 		};
 	};
 	return {
 		current,
-		rests: () => rests,
+		/** Every row home lists, as it is now. */
+		rows: () => homeRows(current(), Date.now()).rows,
+		/** The way from a conversation to its agent (`agentWay`). */
+		agentWay: (agentId: string, open: (source: UnifiedSource) => void) =>
+			agentWay(homeRows(current(), Date.now()).rows, agentId, open),
 		/** The key of an agent on a full Host's account, by the hub and session
 		 * its screen came from (`heldAgentKey`). */
 		heldAgent: (hubId: string, sessionId: string) => heldAgentKey(current(), hubId, sessionId),
@@ -55,6 +77,20 @@ export function createHomeListing(state: () => ListingState) {
 		landed(): void {
 			arrangements.keep(arrangementsOf(current()), state().hubs);
 			rests = nextHomeRests(rests, current(), Date.now());
+			const { hubs, hubSessions, hubErrors } = state();
+			inbox.observe(hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) })), hubSessions, hubErrors);
 		},
+		/** A conversation as this computer lists it. One that isn't listed yet, such
+		 * as one whose alert just came, is looked for in a fresh read. */
+		talk: async (hubId: string, conversation: string) => {
+			const listed = () =>
+				recentList(inbox.sources()).find(
+					({ source, row }) => source.id === hubId && row.conversation === conversation,
+				);
+			return listed() ?? inbox.read(hubId).then(listed);
+		},
+		/** A conversation of this computer is open, or none. */
+		showTalk: inbox.show,
+		dispose: () => inbox.dispose(),
 	};
 }

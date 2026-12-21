@@ -1,0 +1,260 @@
+import { PanelRight } from "lucide-react";
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useState,
+	useSyncExternalStore,
+} from "react";
+import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
+import { PaneEmptyState } from "@/components/common/PaneEmptyState";
+import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import {
+	TeamChannelsProvider,
+	useOptionalTeamChannels,
+	useTeamChannels,
+} from "@/components/team/TeamChannelsContext";
+import { TeamAgentNow } from "@/components/team/TeamAgentNow";
+import { TeamComposer } from "@/components/team/TeamComposer";
+import { TeamTimeline } from "@/components/team/TeamTimeline";
+import { useReadingMark } from "@/components/team/useReadingMark";
+import { useTellChatView } from "@/components/team/useTellChatView";
+import { ToolbarControl } from "@/components/ui/toolbar-control";
+import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
+import { WorkConversationArea } from "@/components/work/WorkConversationArea";
+import { WorkDetailColumn } from "@/components/work/WorkDetail";
+import {
+	useAgentProjectName,
+	useBackendAgents,
+	useRowName,
+	type WorkRow,
+} from "@/components/work/useWorkConversations";
+import { t } from "@/lib/i18n";
+import { showReceivedFile } from "@/lib/files/receivedFile";
+import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
+import type { TeamClient } from "@/lib/team/client/teamClient";
+import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
+import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { shareReadMarks } from "@/lib/team/readMarkSharing";
+import { conversationKey, conversationOf, type TeamListedConversation } from "@/lib/team/teamModel";
+import { timelineRows } from "@/lib/team/timelineRows";
+import { cn } from "@/lib/utils";
+import { grantedBetweenTwo, withAppAgents } from "@/lib/work/directConversationView";
+
+/** The new Work screen's main area (#2651): the person's conversation with
+ * the agent of the row the list shows, and its work beside it when asked.
+ * Until the agent wrote to the person, its work is what shows, with its
+ * timeline and its box. */
+export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
+	const [workShown, setWorkShown] = useState(false);
+	const dayStart = useLocalDayTick();
+	const name = useRowName(row);
+	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
+	const agent = row.agent?.app;
+	if (!row.direct && agent) {
+		return (
+			<div className="flex min-h-0 min-w-0 flex-1">
+				<AgentWork agentId={agent.id} dayStart={dayStart} />
+			</div>
+		);
+	}
+	return (
+		<WorkConversationArea openWork={agent ? () => setWorkShown(true) : undefined}>
+			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
+				<WorkConversationHead
+					row={row}
+					name={name}
+					workShown={workShown}
+					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
+				/>
+				{row.direct && <DirectConversationBody conversation={row.direct.conversation} name={name} />}
+			</section>
+			{agent && workShown && (
+				<div className="flex min-h-0 w-[min(28rem,45%)] shrink-0 border-l border-glass-hairline">
+					<AgentWork agentId={agent.id} dayStart={dayStart} />
+				</div>
+			)}
+		</WorkConversationArea>
+	);
+}
+
+/** The agent's work as the Work view's detail shows it, on its own. */
+function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number }) {
+	return (
+		<WorkDetailColumn column={{ key: agentId, kind: "agent", pinned: false, selected: false }} alone dayStart={dayStart} />
+	);
+}
+
+/** One line: who, in which project, and the way to its work. */
+function WorkConversationHead({
+	row,
+	name,
+	workShown,
+	onToggleWork,
+}: {
+	row: WorkRow;
+	name: string;
+	workShown: boolean;
+	onToggleWork?: () => void;
+}) {
+	const agent = row.agent?.app;
+	const project = useAgentProjectName(agent);
+	return (
+		<header className="flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4">
+			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">{name}</h1>
+			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
+			{onToggleWork && (
+				<ToolbarControl
+					label={t("work.conversation.showWork")}
+					icon={<PanelRight aria-hidden="true" className="size-3.5" />}
+					status={t("work.conversation.showWork")}
+					aria-pressed={workShown}
+					className={cn("ml-auto text-meta", workShown && "bg-glass-tint-selected text-foreground")}
+					onClick={onToggleWork}
+				/>
+			)}
+		</header>
+	);
+}
+
+/** The team view's source over the workspace of the backend `profile`, as
+ * the list reached it: what the timeline and the box under it read and
+ * change. One for each backend, kept while its conversations are picked. */
+export function WorkConversationSource({ profile, children }: { profile?: string; children: ReactNode }) {
+	const list = directConversations();
+	// The workspace is known once the list reached that backend.
+	useSyncExternalStore(list.subscribe, list.getState);
+	const there = profile === undefined ? undefined : list.workspaceOf(profile);
+	return there && profile !== undefined ? (
+		<ClientSource
+			client={there.client}
+			organization={there.organization}
+			profile={profile}
+			files={there.files}
+		>
+			{children}
+		</ClientSource>
+	) : (
+		<TeamChannelsProvider source={null}>{children}</TeamChannelsProvider>
+	);
+}
+
+function ClientSource({
+	client,
+	organization,
+	profile,
+	files,
+	children,
+}: {
+	client: TeamClient;
+	organization: string;
+	profile: string;
+	/** Absent while that backend keeps no files. */
+	files?: WorkspaceFiles;
+	children: ReactNode;
+}) {
+	const agents = useBackendAgents(profile);
+	const store = useMemo(() => createTeamClientStore(client), [client]);
+	useEffect(() => {
+		void store.start();
+		return () => store.stop();
+	}, [store]);
+	// What the person reads here waits no longer in the list, nor on the rail
+	// and the app's icon. Before the conversation under it reads its first
+	// mark, in its own effect.
+	useLayoutEffect(
+		() =>
+			store.observeReadMarks(({ conversation, seq }) =>
+				directConversations().heardReadMark(profile, conversation, seq),
+			),
+		[store, profile],
+	);
+	useLayoutEffect(() => shareReadMarks(store), [store]);
+	const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
+	const getState = useCallback(() => store.getState(), [store]);
+	const state = useSyncExternalStore(subscribe, getState);
+	const actions = useMemo(
+		() => channelsActions(store, client, files && { files, show: (file, bytes) => showReceivedFile(file.name, bytes) }),
+		[store, client, files],
+	);
+	const snapshot = useMemo(
+		() => withAppAgents(channelsSnapshot(state, organization, files !== undefined), agents),
+		[state, organization, agents, files],
+	);
+	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
+	return <TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>;
+}
+
+/** The conversation once its workspace listed it. */
+function DirectConversationBody({ conversation, name }: { conversation: string; name: string }) {
+	const source = useOptionalTeamChannels();
+	if (!source) return <PaneEmptyState title={t("work.conversation.reading")} />;
+	const { snapshot } = source;
+	const organization = snapshot.organizations[0]?.id;
+	const listed =
+		organization === undefined
+			? undefined
+			: snapshot.conversations
+					.get(organization)
+					?.find((each) => each.key === conversationKey(organization, conversation));
+	return listed ? (
+		<DirectTimeline listed={listed} name={name} />
+	) : (
+		<PaneEmptyState title={t("work.conversation.reading")} />
+	);
+}
+
+function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name: string }) {
+	const { snapshot, actions } = useTeamChannels();
+	const { fontSize, lineHeight } = useChatContentTypography();
+	const { key } = listed;
+	const [latest, setLatest] = useState(true);
+	const told = useTellChatView({ ...conversationOf(key), latest });
+	const readMark = useReadingMark(listed, told);
+	useEffect(() => actions.show(key), [actions, key]);
+	const messages = snapshot.messages.get(key);
+	const milestones = snapshot.milestones.get(key);
+	const missing = snapshot.missing?.get(key)?.find((each) => each.thread === undefined)?.seq;
+	const rows = useMemo(
+		() =>
+			timelineRows(
+				messages ?? [],
+				milestones ?? [],
+				{ kind: "conversation", lastReadSeq: readMark, viewer: snapshot.viewer },
+				missing,
+			),
+		[messages, milestones, readMark, snapshot.viewer, missing],
+	);
+	const granted = useMemo(() => grantedBetweenTwo(listed.granted), [listed.granted]);
+	const steps = useWorkAgentStepsRow(listed);
+	// Threads come with replies to one message (#2651), not before.
+	const noThread = useCallback(() => {}, []);
+	return (
+		<div className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize, lineHeight }}>
+			{rows.length === 0 ? (
+				<PaneEmptyState title={t("work.conversation.nothingYet")} />
+			) : (
+				<TeamTimeline
+					conversation={key}
+					rows={rows}
+					granted={granted}
+					inThread={false}
+					onOpenThread={noThread}
+					onLatestShown={setLatest}
+					rowsAtEnd
+					extra={steps}
+				/>
+			)}
+			<TeamAgentNow listed={listed} />
+			<TeamComposer
+				key={String(key)}
+				conversation={key}
+				granted={granted}
+				placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
+			/>
+		</div>
+	);
+}

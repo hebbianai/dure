@@ -1,0 +1,131 @@
+// Files in and out of the personal workspace of a backend, this computer's or
+// a server's (#2825). Their bytes go over the requests the rest of it uses, in
+// parts. No path crosses: a backend that opened one somebody names would read
+// files for whoever can name them.
+import { base64ToBytes, bytesToBase64 } from "@/lib/platform/base64";
+import { sha256Hex } from "@/lib/platform/sha256";
+import { readAttachment, type TeamRefused } from "@/lib/team/client/contract";
+import { reached, UNREADABLE } from "@/lib/team/client/personalTeamClient";
+import { record, text } from "@/lib/team/client/wireReaders";
+import type { ConversationId, TeamAttachment } from "@/lib/team/teamModel";
+
+/** The largest file a workspace keeps. */
+export const MAX_FILE_BYTES = 32 * 1024 * 1024;
+/** The bytes one request carries: in base64 they fit in a request of the
+ * link. */
+const PART_BYTES = 128 * 1024;
+
+/** The core's own words for a file it would refuse once all of it came. */
+const EMPTY: TeamRefused = { refused: { reason: "invalid_file.no_bytes" } };
+const TOO_LARGE: TeamRefused = { refused: { reason: "invalid_file.too_large" } };
+
+/** The backend's requests for files, as `PersonalCalls` are for the rest. */
+export interface FileCalls {
+	/** A step of sending one: its beginning, a part, or its end. */
+	upload(step: Record<string, unknown>): Promise<unknown>;
+	/** A part of one that a message carries. */
+	file(asked: Record<string, unknown>): Promise<unknown>;
+}
+
+/** A file the person sends. */
+export interface OutgoingFile {
+	name: string;
+	/** What this app takes it for, until the message comes back with what the
+	 * backend found. */
+	mediaType: string;
+	bytes: Uint8Array<ArrayBuffer>;
+	/** Names it through every try: sent again under the same one, it is there
+	 * once. */
+	clientId: string;
+}
+
+interface TransferOptions {
+	/** Ends it between two parts; it rejects then. */
+	signal?: AbortSignal;
+	/** How many bytes are there. */
+	onProgress?(bytes: number): void;
+}
+
+export type WorkspaceFiles = ReturnType<typeof createWorkspaceFiles>;
+
+export function createWorkspaceFiles(calls: FileCalls) {
+	return {
+		/** Sends a file for `conversation`, for a post there to carry. */
+		async send(
+			conversation: ConversationId,
+			{ name, mediaType, bytes, clientId }: OutgoingFile,
+			{ signal, onProgress }: TransferOptions = {},
+		): Promise<TeamAttachment | TeamRefused> {
+			if (bytes.length === 0) return EMPTY;
+			if (bytes.length > MAX_FILE_BYTES) return TOO_LARGE;
+			const sha256 = await sha256Hex(bytes);
+			signal?.throwIfAborted();
+			const begun = await reached(
+				() => calls.upload({ do: "begin", conversation, name, clientId, bytes: bytes.length, sha256 }),
+				({ upload }) => (text(upload) ? { upload } : UNREADABLE),
+			);
+			if ("refused" in begun) return begun;
+			const { upload } = begun;
+			for (let offset = 0; offset < bytes.length; offset += PART_BYTES) {
+				signal?.throwIfAborted();
+				const part = bytes.subarray(offset, offset + PART_BYTES);
+				const there = offset + part.length;
+				const taken = await reached(
+					() => calls.upload({ do: "part", upload, offset, data: bytesToBase64(part) }),
+					({ received }) => (received === there ? { received } : UNREADABLE),
+				);
+				if ("refused" in taken) return taken;
+				onProgress?.(there);
+			}
+			signal?.throwIfAborted();
+			return reached(
+				() => calls.upload({ do: "end", upload }),
+				(doc) => {
+					const reply = record(doc.reply);
+					return reply?.reply === "uploaded" && text(reply.attachment)
+						? { id: reply.attachment, name, mediaType, bytes: bytes.length, sha256 }
+						: UNREADABLE;
+				},
+			);
+		},
+		/** The bytes of a file a message carries, once they are the ones that
+		 * message says. */
+		async read(
+			{ conversation, seq }: { conversation: ConversationId; seq: number },
+			file: TeamAttachment,
+			{ signal, onProgress }: TransferOptions = {},
+		): Promise<Uint8Array<ArrayBuffer> | TeamRefused> {
+			if (file.bytes > MAX_FILE_BYTES) return UNREADABLE;
+			const bytes = new Uint8Array(file.bytes);
+			let offset = 0;
+			let more = true;
+			while (more) {
+				signal?.throwIfAborted();
+				const part = await reached(
+					() => calls.file({ conversation, seq, attachment: file.id, offset, limit: PART_BYTES }),
+					(doc) => readPart(doc, file),
+				);
+				if ("refused" in part) return part;
+				const { data } = part;
+				// Only the last part is short: a backend that gave less at a time
+				// could go on for as long as it likes.
+				if (offset + data.length > bytes.length || (part.more && data.length < PART_BYTES)) return UNREADABLE;
+				bytes.set(data, offset);
+				offset += data.length;
+				more = part.more;
+				onProgress?.(offset);
+			}
+			const isWhole = offset === bytes.length && (await sha256Hex(bytes)) === file.sha256;
+			return isWhole ? bytes : UNREADABLE;
+		},
+	};
+}
+
+function readPart(doc: Record<string, unknown>, file: TeamAttachment) {
+	if (readAttachment(doc.file)?.id !== file.id || !text(doc.data)) return UNREADABLE;
+	try {
+		return { data: base64ToBytes(doc.data), more: doc.more === true };
+	} catch {
+		return UNREADABLE;
+	}
+}

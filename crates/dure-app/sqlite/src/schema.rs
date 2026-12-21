@@ -2123,6 +2123,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
     crate::agent_runtime_checkout::roots::ROOTS_BY_REGISTRATION,
     crate::agent_runtime_checkout::ADD_AGENT_CHECKOUT_OWNER,
+    crate::agent_names::ADD_GIVEN_NAME,
+    crate::agent_names::ADD_NAMED_BY,
     CREATE_AGENT_INTERACTION_SESSIONS,
     CREATE_AGENT_PROVIDER_STREAMS,
     CREATE_AGENT_TIMELINE_ROWS,
@@ -2232,6 +2234,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::child_result_notices::CREATE_ALL[1],
     crate::client_link_consents::CREATE_RELAY_CONSENTS,
     crate::remote_message_notices::CREATE_ALL[0],
+    crate::remote_servers::CREATE_ALL[0],
+    crate::remote_servers::CREATE_ALL[1],
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3778,6 +3782,44 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     87,
                     &statements,
                     "migrate_v86_to_v87",
+                )
+                .await?;
+            }
+            87 => {
+                // The servers this computer's SSH profiles reach, and which
+                // of its agents each server's agents are under (#2823). An
+                // older host cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    87,
+                    88,
+                    &crate::remote_servers::CREATE_ALL,
+                    "migrate_v87_to_v88",
+                )
+                .await?;
+            }
+            88 => {
+                // The name somebody gave each Agent, and who (#1978). Earlier
+                // Agents keep NULL: nobody named them yet.
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("given_name", crate::agent_names::ADD_GIVEN_NAME),
+                    ("named_by", crate::agent_names::ADD_NAMED_BY),
+                ] {
+                    if !table_column_exists(pool, "agents", column).await? {
+                        statements.push(statement);
+                    }
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    88,
+                    89,
+                    &statements,
+                    "migrate_v88_to_v89",
                 )
                 .await?;
             }

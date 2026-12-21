@@ -1,4 +1,4 @@
-import { LayoutGrid, SquareTerminal } from "lucide-react";
+import { SquareTerminal } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
@@ -9,6 +9,7 @@ import {
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
+import { AgentLaunchInPaneControl } from "@/components/agents/AgentLaunchSelectionControls";
 import { NativeAgentLaunchControls } from "@/components/agents/NativeAgentLaunchControls";
 import { NativeAgentRehostNotice } from "@/components/agents/NativeAgentRehostNotice";
 import { StartCurrentBackend } from "@/components/agents/StartCurrentBackend";
@@ -59,10 +60,7 @@ import {
 	nativeAgentInputMayHaveBeenWritten,
 	presentNativeAgentInputFailure,
 } from "@/lib/agents/chat/nativeAgentInputFailure";
-import {
-	describeExternalFileDropError,
-	preparedFilePaths,
-} from "@/lib/files/externalFileDrop";
+import { describeExternalFileDropError } from "@/lib/files/externalFileDrop";
 import { saveTerminalSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
 import {
@@ -87,8 +85,8 @@ import type { Agent } from "@/types";
  * terminal. Everything else waits with its reason
  * and the way to the terminal, and a turn that only a Host on the current
  * build would take a message during offers that rehost through the agent's
- * pane. Images pasted
- * and files dropped in attach as in every chat composer
+ * pane. Files pasted
+ * or dropped in attach as in every chat composer
  * (usePromptAttachments); a send saves them where the session's program
  * reads them, as a paste into its terminal does, and the prompt references
  * them (nativeAgentPromptText). The launch pills of the pane that owns the
@@ -162,8 +160,6 @@ export function NativeAgentChatComposer({
 			sessionBinding && !sending && !chatDraft.moving
 				? `${agent.id}:${terminalEpoch}:${chatDraft.epoch}`
 				: null,
-		imageName: (ext) => `pasted-image.${ext}`,
-		onText: (text) => chatDraft.setText((current) => current + text),
 		onError: setAttachmentError,
 		onAttach: () => setAttachmentError(undefined),
 		onReadyToSubmit: () => void submit(),
@@ -250,11 +246,10 @@ export function NativeAgentChatComposer({
 	const promptFor = async (sent: AgentChatDraft) => {
 		if (sent.attachments.length === 0) return sent.text;
 		if (!sessionBinding) throw new Error("session_file_session_unavailable");
-		const paths = preparedFilePaths(
-			await saveTerminalSessionAttachments(sessionBinding, terminalEpoch, [
-				...sent.attachments,
-			]),
-			sent.attachments.length,
+		const paths = await saveTerminalSessionAttachments(
+			sessionBinding,
+			terminalEpoch,
+			[...sent.attachments],
 		);
 		return nativeAgentPromptText(sent.text, paths);
 	};
@@ -518,22 +513,7 @@ export function NativeAgentChatComposer({
 						/>
 					) : (
 						onOpenLaunchPane && (
-							// Show in Space's icon: folded to it alone, the control
-							// can't pass for the model pill, and its name is the
-							// words it shows.
-							<ToolbarControl
-								label={t("agents.chat.launchInPane")}
-								title={t("agents.chat.launchInPaneOpen")}
-								icon={
-									<LayoutGrid aria-hidden="true" className="size-3.5 shrink-0" />
-								}
-								reveal={0}
-								onClick={onOpenLaunchPane}
-							>
-								<span className="whitespace-nowrap">
-									{t("agents.chat.launchInPane")}
-								</span>
-							</ToolbarControl>
+							<AgentLaunchInPaneControl onOpen={onOpenLaunchPane} />
 						)
 					)}
 					{onContinueInTerminal && !answersInTerminal && (

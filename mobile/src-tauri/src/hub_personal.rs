@@ -1,0 +1,329 @@
+//! What agents say to the person, from the computer that runs them (#2824):
+//! the list, a conversation, the person's answer and what they read.
+//!
+//! The documents are the backend's own (`dure_hub_protocol::personal`), so this
+//! module hands them to the screen unread. Asked only where the computer's
+//! catalog says `personal`.
+
+use crate::hub_conversation;
+use crate::CommandError;
+use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::personal::{
+    self, HubPersonalAnswer, PersonalCommand, PersonalFailure, PersonalOutcome, PersonalQuery,
+};
+use serde::Deserialize;
+use std::future::Future;
+use std::io::{Read, Write};
+use std::time::Duration;
+
+fn query_on_stream<S: Read + Write>(
+    stream: &mut S,
+    token: &str,
+    input: PersonalQueryInput,
+) -> Result<PersonalOutcome, CommandError> {
+    let request = HubRequest::PersonalQueryV1 {
+        box_id: input.box_id,
+    };
+    let framed = personal::encode_query(&input.query);
+    hub_conversation::framed_ask_on_stream(stream, token, request, framed, personal::read_answer)
+        .map(|answer| answer.outcome)
+}
+
+/// A lost answer reads as [`PersonalFailure::Unavailable`]: it isn't known
+/// whether the command was done, and sending it again is safe.
+fn command_on_stream<S: Read + Write>(
+    stream: &mut S,
+    token: &str,
+    input: PersonalCommandInput,
+) -> Result<PersonalOutcome, CommandError> {
+    let request = HubRequest::PersonalCommandV1 {
+        box_id: input.box_id,
+    };
+    let framed = personal::encode_command(&input.command);
+    hub_conversation::framed_write_on_stream(
+        stream,
+        token,
+        request,
+        framed,
+        personal::read_answer,
+        |_| HubPersonalAnswer::failed(PersonalFailure::Unavailable),
+    )
+    .map(|answer| answer.outcome)
+}
+
+/// The computer's own box, whose agents' messages it keeps (`OWN_BOX` on the
+/// screen).
+const OWN_BOX: &str = "this-laptop";
+
+/// How long an answer typed on an alert may take. The system ends the app about
+/// half a minute after the press, and by then the phone has to have said what
+/// became of the answer.
+const ANSWER_BUDGET: Duration = Duration::from_secs(20);
+
+/// What became of an answer sent without a screen.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Answered {
+    Kept,
+    /// It may have arrived: sent again under its name, it posts once.
+    Unconfirmed,
+    Refused,
+}
+
+/// Send the person's answer `text`, named `client_id`, to what an agent said
+/// in `conversation` as its message `seq`, which counts as read with it. `send`
+/// is one exchange with the computer. An answer whose confirmation was lost is
+/// sent once more under the same name.
+async fn answer_with<F>(
+    conversation: &str,
+    seq: u64,
+    text: &str,
+    client_id: &str,
+    mut send: impl FnMut(PersonalCommand) -> F,
+) -> Answered
+where
+    F: Future<Output = Result<PersonalOutcome, CommandError>>,
+{
+    let mut unconfirmed = false;
+    for _ in 0..2 {
+        let post = PersonalCommand::Post {
+            conversation: conversation.to_string(),
+            body: text.to_string(),
+            client_id: client_id.to_string(),
+            read_through: Some(seq),
+        };
+        match send(post).await {
+            Ok(PersonalOutcome::Result(document)) if document.get("reply").is_some() => {
+                return Answered::Kept;
+            }
+            Ok(PersonalOutcome::Failed(
+                PersonalFailure::Unavailable | PersonalFailure::Unknown,
+            )) => unconfirmed = true,
+            Ok(_) => return Answered::Refused,
+            // This time nothing was sent. The time before may have arrived.
+            Err(_) => break,
+        }
+    }
+    if unconfirmed {
+        Answered::Unconfirmed
+    } else {
+        Answered::Refused
+    }
+}
+
+/// What became of it within `budget`. After that it may still arrive.
+async fn within(budget: Duration, answering: impl Future<Output = Answered>) -> Answered {
+    tokio::time::timeout(budget, answering)
+        .await
+        .unwrap_or(Answered::Unconfirmed)
+}
+
+/// [`answer_with`], to the paired computer `hub`, within [`ANSWER_BUDGET`].
+pub(crate) async fn answer_message(
+    app: &tauri::AppHandle,
+    hub: &str,
+    (conversation, seq): (&str, u64),
+    text: &str,
+    client_id: &str,
+) -> Answered {
+    let answering = answer_with(conversation, seq, text, client_id, |command| {
+        let input = PersonalCommandInput {
+            box_id: OWN_BOX.to_string(),
+            command,
+        };
+        hub_personal_command(app.clone(), hub.to_string(), input)
+    });
+    within(ANSWER_BUDGET, answering).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalQueryInput {
+    box_id: String,
+    query: PersonalQuery,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalCommandInput {
+    box_id: String,
+    command: PersonalCommand,
+}
+
+/// Ask for the list, or for the messages of one conversation.
+#[tauri::command]
+pub async fn hub_personal_query(
+    app: tauri::AppHandle,
+    id: String,
+    input: PersonalQueryInput,
+) -> Result<PersonalOutcome, CommandError> {
+    hub_conversation::exchange(&app, &id, move |stream, token| {
+        query_on_stream(stream, token, input)
+    })
+    .await
+}
+
+/// Answer, mark read, or open the conversation with an agent.
+#[tauri::command]
+pub async fn hub_personal_command(
+    app: tauri::AppHandle,
+    id: String,
+    input: PersonalCommandInput,
+) -> Result<PersonalOutcome, CommandError> {
+    hub_conversation::exchange(&app, &id, move |stream, token| {
+        command_on_stream(stream, token, input)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub_conversation::tests::{ack, Duplex, End};
+    use serde_json::{json, Value};
+
+    fn query() -> PersonalQueryInput {
+        serde_json::from_value(json!({
+            "boxId": "box-1",
+            "query": { "read": "recent", "kinds": ["dm"], "limit": 50 },
+        }))
+        .expect("the screen's question reads")
+    }
+
+    fn command() -> PersonalCommandInput {
+        serde_json::from_value(json!({
+            "boxId": "box-1",
+            "command": {
+                "do": "post", "conversation": "cnv-1", "body": "Keep them.",
+                "clientId": "c-1", "readThrough": 7,
+            },
+        }))
+        .expect("the screen's command reads")
+    }
+
+    fn answered(document: &Value) -> Vec<u8> {
+        let answer = HubPersonalAnswer::result(document.clone());
+        [ack(), personal::encode_answer(&answer).expect("encodes")].concat()
+    }
+
+    #[test]
+    fn a_question_follows_the_greeting_and_the_document_comes_back_unread() {
+        let document = json!({ "answer": { "answer": "recent", "with": { "later": [1] } } });
+        let mut stream = Duplex::new(answered(&document), End::Closed);
+        let outcome = query_on_stream(&mut stream, "token", query()).expect("answered");
+        assert_eq!(outcome, PersonalOutcome::Result(document));
+        let sent = personal::encode_query(&query().query).expect("encodes");
+        assert!(stream.written.ends_with(&sent));
+        assert!(stream.written.len() > sent.len(), "the greeting went first");
+    }
+
+    #[test]
+    fn a_question_without_an_answer_is_an_error() {
+        for end in [End::Closed, End::Dropped] {
+            let mut stream = Duplex::new(ack(), end);
+            let error = query_on_stream(&mut stream, "token", query()).expect_err("no answer");
+            assert_eq!(error.code, hub_conversation::NO_ANSWER);
+        }
+    }
+
+    #[test]
+    fn a_command_whose_answer_is_lost_may_have_been_done() {
+        let document = json!({ "reply": { "posted": 8 } });
+        let whole = answered(&document);
+        let mut stream = Duplex::new(whole.clone(), End::Closed);
+        assert_eq!(
+            command_on_stream(&mut stream, "token", command()).expect("answered"),
+            PersonalOutcome::Result(document)
+        );
+        for heard in [ack(), whole[..whole.len() - 3].to_vec()] {
+            for end in [End::Closed, End::Dropped, End::TimedOut] {
+                let mut stream = Duplex::new(heard.clone(), end);
+                assert_eq!(
+                    command_on_stream(&mut stream, "token", command()).expect("sent"),
+                    PersonalOutcome::Failed(PersonalFailure::Unavailable)
+                );
+            }
+        }
+    }
+
+    /// An answer typed on an alert: the commands it sends while the computer
+    /// answers each with the next of `says`, and what became of it.
+    fn typed(says: Vec<Result<PersonalOutcome, CommandError>>) -> (Answered, Vec<Value>) {
+        let (mut says, mut sent) = (says.into_iter(), Vec::new());
+        let answered = tauri::async_runtime::block_on(answer_with(
+            "cnv-1",
+            7,
+            "Keep them.",
+            "c-1",
+            |command| {
+                sent.push(serde_json::to_value(command).expect("encodes"));
+                std::future::ready(says.next().expect("no more is sent"))
+            },
+        ));
+        (answered, sent)
+    }
+
+    #[test]
+    fn an_answer_typed_on_an_alert_posts_once_and_reads_through_the_message() {
+        let kept = || {
+            Ok(PersonalOutcome::Result(
+                json!({ "reply": { "reply": "posted" } }),
+            ))
+        };
+        let lost = || Ok(PersonalOutcome::Failed(PersonalFailure::Unavailable));
+        let newer = || Ok(PersonalOutcome::Failed(PersonalFailure::Unknown));
+        let refused = || {
+            Ok(PersonalOutcome::Result(
+                json!({ "refused": { "refused": "not_found" } }),
+            ))
+        };
+        let unreachable = || {
+            Err(CommandError {
+                code: "hub_unreachable".into(),
+                message: String::new(),
+            })
+        };
+        let post = json!({
+            "do": "post", "conversation": "cnv-1", "body": "Keep them.", "clientId": "c-1",
+            "readThrough": 7,
+        });
+        for (says, answered, sent) in [
+            (vec![kept()], Answered::Kept, vec![&post]),
+            // A lost confirmation: the same answer again, under its name.
+            (vec![lost(), kept()], Answered::Kept, vec![&post, &post]),
+            (vec![newer(), kept()], Answered::Kept, vec![&post, &post]),
+            (
+                vec![lost(), lost()],
+                Answered::Unconfirmed,
+                vec![&post, &post],
+            ),
+            (
+                vec![lost(), unreachable()],
+                Answered::Unconfirmed,
+                vec![&post, &post],
+            ),
+            (vec![refused()], Answered::Refused, vec![&post]),
+            (vec![unreachable()], Answered::Refused, vec![&post]),
+        ] {
+            let (became, commands) = typed(says);
+            assert_eq!(became, answered);
+            assert_eq!(commands.iter().collect::<Vec<_>>(), sent);
+        }
+    }
+
+    #[test]
+    fn an_answer_still_on_its_way_when_time_is_up_may_arrive() {
+        let late = within(Duration::ZERO, std::future::pending());
+        assert_eq!(tauri::async_runtime::block_on(late), Answered::Unconfirmed);
+    }
+
+    /// The computer took nothing: the answer stays in the box.
+    #[test]
+    fn a_command_the_computer_never_took_is_an_error_and_is_not_sent() {
+        let sent = personal::encode_command(&command().command).expect("encodes");
+        for end in [End::Closed, End::Dropped, End::TimedOut] {
+            let mut stream = Duplex::new(Vec::new(), end);
+            assert!(command_on_stream(&mut stream, "token", command()).is_err());
+            assert!(!stream.written.ends_with(&sent));
+        }
+    }
+}

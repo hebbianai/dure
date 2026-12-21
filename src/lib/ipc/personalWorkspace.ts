@@ -1,17 +1,30 @@
-// This computer's personal workspace (#2651) over the app's local link: one
-// native command, `hub_personal` (`src-tauri/src/hub/personal.rs`), passes
-// each of the backend's `team.*` operations on as it is.
+// The person's personal workspace (#2651), asked through one native command,
+// `hub_personal` (`src-tauri/src/hub/personal.rs`). It passes each `team.*`
+// operation on to this computer's backend as it is. For a server's it says
+// what may go there and checks what comes back.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { readTeamError } from "@/lib/team/client/contract";
 import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
+import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 
-type Operation = "status" | "switch" | "query" | "command" | "watch" | "agents";
+type Operation = "status" | "switch" | "query" | "command" | "watch" | "agents" | "open" | "upload" | "file";
 
-const call = (operation: Operation, body: Record<string, unknown>) =>
-	invoke<unknown>("hub_personal", { operation, body });
+/** A backend, by its profile, with who the person is on a server's once
+ * known. Each request names one, this computer's as well: the command refuses
+ * one that doesn't. */
+interface WorkspaceBackend {
+	profile: string;
+	person?: string;
+}
+
+const HERE: WorkspaceBackend = { profile: LOCAL_BACKEND_PROFILE };
+
+export const askWorkspace = (backend: WorkspaceBackend, operation: Operation, body: Record<string, unknown>) =>
+	invoke<unknown>("hub_personal", { backend, operation, body });
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
 	typeof value === "object" && value !== null && !Array.isArray(value)
@@ -34,12 +47,21 @@ export interface PersonalSpaceStatus {
  * founds it the first time, before it answers. */
 const ANSWER_MS = 30_000;
 
-export const personalCalls: PersonalCalls = {
-	query: (query) => call("query", { query }),
-	command: (command) => call("command", { command }),
-	watch: (cursor, limit) => call("watch", { limit, ...(cursor === undefined ? {} : { cursor }) }),
-	agents: ({ agents, principals }) => call("agents", { agents, principals }),
-};
+/** The requests every backend takes. */
+export const workspaceCalls = (backend: WorkspaceBackend) =>
+	({
+		query: (query) => askWorkspace(backend, "query", { query }),
+		command: (command) => askWorkspace(backend, "command", { command }),
+		watch: (cursor, limit) =>
+			askWorkspace(backend, "watch", { limit, ...(cursor === undefined ? {} : { cursor }) }),
+		upload: (step) => askWorkspace(backend, "upload", step),
+		file: (asked) => askWorkspace(backend, "file", asked),
+	}) satisfies PersonalCalls & FileCalls;
+
+export const personalCalls = {
+	...workspaceCalls(HERE),
+	agents: ({ agents, principals }) => askWorkspace(HERE, "agents", { agents, principals }),
+} satisfies PersonalCalls & FileCalls;
 
 /** The status in a `team.status` answer, when it reads as one. */
 export function readPersonalStatus(value: unknown): PersonalSpaceStatus | undefined {
@@ -60,7 +82,7 @@ const NONE: PersonalSpaceStatus = { offered: false, on: false };
  * or did not within `ANSWER_MS`, such as a backend still coming up. */
 export async function personalSpace(): Promise<PersonalSpaceStatus | undefined> {
 	try {
-		const read = await settleWithin(call("status", {}), ANSWER_MS, undefined);
+		const read = await settleWithin(askWorkspace(HERE, "status", {}), ANSWER_MS, undefined);
 		return readPersonalStatus(read);
 	} catch (error) {
 		return readTeamError(error).refused.reason === "hosting.update" ? NONE : undefined;
@@ -71,7 +93,7 @@ export async function personalSpace(): Promise<PersonalSpaceStatus | undefined> 
  * window hears of it. */
 export async function turnPersonal(on: boolean): Promise<TeamOutcome> {
 	try {
-		await call("switch", { on });
+		await askWorkspace(HERE, "switch", { on });
 		return { taken: true };
 	} catch (error) {
 		return { taken: false, notice: readTeamError(error).refused };

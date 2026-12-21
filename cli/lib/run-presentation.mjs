@@ -202,11 +202,10 @@ export function currentRunPresentationPlan(report, inspection) {
   const current = inspection?.receipt;
   const context = inspection?.projectionContext;
   if (context?.workspaceMove !== undefined) {
+    // The parse checks that the move's source, terminal or Chat, is this agent.
     if (!parseAgentRuntimeInspectionEnvelope(inspection, projected.plan.agentId) ||
         current?.selectionRevision < context.workspaceMove.committedSelectionRevision ||
-        context.workspaceMove.sourceAuthority.binding.agentId !== projected.plan.agentId ||
         context.agent.providerId !== projected.request.providerId ||
-        current.providerConversationRef !== context.workspaceMove.sourceAuthority.binding.providerConversationId ||
         !validProjectPath(context.workspace.rootPath)) {
       fail("client_run_runtime_invalid", "The committed project move could not be verified.");
     }
@@ -226,27 +225,23 @@ export function currentRunPresentationPlan(report, inspection) {
       !validProjectPath(context.project?.rootPath)) {
     fail("client_run_runtime_unavailable", "Inspect this Run's current runtime before opening it.");
   }
+  // It opens as the kind, account and permission mode it has now (#2905).
   const selected = current.authority;
   const request = { ...projected.request, executionProfile: current.executionProfile,
     permissionMode: current.permissionMode };
-  if (selected?.interactionProfile !== projected.interactionProfile ||
-      !sameAgentExecutionProfile(current.executionProfile, projected.request.executionProfile) ||
-      current.permissionMode !== projected.request.permissionMode) {
-    fail("client_run_runtime_changed", "The Run's interaction or launch profile has changed; use its current runtime controls.");
-  }
-  if (selected.interactionProfile === "structured_protocol") {
+  if (selected?.interactionProfile === "structured_protocol") {
     const binding = selected.binding;
     if (binding?.agentId !== current.agentId || binding?.providerId !== current.providerId ||
         !SAFE_TOKEN.test(binding?.interactionSessionId ?? "")) {
       fail("client_run_runtime_invalid", "The current conversation binding is invalid.");
     }
-    return { ...projected, request, binding };
+    return { ...projected, interactionProfile: selected.interactionProfile, request, binding };
   }
-  const source = selected.authority;
+  const source = selected?.authority;
   const binding = source?.binding;
   const sessionId = binding?.sessionId;
   const launchIdempotencyKey = current.launchIdempotencyKey ??
-    (sessionId === projected.runtimeGeneration.sessionId ? projected.launchIdempotencyKey : undefined);
+    (sessionId === projected.runtimeGeneration?.sessionId ? projected.launchIdempotencyKey : undefined);
   const runtimeGeneration = {
     sessionId, workspaceId: source?.runtimeWorkspaceId, providerId: current.providerId,
     ...Object.fromEntries(["runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"]
@@ -258,7 +253,7 @@ export function currentRunPresentationPlan(report, inspection) {
       Object.values(runtimeGeneration).some((value) => typeof value !== "string" || !SAFE_TOKEN.test(value))) {
     fail("client_run_runtime_invalid", "The current native runtime binding is invalid.");
   }
-  return { ...projected, request, runtimeGeneration, launchIdempotencyKey,
+  return { ...projected, interactionProfile: "native_cli", request, runtimeGeneration, launchIdempotencyKey,
     providerConversationRef: current.providerConversationRef ?? null };
 }
 
@@ -643,14 +638,21 @@ export function appAdoptsBackgroundRuns(descriptor, profile) {
   return descriptor?.capabilities?.includes(RUN_BACKGROUND_CAPABILITY) === true && profile?.transport?.kind === "local";
 }
 
-/** Register a started local native Run for the existing durable Agent
- * recovery lifecycle, so the app lists it without a pane. The Run has started
- * either way: a registration the app refused is reported, never thrown. */
+/** Register a started local Run, terminal or chat, so the app lists it
+ * without a pane, also when no pane opens for it (#2905). A terminal Run
+ * joins the existing durable Agent recovery lifecycle; a chat Run is
+ * presented in the background, which every app that adopts background Runs
+ * accepts. The Run has started either way: a registration the app refused
+ * is reported, never thrown. */
 export async function registerAgentRunInBackground({report,profile,projectPath,descriptor,fetchImpl}) {
   if (!appAdoptsBackgroundRuns(descriptor, profile)) return undefined;
   try {
     const projected = presentableRunPlan(report);
-    if (projected.interactionProfile !== "native_cli") return undefined;
+    if (projected.interactionProfile === "structured_protocol") {
+      const { agent } = await presentAgentRunRuntime({ report, target: { state: "background", windowLabel: "main" },
+        profile, projectPath, descriptor, fetchImpl });
+      return { state: "registered", agentId: agent.agentId, interactionSessionId: agent.interactionSessionId };
+    }
     const body = managedRunPresentationRequestFromPlan(projected, {target:{state:"background"},profile,projectPath,descriptor});
     const payload = await requestAppControl({descriptor,path:"/agent/run-background",body,fetchImpl});
     if (payload?.agent?.agentId !== body.agentId || payload.agent.sessionId !== body.sessionId) {

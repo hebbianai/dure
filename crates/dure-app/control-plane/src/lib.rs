@@ -4,6 +4,7 @@
 #[cfg(not(unix))]
 compile_error!("dure-control-plane builds only for Unix targets");
 
+pub mod acp_connection_driver;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
 pub mod agent_conversation;
@@ -16,6 +17,7 @@ mod agent_dispatch_stop_apply;
 mod agent_final_response;
 mod agent_manager;
 mod agent_mute;
+mod agent_name;
 mod agent_operation_lock;
 mod agent_read;
 mod agent_runtime_api;
@@ -133,6 +135,7 @@ mod provider_turn_boundary;
 mod provider_turn_settings;
 mod pull_requests;
 mod request_execution;
+mod reread;
 mod run_links;
 mod schedule_runtime;
 mod workflow_graph;
@@ -145,6 +148,7 @@ mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
 mod start_gate;
+mod stdio_connection_driver;
 mod storage_api;
 mod storage_pressure;
 mod storage_warning;
@@ -222,9 +226,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 
-use project_catalog::{
-    load_project_catalog, register_project, valid_project_id, valid_project_path,
-};
+use project_catalog::{register_project, valid_project_id, valid_project_path};
 mod control_plane_build_identity;
 mod provider_extension;
 pub use provider_extension::provider_runtime_integration_status;
@@ -1095,6 +1097,20 @@ impl From<String> for BackendDispatchError {
 impl From<&str> for BackendDispatchError {
     fn from(message: &str) -> Self {
         message.to_string().into()
+    }
+}
+
+/// A login a switch would launch on and can't prepare, refused before
+/// anything changed. The code stays the registry's, which recovery and
+/// clients classify; the message is the check a start names, when there is
+/// one, so the refusal says what to fix (#2733).
+impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for BackendDispatchError {
+    fn from(failure: provider_credential_profile::ProviderCredentialLaunchFailureV1) -> Self {
+        let refused = Self::from(failure.error.code());
+        match failure.public_check() {
+            Some(check) => refused.with_message(check),
+            None => refused,
+        }
     }
 }
 
@@ -2231,18 +2247,34 @@ async fn read_session(state: &ServiceState, body: SessionsReadBody) -> Result<Va
 }
 
 async fn projects_catalog(state: &ServiceState) -> Result<project_catalog::ProjectCatalog, String> {
+    read_projects_catalog(state).await.map_err(String::from)
+}
+
+/// [`projects_catalog`] for a request that has run nothing yet: a catalog
+/// replaced while it was read is read once more from the same path, with
+/// every ownership, size, link and identity check repeated (#2909).
+async fn projects_catalog_before_effects(
+    state: &ServiceState,
+) -> Result<project_catalog::ProjectCatalog, String> {
+    reread::once(|| read_projects_catalog(state)).await
+}
+
+async fn read_projects_catalog(
+    state: &ServiceState,
+) -> Result<project_catalog::ProjectCatalog, reread::ReadFailure> {
     let path = state.projects_catalog_path.clone();
-    tokio::task::spawn_blocking(move || load_project_catalog(&path))
+    tokio::task::spawn_blocking(move || project_catalog::read_project_catalog(&path))
         .await
-        .map_err(|_| "backend_projects_catalog_unavailable".to_string())?
-        .map_err(str::to_string)
+        .unwrap_or(Err(reread::ReadFailure::Refused(
+            "backend_projects_catalog_unavailable",
+        )))
 }
 
 async fn list_projects(state: &ServiceState, body: ProjectsListBody) -> Result<Value, String> {
     if body.schema_version != 1 || !(1..=MAX_PROJECT_QUERY_ITEMS).contains(&body.max_items) {
         return Err("backend_projects_request_invalid".into());
     }
-    let mut projects = projects_catalog(state).await?.projections();
+    let mut projects = projects_catalog_before_effects(state).await?.projections();
     let complete = projects.len() <= body.max_items;
     projects.truncate(body.max_items);
     Ok(json!({
@@ -2256,7 +2288,7 @@ async fn show_project(state: &ServiceState, body: ProjectsShowBody) -> Result<Va
     if body.schema_version != 1 || !valid_project_id(&body.project_id) {
         return Err("backend_projects_request_invalid".into());
     }
-    let project = projects_catalog(state)
+    let project = projects_catalog_before_effects(state)
         .await?
         .project(&body.project_id)
         .ok_or_else(|| "backend_project_not_found".to_string())?;
@@ -2408,8 +2440,17 @@ async fn apply_agent_spawn(
             )
         });
     let execution = if requires_external_context {
-        let project = projects_catalog(state)
-            .await?
+        // Only the plan is recorded, under the locked authorization: no stage
+        // has been prepared, so a catalog replaced while it was read is read
+        // once more. The plan's project, root, repository and source checks
+        // below hold the new read to the same target. A later stage may
+        // already have used the root and keeps its single read.
+        let catalog = if receipt.last_sequence == 1 {
+            projects_catalog_before_effects(state).await?
+        } else {
+            projects_catalog(state).await?
+        };
+        let project = catalog
             .project(receipt.plan.authority.project_id.as_str())
             .ok_or_else(|| "agent_spawn_project_not_found".to_string())?;
         project_catalog::validate_project_root(&project).map_err(str::to_string)?;
@@ -4178,7 +4219,6 @@ async fn dispatch_authorized(
         | client_link::RELAY_REMOVE
         | client_link::INTRODUCE
         | client_link::RECORD_RUN
-        | client_link::RUNS
         | client_link::CLIENT => {
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
@@ -4229,6 +4269,9 @@ async fn dispatch_authorized(
         }
         agent_mute::SET_OPERATION => {
             boxed_operation(|| agent_mute::set(state, &request.body)).await
+        }
+        agent_name::SET_OPERATION => {
+            boxed_operation(|| agent_name::set(state, &request.body)).await
         }
         agent_read::MARKS_OPERATION => {
             boxed_operation(|| agent_read::marks(state, &request.body)).await

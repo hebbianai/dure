@@ -763,6 +763,16 @@ principles apply to both human contributors and coding agents.
 - When changing shared code, inspect its real consumers and verify their behavior
   at the affected contracts, including failure cases and supported platforms.
   Keep improvements focused and preserve existing behavior outside the change.
+- Uncertainty alone is no reason to block a request.
+  Block only a request that would lose or mix up data, allow unauthorized
+  access or execution, cause unwanted charges or repeated irreversible
+  actions, or exhaust resources other work needs. Recheck the facts before
+  refusing and recover automatically when the risk clears. If a reply is
+  missing, check the receipt first and repeat the action only if it had no
+  effect or the same request cannot take effect twice. Record the reason and
+  retry outcome locally and give the person one clear next step if needed.
+  For each new check, name the harm and test a harmless case such as an
+  unchanged file with a new timestamp.
 - Use English for new code comments, test names and everything scripts, gates
   and the CLI print, error and assertion messages included. Existing Korean
   comments can stay until you edit them. Korean text that a test or QA client
@@ -947,16 +957,18 @@ fitness](#architecture-fitness), design token coverage, types, lint, dependency
 graph and unused code, runs frontend tests and builds the web UI; CI splits the
 frontend tests across three shards.
 `test:scripts` parses every script module and runs the script and CLI fixture
-suites with the repository's existing project boundaries; CI runs them in one
-job, and the files whose project requires an invocation of their own in a few
-more: there each file runs by itself, one after the other, in an empty home, and
-the job's summary names the files and tests that failed. `verify:push:hmux-core`
+suites with the repository's existing project boundaries; CI runs the slowest files
+(`SLOW_SCRIPT_TEST_PATHS`) in a job beside the others, and the files whose project
+requires an invocation of their own in a few more jobs: there each file runs by
+itself, one after the other, in an empty home, and the job's summary names the
+files and tests that failed. `verify:push:hmux-core`
 formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
 terminal core, and lints the core-free `hmux-host` build that the desktop app
 and the CLI link. It also lints the Windows Hmux runtime for
 `x86_64-pc-windows-msvc`, without the Ghostty core, whose C shim needs the
 Windows SDK. `app:verify` checks the generated extension contracts and formats,
-tests and lints the `crates/dure-app` workspace and its provider driver.
+lints and tests the `crates/dure-app` workspace and its provider driver; CI runs
+the lints and the tests, in five parts, side by side.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
 desktop crate in `src-tauri`. `verify:push:hmux-core` and `verify:push:desktop`
 build the Ghostty core, so they need a Mac with Apple silicon.
@@ -1003,12 +1015,12 @@ first wait for a maintainer's approval ([step 6](#your-first-pull-request)).
 | --- | --- | --- | --- |
 | None | Documentation checks | Runs | That you previewed the Markdown |
 | `verify:push:frontend`, `verify:push:all-js:checks`, `verify:push:design-coverage`, `verify:push:tooling`, `verify:push:qa-tooling`, `verify:push:script-tests`, `verify:push:mobile-web` | Store steps, Frontend checks, Script checks, Mobile web checks, Dependency advisories | Runs | The commands you ran |
-| `verify:push:app-core` | App core checks | Runs | The commands you ran |
+| `verify:push:app-core` | App core checks | Runs when you change the app core or the CLI; for another change the lints run, and the tests [after the merge](#what-runs-after-the-merge) | The commands you ran |
 | `verify:push:relay` | Relay checks | Runs | The commands you ran |
 | `verify:push:hub-protocol`, `verify:push:hub-client`, `verify:push:team-qa` | Shared protocol | Runs on Linux and Windows; on macOS in the merge queue | The commands you ran |
 | `verify:push:mobile-rust` | Phone Rust checks | Runs on Linux; on macOS in the merge queue | The commands you ran |
-| `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Rust lints on Linux | The lints run; the Hmux checks run in the merge queue | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
-| `verify:push:desktop` | Desktop checks, Windows compile check, Rust lints on Linux | The lints and the Windows compile check run; the desktop checks run in the merge queue | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Rust lints on Linux | The lints run; the Hmux checks run in the merge queue when you change Hmux, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:desktop` | Desktop checks, Windows compile check, Rust lints on Linux | The lints and the Windows compile check run; the desktop checks run in the merge queue when you change the desktop app, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
 | `verify:push:sampler` | Sampler checks, Desktop checks, Rust lints on Linux | The sampler checks and the lints run; the desktop checks, which also test the sampler on macOS, run in the merge queue | The commands you ran |
 | `verify:push:process`, `verify:push:feedback`, `verify:push:tooling:syntax`, `verify:push:qa-tooling:syntax` | None | Don't run | That you ran them, or that you couldn't |
 
@@ -1023,9 +1035,19 @@ the schema they also leave out. They don't build Hmux for iOS, as
 `verify:push:hmux-mobile-compat` does. When `pnpm gate:scope` lists one of these
 suites, run it yourself and say so.
 
+<a id="what-runs-after-the-merge"></a>
+**What runs after the merge.** The tests of app core, Hmux and the desktop app
+take longer than every change should wait. A change waits for those that cover its
+files: a change to `crates/dure-app/` or the `dure` CLI waits for the tests of app
+core, one to `hmux/` for those of Hmux, one to `src-tauri/` for those of the desktop
+app. When it only reaches a part through a dependency or a shared file, such as
+`package.json`, that part's lints run before the merge and its tests on `main` after
+it. When a test fails there, an issue opens, and the author of the change that broke
+it fixes or reverts it before anything else.
+
 A pull request leaves its macOS checks to the merge queue: the Hmux and desktop
-jobs, the desktop job's tests of the process sampler and the macOS parts of the
-shared-protocol and phone Rust jobs run on its queue entry, on
+jobs it waits for, the desktop job's tests of the process sampler and the macOS
+parts of the shared-protocol and phone Rust jobs run on its queue entry, on
 the commit the queue then puts on `main`. Its page then shows the check
 `macOS checks run in the merge queue`. The job `Rust lints on Linux` runs their
 formatting check and lints without a Mac, except for code that only macOS builds

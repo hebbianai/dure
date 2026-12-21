@@ -42,6 +42,7 @@ async fn frame_viewport_maps_human_input_to_the_same_page_across_device_scales()
             let live_pixels=STANDARD.decode(live["base64"].as_str().ok_or("frame_pixels_missing")?).map_err(|_|"frame_pixels_invalid")?;
             let live_size = dimensions(&live_pixels,true);
             let live_ratio = live["viewport"]["pixel_ratio"].as_f64().ok_or("frame_viewport_missing")?;
+            if live["media"] != json!({"unplayable":false,"sound":false}) { return Err("live_media_reading_incorrect".into()); }
             if live_size != (400,600) || live["viewport"]["width"] != frame["viewport"]["width"]
                 || live["viewport"]["height"] != frame["viewport"]["height"] || live_ratio != 1.0 {
                 return Err("live_compositor_geometry_incorrect".into());

@@ -1,5 +1,5 @@
 import { AtSign, Paperclip } from "lucide-react";
-import { broughtFiles } from "@/components/team/broughtFiles";
+import { broughtFiles } from "@/components/files/broughtFiles";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
@@ -144,8 +144,7 @@ export function TeamComposer({
 		changeDraft({
 			sending: false,
 			notice: kept ? undefined : outcome.notice,
-			...(outcome.taken || kept ? { body: "", chosen: [] } : {}),
-			...(outcome.taken ? { files: [] } : {}),
+			...(outcome.taken || kept ? { body: "", chosen: [], files: [] } : {}),
 		});
 	};
 	const pick = (picked: readonly File[]) => {
@@ -153,16 +152,29 @@ export function TeamComposer({
 			setNotice({ reason: "files" });
 			return;
 		}
-		const drafts = picked.map((file) => ({ fileName: file.name, mediaType: file.type, bytes: file.size }));
+		const drafts = picked.map((file) => ({
+			fileName: file.name,
+			mediaType: file.type,
+			bytes: file.size,
+			source: file,
+		}));
 		change(here, ({ files }) => ({ files: [...files, ...drafts] }));
 	};
 	const takeBack = (refused: TeamRefusedChange) => {
 		const words = refused.body ?? "";
 		const mentioned = (refused.mentions ?? []).flatMap((id) => snapshot.directory.get(id) ?? []);
-		change(here, ({ body, chosen }) => ({
+		// Its files were sent already: they go again as they are.
+		const carried = (refused.attachments ?? []).map((sent) => ({
+			fileName: sent.name,
+			mediaType: sent.mediaType,
+			bytes: sent.bytes,
+			sent,
+		}));
+		change(here, ({ body, chosen, files }) => ({
 			// After what the person wrote since, never over it.
 			body: body.trim() ? `${body}\n\n${words}` : words,
 			chosen: [...chosen, ...mentioned.filter((principal) => !chosen.includes(principal))],
+			files: [...files, ...carried],
 			notice: undefined,
 		}));
 		actions.closeRefused(conversation, refused.id);

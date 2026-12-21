@@ -141,7 +141,6 @@ describe("NativeSearchDialog", () => {
 			sessionAgent: {},
 			sessionTitle: {},
 			sessionActivity: {},
-			gitStatuses: {},
 		});
 	});
 

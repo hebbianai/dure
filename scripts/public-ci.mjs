@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Public CI has a documentation-only fast path. Every push, including a
 // maintainer's push to main, every pull request and every merge queue entry is
-// planned from its complete change; any code scope retains all existing public
-// suites, and the Rust workspace jobs (Hmux, app core, the desktop app, the
+// planned from its complete change; any code scope runs all public suites that
+// build no Rust, and the Rust workspace jobs (Hmux, app core, the desktop app, the
 // relay, the shared protocol, the phone and the process sampler) run when a
 // scope their gate verifies changes.
 // A change that selects no job on a hosted macOS runner does not wait for one.
@@ -13,7 +13,13 @@
 // from the newest earlier main commit that a successful run of this workflow
 // already checked, not from their own before..after range, so the range of a
 // replaced run is checked by the run that replaced it. A failed or cancelled
-// run never advances that base, and a failed lookup fails the run.
+// run never advances that base. When GitHub can't be read, nothing counts as checked.
+//
+// A change waits for the long tests that cover its files themselves. Those it only
+// reaches, through a dependency or a shared file, run on main after the merge
+// (LONG_JOBS, after-merge.yml). Such a run starts from the newest commit that an
+// earlier one of its own passed on. A dispatch on main or on a release's tag leaves
+// the long tests to those runs as well, so that a red one holds up no release.
 //
 // A merge queue entry is planned from the commit it was put on top of: main, or
 // the entry ahead of it. It then repeats nothing the entry ahead checks, so the
@@ -29,7 +35,7 @@
 // A pull request leaves the checks that need a hosted macOS runner to its merge
 // queue entry, unless somebody asks for them with a label
 // (lib/pull-request-macos-checks.mjs). Only pull requests do: their runs are
-// evidence for no commit of main, and every other event runs all it selects.
+// evidence for no commit of main, and every other event runs the ones it waits for.
 // Linux formats and lints the same code on the pull request (runLinuxLints), and in
 // every other run, so that a commit is never released past a lint nobody ran.
 //
@@ -39,23 +45,24 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { cacheHashes, readMainCaches } from "./lib/main-caches.mjs";
+import { cacheHashes, externalLockEntries, readMainCaches, removeReplacedCopies } from "./lib/main-caches.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
+import { isReleaseTag } from "./lib/public-release-contract.mjs";
 import { howToAskForMacosChecks, macosRequest } from "./lib/pull-request-macos-checks.mjs";
-import {
-  classifyChangedPaths,
-  gitDiffNameOnlyArgs,
-  parseNullDelimitedGitPaths,
-} from "./lib/push-gate-scope.mjs";
+import { replaceVersion, VERSION_FILES } from "./lib/release-version.mjs";
+import { classifyChangedPaths, gitDiffNameOnlyArgs, parseNullDelimitedGitPaths, suiteOwnsPath } from "./lib/push-gate-scope.mjs";
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
-// Every other event runs all checks.
+// Every other event runs all checks that its ref has.
 const COMPARED_EVENTS = Object.freeze(["push", "pull_request", "merge_group"]);
 const WORKFLOW_FILE = "public-repository.yml";
-// Both events check whitespace from the push base, and a dispatch runs every
-// code check, so a successful run of either on main is evidence for its head
-// commit. The lookup reads the newest successful runs of each event, and of the
+// Calls the workflow above on a push to main for the jobs no change waited for.
+const AFTER_MERGE_WORKFLOW_FILE = "after-merge.yml";
+const AFTER_MERGE = "after-merge";
+// Both events check whitespace from the push base, and a dispatch runs every check
+// a change can wait for but the long tests, which have a run of their own on main,
+// so a successful run of either on main is evidence for its head commit. The lookup reads the newest successful runs of each event, and of the
 // merge queue.
 const CHECKED_MAIN_EVENTS = Object.freeze(["push", "workflow_dispatch"]);
 const CHECKED_RUNS_PER_EVENT = 100;
@@ -67,6 +74,7 @@ const PUSH_BASE_SEARCH_DEPTH = 500;
 export const RUST_JOB_SCOPES = Object.freeze({
   runHmuxChecks: Object.freeze(["hmux-core", "hmux-mobile-compat", "terminal-state-protocol"]),
   runAppChecks: Object.freeze(["app-core"]),
+  runAppTests: Object.freeze(["app-core"]),
   // src-tauri, and every crate it links or tests against. The job also runs
   // the process sampler's tests on macOS when the plan selects them, so every
   // sampler change selects it too.
@@ -103,6 +111,14 @@ export const HOSTED_MACOS_JOBS = Object.freeze([
 export const PARTLY_MACOS_JOBS = Object.freeze(["runSharedProtocolChecks", "runMobileRustChecks"]);
 // The ones whose code the linux-lints job checks on Linux.
 export const LINUX_LINTED_JOBS = Object.freeze(["runHmuxChecks", "runDesktopChecks"]);
+// The jobs whose tests take longer than a change should wait (#2866), with the suite
+// each runs. A change waits for one only when the suite covers a file of it itself
+// (suiteOwnsPath); any other change that selects the job runs it after the merge.
+export const LONG_JOBS = Object.freeze({
+  runAppTests: "app-core",
+  runDesktopChecks: "desktop",
+  runHmuxChecks: "hmux-core",
+});
 const PLAN_KEYS = Object.freeze([
   "runCodeChecks",
   ...Object.keys(RUST_JOB_SCOPES),
@@ -118,11 +134,13 @@ const planOutputName = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toL
 // otherwise.
 const CODE_RESULTS = Object.freeze({
   STORE_STEPS_RESULT: "RUN_CODE_CHECKS",
+  FRONTEND_TYPES_RESULT: "RUN_CODE_CHECKS",
   FRONTEND_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_VITEST_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_GROUPED_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
-  // Holds the hosted macOS jobs of a pull request; on other events it does nothing.
+  // Holds the hosted macOS jobs of a pull request, and those of a merge queue entry
+  // while the release asks for a Mac first; on other events it does nothing.
   MACOS_TURN_RESULT: "RUN_MACOS_TURN",
   // Only says on the pull request's page where those jobs run.
   MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
@@ -133,7 +151,8 @@ const CODE_RESULTS = Object.freeze({
   SAMPLER_RESULT: "RUN_SAMPLER_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
-  APP_RESULT: "RUN_APP_CHECKS",
+  APP_LINTS_RESULT: "RUN_APP_CHECKS",
+  APP_RESULT: "RUN_APP_TESTS",
   DESKTOP_RESULT: "RUN_DESKTOP_CHECKS",
   RELAY_RESULT: "RUN_RELAY_CHECKS",
 });
@@ -230,23 +249,62 @@ export function lastCheckedMainRun({
   return history.find((commit, index) => index > 0 && checkedCommits.has(commit)) ?? null;
 }
 
-function listSuccessfulRuns(environment, event, branch) {
-  return JSON.parse(
-    execFileSync(
-      "gh",
-      [
-        "api",
-        `repos/${environment.GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_FILE}/runs` +
-          `?event=${event}&status=success&per_page=${CHECKED_RUNS_PER_EVENT}${branch ? `&branch=${branch}` : ""}`,
-      ],
-      {
-        env: environment,
-        encoding: "utf8",
-        maxBuffer: 32 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    ),
+/**
+ * Whether main's checks reached head (#2866): a successful push or dispatch run
+ * on it, or, above main's newest such run below it, the merge queue's check of
+ * every commit on top of its parent. A Beta starts on this; main's other runs
+ * decide Stable.
+ */
+export function mainChecksReach({ head: given, checkedCommits, queueEntries, cwd, environment }) {
+  const head = String(given ?? "").toLowerCase();
+  if (checkedCommits.has(head)) return { reached: true, base: head, checked: true };
+  const { base, checked } = findPushBase({ head, checkedCommits, queueEntries, cwd, environment });
+  return { reached: checked && base === head, base, checked };
+}
+
+/**
+ * Main's checked commits and the queue's checked entries, as findPushBase takes
+ * them. After the merge only after-merge.yml's own runs count: the merge queue
+ * checked no more than a change waits for, so its runs don't move that base.
+ */
+export function readCheckedMain({ repository, afterMerge = false }) {
+  const workflowFile = afterMerge ? AFTER_MERGE_WORKFLOW_FILE : WORKFLOW_FILE;
+  const runsOf = (event, branch) => listSuccessfulRuns({ repository, workflowFile, event, branch });
+  return {
+    checkedCommits: new Set(CHECKED_MAIN_EVENTS.flatMap((event) => [...checkedMainCommits(runsOf(event, "main"))])),
+    queueEntries: afterMerge ? new Map() : checkedQueueEntries(runsOf("merge_group")),
+  };
+}
+
+const listSuccessfulRuns = ({ repository, workflowFile, event, branch }) =>
+  gitHubApi(
+    `repos/${repository}/actions/workflows/${workflowFile}/runs` +
+      `?event=${event}&status=success&per_page=${CHECKED_RUNS_PER_EVENT}${branch ? `&branch=${branch}` : ""}`,
   );
+
+/**
+ * What `look()` reads of the checks so far. When GitHub can't be read it looks
+ * once more, and then counts nothing as checked: the run goes on and runs every
+ * check, so the next base still has nothing unchecked below it.
+ */
+function checkedSoFar(look) {
+  for (const again of [true, false]) {
+    try {
+      return look();
+    } catch (error) {
+      const then = again ? "looking once more" : "this run counts nothing as checked";
+      console.log(`::warning::Could not read which commits were checked, so ${then}: ${error.message.split("\n")[0]}`);
+    }
+  }
+  return { checkedCommits: new Set(), queueEntries: new Map() };
+}
+
+// A file's text without Dure's own version, which every release writes into the
+// manifests and lockfiles of the parts above.
+function withoutOwnVersion(path, text) {
+  if (path.endsWith("/Cargo.lock")) return externalLockEntries(text);
+  const file = VERSION_FILES.find((file) => file.path === path);
+  return file ? replaceVersion(file, text, "0.0.0") : text;
 }
 
 export function planPublicCi({
@@ -257,11 +315,21 @@ export function planPublicCi({
   macosRequested = null,
   // The jobs whose cache main's copy no longer fits (lib/main-caches.mjs).
   staleMainCacheJobs = [],
+  // Whether this run checks on main what no change waited for (after-merge.yml).
+  afterMerge = false,
+  // The ref the run is on, as GITHUB_REF names it.
+  ref = "",
   cwd = process.cwd(),
   environment = process.env,
 }) {
+  const runsAfterMerge = (key) => Object.hasOwn(LONG_JOBS, key) || key === "runSamplerChecks" || key === "runMacosTurn";
+  // The long tests of main's commits, and of the release tags made from them, run there.
+  const tag = /^refs\/tags\/(.+)$/.exec(ref)?.[1];
+  const longTestsElsewhere = ref === "refs/heads/main" || (tag !== undefined && isReleaseTag(tag));
   const full = (reason) => ({
-    ...Object.fromEntries(PLAN_KEYS.map((key) => [key, true])),
+    ...Object.fromEntries(
+      PLAN_KEYS.map((key) => [key, afterMerge ? runsAfterMerge(key) : !(longTestsElsewhere && Object.hasOwn(LONG_JOBS, key))]),
+    ),
     macosInQueue: false,
     comparisonBase: null,
     reason,
@@ -292,25 +360,45 @@ export function planPublicCi({
     const rustJobs = Object.fromEntries(
       Object.entries(RUST_JOB_SCOPES).map(([job, consumed]) => [job, consumed.some((scope) => scopes.includes(scope))]),
     );
+    rustJobs.runLinuxLints = LINUX_LINTED_JOBS.some((job) => rustJobs[job]);
     // Some caches are saved only by main's runs of a job: a push for which
-    // main's copy of one no longer fits runs that job once more (#1598).
+    // main's copy of one no longer fits runs that job once more (#1598), before
+    // or after the merge, where the job belongs.
     const refill = eventName === "push"
-      ? staleMainCacheJobs.filter((job) => Object.hasOwn(rustJobs, job) && !rustJobs[job])
+      ? staleMainCacheJobs.filter((job) => rustJobs[job] === false && runsAfterMerge(job) === afterMerge)
       : [];
     for (const job of refill) rustJobs[job] = true;
-    const needsMacos = HOSTED_MACOS_JOBS.some((job) => rustJobs[job]);
     const macosHere = macosRequested;
+    if (afterMerge) {
+      // The desktop job tests the sampler on macOS when the plan selects it.
+      for (const job of Object.keys(rustJobs)) if (!runsAfterMerge(job)) rustJobs[job] = false;
+    } else {
+      const at = (commit, path) => withoutOwnVersion(path, git(["show", `${commit}:${path}`]).toString());
+      const onlyItsVersion = (path) => {
+        if (!path.endsWith("/Cargo.lock") && !VERSION_FILES.some((file) => file.path === path)) return false;
+        try {
+          return at(base, path) === at(head, path);
+        } catch {
+          // Added, removed, or not in the form a release writes.
+          return false;
+        }
+      };
+      const code = paths.filter((path) => !onlyItsVersion(path));
+      for (const [job, suite] of Object.entries(LONG_JOBS)) {
+        const asked = macosHere && HOSTED_MACOS_JOBS.includes(job);
+        if (!asked && !code.some((path) => suiteOwnsPath(suite, path))) rustJobs[job] = false;
+      }
+    }
+    const needsMacos = HOSTED_MACOS_JOBS.some((job) => rustJobs[job]);
     const macosInQueue = eventName === "pull_request" && needsMacos && !macosHere;
-    const runLinuxLints = LINUX_LINTED_JOBS.some((job) => rustJobs[job]);
     if (macosInQueue) {
       for (const job of HOSTED_MACOS_JOBS) if (!PARTLY_MACOS_JOBS.includes(job)) rustJobs[job] = false;
     }
     return {
-      runCodeChecks: scopes.length > 0,
+      runCodeChecks: !afterMerge && scopes.length > 0,
       ...rustJobs,
       runMacosTurn: needsMacos && !macosInQueue,
       macosInQueue,
-      runLinuxLints,
       ...(eventName === "pull_request" && needsMacos && macosHere ? { macosHere } : {}),
       comparisonBase: base.toLowerCase(),
       reason: refill.length > 0 && (checkedByQueue || scopes.length === 0)
@@ -356,6 +444,8 @@ function main() {
       base: process.env.CI_BASE_SHA,
       head: process.env.CI_HEAD_SHA,
       macosRequested: process.env.CI_MACOS_REQUEST || null,
+      afterMerge: process.env.CI_TIER === AFTER_MERGE,
+      ref: process.env.GITHUB_REF,
       staleMainCacheJobs: (process.env.CI_STALE_MAIN_CACHES ?? "").split(",").filter(Boolean),
     });
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
@@ -380,17 +470,13 @@ function main() {
     appendFileSync(GITHUB_STEP_SUMMARY, message);
     console.log(message.trim());
   } else if (command === "push-base") {
-    // Any lookup error fails closed: the run fails and the base stays put.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     const head = process.env.CI_HEAD_SHA;
-    const checkedCommits = new Set(
-      CHECKED_MAIN_EVENTS.flatMap((event) => [...checkedMainCommits(listSuccessfulRuns(process.env, event, "main"))]),
+    const afterMerge = process.env.CI_TIER === AFTER_MERGE;
+    const { checkedCommits, queueEntries } = checkedSoFar(() =>
+      readCheckedMain({ repository: process.env.GITHUB_REPOSITORY, afterMerge }),
     );
-    const { base, checked } = findPushBase({
-      head,
-      checkedCommits,
-      queueEntries: checkedQueueEntries(listSuccessfulRuns(process.env, "merge_group")),
-    });
+    const { base, checked } = findPushBase({ head, checkedCommits, queueEntries });
     const lastRun = lastCheckedMainRun({ head, checkedCommits });
     appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\nlast-run=${lastRun ?? ""}\n`);
     console.log(JSON.stringify({ head, base, checked, lastRun }));
@@ -414,6 +500,20 @@ function main() {
       console.log(`Could not tell whether main's caches are current: ${error.message}`);
     }
     appendFileSync(process.env.GITHUB_OUTPUT, `stale=${[...new Set(stale)].join(",")}\n`);
+  } else if (command === "trim-caches") {
+    const { GITHUB_REPOSITORY: repository, GITHUB_STEP_SUMMARY } = process.env;
+    if (!repository) throw new Error("GITHUB_REPOSITORY is required");
+    const remove = (id) =>
+      execFileSync("gh", ["api", "--method", "DELETE", `repos/${repository}/actions/caches/${id}`], { stdio: ["ignore", "ignore", "pipe"] });
+    // A copy that stays only takes room, and the next queue entry tries again.
+    try {
+      const { summary, failures } = removeReplacedCopies({ api: gitHubApi, remove, repository });
+      console.log(summary);
+      if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, summary);
+      if (failures > 0) console.log(`::warning::${failures} replaced copies of main's caches could not be removed.`);
+    } catch (error) {
+      console.log(`::warning::Could not look for replaced copies of main's caches: ${error.message}`);
+    }
   } else if (command === "cache-keys") {
     // The hashes that the keys of the caches only main keeps end in.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
@@ -424,7 +524,7 @@ function main() {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|macos-in-queue|plan|push-base|main-caches|cache-keys|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|macos-in-queue|plan|push-base|main-caches|trim-caches|cache-keys|check>");
   }
 }
 

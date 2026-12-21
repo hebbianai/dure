@@ -1,5 +1,6 @@
 import { type AgentChatSubmission, normalizeAgentChatSubmissions } from "@/lib/agents/chat/agentChatSubmission";
 import { normalizeAgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
+import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 // 영속 슬라이스와 그 정규화 — store에서 추출(god-file 다이어트).
 //
@@ -28,6 +29,7 @@ import {
   type TerminalPrefs,
 } from "@/lib/terminal/terminalPrefs";
 import { DEFAULT_UI_PREFS, type UiPrefs } from "@/lib/settings/uiPrefs";
+import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { normalizeSpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { parseThemeDefinition, type ThemeDefinition } from "@/lib/theme/themeDefinition";
 import { normalizePersistedThemeScheme } from "@/lib/theme/themeIdCompatibility";
@@ -248,12 +250,17 @@ function normalizeCanonicalPersistedState(
       })
     : [];
   const uiPrefs = { ...recordValue(raw.uiPrefs) };
+  const savedBeforeRailMarks = owns(raw, "uiPrefs") && !owns(uiPrefs, "railViews");
+  uiPrefs.railViews = normalizeRailViewMarks(uiPrefs.railViews, savedBeforeRailMarks);
   delete uiPrefs.surfaceOpacity;
   if (!isDureBackendProfileIdV1(uiPrefs.slackTeamProfileId)) delete uiPrefs.slackTeamProfileId;
   const agentUpdateNotNow = normalizeAgentUpdateNotNow(uiPrefs.agentUpdateNotNow);
   if (agentUpdateNotNow) uiPrefs.agentUpdateNotNow = agentUpdateNotNow;
   else delete uiPrefs.agentUpdateNotNow;
   if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
+  const agentUpdateAsks = normalizeAgentUpdateAsks(uiPrefs.agentUpdateAsks);
+  if (agentUpdateAsks) uiPrefs.agentUpdateAsks = agentUpdateAsks;
+  else delete uiPrefs.agentUpdateAsks;
   uiPrefs.terminalLineHeight = normalizeTerminalLineHeight(uiPrefs.terminalLineHeight);
   uiPrefs.spacesViewOptions = normalizeSpacesViewOptions(
     uiPrefs.spacesViewOptions,
@@ -264,6 +271,15 @@ function normalizeCanonicalPersistedState(
     uiPrefs.sessionsViewOptions,
   );
   delete uiPrefs.spacesGroupBy;
+  // Until 0.4.0: each ring had a preference of its own before this list (#2859).
+  if (!Array.isArray(uiPrefs.hiddenUsageProviders)) {
+    uiPrefs.hiddenUsageProviders = [
+      ...(uiPrefs.showClaudeUsage === false ? ["claude"] : []),
+      ...(uiPrefs.showCodexUsage === false ? ["codex"] : []),
+    ];
+  }
+  delete uiPrefs.showClaudeUsage;
+  delete uiPrefs.showCodexUsage;
   const themeScheme = normalizePersistedThemeScheme(uiPrefs.themeScheme);
   if (themeScheme) uiPrefs.themeScheme = themeScheme;
   else delete uiPrefs.themeScheme;

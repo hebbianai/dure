@@ -9,6 +9,7 @@ import { installQaErrorCapture } from "@/lib/qa/installQaErrorCapture";
 import { qaRuntimeErrorLedger } from "@/lib/qa/qaRuntimeErrorLedger";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { qaLog } from "@/lib/qa/qaLog";
+import { isTerminalInput } from "@/lib/terminal/interaction/terminalInputMarker";
 
 export { qaLog } from "@/lib/qa/qaLog";
 
@@ -66,8 +67,7 @@ export function installQa() {
     import("@/lib/files/fileViewerPane"),
     import("@/lib/workspace/dock/standaloneShellTerminal"),
     import("@/lib/workspace/dock/terminalOpen"),
-    import("@/lib/scm/status/diffBadgesStore"),
-  ]).then(([store, dock, dockRegistry, fileViewerPane, standaloneShellTerminal, terminalOpen, diffBadges]) => {
+  ]).then(([store, dock, dockRegistry, fileViewerPane, standaloneShellTerminal, terminalOpen]) => {
     // 리브랜딩 전 QA 하네스의 임시 호환 alias. 새 자동화는 Dure 이름만 쓴다.
     // dock.ts no longer re-exports its former barrel names; recompose the
     // harness namespace from the defining modules so __DURE_DOCK__ keeps the
@@ -77,7 +77,6 @@ export function installQa() {
       window,
       store.useStore,
       { ...dock, ...dockRegistry, ...fileViewerPane, ...standaloneShellTerminal, ...terminalOpen },
-      diffBadges.useDiffBadges,
     );
   });
 
@@ -629,7 +628,7 @@ function runImeLiveOverlay() {
     const el = t as HTMLElement | null;
     if (!el) return "?";
     if (el === ta) return "PLAIN";
-    if (el.matches(".structured-terminal-host textarea")) return "TERMINAL";
+    if (isTerminalInput(el)) return "TERMINAL";
     return `${el.tagName}.${el.className?.toString().slice(0, 20)}`;
   };
 

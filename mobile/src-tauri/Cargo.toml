@@ -24,6 +24,9 @@ base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
+# The time an answer typed on an alert may take (`hub_personal.rs`), on the
+# runtime Tauri brings: no new crate is built.
+tokio = { version = "1", features = ["time"] }
 # The system file picker, for one purpose: reading an SSH private key the
 # person already has. A file this app never wrote is a file it must not go
 # looking for, so the picker is the OS's own — it hands back one path the
@@ -123,9 +126,7 @@ zeroize = "1"
 # `cfg(mobile)` is a Tauri cfg that Cargo cannot use in a target table, hence
 # the explicit OS list; the two are the same set.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-tauri-plugin-barcode-scanner = "2"
-# Face ID / fingerprint before an approval. Same shape as the scanner: the
-# crate is `#![cfg(mobile)]`, so on macOS there is no `init()` to register.
+# Face ID / fingerprint before an approval.
 tauri-plugin-biometric = "2"
 
 # The phone's credentials on Android: sealed files under a Keystore key,
@@ -148,6 +149,10 @@ libc = "0.2"
 # extension shares (`shared_config.rs`). NSURL and NSValue (NSNumber): the push
 # key folder is excluded from backup (`push_key.rs`).
 [target.'cfg(target_os = "ios")'.dependencies]
+# The pairing scanner, which reads codes with AVFoundation. iPhone only: on
+# Android the plugin reads them through Google's ML Kit, which reports to
+# Google, so Android has its own scanner (`QrScannerPlugin.kt`, #2869).
+tauri-plugin-barcode-scanner = "2"
 # Keychain items for the phone's credentials (credential_store.rs).
 core-foundation = "0.10"
 core-foundation-sys = "0.8"

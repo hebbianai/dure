@@ -7,7 +7,6 @@ export const spaces: Record<string, string> = {
 	"spaces.projectInfo.folder": "文件夹",
 	"spaces.projectInfo.sshHost": "SSH 主机",
 	"spaces.pane.details": "详情",
-	"spaces.pane.gitStatus": "Git 状态",
 	"spaces.pane.nothingToShow": "无可显示内容",
 	"spaces.locations.removeConfirm": "要从列表中移除项目“{name}”吗？",
 	"spaces.locations.openFolderFailed": "无法打开 '{path}'：{e}",

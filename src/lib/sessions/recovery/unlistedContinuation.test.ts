@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
+import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { listContinuingAgent } from "./unlistedContinuation";
 
 const ended = managedAgentFixture({
@@ -43,21 +44,58 @@ const runtime = {
 		project: { projectId: "project-1", rootPath: "/repo" },
 	},
 } as unknown as DureAgentRuntimeProjectionInspectResultV1;
-const run = {
+const run = { operationId: "spawn-moved" };
+/** The Run's receipt: it started the Agent in the ended one's folder. */
+const launch = {
+	interactionProfile: "native_cli",
 	operationId: "spawn-moved",
-	name: "claude-1",
+	workspaceId: "workspace-1",
+	providerId: "claude",
+	agentId: "agent-moved",
+	agentName: "claude-1",
+	projectId: "project-1",
+	preparedSessionId: "session-moved",
 	sessionId: "session-moved",
+	launchIdempotencyKey: "spawn-runtime:spawn-moved",
+	generation,
+	worktree: { kind: "existing_checkout", branch: "agent/lead", rootPath: "/repo/.worktrees/lead" },
 };
 
 const project = { id: "app-project", name: "repo", path: "/repo", kind: "local", isRepo: true } as Project;
-const deps = (patch: Partial<Parameters<typeof listContinuingAgent>[3]> = {}) => ({
-	readSessionAgentId: vi.fn().mockResolvedValue("agent-moved"),
-	readAgentRun: vi.fn().mockResolvedValue(run),
-	inspect: vi.fn().mockResolvedValue(runtime),
-	readProjects: () => [project],
-	present: vi.fn().mockResolvedValue(undefined),
-	...patch,
-});
+type ListerDependencies = NonNullable<Parameters<typeof listUnlistedAgent>[2]>;
+interface Fixture {
+	readSessionAgentId: (sessionId: string, workspaceId: string) => Promise<string | undefined>;
+	readAgentRun: ListerDependencies["readAgentRun"];
+	readRunLaunch: (...args: unknown[]) => Promise<unknown>;
+	inspect: (...args: unknown[]) => Promise<unknown>;
+	readProjects: () => readonly Project[];
+	present: ReturnType<typeof vi.fn>;
+}
+/** The continuation's own lookups and the shared lister's backend reads,
+ * with the lister itself real. */
+const deps = (patch: Partial<Fixture> = {}) => {
+	const using = {
+		readSessionAgentId: vi.fn().mockResolvedValue("agent-moved"),
+		readAgentRun: vi.fn().mockResolvedValue(run),
+		readRunLaunch: vi.fn().mockResolvedValue(launch),
+		inspect: vi.fn().mockResolvedValue(runtime),
+		readProjects: () => [project],
+		present: vi.fn().mockResolvedValue(undefined),
+		...patch,
+	};
+	return {
+		...using,
+		list: (agentId: string, scope: Parameters<typeof listUnlistedAgent>[1]) =>
+			listUnlistedAgent(agentId, scope, {
+				inspect: using.inspect,
+				readAgentRun: using.readAgentRun,
+				readRunLaunch: using.readRunLaunch,
+				readProjects: using.readProjects,
+				presentTerminal: using.present,
+				presentChat: vi.fn(),
+			} as Partial<ListerDependencies>),
+	};
+};
 
 describe("listContinuingAgent", () => {
 	it("registers a Run an older CLI started, in the ended Agent's folder and on its conversation", async () => {
@@ -105,7 +143,8 @@ describe("listContinuingAgent", () => {
 	});
 
 	it("gives an Agent in another folder no branch of the ended one's", async () => {
-		const using = deps();
+		// Without a Run, nothing else records a branch for its folder.
+		const using = deps({ readAgentRun: vi.fn().mockResolvedValue(undefined) });
 		await listContinuingAgent(
 			{ ...ended, worktreePath: "/repo/.worktrees/other" },
 			"conversation-1",
@@ -115,6 +154,27 @@ describe("listContinuingAgent", () => {
 		expect(using.present).toHaveBeenCalledWith(
 			expect.objectContaining({
 				worktree: expect.objectContaining({ branch: "" }),
+			}),
+			project,
+		);
+	});
+
+	it("gives an Agent its Run started the branch of the Run's receipt", async () => {
+		const using = deps({
+			readRunLaunch: vi.fn().mockResolvedValue({
+				...launch,
+				worktree: { ...launch.worktree, branch: "agent/moved" },
+			}),
+		});
+		await listContinuingAgent(
+			{ ...ended, worktreePath: "/repo/.worktrees/other" },
+			"conversation-1",
+			writer,
+			using as never,
+		);
+		expect(using.present).toHaveBeenCalledWith(
+			expect.objectContaining({
+				worktree: expect.objectContaining({ branch: "agent/moved" }),
 			}),
 			project,
 		);
@@ -137,12 +197,13 @@ describe("listContinuingAgent", () => {
 		);
 	});
 
-	it.each<[string, Parameters<typeof deps>[0]]>([
+	it.each<[string, Partial<Fixture>]>([
 		["nobody knows whose session it is", { readSessionAgentId: vi.fn().mockResolvedValue(undefined) }],
 		["the app has no project for it, which only a person adds", { readProjects: () => [{ ...project, path: "/elsewhere" }] }],
 		["the backend records another conversation", { inspect: vi.fn().mockResolvedValue({ ...runtime, providerConversationRef: "conversation-9" }) }],
 		["the backend records another session", { inspect: vi.fn().mockResolvedValue({ ...runtime, sessionId: "session-9" }) }],
 		["its runtime is changing", { inspect: vi.fn().mockResolvedValue({ ...runtime, state: "transitioning" }) }],
+		["the backend runs it as a Chat", { inspect: vi.fn().mockResolvedValue({ ...runtime, interactionProfile: "structured_protocol" }) }],
 	])("lists nothing when %s", async (_why, patch) => {
 		const using = deps(patch);
 		expect(

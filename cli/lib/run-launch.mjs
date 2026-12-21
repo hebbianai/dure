@@ -1,6 +1,8 @@
 // How far a Run's launch got. A Run record lists only the launch state; its
 // spawn receipt holds the stage and the error.
 import { collectAgentSpawnQuery, plannedStages } from "./agent-spawn-query.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
+import { unfinishedLaunch } from "./run-children.mjs";
 import { runReceiptSummary } from "./run-presentation.mjs";
 
 /** As long as the runtime read beside it: over SSH each request dials anew. */
@@ -33,6 +35,28 @@ export async function collectRunLaunch({ run, backend, requestBackend }) {
   const { error } = runReceiptSummary(report);
   return { launch: { state: receipt.state, stage: plannedStages(receipt.plan)[receipt.completed.length] ?? null,
     error: error && { code: error.code, detail: error.detail } } };
+}
+
+/**
+ * Why a switch or resume finds no runtime recorded for the Agent of `run` (its
+ * Run record) on backend `backendId`, also when it read again
+ * (runtimeToActOn), with the one step that helps, by how far its launch got
+ * (unfinishedLaunch): a launch still under way records one by itself; one
+ * that stopped says why in dure runs show; after one that succeeded, the Agent
+ * may run on another backend. It is never a reason to stop, start or switch
+ * anything.
+ */
+export function noRuntimeReason({ run, backendId }) {
+  const none = `Backend ${backendId} has no runtime recorded for ${run.agentId}, also when read again, ` +
+    "so nothing was stopped, started or switched.";
+  const show = dureCommandLine(["runs", "show", run.agentId, "--backend", backendId]);
+  const launch = unfinishedLaunch(run);
+  if (launch?.state === "launching") {
+    return `${none} Its launch has not recorded one yet and goes on by itself; try again once ${show} names its runtime.`;
+  }
+  return launch
+    ? `${none} Its launch stopped (${run.launchState}) before it recorded one; ${show} names the stage and the error.`
+    : `${none} Its launch succeeded, so it may run on another backend: select that one with --backend.`;
 }
 
 /** The lines `dure runs show` prints for collectRunLaunch's facts, if any. */
