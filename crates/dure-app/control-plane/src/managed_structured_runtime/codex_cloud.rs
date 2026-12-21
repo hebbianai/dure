@@ -139,9 +139,9 @@ impl CodexCloud {
             .and_then(|profile| {
                 native_provider_state_environment(&binding.provider_id, profile.as_ref())
             })
-            .map_err(|_| {
+            .map_err(|error| {
                 CommandError::new(
-                    "cloud_login_changed",
+                    error.code(),
                     "This agent needs its original Codex login. Sign back in to continue.",
                 )
             })?;

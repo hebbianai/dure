@@ -288,7 +288,7 @@ async fn a_changed_login_never_falls_back_to_the_default() {
             .await
             .unwrap_err()
             .code,
-        "cloud_login_changed"
+        crate::provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.code()
     );
     assert!(!temp.path().join("args").exists());
 }
