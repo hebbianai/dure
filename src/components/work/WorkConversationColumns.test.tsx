@@ -74,7 +74,8 @@ function standing(): string[] {
 function marked(): number | null {
 	const mark = document.querySelector<HTMLElement>('[data-slot="work-open-beside"]');
 	if (!mark) return null;
-	expect(mark.textContent).toBe(t("work.conversations.openBeside"));
+	// A row that opens has a place that says so; an open one that moves, a line.
+	expect(mark.textContent).toBe(standing().includes(store().dragged ?? "") ? "" : t("work.conversations.openBeside"));
 	const order = Number(mark.style.order);
 	return standing().filter((_, at) => at * 2 < order).length;
 }

@@ -27,6 +27,7 @@ export function WorkConversationColumns() {
 	const select = useWorkConversationStore((state) => state.select);
 	const close = useWorkConversationStore((state) => state.close);
 	const fits = useWorkConversationStore((state) => state.fits);
+	const dragged = useWorkConversationStore((state) => state.dragged);
 	// What shows stays until the person picks another: read, it drops in the
 	// list and takes nothing else with it. A conversation an alert asked for
 	// becomes the one chosen once it shows, or once the list was read
@@ -131,18 +132,27 @@ export function WorkConversationColumns() {
 					)}
 				</WorkConversationSource>
 			))}
-			{drop.place !== null && (
+			{drop.place !== null &&
 				// Under the drag, never in its way: what hovers stays over the area.
-				<div
-					data-slot="work-open-beside"
-					style={{ order: drop.place * 2 - 1 }}
-					className="pointer-events-none flex min-w-[22.5rem] flex-1 items-center justify-center bg-glass-tint-hover inset-ring-1 inset-ring-ring/30"
-				>
-					<span className="rounded-md bg-glass-pane px-2.5 py-1 text-xs font-medium text-foreground shadow-sm">
-						{t("work.conversations.openBeside")}
-					</span>
-				</div>
-			)}
+				(dragged !== null && shown.includes(dragged) ? (
+					// One that is open only changes its place, which takes no room:
+					// a line where it goes, so the others stay where they are.
+					<div
+						data-slot="work-open-beside"
+						style={{ order: drop.place * 2 - 1 }}
+						className="pointer-events-none w-0.5 shrink-0 bg-ring"
+					/>
+				) : (
+					<div
+						data-slot="work-open-beside"
+						style={{ order: drop.place * 2 - 1 }}
+						className="pointer-events-none flex min-w-[22.5rem] flex-1 items-center justify-center bg-glass-tint-hover inset-ring-1 inset-ring-ring/30"
+					>
+						<span className="rounded-md bg-glass-pane px-2.5 py-1 text-xs font-medium text-foreground shadow-sm">
+							{t("work.conversations.openBeside")}
+						</span>
+					</div>
+				))}
 		</div>
 	);
 }
