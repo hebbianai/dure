@@ -2,7 +2,7 @@
 
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { noChoices } from "@/lib/work/workSections";
+import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -12,7 +12,12 @@ import { agentFixture } from "@/test/agentFixtures";
 
 const listed = vi.hoisted(() => ({ rows: [] as WorkRow[] }));
 vi.mock("@/components/work/useWorkConversations", () => ({
-	useWorkConversations: () => ({ choices: noChoices, hidden: [], names: [], headings: new Map(), rows: listed.rows, shown: listed.rows.length, every: listed.rows, selected: undefined }),
+	useWorkConversations: () => ({
+		choices: noChoices,
+		...organizeWorkRows({ rows: listed.rows, every: listed.rows }, noChoices),
+		every: listed.rows,
+		selected: undefined,
+	}),
 	useRowName: (row: WorkRow | undefined) => row?.key ?? "",
 }));
 

@@ -1,0 +1,108 @@
+// Store target resolution and projection validation for backend runtime
+// transitions, matching both backend profile and agent ID so two hosts sharing
+// an agent ID never read or mutate each other's record.
+import {
+	AmbiguousAgentRuntimeTargetError,
+	resolveBackendAgentTarget,
+} from "@/lib/agents/agentBackendProfile";
+import {
+	agentRuntimeTransitionRoute,
+	assertAgentRuntimeProjectionContext,
+	resolveAgentRuntimeProjectionProject,
+} from "@/lib/agents/agentRuntimeProfileSwitch";
+import type { DureAgentRuntimeProjectionContextV1 } from "@/lib/ipc/dureAgentRuntime";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { useStore } from "@/store";
+
+export function resolveTargetAgent(agentId: string, backendProfileId?: string) {
+	const state = useStore.getState();
+	const resolved = resolveBackendAgentTarget(
+		state.agents,
+		state.projects,
+		agentId,
+		backendProfileId,
+	);
+	if (resolved.kind === "missing") {
+		throw new Error("client_agent_runtime_transition_missing");
+	}
+	if (resolved.kind === "ambiguous") {
+		throw new AmbiguousAgentRuntimeTargetError();
+	}
+	return resolved.agent;
+}
+
+export function getAgentRuntimeRouteKey(
+	agentId: string,
+	backendProfileId?: string,
+) {
+	const state = useStore.getState();
+	const resolved = resolveBackendAgentTarget(
+		state.agents,
+		state.projects,
+		agentId,
+		backendProfileId,
+	);
+	if (resolved.kind === "missing") return undefined;
+	if (resolved.kind === "ambiguous") {
+		throw new AmbiguousAgentRuntimeTargetError();
+	}
+	const agent = resolved.agent;
+	const project = state.projects.find(
+		(candidate) => candidate.id === agent.projectId,
+	);
+	return agentRuntimeTransitionRoute(agent, project)?.key;
+}
+
+export function currentCredentialActionContext(
+	agentId: string,
+	backendProfileId?: string,
+) {
+	const state = useStore.getState();
+	const resolved = resolveBackendAgentTarget(
+		state.agents,
+		state.projects,
+		agentId,
+		backendProfileId,
+	);
+	return {
+		agent: resolved.kind === "match" ? resolved.agent : undefined,
+		accounts: state.accounts,
+	};
+}
+
+export function validateAgentRuntimeProjection(
+	agentId: string,
+	observation: {
+		readonly routeAuthority: DureBackendRouteAuthorityV1;
+		readonly projectionContext?: DureAgentRuntimeProjectionContextV1;
+	},
+	backendProfileId?: string,
+) {
+	const projectionContext = observation.projectionContext;
+	if (!projectionContext) return;
+	const state = useStore.getState();
+	const resolved = resolveBackendAgentTarget(
+		state.agents,
+		state.projects,
+		agentId,
+		backendProfileId,
+	);
+	const agent = resolved.kind === "match" ? resolved.agent : undefined;
+	const project = agent
+		? resolveAgentRuntimeProjectionProject(
+				agent,
+				state.projects,
+				projectionContext,
+				observation.routeAuthority,
+				state.sshHosts,
+			)
+		: undefined;
+	if (!agent || !project) {
+		throw new Error("client_agent_runtime_transition_conflict");
+	}
+	assertAgentRuntimeProjectionContext(agent, project, {
+		projectionContext,
+		routeAuthority: observation.routeAuthority,
+		sshHosts: state.sshHosts,
+	});
+}

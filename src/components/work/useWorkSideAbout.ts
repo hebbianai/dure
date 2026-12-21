@@ -9,7 +9,10 @@ import { useAgentServerName } from "@/components/agents/useAgentRowFacts";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
 import { useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import {
+	AmbiguousAgentRuntimeTargetError,
+	agentTargetBackendProfileId,
+} from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
@@ -308,7 +311,7 @@ export function useWorkSideAboutLaunch(
 			if (target.kind === "duplicate_target") {
 				setFailure({
 					error: t("work.side.about.duplicateTarget"),
-					errorTitle: "client_agent_runtime_transition_ambiguous",
+					errorTitle: "client_agent_runtime_transition_conflict",
 				});
 				return { kind: "done" };
 			}
@@ -408,7 +411,7 @@ export function useWorkSideStop(
 				return { kind: "choose_computer", choices: target.choices };
 			}
 			if (target.kind === "duplicate_target") {
-				throw new Error("client_agent_runtime_transition_ambiguous");
+				throw new AmbiguousAgentRuntimeTargetError();
 			}
 			if (target.kind === "unavailable") {
 				throw new Error(t("work.side.about.stopFailed"));

@@ -11,6 +11,7 @@ export const workListStorage = createReferenceAwareLocalStorage<WorkListChoices>
 		sections: convergeDurableRecord,
 		hidden: convergeDurableRecord,
 		unread: convergeDurableRecord,
+		folded: convergeDurableRecord,
 	}),
 });
 
@@ -27,7 +28,12 @@ export const useWorkListChoices = create<WorkListChoices>()(
 		storage: workListStorage,
 		merge: (persisted) => {
 			const doc = asRecord(persisted);
-			return { sections: entries(doc?.sections, true), hidden: entries(doc?.hidden), unread: entries(doc?.unread) };
+			return {
+				sections: entries(doc?.sections, true),
+				hidden: entries(doc?.hidden),
+				unread: entries(doc?.unread),
+				folded: entries(doc?.folded),
+			};
 		},
 	}),
 );

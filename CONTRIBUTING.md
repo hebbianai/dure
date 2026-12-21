@@ -1033,9 +1033,12 @@ hosted macOS runners, the Windows installer and what runs on pushes to `main`.
 
 `pnpm gate:scope` names the suites your change selects. This table says which
 job of the public checks runs each suite, where that job runs for your pull
-request, and what to write in it. A pull request from a fork runs the same jobs;
+request, and what to write in it. A pull request from a fork runs these jobs;
 when your account is new to GitHub and nothing of yours is merged here yet, they
-first wait for a maintainer's approval ([step 6](#your-first-pull-request)).
+first wait for a maintainer's approval ([step 6](#your-first-pull-request)). A
+maintainer's, from a branch of this repository, runs only the first two rows:
+its Rust jobs run in the merge queue and on `main`, unless it has the label
+`ci: macos`.
 
 | Suites `pnpm gate:scope` lists | Job of the public checks | On your pull request | Say in the pull request |
 | --- | --- | --- | --- |

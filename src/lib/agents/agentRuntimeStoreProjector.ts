@@ -1,4 +1,7 @@
-import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
+import {
+	AmbiguousAgentRuntimeTargetError,
+	resolveBackendAgentTarget,
+} from "@/lib/agents/agentBackendProfile";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
@@ -32,7 +35,7 @@ function resolveProjectedAgent(
 		throw new Error("client_agent_runtime_transition_missing");
 	}
 	if (resolved.kind === "ambiguous") {
-		throw new Error("client_agent_runtime_transition_ambiguous");
+		throw new AmbiguousAgentRuntimeTargetError();
 	}
 	return resolved.agent;
 }

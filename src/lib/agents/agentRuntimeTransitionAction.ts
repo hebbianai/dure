@@ -1,4 +1,3 @@
-import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import {
 	observeRuntimeChange,
 	observeRuntimeConvergence,
@@ -16,8 +15,6 @@ import {
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
 	agentRuntimeTransitionRoute,
-	assertAgentRuntimeProjectionContext,
-	resolveAgentRuntimeProjectionProject,
 	withAgentRuntimeProjectionContext,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
 import {
@@ -39,6 +36,12 @@ import {
 } from "@/lib/agents/agentRuntimeReplacementTarget";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { createStructuredAgentRuntimeProjectionRecovery } from "@/lib/agents/agentRuntimeStructuredProjectionRecovery";
+import {
+	currentCredentialActionContext,
+	getAgentRuntimeRouteKey,
+	resolveTargetAgent,
+	validateAgentRuntimeProjection,
+} from "@/lib/agents/agentRuntimeTransitionTarget";
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
 	createDureAgentRuntimeClient,
@@ -590,42 +593,6 @@ function getAgentById(agentId: string) {
 		.agents.find((candidate) => candidate.id === agentId);
 }
 
-function resolveTargetAgent(agentId: string, backendProfileId?: string) {
-	const state = useStore.getState();
-	const resolved = resolveBackendAgentTarget(
-		state.agents,
-		state.projects,
-		agentId,
-		backendProfileId,
-	);
-	if (resolved.kind === "missing") {
-		throw new Error("client_agent_runtime_transition_missing");
-	}
-	if (resolved.kind === "ambiguous") {
-		throw new Error("client_agent_runtime_transition_ambiguous");
-	}
-	return resolved.agent;
-}
-
-function getAgentRuntimeRouteKey(agentId: string, backendProfileId?: string) {
-	const state = useStore.getState();
-	const resolved = resolveBackendAgentTarget(
-		state.agents,
-		state.projects,
-		agentId,
-		backendProfileId,
-	);
-	if (resolved.kind === "missing") return undefined;
-	if (resolved.kind === "ambiguous") {
-		throw new Error("client_agent_runtime_transition_ambiguous");
-	}
-	const agent = resolved.agent;
-	const project = state.projects.find(
-		(candidate) => candidate.id === agent.projectId,
-	);
-	return agentRuntimeTransitionRoute(agent, project)?.key;
-}
-
 function isRestartableClosedObservation(
 	observation: AgentRuntimeInspection,
 ): observation is RestartableClosedAgentRuntimeInspection {
@@ -896,55 +863,4 @@ async function consumeRuntimeReplacement(
 		}
 		throw error;
 	}
-}
-
-function currentCredentialActionContext(
-	agentId: string,
-	backendProfileId?: string,
-) {
-	const state = useStore.getState();
-	const resolved = resolveBackendAgentTarget(
-		state.agents,
-		state.projects,
-		agentId,
-		backendProfileId,
-	);
-	return {
-		agent: resolved.kind === "match" ? resolved.agent : undefined,
-		accounts: state.accounts,
-	};
-}
-
-function validateAgentRuntimeProjection(
-	agentId: string,
-	observation: AgentRuntimeInspection,
-	backendProfileId?: string,
-) {
-	const projectionContext = observation.projectionContext;
-	if (!projectionContext) return;
-	const state = useStore.getState();
-	const resolved = resolveBackendAgentTarget(
-		state.agents,
-		state.projects,
-		agentId,
-		backendProfileId,
-	);
-	const agent = resolved.kind === "match" ? resolved.agent : undefined;
-	const project = agent
-		? resolveAgentRuntimeProjectionProject(
-				agent,
-				state.projects,
-				projectionContext,
-				observation.routeAuthority,
-				state.sshHosts,
-			)
-		: undefined;
-	if (!agent || !project) {
-		throw new Error("client_agent_runtime_transition_conflict");
-	}
-	assertAgentRuntimeProjectionContext(agent, project, {
-		projectionContext,
-		routeAuthority: observation.routeAuthority,
-		sshHosts: state.sshHosts,
-	});
 }

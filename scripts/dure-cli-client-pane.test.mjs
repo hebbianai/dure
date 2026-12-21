@@ -321,6 +321,68 @@ describe("Work list commands", () => {
     ]);
   });
 
+  it("prints the list under the app's groups, in its order, and a list without places as before", async () => {
+    const at = (id, place, more = {}) => ({
+      profile: "local", agentId: `agent-${id}aaaaaaaa`, hidden: false, unread: false, pinned: false, ...(place ? { place } : {}), ...more,
+    });
+    const answer = (rows) => ({ body }) => ({ status: 200, body: { ok: true, work: { schemaVersion: 1, operation: body.operation, rows } } });
+    const lines = async (rows) => {
+      const fixture = await fixtureClient(answer(rows), ["work.list_v1"]);
+      const list = await runCli(["client", "work", "list"], fixture.environment);
+      return { ...list, lines: list.stdout.trimEnd().split("\n").map((line) => line.replace(/agent \S+/u, "agent")) };
+    };
+    const one = { kind: "project", key: "project:p-one", name: "web-app" };
+    const grouped = await lines([
+      at("waits000", { kind: "waiting" }, { agentId: "agent-0123456789abcdef", name: "Release lead", section: "Release", unread: true }),
+      at("release0", { kind: "section", key: "section:web-app", name: "web-app" }, { name: "Notes", section: "web-app" }),
+      at("web00000", one, { name: "Web lead" }),
+      at("web00001", one),
+      at("web00002", { kind: "project", key: "project:p-two", name: "web-app" }, { name: "Another web" }),
+      at("other000", { kind: "other" }),
+      at("later000", { kind: "a_later_kind" }),
+      at("proto000", { kind: "constructor" }),
+      at("hidden00", { kind: "not_shown" }, { section: "Release", hidden: true }),
+    ]);
+    expect(grouped.code, grouped.stderr).toBe(0);
+    expect(grouped.lines).toEqual([
+      "Waiting for you",
+      // Out of its section's group, so its row names the section.
+      "  Release lead · local · agent · Release · unread",
+      // A section and a project of one name are two groups, and so are two
+      // projects of one name. A row under its group's heading repeats no
+      // section and says no "Ungrouped".
+      "web-app",
+      "  Notes · local · agent · read",
+      "web-app",
+      "  Web lead · local · agent · read",
+      "  local · agent · read",
+      "web-app",
+      "  Another web · local · agent · read",
+      "Other",
+      "  local · agent · read",
+      // A place this CLI doesn't know has no heading; its row still shows.
+      "local · agent · read",
+      "local · agent · read",
+      "Not in the list",
+      "  local · agent · Release · read · hidden",
+    ]);
+    // A generated ID by the first eight characters of its random part (#2924).
+    expect(grouped.stdout).toContain("Release lead · local · agent 01234567 · Release");
+    // An app that says no places: the rows alone, as before.
+    const flat = await lines([at("first000"), at("second00", undefined, { section: "My work" })]);
+    expect(flat.lines).toEqual(["local · agent · Ungrouped · read", "local · agent · My work · read"]);
+    // A name is printed to the terminal: one with control characters is refused whole.
+    for (const unsafe of [
+      at("unsafe00", { kind: "project", key: "project:p-one", name: "web\u001b[31m" }),
+      at("unsafe01", { kind: "project", key: "project\u001b[31m", name: "web-app" }),
+      at("unsafe02", one, { name: "Web\u001b[31m lead" }),
+    ]) {
+      const refused = await lines([unsafe]);
+      expect(refused.code).not.toBe(0);
+      expect(refused.stdout).not.toContain("\u001b");
+    }
+  });
+
   it("does not report a different target or retry an uncertain change", async () => {
     const fixture = await fixtureClient(() => ({ status: 200, body: {
       ok: true, work: { schemaVersion: 1, operation: "hide", rows: [row] },

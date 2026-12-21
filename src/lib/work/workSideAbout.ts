@@ -3,6 +3,7 @@
 // (`transitionAgentRuntime` + `agentProviderCatalogSource`) so About never
 // depends on an open pane in Spaces.
 import {
+	AmbiguousAgentRuntimeTargetError,
 	agentTargetBackendProfileId,
 	resolveBackendAgentTarget,
 } from "@/lib/agents/agentBackendProfile";
@@ -353,10 +354,7 @@ export async function updateAgentLaunchSelection(
 		});
 		return {};
 	} catch (error) {
-		if (
-			error instanceof Error &&
-			error.message === "client_agent_runtime_transition_ambiguous"
-		) {
+		if (error instanceof AmbiguousAgentRuntimeTargetError) {
 			return {
 				error: t("work.side.about.duplicateTarget"),
 				errorTitle: error.message,
@@ -382,7 +380,7 @@ export async function stopAndKeepAgent(
 			? undefined
 			: LOCAL_BACKEND_PROFILE);
 	if (!profileId) {
-		throw new Error("client_agent_runtime_transition_ambiguous");
+		throw new AmbiguousAgentRuntimeTargetError();
 	}
 	const client = createClient({ profileId });
 	const inspected = await client.inspect(agent.id);

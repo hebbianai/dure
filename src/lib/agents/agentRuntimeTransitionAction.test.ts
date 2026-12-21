@@ -41,6 +41,7 @@ vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", async (original) => ({
 		Object.assign(mocks.prepare, { targetCredentialId: "work" }),
 }));
 
+import { AmbiguousAgentRuntimeTargetError } from "@/lib/agents/agentBackendProfile";
 import { DureAgentRuntimeChangeRefusal } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
@@ -717,7 +718,7 @@ describe("transitionAgentRuntime with two hosts sharing an agent ID", () => {
 					model: "claude-sonnet-4-6",
 				}),
 			}),
-		).rejects.toThrow("client_agent_runtime_transition_ambiguous");
+		).rejects.toThrow(AmbiguousAgentRuntimeTargetError);
 
 		expect(mocks.inspect).not.toHaveBeenCalled();
 		expect(mocks.transition).not.toHaveBeenCalled();
@@ -744,7 +745,7 @@ describe("transitionAgentRuntime with two hosts sharing an agent ID", () => {
 					model: "claude-sonnet-4-6",
 				}),
 			}),
-		).rejects.toThrow("client_agent_runtime_transition_ambiguous");
+		).rejects.toThrow(AmbiguousAgentRuntimeTargetError);
 
 		expect(mocks.inspect).not.toHaveBeenCalled();
 		expect(mocks.transition).not.toHaveBeenCalled();

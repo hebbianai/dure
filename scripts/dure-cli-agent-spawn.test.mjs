@@ -260,6 +260,18 @@ describe("agent spawn query contract", () => {
     expect(formatAgentSpawnQuery(report)).not.toContain("undefined");
   });
 
+  it.each([["cloud_cli_missing", "Install"], ["cloud_cli_old", "Update to"]])(
+    "explains the required Cloud CLI for %s", async (code, action) => {
+      const report = await collectAgentSpawnQuery({
+        action: "status", idempotencyKey: "spawn-request-1", backend: { profile: profile() },
+        requestBackend: async () => {
+          throw new BackendTransportError("backend_transport_remote_error", { details: { code, message: "private path" } });
+        },
+      });
+      expect(formatAgentSpawnQuery(report)).toContain(`${action} Codex CLI 0.179.0 or later`);
+      expect(JSON.stringify(report)).not.toContain("private path");
+    });
+
   it("says what a refused account login means instead of a bare backend refusal", () => {
     const refused = (remoteCode) => formatAgentSpawnQuery({ kind: "dure.agent_spawn.error",
       error: { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" } });
@@ -1855,9 +1867,10 @@ function functionalArguments(args) {
       ...args.slice(args[0] === "spawn" && ["preview", "apply", "status"].includes(args[1]) ? 2 : 1)];
 }
 
-function runCli(root, args, environment = {}, cwd = process.cwd()) {
+function runCli(root, args, environment = {}, cwd = process.cwd(), input) {
   return spawnSync(process.execPath, [cliPath, ...functionalArguments(args)], {
     cwd,
+    input,
     encoding: "utf8",
     env: {
       ...process.env,
@@ -2027,6 +2040,68 @@ async function installClientControlFixture(
 }
 
 describe("dure run and spawn CLI", () => {
+  it.each([undefined, "scope~asenvcfg_sample"])("starts a Cloud chat through New with environment %s", async (environmentId) => {
+    const root = temporaryRoot();
+    const capabilities = ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"];
+    const { profile, socketPath } = managedLocalCatalog(root, [...capabilities, "account_recovery.v1"], { backendId: "fixture" });
+    const backend = localBackendServer(profile, ({ operation, body }) => {
+      if (operation === "provider_recovery.get") {
+        return { schemaVersion: 1, profiles: [{ schemaVersion: 1, providerId: "codex",
+          referenceId: "work", credentialGeneration: "generation-2" }] };
+      }
+      const { note, place, name, prepareOnly, ...settings } = body;
+      const intent = { ...settings, agentName: name, agentNameSupplied: true, projectId: place.projectId,
+        promptDigest: `sha256:${createHash("sha256").update(note).digest("hex")}` };
+      const applied = succeededStructuredReceipt(intent);
+      const preview = receipt(intent);
+      preview.plan = applied.plan;
+      return { schemaVersion: 1, receipt: prepareOnly ? preview : applied,
+        place: { kind: "project", projectId: place.projectId, path: root },
+        conversation: prepareOnly ? null : { conversation: "personal-start", seq: 1 } };
+    });
+    try {
+      await listen(backend.server, socketPath);
+      const file = join(root, "cloud-brief.txt");
+      if (environmentId) writeFileSync(file, prompt);
+      const result = await runCliAsync(root, [
+        "run", "--cloud", "--project", "dure", "--name", "worker", "--no-parent", "--json",
+        ...(environmentId ? ["--account", "work", "--env", environmentId, "--prompt-file", file] : [prompt]),
+      ], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).summary).toMatchObject({ state: "succeeded", interactionProfile: "structured_protocol" });
+      const starts = backend.requests.filter(({ operation }) => operation === "agent_spawn.start");
+      expect(starts.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
+      for (const { expected, body } of starts) {
+        expect(expected.requiredCapabilities).toEqual(expect.arrayContaining(capabilities));
+        expect(body).toMatchObject({ providerId: "codex", note: prompt, name: "worker", executionProfile: environmentId
+          ? { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" }
+          : { kind: "provider_default" } });
+        expect(body.worktree).toStrictEqual(environmentId ? { kind: "cloud", environmentId } : { kind: "cloud" });
+        expect(body.interactionPreference).toBeUndefined();
+      }
+    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+  });
+
+  it("never falls back to local when Cloud is unavailable or options conflict", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    for (const [args, message] of [
+      [["--cloud"], "Update the backend"],
+      [["--env", "scope~asenvcfg_example"], "--env requires --cloud"],
+      [["--cloud", "--env", "https://example.com"], "published environment ID"],
+      [["--cloud", "--provider", "claude"], "Codex only"],
+      [["--cloud", "--runtime", "terminal"], "Cloud agents use chat"],
+      [["--cloud", "--worktree", "worker"], "Cloud agents use chat"],
+      [["--cloud", "--skip-permissions"], "Cloud agents use chat"],
+    ]) {
+      const result = runCli(root, ["run", "--backend", "remote-a", "--project", "dure", "--no-parent", ...args, prompt],
+        { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` });
+      expect(result.status, result.stdout + result.stderr).toBe(2);
+      expect(result.stderr + result.stdout).toContain(message);
+      expect(existsSync(remote.log)).toBe(false);
+    }
+  });
+
   it.each(["run", "spawn"])("checks argv prompt options before %s starts anything", (command) => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
@@ -2228,9 +2303,11 @@ describe("dure run and spawn CLI", () => {
     });
   });
 
-  it("uses only the selected SSH backend and does not bootstrap app state", () => {
+  it.each(["--prompt", "--prompt-file"])("previews %s on the selected SSH backend without bootstrapping app state", (option) => {
     const root = temporaryRoot();
     const remote = installRemoteFixture(root);
+    const file = join(root, "preview.txt");
+    writeFileSync(file, prompt);
     const result = runCli(
       root,
       [
@@ -2245,8 +2322,8 @@ describe("dure run and spawn CLI", () => {
         "--idempotency-key",
         "spawn-request-1",
         "--no-worktree",
-        "--prompt",
-        prompt,
+        option,
+        option === "--prompt-file" ? file : prompt,
         "--backend",
         "remote-a",
         "--json",
@@ -3108,6 +3185,39 @@ describe("dure run and spawn CLI", () => {
     expect(existsSync(remote.log)).toBe(false);
   });
 
+  it.each([
+    ["run", "goal file.md", true],
+    ["run", "-", false],
+    ["spawn", "-", false],
+  ])("reads a %s brief from --prompt-file %s without exposing it in the receipt", (command, source, lead) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const brief = "검토해 줘\n--help --json\n";
+    if (source !== "-") writeFileSync(join(root, source), brief);
+    const result = runCli(root, [
+      command, "--project", "dure", "--provider", "codex", "--backend", "remote-a",
+      "--idempotency-key", "file-run-1", "--json", ...(lead ? ["--lead"] : []), "--prompt-file", source,
+    ], { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` }, root, source === "-" ? brief : undefined);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const sent = lead ? leadRunPrompt(brief) : brief;
+    const calls = JSON.parse(readFileSync(remote.log, "utf8"));
+    expect(calls.at(-1).request.body[command === "run" ? "note" : "prompt"]).toBe(sent);
+    expect(JSON.parse(result.stdout).receipt.plan.request.promptDigest)
+      .toBe(`sha256:${createHash("sha256").update(sent).digest("hex")}`);
+    expect(result.stdout + result.stderr + JSON.stringify(calls.map(({ argv }) => argv))).not.toContain("검토해 줘");
+  });
+
+  it.each([["--", "-"], ["--prompt-file", "-"]])("keeps a literal dash as prompt text with %s", (flag, value) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const result = runCli(root, [
+      "run", "--project", "dure", "--provider", "codex", "--backend", "remote-a", "--json", flag, value,
+    ], { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` }, root,
+    flag === "--prompt-file" ? "-" : "this input must be ignored");
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(JSON.parse(readFileSync(remote.log, "utf8")).at(-1).request.body.note).toBe("-");
+  });
+
   it("sends the composed lead brief, not the bare goal, with --lead and never serializes it", async () => {
     // The brief is composed in cmdRun from the positional goal; what proves
     // it reached the Run is the backend's view: the start note and the
@@ -3876,6 +3986,184 @@ describe("dure run and spawn CLI", () => {
       "dure run [--project <project> | --path <path>]",
     );
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
+  });
+
+  it("opens no Space pane by default when started by a known agent across zero, one, two panes and incomplete layouts (#2999)", async () => {
+    const cases = [
+      ["zero matching panes", clientPresentation([{ id: "space-a", name: "A", kind: "desktop", panes: [] }])],
+      ["one matching pane", clientPresentation([{ id: "space-a", name: "A", kind: "desktop", panes: [managedPresentationPane()] }])],
+      ["two matching panes", clientPresentation([
+        { id: "space-a", name: "A", kind: "desktop", panes: [managedPresentationPane({ id: "agent:source-a" })] },
+        { id: "space-b", name: "B", kind: "desktop", panes: [managedPresentationPane({ id: "agent:source-b" })] },
+      ])],
+      ["an incomplete layout", {
+        ...clientPresentation([{ id: "space-a", name: "A", kind: "desktop", panes: [managedPresentationPane()] }]),
+        complete: false,
+        truncation: { spaces: true, panes: false, omittedSpaceCount: 1, omittedPaneCount: 0 },
+      }],
+    ];
+
+    for (const [label, layout] of cases) {
+      const root = temporaryRoot();
+      const remote = installRunRemoteFixture(root);
+      const client = await installClientControlFixture(root);
+      writeFileSync(join(root, "agents.json"), JSON.stringify({
+        version: 3,
+        updatedAt: Date.now(),
+        agents: [{ id: "agent-lead-1", name: "lead", provider: "claude", sessionId: "source-session" }],
+        projects: [],
+        clientPresentation: layout,
+      }), { mode: 0o600 });
+      try {
+        const result = await runCliAsync(root, [
+          "run", "--project", "dure", "--provider", "codex",
+          "--idempotency-key", `run-agent-caller-${label.replaceAll(" ", "-")}`,
+          "--backend", "remote-a", "--json", prompt,
+        ], {
+          DURE_AGENT_SPAWN_LOG: remote.log,
+          HMUX_SESSION_ID: "source-session",
+          HMUX_WORKSPACE_ID: "source-workspace",
+          PATH: `${remote.bin}:${process.env.PATH}`,
+        });
+        expect(result.status, `${label}: ${result.stdout}\n${result.stderr}`).toBe(0);
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          summary: { state: "succeeded", presentation: "headless", panelId: null, spaceId: null },
+          presentation: { state: "headless", reason: "agent_caller" },
+        });
+        expect(client.requests, label).toEqual([]);
+      } finally {
+        await client.close();
+      }
+    }
+
+    // Explicit --space still validates before launch and refuses an unknown Space.
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const client = await installClientControlFixture(root);
+    writeFileSync(join(root, "agents.json"), JSON.stringify({
+      version: 3,
+      updatedAt: Date.now(),
+      agents: [{ id: "agent-lead-1", name: "lead", provider: "claude", sessionId: "source-session" }],
+      projects: [],
+      clientPresentation: clientPresentation([{ id: "space-a", name: "A", kind: "desktop", panes: [managedPresentationPane()] }]),
+    }), { mode: 0o600 });
+    try {
+      const unknown = await runCliAsync(root, [
+        "run", "--project", "dure", "--provider", "codex",
+        "--space", "NoSuchSpace", "--backend", "remote-a", "--json", prompt,
+      ], {
+        DURE_AGENT_SPAWN_LOG: remote.log,
+        HMUX_SESSION_ID: "source-session",
+        HMUX_WORKSPACE_ID: "source-workspace",
+        PATH: `${remote.bin}:${process.env.PATH}`,
+      });
+      expect(unknown.status).toBe(2);
+      expect(JSON.parse(unknown.stderr)).toMatchObject({ error: { code: "client_space_not_found" } });
+      expect(existsSync(remote.log)).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("opens no Space pane when started from a Chat agent shell (DURE_AGENT_ID) (#2999)", async () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const client = await installClientControlFixture(root);
+    try {
+      const result = await runCliAsync(root, [
+        "run", "--project", "dure", "--provider", "codex",
+        "--idempotency-key", "run-chat-caller-1", "--backend", "remote-a", "--json", prompt,
+      ], {
+        DURE_AGENT_SPAWN_LOG: remote.log,
+        DURE_AGENT_ID: "agent-chat-lead-1",
+        HMUX_SESSION_ID: "source-session",
+        HMUX_WORKSPACE_ID: "source-workspace",
+        PATH: `${remote.bin}:${process.env.PATH}`,
+      });
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        summary: { state: "succeeded", presentation: "headless", panelId: null },
+        presentation: { state: "headless", reason: "agent_caller" },
+      });
+      expect(client.requests).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("reads dure run and spawn briefs from --prompt-file or stdin (-) without exposing them on argv (#2179)", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const briefPath = join(root, "brief.md");
+    const briefText = "Brief from file with secret-marker-2179\nand a second line.";
+    writeFileSync(briefPath, briefText, { mode: 0o600 });
+    const env = {
+      ...process.env,
+      DURE_APP_CHANNEL: "stable",
+      DURE_HOME: root,
+      DURE_AGENT_SPAWN_LOG: remote.log,
+      PATH: `${remote.bin}:${process.env.PATH}`,
+    };
+
+    const fromFile = spawnSync(process.execPath, [
+      cliPath, "run", "--project", "dure", "--provider", "codex",
+      "--backend", "remote-a", "--json", "--prompt-file", briefPath,
+    ], { encoding: "utf8", env });
+    expect(fromFile.status, `${fromFile.stdout}\n${fromFile.stderr}`).toBe(0);
+    let requests = JSON.parse(readFileSync(remote.log, "utf8"));
+    expect(requests.find(({ request }) => request.operation === "agent_spawn.start" && !request.body.prepareOnly).request.body.note).toBe(briefText);
+    rmSync(remote.log);
+
+    for (const stdinArgs of [["--prompt-file", "-"], ["-"]]) {
+      const fromStdin = spawnSync(process.execPath, [
+        cliPath, "run", "--project", "dure", "--provider", "codex",
+        "--backend", "remote-a", "--json", ...stdinArgs,
+      ], { encoding: "utf8", env, input: "Brief from stdin 2179" });
+      expect(fromStdin.status, `${stdinArgs}: ${fromStdin.stdout}\n${fromStdin.stderr}`).toBe(0);
+      requests = JSON.parse(readFileSync(remote.log, "utf8"));
+      expect(requests.find(({ request }) => request.operation === "agent_spawn.start" && !request.body.prepareOnly).request.body.note).toBe("Brief from stdin 2179");
+      rmSync(remote.log);
+    }
+
+    // --lead prepends the lead brief to the file content.
+    const leadFromFile = spawnSync(process.execPath, [
+      cliPath, "run", "--project", "dure", "--provider", "codex",
+      "--lead", "--backend", "remote-a", "--json", "--prompt-file", briefPath,
+    ], { encoding: "utf8", env });
+    expect(leadFromFile.status, `${leadFromFile.stdout}\n${leadFromFile.stderr}`).toBe(0);
+    requests = JSON.parse(readFileSync(remote.log, "utf8"));
+    const leadNote = requests.find(({ request }) => request.operation === "agent_spawn.start" && !request.body.prepareOnly).request.body.note;
+    expect(leadNote).toContain("dure-lead");
+    expect(leadNote).toContain(briefText);
+    rmSync(remote.log);
+
+    // dure spawn also accepts --prompt-file.
+    const spawnFile = spawnSync(process.execPath, [
+      cliPath, "spawn", "--project", "dure", "--provider", "codex",
+      "--backend", "remote-a", "--json", "--prompt-file", briefPath,
+    ], { encoding: "utf8", env });
+    expect(spawnFile.status, `${spawnFile.stdout}\n${spawnFile.stderr}`).toBe(0);
+    requests = JSON.parse(readFileSync(remote.log, "utf8"));
+    expect(requests.find(({ request }) => request.operation === "agent_spawn.apply").request.body.prompt).toBe(briefText);
+    rmSync(remote.log);
+
+    // Conflicting --prompt-file + positional prompt is refused before launch.
+    const conflict = spawnSync(process.execPath, [
+      cliPath, "run", "--project", "dure", "--provider", "codex",
+      "--backend", "remote-a", "--prompt-file", briefPath, "extra words",
+    ], { encoding: "utf8", env });
+    expect(conflict.status).toBe(2);
+    expect(conflict.stderr).toContain("--prompt-file");
+    expect(existsSync(remote.log)).toBe(false);
+
+    // Missing file is refused cleanly before launch.
+    const missing = spawnSync(process.execPath, [
+      cliPath, "run", "--project", "dure", "--provider", "codex",
+      "--backend", "remote-a", "--json", "--prompt-file", join(root, "missing.md"),
+    ], { encoding: "utf8", env });
+    expect(missing.status).toBe(2);
+    expect(JSON.parse(missing.stderr)).toMatchObject({ error: { code: "run_prompt_input_failed" } });
+    expect(existsSync(remote.log)).toBe(false);
   });
 });
 

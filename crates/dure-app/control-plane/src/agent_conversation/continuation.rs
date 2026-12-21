@@ -288,10 +288,12 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             Box::new(agent_recovery::NativeFailures::new(
                 native_wake,
                 state.native_limits.clone(),
+                Arc::clone(&state.native_recovery_watches),
             )),
             Box::new(phone_hub::AlertWatch::new(&state)),
             Box::new(phone_hub::LiveStates::new()),
             Box::new(state.child_hosts.reader()),
+            Box::new(state.wake_watch.reader()),
         ],
         state.phone_hub.nudges(),
     ));

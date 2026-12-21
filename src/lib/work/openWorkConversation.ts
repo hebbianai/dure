@@ -15,9 +15,10 @@ import type { Agent } from "@/types";
 export async function openWorkConversation({
 	organization,
 	conversation,
-}: WorkConversationPlace): Promise<void> {
+}: WorkConversationPlace, options?: { focusComposer?: boolean }): Promise<void> {
 	await bringWindowForward();
 	useWorkNewStore.getState().close();
+	if (options?.focusComposer) useWorkConversationStore.getState().requestComposer({ organization, conversation });
 	useWorkConversationStore.getState().open({ organization, conversation });
 	useWindowSidebarStore.getState().setTab("work");
 }

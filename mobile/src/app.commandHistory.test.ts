@@ -58,8 +58,8 @@ async function openTerminal(): Promise<void> {
   const root = document.createElement("div");
   document.body.replaceChildren(root);
   dispose = startApp(root);
-  await vi.waitFor(() => expect(document.querySelector(".list__open")).not.toBeNull());
-  pick<HTMLButtonElement>(".list__open").click();
+  await vi.waitFor(() => expect(document.querySelector(".work-row__open")).not.toBeNull());
+  pick<HTMLButtonElement>(".work-row__open").click();
   await vi.waitFor(() => expect(document.querySelector(".tray__box")).not.toBeNull());
 }
 
@@ -133,7 +133,7 @@ it("does not carry an unsent history draft into a different attachment", async (
   type("old ");
   pick<HTMLButtonElement>(".session__header button").click();
   await vi.waitFor(() => expect(document.querySelector(".tray__box")).toBeNull());
-  pick<HTMLButtonElement>(".list__open").click();
+  pick<HTMLButtonElement>(".work-row__open").click();
   await vi.waitFor(() => expect(document.querySelector(".tray__box")).not.toBeNull());
   type("new");
   submit();

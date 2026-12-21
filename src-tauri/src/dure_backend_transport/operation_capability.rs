@@ -11,9 +11,19 @@ struct BodyCapability {
 /// What only the backend on this computer is asked: what it alone knows of a
 /// server's agents (#2823). No backend over SSH is checked for it.
 const ONLY_HERE: &str = "agent_manager.servers.v1";
+const CLOUD: &str = "agent_spawn.cloud.v1";
 
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    BodyCapability {
+        operations: &["agent_spawn.start", "agent_spawn.preview"],
+        applies: |body| {
+            body.pointer("/worktree/kind")
+                .and_then(serde_json::Value::as_str)
+                == Some("cloud")
+        },
+        capability: CLOUD,
+    },
     BodyCapability {
         operations: &["agent_spawn.status"],
         applies: |body| body.get("includeStart").and_then(serde_json::Value::as_bool) == Some(true),
@@ -234,7 +244,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .values()
         .map(String::as_str)
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
-        .filter(|capability| *capability != ONLY_HERE)
+        .filter(|capability| !matches!(*capability, ONLY_HERE | CLOUD))
 }
 
 /// Capabilities whose newer forms the app asks for wherever the backend
@@ -360,6 +370,7 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_spawn.cloud_environments",
                 "client_link.consent.ask",
                 "client_link.consent.put",
                 "client_link.consent.remove",
@@ -384,6 +395,7 @@ mod tests {
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
+            super::CLOUD,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",
@@ -507,6 +519,21 @@ mod tests {
         assert_eq!(super::operation_capability("phone_hub.disable"), None);
         // A maintainer's, from the CLI: never the app's.
         assert_eq!(super::operation_capability("phone_hub.team_trial"), None);
+    }
+
+    #[test]
+    fn cloud_destinations_require_a_writer_at_launch() {
+        use super::operation_body_capability;
+        for operation in ["agent_spawn.start", "agent_spawn.preview"] {
+            assert_eq!(
+                operation_body_capability(operation, &serde_json::json!({"worktree":{"kind":"cloud"}})),
+                Some("agent_spawn.cloud.v1")
+            );
+            assert_eq!(
+                operation_body_capability(operation, &serde_json::json!({})),
+                super::operation_capability(operation)
+            );
+        }
     }
 
     #[test]
