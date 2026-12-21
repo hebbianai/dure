@@ -402,7 +402,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.requestDetails": "Request details",
 	"agents.chat.editUncertainSend": "Edit original message",
 	"agents.chat.providerExited": "This session ended. What you write stays here as a draft until you resume it.",
-	"agents.chat.sessionStartsFailed": "This session couldn't start three times in a row, so Dure stopped trying for 30 minutes.",
+	"agents.chat.sessionStartsFailed": "This session couldn't start three times in a row, so Dure stopped trying until {time}.",
 	"agents.chat.runtimeRepair.account": "The account switch didn't start this session, so nothing is running.",
 	"agents.chat.runtimeRepair.view": "The View switch didn't start this session, so nothing is running.",
 	"agents.chat.runtimeRepair.settings": "The model or effort change didn't start this session, so nothing is running.",

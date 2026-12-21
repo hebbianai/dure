@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { t } from "@/lib/i18n";
-import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+import {
+	presentLifecycleRow,
+	sessionExitDetail,
+	sessionHeldUntil,
+} from "@/lib/agents/chat/lifecycleRowPresentation";
+import { currentLang, t } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 
 describe("presentLifecycleRow", () => {
 	it("hides expected transitions", () => {
@@ -34,16 +38,29 @@ describe("presentLifecycleRow", () => {
 		).toEqual({ kind: "notice", detail: "sdk_stream_failed", failed: false });
 	});
 
-	it("says in words why a session whose new runtimes kept failing ended", () => {
-		const detail = '{"reason":"runtime_start_failed"}';
-		expect(presentLifecycleRow("session_exited", detail)).toEqual({
+	it("says until when the backend holds a session whose new runtimes kept failing", () => {
+		// The row passes the reason on as it is, as clients from 0.2.149 to
+		// 0.3.4 show it: their generic exited line.
+		expect(
+			presentLifecycleRow(
+				"session_exited",
+				'{"reason":"runtime_start_failed"}',
+			),
+		).toEqual({
 			kind: "notice",
-			detail: t("agents.chat.sessionStartsFailed"),
+			detail: "runtime_start_failed",
 			failed: false,
 		});
-		// A client before this mapping (0.2.149 to 0.3.4) presents the reason as
-		// sessionExitReason reads it, as its generic exited line.
-		expect(sessionExitReason(detail)).toBe("runtime_start_failed");
+		const at = Date.UTC(2026, 11, 21, 7, 22);
+		const until = at + 30 * 60 * 1000;
+		expect(sessionHeldUntil("runtime_start_failed", at)).toBe(until);
+		expect(sessionExitDetail("runtime_start_failed", until)).toBe(
+			t("agents.chat.sessionStartsFailed", {
+				time: clockTimeLabel(until, currentLang()),
+			}),
+		);
+		expect(sessionHeldUntil("exit 143", at)).toBeUndefined();
+		expect(sessionExitDetail("exit 143", undefined)).toBe("exit 143");
 	});
 
 	it("keeps failures and unknown payloads fully visible", () => {

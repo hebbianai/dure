@@ -1,4 +1,5 @@
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
 /** Presentation policy for standalone lifecycle rows. The quiet-normal rule:
@@ -20,18 +21,34 @@ const HIDDEN_STATES = new Set([
 	"turn_canceled",
 ]);
 
-/** The reasons a session ended that the backend gives words for. */
-const SESSION_EXIT_COPY = new Map<string, string>([
-	// Three new runtimes in a row failed to start (#3099).
-	["runtime_start_failed", "agents.chat.sessionStartsFailed"],
-]);
+/** How long a backend starts nothing for a session whose new runtimes
+ * kept failing to start (the control plane's `FAILED_STARTS_HOLD`). Its
+ * `session_exited` row is written as the hold begins. */
+const STARTS_FAILED_HOLD_MS = 30 * 60 * 1000;
+
+/** Until when the backend starts nothing for a session that ended at
+ * `atMs` for `reason`, or undefined when it holds nothing (#3099). */
+export function sessionHeldUntil(
+	reason: string | null,
+	atMs: number,
+): number | undefined {
+	return reason === "runtime_start_failed"
+		? atMs + STARTS_FAILED_HOLD_MS
+		: undefined;
+}
 
 /** How a session ended, as the transcript and the composer's exit strip
- * both say it: a reason the backend gives words for reads as them, and any
- * other stays verbatim so an operator never loses the one fact they need. */
-export function sessionExitDetail(reason: string): string {
-	const copy = SESSION_EXIT_COPY.get(reason);
-	return copy ? t(copy) : reason;
+ * both say it: a held session says until when, and any other reason stays
+ * verbatim so an operator never loses the one fact they need. */
+export function sessionExitDetail(
+	reason: string,
+	heldUntilMs: number | undefined,
+): string {
+	return heldUntilMs === undefined
+		? reason
+		: t("agents.chat.sessionStartsFailed", {
+				time: clockTimeLabel(heldUntilMs, currentLang()),
+			});
 }
 
 export function presentLifecycleRow(
@@ -44,11 +61,7 @@ export function presentLifecycleRow(
 		// only an abnormal status keeps the row.
 		const humanized = sessionExitReason(detail);
 		if (humanized === null) return { kind: "hidden" };
-		return {
-			kind: "notice",
-			detail: sessionExitDetail(humanized),
-			failed: false,
-		};
+		return { kind: "notice", detail: humanized, failed: false };
 	}
 	if (state === "session_failed" || state === "turn_failed") {
 		return { kind: "notice", detail, failed: true };
