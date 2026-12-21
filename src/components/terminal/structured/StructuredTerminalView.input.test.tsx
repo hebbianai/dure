@@ -42,6 +42,7 @@ import {
 	inputRefusedReceiptRecord,
 	viewportFrameRecord,
 } from "@/test/terminalRecordFixtures";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { StructuredTerminalView } from "./StructuredTerminalView";
 import {
 	bootTerminal,
@@ -2844,9 +2845,10 @@ describe("terminal editing chords and external file drop", () => {
 
 		press({ ctrlKey: true });
 		expect(run).toHaveBeenCalledOnce();
+		// With Dure first, a chord Dure claimed must not also reach the shell (#2974).
+		expect(sentInputIntents("key")).toHaveLength(0);
 
 		prefs.shortcutTerminalFirst = true;
-		mocks.send.mockClear();
 		press({ ctrlKey: true });
 		await waitFor(() => expect(sentInputIntents("key")).toHaveLength(1));
 		expect(run).toHaveBeenCalledOnce();
@@ -2855,6 +2857,103 @@ describe("terminal editing chords and external file drop", () => {
 		press({ metaKey: true });
 		expect(run).toHaveBeenCalledTimes(2);
 		expect(sentInputIntents("key")).toHaveLength(1);
+	});
+
+	it("still sends a Ctrl chord to the shell when a capture shortcut has nothing to act on (#2974)", async () => {
+		const { view } = await bootTerminalWithFrame();
+		const input = terminalInput(view);
+		input.focus();
+		mocks.send.mockClear();
+		const run = vi.fn(() => false);
+		const remove = installCatalogShortcuts("capture", [
+			{ id: "quick-dispatch", yieldTo: ["terminal-first"], run },
+		]);
+		registerTestCleanup(remove);
+
+		fireEvent.keyDown(input, { key: "n", code: "KeyN", ctrlKey: true });
+		expect(run).toHaveBeenCalledOnce();
+		await waitFor(() => expect(sentInputIntents("key")).toHaveLength(1));
+	});
+
+	it("leaves Ctrl+Shift+V and Shift+Insert unprevented for browser paste on Windows and Linux (#2523)", async () => {
+		setDesktopPlatform("windows");
+		const { view } = await bootTerminalWithFrame();
+		const input = terminalInput(view);
+		input.focus();
+		mocks.send.mockClear();
+
+		const ctrlShiftV = new KeyboardEvent("keydown", {
+			key: "V",
+			code: "KeyV",
+			ctrlKey: true,
+			shiftKey: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		const shiftInsert = new KeyboardEvent("keydown", {
+			key: "Insert",
+			code: "Insert",
+			shiftKey: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		fireEvent(input, ctrlShiftV);
+		fireEvent(input, shiftInsert);
+		expect(ctrlShiftV.defaultPrevented).toBe(false);
+		expect(shiftInsert.defaultPrevented).toBe(false);
+		expect(sentInputIntents("key")).toHaveLength(0);
+
+		const ctrlV = new KeyboardEvent("keydown", {
+			key: "v",
+			code: "KeyV",
+			ctrlKey: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		fireEvent(input, ctrlV);
+		expect(ctrlV.defaultPrevented).toBe(true);
+		await waitFor(() => expect(sentInputIntents("key")).toHaveLength(1));
+	});
+
+	it("saves a pasted file and types its quoted path through the Host (#3031)", async () => {
+		const { view } = await bootTerminalWithFrame();
+		const input = terminalInput(view);
+		mocks.readClipboardImage.mockResolvedValue({
+			dataB64: "aWNvbg==",
+			ext: "png",
+		});
+		mocks.saveTempFiles.mockResolvedValue(["/tmp/dure-paste/0-report.pdf"]);
+		mocks.send.mockClear();
+		const pdf = new File([new Uint8Array([1, 2, 3])], "report.pdf", {
+			type: "application/pdf",
+		});
+
+		fireEvent.paste(input, {
+			clipboardData: {
+				types: ["Files"],
+				files: [pdf],
+				items: [],
+				getData: () => "",
+			},
+		});
+
+		await waitFor(() =>
+			expect(mocks.saveTempFiles).toHaveBeenCalledWith([
+				{ dataB64: "AQID", fileName: "report.pdf" },
+			]),
+		);
+		await waitFor(() => expect(sentInputIntents("paste")).toHaveLength(1));
+		const [record] = sentInputIntents("paste");
+		if (record?.record.body.case !== "inputIntent") {
+			throw new Error("paste intent missing");
+		}
+		if (record.record.body.value.intent.case !== "paste") {
+			throw new Error("paste intent missing");
+		}
+		expect(new TextDecoder().decode(record.record.body.value.intent.value.utf8)).toBe(
+			"'/tmp/dure-paste/0-report.pdf' ",
+		);
+		expect(mocks.readClipboardImage).not.toHaveBeenCalled();
 	});
 
 	it("sends the catalog control sequence for the terminal editing chords", async () => {

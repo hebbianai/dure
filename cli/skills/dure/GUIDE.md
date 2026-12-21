@@ -169,6 +169,11 @@ Stopping an Agent does not submit a completion report for its assigned work.
 # Uses the project containing the current directory.
 dure run "implement user authentication"
 
+# Keep a brief out of process listings. The CLI reads local UTF-8 input,
+# even when the agent runs on another computer.
+dure run --prompt-file brief.md
+dure run --prompt-file - < brief.md
+
 # Select a registered project by stable ID or a directory within its root.
 dure run --project project-id --provider codex "implement feature X"
 dure run --path /workspace/project "run the full test suite"

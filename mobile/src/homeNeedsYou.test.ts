@@ -371,13 +371,21 @@ describe("the Needs you section on home", () => {
 		const at = Date.now() + 600_000;
 		draw([session("limited", "error", { presentation: { continuesAtMs: at } })]);
 		expect(section()).toBeNull();
-		const meta = document.querySelector(".session-row .session-row__meta");
+		const row = document.querySelector(".session-row");
+		const meta = row?.querySelector(".session-row__meta");
 		expect(meta?.firstElementChild?.textContent).toBe(
 			recoveryText({ continuesAtMs: at }, Date.now()),
 		);
+		// While recovery waits, the row wears no red error badge on its glyph.
+		expect(row?.querySelector(".session-row__badge")).toBeNull();
 
 		draw([session("limited", "error")]);
 		expect(section()).not.toBeNull();
+		expect(
+			document
+				.querySelector(".session-row .session-row__badge")
+				?.getAttribute("data-agent-tone"),
+		).toBe("danger");
 	});
 
 	it("says on the agent's row when recovery is switching its account", () => {
