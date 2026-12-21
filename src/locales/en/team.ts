@@ -410,4 +410,5 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.message.receipt.sent": "Sent",
 	"team.message.receipt.read": "Read",
 	"team.message.receipt.answered": "Answered",
+	"team.notDelivered.unconfirmed": "{agent} may not have received this. You can send it again.",
 };

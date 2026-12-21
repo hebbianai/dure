@@ -53,6 +53,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.agentPosts": "{agent} ne l’a pas reçu : l’agent qui l’a écrit a trop publié ici pour l’instant.",
 	"team.notDelivered.refused": "{agent} ne l’a pas reçu : les réglages de son propriétaire ne lui permettent pas d’accepter ce message.",
 	"team.notDelivered.expired": "{agent} ne l’a pas reçu : il n’a pas tourné pendant 24 heures.",
+	"team.notDelivered.unconfirmed": "{agent} n’a peut-être pas reçu ce message. Vous pouvez l’envoyer à nouveau.",
 	"team.notDelivered.other": "{agent} ne l’a pas reçu.",
 	"team.notDelivered.until": "jusqu’à {time}",
 	"team.milestone.started": "a démarré",

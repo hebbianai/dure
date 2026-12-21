@@ -15,6 +15,7 @@
  *   go; `sending`: they are on their way; `attach-refused`: the computer is too
  *   old to take them; `attach-lost`: the app ended before they were sent;
  * - `delivery`: messages waiting for a step, approval, question or unknown reason;
+ * - `unconfirmed`: a message whose arrival is unknown, with a manual way to send again;
  * - `empty`: nothing was read yet and the computer can't be reached.
  * - `receipts`: answered, read and sent messages beside a delivery wait.
  */
@@ -37,7 +38,7 @@ document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
 const scene = query.get("case") ?? "question";
-const computer = scene === "receipts" ? "Work computer" : scene === "delivery" ? "Laptop" : "MacBook Pro";
+const computer = scene === "receipts" ? "Work computer" : ["delivery", "unconfirmed"].includes(scene) ? "Laptop" : "MacBook Pro";
 const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
 const now = Date.now();
 let seq = 0;
@@ -75,6 +76,12 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		agent(5, "Both sizes fit. The change is ready."),
 		me(3, "Please check the dark theme."),
 		{ ...me(0, "And include the Korean screen."), notDelivered: [{ agent: "agent", limit: "agent.step" }] },
+	],
+	unconfirmed: () => [
+		agent(4, "I am checking the build."),
+		said("me", 1, "Please check the phone layout too.", {
+			notDelivered: [{ agent: "agent", limit: "delivery.unconfirmed" }],
+		}),
 	],
 	delivery: () => [
 		agent(4, "I am running the checks."),
