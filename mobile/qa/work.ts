@@ -5,7 +5,8 @@
  *   as the app opens on the last conversation;
  * - `first`: the list alone, as on a phone with no conversation yet;
  * - `search`: Search open, with `&search=<words>` typed and
- *   `&scope=waiting|working|pinned` taken.
+ *   `&scope=waiting|working|pinned` taken;
+ * - `computers`: the computers sheet over the list, one SSH host not answering.
  * The page lays the list out as `app.ts` does, in the same workspace.
  */
 import "../src/styles.css";
@@ -13,6 +14,7 @@ import "./device.css";
 import { recentKey } from "@/lib/team/recentConversations";
 import { renderAgentChatScreen } from "../src/agentChatView";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
+import { renderComputersSheet } from "../src/computersSheetView";
 import { element } from "../src/dom";
 import { t } from "../src/i18n";
 import { createTalkView } from "../src/talkView";
@@ -40,6 +42,7 @@ let model: CensusModel = {
 				},
 			}
 		: {}),
+	...(scene === "computers" ? { computers: { paired: 3, connected: 2 } } : {}),
 };
 
 /** login-fix's conversation, which the list stands over. */
@@ -97,7 +100,8 @@ const actions: CensusActions = {
 	answerKey: () => {},
 	pair: () => {},
 	settings: () => {},
-	add: () => {},
+	computers: () => {},
+	startNew: () => {},
 	refresh: () => {},
 	hold: () => {},
 	openLink: () => {},
@@ -129,6 +133,14 @@ function draw(): void {
 		workspace.append(parts.peek);
 	}
 	view.append(workspace);
+	if (scene === "computers") {
+		const computers = [
+			{ id: "laptop", label: "MacBook Pro", connected: true },
+			{ id: "studio", label: "Studio", connected: true },
+			{ id: "build", label: "build-server", connected: false },
+		];
+		view.append(renderComputersSheet(computers, { dismiss: () => {}, pair: () => {}, addHost: () => {} }));
+	}
 	root.replaceChildren(view);
 }
 draw();

@@ -20,7 +20,7 @@ import type { HubSessions } from "../src/allSessions";
 import type { CensusActions, CensusModel } from "../src/censusView";
 import { renderHomeScreen } from "../src/censusView";
 import type { HubProbeSession } from "../src/ipc";
-import { renderAddSheet } from "../src/addSheetView";
+import { renderComputersSheet } from "../src/computersSheetView";
 import { renderKeyStripScreen } from "../src/keyStripView";
 import { renderConfirmDialog } from "../src/confirmDialog";
 import { DEFAULT_GROUP } from "../src/keyTray";
@@ -141,9 +141,9 @@ frame(
   ),
 );
 frame(
-  "3096:86354 home + 추가",
+  "home + 컴퓨터",
   renderHomeScreen(home(), noActions),
-  renderAddSheet({ dismiss: () => {}, startAgent: () => {}, addHost: () => {} }),
+  renderComputersSheet([{ id: "studio", label: "Studio", connected: true }], { dismiss: () => {}, pair: () => {}, addHost: () => {} }),
 );
 
 const folderActions: FolderBrowserActions = {
