@@ -202,4 +202,66 @@ describe("Host runtime state in session inspection", () => {
       revision: counter, turnCompletedCount: counter, observedThroughOutputSeq: counter, attentionId: null,
     });
   });
+
+  it.each(["local", "ssh"])("projects a valid Host program status beside a running agent through %s", async (transport) => {
+    const session = await query(hmuxSession(1, {
+      agentRuntimeState: {
+        ...state,
+        program_status: {
+          state: "blocked",
+          blocked_kind: "question",
+          app: "claude-code",
+          message: "Which branch? 브랜치를 골라 주세요",
+        },
+      },
+    }), transport);
+    expect(session.runtime.agentRuntimeState.programStatus).toEqual({
+      state: "blocked",
+      blockedKind: "question",
+      app: "claude-code",
+      message: "Which branch? 브랜치를 골라 주세요",
+    });
+
+    const minimal = await query(hmuxSession(1, {
+      agentRuntimeState: { ...state, program_status: { state: "done", app: "claude-code" } },
+    }), transport);
+    expect(minimal.runtime.agentRuntimeState.programStatus).toEqual({
+      state: "done",
+      app: "claude-code",
+    });
+  });
+
+  it.each([
+    ["null", null],
+    ["a string", "working"],
+    ["an unknown state", { state: "paused" }],
+    ["blocked_kind outside blocked", { state: "working", blocked_kind: "question" }],
+    ["an unknown blocked_kind", { state: "blocked", blocked_kind: "approval" }],
+    ["an invalid app name", { state: "idle", app: "has space" }],
+    ["an overlong app name", { state: "idle", app: "x".repeat(33) }],
+    ["an empty message", { state: "idle", message: "" }],
+    ["a multiline message", { state: "idle", message: "two\nlines" }],
+    ["a C1 control character", { state: "idle", message: "c1\u0085" }],
+    ["a bidi override", { state: "idle", message: "task\u202eok" }],
+    ["invisible formatting", { state: "idle", message: "task\u200b" }],
+    ["an overlong UTF-8 message", { state: "idle", message: "é".repeat(1025) }],
+  ])("drops a malformed program status (%s) without dropping agentRuntimeState", async (_, program_status) => {
+    const session = await query(hmuxSession(1, {
+      agentRuntimeState: { ...state, program_status },
+    }));
+    expect(session.runtime.agentRuntimeState).not.toBeNull();
+    expect(session.runtime.agentRuntimeState).not.toHaveProperty("programStatus");
+  });
+
+  it.each(["starting", "exited"])("omits program status for a %s agent", async (lifecycle) => {
+    const session = await query(hmuxSession(1, {
+      agentRuntimeState: {
+        ...state,
+        lifecycle,
+        program_status: { state: "done", app: "claude-code" },
+      },
+    }));
+    expect(session.runtime.agentRuntimeState).not.toBeNull();
+    expect(session.runtime.agentRuntimeState).not.toHaveProperty("programStatus");
+  });
 });

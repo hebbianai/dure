@@ -115,6 +115,41 @@ const result = {
 };
 
 describe("New's shared conversation box", () => {
+	it("explains Claude’s checkout and sends only the cloud destination", async () => {
+		const choices = useWorkNewStore.getState().choices!;
+		useWorkNewStore.setState({
+			choices: { ...choices, provider: "claude", cloud: { kind: "cloud" }, folderPath: "/repo" },
+		});
+		const launch = vi.fn<StartNewAgent>(() => new Promise(() => {}));
+		render(<WorkNewComposer launch={launch} />);
+		expect(screen.getByText(t("work.cloud.claudeReview"))).toBeTruthy();
+		write("Test and push a fix");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+			provider: "claude", cloud: { kind: "cloud" }, folderPath: "/repo", files: [],
+		}));
+	});
+	it("puts the cursor back in the existing note when Open New is requested, without sending or replacing it", () => {
+		const launch = vi.fn(async () => result);
+		render(
+			<>
+				<button type="button">Another view</button>
+				<WorkNewComposer onCancel={() => {}} launch={launch} />
+			</>,
+		);
+		write("Keep this note while I look elsewhere.");
+		screen.getByRole("button", { name: "Another view" }).focus();
+		act(() =>
+			useWorkNewStore.getState().show(useWorkNewStore.getState().choices!),
+		);
+		expect(document.activeElement).toBe(box());
+		expect((box() as HTMLTextAreaElement).value).toBe(
+			"Keep this note while I look elsewhere.",
+		);
+		expect(launch).not.toHaveBeenCalled();
+	});
 	it("restores an unsettled draft after a window reload and checks before any new send", async () => {
 		const request = {
 			...useWorkNewStore.getState().choices!,
@@ -291,4 +326,30 @@ describe("New's shared conversation box", () => {
 		expect(launch).not.toHaveBeenCalled();
 		expect(fixture.opened).not.toHaveBeenCalled();
 	});
+});
+
+it("shows the greeting for each empty draft and leaves the composer focused", () => {
+	render(<WorkNewComposer />);
+	expect(screen.getByText(t("work.new.greeting"))).toBeTruthy();
+	expect(document.activeElement).toBe(box());
+	write("Find why the tests are slow.");
+	expect(screen.queryByText(t("work.new.greeting"))).toBeNull();
+	write("");
+	expect(screen.getByText(t("work.new.greeting"))).toBeTruthy();
+	expect(document.activeElement).toBe(box());
+	act(() =>
+		useComposerDrafts
+			.getState()
+			.change(NEW_AGENT_DRAFT, () => ({
+				files: [
+					{
+						fileName: "test.txt",
+						mediaType: "text/plain",
+						bytes: 1,
+						dataB64: "YQ==",
+					},
+				],
+			})),
+	);
+	expect(screen.queryByText(t("work.new.greeting"))).toBeNull();
 });

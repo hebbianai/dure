@@ -37,6 +37,10 @@ use crate::{ServiceState, query_hmux_sessions};
 
 mod absences;
 pub(crate) use absences::HostAbsences;
+mod kept;
+#[cfg(test)]
+pub(crate) use kept::VOUCHES_FOR;
+pub(crate) use kept::{Due, KeptInspections};
 
 pub(crate) const PASS_INTERVAL: Duration = Duration::from_secs(15);
 /// The quick pace, between two passes, of the Agents last read working.

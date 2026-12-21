@@ -51,7 +51,6 @@ const noop = () => {};
 document.getElementById("provider-colors")?.append(
 	renderHomeScreen(model, {
 		open: noop,
-		selectDesktop: noop,
 		pair: noop,
 		settings: noop,
 		refresh: noop,

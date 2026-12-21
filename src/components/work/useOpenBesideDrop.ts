@@ -3,6 +3,7 @@ import type { WorkConversationRow } from "@/lib/work/conversationList";
 import { hasRoomBeside, opensElsewhere } from "@/lib/work/openConversations";
 import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
 import {
+	dragLeftArea,
 	droppedWorkConversation,
 	isWorkConversationDrag,
 	workDropPlace,
@@ -56,15 +57,7 @@ export function useOpenBesideDrop(
 			event.dataTransfer.dropEffect = "move";
 		},
 		onDragLeave(event: DragEvent<HTMLElement>) {
-			// Each conversation the drag crosses is left too; the area is left
-			// where the pointer stands outside it.
-			const box = event.currentTarget.getBoundingClientRect();
-			const inside =
-				event.clientX >= box.left &&
-				event.clientX < box.right &&
-				event.clientY >= box.top &&
-				event.clientY < box.bottom;
-			if (!inside) setPlace(null);
+			if (dragLeftArea(event)) setPlace(null);
 		},
 		onDrop(event: DragEvent<HTMLElement>) {
 			const key = droppedWorkConversation(event.dataTransfer);

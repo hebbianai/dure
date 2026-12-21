@@ -23,7 +23,7 @@ import {
 	type ProviderHistoryPagesState,
 	useProviderHistoryPages,
 } from "@/components/agents/chat/useOlderProviderHistory";
-import { PanelStatus } from "@/components/common/PanelStatus";
+import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import { Button } from "@/components/ui/button";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
@@ -42,6 +42,7 @@ import {
 	providerHistoryAnchors,
 } from "@/lib/agents/chat/providerHistoryPages";
 import { t } from "@/lib/i18n";
+import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 
 /** A Chat Agent's committed conversation, with the provider history older
  * than the seeded window and the gaps between its rows loading on request.
@@ -136,12 +137,33 @@ export function AgentChatTranscript({
 		}
 		return chatPageWithProviderHistory(storePage, loaded);
 	}, [storePage, history.states]);
+	const isLocalBackend = session.draftIdentity.backendProfileId === "local";
+	const updatingData = usePreviousBackendStore(
+		({ shown }) => isLocalBackend && shown.updatingData,
+	);
+	const wasUpdatingData = useRef(updatingData);
+	useEffect(() => {
+		const finishedUpgrade = wasUpdatingData.current && !updatingData;
+		wasUpdatingData.current = updatingData;
+		if (finishedUpgrade && !page && session.phase === "error") {
+			session.retryConnection();
+		}
+	}, [page, session, updatingData]);
 	useEffect(() => {
 		if (session.phase !== "ready" || !page || readyReported.current) return;
 		readyReported.current = true;
 		onReady?.();
 	}, [onReady, page, session.phase]);
 
+	if (
+		!page &&
+		updatingData &&
+		(session.phase === "detached" ||
+			session.phase === "connecting" ||
+			session.phase === "error")
+	) {
+		return <LoadingStatus size="sm" label={t("common.backend.updatingData")} />;
+	}
 	if (
 		!page &&
 		(session.phase === "detached" || session.phase === "connecting")

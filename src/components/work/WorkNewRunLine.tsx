@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { CloudEnvironmentPicker } from "./CloudEnvironmentPicker";
+import { cloudProvider } from "@/lib/work/cloudPlace";
+import { useEffect, useRef, useState } from "react";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
 import { AgentLaunchSelectionPicker } from "@/components/agents/AgentLaunchSelectionControls";
@@ -55,6 +57,24 @@ export function WorkNewRunLine({
 	const account = accountChoices.find(
 		(account) => account.id === choices.accountId,
 	);
+	const cloud = cloudProvider(choices.provider);
+	const generation = state.logins.registry?.profiles.find(
+		(profile) => profile.referenceId === choices.accountId,
+	)?.credentialGeneration;
+	const previousLogin = useRef(generation);
+	useEffect(() => {
+		// A new generation can keep its account ID. Never take the previous
+		// login's environment along when the account is signed in again.
+		if (!state.logins.registry || disabled) return;
+		if (
+			previousLogin.current &&
+			generation !== previousLogin.current &&
+			choices.cloud?.environmentId
+		) {
+			change({ cloud: { kind: "cloud" } });
+		}
+		previousLogin.current = generation;
+	}, [generation, state.logins.registry, disabled, choices.cloud, change]);
 	const host =
 		hosts.find((host) => host.id === choices.hostId)?.name ??
 		t("common.backend.thisComputer");
@@ -71,13 +91,17 @@ export function WorkNewRunLine({
 		choices.effort ??
 		t("agents.quickDispatch.autoEffort");
 	const parts = [
-		host,
+		choices.cloud && cloud ? t("work.cloud.on", { name: cloud.name }) : host,
 		`${accountName} · ${PROVIDERS[choices.provider].label}${weekly != null ? ` · ${t("work.new.weekUse", { percent: weekly })}` : ` · ${t("usage.account.notCheckedYet")}`}`,
-		model,
-		effort,
-		choices.permission === "inherit"
-			? t("work.new.providerRules")
-			: launchPermissionLabel(choices.permission),
+		...(choices.cloud
+			? []
+			: [
+					model,
+					effort,
+					choices.permission === "inherit"
+						? t("work.new.providerRules")
+						: launchPermissionLabel(choices.permission),
+				]),
 	];
 	return (
 		<>
@@ -122,22 +146,51 @@ export function WorkNewRunLine({
 					)}
 					<RunChoice
 						label={t("work.new.computer")}
-						value={choices.hostId}
+						value={choices.cloud ? "place:cloud" : choices.hostId}
 						options={[
 							{ value: "", label: t("common.backend.thisComputer") },
 							...hosts.map((host) => ({ value: host.id, label: host.name })),
+							...(cloud
+								? [
+										{
+											value: "place:cloud",
+											label: t("work.cloud.on", { name: cloud.name }),
+										},
+									]
+								: []),
 						]}
 						onChange={(hostId) =>
-							change({
-								hostId: hostId || null,
-								projectId: null,
-								folderPath: undefined,
-								accountId: null,
-								model: null,
-								effort: null,
-							})
+							hostId === "place:cloud"
+								? change({
+										cloud: { kind: "cloud" },
+										hostId: null,
+										model: null,
+										effort: null,
+										permission: "inherit",
+										useWorktree: undefined,
+									})
+								: change({
+										cloud: undefined,
+										hostId: hostId || null,
+										projectId: null,
+										folderPath: undefined,
+										accountId: null,
+										model: null,
+										effort: null,
+									})
 						}
 					/>
+					{choices.cloud && cloud?.environments && (
+						<CloudEnvironmentPicker
+							place={choices.cloud}
+							project={state.project?.name}
+							provider={choices.provider}
+							accountId={choices.accountId}
+							key={generation ?? choices.accountId}
+							generation={generation}
+							onChange={(cloud) => change({ cloud })}
+						/>
+					)}
 					<RunChoice
 						label={t("common.provider")}
 						value={choices.provider}
@@ -197,77 +250,87 @@ export function WorkNewRunLine({
 							</span>
 						}
 					/>
-					<AgentLaunchSelectionPicker
-						submenu
-						label={t("agents.chat.modelLabel")}
-						display={model}
-						status={
-							state.catalog.loading
-								? t("common.loading")
-								: state.catalog.error
-									? t("agents.catalog.loadFailed")
-									: undefined
-						}
-						onOpenChange={state.catalog.onOpenChange}
-						icon={<Cpu />}
-						reveal={0}
-						checkedValue={choices.model}
-						options={[
-							{ value: null, label: t("agents.quickDispatch.autoModel") },
-							...models.options,
-						]}
-						disabled={disabled}
-						onSelect={(model) => change({ model, effort: null })}
-					/>
-					<AgentLaunchSelectionPicker
-						submenu
-						label={t("agents.chat.effortLabel")}
-						display={effort}
-						onOpenChange={state.catalog.onOpenChange}
-						icon={<Gauge />}
-						reveal={0}
-						checkedValue={choices.effort}
-						options={[
-							{ value: null, label: t("agents.quickDispatch.autoEffort") },
-							...efforts,
-						]}
-						disabled={disabled}
-						onSelect={(effort) => change({ effort })}
-					/>
-					<RunChoice
-						label={t("agents.chat.permissionLabel")}
-						value={choices.permission}
-						options={[
-							"inherit",
-							...providerLaunchPermissionOverrides(choices.provider),
-						].map((value) => ({
-							value,
-							label: launchPermissionLabel(value as LaunchPermissionSelection),
-							description: launchPermissionDescription(
-								value as LaunchPermissionSelection,
-							),
-						}))}
-						onChange={(permission) =>
-							change({ permission: permission as LaunchPermissionSelection })
-						}
-					/>
-					<DropdownMenuSeparator />
-					{state.project && (
-						<div className="px-2 py-1.5">
-							<ProjectRepositoryNotice {...state.repository} />
-							<WorktreeIsolationToggle
-								checked={choices.useWorktree !== false && state.project.isRepo}
-								disabled={
-									!state.project.isRepo ||
-									state.repository.state?.status === "checking"
+					{!choices.cloud && (
+						<>
+							<AgentLaunchSelectionPicker
+								submenu
+								label={t("agents.chat.modelLabel")}
+								display={model}
+								status={
+									state.catalog.loading
+										? t("common.loading")
+										: state.catalog.error
+											? t("agents.catalog.loadFailed")
+											: undefined
 								}
-								onCheckedChange={(useWorktree) => change({ useWorktree })}
+								onOpenChange={state.catalog.onOpenChange}
+								icon={<Cpu />}
+								reveal={0}
+								checkedValue={choices.model}
+								options={[
+									{ value: null, label: t("agents.quickDispatch.autoModel") },
+									...models.options,
+								]}
+								disabled={disabled}
+								onSelect={(model) => change({ model, effort: null })}
 							/>
-						</div>
+							<AgentLaunchSelectionPicker
+								submenu
+								label={t("agents.chat.effortLabel")}
+								display={effort}
+								onOpenChange={state.catalog.onOpenChange}
+								icon={<Gauge />}
+								reveal={0}
+								checkedValue={choices.effort}
+								options={[
+									{ value: null, label: t("agents.quickDispatch.autoEffort") },
+									...efforts,
+								]}
+								disabled={disabled}
+								onSelect={(effort) => change({ effort })}
+							/>
+							<RunChoice
+								label={t("agents.chat.permissionLabel")}
+								value={choices.permission}
+								options={[
+									"inherit",
+									...providerLaunchPermissionOverrides(choices.provider),
+								].map((value) => ({
+									value,
+									label: launchPermissionLabel(
+										value as LaunchPermissionSelection,
+									),
+									description: launchPermissionDescription(
+										value as LaunchPermissionSelection,
+									),
+								}))}
+								onChange={(permission) =>
+									change({
+										permission: permission as LaunchPermissionSelection,
+									})
+								}
+							/>
+							<DropdownMenuSeparator />
+							{state.project && (
+								<div className="px-2 py-1.5">
+									<ProjectRepositoryNotice {...state.repository} />
+									<WorktreeIsolationToggle
+										checked={
+											choices.useWorktree !== false && state.project.isRepo
+										}
+										disabled={
+											!state.project.isRepo ||
+											state.repository.state?.status === "checking"
+										}
+										onCheckedChange={(useWorktree) => change({ useWorktree })}
+									/>
+								</div>
+							)}
+							<DropdownMenuItem onSelect={onFolder}>
+								{t("work.new.folder")}
+							</DropdownMenuItem>
+						</>
 					)}
-					<DropdownMenuItem onSelect={onFolder}>
-						{t("work.new.folder")}
-					</DropdownMenuItem>
 					<DropdownMenuSeparator />
 					<RunChoice
 						label={t("work.new.reportsTo")}

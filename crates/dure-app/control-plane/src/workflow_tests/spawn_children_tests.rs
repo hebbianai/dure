@@ -8,6 +8,9 @@ use dure_app::{
 };
 
 const CHILDREN_CAPABILITY: &str = "agent_spawn.children.v1";
+/// SQLite-backed settlement reads in debug full-suite runs can exceed the
+/// 1.5 s production Host deadline under heavy test contention (#2186).
+const TEST_SETTLEMENT_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Reads a parent's children as `dure wait --children` does.
 async fn children(state: &ServiceState, parent: Value) -> Result<Value, BackendDispatchError> {
@@ -18,7 +21,11 @@ async fn children(state: &ServiceState, parent: Value) -> Result<Value, BackendD
     for (field, value) in parent.as_object().unwrap() {
         wire.body[field] = value.clone();
     }
-    dispatch(state, &wire).await
+    crate::child_result_delivery::with_settlement_timeout(
+        TEST_SETTLEMENT_BUDGET,
+        dispatch(state, &wire),
+    )
+    .await
 }
 
 fn parent_session() -> Value {
