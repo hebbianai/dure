@@ -7,7 +7,7 @@
  */
 export function classifyMessageArgs(args, {
   options, leadingPositionals = 0, closed = false, help = false, inlineValues = false,
-  literal = false, parseOptsImpl,
+  literal = false, helpAfterMessage = false, parseOptsImpl,
 }) {
   let sawMessage = false;
   const text = [];
@@ -21,9 +21,10 @@ export function classifyMessageArgs(args, {
     if (own && sawMessage && (literal || closed)) return { outcome: "error", token };
     if (!literal) {
       if (own) {
-        if (help && !sawMessage && (token === "--help" || token === "-h")) return { outcome: "help" };
+        const acceptsHelp = help && (!sawMessage || helpAfterMessage);
+        if (acceptsHelp && (token === "--help" || token === "-h")) return { outcome: "help" };
         const consume = options[token];
-        if (help && !sawMessage && consume > 0) {
+        if (acceptsHelp && consume > 0) {
           for (let step = 1; step <= consume; step++) {
             if (args[index + step] === "--help" || args[index + step] === "-h") {
               return { outcome: "help" };

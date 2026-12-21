@@ -13,7 +13,7 @@ export const SCHEDULE_MESSAGE_OPTIONS = {
 const subcommandUsage = (name) => `Usage: ${commandUsage(SCHEDULE_COMMANDS, name)}`;
 
 export async function runScheduleCli(_sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, removeAgent }) {
-  const help = commandGroupHelp(SCHEDULE_COMMANDS, opts.rest);
+  const help = commandGroupHelp(SCHEDULE_COMMANDS, opts.rest.slice(0, opts.literalStart));
   if (help !== undefined) {
     process.stdout.write(`${help}\n`);
     return;

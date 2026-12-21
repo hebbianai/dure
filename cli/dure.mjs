@@ -2951,7 +2951,7 @@ async function cmdEnvironmentDoctor(opts) {
 }
 
 async function cmdIntegration(_sub, opts) {
-  const action = groupSubcommand(INTEGRATION_COMMANDS, opts.rest, ["install", "status", "update", "refresh", "uninstall", "launch"]);
+  const action = groupSubcommand(INTEGRATION_COMMANDS, opts.rest, ["install", "status", "update", "refresh", "uninstall", "launch"], opts.literalStart);
   if (action === undefined) return;
   if (action === "launch") return runIntegrationLaunchCommand(opts, { cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL, fail });
   if (opts.rest.length > 1) {
@@ -4046,7 +4046,7 @@ async function main() {
   if (runOptions && !plannedSpawn) {
     const options = cmd === "run" ? RUN_MESSAGE_OPTIONS : { ...RUN_MESSAGE_OPTIONS,
       "--reuse": 0, "--reuse-session": 0, "--agent": 1, "-a": 1, "--prompt": 1, "--window-label": 1 };
-    const classified = classifyMessageArgs(rest, { options, help: true });
+    const classified = classifyMessageArgs(rest, { options, help: true, helpAfterMessage: true });
     if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
     if (classified.outcome === "help") {
       process.stdout.write(`${RUN_HELP}\n`);
