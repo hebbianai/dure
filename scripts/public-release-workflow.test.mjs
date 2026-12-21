@@ -30,9 +30,9 @@ const isCertificatePresenceCheck = (step) =>
   JSON.stringify(step.env) === JSON.stringify({ CERTIFICATE_CONFIGURED: CERTIFICATE_PRESENCE });
 const isCertificateImport = (step) =>
   step.name === "Import the signing certificate into a job keychain";
-// Only a release whose source is its workflow commit, main itself, hands its
+// Only a release of main's own history, as the source job finds it, hands its
 // compiled dependencies on.
-const RELEASE_OF_MAIN = "${{ steps.admission.outputs.sourceSha == github.sha }}";
+const RELEASE_OF_MAIN = "${{ steps.admission.outputs.releaseOfMain == 'true' }}";
 const DEPENDENCIES_IN = [
   "Find the compiled dependencies of the last release",
   "Download the compiled dependencies",
