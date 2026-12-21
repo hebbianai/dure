@@ -40,6 +40,8 @@ const COLUMN: Readonly<Record<ChatColumnLayout, { column: string; latest: string
 
 /** How close to its last row a view still shows the end. */
 const END_THRESHOLD_PX = 70;
+/** How close to its first row a view the person scrolled up has reached it. */
+const START_THRESHOLD_PX = 200;
 
 export interface ChatTimelineContent {
 	key: string;
@@ -83,6 +85,7 @@ export function AgentChatVirtualTimeline({
 	layout = "centered",
 	rowsAtEnd = false,
 	onAtEndChange,
+	onAtStartChange,
 	showRow,
 }: {
 	items: readonly ChatTimelineContent[];
@@ -94,6 +97,10 @@ export function AgentChatVirtualTimeline({
 	/** Told whether the newest row is on screen, the same test that hides
 	 * the scroll-to-latest button, whenever that changes. */
 	onAtEndChange?: (atEnd: boolean) => void;
+	/** Told whether the person has scrolled up to the first row, whenever
+	 * that changes: who holds rows before it can add them. A view that
+	 * follows its end has not, however few rows it has. */
+	onAtStartChange?: (atStart: boolean) => void;
 	/** Brings the row of this key on screen, once for each token, and stops
 	 * following the end for it. A key that is not among the items does
 	 * nothing. */
@@ -311,6 +318,7 @@ export function AgentChatVirtualTimeline({
 	// frame draws from. Measuring during render lays out the whole window once
 	// more, for rows that are about to be replaced.
 	const [atEnd, setAtEnd] = useState(true);
+	const [atStart, setAtStart] = useState(false);
 	useLayoutEffect(() => {
 		const scroller = scrollRef.current;
 		if (!scroller) return;
@@ -319,8 +327,13 @@ export function AgentChatVirtualTimeline({
 			END_THRESHOLD_PX;
 		// Setting the value it has would still render the list once more.
 		if (showsEnd !== atEnd) setAtEnd(showsEnd);
+		// A hidden pane reports no height and no offset: it is nowhere.
+		const showsStart =
+			scroller.clientHeight > 0 && !endFollow.following && deviation.offset() <= START_THRESHOLD_PX;
+		if (showsStart !== atStart) setAtStart(showsStart);
 	});
 	useEffect(() => onAtEndChange?.(atEnd), [atEnd, onAtEndChange]);
+	useEffect(() => onAtStartChange?.(atStart), [atStart, onAtStartChange]);
 
 	return (
 		<div

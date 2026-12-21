@@ -139,6 +139,16 @@ export function TeamTimeline({
 		};
 		// `pagesRead`: the page that came is followed by the one before it.
 	}, [wanted, place, pagesRead, actions, conversation]);
+	// Earlier messages are read as the person scrolls up to the first one
+	// held, a page for each time they reach it. The rows on screen stay
+	// where they are: the timeline keeps its place when rows come before.
+	const [atStart, setAtStart] = useState(false);
+	useEffect(() => {
+		if (!atStart || !earlier) return;
+		void actions.showEarlier(conversation).then((outcome) => {
+			if (!outcome.taken) showToast(t(noticeKey(outcome.notice.reason)));
+		});
+	}, [atStart, earlier, actions, conversation]);
 	// Its own effect: taking the request above ends that one, and would end
 	// this timer with it.
 	useEffect(() => {
@@ -250,6 +260,7 @@ export function TeamTimeline({
 				layout="start"
 				rowsAtEnd={rowsAtEnd}
 				onAtEndChange={onLatestShown}
+				onAtStartChange={setAtStart}
 				showRow={showRow}
 			/>
 		</MessagePictures>
