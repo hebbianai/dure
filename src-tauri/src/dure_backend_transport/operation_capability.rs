@@ -12,13 +12,29 @@ struct BodyCapability {
 /// server's agents (#2823). No backend over SSH is checked for it.
 const ONLY_HERE: &str = "agent_manager.servers.v1";
 const CLOUD: &str = "agent_spawn.cloud.v1";
+const REMOTE_CLOUD: &str = "agent_spawn.cloud_antigravity.v1";
+
+// A newer backend alone must not enable an unshipped writer. Keep the same
+// rule in the request gate and the list used to describe a profile's fit.
+fn enabled_in_build(capability: &str) -> bool {
+    static REMOTE_WRITER: LazyLock<bool> = LazyLock::new(|| {
+        let manifest: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../cli/lib/control-plane-build-identity.json"
+        ))
+        .expect("control-plane identity");
+        manifest["identity"]["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == REMOTE_CLOUD))
+    });
+    capability != REMOTE_CLOUD || *REMOTE_WRITER
+}
 
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
         operations: &["agent_spawn.start", "agent_spawn.preview"],
         applies: |body| body["providerId"] == "antigravity" && body["worktree"]["kind"] == "cloud",
-        capability: "agent_spawn.cloud_antigravity.v1",
+        capability: REMOTE_CLOUD,
     },
     BodyCapability {
         operations: &["agent_spawn.start", "agent_spawn.preview"],
@@ -149,6 +165,7 @@ pub(super) fn operation_body_capability(
         .find(|variant| variant.operations.contains(&operation) && (variant.applies)(body))
         .map(|variant| variant.capability)
         .or_else(|| operation_capability(operation))
+        .filter(|capability| enabled_in_build(capability))
 }
 
 /// The backend operations this app sends (`operations.json`), each with the
@@ -254,7 +271,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .values()
         .map(String::as_str)
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
-        .filter(|capability| !matches!(*capability, ONLY_HERE | CLOUD))
+        .filter(|capability| !matches!(*capability, ONLY_HERE | CLOUD) && enabled_in_build(capability))
 }
 
 /// Capabilities whose newer forms the app asks for wherever the backend
@@ -406,6 +423,7 @@ mod tests {
         for capability in [
             super::ONLY_HERE,
             super::CLOUD,
+            super::REMOTE_CLOUD,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",
@@ -547,7 +565,7 @@ mod tests {
                     operation,
                     &serde_json::json!({"worktree":{"kind":"cloud"},"providerId":"antigravity"})
                 ),
-                Some("agent_spawn.cloud_antigravity.v1")
+                None, "this build cannot send a remote terminal start or preview"
             );
             assert_eq!(
                 operation_body_capability(operation, &serde_json::json!({"worktree":{"kind":"cloud"}})),

@@ -22,7 +22,7 @@ pub(super) enum Input {
 pub(super) enum Terminal {
     Hmux(Box<Owned>),
     #[cfg(test)]
-    Fixture(super::tests::Fixture),
+    Fixture(Box<super::tests::Fixture>),
 }
 
 pub(super) struct Owned {
@@ -80,7 +80,9 @@ impl Launcher {
             Self::Hmux(configuration) => *configuration.clone(),
             #[cfg(test)]
             Self::Fixture => {
-                return super::tests::Fixture::launch(cwd, command).map(Terminal::Fixture);
+                return super::tests::Fixture::launch(cwd, command)
+                    .map(Box::new)
+                    .map(Terminal::Fixture);
             }
         };
         let command = account_command(command, &login)?;
@@ -118,6 +120,17 @@ impl Launcher {
 }
 
 impl Terminal {
+    // The startup deadline bounds repaints after a menu command.
+    pub(super) async fn changed(&mut self, previous: &str) -> Result<String, CommandError> {
+        loop {
+            let current = self.read().await?;
+            if !current.trim().is_empty() && current != previous {
+                return Ok(current);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     pub(super) async fn read(&mut self) -> Result<String, CommandError> {
         let session = match self {
             Self::Hmux(owned) => owned.session.clone(),

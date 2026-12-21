@@ -57,7 +57,7 @@ while IFS= read -r input; do
       /projects) state=resources ;;
       "$(printf '\033')") state=ready ;;
       "$(printf '\003')") touch canceled ;;
-      *) touch active ;;
+      *) touch active; if [ "$mode" = lost-receipt ]; then exit 0; fi ;;
     esac
     echo OK
     continue
@@ -297,6 +297,37 @@ async fn only_exact_remote_confirmation_completes_a_turn_and_resume_is_by_id() {
         p.file("writes"),
         "/projects\n\x1b\nhello first\n/projects\n\x1b\nhello next\n"
     );
+}
+
+#[tokio::test]
+async fn losing_the_submit_receipt_never_authorizes_retry_or_stop() {
+    let p = Pilot::new("lost-receipt").await;
+    assert!(
+        p.service
+            .start_turn(&p.remote, &p.intent("first"), None)
+            .await
+            .is_err()
+    );
+    p.wait("unconfirmed").await;
+    assert!(p.remote.stop_client().await.is_err());
+    assert!(
+        p.service
+            .start_turn(&p.remote, &p.intent("next"), None)
+            .await
+            .is_err()
+    );
+    assert_eq!(p.file("writes").matches("hello").count(), 1);
+}
+
+#[tokio::test]
+async fn a_missing_login_generation_cannot_use_the_default_account() {
+    let mut p = Pilot::new("ready").await;
+    p.binding.execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "missing".into(),
+        credential_generation: Some("generation-1".into()),
+    };
+    assert!(p.remote.login(&p.binding).await.is_err());
+    assert!(p.file("args").is_empty());
 }
 
 #[tokio::test]

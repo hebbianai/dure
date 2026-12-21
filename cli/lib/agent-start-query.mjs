@@ -1,13 +1,17 @@
+import { CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
 import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 
+const REMOTE_WRITER = "agent_spawn.cloud_antigravity.v1";
+const supportsRemote = CONTROL_PLANE_CAPABILITIES.includes(REMOTE_WRITER);
+
 export function cloudRunProblem(providerId, opts) {
-  if (!opts.cloud) return;
   if (providerId === "antigravity") {
     if (!validCloudEnvironment(providerId, opts.environmentId)) return "Pass the exact remote project ID to --env.";
     if (!opts.account) return "Choose the remote project’s login with --account.";
+    if (!supportsRemote) return "This build cannot start a remote terminal cloud agent.";
   } else if (providerId === "claude") {
     if (opts.environmentId !== undefined) return "--env selects a Codex Cloud environment. Omit it for Claude.";
   } else if (providerId === "codex") {
@@ -29,8 +33,11 @@ export function startSupport(profile, worktree, providerId) {
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
   if (worktree.kind === "cloud" && providerId === "claude") required.push("agent_spawn.cloud_claude.v1");
-  if (worktree.kind === "cloud" && providerId === "antigravity") required.push("agent_spawn.cloud_antigravity.v1");
-  if (required.every((capability) => profile.expected?.capabilities?.includes(capability))) return { required };
+  const remote = worktree.kind === "cloud" && providerId === "antigravity";
+  if (remote) required.push(REMOTE_WRITER);
+  if ((!remote || supportsRemote) && required.every((capability) => profile.expected?.capabilities?.includes(capability))) {
+    return { required };
+  }
   return { unsupported: {
     code: "agent_spawn_start_unsupported",
     details: {

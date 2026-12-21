@@ -2,7 +2,7 @@ import {
 	parseAgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
-import { cloudProblem, cloudProvider, sameCloudPlace } from "./cloudPlace";
+import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { resolveAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRuntimeCredentialSwitch";
@@ -64,6 +64,8 @@ const savedFiles = new Map<
 async function prepare(
 	request: StartNewAgentRequest,
 ): Promise<PreparedNewAgent> {
+	if (request.cloud && !cloudWriter(request.provider))
+		throw new Error(t("work.new.backendRequired"));
 	const problem = cloudProblem(
 		request.provider,
 		request.cloud,
@@ -251,6 +253,9 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			throw new NewAgentNotStarted(cause);
 		}
 	}
+	// A stored attempt can still read an earlier answer on this build.
+	if (attempt.request.cloud && !cloudWriter(attempt.request.provider))
+		throw new NewAgentNotStarted(new Error(t("work.new.backendRequired")));
 	const previousUncertainty = attempt.uncertain;
 	attempt.uncertain = true;
 	try {

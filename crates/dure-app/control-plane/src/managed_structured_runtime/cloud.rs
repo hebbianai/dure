@@ -174,12 +174,21 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
         let (workspace, cwd) = self.runtime_place(&binding, false, None).await?;
         let (_, first_message) =
             structured_prompt_identity(&plan.operation_id).ok_or_else(invalid)?;
+        let journal = crate::provider_timeline_journal::ProviderTimelineJournal::new(
+            self.conversation_service.clone(),
+            &binding,
+        )
+        .await
+        .map_err(|_| unavailable())?;
+        if journal.sequence().await == 0 {
+            journal.start_session().await.map_err(|_| unavailable())?;
+        }
         let commands: Arc<dyn crate::agent_conversation::AgentProviderCommands> =
             match provider.kind {
                 ManagedProviderKind::Antigravity => Arc::new(
                     agy_cloud::Remote::new(
                         self,
-                        &binding,
+                        Arc::new(journal),
                         workspace,
                         cwd,
                         environment_id.ok_or_else(invalid)?,
@@ -197,15 +206,6 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                 )),
                 _ => return Err(unsupported()),
             };
-        let journal = crate::provider_timeline_journal::ProviderTimelineJournal::new(
-            self.conversation_service.clone(),
-            &binding,
-        )
-        .await
-        .map_err(|_| unavailable())?;
-        if journal.sequence().await == 0 {
-            journal.start_session().await.map_err(|_| unavailable())?;
-        }
         self.runtime_registry
             .register(binding.clone(), commands)
             .map_err(|_| conflict())?;

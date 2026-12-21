@@ -113,7 +113,19 @@ beforeEach(() => {
 });
 
 describe("New's shared start adapter", () => {
-	it.each([["codex", undefined], ["codex", "ws~asenvcfg_qa"], ["claude", undefined], ["antigravity", "project_A"]] as const)(
+	it("refuses a remote project on the shipped build before a backend call", async () => {
+		const sent = request({
+			provider: "antigravity",
+			accountId: "remote",
+			folderPath: "/repo",
+			cloud: { kind: "cloud", environmentId: "project_A" },
+		});
+		await expect(startNewAgent(sent)).rejects.toThrow(t("work.new.backendRequired"));
+		expect(fixture.credential).not.toHaveBeenCalled();
+		expect(fixture.request).not.toHaveBeenCalled();
+		expect(readNewAgentAttempt()).toBeNull();
+	});
+	it.each([["codex", undefined], ["codex", "ws~asenvcfg_qa"], ["claude", undefined]] as const)(
 		"sends one %s cloud start and verifies its receipt (%s)",
 		async (provider, environmentId) => {
 			const cloud = { kind: "cloud" as const, environmentId };
@@ -140,7 +152,7 @@ describe("New's shared start adapter", () => {
 			const sent = request({ cloud, provider, folderPath: "/repo", accountId: "codex-personal" });
 			const result = await startNewAgent(sent);
 			expect(result.place).toBe(
-				t("work.cloud.runsOn", { name: { claude: "Claude Cloud", codex: "Codex Cloud", antigravity: "Antigravity Remote" }[provider] }),
+				t("work.cloud.runsOn", { name: provider === "claude" ? "Claude Cloud" : "Codex Cloud" }),
 			);
 			expect(fixture.request).toHaveBeenCalledExactlyOnceWith(
 				"agent_spawn.start",

@@ -9,24 +9,22 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    fn append(
+    fn draft(
         &self,
         key: &str,
         body: AgentTimelineItemBodyV1,
-    ) -> Result<AgentTimelineMutationV1, CommandError> {
-        Ok(AgentTimelineMutationV1::Append {
-            item: AgentTimelineItemDraftV1 {
-                item_id: AgentTimelineItemIdV1::new(digest(&format!(
-                    "remote-{}-{key}",
-                    self.turn.turn_id
-                )))
-                .map_err(|_| lost())?,
-                turn_id: Some(self.turn.turn_id.clone()),
-                client_message_id: Some(self.turn.client_message_id.clone()),
-                provider_message_id: None,
-                body,
-                created_at_ms: now_ms()?,
-            },
+    ) -> Result<AgentTimelineItemDraftV1, CommandError> {
+        Ok(AgentTimelineItemDraftV1 {
+            item_id: AgentTimelineItemIdV1::new(digest(&format!(
+                "remote-{}-{key}",
+                self.turn.turn_id
+            )))
+            .map_err(|_| lost())?,
+            turn_id: Some(self.turn.turn_id.clone()),
+            client_message_id: Some(self.turn.client_message_id.clone()),
+            provider_message_id: None,
+            body,
+            created_at_ms: now_ms()?,
         })
     }
 
@@ -36,7 +34,7 @@ impl Turn {
         name: Option<&str>,
     ) -> Result<(), CommandError> {
         self.journal
-            .commit(vec![self.append(
+            .append_once(vec![self.draft(
                 delivery,
                 AgentTimelineItemBodyV1::ProviderEvidence {
                     namespace: "antigravity".into(),
@@ -66,6 +64,7 @@ pub(super) struct Running {
     turn: Turn,
     working: bool,
     interrupted: bool,
+    mismatches: u8,
 }
 
 impl Running {
@@ -86,6 +85,7 @@ impl Running {
             turn,
             working: false,
             interrupted: false,
+            mismatches: 0,
         }
     }
 
@@ -96,7 +96,7 @@ impl Running {
 
     pub(super) async fn verify_ready(&mut self) -> Result<String, CommandError> {
         let (frame, _) = stable_prompt(&mut self.client, &self.project, Some(&self.id)).await?;
-        let view = self.view.read().await?;
+        let view = self.view.changed("").await?;
         screen::inspect(&view)?;
         if view.trim_end()
             != format!(
@@ -135,18 +135,22 @@ impl Running {
         let (_, status) = self.read().await?;
         let mut changes = Vec::new();
         let boundary = match status {
-            None => return Ok(false),
+            None if self.mismatches < 3 => {
+                self.mismatches += 1;
+                return Ok(false);
+            }
             Some(Progress::Working) => {
                 if !self.working && !self.interrupted {
                     self.turn.evidence("working", Some(&self.name)).await?;
                 }
+                self.mismatches = 0;
                 self.working = true;
                 return Ok(false);
             }
             // A result still on screen from the preceding turn is not
             // evidence of completion for a follow-up.
             Some(Progress::Completed(markdown)) if self.working => {
-                changes.push(self.turn.append(
+                changes.push(self.turn.draft(
                     "answer",
                     AgentTimelineItemBodyV1::Message {
                         role: AgentTimelineMessageRoleV1::Assistant,
@@ -158,8 +162,8 @@ impl Running {
             Some(Progress::Canceled) if self.interrupted || self.working => TurnBoundary::Canceled,
             _ => return Err(lost()),
         };
-        changes.push(self.turn.append(boundary.row_name(), boundary.body())?);
-        self.turn.journal.commit(changes).await?;
+        changes.push(self.turn.draft(boundary.row_name(), boundary.body())?);
+        self.turn.journal.append_once(changes).await?;
         Ok(true)
     }
 

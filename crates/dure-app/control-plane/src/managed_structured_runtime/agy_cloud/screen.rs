@@ -133,6 +133,7 @@ pub(super) fn progress(
         return Err(lost());
     }
     if state != status {
+        inspect(text)?;
         return Ok(None);
     }
     match (*state, content) {

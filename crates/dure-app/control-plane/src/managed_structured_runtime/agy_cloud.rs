@@ -81,6 +81,26 @@ fn unconfirmed() -> CommandError {
     )
 }
 
+fn uncertain_delivery(rows: &[AgentTimelineRowV1]) -> bool {
+    rows.iter()
+        .filter_map(|row| {
+            let AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace,
+                kind,
+                value,
+            } = &row.item.body
+            else {
+                return None;
+            };
+            if namespace != "antigravity" || kind != "cloud_delivery" {
+                return None;
+            }
+            Some((row.cursor.sequence, value["delivery"].as_str()))
+        })
+        .max_by_key(|(sequence, _)| *sequence)
+        .is_some_and(|(_, delivery)| delivery == Some("unconfirmed"))
+}
+
 pub(super) struct Remote {
     launcher: Launcher,
     program: PathBuf,
@@ -96,17 +116,12 @@ pub(super) struct Remote {
 impl Remote {
     pub(super) async fn new(
         manager: &ManagedStructuredRuntimeManager<SqliteDomainStore>,
-        binding: &AgentInteractionBindingV1,
+        journal: Arc<Journal>,
         workspace: String,
         cwd: PathBuf,
         project: String,
         first: AgentClientMessageIdV1,
     ) -> Result<Self, super::Error> {
-        let journal = Arc::new(
-            Journal::new(manager.conversation_service.clone(), binding)
-                .await
-                .map_err(|_| unavailable())?,
-        );
         // Reopening Work must never relaunch a task or claim the remote
         // process stopped just because this backend has no attached PTY.
         if let Some(turn) = journal
@@ -217,11 +232,13 @@ impl Remote {
         let (frame, id) = stable_prompt(&mut client, &self.project, resume).await?;
         self.login(binding).await?;
         client
-            .send(frame, Input::Submit("/projects".into()))
+            .send(frame.clone(), Input::Submit("/projects".into()))
             .await?;
-        let resources = client.read().await?;
+        let resources = client.changed(&frame).await?;
         let name = screen::resources(&resources, &self.project, &repo)?;
-        client.send(resources, Input::Escape).await?;
+        client.send(resources.clone(), Input::Escape).await?;
+        let prompt = client.changed(&resources).await?;
+        screen::ready(&prompt, &self.project, Some(&id))?.ok_or_else(lost)?;
         let view = self.launch(binding, turn, Some(&id)).await?;
         Ok(Running::new(
             client,
@@ -254,12 +271,13 @@ impl Remote {
         {
             return Err(lost());
         }
+        let snapshot = self.journal.existing_rows().await?;
+        if uncertain_delivery(&snapshot.rows) {
+            return Err(unconfirmed());
+        }
         let turn = Turn {
             journal: self.journal.clone(),
-            turn: self
-                .journal
-                .existing_rows()
-                .await?
+            turn: snapshot
                 .active_turn
                 .filter(|t| {
                     t.turn_id == intent.turn_id && t.client_message_id == intent.client_message_id
@@ -326,8 +344,11 @@ impl Remote {
             if request.is_some() {
                 return Ok(json!({"interruptRequested":true}));
             }
-        } else if request.is_none() && self.journal.existing_rows().await?.active_turn.is_none() {
-            return Ok(Value::Null);
+        } else if request.is_none() {
+            let snapshot = self.journal.existing_rows().await?;
+            if snapshot.active_turn.is_none() && !uncertain_delivery(&snapshot.rows) {
+                return Ok(Value::Null);
+            }
         }
         Err(protocol_error(
             "Remote stop is unconfirmed. Check the remote conversation.",

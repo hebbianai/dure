@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { RUN_HELP, RUN_MESSAGE_OPTIONS } from "./lib/agent-run-help.mjs";
-import { cloudRunProblem } from "./lib/agent-start-query.mjs";
 import { readRunPromptFile } from "./lib/run-prompt.mjs";
 // dure — Dure 에이전트를 외부(터미널/스크립트)에서 제어하는 CLI.
 // Legacy agent control commands may read the app's ~/.dure/agents.json
@@ -1935,8 +1934,11 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
   }
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
-  const cloudProblem = cloudRunProblem(providerId, opts);
-  if (cloudProblem) fail(cloudProblem, 2);
+  if (opts.cloud) {
+    const { cloudRunProblem } = await import("./lib/agent-start-query.mjs");
+    const problem = cloudRunProblem(providerId, opts);
+    if (problem) fail(problem, 2);
+  }
   const leadRun =
     opts.lead === true || opts.mergePolicy !== undefined
       ? await import("./lib/lead-run-prompt.mjs")
