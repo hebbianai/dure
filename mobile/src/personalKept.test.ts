@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { keepDraft, keepLists, keepTalk, keptDraft, keptLists, keptTalk } from "./personalKept";
+import { type Draft, keepDraft, keepLists, keepTalk, keptDraft, keptLists, keptTalk, putBack, type Unsent } from "./personalKept";
 
 const page = (...bodies: string[]) => ({
 	answer: "messages",
@@ -10,10 +10,11 @@ const bodies = (answer: unknown) =>
 
 describe("personalKept", () => {
 	const list = { readAtMs: 1, answer: { answer: "recent" } };
+	const paired = new Set(["hub-1", "hub-2", "hub-3"]);
 
 	beforeEach(() => {
 		localStorage.clear();
-		keepLists(localStorage, new Map([["hub-1", list], ["hub-2", list]]));
+		keepLists(localStorage, new Map([["hub-1", list], ["hub-2", list]]), paired);
 	});
 
 	it("gives back each list and conversation as it was kept", () => {
@@ -47,7 +48,7 @@ describe("personalKept", () => {
 	it("lets a computer's conversations go with its list", () => {
 		keepTalk(localStorage, "hub-1", "cnv-1", { readAtMs: 1, answer: page("Hi.") });
 		keepTalk(localStorage, "hub-2", "cnv-2", { readAtMs: 1, answer: page("Hi.") });
-		keepLists(localStorage, new Map([["hub-2", list]]));
+		keepLists(localStorage, new Map([["hub-2", list]]), paired);
 		expect(keptTalk(localStorage, "hub-1", "cnv-1")).toBeUndefined();
 		expect(keptTalk(localStorage, "hub-2", "cnv-2")).toBeDefined();
 	});
@@ -59,11 +60,41 @@ describe("personalKept", () => {
 		expect(keptDraft(localStorage, "hub-1", "cnv-1")).toMatchObject(draft);
 		keepDraft(localStorage, "hub-1", "cnv-1", { text: " " });
 		expect(keptDraft(localStorage, "hub-1", "cnv-1")).toBeUndefined();
-		keepLists(localStorage, new Map());
+		keepLists(localStorage, new Map(), new Set());
 		// Its conversation may still be open, and is left only now.
 		keepDraft(localStorage, "hub-2", "cnv-1", { text: "Later." });
 		keepTalk(localStorage, "hub-2", "cnv-1", { readAtMs: 1, answer: page("Later.") });
 		expect(JSON.stringify({ ...localStorage })).not.toContain("Later.");
+	});
+
+	it("puts an answer back for a paired computer whose list this phone doesn't have yet", () => {
+		putBack(localStorage, "hub-3", "cnv-1", { text: "B, please.", clientId: "alert-1" });
+		keepLists(localStorage, new Map([["hub-1", list]]), paired);
+		expect(keptDraft(localStorage, "hub-3", "cnv-1")).toMatchObject({
+			text: "B, please.",
+			answer: { text: "B, please.", clientId: "alert-1" },
+		});
+		keepLists(localStorage, new Map([["hub-1", list]]), new Set(["hub-1"]));
+		expect(keptDraft(localStorage, "hub-3", "cnv-1")).toBeUndefined();
+	});
+
+	it("puts an answer back before what is in the field, but after one that may have arrived", () => {
+		const back = (conversation: string, left: Draft, unsent: Unsent) => {
+			keepDraft(localStorage, "hub-1", conversation, left);
+			putBack(localStorage, "hub-1", conversation, unsent);
+			const { text, answer } = keptDraft(localStorage, "hub-1", conversation) ?? {};
+			return { text, answer };
+		};
+		expect(back("cnv-1", { text: "And tell me." }, { text: "B.", clientId: "alert-1" })).toEqual({
+			text: "B.\nAnd tell me.",
+			answer: { text: "B.", clientId: "alert-1" },
+		});
+		const answer = { text: "A.", clientId: "answer-1" };
+		expect(back("cnv-2", { text: "A.", answer }, { text: "B." })).toEqual({ text: "A.\nB.", answer });
+		expect(back("cnv-3", { text: "A.", answer }, { text: "B.", clientId: "alert-1" })).toEqual({
+			text: "A.\nB.",
+			answer,
+		});
 	});
 
 	it("reads a store it can't use as an empty one", () => {

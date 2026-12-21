@@ -1,5 +1,5 @@
 import { collectAgentRun, defaultAgentRunName } from "../agent-run.mjs";
-import { BackendTransportError, performBackendProfileRequest } from "../backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, BackendTransportError, performBackendProfileRequest } from "../backend-transport.mjs";
 import { nativeSlackPage, nativeSlackTarget } from "./native.mjs";
 import { slackInput } from "./event.mjs";
 import { validExecutionProfile } from "../agent-spawn-query.mjs";
@@ -54,7 +54,7 @@ export class DureSlackBackend {
   async call(thread, operation, body) {
     const backend = await this.target(thread);
     const response = await this.request(backend.profile, { operation, body }, {
-      ...backend.transportOptions, deadlineMs: 185_000, maxResponseBytes: 2 * 1024 * 1024,
+      ...backend.transportOptions, deadlineMs: BACKEND_WORKFLOW_DEADLINE_MS, maxResponseBytes: 2 * 1024 * 1024,
     });
     return response.result;
   }

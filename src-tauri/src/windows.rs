@@ -425,6 +425,7 @@ pub fn run() {
             crate::traffic_lights::set_traffic_light_drop,
             crate::dropped_files::save_temp_file,
             crate::dropped_files::save_temp_files,
+            crate::dropped_files::save_received_file,
             crate::dropped_files::save_files_to_directory,
             crate::dropped_files::ssh_upload_files_to_directory,
             crate::dropped_files::ssh_upload_files_to_temp_directory,

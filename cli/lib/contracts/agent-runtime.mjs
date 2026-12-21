@@ -170,6 +170,32 @@ export function agentRuntimeTargetFailure(value) {
     : undefined;
 }
 
+const UNDER_WAY = new Set(["admitted", "source_stopped", "target_started"]);
+
+/** What an agent's runtime, read once after a change's refusal left its
+ * outcome unknown, says about that change (#2662, #2877). A refused login,
+ * for example, comes before a newer backend admits the change, and after an
+ * older one did or when the change was already admitted. `ours` says whether
+ * a change under way is this one, and `done` whether a stable runtime is its
+ * result, by the same checks as the change's own answer. The answer is
+ * `under_way` (admitted, not finished yet), `repair_required`, `completed`,
+ * `not_changed` (the source is still at the revision the change was asked
+ * from, so nothing stopped or changed, and a change can still be made to it)
+ * or `unknown`, such as for another change since. */
+export function agentRuntimeChangeOutcome(value, { sourceRevision, ours, done }) {
+  if (!record(value) || value.schemaVersion !== 1) return "unknown";
+  if (value.state === "transitioning") {
+    if (!ours(value)) return "unknown";
+    if (value.stage === "repair_required") return "repair_required";
+    return UNDER_WAY.has(value.stage) ? "under_way" : "unknown";
+  }
+  if (value.state === "stable" && record(value.receipt)) {
+    if (done(value)) return "completed";
+    return value.receipt.selectionRevision === sourceRevision ? "not_changed" : "unknown";
+  }
+  return agentRuntimeRestartableClosedSource(value)?.selectionRevision === sourceRevision ? "not_changed" : "unknown";
+}
+
 /** The source a parked change stopped, from the backend's repair intent. Only
  * the fields a repair to that source needs; the backend owns the rest. */
 export function parseAgentRuntimeRepairIntent(value, { agentId, operationId, expectedJournalRevision }) {

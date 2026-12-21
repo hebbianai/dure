@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, readAgentRuntimeChangeOutcome } from "./agent-runtime-command.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -8,7 +8,7 @@ import { formatLastTurnFailure, landedTurnFailure, readLastTurnFailure } from ".
 import { nativeTargetExited, readSourceSession } from "./managed-rehost-source-host.mjs";
 import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccountUnavailableMessage,
   selectRegisteredAccount } from "./registered-account-profiles.mjs";
-import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
+import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
 import { runRecoverySteps } from "./run-recovery.mjs";
 import { serversStaying, serversStayingLine } from "./servers-staying.mjs";
 import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason,
@@ -16,8 +16,10 @@ import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntim
 import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked, sharingUnsupported,
   staysBehindLines } from "./account-conversation-sharing.mjs";
 import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
+import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
-import { callerIsSource, isSourceBusyRefusal, isSourceRetained, refusalLabel, retryWhileSourceBusy,
+import { callerIsSource, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel, retryWhileSourceBusy,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** Prepare an exact invocation of the existing UI/backend transition for the
@@ -196,15 +198,16 @@ export async function collectRunAccountSwitch({
   }
   // A target that did not start parks the switch for repair: its source is
   // stopped and nothing runs until resume restarts the Agent as it was.
-  if (report.error?.remoteCode === "agent_runtime_repair_required") {
-    const reason = report.error.targetFailure ? ` (${report.error.targetFailure})` : "";
+  const parked = (error) => {
+    const reason = error.targetFailure ? ` (${error.targetFailure})` : "";
     return { ...applied, ok: false, state: "exited", execution: "failed",
-      error: { ...report.error, message: (sharingParked(report.error.targetFailure)
+      error: { ...error, message: (sharingParked(error.targetFailure)
         ? `The old session stopped, but the accounts could not share the conversation${reason}, so nothing is running now. `
         : `The provider did not start on the new account${reason}, so nothing is running now. `) +
         "Resume restarts this Agent on its previous account with the same conversation; switch again once it runs." },
       continuation: { ...applied.continuation, resume: resumeCommand(run.agentId, backend) } };
-  }
+  };
+  if (report.error?.remoteCode === "agent_runtime_repair_required") return parked(report.error);
   // The backend admitted the switch, but Hmux could not confirm that the old
   // session stopped. The switch waits for it, and the backend retries on its
   // own; nothing else needs to run.
@@ -213,8 +216,50 @@ export async function collectRunAccountSwitch({
       message: "Hmux could not confirm that the old session stopped, so the switch waits for it. Dure keeps " +
         "trying on its own and finishes the switch once that session has stopped." } };
   }
-  if (!report.ok) return { ...applied, ok: false, state: "unconfirmed", execution: "unconfirmed", error: report.error };
-  const receipt = report.result.receipt;
+  let answered = report;
+  if (!report.ok) {
+    // An answer that leaves open whether the backend admitted the switch, as
+    // for a login it refused, which a newer backend does before admitting the
+    // switch and an older one after: the Agent's runtime tells (#2662, #2877).
+    const targetProfile = agentExecutionProfile(account, credentialGeneration);
+    const { outcome, observed } = await readAgentRuntimeChangeOutcome(report.error, {
+      agentId: run.agentId, sourceRevision, backend, requestBackend,
+      ours: (transition) => transition.targetInteractionProfile === mode &&
+        sameAgentExecutionProfile(transition.targetExecutionProfile, targetProfile),
+      done: ({ receipt }) => receipt.selectionRevision === sourceRevision + 1 &&
+        receipt.authority?.interactionProfile === mode &&
+        sameAgentExecutionProfile(receipt.executionProfile, targetProfile),
+    });
+    const failure = ownLoginFailure(report.error.remoteCode);
+    const login = TARGET_LOGIN[failure] && `The login of ${accountLabel ?? account} ${TARGET_LOGIN[failure]}`;
+    const refused = (message) => ({ ...applied, ok: false, state: "refused", execution: "refused",
+      error: { ...report.error, message } });
+    // The account folder's own entries the backend names, said as a start
+    // says them, with what to do. The backend names them only when it refuses
+    // the login before admitting the switch, so this switch changed nothing,
+    // whatever the read after it shows (#2733).
+    const folder = failure === "managed_provider_credential_unavailable" &&
+      accountFolderSentence({ code: report.error.remoteCode, message: report.error.message });
+    const folderRefusal = folder && `${login}. ${folder} Nothing was stopped or switched.`;
+    if (outcome === "not_changed") {
+      return refused(folderRefusal || (login ? `${login}, so nothing was stopped or switched.`
+        : `${sentence(report.error.message)} Nothing was stopped or switched.`));
+    }
+    // Only a login that comes back lets an admitted switch finish by itself.
+    if (outcome === "under_way" && ownLoginComesBack(report.error)) {
+      return { ...applied, ok: false, state: "waiting", execution: "admitted", error: { ...report.error,
+        message: `${login} yet. The switch is under way: Dure finishes it on its own once that is resolved.` } };
+    }
+    if (outcome === "repair_required") return parked(report.error);
+    if (outcome !== "completed") {
+      return folderRefusal ? refused(folderRefusal)
+        : { ...applied, ok: false, state: "unconfirmed", execution: "unconfirmed", error: report.error };
+    }
+    // Done meanwhile: its receipt gets the same checks and follow-up as an
+    // answered switch's.
+    answered = { ok: true, result: { schemaVersion: 1, receipt: observed.receipt } };
+  }
+  const receipt = answered.result.receipt;
   // The backend binds a stopped source's successor to that source's
   // conversation; the CLI cannot observe it before the restart.
   if (receipt.providerId !== run.providerId || (closed
@@ -226,10 +271,10 @@ export async function collectRunAccountSwitch({
   // Every switch selects a new revision; the backend answers a source it
   // kept, because it already used this login, with that source's revision.
   if (!closed && receipt.selectionRevision === sourceRevision) {
-    return { ...unchanged, ...(waited ? { waited } : {}), result: report.result };
+    return { ...unchanged, ...(waited ? { waited } : {}), result: answered.result };
   }
   const completed = { ...applied, state: "completed", execution: "completed",
-    conversationId: receipt.providerConversationRef ?? null, result: report.result };
+    conversationId: receipt.providerConversationRef ?? null, result: answered.result };
   // The backend commits a Terminal target whose provider exited as it started,
   // so recovery can resume it; without an app nothing else would. Restart it
   // once through the same recovery as runs resume --confirm-restart. Only the
@@ -284,6 +329,19 @@ const SOURCE_PREVIEW = {
 const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the switch, " +
   "and the resumed session is told to check them.";
 
+/** Why the backend refused the login of the account a switch names, by the
+ * failure it gives. Naming the account again reads its login anew. */
+const TARGET_LOGIN = {
+  managed_provider_credential_unavailable: "can't be used on this backend",
+  managed_provider_credential_stale: "was registered again after this command read it",
+};
+
+/** Whether a refused switch can be tried again at once rather than once the
+ * session is idle: a kept session's refusal and a refused login don't wait
+ * on the session (#2662). */
+const triesAgainAtOnce = (error) => (isSourceRetained(error) && !isSourceBusyRefusal(error)) ||
+  Boolean(ownLoginFailure(error?.remoteCode));
+
 /** What to run next, by state. The switch is named again while nothing was
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
@@ -293,7 +351,7 @@ const NEXT_STEPS = {
     `Apply and agree: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
   not_shared: (report, reference, account) => ["Nothing was stopped or switched.",
     `Once that is resolved: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
-  refused: (report, reference, account) => isSourceRetained(report.error) && !isSourceBusyRefusal(report.error)
+  refused: (report, reference, account) => triesAgainAtOnce(report.error)
     ? [`Try again: ${switchCommandLine(reference, account, ...sharingFlag(report))}`]
     : [`Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
       `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`],

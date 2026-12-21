@@ -18,6 +18,7 @@ import {
   NODE_TEST_PATHS,
   SCRIPT_TEST_PROJECTS,
   scriptTestProjectForPath,
+  SLOW_SCRIPT_TEST_PATHS,
   vitestArguments,
 } from "./lib/script-test-projects.mjs";
 
@@ -165,6 +166,13 @@ describe("changed script test selection", () => {
     expect(
       scriptTestProjectForPath("cli/lib/provider-launch-selection.test.mjs"),
     ).toBe("scripts-node");
+  });
+
+  test("names slow files that exist, each in one project", () => {
+    const tests = listScriptTestGraphPaths();
+    for (const path of SLOW_SCRIPT_TEST_PATHS) expect(tests).toContain(path);
+    const listed = SCRIPT_TEST_PROJECTS.flatMap((project) => project.paths ?? []);
+    expect(new Set(listed).size).toBe(listed.length);
   });
 
   test("fails closed to the full suite without an exact base", () => {
@@ -616,6 +624,7 @@ describe("changed script test selection", () => {
     expect(run.mock.calls.map(([, arguments_]) => arguments_)).toEqual([
       ...NODE_TEST_PATHS.map((path) => ["--test", path]),
       ["pnpm", "exec", "vitest", "run", "--project", "scripts"],
+      ["pnpm", "exec", "vitest", "run", "--project", "scripts-slow"],
       ...isolatedInvocations(
         "scripts-deadline",
         DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,

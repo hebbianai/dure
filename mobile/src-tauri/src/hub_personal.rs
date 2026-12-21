@@ -12,7 +12,9 @@ use dure_hub_protocol::personal::{
     self, HubPersonalAnswer, PersonalCommand, PersonalFailure, PersonalOutcome, PersonalQuery,
 };
 use serde::Deserialize;
+use std::future::Future;
 use std::io::{Read, Write};
+use std::time::Duration;
 
 fn query_on_stream<S: Read + Write>(
     stream: &mut S,
@@ -47,6 +49,90 @@ fn command_on_stream<S: Read + Write>(
         |_| HubPersonalAnswer::failed(PersonalFailure::Unavailable),
     )
     .map(|answer| answer.outcome)
+}
+
+/// The computer's own box, whose agents' messages it keeps (`OWN_BOX` on the
+/// screen).
+const OWN_BOX: &str = "this-laptop";
+
+/// How long an answer typed on an alert may take. The system ends the app about
+/// half a minute after the press, and by then the phone has to have said what
+/// became of the answer.
+const ANSWER_BUDGET: Duration = Duration::from_secs(20);
+
+/// What became of an answer sent without a screen.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Answered {
+    Kept,
+    /// It may have arrived: sent again under its name, it posts once.
+    Unconfirmed,
+    Refused,
+}
+
+/// Send the person's answer `text`, named `client_id`, to what an agent said
+/// in `conversation` as its message `seq`, which counts as read with it. `send`
+/// is one exchange with the computer. An answer whose confirmation was lost is
+/// sent once more under the same name.
+async fn answer_with<F>(
+    conversation: &str,
+    seq: u64,
+    text: &str,
+    client_id: &str,
+    mut send: impl FnMut(PersonalCommand) -> F,
+) -> Answered
+where
+    F: Future<Output = Result<PersonalOutcome, CommandError>>,
+{
+    let mut unconfirmed = false;
+    for _ in 0..2 {
+        let post = PersonalCommand::Post {
+            conversation: conversation.to_string(),
+            body: text.to_string(),
+            client_id: client_id.to_string(),
+            read_through: Some(seq),
+        };
+        match send(post).await {
+            Ok(PersonalOutcome::Result(document)) if document.get("reply").is_some() => {
+                return Answered::Kept;
+            }
+            Ok(PersonalOutcome::Failed(
+                PersonalFailure::Unavailable | PersonalFailure::Unknown,
+            )) => unconfirmed = true,
+            Ok(_) => return Answered::Refused,
+            // This time nothing was sent. The time before may have arrived.
+            Err(_) => break,
+        }
+    }
+    if unconfirmed {
+        Answered::Unconfirmed
+    } else {
+        Answered::Refused
+    }
+}
+
+/// What became of it within `budget`. After that it may still arrive.
+async fn within(budget: Duration, answering: impl Future<Output = Answered>) -> Answered {
+    tokio::time::timeout(budget, answering)
+        .await
+        .unwrap_or(Answered::Unconfirmed)
+}
+
+/// [`answer_with`], to the paired computer `hub`, within [`ANSWER_BUDGET`].
+pub(crate) async fn answer_message(
+    app: &tauri::AppHandle,
+    hub: &str,
+    (conversation, seq): (&str, u64),
+    text: &str,
+    client_id: &str,
+) -> Answered {
+    let answering = answer_with(conversation, seq, text, client_id, |command| {
+        let input = PersonalCommandInput {
+            box_id: OWN_BOX.to_string(),
+            command,
+        };
+        hub_personal_command(app.clone(), hub.to_string(), input)
+    });
+    within(ANSWER_BUDGET, answering).await
 }
 
 #[derive(Deserialize)]
@@ -157,6 +243,77 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An answer typed on an alert: the commands it sends while the computer
+    /// answers each with the next of `says`, and what became of it.
+    fn typed(says: Vec<Result<PersonalOutcome, CommandError>>) -> (Answered, Vec<Value>) {
+        let (mut says, mut sent) = (says.into_iter(), Vec::new());
+        let answered = tauri::async_runtime::block_on(answer_with(
+            "cnv-1",
+            7,
+            "Keep them.",
+            "c-1",
+            |command| {
+                sent.push(serde_json::to_value(command).expect("encodes"));
+                std::future::ready(says.next().expect("no more is sent"))
+            },
+        ));
+        (answered, sent)
+    }
+
+    #[test]
+    fn an_answer_typed_on_an_alert_posts_once_and_reads_through_the_message() {
+        let kept = || {
+            Ok(PersonalOutcome::Result(
+                json!({ "reply": { "reply": "posted" } }),
+            ))
+        };
+        let lost = || Ok(PersonalOutcome::Failed(PersonalFailure::Unavailable));
+        let newer = || Ok(PersonalOutcome::Failed(PersonalFailure::Unknown));
+        let refused = || {
+            Ok(PersonalOutcome::Result(
+                json!({ "refused": { "refused": "not_found" } }),
+            ))
+        };
+        let unreachable = || {
+            Err(CommandError {
+                code: "hub_unreachable".into(),
+                message: String::new(),
+            })
+        };
+        let post = json!({
+            "do": "post", "conversation": "cnv-1", "body": "Keep them.", "clientId": "c-1",
+            "readThrough": 7,
+        });
+        for (says, answered, sent) in [
+            (vec![kept()], Answered::Kept, vec![&post]),
+            // A lost confirmation: the same answer again, under its name.
+            (vec![lost(), kept()], Answered::Kept, vec![&post, &post]),
+            (vec![newer(), kept()], Answered::Kept, vec![&post, &post]),
+            (
+                vec![lost(), lost()],
+                Answered::Unconfirmed,
+                vec![&post, &post],
+            ),
+            (
+                vec![lost(), unreachable()],
+                Answered::Unconfirmed,
+                vec![&post, &post],
+            ),
+            (vec![refused()], Answered::Refused, vec![&post]),
+            (vec![unreachable()], Answered::Refused, vec![&post]),
+        ] {
+            let (became, commands) = typed(says);
+            assert_eq!(became, answered);
+            assert_eq!(commands.iter().collect::<Vec<_>>(), sent);
+        }
+    }
+
+    #[test]
+    fn an_answer_still_on_its_way_when_time_is_up_may_arrive() {
+        let late = within(Duration::ZERO, std::future::pending());
+        assert_eq!(tauri::async_runtime::block_on(late), Answered::Unconfirmed);
     }
 
     /// The computer took nothing: the answer stays in the box.
