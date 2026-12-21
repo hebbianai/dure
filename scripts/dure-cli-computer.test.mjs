@@ -75,6 +75,21 @@ cp.spawnSync = (command, args) => {
     const native = Object.assign((text) => fixture.windows ? text : ({ dataUsingEncoding: () => ({ bytes: text }) }), {
       AXIsProcessTrusted: () => fixture.trusted !== false,
       AXUIElementCreateApplication: (pid) => { record("ax", { pid }); return app; },
+      AXUIElementGetPid: (element, pid) => { pid[0] = fixture.owner ?? 42; return 0; },
+      AXUIElementCopyActionNames: (element, result) => {
+        result[0] = { containsObject: (action) => element.AXRole === "AXCheckBox" && action === "AXPress" };
+        return 0;
+      },
+      AXUIElementPerformAction: (element, action) => {
+        record("press", { target: element.hash, action });
+        if (fixture.takesFocus) activePid = 42;
+        if (!fixture.ignore) element.AXValue = 1;
+        return fixture.pressError ?? 0;
+      },
+      AXUIElementIsAttributeSettable: (element, name, result) => {
+        result[0] = !fixture.readOnly && name === "AXValue";
+        return 0;
+      },
       AXUIElementCopyAttributeValue: (element, name, result) => {
         if (name === "AXValue" && element.AXSubrole === "AXSecureTextField") throw Error("Read a secret");
         result[0] = element[name];
@@ -755,6 +770,58 @@ describe("dure computer tree", () => {
   });
 });
 
+describe("dure computer background Accessibility input", () => {
+  const effects = (result) => result.inputs.filter(({ kind }) => !["wait", "resolve", "ax"].includes(kind));
+  it.each(["Show", "@0.0-2"])("presses %s exactly once, even with a lost reply", (selector) => {
+    const result = run(["computer", "press", "--app", "Notes", selector], { ...controls, pressError: -25204 });
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(effects(result)).toEqual([{ kind: "press", target: 2, action: "AXPress" }]);
+  });
+
+  it.each(["", "one two\n한글", "--help"])("replaces the exact field value with %j", (value) => {
+    const result = run(["computer", "fill", "--pid", "42", "--", "Name", value], controls);
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(effects(result)).toEqual([{ kind: "set", target: 3, name: "AXValue", value }]);
+  });
+
+  it("does not rewrite an already correct field", () => {
+    const result = run(["computer", "fill", "--pid", "42", "@0.1-3", "before"], controls);
+    expect(result.status).toBe(0);
+    expect(effects(result)).toEqual([]);
+  });
+
+  it.each([
+    [["press", "Show"], { ignore: true }, "no change"],
+    [["press", "Show"], { takesFocus: true }, "came forward"],
+    [["fill", "Name", "new"], { ignore: true }, "did not retain"],
+    [["fill", "Name", "new"], { setError: -25204 }, "did not confirm"],
+  ])("reports unconfirmed %j without repeating or falling back", ([sub, ...payload], fixture, reason) => {
+    const result = run(["computer", sub, "--app", "Notes", ...payload], { ...controls, ...fixture });
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain("computer_input_unconfirmed");
+    expect(result.stderr).toContain(reason);
+    expect(effects(result)).toHaveLength(1);
+  });
+
+  it.each([
+    [["press", "Show"], { windows: [axWindow(toggle, { ...toggle, hash: 7 })] }],
+    [["press", "@0.0-2"], { windows: [axWindow({ ...toggle, hash: 9 })] }],
+    [["press", "Show"], { windows: [axWindow({ ...toggle, AXEnabled: false })] }],
+    [["press", "Show"], { owner: 43 }],
+    [["press", "Name"], {}],
+    [["fill", "Name", "hi"], { readOnly: true }],
+    [["fill", "Show", "hi"], {}],
+    [["fill", "Name", "hi"], { windows: [axWindow({ ...field, AXSubrole: "AXSecureTextField" })] }],
+    [["press", "Show"], { bundles: { 42: "io.hebbian.ade" } }],
+    [["fill", "Name", "hi"], { bundles: { 42: "com.apple.WebKit.WebContent" } }],
+  ])("refuses unsafe or unsupported %j before any input", ([sub, ...payload], fixture) => {
+    const result = run(["computer", sub, "--pid", "42", ...payload], { ...controls, ...fixture });
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain("computer_target_refused");
+    expect(effects(result)).toEqual([]);
+  });
+});
+
 describe("dure computer validation before OS effects", () => {
   it.each([
     ["computer"],
@@ -825,6 +892,12 @@ describe("dure computer validation before OS effects", () => {
     ["tree", "Notes", "--full"],
     ["tree", "--app", "Notes", "--full", "--full"],
     ["tree", "--pid", "42", "--foreground"],
+    ["press", "--pid", "42"],
+    ["press", "--app", "Notes", "Show", "extra"],
+    ["press", "--app", "Notes", "--foreground", "Show"],
+    ["fill", "--app", "Notes", "Name"],
+    ["fill", "--app", "Notes", "", "text"],
+    ["fill", "--pid", "42", "--full", "Name", "text"],
     ["window", "--app", "Notes", "--full"],
     ["state", "--display", "1"],
     ["type", "--pid", "0", "hello"],

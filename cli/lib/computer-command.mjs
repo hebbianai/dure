@@ -59,6 +59,8 @@ function runSubcommand(options, controlDirectory) {
     case "state":
       return desktopState(options, osa);
     case "tree":
+    case "press":
+    case "fill":
     case "activate":
     case "type":
     case "key": {
@@ -69,6 +71,9 @@ function runSubcommand(options, controlDirectory) {
         throw /permission/i.test(error.message) ? denied(error.message) : error;
       }
       if (sub === "tree") return describeTree(receipt.tree, app ?? `PID ${receipt.pid}`);
+      if (sub === "press" || sub === "fill") {
+        return `${sub === "press" ? "Observed a change after pressing" : "Verified the field value in"} ${app ?? "app"} (PID ${receipt.pid})`;
+      }
       const action = sub === "activate" ? "Activated" : `Dispatched ${receipt.focusMode} input to`;
       return `${action} ${app ?? "app"} (PID ${receipt.pid})`;
     }

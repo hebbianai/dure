@@ -140,6 +140,69 @@ export function createMacComputerDesktop() {
   function wait(milliseconds) {
     $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(milliseconds / 1000));
   }
+  function actOnControl(request, target, checkTarget) {
+    var ax = macAccessibility(target.pid);
+    var fill = request.sub === "fill";
+    var row = ax.select(request.element);
+    if (!row) { wait(80); row = ax.select(request.element); }
+    function refuse(message) {
+      var error = new Error(message);
+      error.code = "computer_target_refused";
+      throw error;
+    }
+    if (!row) refuse("No unique control matched. Run tree and choose a current ID.");
+    var element = row.element;
+    if (row.info.enabled === false) refuse("That control is disabled. Check tree for an enabled one.");
+    ObjC.bindFunction("AXUIElementGetPid", ["int", ["id", "int *"]]);
+    var owner = Ref();
+    if ($.AXUIElementGetPid(element, owner) !== 0 || Number(owner[0]) !== target.pid) {
+      refuse("That control is outside the selected app. Check tree for an app-owned control.");
+    }
+    var before;
+    if (fill) {
+      ObjC.bindFunction("AXUIElementIsAttributeSettable", ["int", ["id", "id", "bool *"]]);
+      ObjC.bindFunction("AXUIElementSetAttributeValue", ["int", ["id", "id", "id"]]);
+      var writable = Ref();
+      if (["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].indexOf(row.info.role) < 0 ||
+          ax.get(element, "AXSubrole") === "AXSecureTextField" || ax.get(element, "AXProtectedContent") ||
+          $.AXUIElementIsAttributeSettable(element, $("AXValue"), writable) !== 0 || !writable[0]) {
+        refuse("That control is not an editable text field. Choose a writable, non-secure field from tree.");
+      }
+      if (ax.get(element, "AXValue") === request.text) return;
+    } else {
+      ObjC.bindFunction("AXUIElementCopyActionNames", ["int", ["id", "id *"]]);
+      ObjC.bindFunction("AXUIElementPerformAction", ["int", ["id", "id"]]);
+      var actions = Ref();
+      if ($.AXUIElementCopyActionNames(element, actions) !== 0 || !actions[0].containsObject($("AXPress"))) {
+        refuse("That control does not support AXPress. Choose a pressable control from tree.");
+      }
+      before = ax.pressState(row);
+    }
+    // Re-resolve the selector after preparation, then act on the original
+    // handle. Never let a moved row or a newly ambiguous label redirect input.
+    var current = ax.select(request.element);
+    if (!current || current.info.id !== row.info.id || current.info.enabled === false) {
+      refuse("The control changed. Check tree before choosing it again.");
+    }
+    checkTarget();
+    var status = fill
+      ? $.AXUIElementSetAttributeValue(element, $("AXValue"), $(request.text))
+      : $.AXUIElementPerformAction(element, $("AXPress"));
+    // An AX reply can be lost even after the action ran. Repeat only reads.
+    for (var attempt = 0; attempt < 3; attempt++) {
+      wait([50, 150, 300][attempt]);
+      if (fill) {
+        if (ax.get(element, "AXValue") === request.text) return;
+      } else {
+        var after = ax.walk();
+        if (!after) continue;
+        var match = after.rows.find(function (item) { return item.info.id === row.info.id; });
+        if (match ? ax.pressState(match) !== before : !after.truncated) return;
+      }
+    }
+    throw new Error(status !== 0 ? "The app did not confirm the Accessibility action."
+      : fill ? "The field did not retain the requested value." : "The control showed no change after the press.");
+  }
   function snapshot(pid) {
     var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
     if (app.isNil() || app.terminated) return null;
@@ -211,6 +274,7 @@ export function createMacComputerDesktop() {
       return { elements: tree.rows.map(function (row) { return row.info; }), truncated: tree.truncated, full: request.full };
     },
     send: function (request, target, checkTarget) {
+      if (request.sub === "press" || request.sub === "fill") return actOnControl(request, target, checkTarget);
       if (!$.CGPreflightPostEventAccess()) throw new Error("Accessibility permission is required to send input.");
       var layoutKey = createLayoutKeys();
       var keystrokes = request.sub === "type"
@@ -230,7 +294,7 @@ export function createMacComputerDesktop() {
 
 function computerInputScript(request) {
   return `var request = ${JSON.stringify(request)};\n` +
-    (request.sub === "tree" ? macAccessibility.toString() + "\n" : "") +
+    (["tree", "press", "fill"].includes(request.sub) ? macAccessibility.toString() + "\n" : "") +
     `${performComputerInput.toString()}\n${createMacComputerDesktop.toString()}\n` +
     `JSON.stringify(performComputerInput(request, createMacComputerDesktop()));`;
 }

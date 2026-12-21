@@ -22,7 +22,7 @@ toggle the installed entry again: report the named path, leave the session
 running, and use a session started from the installed app for desktop control.
 `dure diagnostics` lists the app, this session and every other live copy.
 
-- **Accessibility** is required by `tree`, the native events in `type` and `key`, and
+- **Accessibility** is required by `tree`, `press`, `fill`, the native events in `type` and `key`, and
   the System Events work in `menu` and `state`'s window query. Name lookup and
   System Events commands may also need Automation consent. `activate` selects an
   existing process through AppKit; it does not send a launch event to an app.
@@ -79,6 +79,24 @@ Some apps lack this setting. Inspect with `window` if the tree is sparse.
 
 ## Acting on an app
 
+Prefer an exact unique title or label from `tree`, or copy the current ID
+when several controls have the same name. For example, in a test app:
+
+```sh
+dure computer tree --app Sample
+dure computer fill --app Sample "Item name" "Blue"
+dure computer press --app Sample "Show"
+```
+
+`fill` replaces an editable field's complete AXValue. Use `""` to clear it.
+It skips a write if the value already matches. `press` asks the control for
+AXPress. Both commands accept `--pid` in place of `--app`. Neither focuses
+the app, moves the mouse or falls back to keystrokes. A target can itself
+open windows or take focus. A fill reads the value back. A press looks for
+a control change or disappearance. A command can exit 1 with
+`computer_input_unconfirmed` even if the app acted without changing that
+control. Inspect with `tree` or `window` before considering another action.
+
 ```sh
 dure computer activate --app Safari
 dure computer type Notes hello world
@@ -94,8 +112,9 @@ dure computer menu Safari File "New Window"
 dure computer menu --app Safari File "New Window"
 ```
 
-`dure computer` sends no input to Dure's own windows. `activate`, `type` and
-`key` refuse a Dure app, by name or `--pid`, and processes Dure is responsible
+`dure computer` sends no input to Dure's own windows. `press`, `fill`,
+`tree --full`, `activate`, `type` and `key` refuse a Dure app, by name or
+`--pid`, and processes Dure is responsible
 for that are not apps of their own; `menu` refuses a Dure app. Each answers
 `computer_target_refused`. When Dure's window asks something, tell the person
 what it asks instead. An app you started from a Dure terminal, bundled or not,

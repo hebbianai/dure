@@ -223,7 +223,21 @@ export function macAccessibility(pid) {
     }
     return rows.length ? { rows: rows, truncated: truncated } : null;
   }
-  return { app: app, get: get, walk: walk };
+  function select(selector) {
+    var byId = /^@0(?:\.\d+)*-[\da-f]+$/.test(selector);
+    var tree = walk();
+    if (!tree || (!byId && tree.truncated)) return null;
+    var matches = tree.rows.filter(function (row) {
+      var info = row.info;
+      if (byId) return info.id === selector;
+      return !info.clipped && (info.title === selector || info.label === selector);
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function pressState(row) {
+    return JSON.stringify([row.info, get(row.element, "AXExpanded"), get(row.element, "AXSelected")]);
+  }
+  return { app: app, get: get, walk: walk, select: select, pressState: pressState };
 }
 
 export function describeTree({ elements, truncated, full }, target) {

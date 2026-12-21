@@ -15,6 +15,8 @@ export const COMPUTER_HELP = `dure computer <sub> — macOS desktop control (osa
   window --app A [path]              Capture only A's front window, even if covered
   tree --app A                       List up to 256 controls in the first AX window
   tree --app A --full                Enable full accessibility until A quits, then list
+  press --app A <id|label>           Press a control without activation
+  fill --app A <id|label> <text>     Replace a field's value without typing
   screenshot [path]                  Capture the main display and return its path
   screenshot --display 2 [path]      Capture that display, as state numbers them
   screenshot --app A [path]          Capture the display with A's front window
@@ -23,7 +25,10 @@ An app may also be the first positional argument:
   type <app> <text...>
   key <app> <key>
   menu <app> <menu> <item>
-window, tree, activate, type and key require an already running app. A name must match
+Use a current tree ID or an exact unique title or label for press and fill.
+Inspect the result before retrying an unconfirmed action. There is no
+pointer, keystroke or foreground fallback for either command.
+window, tree, press, fill, activate, type and key need a running app. A name must match
 exactly one process; use --pid PID instead of --app to choose an exact process:
   type --pid 12345 "hello world"
 type and key use background input by default: they do not activate the app,
@@ -76,6 +81,8 @@ const COMMANDS = new Map([
   ["menu", { allowed: ["--app"], app: "required" }],
   ["window", { allowed: ["--app", "--pid"], app: "target" }],
   ["tree", { allowed: ["--app", "--pid", "--full"], app: "target" }],
+  ["press", { allowed: ["--app", "--pid"], app: "target" }],
+  ["fill", { allowed: ["--app", "--pid"], app: "target" }],
   ["screenshot", { allowed: ["--app", "--display"], app: "named" }],
 ]);
 const MODIFIERS = new Map([
@@ -185,7 +192,14 @@ export function parseComputerArgs(args) {
   }
   const result = { sub, app, ...(pid === undefined ? {} : { pid }) };
   if (sub === "tree") result.full = options.has("--full");
-  if (sub === "type" || sub === "key") {
+  if (sub === "press" || sub === "fill") {
+    result.element = positional.shift();
+    if (!result.element?.trim()) throw new Error(`Use a tree ID or exact label for computer ${sub}.`);
+    if (sub === "fill") {
+      result.text = positional.shift();
+      if (result.text === undefined) throw new Error('Supply the replacement text or "" to clear the field.');
+    }
+  } else if (sub === "type" || sub === "key") {
     result.foreground = options.has("--foreground");
     const flag = sub === "type" ? "--text" : "--key";
     if (options.has(flag) && positional.length > 0) {

@@ -49,6 +49,7 @@ export function performComputerInput(request, desktop) {
     if (foreground && observation.frontmostPid !== target.pid) {
       refuse("computer_focus_changed", "The selected app no longer has keyboard focus.");
     }
+    return observation;
   }
   try {
     var candidates = desktop.resolve(request);
@@ -90,26 +91,36 @@ export function performComputerInput(request, desktop) {
       // identity check between characters. Foreground mode also fences focus;
       // background mode lets the person continue using other apps. Never
       // activate as a fallback or replay an uncertain input.
+      var activeBefore;
       desktop.send(request, target, function () {
-        requireInputTarget(target);
+        activeBefore = requireInputTarget(target).frontmostPid === target.pid;
         inputAttempted = true;
       });
-      requireInputTarget(target);
+      var after = requireInputTarget(target);
+      if ((request.sub === "press" || request.sub === "fill") && activeBefore === false && after.frontmostPid === target.pid) {
+        refuse("computer_focus_changed", "The app came forward during the action.");
+      }
     }
     return { ok: true, pid: target.pid, action: request.sub, inputAttempted: inputAttempted,
       focusMode: foreground ? "foreground" : "background" };
   } catch (error) {
     var code = error.code || "computer_native_error";
     if (inputAttempted) code = "computer_input_unconfirmed";
+    var message = String(error.message || error);
+    if (inputAttempted) {
+      if (request.sub === "tree") {
+        message = "Full accessibility for " + (request.app || "PID " + request.pid) + " may stay on until the app quits. " + message;
+      } else if (request.sub === "press" || request.sub === "fill") {
+        message = message.replace(/\.$/, "") + ", so inspect the app before retrying.";
+      } else {
+        message = "Input may already have been sent. Re-observe the app before retrying. " + message;
+      }
+    }
     return {
       ok: false,
       error: {
         code: code,
-        message: inputAttempted && request.sub === "tree"
-          ? "Full accessibility for " + (request.app || "PID " + request.pid) + " may stay on until the app quits. " + String(error.message || error)
-          : inputAttempted
-          ? "Input may already have been sent. Re-observe the app before retrying. " + String(error.message || error)
-          : String(error.message || error),
+        message: message,
         inputMayHaveBeenSent: inputAttempted,
       },
     };
