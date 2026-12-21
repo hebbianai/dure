@@ -43,7 +43,9 @@ resolver = "2"
 # so. This workspace's members keep line tables only: backtraces and
 # breakpoints still name file and line, and the address ranges of every
 # variable's scope no longer take about 23 MB of the bound. To inspect locals
-# in a debugger, build with CARGO_PROFILE_DEV_DEBUG=full.
+# in a debugger, build with CARGO_PROFILE_DEV_DEBUG=full. The control plane's
+# build script also compresses the debug sections of its own Linux executable,
+# which took it from 253 MB to 214 MB.
 [profile.dev]
 split-debuginfo = "unpacked"
 debug = "line-tables-only"

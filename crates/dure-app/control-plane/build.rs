@@ -3,11 +3,22 @@
 //! program outside an app bundle takes that name from an Info.plist in its
 //! own `__TEXT,__info_plist` section. The plist has no bundle identifier,
 //! so code signing keeps naming the program by its file.
+//!
+//! On Linux with the system linker, compresses the debug sections a debug
+//! build keeps inside the backend's executable: its line tables take about
+//! a quarter of the room that way, under the bound the backend holds its
+//! own executable to (#1578). Debuggers and Rust's backtraces read them
+//! compressed, so files and lines are still named.
 
 fn main() {
     const PLIST: &str = "resources/Info.plist";
     println!("cargo:rerun-if-changed={PLIST}");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+    let target = |key: &str| std::env::var(key).unwrap_or_default();
+    if target("CARGO_CFG_TARGET_OS") == "linux" && target("CARGO_CFG_TARGET_ENV") == "gnu" {
+        println!("cargo:rustc-link-arg-bin=dure-control-plane=-Wl,--compress-debug-sections=zlib");
+        return;
+    }
+    if target("CARGO_CFG_TARGET_OS") != "macos" {
         return;
     }
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo names the package's folder");
