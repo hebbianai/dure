@@ -5,6 +5,14 @@ use dure_app::{AgentSpawnBranchModeV1, AgentSpawnJournalStore, GitCheckoutRefere
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum AgentSpawnPreviewWorktree {
     ProjectRoot,
+    Cloud {
+        #[serde(
+            rename = "environmentId",
+            default,
+            deserialize_with = "deserialize_optional_string"
+        )]
+        environment_id: Option<String>,
+    },
     Dedicated {
         #[serde(default, deserialize_with = "deserialize_optional_string")]
         base_commit_sha: Option<String>,
@@ -43,6 +51,9 @@ pub(super) async fn normalize_agent_spawn_worktree(
     worktree: AgentSpawnPreviewWorktree,
 ) -> Result<AgentSpawnWorktreePolicyV1, String> {
     match worktree {
+        AgentSpawnPreviewWorktree::Cloud { environment_id } => {
+            Ok(AgentSpawnWorktreePolicyV1::Cloud { environment_id })
+        }
         AgentSpawnPreviewWorktree::ProjectRoot => Ok(AgentSpawnWorktreePolicyV1::ProjectRoot),
         // Recover the admitted observation from the same durable journal.
         // Re-observing Git here would reject ordinary edits on a retry or

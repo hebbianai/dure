@@ -74,6 +74,17 @@ export type AgentInputDeliveryV1 = (typeof DELIVERIES)[number];
 
 type AgentConversationReadRequestV1 = AgentTimelineReadRequestV1;
 
+function readEnvelope(
+	result: Record<string, unknown>,
+	request: AgentTimelineReadRequestV1,
+) {
+	const read = parseAgentTimelineReadV1(result.read, request);
+	if (read?.type === "page" && record(result.place)?.kind === "cloud") {
+		read.page.place = { kind: "cloud" };
+	}
+	return read;
+}
+
 export type AgentConversationStartTurnV1 = AgentStartTurnIntentV1;
 type TurnEffectState = "prepared" | "accepted" | "failed" | "uncertain";
 
@@ -440,7 +451,7 @@ function parseSubscriptionEvent(
 			| "history_gap"
 			| "runtime"
 			| "goal"
-				| "recovery"
+			| "recovery"
 		>,
 	};
 }
@@ -771,7 +782,7 @@ export function createDureAgentConversationClient(options?: {
 					? { kind: "exact", authority: options.routeAuthority }
 					: { kind: "complete_selected_snapshot" },
 			);
-			const read = parseAgentTimelineReadV1(response.result.read, readRequest);
+			const read = readEnvelope(response.result, readRequest);
 			if (
 				!read ||
 				(read.type === "page"
@@ -825,7 +836,7 @@ export function createDureAgentConversationClient(options?: {
 			}
 			const response = parseDureBackendEnvelope(raw);
 			const initial = response
-				? parseAgentTimelineReadV1(response.result.read, readRequest)
+				? readEnvelope(response.result, readRequest)
 				: undefined;
 			const initialInteractionId =
 				initial?.type === "page"

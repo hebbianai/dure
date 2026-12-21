@@ -7,6 +7,32 @@ import {
 } from "./newAgentDraft";
 
 describe("New agent draft", () => {
+	it("forgets the selected environment when the login changes and leaves Cloud on a server or another provider", () => {
+		const current = {
+			cloud: { kind: "cloud" as const, environmentId: "ws~asenvcfg_qa" },
+			projectId: null,
+			hostId: null,
+			accountId: "one",
+			model: null,
+			effort: null,
+			permission: "inherit" as const,
+			provider: "codex" as const,
+			name: null,
+			reportsTo: null,
+		};
+		expect(changeNewAgentChoices(current, { name: "review" }).cloud).toEqual(
+			current.cloud,
+		);
+		expect(changeNewAgentChoices(current, { accountId: "two" }).cloud).toEqual({
+			kind: "cloud",
+		});
+		expect(
+			changeNewAgentChoices(current, { hostId: "lab" }).cloud,
+		).toBeUndefined();
+		expect(
+			changeNewAgentChoices(current, { provider: "claude" }).cloud,
+		).toBeUndefined();
+	});
 	it("clears credentials and parent when the chosen project moves to another computer", () => {
 		const next = changeNewAgentChoices(
 			{

@@ -1,3 +1,8 @@
+import {
+	parseAgentExecutionProfileV1,
+	sameAgentExecutionProfileV1,
+} from "@/lib/agents/chat/agentConversationContract";
+import { cloudProblem, cloudProvider, sameCloudPlace } from "./cloudPlace";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { resolveAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRuntimeCredentialSwitch";
@@ -59,6 +64,13 @@ const savedFiles = new Map<
 async function prepare(
 	request: StartNewAgentRequest,
 ): Promise<PreparedNewAgent> {
+	const problem = cloudProblem(
+		request.provider,
+		request.cloud,
+		request.files.length,
+	);
+	if (problem) throw new Error(problem);
+	if (request.cloud && request.hostId) throw invalidRunReceipt();
 	const state = useStore.getState();
 	const route = await resolveProjectBackend(
 		request.hostId
@@ -71,6 +83,7 @@ async function prepare(
 	);
 	if (request.projectId && !project)
 		throw new Error(t("agents.quickDispatch.projectGone"));
+	if (request.cloud && project?.sshHostId) throw invalidRunReceipt();
 	const credential = resolveAgentRuntimeCredentialPreparation({
 		provider: request.provider,
 		backendProfileId: route.profileId,
@@ -111,9 +124,11 @@ async function prepare(
 				: project
 					? { kind: "folder", path: project.path }
 					: { kind: "no_project" },
-			...(request.useWorktree === false
-				? { worktree: { kind: "project_root" } }
-				: {}),
+			...(request.cloud
+				? { worktree: request.cloud }
+				: request.useWorktree === false
+					? { worktree: { kind: "project_root" } }
+					: {}),
 			...(request.name?.trim() ? { name: request.name.trim() } : {}),
 			providerId: request.provider,
 			executionProfile,
@@ -249,6 +264,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			if (
 				!previousUncertainty &&
 				(dureBackendCapabilityMissing(cause, "agent_spawn.start.v1") ||
+					dureBackendCapabilityMissing(cause, "agent_spawn.cloud.v1") ||
 					dureBackendRefused(cause, "backend_transport_operation_not_listed"))
 			) {
 				return unlock(retained, new Error(t("work.new.backendRequired")));
@@ -262,8 +278,15 @@ export const startNewAgent: StartNewAgent = async (request) => {
 				retained.uncertain = false;
 				await keepNewAgentAttempt(retained);
 				const status = await statusOf(retained);
-				if (missingReceipt(status))
-					return unlock(retained, agentRunTransportError(cause));
+				if (missingReceipt(status)) {
+					const message =
+						request.cloud &&
+						cloudProvider(request.provider)?.failure(cause.code);
+					return unlock(
+						retained,
+						message ? new Error(message) : agentRunTransportError(cause),
+					);
+				}
 				retained.uncertain = true;
 				await keepNewAgentAttempt(retained);
 				return status;
@@ -281,6 +304,7 @@ async function completeStart(
 	const receipt = asRecord(call.result.receipt);
 	const plan = asRecord(receipt?.plan);
 	const planned = asRecord(plan?.request);
+	const login = parseAgentExecutionProfileV1(planned?.executionProfile);
 	const conversation = asRecord(call.result.conversation);
 	const place = asRecord(call.result.place);
 	const recovery = asRecord(receipt?.recovery);
@@ -296,6 +320,14 @@ async function completeStart(
 		!isDureWireTokenV1(authority?.backendGeneration) ||
 		(planned?.idempotencyKey !== undefined &&
 			planned.idempotencyKey !== request.requestId) ||
+		!sameCloudPlace(planned?.worktree, request.cloud) ||
+		(request.cloud &&
+			(planned?.providerId !== request.provider ||
+				!login ||
+				!start.body.executionProfile ||
+				!sameAgentExecutionProfileV1(login, start.body.executionProfile) ||
+				asRecord(plan?.launch)?.interactionProfile !==
+					"structured_protocol")) ||
 		!isDureDomainIdV1(plan?.agentId) ||
 		typeof planned?.agentName !== "string" ||
 		!planned.agentName.trim()
@@ -313,7 +345,11 @@ async function completeStart(
 			throw stageFailed(
 				lifecycle.recovery.stage,
 				lifecycle.recovery.errorCode,
-				lifecycle.recovery.detail,
+				(request.cloud &&
+					cloudProvider(request.provider)?.failure(
+						lifecycle.recovery.errorCode,
+					)) ??
+					lifecycle.recovery.detail,
 				details,
 			);
 		}
@@ -351,7 +387,11 @@ async function completeStart(
 		profile: start.route.profileId,
 		conversation: conversation.conversation,
 		seq: Number(conversation.seq),
-		place: place.path,
+		place: request.cloud
+			? t("work.cloud.runsOn", {
+					name: cloudProvider(request.provider)?.name ?? request.provider,
+				})
+			: place.path,
 	};
 }
 

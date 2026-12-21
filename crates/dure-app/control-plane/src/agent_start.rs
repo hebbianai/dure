@@ -21,6 +21,8 @@ pub(crate) const SUGGEST_NAME: &str = "agent_spawn.suggest_name";
 pub(crate) const CAPABILITY: &str = "agent_spawn.start.v1";
 
 mod attachments;
+mod environments;
+pub(crate) use environments::{CLOUD_ENVIRONMENTS, cloud_environments};
 mod place;
 use place::Place;
 
@@ -161,6 +163,13 @@ pub(crate) async fn start(
     {
         return Err(invalid().with_message("New starts a new conversation."));
     }
+    let cloud = incoming
+        .launch
+        .get("worktree")
+        .is_some_and(|worktree| worktree["kind"] == "cloud");
+    if cloud && !incoming.attachments.is_empty() {
+        return Err(invalid().with_message("Cloud agents accept text only."));
+    }
     let prompt = prompt(&incoming.note, &incoming.attachments)?;
     let nonce = nonce(&authority.backend_id, &incoming.idempotency_key);
     let agent_id = AgentIdV1::new(format!("agent-{nonce}")).map_err(|_| invalid())?;
@@ -232,7 +241,7 @@ pub(crate) async fn start(
         json!(project.projection().id != agent_id.as_str()),
     );
     let preview = Value::Object(preview);
-    if resolved.owned && preview["worktree"] != json!({"kind":"project_root"}) {
+    if resolved.owned && !cloud && preview["worktree"] != json!({"kind":"project_root"}) {
         return Err(invalid());
     }
     let planned = crate::agent_spawn_preview::preview_agent_spawn_at(

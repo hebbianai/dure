@@ -68,7 +68,7 @@ async fn changed_worktree_input_is_not_replaced(change_branch_mode: bool) {
 }
 
 #[tokio::test]
-async fn a_cloud_plan_survives_reopening_and_only_its_apply_is_refused() {
+async fn a_cloud_plan_survives_reopening_and_only_an_unsupported_runtime_is_refused() {
     use crate::agent_spawn_apply::{AgentSpawnApplyBody, authorize};
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("domain.sqlite");
@@ -78,6 +78,8 @@ async fn a_cloud_plan_survives_reopening_and_only_its_apply_is_refused() {
         let mut intent = request(if cloud { "cloud" } else { "here" });
         intent.idempotency_key = intent.agent_name.clone();
         if cloud {
+            // A writer from a later release could choose an unsupported runtime.
+            intent.provider_id = ProviderIdV1::new("future").unwrap();
             intent.worktree = AgentSpawnWorktreePolicyV1::Cloud {
                 environment_id: Some("ws~asenvcfg_sample".into()),
             };

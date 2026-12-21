@@ -1,4 +1,5 @@
 import type { TeamDraftFile } from "@/lib/team/teamModel";
+import type { CloudPlace } from "./cloudPlace";
 import type { Provider } from "@/types";
 import type { LaunchPermissionSelection } from "@/lib/agents/providerPermissions";
 import type { ComposerDraft } from "@/lib/team/composerDrafts";
@@ -49,6 +50,7 @@ export interface NewAgentChoices {
 	folderPath?: string;
 	useWorktree?: boolean;
 	hostId: string | null;
+	cloud?: CloudPlace;
 	provider: Provider;
 	accountId: string | null;
 	model: string | null;
@@ -84,6 +86,13 @@ export function changeNewAgentChoices(
 					permission: "inherit" as const,
 				}
 			: {}),
+		...(moved || providerChanged
+			? { cloud: undefined }
+			: current.cloud &&
+					patch.accountId !== undefined &&
+					patch.accountId !== current.accountId
+				? { cloud: { kind: "cloud" as const } }
+				: {}),
 		...patch,
 	};
 }
