@@ -40,7 +40,7 @@ pub(crate) const NOT_UNCONFIRMED_FALLBACK: &str = "NOT EXISTS (SELECT 1 FROM age
         WHERE source.interaction_session_id = queued.interaction_session_id \
           AND source.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - 7) \
           AND substr(queued.client_message_id, -7) = '-queued' \
-          AND json_extract(source.provider_receipt_json, '$.errorCode') = :unconfirmed_code)";
+          AND json_extract(source.provider_receipt_json, '$.errorCode') = ?)";
 
 pub(crate) fn next_input_sql() -> String {
     format!(
