@@ -891,7 +891,7 @@ fn read_window(
         .transpose()?;
     let mut lossless = !branch.as_ref().is_some_and(|branch| branch.broken);
     let mut final_response = None;
-    let mut final_turn = final_turn::Collector::default();
+    let mut final_turn = final_turn::Collector::new(records_start == 0 && lossless);
     let mut records = VecDeque::<WindowRecord>::new();
     let mut compactions = CompactionReader::default();
     let (mut output_bytes, mut entry_count) = (0usize, 0usize);
@@ -922,6 +922,7 @@ fn read_window(
             Ok(line) => std::borrow::Cow::Borrowed(line),
             Err(_) => {
                 lossless = false;
+                final_turn.unread_record();
                 String::from_utf8_lossy(raw)
             }
         };
@@ -929,6 +930,7 @@ fn read_window(
             Ok(value) => value,
             Err(_) => {
                 lossless = false;
+                final_turn.unread_record();
                 continue;
             }
         };
