@@ -364,20 +364,6 @@ describe("the personal workspace's watch", () => {
 		stop();
 	});
 
-	it("hands over where a message was that the app could not read, for the view to mark it", async () => {
-		const missing = [{ conversation: "cnv-ops", thread: 2, seq: 5 }];
-		const watch = vi.fn((cursor: string | undefined) =>
-			cursor === undefined
-				? Promise.resolve(page("k1", { missing: [...missing, { seq: 6 }] }))
-				: new Promise<unknown>(() => {}),
-		);
-		const told: unknown[] = [];
-		const stop = client(calls({ watch })).watch("org-mine", (watched) => told.push(watched));
-		await vi.waitFor(() => expect(told).toHaveLength(1));
-		expect(told).toEqual([{ gap: false, events: [], missing }]);
-		stop();
-	});
-
 	it("waits while the window is not seen, and goes on once it is", async () => {
 		let seen = false;
 		let again: () => void = () => {};

@@ -51,14 +51,6 @@ struct Place {
     head: Option<(String, Instant)>,
 }
 
-/// What kept pages told one after another: their events, where messages
-/// were that this build could not read, and the last page of them.
-struct Chain {
-    events: Vec<Value>,
-    missing: Vec<Value>,
-    last: usize,
-}
-
 /// A page kept: the cursor it was asked from, and when it was told.
 struct Told {
     from: String,
@@ -96,9 +88,9 @@ impl Place {
             .iter()
             .position(|told| Some(&told.from) == from.as_ref())
         {
-            let chain = self.chain(first, limit);
-            if !self.quiet_to_head(first, &chain) {
-                return Next::Told(self.page_of(chain));
+            let (events, last) = self.chain(first, limit);
+            if !self.quiet_to_head(first, &events, last) {
+                return Next::Told(self.page_of(events, last));
             }
             *from = self.head.as_ref().map(|(head, _)| head.clone());
         }
@@ -135,66 +127,55 @@ impl Place {
     }
 
     /// What the kept pages told from the `first` on, no more than `limit`
-    /// events and marks, and the last of them that told it. A gap is told by
-    /// itself, as the page that read it.
-    fn chain(&self, first: usize, limit: usize) -> Chain {
-        let page = &self.told[first].page;
-        let mut chain = Chain {
-            events: events_of(page).to_vec(),
-            missing: missing_of(page).to_vec(),
-            last: first,
-        };
-        if is_gap(page) {
-            return chain;
+    /// events, and the last of them that told it. A gap is told by itself, as
+    /// the page that read it.
+    fn chain(&self, first: usize, limit: usize) -> (Vec<Value>, usize) {
+        let mut events = events_of(&self.told[first].page).to_vec();
+        let mut last = first;
+        if is_gap(&self.told[first].page) {
+            return (events, last);
         }
         for (at, told) in self.told.iter().enumerate().skip(first + 1) {
             let goes_on = page_cursor(&self.told[at - 1].page) == Some(told.from.as_str());
-            let (events, missing) = (events_of(&told.page), missing_of(&told.page));
-            let told_at_once =
-                chain.events.len() + chain.missing.len() + events.len() + missing.len();
-            if !goes_on || is_gap(&told.page) || told_at_once > limit {
+            let more = events_of(&told.page);
+            if !goes_on || is_gap(&told.page) || events.len() + more.len() > limit {
                 break;
             }
-            chain.events.extend_from_slice(events);
-            chain.missing.extend_from_slice(missing);
-            chain.last = at;
+            events.extend_from_slice(more);
+            last = at;
         }
-        chain
+        (events, last)
     }
 
-    /// Whether the kept pages from the `first` to the chain's last told
-    /// nothing and end where the latest goes on.
-    fn quiet_to_head(&self, first: usize, chain: &Chain) -> bool {
-        let page = &self.told[chain.last].page;
+    /// Whether the kept pages from the `first` to the `last` told nothing and
+    /// end where the latest goes on.
+    fn quiet_to_head(&self, first: usize, events: &[Value], last: usize) -> bool {
+        let page = &self.told[last].page;
         let head = self.head.as_ref().map(|(head, _)| head.as_str());
-        chain.events.is_empty()
-            && chain.missing.is_empty()
+        events.is_empty()
             && !is_gap(&self.told[first].page)
-            && chain.last + 1 == self.told.len()
+            && last + 1 == self.told.len()
             && page.pointer("/answer/with/more") != Some(&Value::Bool(true))
             && head.is_some()
             && page_cursor(page) == head
     }
 
-    /// The `chain` as one page, as the backend gives it: going on where its
-    /// last kept page does, and saying `more` when anything is left. A gap is
-    /// told as it was.
-    fn page_of(&self, chain: Chain) -> Value {
-        let mut page = self.told[chain.last].page.clone();
+    /// The `events` as one page, as the backend gives it: going on where the
+    /// `last` kept page does, and saying `more` when anything is left. A gap
+    /// is told as it was.
+    fn page_of(&self, events: Vec<Value>, last: usize) -> Value {
+        let mut page = self.told[last].page.clone();
         if is_gap(&page) {
             return page;
         }
-        let left = chain.last + 1 < self.told.len()
+        let left = last + 1 < self.told.len()
             || page.pointer("/answer/with/more") == Some(&Value::Bool(true));
         if let Some(with) = page
             .pointer_mut("/answer/with")
             .and_then(Value::as_object_mut)
         {
-            with.insert("events".to_owned(), Value::Array(chain.events));
+            with.insert("events".to_owned(), Value::Array(events));
             with.insert("more".to_owned(), Value::Bool(left));
-            if !chain.missing.is_empty() {
-                with.insert("missing".to_owned(), Value::Array(chain.missing));
-            }
         }
         page
     }
@@ -387,14 +368,6 @@ fn events_of(page: &Value) -> &[Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// Where messages were that a page could not show
-/// ([`server_workspace`](super::server_workspace)).
-fn missing_of(page: &Value) -> &[Value] {
-    page.pointer("/answer/with/missing")
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
-}
-
 /// A page that tells a window to read again and go on from `cursor`, as a
 /// watch that starts is told.
 fn gap_from(cursor: &str) -> Value {
@@ -525,31 +498,6 @@ mod tests {
         assert_eq!(behind, Ok(page("c-3", both, false)));
         let next = ask_at(&watches, &asked, from("c-2"), watched("never")).await;
         assert_eq!(next, Ok(watched("c-3")));
-        assert_eq!(asked.load(Ordering::SeqCst), 2, "nothing more was asked");
-    }
-
-    /// Where a page could not show a message goes with what it told: a window
-    /// behind is told it with the rest, and one whose kept pages only said
-    /// where is told that, not moved on past it.
-    #[tokio::test]
-    async fn a_window_behind_is_told_where_messages_could_not_be_shown() {
-        let watches = HeldWatches::default();
-        let asked = AtomicUsize::new(0);
-        let at = |seq: u64| json!([{ "conversation": "cnv-1", "seq": seq }]);
-        let mut marked = page("c-2", vec![], false);
-        marked["answer"]["with"]["missing"] = at(4);
-        ask_at(&watches, &asked, from("c-1"), marked.clone())
-            .await
-            .unwrap();
-        let behind = ask_at(&watches, &asked, from("c-1"), watched("never")).await;
-        assert_eq!(behind, Ok(marked));
-        ask_at(&watches, &asked, from("c-2"), watched("c-3"))
-            .await
-            .unwrap();
-        let mut both = page("c-3", vec![json!({ "seq": 1 })], false);
-        both["answer"]["with"]["missing"] = at(4);
-        let behind = ask_at(&watches, &asked, from("c-1"), watched("never")).await;
-        assert_eq!(behind, Ok(both));
         assert_eq!(asked.load(Ordering::SeqCst), 2, "nothing more was asked");
     }
 

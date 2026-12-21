@@ -36,7 +36,7 @@ use dure_team::id::{AgentRef, AttachmentId, ClientId, OrgId, PrincipalId, Resour
 use super::backend_hub::{ask, PhoneHubRequests, ProfileBackend};
 use super::personal::{failed, PersonalOperation};
 use crate::dure_backend_transport::{knows_profile, now_ms};
-use crate::team::commands::{is_name, shown, strictly, ShownMissing, TeamError};
+use crate::team::commands::{is_name, shown, strictly, TeamError};
 
 /// The backend a window asks: its profile, and who the person is in a
 /// server's workspace, once its status said so.
@@ -348,9 +348,12 @@ fn came_to(
             json!({ "personal": personal })
         }
         PersonalOperation::Query | PersonalOperation::Watch => {
-            let (Answered { answer }, passed_over) = page_said(answer)?;
+            let (Answered { answer }, missing) = page_said(answer)?;
             let mut given = json!({ "answer": shown_page(operation, answer, reader)? });
-            passed_over.mark(operation, &mut given);
+            if let Some(newest) = missing {
+                // As a window is told of messages this app could not check.
+                given["answer"]["with"]["missing"] = json!(newest);
+            }
             given
         }
         PersonalOperation::Command => {
@@ -387,106 +390,61 @@ fn said<'a, T: Deserialize<'a>>(answer: &'a Value) -> Result<T, TeamError> {
 }
 
 /// A page, as [`said`] reads it. One that cannot be read whole is read
-/// without each message or event this build cannot read: a server of a newer
-/// release may say what this build has no form for, and then a window is
-/// shown the rest, and where each message was.
-fn page_said(answer: &Value) -> Result<(Answered, PassedOver), TeamError> {
+/// without each message or event this build cannot read, as a server of a
+/// newer release may write: the window is shown the rest. With it comes the
+/// newest number of the messages left out, for the window to mark there.
+fn page_said(answer: &Value) -> Result<(Answered, Option<u64>), TeamError> {
     if let Ok(whole) = said(answer) {
-        return Ok((whole, PassedOver::default()));
+        return Ok((whole, None));
     }
     let mut answer = answer.clone();
-    let passed_over = PassedOver::take_from(&mut answer);
-    Ok((said(&answer)?, passed_over))
+    let missing = leave_out_unread(&mut answer);
+    Ok((said(&answer)?, missing))
 }
 
-/// What of a page this build could not read, and passed over.
-#[derive(Default)]
-struct PassedOver {
-    /// Where messages were.
-    messages: Vec<ShownMissing>,
-    /// A watch told of something else, or of a message that does not say
-    /// where it is: its window reads again.
-    other: bool,
+/// Takes out of a page of messages, or of a watch's, each one this build
+/// cannot read. A watch's page that left any out is a gap, as on the device
+/// client's watch (`team/watch.rs`): its window reads again, and a message
+/// is marked there. Of a page of messages, gives the newest number of those
+/// left out that still say theirs. A page longer than a page may be is left
+/// as it is, to be refused.
+fn leave_out_unread(answer: &mut Value) -> Option<u64> {
+    let is_watch = match answer.pointer("/answer/answer").and_then(Value::as_str) {
+        Some("messages") => false,
+        Some("watched") => true,
+        _ => return None,
+    };
+    let with = answer
+        .pointer_mut("/answer/with")
+        .and_then(Value::as_object_mut)?;
+    let items = if is_watch { "events" } else { "messages" };
+    let list = with
+        .get_mut(items)
+        .and_then(Value::as_array_mut)
+        .filter(|list| list.len() <= MAX_PAGE_ITEMS)?;
+    let total = list.len();
+    let mut newest = None;
+    list.retain(|item| {
+        if is_watch {
+            return Event::deserialize(item).is_ok();
+        }
+        let read = Message::deserialize(item).is_ok();
+        if !read {
+            let seq = Numbered::deserialize(item).ok().map(|said| said.seq);
+            newest = newest.max(seq);
+        }
+        read
+    });
+    if is_watch && list.len() < total {
+        with.insert("gap".to_owned(), Value::Bool(true));
+    }
+    newest
 }
 
-/// Where a message is, as one this build cannot read may still say.
+/// The number a message this build cannot read may still say.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MessagePlace {
-    conversation: ResourceId,
+struct Numbered {
     seq: u64,
-    #[serde(default)]
-    thread_root: Option<u64>,
-}
-
-impl PassedOver {
-    /// Takes out of a page of messages, or of a watch's, each one this build
-    /// cannot read. A watch's page that passed over anything but a message
-    /// is a gap; of a page of messages, one that does not say where it is
-    /// is only left out.
-    fn take_from(answer: &mut Value) -> Self {
-        let mut passed_over = Self::default();
-        let (items, reads): (&str, fn(&Value) -> bool) =
-            match answer.pointer("/answer/answer").and_then(Value::as_str) {
-                Some("messages") => ("messages", |item| Message::deserialize(item).is_ok()),
-                Some("watched") => ("events", |item| Event::deserialize(item).is_ok()),
-                _ => return passed_over,
-            };
-        let Some(with) = answer
-            .pointer_mut("/answer/with")
-            .and_then(Value::as_object_mut)
-        else {
-            return passed_over;
-        };
-        if let Some(Value::Array(list)) = with.get_mut(items) {
-            list.retain(|item| {
-                let read = reads(item);
-                if !read {
-                    passed_over.pass(items, item);
-                }
-                read
-            });
-        }
-        if passed_over.other && items == "events" {
-            with.insert("gap".to_owned(), Value::Bool(true));
-        }
-        passed_over
-    }
-
-    /// Notes `item` of a page's `items` as passed over.
-    fn pass(&mut self, items: &str, item: &Value) {
-        let event = item.get("event").and_then(Value::as_str);
-        let is_message =
-            items == "messages" || matches!(event, Some("posted" | "edited" | "deleted"));
-        match MessagePlace::deserialize(item) {
-            Ok(place) if is_message => self.messages.push(ShownMissing {
-                conversation: place.conversation,
-                thread: place.thread_root,
-                seq: place.seq,
-            }),
-            _ => self.other = true,
-        }
-    }
-
-    /// Tells a window where the messages were, as it is told of those this
-    /// app could not check: of a page of messages, the newest one's number;
-    /// of a watch's, each.
-    fn mark(self, operation: PersonalOperation, given: &mut Value) {
-        let missing = match operation {
-            PersonalOperation::Watch if !self.messages.is_empty() => json!(self.messages),
-            PersonalOperation::Query => match self.messages.iter().map(|at| at.seq).max() {
-                Some(newest) => json!(newest),
-                None => return,
-            },
-            _ => return,
-        };
-        if let Some(with) = given
-            .pointer_mut("/answer/with")
-            .and_then(Value::as_object_mut)
-        {
-            with.insert("missing".to_owned(), missing);
-        }
-    }
 }
 
 /// What a server's status says that this app goes by. A window says what is
@@ -1145,7 +1103,7 @@ mod tests {
     /// The message `seq`, or one of a form this build does not have, as a
     /// server of a newer release may write.
     fn message_at(seq: u64, is_read: bool) -> Value {
-        let mut message = message(NOW, "Done.");
+        let mut message = message(NOW, "Done\u{202e}.");
         message["seq"] = json!(seq);
         if !is_read {
             message["mentions"] = json!("everyone");
@@ -1159,8 +1117,8 @@ mod tests {
     }
 
     /// A message this build cannot read costs a window that message alone:
-    /// the rest is shown, and the window marks where it was, as it marks
-    /// one this app could not check.
+    /// the rest is shown, made fit to show, and the window marks where it
+    /// was, as it marks one this app could not check.
     #[test]
     fn a_message_this_build_cannot_read_is_marked_where_it_was() {
         let messages = vec![
@@ -1172,6 +1130,7 @@ mod tests {
         let with = &shown["answer"]["with"];
         assert_eq!(with["messages"].as_array().map(Vec::len), Some(1));
         assert_eq!(with["messages"][0]["seq"], 1);
+        assert_eq!(with["messages"][0]["body"], "Done.");
         assert_eq!(with["missing"], 3, "the newest of them");
 
         let mut nowhere = message_at(2, false);
@@ -1184,36 +1143,23 @@ mod tests {
         let with = &shown["answer"]["with"];
         assert_eq!(with["messages"][0]["seq"], 1);
         assert_eq!(with.get("missing"), None, "nowhere to mark it");
-
-        let mut reply = message_at(2, false);
-        reply["threadRoot"] = json!(1);
-        let events = vec![posted(message_at(1, true)), posted(reply)];
-        let shown = hear(PersonalOperation::Watch, watched(events)).expect("it reads");
-        let with = &shown["answer"]["with"];
-        assert_eq!(with["events"].as_array().map(Vec::len), Some(1));
-        assert_eq!(
-            with["missing"],
-            json!([{ "conversation": "cnv-1", "thread": 1, "seq": 2 }])
-        );
-        assert_eq!(with["gap"], false);
     }
 
-    /// Of anything else a watch told that this build cannot read, and of a
-    /// message that does not say where it is, the window is told to read
-    /// again, and goes on past it.
+    /// Whatever of a watch's page this build cannot read, a message too, is
+    /// left out and makes the page a gap, as on the device client's watch:
+    /// the window reads again, which marks a message, and goes on past it.
     #[test]
     fn a_watch_that_told_what_this_build_cannot_read_is_read_again() {
         let reacted = json!({
             "event": "reacted", "conversation": "cnv-1", "seq": 1, "reactions": "many",
         });
-        let mut nowhere = posted(message_at(2, false));
-        nowhere["conversation"] = json!(7);
-        for unread in [reacted, nowhere] {
+        for unread in [posted(message_at(2, false)), reacted] {
             let events = vec![unread.clone(), posted(message_at(1, true))];
             let shown = hear(PersonalOperation::Watch, watched(events)).expect("it reads");
             let with = &shown["answer"]["with"];
             assert_eq!(with["gap"], true, "{unread}");
             assert_eq!(with["events"].as_array().map(Vec::len), Some(1));
+            assert_eq!(with["events"][0]["body"], "Done.");
             assert_eq!(with.get("missing"), None);
             assert_eq!(with["cursor"], "k2");
         }
@@ -1260,11 +1206,17 @@ mod tests {
         let mut both = page(vec![]);
         both["refused"] = json!({ "refused": "unsupported" });
         let done = json!({ "schemaVersion": 1, "reply": { "reply": "done" } });
+        let mut too_many = vec![message_at(1, false)];
+        too_many.extend(vec![message(NOW, "Done."); MAX_PAGE_ITEMS]);
+        let too_many_told: Vec<Value> = too_many.iter().cloned().map(posted).collect();
         for (operation, answer) in [
             (
                 PersonalOperation::Query,
                 page(vec![message(NOW, "Done."); MAX_PAGE_ITEMS + 1]),
             ),
+            // No more is read of a page than a page may hold.
+            (PersonalOperation::Query, page(too_many)),
+            (PersonalOperation::Watch, watched(too_many_told)),
             (PersonalOperation::Query, both),
             (
                 PersonalOperation::Command,
