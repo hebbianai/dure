@@ -10,24 +10,28 @@ import type {
 	CodexUsageSnapshot,
 	UsageRecentReport,
 } from "@/lib/ipc";
-import { providerAccountMeter } from "@/lib/usage/accountUsageMeter";
+import {
+	loginGeneralLimits,
+	loginResetWindows,
+	loginSeparateMeters,
+	providerAccountMeter,
+} from "@/lib/usage/accountUsageMeter";
 import { usageProviderName } from "@/lib/usage/accountUsageProfiles";
 import {
+	accountLoginUsage,
 	accountSnapshotForCredential,
-	applyClaudeSnapshot,
 	applyCodexSnapshot,
-	claudeCheckIsNewer,
-	claudeResetWindows,
-	claudeSeparateMeters,
+	type ResetWindow,
 	shownResetWindows,
 	type UncheckedUsage,
 	uncheckedUsage,
 } from "@/lib/usage/accountUsageSnapshots";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
+import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import {
-	claudeUsageForAccount,
 	codexUnattributedUsage,
 	codexUsageForAccount,
+	NO_RATE_LIMIT,
 } from "@/lib/usage/usageAccounts";
 import {
 	codexCreditsLabel,
@@ -186,7 +190,8 @@ function accountCheckSource(
 // ── Claude ────────────────────────────────────────────────────────────────
 
 interface ClaudeFacts {
-	/** Per-account readings exist, so a missing one is this account's own. */
+	/** Some account's limits were read, so a missing reading is this
+	 * account's own. A check's attempt alone reads none. */
 	scoped: boolean;
 	snapshot: ClaudeUsageSnapshot | undefined;
 	/** The limits came from the account usage check, not the statusLine. */
@@ -197,6 +202,8 @@ interface ClaudeFacts {
 	usedTokens: number;
 	meter: CodexMeter;
 	separateMeters: NamedLimitMeter[];
+	/** The last reading's windows that reset since. */
+	resetWindows: ResetWindow[];
 	/** When the meter's window resets, else the first reset known. */
 	reset: string | null;
 }
@@ -206,30 +213,41 @@ function claudeFacts(
 	account: { id?: string; dir?: string } | undefined,
 	nowSec: number,
 ): ClaudeFacts {
-	// Limits are the active account's; tokens are the shared store's total.
-	const resolved = claudeUsageForAccount(
-		u5.claude,
-		u5.claudeAccounts,
-		account?.dir,
-	);
+	// Limits are the active account's, as the backend reads them; tokens are
+	// the shared store's total. Before any account's limits were read, the
+	// collector's latest reading, of whichever account reported last, is all
+	// there is.
+	const login = accountLoginUsage(u5.claudeLogins, account?.id);
+	const scoped =
+		u5.claudeLogins?.some(
+			(entry) => parseLoginUsage(entry.usage)?.capturedAtMs != null,
+		) ?? false;
 	const snapshot = accountSnapshotForCredential(
 		u5.claudeAccountSnapshots,
 		account?.id,
 	);
-	const usage = applyClaudeSnapshot(resolved.usage, snapshot, nowSec);
+	const usage: ProviderUsage = scoped
+		? {
+				...u5.claude,
+				...NO_RATE_LIMIT,
+				...(login && loginGeneralLimits(login, nowSec)),
+			}
+		: u5.claude;
 	const meter = claudeMeter(usage, nowSec);
 	return {
-		scoped: resolved.scoped,
+		scoped,
 		snapshot,
-		fromCheck: claudeCheckIsNewer(
-			snapshot,
-			resolved.usage.usedPercentCapturedAt,
-		),
+		// The newer reading wins and a tie goes to the check, so a reading
+		// captured when the check's last success was is the check's.
+		fromCheck:
+			snapshot?.capturedAt != null &&
+			login?.capturedAtMs === snapshot.capturedAt * 1000,
 		unchecked: uncheckedUsage(snapshot, usage.usedPercentCapturedAt),
 		usage,
 		usedTokens: claudeUsedTokens(usage),
 		meter,
-		separateMeters: claudeSeparateMeters(snapshot, nowSec),
+		separateMeters: login ? loginSeparateMeters(login, nowSec) : [],
+		resetWindows: login ? loginResetWindows(login) : [],
 		reset:
 			meter.resetLabel ??
 			fmtReset(usage.resetsAt ?? usage.weeklyResetsAt, nowSec),
@@ -291,12 +309,7 @@ function claudeResetRows(
 	language: Lang,
 ): UsageLimitRow[] {
 	const { usage } = facts;
-	const resets = claudeResetWindows(
-		facts.snapshot,
-		nowSec,
-		usage.usedPercentCapturedAt,
-	);
-	return shownResetWindows(resets, {
+	return shownResetWindows(facts.resetWindows, {
 		fiveHour: usage.usedPercent != null,
 		weekly: usage.usedPercentWeekly != null,
 	}).map((reset) => {
