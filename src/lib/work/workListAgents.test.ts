@@ -53,6 +53,8 @@ const agentsOf = (agents: readonly Agent[], edges: readonly Edge[]) =>
 		),
 		new Map(),
 		{},
+		undefined,
+		{},
 	);
 
 /** The list as the app makes it: its agents, the conversations, then the
