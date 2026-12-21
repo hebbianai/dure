@@ -30,6 +30,12 @@ describe("presentLifecycleRow", () => {
 		expect(
 			presentLifecycleRow("session_exited", '{"reason":"sdk_stream_failed"}'),
 		).toEqual({ kind: "notice", detail: "sdk_stream_failed", failed: false });
+		// A backend whose new runtimes kept failing ends the session with its
+		// own reason (#3099); this reader, the same in 0.2.149 and 0.3.1,
+		// shows it as any other exit.
+		expect(
+			presentLifecycleRow("session_exited", '{"reason":"runtime_start_failed"}'),
+		).toEqual({ kind: "notice", detail: "runtime_start_failed", failed: false });
 	});
 
 	it("keeps failures and unknown payloads fully visible", () => {
