@@ -158,6 +158,21 @@ function isSecondaryTauriWindow(): boolean {
 	}
 }
 
+/** The quick message box's window (#3098) keeps nothing: it reads what the
+ * app saved and writes none of it back, so no store it loads can commit over
+ * what a full window saved. */
+function isReadOnlyTauriWindow(): boolean {
+	try {
+		return (
+			typeof window !== "undefined" &&
+			"__TAURI_INTERNALS__" in window &&
+			currentWindowRole().kind === "quickMessage"
+		);
+	} catch {
+		return false;
+	}
+}
+
 function currentWindowLabel(): string {
 	if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
 		return "non-tauri";
@@ -224,6 +239,9 @@ export function createReferenceAwareLocalStorage<
 		}
 	};
 	const failureScope = {};
+	/** This window reads the stored values and writes none: no projection is
+	 * ever dirty, so reconcile and flush only read. */
+	const readOnly = isReadOnlyTauriWindow();
 	let lastObservedValue: StorageValue<S> | null = null;
 	let lastObservedSerialized: string | null = null;
 	let confirmedValue: StorageValue<S> | null = null;
@@ -466,7 +484,7 @@ export function createReferenceAwareLocalStorage<
 				return null;
 			}
 			const parsed = parseStoredValue<S>(raw);
-			if (parsed.corrupt) {
+			if (parsed.corrupt && !readOnly) {
 				const corruptRaw = raw;
 				void coordinator
 					.run(
@@ -506,6 +524,12 @@ export function createReferenceAwareLocalStorage<
 			) {
 				return;
 			}
+			if (readOnly) {
+				// Held in memory for this window only.
+				lastObservedValue = value;
+				lastObservedSerialized = null;
+				return;
+			}
 			if (hydrationQuarantined) {
 				// Other stores' saves replace the shared status, so report each
 				// refused durable change again rather than dropping it unseen.
@@ -536,6 +560,11 @@ export function createReferenceAwareLocalStorage<
 			void enqueueProjection(name, localProjection).catch(() => undefined);
 		},
 		removeItem: (name) => {
+			if (readOnly) {
+				lastObservedValue = null;
+				lastObservedSerialized = null;
+				return;
+			}
 			if (hydrationQuarantined) {
 				reportPersistenceStatus("error", hydrationQuarantineMessage);
 				return;
@@ -590,7 +619,7 @@ export function createReferenceAwareLocalStorage<
 				const raw = storage.getItem(name);
 				// Keep the first copy. A transaction may rewrite the stored value
 				// between failures, and a later copy must not replace the original.
-				if (raw && storage.getItem(backupName) === null) {
+				if (!readOnly && raw && storage.getItem(backupName) === null) {
 					storage.setItem(backupName, raw);
 				}
 			} catch {
@@ -651,6 +680,8 @@ export function createReferenceAwareLocalStorage<
 					const remote = readStoredValue(name);
 					const current = remote.value;
 					const transaction = mutation(current);
+					// A read-only window answers what was asked and commits nothing.
+					if (readOnly) return transaction.result;
 					const nextSerialized = transaction.value
 						? JSON.stringify(transaction.value)
 						: null;
