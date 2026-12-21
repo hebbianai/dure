@@ -16,6 +16,7 @@ import type { HubLayout, HubRow, ServerRow } from "./ipc";
 import { type LastConversation, sameConversation } from "./lastConversation";
 import { personalCommands } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
+import { personalPlaces } from "./personalPlaces";
 import { watchCommands } from "./watchCommands";
 
 /** The way from a conversation to its agent: its project, and its session,
@@ -138,7 +139,7 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 		rows: () => homeRows(current()).rows,
 		/** The way from a conversation to its agent (`agentWay`). */
 		agentWay: (agentId: string, open: (source: UnifiedSource) => void) =>
-			agentWay(homeRows(current(), true).rows, agentId, open),
+			agentWay(homeRows(current()).rows, agentId, open),
 		/** The key of an agent on a full Host's account, by the hub and session
 		 * its screen came from (`heldAgentKey`). */
 		heldAgent: (hubId: string, sessionId: string) => heldAgentKey(current(), hubId, sessionId),
@@ -147,7 +148,8 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 		landed(): void {
 			arrangements.keep(arrangementsOf(current()), state().hubs);
 			const { hubs, hubSessions, hubErrors } = state();
-			inbox.observe(hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) })), hubSessions, hubErrors);
+			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
+			inbox.observe(personalPlaces(paired, hubSessions, current().held.boxes), hubSessions, hubErrors);
 		},
 		/** A conversation as this computer lists it. One that isn't listed yet, such
 		 * as one whose alert just came, is looked for in a fresh read. */

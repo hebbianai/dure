@@ -125,6 +125,7 @@ describe("accountUsageObservations", () => {
 							modelWeekly: [],
 							otherWindows: [],
 							groupWindows: [],
+							quotaGroups: [],
 							separateLimits: [],
 							credits: null,
 							resetWindows: [],

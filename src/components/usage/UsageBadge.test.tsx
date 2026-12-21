@@ -11,7 +11,6 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
 	AccountLoginUsage,
-	AntigravityUsageSnapshot,
 	ClaudeUsageSnapshot,
 	CodexUsageSnapshot,
 } from "@/lib/ipc";
@@ -116,7 +115,7 @@ function mockUsage(
 		codexAccounts?: CodexAccountUsage[];
 		codexSnapshots?: CodexUsageSnapshot[];
 		claudeSnapshots?: ClaudeUsageSnapshot[];
-		antigravitySnapshots?: AntigravityUsageSnapshot[];
+		antigravityLogins?: AccountLoginUsage[];
 	} = {},
 ) {
 	usageRecentMock.mockResolvedValue({
@@ -127,7 +126,7 @@ function mockUsage(
 		codexAccountSnapshots: accounts.codexSnapshots ?? [],
 		codexLogins: (accounts.codexSnapshots ?? []).map(codexLogin),
 		claudeAccountSnapshots: accounts.claudeSnapshots ?? [],
-		antigravityAccountSnapshots: accounts.antigravitySnapshots ?? [],
+		antigravityLogins: accounts.antigravityLogins ?? [],
 	});
 }
 
@@ -542,25 +541,20 @@ describe("UsageBadge", () => {
 	it("draws a ring for each provider with a login whose use is read", async () => {
 		const now = Math.floor(Date.now() / 1000);
 		const quota = (group: string, window: string, usedPercent: number) => ({
-			id: `${group}-${window}`,
-			name: "Quota",
 			group,
 			window,
 			usedPercent,
 			resetsAt: now + 7_200,
 		});
 		mockUsage({ usedPercent: 10 }, { usedPercent: 20 }, {
-			antigravitySnapshots: [
-				{
-					credentialId: "acc-ag",
+			antigravityLogins: [
+				servedLogin("acc-ag", {
 					capturedAt: now - 60,
-					attemptedAt: now - 60,
-					error: null,
-					buckets: [
+					groupWindows: [
 						quota("Gemini Models", "5h", 35),
 						quota("Claude and GPT models", "weekly", 64),
 					],
-				},
+				}),
 			],
 		});
 		const rings = () =>

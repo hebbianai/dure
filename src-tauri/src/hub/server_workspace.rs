@@ -48,6 +48,15 @@ pub struct Backend {
 }
 
 impl Backend {
+    /// The server's that `profile` reaches, where the person is `person` once
+    /// its status said so.
+    pub(super) fn server(profile: &str, person: Option<PrincipalId>) -> Self {
+        Self {
+            profile: profile.to_owned(),
+            person,
+        }
+    }
+
     /// Whether it is this computer's, by the one name that one has.
     pub(super) fn is_this_computer(&self) -> bool {
         self.profile == LOCAL_PROFILE
@@ -99,7 +108,7 @@ impl Backend {
     /// refused before anything is sent. `now_ms` is read once the answer is
     /// there: a watch is held for seconds, and what came meanwhile is not
     /// from the future.
-    async fn ask(
+    pub(super) async fn ask(
         &self,
         requests: &impl PhoneHubRequests,
         operation: PersonalOperation,
@@ -880,10 +889,7 @@ mod tests {
         }
 
         fn ask(&self, operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> {
-            let server = Backend {
-                profile: "ssh-build".to_owned(),
-                person: None,
-            };
+            let server = Backend::server("ssh-build", None);
             let now_ms = || Ok(self.clock.load(Ordering::SeqCst));
             tauri::async_runtime::block_on(server.ask(self, operation, body, now_ms))
         }

@@ -1,9 +1,9 @@
 mod deliver_input;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
@@ -222,6 +222,11 @@ pub struct AgentConversationRuntimeRegistry {
     /// start, whoever launched it (runtime recovery, a client's recover,
     /// startup restore).
     registered: Notify,
+    /// The conversations registered since the conversation loop last took
+    /// them, each once, so it holds one entry per conversation at most: a
+    /// turn a relaunch cut off is told on the step their registration wakes
+    /// (#3099).
+    registered_since: Mutex<BTreeSet<AgentInteractionSessionIdV1>>,
 }
 
 impl AgentConversationRuntimeRegistry {
@@ -256,11 +261,15 @@ impl AgentConversationRuntimeRegistry {
         {
             return Err(AgentConversationApiErrorV1::Conflict);
         }
+        let interaction_session_id = binding.interaction_session_id.clone();
         runtimes.insert(
-            binding.interaction_session_id.clone(),
+            interaction_session_id.clone(),
             BoundRuntime { binding, commands },
         );
         drop(runtimes);
+        if let Ok(mut since) = self.registered_since.lock() {
+            since.insert(interaction_session_id);
+        }
         self.registered.notify_one();
         Ok(())
     }
@@ -269,6 +278,25 @@ impl AgentConversationRuntimeRegistry {
     /// nobody waits is kept for the next wait, so none is missed.
     pub(crate) async fn registered(&self) {
         self.registered.notified().await;
+    }
+
+    /// The conversations registered since the last call, each once.
+    pub(crate) fn take_registered(&self) -> Vec<AgentInteractionSessionIdV1> {
+        self.registered_since
+            .lock()
+            .map(|mut since| std::mem::take(&mut *since).into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Keeps `interaction_session_ids`, taken and not yet followed up, for
+    /// the next [`Self::take_registered`].
+    pub(crate) fn keep_registered(
+        &self,
+        interaction_session_ids: impl IntoIterator<Item = AgentInteractionSessionIdV1>,
+    ) {
+        if let Ok(mut since) = self.registered_since.lock() {
+            since.extend(interaction_session_ids);
+        }
     }
 
     pub fn retire(
@@ -1460,6 +1488,35 @@ mod tests {
             )
             .unwrap();
         assert!(registry.resolve(&binding).is_ok());
+    }
+
+    /// The conversation loop learns which conversations a registration
+    /// took over, each once however often it registered, and only once
+    /// (#3099).
+    #[test]
+    fn the_conversations_registered_since_they_were_last_taken_are_taken_once() {
+        let registry = AgentConversationRuntimeRegistry::default();
+        assert!(registry.take_registered().is_empty());
+        let binding = binding();
+        for _ in 0..2 {
+            registry
+                .register(binding.clone(), Arc::new(FakeCommands))
+                .unwrap();
+        }
+
+        assert_eq!(
+            registry.take_registered(),
+            std::slice::from_ref(&binding.interaction_session_id)
+        );
+        assert!(registry.take_registered().is_empty());
+
+        // One taken and not followed up is taken again.
+        registry.keep_registered([binding.interaction_session_id.clone()]);
+        assert_eq!(
+            registry.take_registered(),
+            std::slice::from_ref(&binding.interaction_session_id)
+        );
+        assert!(registry.take_registered().is_empty());
     }
 
     /// A kept Agent resumed after its stop gets a new runtime in the same

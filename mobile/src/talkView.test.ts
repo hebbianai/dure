@@ -248,6 +248,17 @@ describe("talkView", () => {
 		expect(asked()).toEqual(["att-1", "att-2"]);
 	});
 
+	it("takes no file on a server's conversation", async () => {
+		open();
+		await settle();
+		expect(host.querySelectorAll(".chat__attach")).toHaveLength(1);
+		view?.dispose();
+		host.replaceChildren();
+		open({ files: false });
+		await settle();
+		expect(host.querySelectorAll(".chat__attach")).toHaveLength(0);
+	});
+
 	it("gives each file a row of its own, however short its name is", async () => {
 		const styles = document.head.appendChild(document.createElement("style"));
 		styles.textContent = ["chatView.css", "talkView.css"]

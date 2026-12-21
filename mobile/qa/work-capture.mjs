@@ -33,6 +33,7 @@ const WORK = [
 	["search", "work.html?scene=search"],
 	["search-waiting", "work.html?scene=search&scope=waiting"],
 	["search-words", "work.html?scene=search&search=login"],
+	["servers", "work.html?scene=servers"],
 	["computers", "work.html?scene=computers"],
 	["some", "work.html?scene=some"],
 	["open", "work.html?scene=open"],

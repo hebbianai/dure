@@ -544,13 +544,13 @@ export function buildUnifiedListing(
 
 
 /**
- * 이 폰이 이름을 댈 수 있는 모든 세션 — 노트북이 자리를 publish 했든 안 했든.
+ * The sessions a computer has said a branch for, for the session header and
+ * the source control screen: one reader, so the two never disagree.
  *
- * `buildUnifiedListing`은 사이드바 자리가 있는 세션만 통과시킨다. 그건 홈 화면이
- * 데스크탑 탭을 세우기 위한 규칙이고, 자리가 없으면 홈은 `flattenRows`로 떨어져
- * 평평한 목록을 그린다. 그 두 갈래를 화면마다 다시 쓰면 한 화면은 세션을 알고
- * 다른 화면은 모르는 상태가 된다 — 실제로 인박스 화면이 그랬다: 레이아웃이 없는
- * 동안 "세션 열기"가 홈에서는 나오고 인박스에서는 나오지 않았다.
+ * A branch is said only of a seat, so when a sidebar seats any session these
+ * are the seated ones; a session no Space seats has no branch to lose. With no
+ * seat at all, every row. Home's rows, which stand every session whatever its
+ * Space (#3089), are `homeRows`.
  */
 export function allSessionRows(
   input: ListingInput & { readonly layout: HubLayout },

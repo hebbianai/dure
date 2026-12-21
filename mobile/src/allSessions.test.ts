@@ -205,7 +205,7 @@ describe("buildUnifiedListing", () => {
     expect(remote?.source.kind).toBe("ssh");
   });
 
-  /** A session the sidebar seats nowhere is not drawn (the owner's decision). */
+  /** The Spaces stand only the sessions a sidebar seats; home's rows add the rest after them (#3089). */
   it("leaves out a session the sidebar seats nowhere", () => {
     const { groups } = buildUnifiedListing({
       census: [censusRow("s-1"), censusRow("s-없는것")],
