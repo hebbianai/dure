@@ -1,9 +1,11 @@
 //! Full copies of the application store taken before a schema upgrade.
 //!
-//! An upgrade copies the store once, before its first step, and every step of
-//! that upgrade records the same copy as its recovery point. Once the store
-//! opens cleanly at the current schema, only its newest [`KEPT_BACKUPS`]
-//! copies remain; the newest holds the store as the previous release left it.
+//! An upgrade copies the store at most once, before its first step that
+//! rewrites, deletes, or rebuilds data (purely additive single-transaction
+//! steps take no copy), and every subsequent step that needs a copy records
+//! the same file as its recovery point. Once the store opens cleanly at the
+//! current schema, only its newest [`KEPT_BACKUPS`] copies remain; the newest
+//! holds the store as the previous release left it.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
