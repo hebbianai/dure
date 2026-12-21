@@ -315,9 +315,9 @@ const severalWorkspaces = (runs, workspaceId) =>
 
 /** The refusal of a workspace beginning that fits the workspaces of several
  * Runs: it picks none, and each Run is retried by its own ID. */
-function workspacesRefusal({ runs, selector, workspaceId, retry }) {
+function workspacesRefusal({ runs, page, selector, workspaceId, retry }) {
   return { error: { code: "run_selector_ambiguous", candidates: runs.map((entry) => runCandidate(entry, retry)),
-    message: `${runs.length} Runs match ${selector} in workspaces that begin with ${workspaceId}. ` +
+    message: `${runCount(runs, page)} Runs match ${selector} in workspaces that begin with ${workspaceId}. ` +
       "Retry with one of them:" } };
 }
 
@@ -401,8 +401,10 @@ async function selectRunByBeginning({ selector, beginning, retry, backend, works
   const runs = inWorkspace(fitting, workspaceId);
   const others = listed.filter((candidate) => !fitting.some((entry) => entry.agentId === candidate.agentId));
   if (runs.length + others.length === 0 && fitting.length > 0) return outsideWorkspace(selector, backend, workspaceId);
-  if (severalWorkspaces(runs, workspaceId)) return workspacesRefusal({ runs, selector, workspaceId, retry });
   const complete = page.nextCursor === null || fitting.length < page.runs.length;
+  if (severalWorkspaces(runs, workspaceId)) {
+    return workspacesRefusal({ runs, page: { nextCursor: complete ? null : page.nextCursor }, selector, workspaceId, retry });
+  }
   if (runs.length + others.length > 1 || (runs.length === 1 && !complete)) {
     const count = runCount([...runs, ...others], { nextCursor: complete ? null : page.nextCursor });
     return { error: { code: "run_selector_ambiguous",
@@ -426,7 +428,7 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
   const named = qualified ? listed.page.runs.filter((entry) => entry.name === name) : listed.page.runs;
   const runs = inWorkspace(named, workspaceId);
   if (runs.length === 0 && named.length > 0) return outsideWorkspace(selector, backend, workspaceId);
-  if (severalWorkspaces(runs, workspaceId)) return workspacesRefusal({ runs, selector, workspaceId, retry });
+  if (severalWorkspaces(runs, workspaceId)) return workspacesRefusal({ runs, page: listed.page, selector, workspaceId, retry });
   const namesakes = runs.filter((entry) => entry.name === name);
   const inspect = runtimeReader(scope, namesakes);
   const placed = qualified
@@ -446,9 +448,10 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
 /** The whole Agent ID an ID beginning selects among the app's list, on any
  * backend, and the Run records of `backend` (selectRunByBeginning), for the
  * app, whose own lookups take names and whole IDs: `{ agentId }`, `{ error }`
- * when it fits several, or `{}` for a selector that is no beginning, that a
- * whole ID or a name alone selects, or that the records could not be read
- * for, which the caller then reports as it would without a beginning. A name
+ * when it fits several, `{ fitsNone: true }` when it fits none, or `{}` for a
+ * selector that is no beginning, that a whole ID or a name alone selects, or
+ * that the records could not be read for (`unread`, the reason), which the
+ * caller then reports as it would without a beginning. A name
  * that is also the beginning of another Agent's ID selects several: the
  * removal it is for is permanent, and text shows Agents by beginnings. */
 export async function wholeAgentId({ selector, retry, registry, backend, requestBackend }) {
@@ -458,18 +461,18 @@ export async function wholeAgentId({ selector, retry, registry, backend, request
   if (listedNamesakes.some(whole) || !backend?.profile || backend.error) return {};
   const scope = { backend, requestBackend };
   const named = await listRunRecords({ ...scope, selector });
-  if (named.error || named.page.runs.some((entry) => entry.agentId === selector || entry.operationId === selector)) {
-    return {};
-  }
+  if (named.error) return { unread: named.error };
+  if (named.page.runs.some((entry) => entry.agentId === selector || entry.operationId === selector)) return {};
   const listed = registry?.state === "available"
     ? listedCandidates(registry, agentsByBeginning(registry, selector), null) : [];
   const selection = await selectRunRecord({ page: { ...named.page, runs: [] }, selector, retry, ...scope, listed,
     listAfter: (cursor) => listRunRecords({ ...scope, cursor }) });
-  if (selection.error && !selection.error.candidates) return {};
+  if (selection.error && !selection.error.candidates) return { unread: selection.error };
   const namesakes = uniqueAgents([...listedNamesakes.map((agent) => listedCandidate(registry, agent)),
     ...named.page.runs.map((entry) => runCandidate(entry, retry))]);
   if (namesakes.length === 0) {
-    return selection.error ? selection : { agentId: selection.run?.agentId ?? selection.listed?.agentId };
+    const agentId = selection.run?.agentId ?? selection.listed?.agentId;
+    return selection.error ? selection : agentId ? { agentId } : { fitsNone: true };
   }
   const fitting = selection.error?.candidates ?? [selection.run && runCandidate(selection.run, retry), selection.listed]
     .filter(Boolean);
