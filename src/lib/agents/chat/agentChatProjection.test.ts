@@ -1172,7 +1172,7 @@ describe("waiting inputs", () => {
 			} : {
 				kind,
 				revision: "child-result",
-				parts: [{ name: "builder", outcome: "turn_completed" }],
+				parts: [{ agentId: null, name: "builder", outcome: "turn_completed" }],
 			},
 			markdown: "The build is green.",
 		};
