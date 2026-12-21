@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ADMISSION_RETRY_PAUSES_MS, BACKEND_ADMISSION_REFUSALS } from "./backend-admission.mjs";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { AGENT_PERSON_INPUT_CAPABILITY, performBackendProfileRequest, takesPersonInputOrigin } from "./backend-transport.mjs";
 import { backendRefusalCode, providerFailureText } from "./backend-transport-error.mjs";
 import { agentInputOutcome, DELIVERED, isTurnBoundaryRefusal, settleAgentInput } from "./contracts/agent-input-delivery.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -39,11 +39,15 @@ const LOOKED_UP = new Set(["agent_conversation_conflict", "agent_conversation_ru
 
 /** A request to the backend that owns a conversation, as every read and
  * write of one makes it: `(operation, body, capability?)` → its result. */
-export function conversationRequest({ backend, requestBackend = performBackendProfileRequest, deadlineMs, signal }) {
-  return async (operation, body, capability = operation) => (await requestBackend(backend.profile, {
-    requestId: randomUUID(), operation, requiredCapabilities: [capability], body,
-  }, { ...backend.transportOptions, maxResponseBytes: MAX_RESPONSE_BYTES,
-    ...(deadlineMs === undefined ? {} : { deadlineMs }), ...(signal === undefined ? {} : { signal }) })).result;
+export function conversationRequest({ backend, requestBackend = performBackendProfileRequest, deadlineMs, signal, inputOrigin }) {
+  return async (operation, body, capability = operation) => {
+    const person = inputOrigin === "person" && takesPersonInputOrigin(operation, backend.profile.expected.capabilities);
+    return (await requestBackend(backend.profile, {
+      requestId: randomUUID(), operation, requiredCapabilities: [capability, ...(person ? [AGENT_PERSON_INPUT_CAPABILITY] : [])], body,
+      ...(person ? { inputOrigin: "person" } : {}),
+    }, { ...backend.transportOptions, maxResponseBytes: MAX_RESPONSE_BYTES,
+      ...(deadlineMs === undefined ? {} : { deadlineMs }), ...(signal === undefined ? {} : { signal }) })).result;
+  };
 }
 
 /** The input's IDs, the same for every send with the same idempotency key, so
@@ -157,11 +161,11 @@ function notSent(code, reason, error) {
  */
 export async function sendChatInput({
   agentId, text, idempotencyKey: givenKey, backend, requestBackend = performBackendProfileRequest, now = Date.now,
-  expectedInteractionSessionId, beforeWrite, uncertainNext, pause = sleep,
+  expectedInteractionSessionId, beforeWrite, uncertainNext, pause = sleep, inputOrigin,
   checking = () => process.stderr.write(`Checking whether ${agentId} has the message.\n`),
 }) {
   const idempotencyKey = givenKey ?? randomUUID();
-  const call = conversationRequest({ backend, requestBackend });
+  const call = conversationRequest({ backend, requestBackend, inputOrigin });
   // Reads come before any write, so a failed one sent nothing.
   const read = async (operation, body, capability) => {
     try {

@@ -5,6 +5,7 @@ import { parse } from "yaml";
 
 import {
   INTERFACE_SHARDS,
+  NIGHT_ONLY_MINUTES,
   PARTS,
   SCRIPT_SHARDS,
   checkParts,
@@ -32,6 +33,7 @@ const text = (entry) => entry.shell ?? [entry.invocation.command, ...entry.invoc
 
 describe("the parts of the full verification", () => {
   const plan = pushGatePlan([...PUSH_GATE_ORDER]);
+  const scriptOf = (scope) => plan.find((gate) => gate.scope === scope).script;
   const commands = javascriptCommands(scripts);
   const selections = Object.entries(PARTS).map(([name, part]) => ({ name, part, entries: javascriptSelection(part.javascript, commands) }));
   const selected = selections.flatMap(({ entries }) => entries.map(text));
@@ -45,7 +47,11 @@ describe("the parts of the full verification", () => {
 
   it("name a gate that runs nowhere, twice, on Linux though it needs a Mac, or that the plan doesn't have", () => {
     const without = { ...PARTS, "app-core": { ...PARTS["app-core"], gates: ["process", "sampler", "hub-client", "hmux-mobile-compat"] } };
-    expect(checkParts(without)).toEqual(["gate app-core runs in 0 parts: none"]);
+    expect(checkParts(without)).toEqual([
+      "gate app-core runs in 0 parts: none",
+      // What ran after it has nothing to follow.
+      "part app-core runs scripts after app-core, which is not one of its gates",
+    ]);
     const twice = { ...PARTS, checks: { ...PARTS.checks, gates: [...PARTS.checks.gates, "app-core"] } };
     expect(checkParts(twice)).toEqual(["gate app-core runs in 2 parts: app-core, checks"]);
     const unknown = { ...PARTS, checks: { ...PARTS.checks, gates: [...PARTS.checks.gates, "nothing"] } };
@@ -95,6 +101,47 @@ describe("the parts of the full verification", () => {
     expect(wholes.map((entries) => entries.length)).toEqual([1, 1]);
   });
 
+  it("name a script run besides the release that follows no gate of its part, doesn't exist, or that the release runs", () => {
+    const after = (nightly) => ({ ...PARTS, "app-core": { ...PARTS["app-core"], nightly } });
+    expect(checkParts(after({ desktop: ["test:hmux-phone-hub-native"] }))).toEqual([
+      "part app-core runs scripts after desktop, which is not one of its gates",
+    ]);
+    expect(checkParts(after({ "app-core": ["test:nothing-of-the-kind"] }))).toEqual([
+      "part app-core runs test:nothing-of-the-kind, which package.json has not",
+    ]);
+    // The app-core gate runs it, through its own chain.
+    expect(scripts[scriptOf("app-core")]).toBe("pnpm app:verify");
+    expect(checkParts(after({ "app-core": ["app:verify"] }))).toEqual([
+      "part app-core runs app:verify besides the release, which the release's plan runs already",
+    ]);
+    // The mobile Rust gate names it after a wrapper's `--`.
+    expect(scripts[scriptOf("mobile-rust")]).toContain("-- corepack pnpm verify:push:mobile-rust:implementation");
+    expect(checkParts(after({ "app-core": ["verify:push:mobile-rust:implementation"] }))).toEqual([
+      "part app-core runs verify:push:mobile-rust:implementation besides the release, which the release's plan runs already",
+    ]);
+  });
+
+  it("serves a phone from real Hmux with no app on a Mac, after the app core build, and its filter still names the tests (#2346)", () => {
+    expect(PARTS["app-core"].runner).toBe("macos");
+    expect(PARTS["app-core"].nightly).toEqual({ "app-core": ["test:hmux-phone-hub-native"] });
+    expect(scripts["test:hmux-phone-hub-native"]).toBe(
+      "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs phone_hub_native_tests::",
+    );
+    // A filter that names no test passes: the module and its no-app test are
+    // still there, ignored, and compiled on every platform.
+    const source = (file) =>
+      readFileSync(new URL(`../crates/dure-app/control-plane/src/workflow_tests/${file}`, import.meta.url), "utf8");
+    const module = source("runtime_transition_hmux_tests.rs").match(/((?:^#\[.*\]\n)*)^mod phone_hub_native_tests;$/m);
+    expect(module).not.toBeNull();
+    expect(module[1]).not.toContain("#[cfg");
+    const test = source("runtime_transition_hmux_tests/phone_hub_native_tests.rs").match(
+      /((?:^#\[.*\]\n)+)^async fn phone_hub_serves_a_phone_from_real_hmux_with_no_app\(/m,
+    );
+    expect(test).not.toBeNull();
+    expect(test[1]).toContain("#[ignore");
+    expect(test[1]).not.toContain("#[cfg");
+  });
+
   it("find out when the gate no longer runs a suite once", () => {
     const twice = { ...scripts, test: `${scripts.test} && corepack pnpm test:src` };
     expect(() => javascriptCommands(twice)).toThrow("runs `vitest run --project src` 2 times");
@@ -138,14 +185,74 @@ describe("a part's run", () => {
     };
     const status = quietly(() => runPart("app-core", { spawn, admit, walk, summarize: (summary) => summaries.push(summary) }));
     expect(status).toBe(1);
-    // In the plan's order: the part's own gates, and its share where the JavaScript gate comes.
-    const expected = plan.flatMap(({ scope, script }) =>
-      script === ALL_JAVASCRIPT_GATE_SCRIPT ? share : PARTS["app-core"].gates.includes(scope) ? [`corepack pnpm ${script}`] : [],
-    );
-    expect(started).toEqual(expected);
+    // In the plan's order: the part's own gates, and its share where the
+    // JavaScript gate comes; then what the part runs besides the release.
+    const { gates, nightly } = PARTS["app-core"];
+    const expected = [
+      ...plan.flatMap(({ scope, script }) =>
+        script === ALL_JAVASCRIPT_GATE_SCRIPT ? share : gates.includes(scope) ? [`corepack pnpm ${script}`] : [],
+      ),
+      ...Object.values(nightly).flat().map((name) => `-- corepack pnpm ${name}`),
+    ];
+    // Each night-only script starts through the bounded process group.
+    expect(started.map((line) => line.replace(/^.* run \S+ --timeout-seconds \d+ /, ""))).toEqual(expected);
     expect(summaries).toHaveLength(1);
     expect(summaries[0]).toContain(`### app-core: 2 of ${expected.length} commands failed`);
     expect(summaries[0].match(/\*\*failed\*\*/g)).toHaveLength(2);
+  });
+
+  it("runs a script the release does not after the part's release commands, in their environment, within a time limit", () => {
+    const started = [];
+    const summaries = [];
+    const spawn = (command, args, options) => {
+      started.push({ command, args, line: [command, ...args].join(" "), options });
+      return { status: args.at(-1) === "test:hmux-phone-hub-native" ? 101 : 0 };
+    };
+    const status = quietly(() => runPart("app-core", { spawn, admit, walk, summarize: (summary) => summaries.push(summary) }));
+    expect(status).toBe(1);
+    const lines = started.map(({ line }) => line);
+    const last = started.at(-1);
+    // In a process group of its own, stopped whole when its time runs out.
+    expect(last.command).toBe(process.execPath);
+    expect(last.args[0]).toMatch(/scripts\/qa\/lib\/bounded-owned-process-group\.mjs$/);
+    expect(last.args.slice(1, 2)).toEqual(["run"]);
+    expect(last.args.slice(3)).toEqual([
+      "--timeout-seconds",
+      String(NIGHT_ONLY_MINUTES * 60),
+      "--",
+      "corepack",
+      "pnpm",
+      "test:hmux-phone-hub-native",
+    ]);
+    const gate = started.find(({ line }) => line === `corepack pnpm ${scriptOf("app-core")}`);
+    // The walk's own options, with its isolated environment.
+    expect(last.options.env).toBe(gate.options.env);
+    expect(summaries[0]).toContain(`### app-core: 1 of ${lines.length} commands failed`);
+    expect(summaries[0]).toContain("| app-core, night only | `corepack pnpm test:hmux-phone-hub-native` | **failed** |");
+  });
+
+  it("counts a script that ran out of its time as failed", () => {
+    const summaries = [];
+    const spawn = (command, args) => ({ status: args.at(-1) === "test:hmux-phone-hub-native" ? 124 : 0 });
+    const status = quietly(() => runPart("app-core", { spawn, admit, walk, summarize: (summary) => summaries.push(summary) }));
+    expect(status).toBe(1);
+    expect(summaries[0]).toContain("| app-core, night only | `corepack pnpm test:hmux-phone-hub-native` | **failed** |");
+  });
+
+  it("runs the release's commands of a part whose other scripts are wrong, and names what is wrong", () => {
+    const parts = { ...PARTS, "app-core": { ...PARTS["app-core"], nightly: { "app-core": ["test:nothing-of-the-kind"] } } };
+    const started = [];
+    const summaries = [];
+    const spawn = (command, args) => {
+      started.push([command, ...args].join(" "));
+      return { status: 0 };
+    };
+    const status = quietly(() => runPart("app-core", { parts, spawn, admit, walk, summarize: (summary) => summaries.push(summary) }));
+    expect(status).toBe(1);
+    expect(started).toContain(`corepack pnpm ${scriptOf("app-core")}`);
+    expect(started).toContain(`corepack pnpm ${scriptOf("hmux-mobile-compat")}`);
+    expect(started).not.toContain("corepack pnpm test:nothing-of-the-kind");
+    expect(summaries[0]).toContain("| app-core, night only | `part app-core runs test:nothing-of-the-kind, which package.json has not` | **failed** |");
   });
 
   it("keeps what ran on record when a later step throws", () => {

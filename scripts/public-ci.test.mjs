@@ -73,6 +73,11 @@ const codeResults = {
   RELAY_RESULT: "RUN_RELAY_CHECKS",
 };
 const fixtures = [];
+// Test the hosted branch here; ci-queue-runners.test.mjs exhausts event routing.
+const hostedRunner = (job, os = "ubuntu-24.04") => job["runs-on"].startsWith("${{")
+  ? runInNewContext(job["runs-on"].slice(3, -2), { vars: {}, github: {}, matrix: { os } })
+  : job["runs-on"];
+
 // Evaluates a GitHub expression as JavaScript, with GitHub's null-safe property
 // access and hyphenated job ids.
 const evaluateExpression = (source, context) =>
@@ -1215,7 +1220,7 @@ describe("public CI workflow wiring", () => {
     const { os, exclude } = job.strategy.matrix;
     const excluded = (planned) =>
       exclude.map((entry) => evaluateExpression(entry.os, { needs: { plan: { outputs: { run_macos_turn: planned } } } }));
-    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     expect(os).toEqual(systems);
     expect(excluded("false")).toEqual(["macos-15"]);
     expect(excluded("true")).toEqual(["none"]);
@@ -1240,7 +1245,7 @@ describe("public CI workflow wiring", () => {
 
   it("checks the phone crate on Linux with its local gate's commands, and compiles it for iOS on macOS", () => {
     const job = workflow.jobs["mobile-rust"];
-    const on = (system) => job.steps.filter((step) => step.if === undefined || step.if === `runner.os == '${system}'`);
+    const on = (system) => job.steps.filter((step) => step.if === undefined || evaluateExpression(step.if, { runner: { os: system, environment: "github-hosted" } }));
     const commands = (system) => on(system).map((step) => step.run).filter(Boolean);
     // The local gate wraps the same commands in the build storage admission a
     // shared computer needs, which a hosted runner doesn't.
@@ -1267,7 +1272,7 @@ describe("public CI workflow wiring", () => {
     // rustup installs the iOS standard library with the pinned toolchain.
     const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
     expect(toolchain.targets).toContain("aarch64-apple-ios");
-    for (const step of job.steps.filter((step) => step.if)) expect(["runner.os == 'Linux'", "runner.os == 'macOS'"]).toContain(step.if);
+    for (const step of job.steps.filter((step) => step.if)) expect(["runner.os == 'Linux'", "runner.os == 'macOS'", "runner.os == 'Linux' && runner.environment == 'github-hosted'"]).toContain(step.if);
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     // The pairing tests build the Hmux CLI into the crate's own target, which is
     // the one folder the cache keeps.
@@ -1283,7 +1288,7 @@ describe("public CI workflow wiring", () => {
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_windows_checks == 'true' }}");
     expect(job.strategy.matrix.os).toEqual(["windows-2025"]);
-    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     // PowerShell, a Windows job's default: the vendored OpenSSL's build needs
     // Strawberry Perl, and Git Bash puts its own perl first. Only the download
     // of Node, which builds nothing, runs in Git Bash.
@@ -1320,7 +1325,7 @@ describe("public CI workflow wiring", () => {
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_sampler_checks == 'true' }}");
     expect(job.strategy.matrix.os).toEqual(["ubuntu-24.04"]);
-    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     expect(job.steps.map((step) => step.run).filter(Boolean)).toEqual([
       "rustup show active-toolchain",
       "bash scripts/fetch-pinned-node.sh",
@@ -1377,13 +1382,14 @@ describe("public CI workflow wiring", () => {
     const standInChecks = STAND_INS.map((path) => `[ -e ${path} ] || echo "missing ${path}" >>"${log}"`).join("\n");
     writeFileSync(
       join(bin, "cargo"),
-      `#!/bin/sh\necho "cargo $*" >>"${log}"\n${standInChecks}\n${failOn ? `case "$*" in *"${failOn}"*) exit 3 ;; esac\n` : ""}`,
+      `#!/bin/sh\necho "cargo $*" >>"${log}"\n[ -z "\${HMUX_GHOSTTY_VT_PROOF_PREFIX+set}" ] || echo "proof given to cargo $*" >>"${log}"\n${standInChecks}\n${failOn ? `case "$*" in *"${failOn}"*) exit 3 ;; esac\n` : ""}`,
       { mode: 0o755 },
     );
     const run = spawnSync("sh", [resolve(repositoryRoot, "scripts/ci-rust-linux-lints.sh")], {
       cwd,
       encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}${posix.delimiter}${process.env.PATH}` },
+      // A proof for one target, as the macOS job exports, is never given to a lint.
+      env: { ...process.env, HMUX_GHOSTTY_VT_PROOF_PREFIX: join(cwd, "proof"), PATH: `${bin}${posix.delimiter}${process.env.PATH}` },
     });
     const commands = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
     return { cwd, run, commands };
@@ -1391,7 +1397,7 @@ describe("public CI workflow wiring", () => {
 
   it("lints on Linux what the Hmux and desktop checks build, without a step that needs a Mac", () => {
     const job = workflow.jobs["linux-lints"];
-    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(hostedRunner(job)).toBe("ubuntu-24.04");
     expect([job.needs].flat()).toEqual(["plan"]);
     const commands = job.steps.map((step) => step.run ?? "").join("\n");
     expect(commands).not.toMatch(/ghostty|pnpm/);
@@ -1401,16 +1407,20 @@ describe("public CI workflow wiring", () => {
     ]);
     expect(packageScripts["verify:push:rust-linux"]).toBe(LINUX_LINTS);
     expect(LINUX_LINTED_JOBS).toEqual(["runHmuxChecks", "runDesktopChecks"]);
-    // The commands of the Hmux and desktop gates, except the one that builds the
-    // Ghostty core.
-    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"].flatMap((name) => packageScripts[name].split(" && "));
-    const ghostty = gate.filter((command) => command.includes("--features terminal-state-stream"));
-    expect(ghostty).toHaveLength(1);
+    // The commands of the Hmux and desktop gates. On a Mac the test runner only
+    // adds its Ghostty proof to one, and another drops the proof again.
+    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"]
+      .flatMap((name) => packageScripts[name].split(" && "))
+      .map((command) => command.replace(/^(?:node scripts\/run-hmux-tests\.mjs --|env -u HMUX_GHOSTTY_VT_PROOF_PREFIX) /, ""));
+    // The core that ships is linted for Linux and for Windows, the Windows one
+    // without the Mac's proof that the macOS job exports.
+    expect(gate.filter((command) => command.includes("--features terminal-state-stream"))).toHaveLength(2);
+    expect(packageScripts["hmux:windows"]).toMatch(/^env -u HMUX_GHOSTTY_VT_PROOF_PREFIX cargo clippy .*--target x86_64-pc-windows-msvc /);
     expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));
     const { run, commands: ran } = runLinuxLints();
     expect(run.status, run.stderr).toBe(0);
-    expect(ran).toEqual([...gate.filter((command) => !ghostty.includes(command)), desktop]);
+    expect(ran).toEqual([...gate, desktop]);
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(cache.with.workspaces.trim().split("\n")).toEqual(["hmux", "src-tauri"]);
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
@@ -1521,7 +1531,7 @@ describe("public CI workflow wiring", () => {
     const job = workflow.jobs["macos-in-queue"];
     expect(job.name).toBe("macOS checks run in the merge queue");
     expect(job.if).toBe("${{ needs.plan.outputs.macos_in_queue == 'true' }}");
-    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(hostedRunner(job)).toBe("ubuntu-24.04");
     expect(job.steps[0].with).toMatchObject({ "persist-credentials": false, "sparse-checkout": "scripts" });
     const say = job.steps.at(-1);
     // A branch of another repository is a fork's.
@@ -1555,7 +1565,7 @@ describe("public CI workflow wiring", () => {
     expect(job.steps[proof].run).toContain("--target aarch64-apple-darwin");
     expect(job.steps[proof].run).toContain("HMUX_GHOSTTY_VT_PROOF_PREFIX=");
     expect(proof).toBeLessThan(job.steps.length - 1);
-    expect(workflow.jobs.app["runs-on"]).toBe("ubuntu-24.04");
+    expect(hostedRunner(workflow.jobs.app)).toBe("ubuntu-24.04");
   });
 
   it.each(["hmux", "desktop"])("restores the pinned Ghostty build inputs for %s from the Actions cache before preparing the proof", (name) => {
