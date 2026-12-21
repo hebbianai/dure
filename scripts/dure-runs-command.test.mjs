@@ -1822,7 +1822,8 @@ describe("Run account switching", () => {
           const text = formatRunsCommand(report);
           expect(text).toContain(reason.replaceAll("{name}", f.entry.name));
           expect(text).not.toContain(`${f.entry.agentId},`);
-          expect(text).toContain(`ID: ${f.entry.agentId}`);
+          // Text names the Agent by one short ID (#2924); --json keeps the whole one.
+          expect(text.split("\n")).toContain(`ID: ${f.entry.agentId.slice("agent-".length, "agent-".length + 8)}`);
         }
       });
 
@@ -2035,6 +2036,108 @@ describe("Run account switching", () => {
     const text = formatRunsCommand(report);
     expect(text).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
     expect(text).not.toContain("The switch may have happened");
+  });
+
+  /** A terminal switch kept because another session holds its conversation,
+   * on a backend and Hmux here that say who runs it: the switching Agent's own
+   * session and the other `sessions`, each with the Agents bound to it. `error`
+   * fails the lookup, and Hmux here does not answer it unless `hmux`. Hmux
+   * answers for the conversation the runtime shows, which a refused try moves
+   * to `continuedTo` when given (#2880). */
+  function keptForWriter(sessions, { error, hmux = true, continuedTo, transport = "local" } = {}) {
+    const f = accountFixture("claude", transport);
+    const all = { "session-self": [f.entry.agentId], ...sessions };
+    f.backend.profile.expected = { capabilities: [CONVERSATION_RESOLVE_CAPABILITY, NATIVE_SESSION_RESOLVE_CAPABILITY] };
+    const request = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === CONVERSATION_RESOLVE_CAPABILITY) {
+        if (error) throw error;
+        return { result: { schemaVersion: 1, complete: true,
+          agents: [...new Set(Object.values(all).flat())].map((agentId) => ({ agentId, session: null, ended: false })) } };
+      }
+      if (r.operation === NATIVE_SESSION_RESOLVE_CAPABILITY) {
+        return { result: { schemaVersion: 1, sessionId: r.body.sessionId, workspaceId: null, complete: true,
+          agents: (all[r.body.sessionId] ?? []).map((agentId) => ({ agentId, workspaceId: "workspace-1", bindingGeneration: 1 })) } };
+      }
+      return request(backend, r);
+    });
+    const transitions = keptThenAdmitted(f, ["hmux_managed_conversation_writer_conflict"]);
+    const shown = () => transitions.length > 0 && continuedTo ? continuedTo : "conversation-1";
+    const inspected = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => r.operation === "agent_runtime.projection.inspect"
+      ? { result: { ...f.runtime, receipt: { ...f.runtime.receipt, providerConversationRef: shown() } } }
+      : inspected(backend, r));
+    const run = async (argv) => hmux ? { kind: "success", stdout: JSON.stringify({
+      schema: "hmux-conversation-sessions-v1", schemaVersion: 1, complete: true, sessions: Object.keys(all).map((sessionId) =>
+        ({ sessionId, workspaceId: "workspace-1", health: "healthy", conversation: argv[4] === shown() ? "this" : "another" })) }) }
+      : { kind: "timeout" };
+    return { ...f, transitions, command: "hmux", run, opts: { ...f.opts, confirmRestart: true } };
+  }
+
+  it("names the one other Agent that runs the conversation when another session's claim kept the session (#2880)", async () => {
+    const f = keptForWriter({ "session-lead": ["lead"] });
+    const report = await collectRunsCommand(f);
+    expect(f.transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", execution: "refused", runningAgentId: "lead",
+      error: { remoteCode: "agent_runtime_source_retained", reasonCode: "hmux_managed_conversation_writer_conflict" } } });
+    expect(report.accountSwitch.error.message).toMatch(/^Another session claimed this conversation, .* make the change again as a new request: repeating this one only repeats this answer\. Agent lead runs this conversation now\. Open that Agent, below, to continue the conversation there\.$/);
+    const text = formatRunsCommand(report);
+    // It runs, so it is opened, on the backend the switch names.
+    expect(text).toContain("Open: dure runs open lead --space <space-id>");
+    expect(text).toContain(`Try again: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+  });
+
+  it.each([
+    ["only its own session runs it", {}],
+    ["two other sessions run it", { "session-lead": ["lead"], "session-worker": ["worker"] }],
+    ["one other session with two Agents runs it", { "session-shared": ["lead", "worker"] }],
+    ["another session with no Agent runs it", { "session-unbound": [] }],
+    ["the lookup fails", { "session-lead": ["lead"] }, { error: new BackendTransportError("backend_transport_unavailable") }],
+    ["Hmux here does not answer", { "session-lead": ["lead"] }, { hmux: false }],
+  ])("names nobody when %s after another session's claim kept the session (#2880)", async (_label, sessions, options) => {
+    const f = keptForWriter(sessions, options);
+    const report = await collectRunsCommand(f);
+    expect(report.accountSwitch).toMatchObject({ state: "refused", error: { reasonCode: "hmux_managed_conversation_writer_conflict" } });
+    expect(report.accountSwitch).not.toHaveProperty("runningAgentId");
+    expect(report.accountSwitch.error.message).toMatch(/repeating this one only repeats this answer\.$/);
+    expect(formatRunsCommand(report)).not.toContain("dure runs open");
+  });
+
+  it("looks for the conversation the session follows after the refusal, which the switch resumed (#2880)", async () => {
+    const f = keptForWriter({ "session-lead": ["lead"] }, { continuedTo: "conversation-2" });
+    const report = await collectRunsCommand(f);
+    expect(report.accountSwitch).toMatchObject({ runningAgentId: "lead" });
+    expect(f.requestBackend.mock.calls.find(([, r]) => r.operation === CONVERSATION_RESOLVE_CAPABILITY)[1].body)
+      .toMatchObject({ providerConversationRef: "conversation-2" });
+  });
+
+  it("names nobody when another change replaced the runtime after the refusal (#2880)", async () => {
+    const f = keptForWriter({ "session-lead": ["lead"] });
+    const inspected = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      const answer = await inspected(backend, r);
+      return r.operation === "agent_runtime.projection.inspect" && f.transitions.length > 0
+        ? { result: { ...answer.result, receipt: { ...answer.result.receipt, selectionRevision: 2 } } } : answer;
+    });
+    const report = await collectRunsCommand(f);
+    expect(report.accountSwitch).not.toHaveProperty("runningAgentId");
+    expect(operations(f)).not.toContain(CONVERSATION_RESOLVE_CAPABILITY);
+  });
+
+  it("looks for no holder on an SSH backend, whose sessions Hmux here can't see (#2880)", async () => {
+    const f = keptForWriter({ "session-lead": ["lead"] }, { transport: "ssh" });
+    const report = await collectRunsCommand(f);
+    expect(report.accountSwitch).toMatchObject({ state: "refused", error: { reasonCode: "hmux_managed_conversation_writer_conflict" } });
+    expect(report.accountSwitch).not.toHaveProperty("runningAgentId");
+    expect(operations(f)).not.toContain(CONVERSATION_RESOLVE_CAPABILITY);
+  });
+
+  it("looks for no holder when a session was kept for another reason (#2880)", async () => {
+    const f = keptForWriter({ "session-lead": ["lead"] });
+    keptThenAdmitted(f, ["managed_provider_launch_failed"]);
+    const report = await collectRunsCommand(f);
+    expect(report.accountSwitch).not.toHaveProperty("runningAgentId");
+    expect(operations(f)).not.toContain(CONVERSATION_RESOLVE_CAPABILITY);
   });
 
   it.each([
@@ -2883,7 +2986,9 @@ describe("Agents the app lists, selected by name", () => {
     expect(text.split("\n")[0]).toBe("claude-1: account Work (preview)");
     expect(text).toContain("Apply: dure runs switch-account claude-1 --account Work --confirm-restart\n");
     expect(text).not.toContain("acc-1");
-    expect(rawIds(text)).toEqual([`ID: ${f.entry.agentId}`]);
+    // Text names the Agent by name and one short ID (#2924); --json keeps the whole one.
+    expect(rawIds(text)).toEqual([]);
+    expect(text.split("\n")).toContain(`ID: ${f.entry.agentId.slice("agent-".length, "agent-".length + 8)}`);
 
     const applied = await f.collect(["switch-account", "claude-1", "--account", "Work", "--confirm-restart"]);
     expect(applied).toMatchObject({ accountSwitch: { state: "completed" } });
@@ -2902,7 +3007,9 @@ describe("Agents the app lists, selected by name", () => {
     const text = formatRunsCommand(shown);
     expect(text.split("\n")[0]).toBe("app/claude-1: stable runtime selection");
     expect(text).toContain("Recover: dure runs resume app/claude-1\n");
-    expect(rawIds(text)).toEqual([`ID: ${f.entry.agentId}`]);
+    // Text names the Agent by name and one short ID (#2924); --json keeps the whole one.
+    expect(rawIds(text)).toEqual([]);
+    expect(text.split("\n")).toContain(`ID: ${f.entry.agentId.slice("agent-".length, "agent-".length + 8)}`);
   });
 
   it("quotes a display name that is not one plain word", async () => {
@@ -3742,7 +3849,10 @@ describe("Resume from a provider conversation ID", () => {
       planToken: f.planned.plan.planToken, expectedLastSequence: f.planned.lastSequence, prompt: null });
     const text = formatRunsCommand(report);
     expect(text).toContain(`Agent: ${f.planned.plan.request.agentName} in project`);
-    expect(text).toContain(`Open: dure runs open ${f.planned.plan.agentId} --space <space-id>`);
+    // Short IDs (#2924); --json keeps the whole ones.
+    expect(f.planned.plan.agentId).toBe("agent-0123456789abcdef0123456789abcdef");
+    expect(text).toContain("Session: 01234567\nOpen: dure runs open 01234567 --space <space-id>");
+    expect(text).not.toMatch(/0123456789abcdef/u);
     expect(runsCommandExitCode(report)).toBe(0);
   });
 
@@ -3803,7 +3913,10 @@ describe("Resume from a provider conversation ID", () => {
       registration: { state: "failed", error: { code: "run_background_registration_failed" } } } });
     const text = formatRunsCommand(report);
     expect(text).toContain("Registration: failed (run_background_registration_failed)");
-    expect(text).toContain(`Open: dure runs open ${f.planned.plan.agentId} --space <space-id>`);
+    // Short IDs (#2924); --json keeps the whole ones.
+    expect(f.planned.plan.agentId).toBe("agent-0123456789abcdef0123456789abcdef");
+    expect(text).toContain("Session: 01234567\nOpen: dure runs open 01234567 --space <space-id>");
+    expect(text).not.toMatch(/0123456789abcdef/u);
     expect(runsCommandExitCode(report)).toBe(0);
   });
 

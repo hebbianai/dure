@@ -902,3 +902,28 @@ describe("dure send to an Agent its backend found", () => {
     expect(c.sendExactSession).not.toHaveBeenCalled();
   });
 });
+
+describe("dure send to the beginning of an Agent ID only its backend names (#2924)", () => {
+  const part = (head) => head.padEnd(32, "0");
+  const builder = (head, name = "builder") => runOf({ agentId: `agent-${part(head)}`,
+    operationId: `spawn-${part(head)}`, name, workspaceId: "workspace-term" });
+
+  it("writes to the one Agent it fits", async () => {
+    const f = sendBackend({ agents: { [`agent-${part("970661a0")}`]: terminal("term") },
+      runs: [builder("970661a0"), builder("12345678", "other")] });
+    const { agent, sendExactSession } = await unlisted("970661", [], f);
+    expect(agent.id).toBe(`agent-${part("970661a0")}`);
+    expect(sendExactSession.mock.calls).toEqual([termWrite]);
+  });
+
+  it("sends nothing to a beginning several Agents fit, and names each with the send that reaches only it", async () => {
+    const { refusal, sendExactSession } = await unlisted("970661", [],
+      sendBackend({ runs: [builder("970661a0"), builder("970661ff")] }));
+    // --json carries the message too, which keeps whole IDs.
+    expect(refusal).toBe(["2 Runs match 970661. Retry with one of them:",
+      "  builder\tqa\tsucceeded", `    dure send agent-${part("970661a0")}`,
+      "  builder\tqa\tsucceeded", `    dure send agent-${part("970661ff")}`,
+      "Nothing was sent."].join("\n"));
+    expect(sendExactSession).not.toHaveBeenCalled();
+  });
+});
