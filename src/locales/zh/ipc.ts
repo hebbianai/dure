@@ -24,7 +24,7 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "无法确认消息是否已送达。再次发送前请查看对话。",
 	"ipc.dureBackend.generationChanged": "Dure 后端世代已变化。请使用同一请求重试。",
 	"ipc.dureBackend.operationNotListed": "此版本的 Dure 无法执行此操作。请更新 Dure 后重试。",
-	"ipc.dureBackend.stoppedOnTheWay": "无法通过跳板机连接到后端。可在“设置”→“后端”中查看原因。",
+	"ipc.dureBackend.stoppedOnTheWay": "无法通过跳板机连接到后端。可在“设置”→“服务器”中查看原因。",
 	"ipc.dureCoordinator.bindingMismatch": "协调者绑定响应与当前窗格不一致。",
 	"ipc.dureDelegation.invalidResponse": "Dure 后端返回了无效的委派响应。",
 	"ipc.dureDelegation.receiptMismatch": "Dure 后端返回了与请求不一致的委派回执。",

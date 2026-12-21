@@ -86,6 +86,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "process-interrupt.mjs",
   "contracts/conversation-sharing-refusal.mjs",
   "contracts/account-preparation-check.mjs",
+  "short-id.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.
