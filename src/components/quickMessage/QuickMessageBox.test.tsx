@@ -266,6 +266,24 @@ describe("the quick message box (#3098)", () => {
 		expect(screen.getAllByText("notes.txt")).toHaveLength(1);
 	});
 
+	it("gives its field the keys again once its file picker closes, with files or with none", async () => {
+		await show();
+		const attach = screen.getByRole("button", { name: t("team.composer.attach") });
+		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+		const closes = [
+			() => fireEvent(picker, new Event("cancel")),
+			() => fireEvent.change(picker, { target: { files: [] } }),
+		];
+		for (const close of closes) {
+			// The press that opens the picker leaves the keys on the paperclip.
+			act(() => attach.focus());
+			fireEvent.click(attach);
+			expect(document.activeElement).toBe(attach);
+			close();
+			expect(document.activeElement).toBe(field());
+		}
+	});
+
 	it("leaves the Enter and Esc that end an input method's composition to it", async () => {
 		await show();
 		fireEvent.keyDown(field(), { key: "Tab" });

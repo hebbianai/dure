@@ -44,7 +44,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { LINUX_UPDATER_PACKAGES } from "./lib/beta-release-metadata.mjs";
+import { LINUX_UPDATER_PACKAGES } from "./lib/release-feed.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
 import {
   LINUX_BACKEND_PAYLOAD_ROOT,

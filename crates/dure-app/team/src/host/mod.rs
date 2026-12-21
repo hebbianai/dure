@@ -14,6 +14,7 @@ mod audit;
 mod channel_members;
 mod command;
 mod decide;
+mod decisions;
 mod deliver;
 mod directory;
 mod entries;

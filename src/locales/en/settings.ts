@@ -330,6 +330,8 @@ export const settingsEnglishTranslations = {
 	"settings.general.appUpdates.current": "Dure is up to date.",
 	"settings.general.appUpdates.worktreeRebuild": "Rebuild this worktree app to update it.",
 	"settings.general.appUpdates.failed": "Could not check for updates. Try again.",
+	"settings.general.appUpdates.betaTitle": "Get Beta versions",
+	"settings.general.appUpdates.betaDesc": "New versions as soon as they're built. Off: only versions proven on Beta; Dure keeps this version until Stable has a newer one.",
 	"settings.mobile.subtitle": "Two steps: install the app on your phone, then pair it with this computer.",
 	"settings.mobile.step.counter": "{index}/{total}",
 	"settings.mobile.install.heading": "Get the app and pair it.",

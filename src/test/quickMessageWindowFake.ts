@@ -15,6 +15,8 @@ export const quickWindow = {
 	shown: undefined as (() => void) | undefined,
 	hide: vi.fn(async () => {}),
 	resize: vi.fn(async (_height: number) => {}),
+	/** The box asked for the focus for its own window. */
+	takeFocus: vi.fn(async () => {}),
 	/** Whether the box's window has the focus, and who hears it change. */
 	focused: false,
 	focusHeard: new Set<(focused: boolean) => void>(),
@@ -26,6 +28,7 @@ export const quickWindow = {
 		quickWindow.focusHeard.clear();
 		quickWindow.hide.mockClear();
 		quickWindow.resize.mockClear();
+		quickWindow.takeFocus.mockClear();
 	},
 };
 
@@ -47,6 +50,7 @@ export const fakeQuickMessageIpc = {
 	},
 	quickMessageHide: () => quickWindow.hide(),
 	quickMessageResize: (height: number) => quickWindow.resize(height),
+	quickMessageTakeFocus: () => quickWindow.takeFocus(),
 };
 
 export const fakeWindowFocus = {

@@ -265,6 +265,7 @@ function normalizeCanonicalPersistedState(
   if (agentUpdateNotNow) uiPrefs.agentUpdateNotNow = agentUpdateNotNow;
   else delete uiPrefs.agentUpdateNotNow;
   if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
+  if (typeof uiPrefs.appUpdateBeta !== "boolean") delete uiPrefs.appUpdateBeta;
   const agentUpdateAsks = normalizeAgentUpdateAsks(uiPrefs.agentUpdateAsks);
   if (agentUpdateAsks) uiPrefs.agentUpdateAsks = agentUpdateAsks;
   else delete uiPrefs.agentUpdateAsks;

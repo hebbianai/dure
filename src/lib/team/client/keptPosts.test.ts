@@ -184,6 +184,20 @@ describe("a post that got no answer", () => {
 		stop();
 	});
 
+	it("is left to the person when the server has a message this app can't show, since it may be this one", async () => {
+		const there = server();
+		const unshown = { answer: { answer: "messages", with: { messages: [], more: false, missing: 8 } } };
+		there.calls.query.mockResolvedValue(unshown as never);
+		const posts = keeper([kept({ atMs: 5 })]);
+		const asked = client(there.calls, posts);
+		const stop = asked.watch(ORG, () => {});
+		await there.answers();
+		expect(posts.list()).toEqual([kept({ atMs: 5 })]);
+		expect((await asked.unsent(ORG)) as object[]).toEqual([expect.not.objectContaining({ notSent: expect.anything() })]);
+		expect(there.calls.command).not.toHaveBeenCalled();
+		stop();
+	});
+
 	it("is not taken for there by someone else's message under its id", async () => {
 		const there = server();
 		there.state.posted = [{ seq: 8, clientId: "c-1", body: "mine", author: "prn-agent" }];

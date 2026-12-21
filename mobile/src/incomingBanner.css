@@ -13,11 +13,17 @@
   top: 8px;
   left: 12px;
   right: 12px;
-  border: 1px solid color-mix(in srgb, var(--status-blocked) 45%, transparent);
+  border: 1px solid var(--border);
   border-radius: 16px;
   background: var(--glass-shell);
   box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
   touch-action: none;
+}
+
+/* Amber, as on the rows and the back's count: the message waits for the
+   person. A plain one keeps the quiet border of the other cards. */
+.incoming__card--waits {
+  border-color: color-mix(in srgb, var(--status-blocked) 45%, transparent);
 }
 
 .incoming__card--entering {

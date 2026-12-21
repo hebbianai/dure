@@ -122,6 +122,18 @@ export function QuickMessageBox({
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, []);
+	// Its file picker closed, with files or with none, the field takes the
+	// keys again: the press that opened it left them on the paperclip.
+	useEffect(() => {
+		const picker = fileInput.current;
+		const back = () => field.current?.focus();
+		picker?.addEventListener("change", back);
+		picker?.addEventListener("cancel", back);
+		return () => {
+			picker?.removeEventListener("change", back);
+			picker?.removeEventListener("cancel", back);
+		};
+	}, []);
 
 	const to = mirror.to;
 	const quote = draft?.quote;

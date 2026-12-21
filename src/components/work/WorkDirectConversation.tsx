@@ -30,6 +30,7 @@ import {
 import { TeamAgentNow } from "@/components/team/TeamAgentNow";
 import { TeamAttachmentPreviewProvider } from "@/components/team/TeamAttachments";
 import { TeamComposer } from "@/components/team/TeamComposer";
+import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamDecisions";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
@@ -45,6 +46,7 @@ import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
 	useAgentProjectName,
@@ -53,6 +55,7 @@ import {
 	type WorkRow,
 } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
+import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { channelsSnapshot } from "@/lib/team/client/channelsSource";
 import type { TeamClient } from "@/lib/team/client/teamClient";
@@ -60,6 +63,7 @@ import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
 import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { askedProject, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
@@ -106,6 +110,7 @@ function NotWrittenYet({
 	dayStart: number;
 }) {
 	const { runtime } = useNativeAgentResponseState(agent);
+	const fileContext = useWorkAgentFileContext(agent);
 	// Judged from what is known at mount, so a moment without the runtime's
 	// state doesn't swap one box for the other.
 	if (workRowBox({ written: false, app: agent }, runtime) === "agentWork") {
@@ -117,7 +122,7 @@ function NotWrittenYet({
 	}
 	return (
 		<ConversationArea row={row} name={name}>
-			<WorkWriteFirst profile={profile} agentId={agent.id} name={name} />
+			<WorkWriteFirst profile={profile} agentId={agent.id} name={name} fileContext={fileContext} />
 		</ConversationArea>
 	);
 }
@@ -154,6 +159,7 @@ function ConversationArea({
 			? conversationKey(organization, row.direct.conversation)
 			: undefined;
 	const agent = row.agent?.app;
+	const fileContext = useWorkAgentFileContext(agent, row.direct);
 	const showWork = agent ? () => openSideTab(row.key, "work") : undefined;
 	const previewInSide = useMemo(
 		() =>
@@ -168,6 +174,7 @@ function ConversationArea({
 				<WorkConversationHead
 					row={row}
 					name={name}
+					decided={askedProject(activeConversation && source?.snapshot.messages.get(activeConversation))}
 					headRef={headRef}
 					onOpenAbout={agent ? () => openSideTab(row.key, "about") : undefined}
 					onOpenTeam={agent ? () => openSideTab(row.key, "team") : undefined}
@@ -185,6 +192,7 @@ function ConversationArea({
 									// The right side is read-only, so approvals and questions stay answerable here.
 									asking={agent}
 									reviewAction={review.action}
+									fileContext={fileContext}
 								/>
 							) : (
 								<WorkConversationWait profile={row.direct.source.profile} onAgain={readAgain} />
@@ -226,6 +234,7 @@ function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number })
 function WorkConversationHead({
 	row,
 	name,
+	decided,
 	headRef,
 	onOpenAbout,
 	onOpenTeam,
@@ -233,6 +242,9 @@ function WorkConversationHead({
 }: {
 	row: WorkRow;
 	name: string;
+	/** The project its newest question was asked for: how many decisions
+	 * stand for it follows the project's name, and opens them. */
+	decided?: string;
 	headRef: RefObject<HTMLElement | null>;
 	onOpenAbout?: () => void;
 	onOpenTeam?: () => void;
@@ -249,6 +261,7 @@ function WorkConversationHead({
 		>
 			<WorkConversationTitle row={row} name={name} onOpenAbout={onOpenAbout} />
 			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
+			{decided && <TeamDecidedCount project={decided} />}
 			{(working > 0 || agent || onShowWork) && (
 				<div className="ml-auto flex shrink-0 items-center gap-2">
 					{working > 0 && onOpenTeam && (
@@ -322,6 +335,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 			parties={parties}
 			files={there.files}
 			answers={there.answers === true}
+			decisions={there.decisions}
 		>
 			{children}
 		</ClientSource>
@@ -339,6 +353,7 @@ function ClientSource({
 	parties,
 	files,
 	answers,
+	decisions,
 	children,
 }: {
 	client: TeamClient;
@@ -350,6 +365,8 @@ function ClientSource({
 	files?: WorkspaceFiles;
 	/** That backend keeps which message a message answers. */
 	answers: boolean;
+	/** What the person decided there; absent while that backend keeps none. */
+	decisions?: ProjectDecisions;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -379,7 +396,11 @@ function ClientSource({
 	const named = useMemo(() => withParties(read, parties), [read, parties]);
 	const snapshot = useMemo(() => withAnswers(withAppAgents(named, agents), answers), [named, agents, answers]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
-	return <TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>;
+	return (
+		<TeamChannelsProvider source={source}>
+			<TeamDecisionsProvider decisions={decisions}>{children}</TeamDecisionsProvider>
+		</TeamChannelsProvider>
+	);
 }
 
 /** The conversation once its workspace listed it. */
@@ -402,12 +423,14 @@ function DirectTimeline({
 	name,
 	asking,
 	reviewAction,
+	fileContext,
 }: {
 	profile: string;
 	listed: TeamListedConversation;
 	name: string;
 	asking?: Agent;
 	reviewAction?: ReactNode;
+	fileContext?: NativeSearchFileContext;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const readAgain = useContext(ReadAgain);
@@ -484,6 +507,7 @@ function DirectTimeline({
 						placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
 						focusRequested={focusRequested}
 						onFocusRequestHandled={focusHandled}
+						fileContext={fileContext}
 					/>
 				</>
 			)}

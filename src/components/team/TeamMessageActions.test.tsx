@@ -403,3 +403,23 @@ describe("a message that replies to one", () => {
 		useChannelsView.setState({ messageJump: null });
 	});
 });
+
+describe("reacting to a message", () => {
+	it("sizes the quick-reaction bar to its emojis instead of the icon button's trigger width", async () => {
+		const react = vi.fn(async () => ({ taken: true as const }));
+		show(message(), { react });
+		const trigger = screen.getByRole("button", { name: t("team.message.react") });
+		fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+		const menu = await screen.findByRole("menu");
+		expect(menu.className).toContain("w-auto");
+		expect(menu.className).not.toContain("w-(--radix-dropdown-menu-trigger-width)");
+		const items = screen.getAllByRole("menuitem");
+		expect(items).toHaveLength(6);
+		for (const item of items) {
+			expect(item.className).toContain("shrink-0");
+			expect(item.className).toContain("size-7");
+		}
+		fireEvent.click(items[0]);
+		await waitFor(() => expect(react).toHaveBeenCalledWith(C, 1, "👍", true));
+	});
+});

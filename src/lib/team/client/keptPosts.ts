@@ -153,9 +153,11 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 	};
 
 	/** Whether the host has `post`: `away` when it can't be asked, `later`
-	 * while it may yet say, `untold` when it will not. */
+	 * while it may yet say, `untold` when it will not, or when it has a
+	 * message this app can't show, which may be this one. */
 	const lookUp = async (post: KeptPost): Promise<"there" | "missing" | "away" | "later" | "untold"> => {
 		let after = post.after;
+		let unshown = false;
 		for (let page = 0; page < MOST_PAGES; page += 1) {
 			const answer = await host.query({
 				read: "timeline",
@@ -172,7 +174,8 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			}
 			if (answer.answer !== "messages") return "untold";
 			if (answer.messages.some((each) => each.author === person && each.clientId === post.clientId)) return "there";
-			if (!answer.more) return "missing";
+			unshown ||= answer.missing !== undefined;
+			if (!answer.more) return unshown ? "untold" : "missing";
 			const last = answer.messages.reduce((seq, each) => Math.max(seq, each.seq), after);
 			if (last === after) break;
 			after = last;

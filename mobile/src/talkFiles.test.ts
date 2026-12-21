@@ -136,6 +136,7 @@ describe("a message's files", () => {
 			[new Error("no route"), "talk.unreachable"],
 			[{ failed: "unavailable" }, "talk.unreachable"],
 			[{ failed: "invalid_request" }, "talk.file.update"],
+			[{ failed: "remote_unsupported" }, "talk.file.server"],
 			[{ result: { refused: { refused: "not_found" } } }, "talk.file.gone"],
 			[{ result: { refused: { refused: "denied" } } }, "talk.file.notOpened"],
 			// Not the bytes its message says.

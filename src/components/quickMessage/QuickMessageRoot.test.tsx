@@ -188,6 +188,9 @@ describe("the quick message box's window (#3098)", () => {
 			expect(room?.className).not.toMatch(/\bp[xtb]-\d/);
 			// The window is the pane's surface to its edge.
 			expect(room?.parentElement?.className).toMatch(/\bbg-glass-pane\b/);
+			// With no shadow, for the card and the list, that the window's edge
+			// would cut and that would show between them.
+			expect(room?.parentElement?.className).toContain("[--glass-shadow-menu:0_0_#0000]");
 		} finally {
 			window.history.replaceState(null, "", "/");
 		}

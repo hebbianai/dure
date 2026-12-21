@@ -16,8 +16,8 @@ import {
 	ViewportIntentSchema,
 } from "@/contracts/terminalStateProtocol";
 import {
-	detectDesktopPlatform,
 	type DesktopPlatform,
+	detectDesktopPlatform,
 } from "@/lib/workspace/desktop/desktopPlatform";
 import { TERMINAL_STATE_WHEEL_PROTOCOL_MINOR } from "../protocol/terminalStateLimits";
 import { encodeTerminalStateRecord } from "../protocol/terminalStateProtocol";

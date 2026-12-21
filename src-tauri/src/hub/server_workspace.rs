@@ -15,7 +15,8 @@
 //!   does not know.
 //! - **In:** an answer is read as the core's types ([`heard`]) and made fit
 //!   to show ([`Foreign`]). Of a status and a refusal only names are left,
-//!   for which a window has this app's words.
+//!   for which a window has this app's words. A message this build cannot
+//!   read costs a window that message alone ([`page_said`]).
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -24,12 +25,12 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use dure_phone_hub::host::LOCAL_PROFILE;
-use dure_team::conversation::{ConversationKind, Range};
+use dure_team::conversation::{ConversationKind, Message, Range};
 use dure_team::file::{check_file, Attachment, Received, MAX_PART_BYTES};
 use dure_team::foreign::{is_file, Foreign};
 use dure_team::frame::Cursor;
 use dure_team::home::HomeRefusal;
-use dure_team::host::{Answer, Command, Query, Refusal, Reply, MAX_PAGE_ITEMS};
+use dure_team::host::{Answer, Command, Event, Query, Refusal, Reply, MAX_PAGE_ITEMS};
 use dure_team::id::{AgentRef, AttachmentId, ClientId, OrgId, PrincipalId, ResourceId};
 
 use super::backend_hub::{ask, PhoneHubRequests, ProfileBackend};
@@ -48,9 +49,35 @@ pub struct Backend {
 }
 
 impl Backend {
+    /// The server's that `profile` reaches, where the person is `person` once
+    /// its status said so.
+    pub(super) fn server(profile: &str, person: Option<PrincipalId>) -> Self {
+        Self {
+            profile: profile.to_owned(),
+            person,
+        }
+    }
+
     /// Whether it is this computer's, by the one name that one has.
     pub(super) fn is_this_computer(&self) -> bool {
         self.profile == LOCAL_PROFILE
+    }
+
+    /// Refuses what a window may not ask of this server, as asking it would
+    /// before anything is sent.
+    pub(super) fn check(
+        &self,
+        operation: PersonalOperation,
+        body: &Value,
+    ) -> Result<(), TeamError> {
+        self.profile(knows_profile)?;
+        sent(operation, body).map(drop)
+    }
+
+    /// What a window asks of this backend, as one key: windows that ask the
+    /// same backend, as the same person, for the same are given one answer.
+    pub(super) fn asking(&self, body: &Value) -> String {
+        json!([self.profile, self.person, body]).to_string()
     }
 
     /// Sends `body` to the `operation` of a server's backend, over the
@@ -82,7 +109,7 @@ impl Backend {
     /// refused before anything is sent. `now_ms` is read once the answer is
     /// there: a watch is held for seconds, and what came meanwhile is not
     /// from the future.
-    async fn ask(
+    pub(super) async fn ask(
         &self,
         requests: &impl PhoneHubRequests,
         operation: PersonalOperation,
@@ -330,8 +357,13 @@ fn came_to(
             json!({ "personal": personal })
         }
         PersonalOperation::Query | PersonalOperation::Watch => {
-            let Answered { answer } = said(answer)?;
-            json!({ "answer": shown_page(operation, answer, reader)? })
+            let (Answered { answer }, missing) = page_said(answer)?;
+            let mut given = json!({ "answer": shown_page(operation, answer, reader)? });
+            if let Some(newest) = missing {
+                // As a window is told of messages this app could not check.
+                given["answer"]["with"]["missing"] = json!(newest);
+            }
+            given
         }
         PersonalOperation::Command => {
             let Replied { reply } = said(answer)?;
@@ -364,6 +396,64 @@ fn came_to(
 /// A server's answer read as a `T`.
 fn said<'a, T: Deserialize<'a>>(answer: &'a Value) -> Result<T, TeamError> {
     T::deserialize(answer).map_err(|_| TeamError::host_error())
+}
+
+/// A page, as [`said`] reads it. One that cannot be read whole is read
+/// without each message or event this build cannot read, as a server of a
+/// newer release may write: the window is shown the rest. With it comes the
+/// newest number of the messages left out, for the window to mark there.
+fn page_said(answer: &Value) -> Result<(Answered, Option<u64>), TeamError> {
+    if let Ok(whole) = said(answer) {
+        return Ok((whole, None));
+    }
+    let mut answer = answer.clone();
+    let missing = leave_out_unread(&mut answer);
+    Ok((said(&answer)?, missing))
+}
+
+/// Takes out of a page of messages, or of a watch's, each one this build
+/// cannot read. A watch's page that left any out is a gap, as on the device
+/// client's watch (`team/watch.rs`): its window reads again, and a message
+/// is marked there. Of a page of messages, gives the newest number of those
+/// left out that still say theirs. A page longer than a page may be is left
+/// as it is, to be refused.
+fn leave_out_unread(answer: &mut Value) -> Option<u64> {
+    let is_watch = match answer.pointer("/answer/answer").and_then(Value::as_str) {
+        Some("messages") => false,
+        Some("watched") => true,
+        _ => return None,
+    };
+    let with = answer
+        .pointer_mut("/answer/with")
+        .and_then(Value::as_object_mut)?;
+    let items = if is_watch { "events" } else { "messages" };
+    let list = with
+        .get_mut(items)
+        .and_then(Value::as_array_mut)
+        .filter(|list| list.len() <= MAX_PAGE_ITEMS)?;
+    let total = list.len();
+    let mut newest = None;
+    list.retain(|item| {
+        if is_watch {
+            return Event::deserialize(item).is_ok();
+        }
+        let read = Message::deserialize(item).is_ok();
+        if !read {
+            let seq = Numbered::deserialize(item).ok().map(|said| said.seq);
+            newest = newest.max(seq);
+        }
+        read
+    });
+    if is_watch && list.len() < total {
+        with.insert("gap".to_owned(), Value::Bool(true));
+    }
+    newest
+}
+
+/// The number a message this build cannot read may still say.
+#[derive(Deserialize)]
+struct Numbered {
+    seq: u64,
 }
 
 /// What a server's status says that this app goes by. A window says what is
@@ -792,6 +882,35 @@ mod tests {
         }
     }
 
+    /// Windows that ask one backend, as one person, for one watch ask the
+    /// same; another backend, person or watch is another.
+    #[test]
+    fn what_a_window_asks_is_told_apart_by_backend_person_and_body() {
+        let asking = |backend: Value, body: Value| {
+            serde_json::from_value::<Backend>(backend)
+                .unwrap()
+                .asking(&body)
+        };
+        let me = json!({ "profile": "ssh-build", "person": "prn-me" });
+        let watch = json!({ "cursor": "c-1", "limit": 100 });
+        let mine = asking(me.clone(), watch.clone());
+        assert_eq!(mine, asking(me.clone(), watch.clone()));
+        for other in [
+            asking(
+                json!({ "profile": "ssh-other", "person": "prn-me" }),
+                watch.clone(),
+            ),
+            asking(
+                json!({ "profile": "ssh-build", "person": "prn-you" }),
+                watch.clone(),
+            ),
+            asking(json!({ "profile": "ssh-build" }), watch),
+            asking(me, json!({ "cursor": "c-2", "limit": 100 })),
+        ] {
+            assert_ne!(mine, other);
+        }
+    }
+
     /// Before its first message a backend has no workspace, and nothing is
     /// wrong there. One it could not open says why in its own words, which
     /// no window is given.
@@ -834,10 +953,7 @@ mod tests {
         }
 
         fn ask(&self, operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> {
-            let server = Backend {
-                profile: "ssh-build".to_owned(),
-                person: None,
-            };
+            let server = Backend::server("ssh-build", None);
             let now_ms = || Ok(self.clock.load(Ordering::SeqCst));
             tauri::async_runtime::block_on(server.ask(self, operation, body, now_ms))
         }
@@ -990,6 +1106,71 @@ mod tests {
         assert_eq!(shown["createdAtMs"], NOW);
     }
 
+    /// The message `seq`, or one of a form this build does not have, as a
+    /// server of a newer release may write.
+    fn message_at(seq: u64, is_read: bool) -> Value {
+        let mut message = message(NOW, "Done\u{202e}.");
+        message["seq"] = json!(seq);
+        if !is_read {
+            message["mentions"] = json!("everyone");
+        }
+        message
+    }
+
+    fn posted(mut message: Value) -> Value {
+        message["event"] = json!("posted");
+        message
+    }
+
+    /// A message this build cannot read costs a window that message alone:
+    /// the rest is shown, made fit to show, and the window marks where it
+    /// was, as it marks one this app could not check.
+    #[test]
+    fn a_message_this_build_cannot_read_is_marked_where_it_was() {
+        let messages = vec![
+            message_at(1, true),
+            message_at(3, false),
+            message_at(2, false),
+        ];
+        let shown = hear(PersonalOperation::Query, page(messages)).expect("it reads");
+        let with = &shown["answer"]["with"];
+        assert_eq!(with["messages"].as_array().map(Vec::len), Some(1));
+        assert_eq!(with["messages"][0]["seq"], 1);
+        assert_eq!(with["messages"][0]["body"], "Done.");
+        assert_eq!(with["missing"], 3, "the newest of them");
+
+        let mut nowhere = message_at(2, false);
+        nowhere["seq"] = json!("first");
+        let shown = hear(
+            PersonalOperation::Query,
+            page(vec![message_at(1, true), nowhere]),
+        )
+        .expect("it reads");
+        let with = &shown["answer"]["with"];
+        assert_eq!(with["messages"][0]["seq"], 1);
+        assert_eq!(with.get("missing"), None, "nowhere to mark it");
+    }
+
+    /// Whatever of a watch's page this build cannot read, a message too, is
+    /// left out and makes the page a gap, as on the device client's watch:
+    /// the window reads again, which marks a message, and goes on past it.
+    #[test]
+    fn a_watch_that_told_what_this_build_cannot_read_is_read_again() {
+        let reacted = json!({
+            "event": "reacted", "conversation": "cnv-1", "seq": 1, "reactions": "many",
+        });
+        for unread in [posted(message_at(2, false)), reacted] {
+            let events = vec![unread.clone(), posted(message_at(1, true))];
+            let shown = hear(PersonalOperation::Watch, watched(events)).expect("it reads");
+            let with = &shown["answer"]["with"];
+            assert_eq!(with["gap"], true, "{unread}");
+            assert_eq!(with["events"].as_array().map(Vec::len), Some(1));
+            assert_eq!(with["events"][0]["body"], "Done.");
+            assert_eq!(with.get("missing"), None);
+            assert_eq!(with["cursor"], "k2");
+        }
+    }
+
     /// Where the next page starts goes back as that server wrote it.
     #[test]
     fn every_row_of_the_list_is_made_fit_to_show() {
@@ -1028,17 +1209,24 @@ mod tests {
 
     #[test]
     fn an_answer_that_is_not_what_was_asked_is_not_shown() {
-        let mut unread = message(NOW, "Done.");
-        unread["seq"] = json!("first");
         let mut both = page(vec![]);
         both["refused"] = json!({ "refused": "unsupported" });
         let done = json!({ "schemaVersion": 1, "reply": { "reply": "done" } });
+        let mut too_many = vec![message_at(1, false)];
+        too_many.extend(vec![message(NOW, "Done."); MAX_PAGE_ITEMS]);
+        let too_many_told: Vec<Value> = too_many.iter().cloned().map(posted).collect();
+        let mut broken = page(vec![message_at(1, false)]);
+        broken["answer"]["with"]["more"] = json!("x");
         for (operation, answer) in [
-            (PersonalOperation::Query, page(vec![unread])),
             (
                 PersonalOperation::Query,
                 page(vec![message(NOW, "Done."); MAX_PAGE_ITEMS + 1]),
             ),
+            // No more is read of a page than a page may hold.
+            (PersonalOperation::Query, page(too_many)),
+            (PersonalOperation::Watch, watched(too_many_told)),
+            // Leaving a message out reads no more of the rest.
+            (PersonalOperation::Query, broken),
             (PersonalOperation::Query, both),
             (
                 PersonalOperation::Command,

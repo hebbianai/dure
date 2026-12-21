@@ -327,6 +327,8 @@ export const settings: Record<string, string> = {
 	"settings.general.appUpdates.current": "Dure 已是最新版本。",
 	"settings.general.appUpdates.worktreeRebuild": "重新构建此 worktree 应用以进行更新。",
 	"settings.general.appUpdates.failed": "无法检查更新。请重试。",
+	"settings.general.appUpdates.betaTitle": "获取测试版",
+	"settings.general.appUpdates.betaDesc": "新版本一构建好就获取。关闭后只获取在测试版中验证过的版本；在稳定版有更新的版本之前，Dure 保持当前版本。",
 	"settings.mobile.subtitle": "两步：在手机上安装应用，然后与这台电脑配对。",
 	"settings.mobile.step.counter": "{index}/{total}",
 	"settings.mobile.install.heading": "获取应用并配对。",

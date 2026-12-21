@@ -806,6 +806,35 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("keep what the person decided once their backend does, the same lists while it still does (#2846)", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.workspaceOf("build")?.decisions).toBeUndefined();
+		// It goes away and is there again, read anew each time.
+		const comesBack = async (says: WorkspaceStatus) => {
+			build.says = says;
+			build.down = true;
+			await build.tell();
+			build.down = false;
+			const asked = build.status.mock.calls.length;
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(build.status.mock.calls.length).toBeGreaterThan(asked);
+		};
+		const open = build.says;
+		await comesBack({ ...open, decisions: true } as WorkspaceStatus);
+		const decisions = made.workspaceOf("build")?.decisions;
+		expect(decisions).toBeDefined();
+		await comesBack({ ...open, decisions: true } as WorkspaceStatus);
+		expect(made.workspaceOf("build")?.decisions).toBe(decisions);
+		// One that no longer keeps them offers none.
+		await comesBack(open);
+		expect(made.workspaceOf("build")?.decisions).toBeUndefined();
+		stop();
+	});
+
 	it("go with their server once its connection is removed", async () => {
 		const here = backend("local", [{ conversation: "a", atMs: 10 }]);
 		const build = backend("build", [{ conversation: "c", atMs: 20, unread: 4 }]);

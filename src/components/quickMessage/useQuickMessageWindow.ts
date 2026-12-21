@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type QuickMessageSession, useQuickMessageMirror } from "@/components/quickMessage/useQuickMessageMirror";
-import { onQuickMessageShown, onQuickMessageState, quickMessageHide, quickMessageTell } from "@/lib/ipc/quickMessage";
+import {
+	onQuickMessageShown,
+	onQuickMessageState,
+	quickMessageHide,
+	quickMessageTakeFocus,
+	quickMessageTell,
+} from "@/lib/ipc/quickMessage";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { type QuickFocusEvent, quickFocus, quickFocusAfter } from "@/lib/quickMessage/quickMessageFocus";
 import type { QuickMessageAsk, QuickMessageIntent } from "@/lib/quickMessage/quickMessageProtocol";
 import { readSavedSettings } from "@/lib/quickMessage/quickMessageSettings";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { subscribeCurrentWindowFocus } from "@/lib/workspace/window/currentWindowFocus";
 
 /** How often a shown box that has not heard the main window asks again. */
@@ -13,6 +20,10 @@ const ASK_AGAIN_MS = 1_000;
  * main window again what to show: it may have started again, or another
  * window may hold the box now. */
 const ANSWER_MS = 2_000;
+/** Linux: a focus loss the window gets back sooner than this is a key another
+ * program holds system-wide. On X11 the system reports the focus lost while
+ * such a key is down and gives it back at its release. */
+const OTHER_PROGRAMS_KEY_MS = 200;
 
 /** The quick message box's window (#3098) and the main window, joined: what
  * the box says goes in order, a shown box asks until it is answered, and a
@@ -53,8 +64,17 @@ export function useQuickMessageWindow(me: string): {
 		clearInterval(asking.current);
 		asking.current = undefined;
 	}, []);
+	/** Linux: a loss of the focus still waited on (`OTHER_PROGRAMS_KEY_MS`). */
+	const losing = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const goHidden = useCallback(() => {
 		hidden.current = true;
+		// A loss still waited on is told now: left to its timer, it would close
+		// a box shown again in the meantime.
+		if (losing.current !== undefined) {
+			clearTimeout(losing.current);
+			losing.current = undefined;
+			step({ kind: "focus", focused: false, sending: false });
+		}
 		step({ kind: "hidden" });
 		stopAsking();
 		say({ kind: "closed" });
@@ -119,10 +139,24 @@ export function useQuickMessageWindow(me: string): {
 			}),
 		);
 		const stopShown = disposableListener(onQuickMessageShown(open));
+		const linux = detectDesktopPlatform() === "linux";
+		const focusIs = (focused: boolean) => {
+			if (step({ kind: "focus", focused, sending: now.current.sending() })) now.current.hide();
+		};
 		// The box's own window's focus, from the native side: a move between
 		// the field and the list stays inside it.
 		const stopFocus = subscribeCurrentWindowFocus((focused) => {
-			if (step({ kind: "focus", focused, sending: now.current.sending() })) now.current.hide();
+			clearTimeout(losing.current);
+			losing.current = undefined;
+			// A hidden box waits for nothing: what it lost, it lost.
+			if (linux && !focused && !hidden.current) {
+				losing.current = setTimeout(() => {
+					losing.current = undefined;
+					focusIs(false);
+				}, OTHER_PROGRAMS_KEY_MS);
+				return;
+			}
+			focusIs(focused);
 		});
 		// Its file picker takes the window's focus and gives it back. It is
 		// closed once it says what was picked or that nothing was, or once
@@ -131,6 +165,12 @@ export function useQuickMessageWindow(me: string): {
 			const { target } = event;
 			if (!(target instanceof HTMLInputElement) || target.type !== "file") return;
 			step({ kind: "picker", open: event.type === "click" });
+			// Linux: a window manager may give the focus to another window
+			// when the picker closes, and leave the box on top without it,
+			// where Esc never reaches it.
+			if (linux && event.type !== "click") {
+				quickMessageTakeFocus().catch((error) => console.warn("[quick-message] could not take the focus back", error));
+			}
 		};
 		const touched = () => step({ kind: "touched" });
 		const pickerEvents = ["click", "change", "cancel"] as const;
@@ -153,6 +193,8 @@ export function useQuickMessageWindow(me: string): {
 			stopState();
 			stopShown();
 			stopFocus();
+			clearTimeout(losing.current);
+			losing.current = undefined;
 			for (const type of pickerEvents) document.removeEventListener(type, picker, true);
 			document.removeEventListener("keydown", touched, true);
 			document.removeEventListener("pointerdown", touched, true);

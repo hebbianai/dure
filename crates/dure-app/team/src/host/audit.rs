@@ -175,9 +175,17 @@ impl Host<'_> {
                 Command::SetNotifications {
                     conversation: None, ..
                 }
-                | Command::MutePerson { .. } => {
+                | Command::MutePerson { .. }
+                | Command::RemoveDecision { .. } => {
                     (action::ORGANIZATION_READ, organization(), Kept::Denied)
                 }
+                // What the person keeps is their own answer, read where
+                // they were asked.
+                Command::KeepDecision { conversation, .. } => (
+                    action::CONVERSATION_READ,
+                    within(conversation),
+                    Kept::Denied,
+                ),
                 // What a joiner shows the owner, and nothing of anyone here.
                 Command::RevealJoin { .. } | Command::Settle { .. } | Command::Unsupported => {
                     return None;
@@ -226,7 +234,11 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Denied,
                 ),
-                Query::Conversations { .. } | Query::Granted { .. } | Query::Unsupported => {
+                // What the person decided, which each of their agents reads.
+                Query::Conversations { .. }
+                | Query::Granted { .. }
+                | Query::Decisions { .. }
+                | Query::Unsupported => {
                     return None;
                 }
             },
@@ -544,10 +556,9 @@ mod tests {
                 | "refuse_join" | "remove_member" | "leave_organization" | "extend_log"
                 | "settle" | "something_newer" => Ceiling::None,
                 "moderate" | "set_limit" | "set_retention" => Ceiling::Managing,
-                "mark_read" | "set_notifications" | "mute_person" | "follow_thread" => {
-                    Ceiling::Marks
-                }
-                "leave" | "unseat_agent" | "delete" => Ceiling::Own,
+                "mark_read" | "set_notifications" | "mute_person" | "follow_thread"
+                | "keep_decision" => Ceiling::Marks,
+                "leave" | "unseat_agent" | "delete" | "remove_decision" => Ceiling::Own,
                 "create_channel" | "open_dm" | "join" | "add_member" | "invite"
                 | "keep_superseded" | "register_agent" | "set_managers" | "seat_agent" | "post"
                 | "upload" | "edit" | "react" | "set_ask" => Ceiling::Everyones,
@@ -579,6 +590,7 @@ mod tests {
                     posts.chain(more.map(|(_, feature, _)| *feature)).collect()
                 }
                 "set_ask" => vec!["conversations.ask.v1"],
+                "keep_decision" | "remove_decision" => vec!["conversations.decisions.v1"],
                 "react" => vec!["reactions.v1"],
                 "mark_read" => vec!["read_state.v1"],
                 "upload" => vec!["files.v1"],
@@ -609,6 +621,7 @@ mod tests {
                 "search" => Some("search.v1"),
                 "notifications" => Some("notifications.v1"),
                 "audit" => Some("audit.v1"),
+                "decisions" => Some("conversations.decisions.v1"),
                 "hello" | "something_newer" => None,
                 other => panic!("{other} is not written here"),
             };
@@ -745,6 +758,14 @@ mod tests {
                 recorded("organization.read", org, Kept::Denied),
             ),
             (
+                json!({"do": "keep_decision", "conversation": there, "seq": 1}),
+                recorded("conversation.read", "plans", Kept::Denied),
+            ),
+            (
+                json!({"do": "remove_decision", "number": 1}),
+                recorded("organization.read", org, Kept::Denied),
+            ),
+            (
                 json!({"do": "settle", "delivery": "dlv-1", "settlement": "taken"}),
                 None,
             ),
@@ -813,6 +834,10 @@ mod tests {
             (
                 json!({"read": "notifications"}),
                 recorded("organization.read", org, Kept::Denied),
+            ),
+            (
+                json!({"read": "decisions", "project": "/work/site/.git"}),
+                None,
             ),
             (json!({"read": "conversations", "limit": 1}), None),
             (

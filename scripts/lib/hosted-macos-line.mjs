@@ -105,6 +105,41 @@ export function decideQueueTurn(state) {
   return { start: false, run: state.release.run, reason };
 }
 
+// A run after the merge (after-merge.yml) that has waited this long for its
+// turn gives way to a newer push's run that waits behind it in the workflow's
+// concurrency group: that one covers every commit since the last run that
+// passed, so this run's commits are checked there (#2866).
+export const GIVE_WAY_AFTER_MS = 60 * 60_000;
+// Only while one passed this recently, so that while main moves faster than
+// hosted macOS runners free up, its macOS checks still run now and then.
+export const GIVE_WAY_WHILE_PASSED_MS = 3 * 60 * 60_000;
+// A job that ended so, other than the turn's own, means the run has failed.
+const NOT_PASSED = new Set(["failure", "cancelled", "timed_out"]);
+
+/**
+ * Whether a run after the merge stops waiting for its turn, and so never
+ * starts its hosted macOS jobs (#2866). `attempt` is the run's attempt number;
+ * `jobs()` reads the run's own jobs, `newer()` the newer push runs of
+ * after-merge.yml that wait to start, and `lastPassedAt()` when the newest of
+ * its runs that passed ended (NaN if none). Each is read only when needed.
+ *
+ * Answers null, { stop: "failed", jobs } when one of its own jobs has already
+ * failed or was cancelled (the run has failed, and its report goes out at once
+ * instead of after the line), or { stop: "gave-way", run } when it has waited
+ * GIVE_WAY_AFTER_MS since it asked, a newer push's run waits, and a run passed
+ * in the last GIVE_WAY_WHILE_PASSED_MS. Only the first attempt of a push gives
+ * way: a dispatch and a rerun stand in groups of their own, which nothing
+ * replaces.
+ */
+export function afterMergeStop({ now, askedAt, event, attempt, jobs, newer, lastPassedAt }) {
+  const failed = jobs().filter((job) => NOT_PASSED.has(job.conclusion) && !job.name.includes(TURN_JOB_NAME));
+  if (failed.length > 0) return { stop: "failed", jobs: failed.map((job) => job.name) };
+  if (event !== "push" || attempt !== 1 || now - askedAt < GIVE_WAY_AFTER_MS) return null;
+  const [run] = newer();
+  if (!run || !(now - lastPassedAt() < GIVE_WAY_WHILE_PASSED_MS)) return null;
+  return { stop: "gave-way", run };
+}
+
 /** Why an unfinished main or queue run still needs a hosted macOS runner, or null. */
 function needOf({ jobs }) {
   // Its plan selected no hosted macOS job.

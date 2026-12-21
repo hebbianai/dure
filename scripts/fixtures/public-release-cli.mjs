@@ -45,7 +45,7 @@ if(process.env.RELEASE_TAG_KEY)fs.appendFileSync(process.env.RELEASE_TEST_LEAKS,
 const arg=name=>argv[argv.indexOf(name)+1];
 const timeout=key=>{if(!(state.flakyDownloads?.[key]>0))return;state.flakyDownloads[key]--;fs.writeFileSync(path.join(arg('--dir'),'partial-download'),'');save();console.error('read tcp 10.0.0.2:50000->140.82.112.6:443: read: operation timed out');process.exit(1);};
 const sha=bytes=>crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
-const previous=bytes=>({type:'file',path:'beta/latest.json',encoding:'base64',sha:sha(bytes),content:bytes.toString('base64')});
+const previous=(bytes,channel='beta')=>({type:'file',path:channel+'/latest.json',encoding:'base64',sha:sha(bytes),content:bytes.toString('base64')});
 // Public CI: one completed run per commit unless state.ciRuns lists several.
 // Run ids are registered on listing and stay clear of the release run id.
 const ciJobNames=${JSON.stringify(PUBLIC_CI_JOB_NAMES)};
@@ -69,6 +69,16 @@ if(argv[0]==='api'){
     const ref=decodeURIComponent(route.split('/commits/')[1]);
     const sha=state.refs?.[ref];
     if(!sha)fail(404);else answer({sha});
+  }else if(route.includes('/contents/stable/latest.json')){
+    // The Stable feed, absent until a first promotion writes it.
+    if(argv.includes('--method')){
+      const input=JSON.parse(fs.readFileSync(0,'utf8'));
+      if(input.sha!==state.stablePrevious?.sha)fail(409);
+      state.stablePrevious=previous(Buffer.from(input.content,'base64'),'stable');
+      answer({content:{sha:state.stablePrevious.sha}});
+    }else if(state.stablePrevious)answer(state.stablePrevious);else fail(404);
+  }else if(route.startsWith('repos/hebbianai/dure/issues?')){
+    answer(state.stableBlockers??[]);
   }else if(route.includes('/contents/beta/latest.json')){
     if(argv.includes('--method')){
       const input=JSON.parse(fs.readFileSync(0,'utf8'));
@@ -158,7 +168,7 @@ if(argv[0]==='api'){
     if(state.lostNotesResponse)fail(500,'response lost after notes update');
   }else{
     if(!argv.includes('--draft=false')||!argv.includes('--latest=false')||!argv.includes('--prerelease'))fail(400);
-    if(!state.publishStillDraft)state.release.draft=false;
+    if(!state.publishStillDraft){state.release.draft=false;state.release.published_at=state.publishedAt??new Date().toISOString();}
     if(state.lostPublishResponse)fail(500,'response lost after publish');
   }
   answer(state.release);
@@ -177,6 +187,14 @@ if(state.flakyDownloads?.[key]>0){
   console.error('curl: (28) Operation timed out after 30000 milliseconds with 0 bytes received');process.exit(28);
 }
 if(output)fs.copyFileSync(path.join(state.published??state.original,key),output);
+else if(argv.at(-1).includes('/stable/')){
+  // A missing feed, or one the raw cache still reads as missing for stableCached404 more reads.
+  if(!state.stablePrevious||state.stableCached404>0){
+    if(state.stableCached404>0){state.stableCached404--;fs.writeFileSync(process.env.RELEASE_TEST_STATE,JSON.stringify(state));}
+    console.error('curl: (22) The requested URL returned error: 404');process.exit(22);
+  }
+  process.stdout.write(Buffer.from(state.stablePrevious.content,'base64'));
+}
 else{
   // true keeps the raw cache stale; a number goes stale for that many reads.
   const stale=state.staleReadback===true||state.staleReadback>0;

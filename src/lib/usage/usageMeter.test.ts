@@ -22,7 +22,6 @@ function usage(over: Partial<ProviderUsage>): ProviderUsage {
     usedPercentWeekly: null,
     resetsAt: null,
     weeklyResetsAt: null,
-    usedPercentCapturedAt: null,
     rateLimits: [],
     ...over,
   };
@@ -198,7 +197,7 @@ describe("claudeMeter", () => {
   const now = 1_000_000;
   it("shows the collector-cached 5h percentage when present", () => {
     const m = claudeMeter(
-      usage({ usedPercent: 23.5, resetsAt: now + 3600, usedPercentCapturedAt: now - 60 }),
+      usage({ usedPercent: 23.5, resetsAt: now + 3600 }),
       now,
     );
     expect(m).toEqual({ pct: 23.5, window: "5h", resetLabel: "1h" });

@@ -6,6 +6,7 @@
 // one that does not read is dropped.
 import { invoke } from "@tauri-apps/api/core";
 import { emit, emitTo } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import {
 	QUICK_MESSAGE_INTENT_EVENT,
@@ -88,6 +89,9 @@ export function onQuickMessageShortcutState(heard: (state: QuickMessageShortcutS
 /** The box's height in logical pixels, as its content needs: the native side
  * keeps it within what it allows. From the box only. */
 export const quickMessageResize = (height: number) => invoke<void>("quick_message_resize", { height });
+
+/** The box takes the focus for its own window again. From the box only. */
+export const quickMessageTakeFocus = () => getCurrentWindow().setFocus();
 
 /** The main window tells the box what to show. */
 export const quickMessagePublish = (state: QuickMessageState) =>

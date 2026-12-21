@@ -12,6 +12,10 @@ import { rowMarkState } from "@/lib/work/conversationList";
 /** The room around the box: see `QuickMessageFrame`. The native side makes
  * the window 56 px wider than the box for it (`ROOM` in quick_message.rs). */
 const QUICK_MESSAGE_ROOM = "px-7 pt-5 pb-10";
+/** The opaque box draws no shadow: the window's edge would cut it, and
+ * between the box and its list it would show as a grey band. The card and
+ * the list take theirs from `shadow-menu`, which reads this token. */
+const QUICK_MESSAGE_NO_SHADOW = "[--glass-shadow-menu:0_0_#0000]";
 
 /** The quick message box's page: the box at its whole height, which
  * `content` measures for the window, in a page that scrolls when the window
@@ -24,7 +28,7 @@ const QUICK_MESSAGE_ROOM = "px-7 pt-5 pb-10";
  * line. A press there is a press outside the box, which closes it: the
  * window takes the press, so the app below never gets it. `opaque`: the
  * desktop draws no see-through windows, so the window is the pane's surface
- * to its edge and there is no room to press. */
+ * to its edge, with no room to press and no shadow. */
 export function QuickMessageFrame({
 	content,
 	style,
@@ -41,7 +45,11 @@ export function QuickMessageFrame({
 	return (
 		<div
 			data-slot="quick-message-frame"
-			className={cn("h-full overflow-y-auto overscroll-none", opaque && OPAQUE_SURFACE_CLASS)}
+			className={cn(
+				"h-full overflow-y-auto overscroll-none",
+				opaque && OPAQUE_SURFACE_CLASS,
+				opaque && QUICK_MESSAGE_NO_SHADOW,
+			)}
 		>
 			<div
 				ref={content}

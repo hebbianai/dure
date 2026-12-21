@@ -297,17 +297,27 @@ impl TransportBackend {
             + Send
             + 'static,
     {
-        let work = tauri::async_runtime::spawn(work(self.app.clone()));
-        // The hub serves each phone on its own thread, outside the async
-        // runtime, so it may wait here.
-        match tauri::async_runtime::block_on(async { tokio::time::timeout(within, work).await }) {
-            Ok(Ok(done)) => done.map_err(transport_failure),
-            Ok(Err(_)) => Err(BackendFailure {
-                code: "backend_request_worker_failed".to_string(),
-                message: "The desktop's request ended early".to_string(),
-            }),
-            Err(_) => Err(BackendFailure::deadline_exceeded()),
-        }
+        let work = work(self.app.clone());
+        wait_for(within, async { work.await.map_err(transport_failure) })
+    }
+}
+
+/// Wait for `work` for `within`. Past that it goes on by itself
+/// ([`TransportBackend::wait`]).
+pub(super) fn wait_for<T: Send + 'static>(
+    within: Duration,
+    work: impl Future<Output = Result<T, BackendFailure>> + Send + 'static,
+) -> Result<T, BackendFailure> {
+    let work = tauri::async_runtime::spawn(work);
+    // The hub serves each phone on its own thread, outside the async
+    // runtime, so it may wait here.
+    match tauri::async_runtime::block_on(async { tokio::time::timeout(within, work).await }) {
+        Ok(Ok(done)) => done,
+        Ok(Err(_)) => Err(BackendFailure {
+            code: "backend_request_worker_failed".to_string(),
+            message: "The desktop's request ended early".to_string(),
+        }),
+        Err(_) => Err(BackendFailure::deadline_exceeded()),
     }
 }
 

@@ -2,6 +2,7 @@
 //! Messages it has not read, and the Agent a claim on a checkout belongs to.
 use dure_app::{AgentIdV1, DomainStoreErrorV1, OperationIdV1};
 
+use crate::agent_queue::not_unconfirmed_fallback_sql;
 use crate::checkpoint_bindings::AUTHORITY_TABLES;
 use crate::error::{corrupt_identifier, map_sqlx, storage};
 
@@ -64,6 +65,7 @@ impl crate::SqliteDomainStore {
         &self,
         agent_id: &AgentIdV1,
     ) -> Result<u64, DomainStoreErrorV1> {
+        let eligible = not_unconfirmed_fallback_sql(2);
         let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT ( \
                 SELECT COUNT(*) FROM {AUTHORITY_TABLES} \
@@ -85,9 +87,11 @@ impl crate::SqliteDomainStore {
                 JOIN agent_queued_turns AS queued \
                   ON queued.interaction_session_id = chat.interaction_session_id \
                 WHERE chat.agent_id = ?1 AND queued.state = 'queued' \
+                  AND {eligible} \
              )"
         )))
         .bind(agent_id.as_str())
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
         .fetch_one(&self.pool)
         .await
         .map_err(|error| map_sqlx("count_unread_agent_messages", error))?;
