@@ -25,7 +25,10 @@ vi.mock("@/lib/agents/agentNotificationMute", () => ({
 		toggle: mocks.toggleMute,
 	}),
 }));
-vi.mock("@/lib/agents/agentInstalls", () => ({ useAvailableProviders: () => [] }));
+vi.mock("@/lib/agents/agentInstalls", () => ({
+	useAvailableProviders: () => [],
+	useVisibleProviders: () => [],
+}));
 vi.mock("@/lib/agents/fork", () => ({ forkAgent: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn() }));
 vi.mock("@/components/agents/AgentRenameDialog", () => ({
