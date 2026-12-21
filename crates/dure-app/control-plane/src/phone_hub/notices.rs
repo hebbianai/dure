@@ -34,13 +34,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dure_app::{AgentIdV1, DomainStore};
 use dure_hub_protocol::notice::{
-    NoticeTextRefusal, check_kept_notice_text, check_notice_text, check_server_name,
+    NoticeTextRefusal, check_kept_notice_text, check_notice_text, check_server_name, is_notice_id,
 };
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
 use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, SenderBudgets};
 use dure_team::conversation::{MAX_BODY_BYTES, beginning};
+use dure_team::file::MAX_ATTACHMENTS;
 use dure_team::host::RECENT_TEXT_CHARACTERS;
+use dure_team::id::AttachmentId;
 use dure_team::redact::redact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -66,8 +68,6 @@ pub(crate) const FEATURE: &str = "notices.v1";
 const TOPIC: &str = "phone_hub.notices";
 /// A notice's text is at most this long before its code points are counted.
 const MAX_TEXT_BYTES: usize = 1_120;
-/// The longest id a relayed notice or its key may have.
-const MAX_ID_BYTES: usize = 64;
 const MAX_SUBSCRIBERS: usize = 8;
 /// The notices a subscriber may fall behind; past them it is sent none and
 /// not waited for.
@@ -222,6 +222,10 @@ struct NotifyRequest {
     sender: Option<CallerAgentClaimV1>,
     #[serde(default)]
     origin: Option<Origin>,
+    /// The files an agent's notice carries: ones it uploaded for its
+    /// person with `team.personal_upload` (#2651).
+    #[serde(default)]
+    attachments: Vec<AttachmentId>,
 }
 
 /// Its `Debug` leaves the text out.
@@ -232,6 +236,7 @@ impl std::fmt::Debug for NotifyRequest {
             .field("schema_version", &self.schema_version)
             .field("sender", &self.sender)
             .field("origin", &self.origin)
+            .field("attachments", &self.attachments.len())
             .finish_non_exhaustive()
     }
 }
@@ -293,6 +298,15 @@ impl DesktopReceipt {
         Self {
             status: "not_sent".into(),
             reason: Some(reason.into()),
+        }
+    }
+
+    /// An app was told and has not said what it did with the notice: it may
+    /// have shown it, or may still.
+    fn unconfirmed() -> Self {
+        Self {
+            status: "unconfirmed".into(),
+            reason: Some("no_answer".into()),
         }
     }
 
@@ -396,7 +410,7 @@ impl Notices {
 
     /// How long the sender must wait before its own budget takes another
     /// notice: zero when it takes one now. Nothing is charged.
-    fn sender_wait(&self, key: &str, now: Instant) -> Duration {
+    pub(crate) fn sender_wait(&self, key: &str, now: Instant) -> Duration {
         let mut admission = self
             .admission
             .lock()
@@ -457,25 +471,22 @@ impl Notices {
     }
 
     /// The best of what the apps `told` answered within [`RECEIPT_WAIT`]: one
-    /// that showed it first. `no_app` when no app was told, `no_answer` when
-    /// none answered.
+    /// that showed it first. `not_sent` when no app was told, `unconfirmed`
+    /// when none showed it and one has not answered.
     async fn desktop(&self, told: Option<Told<'_>>) -> DesktopReceipt {
         let Some(mut told) = told else {
             return DesktopReceipt::not_sent("no_app");
         };
         let _ = tokio::time::timeout(RECEIPT_WAIT, told.receiver.wait_for(|left| *left == 0)).await;
-        let answers = self
-            .feed()
-            .waits
-            .remove(&told.id)
-            .map(|wait| wait.answers)
-            .unwrap_or_default();
-        answers
-            .iter()
-            .find(|answer| answer.status == "shown")
-            .or_else(|| answers.first())
+        let wait = self.feed().waits.remove(&told.id);
+        let (silent, answers) = wait.map_or((true, Vec::new()), |wait| {
+            (!wait.awaiting.is_empty(), wait.answers)
+        });
+        let shown = answers.iter().find(|answer| answer.status == "shown");
+        shown
+            .or_else(|| answers.first().filter(|_| !silent))
             .cloned()
-            .unwrap_or_else(|| DesktopReceipt::not_sent("no_answer"))
+            .unwrap_or_else(DesktopReceipt::unconfirmed)
     }
 
     fn receipt(&self, request: ReceiptRequest) {
@@ -772,11 +783,6 @@ fn unsupported() -> BackendDispatchError {
     BackendDispatchError::from("backend_operation_unsupported")
 }
 
-/// An id in the push-id alphabet, as a notice or a key must be.
-fn valid_id(id: &str) -> bool {
-    id.len() <= MAX_ID_BYTES && PushId::try_from(id.to_string()).is_ok()
-}
-
 /// Answer one of [`OPERATIONS`].
 pub(crate) async fn dispatch(
     state: &ServiceState,
@@ -810,8 +816,14 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
     if request.text.len() > MAX_BODY_BYTES {
         return Err(invalid("too_long"));
     }
+    let attachments = request.attachments;
+    if attachments.len() > MAX_ATTACHMENTS {
+        return Err(invalid("attachments"));
+    }
     match (request.sender, request.origin) {
         (Some(_), Some(_)) => Err(invalid("request")),
+        // Only a notice that is kept carries files.
+        (None, Some(_)) if !attachments.is_empty() => Err(invalid("attachments")),
         (None, Some(origin)) => {
             check_short(&request.text)?;
             let answer = relay(state, request.text, origin).await?;
@@ -824,6 +836,9 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
                 None => None,
             };
             let Some(sender) = sender else {
+                if !attachments.is_empty() {
+                    return Err(invalid("attachments"));
+                }
                 check_short(&request.text)?;
                 let answer = send(state, request.text, "command".to_string(), None, None).await?;
                 return Ok(with_keeping(
@@ -833,7 +848,7 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
             };
             check_kept_notice_text(&request.text, MAX_BODY_BYTES)
                 .map_err(|refusal| invalid(refusal_name(refusal)))?;
-            from_agent(state, request.text, sender).await
+            from_agent(state, request.text, attachments, sender).await
         }
     }
 }
@@ -856,6 +871,7 @@ fn check_short(text: &str) -> Result<(), BackendDispatchError> {
 async fn from_agent(
     state: &ServiceState,
     text: String,
+    attachments: Vec<AttachmentId>,
     sender: Sender,
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
@@ -871,8 +887,9 @@ async fn from_agent(
     }
     let redacted = redact(&text).text;
     let shown = beginning(&redacted, RECENT_TEXT_CHARACTERS);
-    let whole = shown == redacted;
-    let keeping = keep_notice(state, &sender, text).await;
+    // Files go only with a notice that is kept.
+    let whole = shown == redacted && attachments.is_empty();
+    let keeping = keep_notice(state, &sender, text, attachments).await;
     let mut answer = match &keeping {
         Keeping::Kept(at) => {
             notices.spend_sender(&key, now);
@@ -893,9 +910,9 @@ async fn from_agent(
                 }
             }
         }
-        // Not kept, and an alert would carry only its beginning: nothing is
-        // shown, so the person never takes a part for the whole, and the
-        // agent can send it again.
+        // Not kept, and an alert would carry only its beginning, or none of
+        // its files: nothing is shown, so the person never takes a part for
+        // the whole, and the agent can send it again.
         Keeping::NotKept(..) if !whole => {
             let id = format!("n.{}", random_hex()?);
             let held = DesktopReceipt::not_sent("not_kept");
@@ -948,7 +965,8 @@ async fn relay(
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
     check_server_name(&origin.server).map_err(|refusal| invalid(refusal_name(refusal)))?;
-    if !valid_id(&origin.notice) || origin.key.as_deref().is_some_and(|key| !valid_id(key)) {
+    if !is_notice_id(&origin.notice) || origin.key.as_deref().is_some_and(|key| !is_notice_id(key))
+    {
         return Err(invalid("origin"));
     }
     if let Some(key) = &origin.key

@@ -446,11 +446,14 @@ export interface TeamUnsent {
 	body?: string;
 	/** Whom a post mentions. */
 	mentions?: readonly PrincipalId[];
+	/** The message a post answers, and the files it carries. */
+	answers?: TeamAnswers;
+	attachments?: readonly TeamAttachment[];
 }
 
-/** A change this device kept until the host answered it, and the host then
- * refused: it is kept no longer, so its words stay here until the person
- * takes them back or closes it. */
+/** A change that did not go out: the host refused it, or did not confirm an
+ * answer to an agent in time. Its words stay here until the person takes them
+ * back or closes it. */
 export interface TeamRefusedChange extends TeamUnsent {
 	/** This refusal: one message can have several. */
 	id: string;
@@ -462,6 +465,13 @@ export interface TeamDraftFile {
 	fileName: string;
 	mediaType: string;
 	bytes: number;
+	/** The person's file as it was read in when picked, pasted or dropped,
+	 * base64: a copy, so it still goes once the system removed its own (a
+	 * file pasted from another device). In memory only, as the draft is. */
+	dataB64?: string;
+	/** Sent already, with a message that did not go out: it goes again as
+	 * it is. */
+	sent?: TeamAttachment;
 }
 
 /** A post as the composer hands it over: the text, the principals chosen in
@@ -540,13 +550,16 @@ export interface TeamChannelsActions {
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt. */
 	takeDown(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
-	/** The bytes of one attachment, for an inline image. Rejects when they
-	 * cannot be read; the thumbnail says so. */
+	/** The bytes of one attachment of message `seq`, for an inline image.
+	 * Rejects when they cannot be read; the thumbnail says so. */
 	readAttachment(
 		conversation: ConversationKey,
 		attachment: TeamAttachment,
+		seq: number,
 	): Promise<{ mime: string; dataB64: string }>;
-	openAttachment(conversation: ConversationKey, attachment: TeamAttachment): void;
+	/** Puts one attachment of message `seq` in front of the person. Rejects
+	 * when it can't; its chip says so. */
+	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<void>;
 	createChannel(
 		organization: OrganizationId,
 		channel: TeamChannelDraft,

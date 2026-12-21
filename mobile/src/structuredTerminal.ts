@@ -47,6 +47,7 @@ import { DRAWER_LIFT_PROPERTY } from "./transcriptLift";
 import { createTerminalPaste, type TerminalPasteContent } from "./terminalPaste";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { terminalViewportSelectionText } from "@/lib/terminal/presentation/terminalViewportSelection";
+import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { hasTerminalTextSelection } from "./terminalTextSelection";
 import {
   observeTerminalResizeGeometry,
@@ -191,6 +192,7 @@ export function mountStructuredTerminal(
   grid.className = "structured-terminal__grid";
   const input = document.createElement("textarea");
   input.className = "structured-terminal__input";
+  input.setAttribute(TERMINAL_INPUT_ATTRIBUTE, "");
   input.setAttribute("aria-label", t("terminal.input"));
   input.autocapitalize = "off";
   input.autocomplete = "off";

@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dure_team::home::HomeChange;
 use dure_team::host::{Command, Reply, Served};
-use dure_team::id::{AgentRef, ClientId, HomeId, PrincipalId, ResourceId};
+use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, ResourceId};
 
 use super::{Decided, Opened, PersonalError, Who, refused_as_unavailable};
 
@@ -57,13 +57,16 @@ impl Opened {
     /// their direct conversation, opened first if it must be: where it
     /// stands, the conversation and its number. Sent again under the same
     /// `client_id`, it is kept once. What looks like a secret is taken out
-    /// before it is written, as of every agent's post.
+    /// before it is written, as of every agent's post. It carries
+    /// `attachments`, files the agent uploaded for its person: the rules
+    /// let a message carry only its author's own.
     pub(crate) async fn say(
         &self,
         home: &HomeId,
         agent: AgentRef,
         name: String,
         text: String,
+        attachments: Vec<AttachmentId>,
         client_id: ClientId,
     ) -> Result<Decided<(ResourceId, u64)>, PersonalError> {
         let conversation = match self.open_with(home, agent.clone(), name).await? {
@@ -76,7 +79,7 @@ impl Opened {
             thread: None,
             body: text,
             mentions: Vec::new(),
-            attachments: Vec::new(),
+            attachments,
             client_id,
             signed: None,
         };

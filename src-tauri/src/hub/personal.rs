@@ -30,6 +30,10 @@ pub enum PersonalOperation {
     Agents,
     /// The person's conversation with one agent, for them to write first.
     Open,
+    /// A step of sending a file there, in parts.
+    Upload,
+    /// A part of a file that a message there carries.
+    File,
 }
 
 impl PersonalOperation {
@@ -42,6 +46,8 @@ impl PersonalOperation {
             Self::Watch => "team.personal_watch",
             Self::Agents => "team.personal_agents",
             Self::Open => "team.personal_open",
+            Self::Upload => "team.personal_upload",
+            Self::File => "team.personal_file",
         }
     }
 }
@@ -94,6 +100,8 @@ pub(super) fn failed(code: &str, turning_off: bool) -> TeamError {
         "team_switch_not_kept" if turning_off => TeamError::hosting("personal_switch_off"),
         "team_switch_not_kept" => TeamError::hosting("switch"),
         "team_agent_unknown" => TeamError::hosting("agent_unknown"),
+        "team_upload_busy" => TeamError::hosting("upload_busy"),
+        "team_upload_lost" => TeamError::hosting("upload_lost"),
         "team_operation_unknown"
         | "team_request_invalid"
         | "backend_transport_operation_unsupported"
@@ -119,6 +127,8 @@ mod tests {
             PersonalOperation::Watch,
             PersonalOperation::Agents,
             PersonalOperation::Open,
+            PersonalOperation::Upload,
+            PersonalOperation::File,
         ];
         for operation in operations {
             let name = operation.name();
@@ -150,6 +160,8 @@ mod tests {
         );
         assert_eq!(because("team_switch_not_kept"), Some("switch"));
         assert_eq!(because("team_agent_unknown"), Some("agent_unknown"));
+        assert_eq!(because("team_upload_busy"), Some("upload_busy"));
+        assert_eq!(because("team_upload_lost"), Some("upload_lost"));
         assert_eq!(failed("team_not_hosted", false), TeamError::unreachable());
     }
 }

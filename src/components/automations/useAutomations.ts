@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { scheduleErrorMessage } from "@/lib/automations/scheduleContract";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import {
+	DureBackendRequestError,
+	dureBackendRefused,
+} from "@/lib/ipc/dureBackend";
 import { createGraphClient, type GraphSnapshot } from "@/lib/ipc/dureGraph";
 import {
 	createScheduleClient,
@@ -41,7 +44,15 @@ export function useAutomations() {
 					const graphSnapshot = await graphClient.list(value.authority);
 					if (current) setCatalog({ snapshot: value, graphs: graphSnapshot });
 				} catch (reason) {
-					if (current) {
+					if (!current) return;
+					// A backend without the graph engine (#2837) has no graphs:
+					// its Automations are its schedules.
+					if (dureBackendRefused(reason, "orchestration_method_unsupported")) {
+						setCatalog({
+							snapshot: value,
+							graphs: { authority: value.authority, workflows: [] },
+						});
+					} else {
 						setCatalog({
 							snapshot: value,
 							graphError: scheduleErrorMessage(reason),

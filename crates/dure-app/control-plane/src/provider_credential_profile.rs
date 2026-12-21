@@ -787,6 +787,27 @@ impl ProviderCredentialLaunchFailureV1 {
             .map(|(_, message)| message)
     }
 
+    /// The failed check as `code: sentence`, when it is one a person can do
+    /// something about: shared links the account folder blocks, a login kept
+    /// in that folder, settings files that can't be read or written. A start,
+    /// a switch and a move name it alike (#1319, #2733); the account the
+    /// detail may name first is left out.
+    pub(crate) fn public_check(&self) -> Option<&str> {
+        const CHECKS: &[&str] = &[
+            "credential_overlay_wrong_type: ",
+            "credential_overlay_wrong_target: ",
+            "credential_overlay_source_untrusted: ",
+            "credential_overlay_io: inspect ",
+            "provider_account_login_",
+            "credential_overlay_unwritable: ",
+            "credential_overlay_home_unreadable: ",
+        ];
+        let detail = self.detail.as_deref()?;
+        CHECKS
+            .iter()
+            .find_map(|check| detail.find(check).map(|at| &detail[at..]))
+    }
+
     fn for_account(mut self, provider_id: &ProviderIdV1, reference_id: &str) -> Self {
         self.detail = self.detail.map(|check| {
             format!(

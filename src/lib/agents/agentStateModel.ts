@@ -44,12 +44,25 @@ export const PERSON_WAIT_EPISODES: ReadonlySet<AgentDisplayState> = new Set([
   "signedOut",
 ]);
 
+/** Whether the provider's turn runs: the one rule for whether an agent reads
+ * as working wherever a person sees it, as `dure ls` reads it
+ * (`cli/lib/session-activity.mjs`). Work a turn left keeps the Host's
+ * `activity` working, which checks that protect that work read instead. */
+export function hostTurnRuns(
+  runtime: Pick<HmuxStateInput, "activity" | "backgroundWork">,
+): boolean {
+  return runtime.activity === "working" && runtime.backgroundWork !== true;
+}
+
 /** What a Host projection's activity and attention stand for, apart from its
  * lifecycle. The state model and every session surface read it, so they never
  * disagree on what a wait is. A wait for a person outranks activity; the Host
- * raises one only beside `waiting`. */
+ * raises one only beside `waiting`; otherwise it works while `hostTurnRuns`. */
 export function hostActivityDisplayState(
-  runtime: Pick<HmuxStateInput, "activity" | "attention" | "startupGate">,
+  runtime: Pick<
+    HmuxStateInput,
+    "activity" | "attention" | "startupGate" | "backgroundWork"
+  >,
 ): Extract<
   AgentDisplayState,
   "working" | "waiting" | "error" | "input" | "signedOut" | "blocked"
@@ -62,7 +75,7 @@ export function hostActivityDisplayState(
     case "approval_required":
       return "blocked";
     case "none":
-      return runtime.activity;
+      return hostTurnRuns(runtime) ? "working" : "waiting";
   }
 }
 
@@ -83,6 +96,9 @@ export interface HmuxStateInput {
   /** host 완료 카운터(u64 → 10진 문자열) — 증가가 곧 턴 완료 에피소드다.
    *  triple(활동/attention/lifecycle)이 그대로여도 완료를 잃지 않는다. */
   turnCompletedCount?: string;
+  /** Beside `working`: the turn ended, and only work it left (a shell, a
+   *  subagent, a scheduled prompt) runs or waits. Older Hosts omit it. */
+  backgroundWork?: boolean;
   /** The gate the provider is stopped at, beside `input_required`. */
   startupGate?: AgentStartupGate;
   /** Why the Host itself waits on the person, which no provider report
