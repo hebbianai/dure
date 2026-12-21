@@ -43,7 +43,6 @@ export const work: Record<string, string> = {
 	"work.conversation.copySessionId": "セッションID をコピー",
 	"work.new.greeting": "何に取り組みましょうか？",
 	"work.new.title": "新規",
-	"work.new.draft": "下書き",
 	"work.new.agent": "新しいエージェント",
 	"work.new.to": "宛先",
 	"work.new.noProject": "プロジェクトなし",
