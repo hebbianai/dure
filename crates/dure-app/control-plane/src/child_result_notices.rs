@@ -124,7 +124,7 @@ pub(crate) async fn serve(
     form: ReadForm,
     origin: Option<dure_app::AgentInputOriginV1>,
 ) -> Option<Result<serde_json::Value, AgentConversationApiErrorV1>> {
-    let result = state
+    let mut result = state
         .agent_conversations
         .dispatch_as(operation, body, form, origin)
         .await?;
@@ -132,6 +132,12 @@ pub(crate) async fn serve(
         && let Ok(interrupted) = &result
     {
         requeue_dropped(state, interrupted).await;
+    }
+    if operation == crate::agent_conversation_api::READ_OPERATION
+        && let Ok(read) = &mut result
+        && let Err(error) = crate::agent_conversation_api::project_place(state, read).await
+    {
+        return Some(Err(error));
     }
     Some(result)
 }

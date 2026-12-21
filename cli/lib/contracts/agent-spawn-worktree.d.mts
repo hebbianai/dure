@@ -6,7 +6,8 @@ interface SelectedCheckout {
   base_commit_sha: string;
 }
 
-export function validWorktree(value: unknown, options?: { allowUnresolvedBase?: boolean }): boolean;
+export function validCloudEnvironment(providerId: string, id: unknown): boolean;
+export function validWorktree(value: unknown, options?: { allowUnresolvedBase?: boolean; allowCloud?: boolean }): boolean;
 export function selectedCheckoutReference(worktree: SelectedCheckout): {
   canonicalPath: string;
   gitCommonDir: string;
