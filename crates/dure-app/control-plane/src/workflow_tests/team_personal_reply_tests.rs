@@ -796,7 +796,8 @@ async fn a_partial_answer_and_restart_never_nudge_the_same_stretch_twice() {
     )
     .await;
     let waiting = Turns::new(counted(0, false));
-    mentioned.pass(&mut Route::default(), &waiting).await;
+    let passed = mentioned.pass(&mut Route::default(), &waiting).await;
+    assert!(passed.moved, "{passed:?}");
     assert!(
         !nudge(&mentioned, i64::MAX).await,
         "a delivered but unread message cannot consume its nudge"
@@ -804,6 +805,19 @@ async fn a_partial_answer_and_restart_never_nudge_the_same_stretch_twice() {
     let mut ignored = completed(&mentioned, &conversation, vec![first, second], "no-answer").await;
     ignored.response = None;
     assert!(!reply(&mentioned, &ignored).await);
+    assert_eq!(read_marks(&mentioned, &conversation).await.0, second);
+    let deliveries = mentioned
+        .opened()
+        .await
+        .message_deliveries(conversation.clone(), vec![first, second])
+        .await
+        .unwrap();
+    assert!(
+        deliveries
+            .iter()
+            .all(|delivery| delivery.state == DeliveryState::Taken),
+        "both inputs reached the inbox: {deliveries:?}"
+    );
     assert!(
         !nudge(&mentioned, 0).await,
         "a new message gets time for its answer"
