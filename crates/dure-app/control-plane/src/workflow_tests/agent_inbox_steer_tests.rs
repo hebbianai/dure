@@ -147,3 +147,73 @@ async fn refused_remote_steer_keeps_one_visible_input_and_its_sender_for_the_nex
         }
     );
 }
+
+#[tokio::test]
+async fn an_agent_message_queued_during_attach_loss_joins_the_recovered_turn_once() {
+    for remote in [false, true] {
+        let chat = Chat::working().await;
+        let binding = &chat.conversation.binding;
+        let turn = chat.page().await.active_turn.unwrap().turn_id;
+        assert!(
+            chat.state
+                .agent_conversation_runtimes
+                .retire(&binding.interaction_session_id, &binding.runtime)
+                .unwrap()
+        );
+        send(&chat, remote).await;
+        assert_eq!(chat.queue().await, ["inbox-agent-1"]);
+        assert!(
+            chat.state
+                .agent_conversations
+                .start_queued_turn(binding)
+                .await
+                .is_err()
+        );
+        assert!(chat.provider.heard().is_empty());
+
+        chat.state
+            .agent_conversation_runtimes
+            .register(binding.clone(), chat.provider.clone())
+            .unwrap();
+        let taken = chat
+            .state
+            .agent_conversations
+            .start_queued_turn(binding)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(taken.intent.turn_id, turn);
+        assert_eq!(taken.state, AgentTurnEffectStateV1::Accepted);
+        assert!(
+            chat.state
+                .agent_conversations
+                .start_queued_turn(binding)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        send(&chat, remote).await;
+        assert_eq!(chat.provider.heard(), ["yes"]);
+        assert!(chat.queue().await.is_empty());
+        let page = chat.page().await;
+        let inputs: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|row| {
+                row.item
+                    .client_message_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == "inbox-agent-1")
+                    && row.item.body.is_turn_input()
+            })
+            .collect();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].item.turn_id.as_ref(), Some(&turn));
+        if remote {
+            assert!(
+                matches!(&inputs[0].item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
+                if notice.kind == AgentNoticeKindV1::RemoteMessage)
+            );
+        }
+    }
+}

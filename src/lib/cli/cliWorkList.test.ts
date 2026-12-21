@@ -131,6 +131,21 @@ describe("Work list controls", () => {
 		]);
 	});
 
+	it("places the pinned rows under their own heading, in the order they were pinned", async () => {
+		agents = [
+			{ ...listed("agent-one-aaaaaaaa", "p-web"), pinned: 1 },
+			listed("agent-two-aaaaaaaa", "p-web"),
+			{ ...listed("agent-three-aaaaaaaa", "p-web"), pinned: 0 },
+		];
+		directs = [];
+		const answer = await run("list", { profile: undefined });
+		expect(answer.rows.map((row) => [row.agentId, row.place?.kind])).toEqual([
+			["agent-three-aaaaaaaa", "pinned"],
+			["agent-one-aaaaaaaa", "pinned"],
+			["agent-two-aaaaaaaa", "project"],
+		]);
+	});
+
 	it("says a name on one line of a terminal, cut where a long one would run on", async () => {
 		agents = [
 			listed("agent-odd-aaaaaaaa", "p-web", "local", "Fix\nthe build\u001b[0m"),

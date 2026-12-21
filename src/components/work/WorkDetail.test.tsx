@@ -2538,10 +2538,15 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		const title = within(screen.getByRole("heading", { name: "Agent agy" })).getByRole("button");
 		fireEvent.keyDown(title, { key: "Enter" });
 		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.pin") }));
-		expect(screen.getByLabelText(t("spaces.pane.pinned")).closest("button")?.textContent).toContain("Agent agy");
+		// Its row stands under the list's Pinned heading, which is its pin there.
+		const pinnedGroup = () =>
+			[...document.querySelectorAll<HTMLElement>('[data-slot="work-group"]')].find(
+				(group) => group.querySelector("h3")?.textContent === t("spaces.pane.pinned"),
+			);
+		expect(pinnedGroup()?.textContent).toContain("Agent agy");
 		fireEvent.keyDown(title, { key: "Enter" });
 		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.unpin") }));
-		expect(screen.queryByLabelText(t("spaces.pane.pinned"))).toBeNull();
+		expect(pinnedGroup()).toBeUndefined();
 	});
 
 	it("gives an agent whose provider shows no box here a box to write to it first (#3111)", () => {
