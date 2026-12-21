@@ -175,11 +175,37 @@ async fn scan(
     pending: &mut BTreeSet<AgentIdV1>,
     wakes: &mut Wakes,
 ) -> Result<(), &'static str> {
-    match enqueue_active(state, pending).await {
+    let registered = pend_registered(state, pending).await;
+    match enqueue_active(state, pending).await.and(registered) {
         Ok(()) => wakes.settle(&Owed::Scan),
         Err(code) => wakes.failed(Owed::Scan, code, clock()?),
     }
     Ok(())
+}
+
+/// Pends the Agents of the conversations registered since this last ran: a
+/// conversation a relaunch took over after a cut turn may have nothing else
+/// that pends it (#3099). Those whose binding could not be read are kept for
+/// the scan's retry.
+async fn pend_registered(
+    state: &ServiceState,
+    pending: &mut BTreeSet<AgentIdV1>,
+) -> Result<(), &'static str> {
+    let mut unread = Vec::new();
+    for interaction_session_id in state.agent_conversation_runtimes.take_registered() {
+        match state.store.agent_interaction(&interaction_session_id).await {
+            Ok(Some(binding)) => {
+                pending.insert(binding.agent_id);
+            }
+            Ok(None) => {}
+            Err(_) => unread.push(interaction_session_id),
+        }
+    }
+    if unread.is_empty() {
+        return Ok(());
+    }
+    state.agent_conversation_runtimes.keep_registered(unread);
+    Err("agent_conversation_store_failed")
 }
 
 /// One step for an Agent; `Some` is when its recovery next needs a step.
@@ -235,11 +261,23 @@ pub(crate) async fn advance(
     // and the next message finds a provider (#2583).
     if turn_left_without_provider(state, &binding).await? {
         agent_runtime_recovery::request_stable(state, agent_id).await;
-    } else if cut_turn::tell(state, &binding).await? {
-        // The relaunched conversation is told that its turn was cut off
-        // (#3099). That input is queued now: the step it wakes starts it,
-        // and a goal goes on after its turn.
-        return Ok(wake_at_ms);
+    } else {
+        match cut_turn::tell(state, &binding).await {
+            // The relaunched conversation is told that its turn was cut off
+            // (#3099). That input is queued now: the step it wakes starts
+            // it, and a goal goes on after its turn.
+            Ok(true) => return Ok(wake_at_ms),
+            Ok(false) => {}
+            // A notice that could not be given never ends a goal: the
+            // goal's step goes on without it.
+            Err(stalled) if goal.is_some() => {
+                eprintln!(
+                    "Dure conversation {agent_id} cut turn was not told: {}",
+                    stalled.code
+                );
+            }
+            Err(stalled) => return Err(stalled),
+        }
     }
     match goal {
         Some(goal) => agent_goal::advance(state, goal)
@@ -345,16 +383,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             // A provider that takes input now, possibly launched outside
             // runtime recovery: input that waited for it starts, and a
             // conversation it took over after a cut turn is told (#3099).
-            () = state.agent_conversation_runtimes.registered() => {
-                for interaction_session_id in state.agent_conversation_runtimes.take_registered() {
-                    match state.store.agent_interaction(&interaction_session_id).await {
-                        Ok(Some(binding)) => { pending.insert(binding.agent_id); }
-                        Ok(None) => {}
-                        Err(_) => wakes.owe_scan("agent_conversation_store_failed", clock()?),
-                    }
-                }
-                scan(&state, &mut pending, &mut wakes).await?
-            }
+            () = state.agent_conversation_runtimes.registered() => scan(&state, &mut pending, &mut wakes).await?,
             Some(agent_id) = native_failures.recv() => {
                 pending.insert(agent_id);
             }

@@ -14,10 +14,11 @@
 //! told: the agent's work has moved on, or the person's has.
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentInteractionBindingV1, AgentInteractionSessionIdV1,
-    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
-    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineRowV1, AgentTimelineStore as _, AgentTurnFailureReasonV1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionSessionIdV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _,
+    AgentTurnFailureReasonV1,
 };
 use sha2::{Digest, Sha256};
 
@@ -36,11 +37,13 @@ const STEP_CHARS: usize = 200;
 /// What the input that tells a cut turn starts with, its turn's ID too.
 const INPUT_PREFIX: &str = "cut-turn-";
 
-/// A cut turn to tell: the input that tells it, and its last step.
+/// A cut turn to tell: the input that tells it, its last step, and when it
+/// started, or, when its start is past the rows read, the oldest it may have.
 #[derive(Debug, Eq, PartialEq)]
 struct Cut {
     input_id: String,
     step: Option<(&'static str, String)>,
+    since_ms: i64,
 }
 
 /// Tells the conversation of the turn its runtime's replacement cut off, if
@@ -53,27 +56,40 @@ pub(super) async fn tell(
     if state.agent_conversation_runtimes.resolve(binding).is_err() {
         return Ok(false);
     }
-    let read = state
-        .store
-        .read_agent_timeline(&AgentTimelineReadRequestV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: binding.interaction_session_id.clone(),
-            direction: AgentTimelineReadDirectionV1::Tail,
-            cursor: None,
-            limit: TAIL_ROWS,
-        })
-        .await
-        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
-    let AgentTimelineReadV1::Page { page } = read else {
-        return Ok(false);
-    };
-    if page.active_turn.is_some() || !page.queued_inputs.inputs.is_empty() {
+    // The loop steps on each row a running turn writes: one row says that
+    // it runs, before the tail a cut is read from.
+    if tail(state, binding, 1).await?.is_none() {
         return Ok(false);
     }
+    let Some(page) = tail(state, binding, TAIL_ROWS).await? else {
+        return Ok(false);
+    };
     let now = now_ms().map_err(|_| Stalled::owed("agent_conversation_clock_unavailable"))?;
     let Some(cut) = untold_cut(&page.rows, &binding.interaction_session_id, now) else {
         return Ok(false);
     };
+    // A runtime transition replaced the runtime, as a Resume after the
+    // person's Stop, or a move to another account or project, does: what the
+    // person or the agent chose, which this never undoes. Only a turn its
+    // recovery cut is told of.
+    let (transitions, partial) = state
+        .store
+        .recent_agent_runtime_transitions()
+        .await
+        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
+    let transitions: Vec<_> = transitions
+        .iter()
+        .map(|record| {
+            (
+                &record.intent.source.agent_id,
+                record.created_at_ms,
+                record.updated_at_ms,
+            )
+        })
+        .collect();
+    if transitioned(&transitions, partial, &binding.agent_id, cut.since_ms) {
+        return Ok(false);
+    }
     AgentInbox::Conversation(binding.clone())
         .deliver(
             state,
@@ -92,6 +108,54 @@ pub(super) async fn tell(
         .await
         .map_err(|_| Stalled::owed("agent_cut_turn_tell_failed"))?;
     Ok(true)
+}
+
+/// The newest `limit` rows of the conversation, while no turn runs and
+/// nothing waits in its queue.
+async fn tail(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    limit: usize,
+) -> Result<Option<Box<AgentTimelinePageV1>>, Stalled> {
+    let read = state
+        .store
+        .read_agent_timeline(&AgentTimelineReadRequestV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            direction: AgentTimelineReadDirectionV1::Tail,
+            cursor: None,
+            limit,
+        })
+        .await
+        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
+    Ok(match read {
+        AgentTimelineReadV1::Page { page }
+            if page.active_turn.is_none() && page.queued_inputs.inputs.is_empty() =>
+        {
+            Some(page)
+        }
+        _ => None,
+    })
+}
+
+/// Whether `transitions`, the newest first as (Agent, admitted, last moved),
+/// show that `agent_id`'s runtime moved through one since `since_ms`, or
+/// cannot show it did not: `partial` when older ones were left out, and the
+/// oldest read is not older than that.
+fn transitioned(
+    transitions: &[(&AgentIdV1, i64, i64)],
+    partial: bool,
+    agent_id: &AgentIdV1,
+    since_ms: i64,
+) -> bool {
+    let reaches_back = !partial
+        || transitions
+            .last()
+            .is_some_and(|(_, admitted, _)| *admitted < since_ms);
+    !reaches_back
+        || transitions.iter().any(|(agent, admitted, moved)| {
+            *agent == agent_id && (*admitted).max(*moved) >= since_ms
+        })
 }
 
 /// The cut turn `rows` (oldest first) end in, when there is one to tell as
@@ -155,9 +219,25 @@ fn untold_cut(
         .rev()
         .take_while(|row| !turn_boundary(&row.item.body))
         .find_map(|row| step_summary(&row.item.body));
+    let since_ms = rows[..end]
+        .iter()
+        .rev()
+        .find(|row| {
+            matches!(
+                row.item.body,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnStarted,
+                    ..
+                }
+            ) && row.item.client_message_id == cut.client_message_id
+        })
+        .map_or(cut.created_at_ms - TOLD_WITHIN_MS, |started| {
+            started.item.created_at_ms
+        });
     Some(Cut {
         input_id: format!("{INPUT_PREFIX}{digest}"),
         step,
+        since_ms,
     })
 }
 
@@ -337,6 +417,68 @@ mod tests {
              runtime, and commands that turn started have ended. Check what already happened \
              before you repeat a step that changes something. Continue where you left off."
         );
+    }
+
+    #[test]
+    fn a_cut_is_dated_from_its_turns_start_or_the_oldest_it_may_have() {
+        let rows = cut_turn("message-1", Vec::new());
+        assert_eq!(
+            untold_cut(&rows, &session(), NOW).unwrap().since_ms,
+            NOW - 1_000
+        );
+
+        // Its start is past the rows read.
+        assert_eq!(
+            untold_cut(&rows[2..], &session(), NOW).unwrap().since_ms,
+            NOW - 1_000 - TOLD_WITHIN_MS
+        );
+    }
+
+    #[test]
+    fn a_turn_a_runtime_transition_cut_is_not_told() {
+        let agent = AgentIdV1::new("agent-cut").unwrap();
+        let other = AgentIdV1::new("agent-other").unwrap();
+        let since = NOW - 1_000;
+
+        // None of the Agent's since, all read: a recovery cut it.
+        assert!(!transitioned(&[], false, &agent, since));
+        assert!(!transitioned(
+            &[(&other, since, since)],
+            false,
+            &agent,
+            since
+        ));
+        assert!(!transitioned(
+            &[(&agent, since - 5, since - 1)],
+            false,
+            &agent,
+            since
+        ));
+        // Its Resume after a Stop, admitted or moved on since.
+        assert!(transitioned(
+            &[(&agent, since + 5, since + 5)],
+            false,
+            &agent,
+            since
+        ));
+        assert!(transitioned(
+            &[(&agent, since - 5, since + 5)],
+            false,
+            &agent,
+            since
+        ));
+        // Older ones left out, and the oldest read is not older than the cut
+        // turn: one of the Agent's may be among them.
+        assert!(transitioned(&[(&other, since, since)], true, &agent, since));
+        assert!(!transitioned(
+            &[
+                (&other, since + 5, since + 5),
+                (&other, since - 5, since - 5)
+            ],
+            true,
+            &agent,
+            since
+        ));
     }
 
     #[test]

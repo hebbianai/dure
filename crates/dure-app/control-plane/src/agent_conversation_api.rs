@@ -288,6 +288,17 @@ impl AgentConversationRuntimeRegistry {
             .unwrap_or_default()
     }
 
+    /// Keeps `interaction_session_ids`, taken and not yet followed up, for
+    /// the next [`Self::take_registered`].
+    pub(crate) fn keep_registered(
+        &self,
+        interaction_session_ids: impl IntoIterator<Item = AgentInteractionSessionIdV1>,
+    ) {
+        if let Ok(mut since) = self.registered_since.lock() {
+            since.extend(interaction_session_ids);
+        }
+    }
+
     pub fn retire(
         &self,
         interaction_session_id: &AgentInteractionSessionIdV1,
@@ -1493,6 +1504,14 @@ mod tests {
                 .unwrap();
         }
 
+        assert_eq!(
+            registry.take_registered(),
+            std::slice::from_ref(&binding.interaction_session_id)
+        );
+        assert!(registry.take_registered().is_empty());
+
+        // One taken and not followed up is taken again.
+        registry.keep_registered([binding.interaction_session_id.clone()]);
         assert_eq!(
             registry.take_registered(),
             std::slice::from_ref(&binding.interaction_session_id)
