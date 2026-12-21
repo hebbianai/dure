@@ -160,9 +160,7 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 				expected.length > 0 && visible(expected[expected.length - 1]),
 			composer: Boolean(conversation?.querySelector("textarea")),
 			alert: Boolean(conversation?.querySelector('[role="alert"]')),
-			none: Boolean(
-				conversation?.textContent?.includes(t("work.conversation.none")),
-			),
+			terminal: Boolean(conversation?.querySelector('[data-slot="work-terminal"]')),
 			/** The line an ended session shows in place of the composer. */
 			endedLine:
 				conversation

@@ -267,6 +267,7 @@ export function channelsActions(
 					body: draft.body,
 					mentions: draft.mentions,
 					clientId,
+					...(draft.answers === undefined ? {} : { answers: { seq: draft.answers } }),
 					...(attachments.length ? { attachments } : {}),
 				});
 				if (!outcome.taken) return outcome;

@@ -28,7 +28,6 @@ export const work: Record<string, string> = {
 	"work.detail.moveRight": "向右移动",
 	"work.detail.removed": "此智能体已被移除。",
 	"work.conversation.label": "对话",
-	"work.conversation.none": "这里没有可显示的对话记录。",
 	"work.backgroundWork.failed": "{n} 个失败",
 	"work.backgroundWork.stopped": "{n} 个已停止",
 	"work.backgroundWork.done": "{n} 个完成",

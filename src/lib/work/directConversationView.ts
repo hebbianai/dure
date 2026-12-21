@@ -11,6 +11,12 @@ export function grantedBetweenTwo(granted: readonly string[]): readonly string[]
 	return granted.filter((action) => !NOT_BETWEEN_TWO.has(action));
 }
 
+/** The snapshot of a backend that keeps which message a message answers. */
+export function withAnswers(snapshot: TeamChannelsSnapshot, answers: boolean): TeamChannelsSnapshot {
+	if (!answers) return snapshot;
+	return { ...snapshot, organizations: snapshot.organizations.map((each) => ({ ...each, answers: true })) };
+}
+
 /** What the app knows of one of its agents on a backend. */
 export interface AppAgent {
 	provider: Provider;
