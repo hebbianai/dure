@@ -1,3 +1,4 @@
+import { asParsedQaFlag, type ParsedQaFlag } from "@/lib/qa/qaFlag";
 import { DURABLE_APP_STORE_NAME, durableAppStorage, useStore } from "@/store";
 
 export interface QaLocalProject {
@@ -6,9 +7,11 @@ export interface QaLocalProject {
 	path: string;
 }
 
-export function qaLocalProjectPath(flag: string): string | undefined {
-	const path = flag
-		.match(/^localproject=(.+)$/mu)?.[1]
+export function qaLocalProjectPath(
+	flag: ParsedQaFlag | string,
+): string | undefined {
+	const path = asParsedQaFlag(flag)
+		.pairs.get("localproject")
 		?.trim()
 		.replace(/\/+$/u, "");
 	return path || undefined;
