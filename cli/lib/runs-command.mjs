@@ -18,7 +18,7 @@ import { formatRunCandidates, listRunRecords, resolveRunAgent, runtimeStateLabel
   from "./run-agent-selection.mjs";
 import { collectConversationAgentResume, conversationAgentArgs, formatConversationAgentResume }
   from "./conversation-agent-resume.mjs";
-import { conversationHolders, runningSessions } from "./conversation-holders.mjs";
+import { agentRunningConversation, conversationHolders, runningSessions } from "./conversation-holders.mjs";
 import { collectRunConversationResume, formatRunConversationResume, newAgentNotice } from "./run-conversation-resume.mjs";
 import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
@@ -431,7 +431,7 @@ export async function collectRunsCommand({
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? {
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
-          onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
+          resolveBackend: () => resolveBackend({ takesChanges: true }), onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
             : formatAccountSwitchWaiting(event, runReference({ ...base, ...owner() }))),
         } : undefined });
       return { ...base, ok: accountSwitch.ok, ...owner(), accountSwitch,
@@ -559,6 +559,11 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
         const { here, others } = await holders.mayHaveIt(place);
         return { here: candidates(here), others };
       } : undefined,
+      // A writer that appears after the lookup above refuses the start late.
+      // Asked once more, the one Agent bound to the only session here that runs
+      // the conversation now is named (#2883).
+      runsItNow: !opts.newAgent && holders ? (except) =>
+        agentRunningConversation({ ...asked, backend, requestBackend, native, except }) : undefined,
       projectId: opts.project, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,

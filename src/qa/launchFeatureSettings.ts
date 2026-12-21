@@ -1,4 +1,4 @@
-// Settings → General → Agent in the real app (#1901): Claude Code's
+// Settings → Agents in the real app (#1901). Toggle the
 // experimental Code Mode switch, turned off and on through the real local
 // backend, captured in light and dark. Then the client starts Claude agents
 // to see what each launch carries (scripts/qa/launch-features-settings-client.mjs).
@@ -55,7 +55,7 @@ function rowOf(control: Element): HTMLElement {
  * the switch as a person sets it, and read back from the backend. */
 async function show(on: boolean) {
 	dismissNotices();
-	if (!codeModeSwitch()) openSettingsPage("general");
+	if (!codeModeSwitch()) openSettingsPage("agents");
 	await waitFor(
 		"The Code Mode switch did not appear",
 		() => Boolean(codeModeSwitch()),

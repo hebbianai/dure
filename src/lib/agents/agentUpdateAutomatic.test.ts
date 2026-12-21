@@ -40,8 +40,25 @@ describe("Update agents after each update", () => {
 					candidate("e", "unlisted"),
 				],
 				profiles,
+				{},
 			).map((one) => one.agentId),
 		).toEqual(["a", "b"]);
+	});
+
+	it("keeps an agent asked to end its background work wherever it runs", () => {
+		const profiles = [
+			testDureBackendProfile("old", "ssh", {
+				missingCapabilities: [SCHEDULED_WORK_HOLDS_CAPABILITY],
+			}),
+		];
+
+		expect(
+			automaticAgentUpdateCandidates(
+				[candidate("asked", "old"), candidate("other", "old")],
+				profiles,
+				{ asked: { sessionId: "session-asked", version: "0.2.150" } },
+			).map((one) => one.agentId),
+		).toEqual(["asked"]);
 	});
 
 	it("turns on as this computer's backend allows, whatever a server can do", () => {

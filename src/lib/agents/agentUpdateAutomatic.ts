@@ -1,4 +1,5 @@
 import type { AgentUpdateCandidate } from "@/lib/agents/agentUpdate";
+import type { AgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 
 /** What a backend lists when an agent's restart can wait for its scheduled
@@ -27,14 +28,17 @@ export function automaticAgentUpdateSupported(
 	return local.some(holdsScheduledWork);
 }
 
-/** Of `candidates`, the ones the automatic run takes: their backend, on this
- * computer or a server, can restart them so that their scheduled tasks hold
- * them. */
+/** Of `candidates`, the ones the automatic run may take: those asked to end
+ * their background work, whose restart doesn't wait for scheduled tasks, and
+ * those whose backend, on this computer or a server, can restart them so that
+ * their scheduled tasks hold them. */
 export function automaticAgentUpdateCandidates(
 	candidates: readonly AgentUpdateCandidate[],
 	profiles: readonly DureBackendProfileSummary[],
+	asks: AgentUpdateAsks,
 ): AgentUpdateCandidate[] {
 	return candidates.filter((candidate) => {
+		if (asks[candidate.agentId] !== undefined) return true;
 		const profile = profiles.find((one) => one.id === candidate.profileId);
 		return profile !== undefined && holdsScheduledWork(profile);
 	});

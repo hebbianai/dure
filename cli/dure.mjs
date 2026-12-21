@@ -3561,7 +3561,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
   dure send <name> (--file PATH | --stdin) [--no-enter] [--json]
                                       Send exact UTF-8 text; JSON describes delivery, not task completion
                                       --idempotency-key applies to the running app broker path
-                                      Uncertain app-independent delivery is not retried automatically
+                                      Uncertain app-independent delivery is checked in Chat, never sent twice
   dure notify <message...> [--file PATH]... [--json]
                                       Send the person a message, and an agent's files: alert and phone
   dure enter <name> [--draft-wait SECONDS] [--ignore-draft]
@@ -4048,7 +4048,7 @@ async function main() {
     const { resolveRunPresentationTarget } = await import("./lib/run-presentation.mjs");
     const interruption = opts.whenIdle ? captureInterruption() : undefined; // ends a --when-idle wait between tries
     const report = await collectRunsCommand({ opts,
-      resolveBackend: () => backendProfileQueryContext(opts), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
+      resolveBackend: (options) => backendProfileQueryContext(opts, options), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),
       loadRegistry: loadClientProjection, signal: interruption?.signal }).finally(() => interruption?.dispose());
     process.stdout.write(`${opts.json ? JSON.stringify(report) : formatRunsCommand(report)}\n`);

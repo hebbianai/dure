@@ -9,13 +9,17 @@ const mocks = vi.hoisted(() => ({
 	project: vi.fn(),
 }));
 
-vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
-	...(await original<object>()),
-	createDureAgentRuntimeClient: () => ({
-		...mocks,
-		inspectExact: mocks.inspect,
-	}),
-}));
+vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => {
+	const { inspectChangeOver } = await import("@/test/dureAgentRuntimeFixtures");
+	return {
+		...(await original<object>()),
+		createDureAgentRuntimeClient: () => ({
+			...mocks,
+			inspectExact: mocks.inspect,
+			inspectChange: inspectChangeOver(mocks.inspect),
+		}),
+	};
+});
 vi.mock("@/lib/ipc/dureBackend", async (original) => ({
 	...(await original<object>()),
 	resolveSelectedDureBackendRouteAuthority: async () => routeAuthority,

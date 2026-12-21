@@ -465,6 +465,22 @@ describe("refusedForNow", () => {
 		});
 	});
 
+	it("says scheduled tasks beside other work hold a restart that waits for them, so the agent isn't asked", () => {
+		const beside = {
+			items: [],
+			counts: {},
+			scheduled: [{ id: "57137911" }],
+			scheduledOnly: false,
+		};
+
+		expect(refusedForNow("agent_background_work", beside, true)).toMatchObject({
+			reason: "scheduled_tasks",
+		});
+		expect(refusedForNow("agent_background_work", beside)).toMatchObject({
+			reason: "agent_background_work",
+		});
+	});
+
 	it("says when only scheduled tasks hold a restart that waits for them", () => {
 		const only = {
 			items: [],

@@ -10,6 +10,7 @@ import {
 	railViewMarksKeptForContent,
 	railViewOpens,
 	railViewPlace,
+	railViewShownTab,
 	withRailViewMark,
 } from "@/lib/sidebar/railViews";
 
@@ -99,6 +100,13 @@ describe("where a view can open", () => {
 
 	it("names no view for a plugin's tab", () => {
 		expect(railView("plugin")).toBeUndefined();
+	});
+
+	it("shows Spaces for a saved view that cannot open here, and any other tab as saved", () => {
+		expect(railViewShownTab("automations", { ...pro, mode: "basic" })).toBe("spaces");
+		expect(railViewShownTab("channels", { ...pro, teamSpace: false })).toBe("spaces");
+		expect(railViewShownTab("automations", pro)).toBe("automations");
+		expect(railViewShownTab("plugin", { ...pro, mode: "basic" })).toBe("plugin");
 	});
 });
 

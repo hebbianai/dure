@@ -58,7 +58,7 @@ import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
 import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 
-/** Settings → Backends: every SSH backend this app reaches and how it stands
+/** Settings → Servers: every SSH backend this app reaches and how it stands
  * against this app (#1751), named after the SSH Host it is the backend of,
  * then every Host without one (#1949). The title bar warns about a replaced
  * or an outdated one; this page also says which have an update, can't be
@@ -128,10 +128,9 @@ export function BackendsPage({
 		)?.host?.name ?? profileId;
 	return (
 		<>
-			<PageTitle
-				title={t("settings.backends.title")}
-				desc={t("settings.backends.description")}
-			/>
+			<div data-backend-section>
+				<PageTitle title={t("settings.nav.servers")} desc={t("settings.backends.description")} />
+			</div>
 			<SettingsSection first>
 				<ThisComputerRow />
 				{rows.length === 0 ? (

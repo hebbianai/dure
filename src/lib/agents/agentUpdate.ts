@@ -387,27 +387,28 @@ export function restingState(
 }
 
 /** What a refusal's `backgroundWork` says of scheduled work: `only` when it
- * alone holds the agent, `unknown` when it names some without saying
- * whether only that is pending, which a Host too old to tell leaves out. */
-function scheduledWork(backgroundWork: unknown): "only" | "unknown" | null {
+ * alone holds the agent, `beside` when it holds it beside other work, and
+ * `unknown` when it names some without saying whether only that is pending,
+ * which a Host too old to tell leaves out. */
+function scheduledWork(
+	backgroundWork: unknown,
+): "only" | "beside" | "unknown" | null {
 	if (!backgroundWork || typeof backgroundWork !== "object") return null;
 	const { scheduled, scheduledOnly } = backgroundWork as Record<
 		string,
 		unknown
 	>;
 	if (scheduledOnly === true) return "only";
-	return Array.isArray(scheduled) &&
-		scheduled.length > 0 &&
-		typeof scheduledOnly !== "boolean"
-		? "unknown"
-		: null;
+	if (!Array.isArray(scheduled) || scheduled.length === 0) return null;
+	return typeof scheduledOnly === "boolean" ? "beside" : "unknown";
 }
 
 /** A busy refusal's row, from its `reasonCode` and `backgroundWork`. A reason
  * that only says the agent moved between two looks waits like a turn; one
  * this client does not know waits with no reason, and its caller says what
- * it can (`agentUpdateRefusal`). Scheduled tasks alone hold only a restart
- * asked to wait for them (`scheduledWorkHolds`). */
+ * it can (`agentUpdateRefusal`). Scheduled tasks hold only a restart asked to
+ * wait for them (`scheduledWorkHolds`), alone or beside other work: such an
+ * agent waits for the person and isn't asked to end its work. */
 export function refusedForNow(
 	reasonCode: unknown,
 	backgroundWork?: unknown,
@@ -418,7 +419,7 @@ export function refusedForNow(
 		reasonCode === "agent_background_work"
 	) {
 		const scheduled = scheduledWork(backgroundWork);
-		if (scheduled === "only" && scheduledWorkHolds)
+		if (scheduledWorkHolds && (scheduled === "only" || scheduled === "beside"))
 			return waiting("scheduled_tasks");
 		if (scheduled === "unknown") return waiting("scheduled_beside_unknown");
 	}

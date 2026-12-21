@@ -28,7 +28,6 @@ import {
 	type AgentUpdateRunState,
 	agentUpdateRowInHand,
 	getAgentUpdateRun,
-	resumeAskedAgents,
 	startAutomaticAgentUpdate,
 	subscribeAgentUpdateRun,
 } from "@/lib/agents/agentUpdateRun";
@@ -295,32 +294,29 @@ export function useAgentUpdateAutomaticSwitch(): {
 	};
 }
 
-/** While "Update agents after each update" is on and the backend on this
- * computer can wait for scheduled tasks, the run takes each agent on an
- * older Dure by itself, once per app session and release: a server's agent
- * only when that server can wait for them too. The main window runs this
- * once. */
+/** The run takes the agents on an older Dure that were asked to end their
+ * background work, and every one while "Update agents after each update" is
+ * on and the backend can wait for scheduled tasks: a server's agent only when
+ * that server can wait for them too. The main window runs this once. */
 export function useAutomaticAgentUpdate(): void {
 	const [on] = useAgentUpdateAutomatic();
 	const supported = useAutomaticAgentUpdateSupport();
+	const all = on && supported === true;
 	const profiles = useBackendCompatibilityStore((state) => state.profiles);
 	const older = useOlderAgents();
-	useEffect(() => {
-		if (on && supported === true) {
+	useEffect(
+		() =>
 			startAutomaticAgentUpdate(
-				automaticAgentUpdateCandidates(older, profiles),
+				automaticAgentUpdateCandidates(
+					older,
+					profiles,
+					agentUpdateBackend.asks(),
+				),
 				agentUpdateBackend,
-			);
-		}
-	}, [on, supported, older, profiles]);
-}
-
-/** Agents asked to end their background work before the app was closed are
- * restarted once they rest, as they were told, and told once they restarted.
- * The main window runs this once. */
-export function useAskedAgents(): void {
-	const older = useOlderAgents();
-	useEffect(() => resumeAskedAgents(older, agentUpdateBackend), [older]);
+				all,
+			),
+		[all, older, profiles],
+	);
 }
 
 /** What the card was answered "Not now" for, on each backend, and how to
