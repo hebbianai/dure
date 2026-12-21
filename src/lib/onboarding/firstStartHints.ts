@@ -36,7 +36,9 @@ export function firstConversationFacts(
 	const complete =
 		!page.more &&
 		page.missing === undefined &&
-		(previous ? previous.replied === false : (page.messages[0]?.seq ?? 1) === 1);
+		(previous
+			? previous.replied === false
+			: (page.messages[0]?.seq ?? 1) === 1);
 	return { answered, ...(replied || complete ? { replied } : {}) };
 }
 
@@ -57,7 +59,8 @@ export function completedFirstStartHints(
 	facts: FirstStartFacts,
 ): FirstStartHint[] {
 	const answered = facts.rows.some((each) => each.facts?.answered);
-	const replied = facts.replied || facts.rows.some((each) => each.facts?.replied);
+	const replied =
+		facts.replied || facts.rows.some((each) => each.facts?.replied);
 	return [
 		...(facts.started || answered || replied ? ["new" as const] : []),
 		...(replied ? ["reply" as const] : []),

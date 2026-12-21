@@ -255,8 +255,15 @@ describe("one nonblocking first-start card", () => {
 		};
 		state.selected = { direct: { key: "another-conversation" } };
 		useWindowSidebarStore.getState().setTab("work");
-		render(<><Fixture /><textarea aria-label="Work reply" /></>);
-		const action = await screen.findByRole("button", { name: t("onboarding.firstSteps.reply.action") });
+		render(
+			<>
+				<Fixture />
+				<textarea aria-label="Work reply" />
+			</>,
+		);
+		const action = await screen.findByRole("button", {
+			name: t("onboarding.firstSteps.reply.action"),
+		});
 		const composer = screen.getByRole("textbox", { name: "Work reply" });
 		composer.focus();
 		fireEvent.keyDown(composer, { key: "Escape" });

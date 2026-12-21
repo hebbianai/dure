@@ -34,12 +34,17 @@ export function useFirstStartFacts(
 		visible,
 	}: { started: boolean; hasAgents: boolean; visible: boolean },
 ): FirstStartFacts {
-	const cached = useRef(new Map<string, {
-		through: number;
-		observed: number;
-		facts?: FirstConversationFacts;
-		pending?: Promise<void>;
-	}>());
+	const cached = useRef(
+		new Map<
+			string,
+			{
+				through: number;
+				observed: number;
+				facts?: FirstConversationFacts;
+				pending?: Promise<void>;
+			}
+		>(),
+	);
 	const foundReply = useRef(false);
 	const [replied, setReplied] = useState(false);
 	const [words, setWords] = useState<
@@ -77,18 +82,31 @@ export function useFirstStartFacts(
 						limit: 100,
 					});
 					if (!("answer" in answer) || answer.answer !== "messages") return;
-					let facts = firstConversationFacts(row, answer, workspace.person, kept.facts);
+					let facts = firstConversationFacts(
+						row,
+						answer,
+						workspace.person,
+						kept.facts,
+					);
 					let through = answer.messages.at(-1)?.seq ?? kept.through;
 					if (answer.more && !facts.replied) {
 						// Bound an old or busy transcript; skipped history stays unknown.
-						const latest = await workspace.client.query(workspace.organization, {
-							read: "timeline",
-							conversation: row.conversation,
-							range: "latest",
-							limit: 100,
-						});
+						const latest = await workspace.client.query(
+							workspace.organization,
+							{
+								read: "timeline",
+								conversation: row.conversation,
+								range: "latest",
+								limit: 100,
+							},
+						);
 						if ("answer" in latest && latest.answer === "messages") {
-							facts = firstConversationFacts(row, latest, workspace.person, facts);
+							facts = firstConversationFacts(
+								row,
+								latest,
+								workspace.person,
+								facts,
+							);
 							through = latest.messages.at(-1)?.seq ?? through;
 						}
 					}
@@ -101,11 +119,17 @@ export function useFirstStartFacts(
 				kept.pending = undefined;
 			}
 			if (active) {
-				setWords(new Map(rows.map((row) => [row.key, cached.current.get(row.key)?.facts])));
+				setWords(
+					new Map(
+						rows.map((row) => [row.key, cached.current.get(row.key)?.facts]),
+					),
+				);
 				setReplied(foundReply.current);
 			}
 		})();
-		return () => { active = false; };
+		return () => {
+			active = false;
+		};
 	}, [direct.rows, visible, replied]);
 	const rows = direct.rows.map((row) => ({ row, facts: words.get(row.key) }));
 	const [local, setLocal] = useState<readonly PairedDevice[]>();
