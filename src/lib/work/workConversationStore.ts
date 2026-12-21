@@ -41,6 +41,10 @@ interface WorkConversationSelection extends OpenConversations {
 	all: boolean;
 	/** What the person searches the list for; null while search is closed. */
 	query: string | null;
+	/** Only an explicit reply action asks the newly mounted composer for focus. */
+	compose: WorkConversationPlace | null;
+	requestComposer(place: WorkConversationPlace): void;
+	composerFocused(place: WorkConversationPlace): void;
 	/** The row dragged out of this window's list; null while none is. */
 	dragged: string | null;
 	/** How many conversations the main area has room for side by side
@@ -67,6 +71,12 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	opening: null,
 	all: false,
 	query: null,
+	compose: null,
+	requestComposer: (compose) => set({ compose }),
+	composerFocused: (place) => {
+		const current = get().compose;
+		if (current?.organization === place.organization && current.conversation === place.conversation) set({ compose: null });
+	},
 	dragged: null,
 	room: Number.POSITIVE_INFINITY,
 	// What the person picks comes before what an alert asked for.

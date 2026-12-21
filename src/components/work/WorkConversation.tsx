@@ -1,3 +1,5 @@
+import { CHAT_ATTACHMENTS_UNAVAILABLE } from "@/lib/agents/chat/chatAttachmentTarget";
+import { cloudProvider } from "@/lib/work/cloudPlace";
 import { type ReactNode, useEffect, useState } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
@@ -108,7 +110,16 @@ function WorkChatConversation({
 	// The window's shared lease on the session: the pane, its large window
 	// and this column read and send through the same controller.
 	const session = useAgentChatSession(agent.id, profile);
-	const attachmentTarget = useChatAttachmentTarget(agent);
+	const cloud =
+		session.page?.place?.kind === "cloud" && cloudProvider(agent.provider);
+	const lostThread = Boolean(
+		cloud &&
+			session.page &&
+			!session.page.activeTurn &&
+			!session.page.binding.providerConversationRef,
+	);
+	const localTarget = useChatAttachmentTarget(agent);
+	const attachmentTarget = cloud ? CHAT_ATTACHMENTS_UNAVAILABLE : localTarget;
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const identity = session.draftIdentity;
 	// A runtime change that did not start the Agent stops every surface's
@@ -129,7 +140,9 @@ function WorkChatConversation({
 	// conversation, the column runs no other pane controls: it has no
 	// recovery or new conversation, and its team is the managed list above,
 	// so there is no team line.
-	const launchSelection = useAgentPaneLaunchSelection(launchPaneId);
+	const launchSelection = useAgentPaneLaunchSelection(
+		cloud ? undefined : launchPaneId,
+	);
 	return (
 		<AgentChatTranscript
 			session={session}
@@ -140,6 +153,16 @@ function WorkChatConversation({
 				<AgentChatPendingAnswer session={session} pending={pending} />
 			)}
 		>
+			{cloud && (
+				<p className="px-3 py-1 text-meta text-muted-foreground">
+					{t("work.cloud.runsOn", { name: cloud.name })}
+				</p>
+			)}
+			{lostThread && cloud && (
+				<ChatAlert className="mx-2">
+					{t("work.cloud.notResumable", { provider: cloud.reviewIn })}
+				</ChatAlert>
+			)}
 			<AgentGoalBar
 				key={`${identity.backendProfileId}:${identity.agentId}:${identity.interactionSessionId}`}
 				session={session}
@@ -147,11 +170,11 @@ function WorkChatConversation({
 			{!readOnly && (
 				<ChatComposer
 					session={session}
-					disabled={false}
+					disabled={lostThread}
 					attachmentTarget={attachmentTarget}
 					runtimeRepair={runtimeRepair}
 					launchSelection={launchSelection}
-					onOpenLaunchPane={() => revealAgent(agent.id)}
+					onOpenLaunchPane={cloud ? undefined : () => revealAgent(agent.id)}
 				/>
 			)}
 		</AgentChatTranscript>

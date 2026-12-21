@@ -84,6 +84,7 @@ mod schedule_runs;
 mod schedule_schema;
 mod schedules;
 mod schema;
+pub use schema::{StoreBackupsSummary, migration_backups_summary};
 mod session_agents;
 mod session_checkout;
 pub mod slow_statements;
@@ -105,7 +106,7 @@ pub use orchestration::{
     OrchestrationDispatchContextResolutionV1, OrchestrationDispatchGenerationV1,
     OrchestrationDispatchSessionInspectionReceiptV1, OrchestrationDispatchSessionRebindReceiptV1,
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
-    message_progress::OrchestrationMessageProgressV1,
+    SESSION_REBOUND_WAKE_REASON, message_progress::OrchestrationMessageProgressV1,
     session_identity as orchestration_session_identity, wake_messages::WokenInteractionV1,
     wake_retries::QueuedOrchestrationWakeV1,
 };
@@ -265,6 +266,10 @@ impl SqliteDomainStore {
 
     pub fn database_path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn migration_backups_summary(&self) -> schema::StoreBackupsSummary {
+        schema::migration_backups_summary(&self.path)
     }
 
     pub async fn close(&self) {
@@ -722,6 +727,22 @@ impl AgentTimelineStore for SqliteDomainStore {
         gap: &'a dure_app::AgentProviderGapV1,
     ) -> DomainStoreFuture<'a, dure_app::AgentTimelineCommitReceiptV1> {
         Box::pin(agent_timeline::record_provider_gap(&self.pool, gap))
+    }
+
+    fn backfill_agent_timeline_assistant_message<'a>(
+        &'a self,
+        interaction_session_id: &'a dure_app::AgentInteractionSessionIdV1,
+        timeline_epoch: &'a dure_app::AgentTimelineEpochV1,
+        item_id: &'a dure_app::AgentTimelineItemIdV1,
+        markdown: &'a str,
+    ) -> DomainStoreFuture<'a, Option<dure_app::AgentTimelineCursorV1>> {
+        Box::pin(agent_timeline::backfill_assistant_message(
+            &self.pool,
+            interaction_session_id,
+            timeline_epoch,
+            item_id,
+            markdown,
+        ))
     }
 
     fn agent_history_hydration_authority<'a>(

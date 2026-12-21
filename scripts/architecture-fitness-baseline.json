@@ -178,7 +178,6 @@
     "src/lib/i18n.test.ts": 2,
     "src/lib/ipc/github.test.ts": 10,
     "src/lib/onboarding/onboardingImportJournal.test.ts": 1,
-    "src/lib/onboarding/onboardingSteps.test.ts": 17,
     "src/lib/persistence/persistedAppState.test.ts": 29,
     "src/lib/platform/backendCompatibilityStore.test.ts": 1,
     "src/lib/platform/hash.test.ts": 2,
