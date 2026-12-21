@@ -102,11 +102,43 @@ fn subagent_tool_calls_keep_their_identity_and_coalesce_apart() {
     let (parent, subagent) = (call(None), call(Some("agent-1")));
     let body: Value = serde_json::from_slice(&subagent.body).unwrap();
     assert_eq!(body["agent_id"], "agent-1");
-    assert_eq!(parent.pre_tool_conversation.as_deref(), Some("fixture"));
     assert_eq!(
-        subagent.pre_tool_conversation.as_deref(),
-        Some("fixture/subagent")
+        parent.coalescing,
+        Some(Coalescing::ToolCall("fixture".into()))
     );
+    assert_eq!(
+        subagent.coalescing,
+        Some(Coalescing::ToolCall("fixture/subagent".into()))
+    );
+}
+
+#[test]
+fn anything_else_the_main_thread_reports_ends_its_coalescing() {
+    let event = |name: &str, agent: Option<&str>| {
+        let mut input = serde_json::json!({ "hook_event_name": name, "session_id": "fixture" });
+        if let Some(agent) = agent {
+            input["agent_id"] = agent.into();
+        }
+        bounded_body(serde_json::to_vec(&input).unwrap())
+            .unwrap()
+            .coalescing
+    };
+    for name in [
+        "SessionStart",
+        "UserPromptSubmit",
+        "Stop",
+        "StopFailure",
+        "Notification",
+        "PermissionRequest",
+    ] {
+        assert_eq!(
+            event(name, None),
+            Some(Coalescing::Ends("fixture".into())),
+            "{name}"
+        );
+        // A subagent's own events say nothing of the parent's turn.
+        assert_eq!(event(name, Some("agent-1")), None, "{name}");
+    }
 }
 
 #[test]

@@ -6,6 +6,7 @@ import type {
 	AppCommandRequest,
 	PlainAppCommandId,
 	SpaceCommandId,
+	ViewCommandId,
 } from "@/lib/commands/appCommands";
 import { hasNextUp, goToNextUp } from "@/lib/agents/nextUpNavigation";
 import { requestQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchActivation";
@@ -16,6 +17,12 @@ import { requestFeedback } from "@/lib/feedback/feedbackActivation";
 import { openOnboardingPanel } from "@/lib/onboarding/onboardingEntry";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
+import {
+	RAIL_VIEWS,
+	type RailViewId,
+	railViewAvailable,
+	railViewShownTab,
+} from "@/lib/sidebar/railViews";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { DEFAULT_TERMINAL_FONT_SIZE } from "@/lib/terminal/renderer/terminalFont";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
@@ -34,10 +41,20 @@ import {
 	undoActivePaneMove,
 } from "@/lib/workspace/pane/paneShortcuts";
 import { closeActivePane } from "@/lib/workspace/window/windowShortcutHooks";
+import { isMainWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
-export function readAppCommandContext(): AppCommandContext {
+/** The app's facts at the moment the palette opens. `teamSpace` is whether
+ * the team space shows, which only its React provider knows. */
+export function readAppCommandContext({
+	teamSpace,
+}: {
+	readonly teamSpace: boolean;
+}): AppCommandContext {
 	const state = useStore.getState();
+	const mode = resolveEffectiveInterfaceMode(state.uiPrefs?.interfaceMode).mode;
+	const host = { mode, teamSpace, mainWindow: isMainWindow() };
+	const sidebar = useWindowSidebarStore.getState();
 	return {
 		spaces: desktopStripTabs(
 			state.spaces,
@@ -50,8 +67,11 @@ export function readAppCommandContext(): AppCommandContext {
 		canUndoPaneMove: canUndoActivePaneMove(),
 		hasNextUp: hasNextUp(),
 		devBuild: import.meta.env.DEV,
-		proInterface:
-			resolveEffectiveInterfaceMode(state.uiPrefs?.interfaceMode).mode === "pro",
+		proInterface: mode === "pro",
+		views: RAIL_VIEWS.filter((view) => railViewAvailable(view, host)).map(
+			(view) => view.id,
+		),
+		shownView: sidebar.open ? railViewShownTab(sidebar.tab, host) : null,
 	};
 }
 
@@ -113,7 +133,14 @@ const SPACE_RUNNERS: Record<SpaceCommandId, (spaceId: string) => void> = {
 	"switch-desktop": switchToSpace,
 };
 
+// A view asked for by name opens its panel. The rail stays as the person
+// arranged it; "More" carries the chip while the view is off the rail.
+const VIEW_RUNNERS: Record<ViewCommandId, (view: RailViewId) => void> = {
+	"open-view": (view) => useWindowSidebarStore.getState().showTab(view),
+};
+
 export function runAppCommand(request: AppCommandRequest): void {
 	if ("spaceId" in request) SPACE_RUNNERS[request.command](request.spaceId);
+	else if ("view" in request) VIEW_RUNNERS[request.command](request.view);
 	else RUNNERS[request.command]();
 }

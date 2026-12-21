@@ -6,6 +6,7 @@
  */
 
 import type { RestSighting } from "@/lib/agents/agentIdle";
+import { recentList } from "@/lib/team/recentConversations";
 import { type HubSessions, heldAgentKey, mergeLayouts, type UnifiedSource } from "./allSessions";
 import { mergeSessions } from "./census";
 import { homeRows, nextHomeRests } from "./homeProjection";
@@ -78,6 +79,15 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 			rests = nextHomeRests(rests, current(), Date.now());
 			const { hubs, hubSessions, hubErrors } = state();
 			inbox.observe(hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) })), hubSessions, hubErrors);
+		},
+		/** A conversation as this computer lists it. One that isn't listed yet, such
+		 * as one whose alert just came, is looked for in a fresh read. */
+		talk: async (hubId: string, conversation: string) => {
+			const listed = () =>
+				recentList(inbox.sources()).find(
+					({ source, row }) => source.id === hubId && row.conversation === conversation,
+				);
+			return listed() ?? inbox.read(hubId).then(listed);
 		},
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,

@@ -1,0 +1,51 @@
+name: After the merge
+
+# The checks that take longer than a change should wait (#2866): the tests of app
+# core, Hmux and the desktop app. A change waits only for those that cover its files
+# themselves (LONG_JOBS in scripts/public-ci.mjs). Those it only reaches, through a
+# dependency or a shared file, run here, on main.
+#
+# A run covers every commit since the last one that passed here. One runs and one
+# waits, and a newer push replaces the one that waits. Nothing waits for this run:
+# not the merge queue, and not a Beta. Its macOS jobs stand in line behind both.
+# A manual dispatch runs all of them, and no push replaces it.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: after-merge-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref_name || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: After the merge
+    permissions:
+      contents: read
+      actions: write # asked for by the job that stops a merge queue run, which this never is
+      pull-requests: read
+    uses: ./.github/workflows/public-repository.yml
+    with:
+      tier: after-merge
+
+  # The author of a change that broke a test fixes or reverts it before anything
+  # else. A run that could not check found nothing: the issue then blames nobody.
+  report:
+    name: Report a run that did not pass
+    needs: checks
+    if: ${{ always() && needs.checks.result == 'failure' && github.ref == 'refs/heads/main' && github.repository == 'hebbianai/dure' }}
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/report-failed-night.yml
+    with:
+      title: The checks after the merge did not pass on main
+      body: >-
+        The [checks after the merge](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+        did not pass on ${{ github.sha }}.
+        ${{ needs.checks.outputs.base && format('They covered [these changes]({0}/{1}/compare/{2}...{3}).', github.server_url, github.repository, needs.checks.outputs.base, github.sha) || '' }}
+        If a test failed, the author of the change that broke it fixes or reverts it first. If a job could not run, the next run covers the same changes.

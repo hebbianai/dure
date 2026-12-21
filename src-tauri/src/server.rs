@@ -50,7 +50,6 @@ const PROJECT_ADD_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 // opens its route and reads the key its server shows, with a connection's 20 s
 // for the key exchange.
 const SSH_HOST_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(50);
-const SPAWN_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 const WORKSPACE_IMPORT_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 // Admission plus the OS notification request, which first reads the
 // notification settings; both are quick, but a loaded machine can pass 2 s.
@@ -203,7 +202,6 @@ fn claimed_request_timeout(action: &str) -> Duration {
         "ssh.host.add" | "ssh.host.get" | "ssh.host.key" | "ssh.host.pin" | "ssh.host.ports" => {
             SSH_HOST_CLAIMED_REQUEST_TIMEOUT
         }
-        "spawn" => SPAWN_CLAIMED_REQUEST_TIMEOUT,
         "agent.notify" => AGENT_NOTIFY_CLAIMED_REQUEST_TIMEOUT,
         "sessions.recent"
         | "workspace.import.preview"
@@ -320,14 +318,6 @@ const FRONTEND_ROUTES: &[FrontendRoute] = &[
         method: Method::Post,
         path: "/quick-commands",
         action: "quick-commands",
-        waits_for_receipt: true,
-        scope: RouteScope::Control,
-        destructive: false,
-    },
-    FrontendRoute {
-        method: Method::Post,
-        path: "/spawn",
-        action: "spawn",
         waits_for_receipt: true,
         scope: RouteScope::Control,
         destructive: false,
@@ -2372,14 +2362,6 @@ mod tests {
     }
 
     #[test]
-    fn spawn_waits_for_a_preflight_receipt() {
-        assert_eq!(
-            frontend_action(&Method::Post, "/spawn"),
-            Some(("spawn", true))
-        );
-    }
-
-    #[test]
     fn duplicate_registration_does_not_replace_original_request() {
         let broker = CliRequestBroker::default();
         let original = broker.register("request-1".into()).unwrap();
@@ -2542,10 +2524,6 @@ mod tests {
         );
         assert_eq!(
             required_scope(&Method::Post, "/transcript"),
-            Some(RouteScope::Control)
-        );
-        assert_eq!(
-            required_scope(&Method::Post, "/spawn"),
             Some(RouteScope::Control)
         );
         assert_eq!(

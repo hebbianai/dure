@@ -63,8 +63,8 @@ class HookRootTest(unittest.TestCase):
             return []
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-    def invoke(self, event="PreToolUse"):
-        payload = {"hook_event_name": event, "session_id": "fixture-conversation"}
+    def invoke(self, event="PreToolUse", **fields):
+        payload = {"hook_event_name": event, "session_id": "fixture-conversation", **fields}
         result = subprocess.run(
             [sys.executable, str(self.hook), "claude", "--managed-direct"],
             cwd=self.home, env=self.environment, input=json.dumps(payload),
@@ -102,10 +102,29 @@ class HookRootTest(unittest.TestCase):
         self.canonical.mkdir(mode=0o700)
         self.invoke()
         self.invoke()
-        self.invoke("Stop")
         self.assertTrue((self.canonical / "hook-throttle/pretooluse-fixture-session.stamp").is_file())
         self.assertFalse((self.legacy / "hook-throttle").exists())
-        self.assert_reports(["PreToolUse", "Stop"])
+        self.assert_reports(["PreToolUse"])
+
+    def test_anything_else_the_main_thread_reports_ends_the_coalescing(self):
+        # A turn its Stop hook keeps going: its next tool call reports, as a
+        # subagent's own events never end the parent's coalescing.
+        self.canonical.mkdir(mode=0o700)
+        self.invoke()
+        self.invoke()
+        self.invoke("PermissionRequest", agent_id="agent-1")
+        self.invoke()
+        self.invoke("Stop")
+        self.assertFalse((self.canonical / "hook-throttle/pretooluse-fixture-session.stamp").exists())
+        self.invoke()
+        self.invoke()
+        self.assertEqual([request["claudeHook"]["event"] for request in self.requests()], [
+            {"hook_event_name": event, "session_id": "fixture-conversation", **fields}
+            for event, fields in [
+                ("PreToolUse", {}), ("PermissionRequest", {"agent_id": "agent-1"}),
+                ("Stop", {}), ("PreToolUse", {}),
+            ]
+        ])
 
     def test_explicit_root_retains_coalescing(self):
         explicit = self.home / "explicit"

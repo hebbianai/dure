@@ -70,6 +70,9 @@ enum Behaviour {
     /// build id was added to that same catalog version, and refuse every
     /// newer listing by version.
     CatalogWithShippedSessionFacts,
+    /// A gateway that predates session facts: it answers request 2 with
+    /// catalog v2 and refuses every newer listing by version.
+    CatalogWithoutSessionFacts,
     /// Answer the proof-gated unpresented creation abandon request.
     AbandonUnpresentedCreation,
     /// Answer one exact, receipt-confirmed session input request.
@@ -312,6 +315,7 @@ impl Handler for FakeGateway {
             | Behaviour::CatalogWithSessionFacts
             | Behaviour::CatalogWithGatewayBuild
             | Behaviour::CatalogWithShippedSessionFacts
+            | Behaviour::CatalogWithoutSessionFacts
             | Behaviour::AbandonUnpresentedCreation
             | Behaviour::SessionInput
             | Behaviour::ManagedStop
@@ -335,7 +339,9 @@ impl Handler for FakeGateway {
                     .unwrap_or(false);
                 let multiple_answers = matches!(
                     self.behaviour,
-                    Behaviour::CatalogWithGatewayBuild | Behaviour::CatalogWithShippedSessionFacts
+                    Behaviour::CatalogWithGatewayBuild
+                        | Behaviour::CatalogWithShippedSessionFacts
+                        | Behaviour::CatalogWithoutSessionFacts
                 );
                 if complete
                     && (multiple_answers
@@ -356,6 +362,7 @@ impl Handler for FakeGateway {
                         Behaviour::CatalogWithSessionFacts
                             | Behaviour::CatalogWithGatewayBuild
                             | Behaviour::CatalogWithShippedSessionFacts
+                            | Behaviour::CatalogWithoutSessionFacts
                             | Behaviour::ConversationFollowPredated
                     )
                     .then(|| {
@@ -374,6 +381,7 @@ impl Handler for FakeGateway {
                     let newest_served = match self.behaviour {
                         Behaviour::CatalogWithGatewayBuild => Some(16),
                         Behaviour::CatalogWithShippedSessionFacts => Some(5),
+                        Behaviour::CatalogWithoutSessionFacts => Some(2),
                         Behaviour::ConversationFollowPredated => Some(15),
                         _ => None,
                     };
@@ -421,12 +429,14 @@ impl Handler for FakeGateway {
                         }),
                         Behaviour::CatalogWithSessionFacts
                         | Behaviour::CatalogWithGatewayBuild
-                        | Behaviour::CatalogWithShippedSessionFacts => {
+                        | Behaviour::CatalogWithShippedSessionFacts
+                        | Behaviour::CatalogWithoutSessionFacts => {
                             let catalog_version =
                                 match request_version.expect("catalog request version") {
                                     17 => 5,
                                     6 => 4,
                                     4 => 3,
+                                    2 => 2,
                                     other => panic!("no listing at request version {other}"),
                                 };
                             let mut document = serde_json::json!({
@@ -447,11 +457,13 @@ impl Handler for FakeGateway {
                                         "minimum": { "major": 1, "minor": 0 },
                                         "maximum": { "major": 1, "minor": 0 }
                                     },
-                                    "capabilities": ["screen_snapshot", "terminal_input"],
-                                    "launch_program": "codex",
-                                    "host_liveness": "live"
+                                    "capabilities": ["screen_snapshot", "terminal_input"]
                                 }
                             });
+                            if catalog_version >= 3 {
+                                document["session"]["launch_program"] = "codex".into();
+                                document["session"]["host_liveness"] = "live".into();
+                            }
                             if catalog_version >= 4 {
                                 document["gateway_build_id"] = "build-current".into();
                             }
@@ -717,6 +729,7 @@ fn start(behaviour: Behaviour) -> Fixture {
 fn start_with_delays(behaviour: Behaviour, delays: GatewayDelays) -> Fixture {
     // One connection for each listing a gateway refuses before it answers.
     let connections = match behaviour {
+        Behaviour::CatalogWithoutSessionFacts => 4,
         Behaviour::CatalogWithShippedSessionFacts => 3,
         Behaviour::CatalogWithGatewayBuild => 2,
         _ => 1,
@@ -972,13 +985,14 @@ fn catalog_deadline_is_shared_by_authentication_and_exec_open() {
     let fixture = start_with_delays(
         Behaviour::Catalog,
         GatewayDelays {
-            authentication: Duration::from_millis(300),
-            exec: Duration::from_millis(300),
+            authentication: Duration::from_millis(700),
+            exec: Duration::from_millis(700),
         },
     );
+    // Each fits the deadline alone, both don't; the handshake has 500 ms.
     let result = list_sessions_over_ssh(
         config_for(&fixture, &fixture.host_fingerprint),
-        Duration::from_millis(500),
+        Duration::from_millis(1_200),
     );
     assert_eq!(result.unwrap_err().code(), "hmux_ssh_timed_out");
     assert!(
@@ -1002,13 +1016,14 @@ fn catalog_version_fallback_keeps_the_original_deadline() {
     let fixture = start_with_delays(
         Behaviour::CatalogWithShippedSessionFacts,
         GatewayDelays {
-            authentication: Duration::from_millis(300),
-            exec: Duration::from_millis(300),
+            authentication: Duration::from_millis(100),
+            exec: Duration::from_millis(800),
         },
     );
+    // The first ask fits with 600 ms to spare; a second one can't.
     let result = list_sessions_with_facts_over_ssh(
         config_for(&fixture, &fixture.host_fingerprint),
-        Duration::from_millis(800),
+        Duration::from_millis(1_500),
     );
     assert_eq!(result.unwrap_err().code(), "hmux_ssh_timed_out");
     assert_eq!(fixture.observed.request_documents.lock().unwrap().len(), 1);
@@ -1147,6 +1162,46 @@ fn current_client_typed_falls_back_to_the_shipped_v3_catalog_over_real_ssh() {
         "session-facts discovery must not request an SSH PTY"
     );
     assert_eq!(listing_versions(&fixture), vec![17, 6, 4]);
+}
+
+/// A box whose `hmux` predates session facts still lists, without them.
+#[test]
+fn a_gateway_without_session_facts_lists_at_request_2_over_real_ssh() {
+    let fixture = start(Behaviour::CatalogWithoutSessionFacts);
+    let sessions = list_sessions_with_facts_over_ssh(
+        config_for(&fixture, &fixture.host_fingerprint),
+        Duration::from_secs(5),
+    )
+    .expect("a gateway that predates session facts still lists");
+
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].session_id, "remote-session");
+    assert_eq!(sessions[0].session_class, RemoteSessionClass::Managed);
+    assert_eq!(sessions[0].launch_program, None);
+    assert_eq!(sessions[0].host_liveness, None);
+    assert_eq!(sessions[0].gateway_build_id, None);
+    assert_eq!(sessions[0].failure, None);
+    assert_eq!(listing_versions(&fixture), vec![17, 6, 4, 2]);
+}
+
+/// Four asks of 500 ms each don't fit 1.8 seconds, so request 2 is sent only if
+/// a step is given time of its own. Which error ends the walk depends on where
+/// the time ran out.
+#[test]
+fn the_last_listing_step_keeps_the_original_deadline() {
+    let fixture = start_with_delays(
+        Behaviour::CatalogWithoutSessionFacts,
+        GatewayDelays {
+            authentication: Duration::ZERO,
+            exec: Duration::from_millis(500),
+        },
+    );
+    let result = list_sessions_with_facts_over_ssh(
+        config_for(&fixture, &fixture.host_fingerprint),
+        Duration::from_millis(1_800),
+    );
+    assert!(result.is_err());
+    assert!(!listing_versions(&fixture).contains(&2));
 }
 
 #[test]

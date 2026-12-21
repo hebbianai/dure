@@ -109,30 +109,26 @@ async fn only_tool_reports_coalesce_and_only_in_one_generation() {
     let directory = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let (runtime, record) = fake_runtime(directory.path(), applied());
-    for event in [
-        "SessionStart",
-        "UserPromptSubmit",
-        "PreToolUse",
-        "PreToolUse",
-        "Stop",
-    ] {
+    let events = [
+        ("SessionStart", "epoch-1"),
+        ("UserPromptSubmit", "epoch-1"),
+        ("PreToolUse", "epoch-1"),
+        ("PreToolUse", "epoch-1"),
+        // A report besides a tool call ends the coalescing (below), so the
+        // next generation's tool call comes before the Stop.
+        ("PreToolUse", "epoch-2"),
+        ("Stop", "epoch-2"),
+    ];
+    for (event, epoch) in events {
         report_in(
             &runtime,
             Some(state.path().into()),
-            "epoch-1",
+            epoch,
             &hook_event(event),
         )
         .await
         .unwrap();
     }
-    report_in(
-        &runtime,
-        Some(state.path().into()),
-        "epoch-2",
-        &hook_event("PreToolUse"),
-    )
-    .await
-    .unwrap();
 
     let reported = requests(&record);
     let events: Vec<_> = reported
@@ -154,8 +150,8 @@ async fn only_tool_reports_coalesce_and_only_in_one_generation() {
             ("SessionStart", "epoch-1"),
             ("UserPromptSubmit", "epoch-1"),
             ("PreToolUse", "epoch-1"),
-            ("Stop", "epoch-1"),
             ("PreToolUse", "epoch-2"),
+            ("Stop", "epoch-2"),
         ]
         .map(|(event, epoch)| (event.to_owned(), epoch.to_owned()))
     );
@@ -163,6 +159,36 @@ async fn only_tool_reports_coalesce_and_only_in_one_generation() {
         reported[1]["claudeHook"]["event"]["prompt"],
         "fixture-prompt"
     );
+}
+
+/// A turn its Stop hook keeps going: the tool call after the Stop reports,
+/// though the turn's last one was reported moments before.
+#[tokio::test]
+async fn the_turns_stop_ends_the_coalescing_of_its_tool_calls() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let (runtime, record) = fake_runtime(directory.path(), applied());
+    for event in [
+        "PreToolUse",
+        "PreToolUse",
+        "Stop",
+        "PreToolUse",
+        "PreToolUse",
+    ] {
+        report_in(
+            &runtime,
+            Some(state.path().into()),
+            "epoch-1",
+            &hook_event(event),
+        )
+        .await
+        .unwrap();
+    }
+    let events: Vec<_> = requests(&record)
+        .iter()
+        .map(|request| request["claudeHook"]["event"]["hook_event_name"].clone())
+        .collect();
+    assert_eq!(events, ["PreToolUse", "Stop", "PreToolUse"]);
 }
 
 /// A stamp is written only after the Host took the report, and a hook with

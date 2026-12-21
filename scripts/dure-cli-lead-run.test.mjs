@@ -20,13 +20,12 @@ import {
   LEAD_SKILL_NAME,
   leadRunPrompt,
 } from "../cli/lib/lead-run-prompt.mjs";
+import { MAX_RUN_PROMPT_BYTES } from "../cli/lib/run-prompt.mjs";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const cliPath = join(repoRoot, "cli", "dure.mjs");
 const skillPath = join(repoRoot, "cli", "skills", LEAD_SKILL_NAME, "SKILL.md");
-// validPromptHint in cli/lib/agent-spawn-query.mjs.
-const RUN_PROMPT_LIMIT_BYTES = 16 * 1024;
 
 const roots = [];
 afterEach(() => {
@@ -85,7 +84,7 @@ describe("leadRunPrompt", () => {
   it("leaves an ordinary goal room inside the run prompt limit", () => {
     const briefBytes = Buffer.byteLength(leadRunPrompt("x"), "utf8") - 1;
     expect(briefBytes).toBeLessThan(2048);
-    expect(Buffer.byteLength(leadRunPrompt("g".repeat(8 * 1024)), "utf8")).toBeLessThanOrEqual(RUN_PROMPT_LIMIT_BYTES);
+    expect(Buffer.byteLength(leadRunPrompt("g".repeat(8 * 1024)), "utf8")).toBeLessThanOrEqual(MAX_RUN_PROMPT_BYTES);
   });
 
   it.each(["", "   ", "\n\t", undefined, 42])("refuses a blank or non-string goal %j", (goal) => {

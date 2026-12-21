@@ -31,7 +31,6 @@ import {
 	TERMINAL_FIND_MAX_HIGHLIGHTS,
 	TERMINAL_FIND_MAX_MATCHES,
 	TERMINAL_FIND_MAX_QUERY_BYTES,
-	TERMINAL_STATE_DEFAULT_COLORS_PROTOCOL_MINOR,
 	TERMINAL_STATE_HISTORY_FIND_PROTOCOL_MINOR,
 	TERMINAL_STATE_MAX_BATCH_ID_BYTES,
 	TERMINAL_STATE_MAX_PAYLOAD_BYTES,
@@ -268,23 +267,6 @@ export function validateTerminalViewportIntent(
 			validateTerminalPointerInput(intent.intent.value);
 			if (intent.intent.value.kind !== PointerKind.WHEEL) {
 				fail("wheel viewport intent requires a wheel pointer");
-			}
-			return;
-		case "terminalDefaultColors":
-			if (schemaMinor < TERMINAL_STATE_DEFAULT_COLORS_PROTOCOL_MINOR) {
-				fail("terminal default colors require their protocol minor");
-			}
-			if (intent.observedProjectionRevision === 0n) {
-				fail("terminal default colors require an observed projection revision");
-			}
-			for (const color of [
-				intent.intent.value.foregroundRgb,
-				intent.intent.value.backgroundRgb,
-			]) {
-				validateUint32(color, "terminal default color is not a uint32");
-				if (color > 0x00ffffff) {
-					fail("terminal default color exceeds 24-bit sRGB");
-				}
 			}
 			return;
 		case "findInHistory": {

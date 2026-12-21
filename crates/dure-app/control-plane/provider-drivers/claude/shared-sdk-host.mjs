@@ -75,9 +75,8 @@ function turnFailureCause(error) {
 }
 
 /** What a failed turn reports, from the driver's classification of it
- * (`reason`, `resetsAtMs`, `providerCause`), each bounded: the host's turn
- * that failed and a turn Claude ran on its own carry the same. */
-export function turnFailurePayload(failure) {
+ * (`reason`, `resetsAtMs`, `providerCause`), each bounded. */
+function turnFailurePayload(failure) {
 	const reason = turnFailureReasonToken(failure);
 	return { reason, ...turnFailureReset(failure, reason), ...turnFailureCause(failure) };
 }
@@ -1142,6 +1141,10 @@ class SharedClaudeSdkHost {
 			retiring: false,
 			state: "starting",
 			terminal: undefined,
+			// The turn the Query runs now, and the promise that its end, or
+			// the last turn's, is recorded.
+			turn: undefined,
+			turnEnded: undefined,
 		};
 		this.#queries.set(binding.identity.runtimeGeneration, record);
 		const emit = (kind, payload) => {
@@ -1170,6 +1173,7 @@ class SharedClaudeSdkHost {
 			const controller = await this.#createQuery({
 				binding,
 				emit,
+				ownTurn: (turn) => this.#runOwnTurn(record, turn),
 				signal: record.abort.signal,
 				terminal,
 			});
@@ -1321,6 +1325,59 @@ class SharedClaudeSdkHost {
 		return acceptance;
 	}
 
+	/** Runs `turn`, a prompt's or one Claude began by itself, until its
+	 * `completion` settles: the Query reads running until then, and the end
+	 * is recorded under the turn's ID. */
+	#runTurn(record, turn, completion) {
+		record.state = "running";
+		record.turn = turn;
+		const end = (kind, payload) => {
+			if (record.turn === turn) {
+				record.state = "waiting_for_input";
+				record.turn = undefined;
+			}
+			turn.receipt.finalEventSequence = this.#append(record, kind, {
+				clientMessageId: turn.clientMessageId,
+				...payload,
+			}).sequence;
+		};
+		record.turnEnded = completion
+			.then((result) => {
+				if (record.active) end("turn_completed", { result: structuredClone(result ?? null) });
+			})
+			.catch((error) => {
+				// The driver's bounded classification, and Claude's own cause
+				// bounded, so the failure names what went wrong.
+				if (record.active) end("turn_failed", turnFailurePayload(error));
+			});
+	}
+
+	/** Claude began a turn by itself: a background task it started reported
+	 * back, or a wakeup it scheduled fired. It runs as a prompt's turn does:
+	 * it reads running, a steer joins it, an interrupt stops it and its end
+	 * is recorded as a turn's. It starts once the end of the turn before it,
+	 * which the driver may have settled a moment ago, is recorded; the
+	 * driver reads Claude's stream on after that. */
+	async #runOwnTurn(record, { clientMessageId, completion }) {
+		try {
+			await record.turnEnded;
+		} catch {
+			// The turn before it had its own outcome recorded, or none could be.
+		}
+		// A prompt's turn that began meanwhile took this one in.
+		if (!record.active || record.turn) return;
+		clientMessageId = token(clientMessageId, "client_message_id");
+		const receipt = {
+			acceptance: null,
+			finalEventSequence: null,
+			inputDigest: null,
+			interrupt: undefined,
+		};
+		record.messages.set(clientMessageId, receipt);
+		this.#append(record, "turn_started", { clientMessageId });
+		this.#runTurn(record, { clientMessageId, own: true, receipt }, completion);
+	}
+
 	startTurn(identity, value) {
 		if (this.#state === "failed") throw hostContractError("failed");
 		const record = this.#record(identity);
@@ -1340,13 +1397,30 @@ class SharedClaudeSdkHost {
 			}
 			return existingReceipt.acceptance;
 		}
-		if (record.interrupting || record.retiring || record.state !== "waiting_for_input") {
+		// A prompt can reach the host in the moment Claude began a turn by
+		// itself, before the backend recorded that turn. The backend started
+		// the prompt's turn then, so the running turn goes on as the prompt's.
+		const joins = record.state === "running" && record.turn?.own === true;
+		if (
+			record.interrupting ||
+			record.retiring ||
+			(record.state !== "waiting_for_input" && !joins)
+		) {
 			throw hostContractError("query_busy");
 		}
 		if (record.messages.size >= MAX_UNCOMMITTED_TURN_RECEIPTS) {
 			throw hostContractError("turn_receipt_capacity_exceeded");
 		}
-
+		// The driver's join settles with the running turn, whose end that
+		// turn's run records; the acceptance is committed once the prompt
+		// reached the provider.
+		if (joins) {
+			try {
+				record.controller.startTurn({ clientMessageId, input: value.input });
+			} catch (error) {
+				throw controllerActionError(error);
+			}
+		}
 		const acceptedEvent = this.#append(record, "user_message_accepted", { clientMessageId });
 		const acceptance = Object.freeze({
 			acceptedEventSequence: acceptedEvent.sequence,
@@ -1359,44 +1433,24 @@ class SharedClaudeSdkHost {
 			interrupt: undefined,
 		};
 		record.messages.set(clientMessageId, receipt);
-		record.state = "running";
-		record.activeClientMessageId = clientMessageId;
-		record.activeTurn = Promise.resolve()
-			.then(() =>
-				record.controller.startTurn({
-					clientMessageId,
-					input: value.input,
-				}),
-			)
-			.then((result) => {
-				if (!record.active) return;
-				const completion = Object.freeze({
-					clientMessageId,
-					result: structuredClone(result ?? null),
-				});
-				record.state = "waiting_for_input";
-				record.activeClientMessageId = undefined;
-				receipt.finalEventSequence = this.#append(
-					record,
-					"turn_completed",
-					completion,
-				).sequence;
-			})
-			.catch((error) => {
-				if (record.active) {
-					record.state = "waiting_for_input";
-					record.activeClientMessageId = undefined;
-					// The driver's bounded classification, and Claude's own
-					// cause bounded, so the failure names what went wrong.
-					receipt.finalEventSequence = this.#append(record, "turn_failed", {
-						clientMessageId,
-						...turnFailurePayload(error),
-					}).sequence;
-				}
-			})
-			.finally(() => {
-				record.activeTurn = undefined;
-			});
+		if (joins) {
+			// Claude's turn ends under the prompt's ID; its own ID never ends.
+			record.messages.delete(record.turn.clientMessageId);
+			Object.assign(record.turn, { clientMessageId, own: false, receipt });
+		} else {
+			// The driver takes the prompt in this same tick, so Claude's stream
+			// cannot begin a turn by itself between the two. A refusal ends the
+			// accepted turn as a failure.
+			let completion;
+			try {
+				completion = Promise.resolve(
+					record.controller.startTurn({ clientMessageId, input: value.input }),
+				);
+			} catch (error) {
+				completion = Promise.reject(error);
+			}
+			this.#runTurn(record, { clientMessageId, own: false, receipt }, completion);
+		}
 		return acceptance;
 	}
 
@@ -1420,7 +1474,7 @@ class SharedClaudeSdkHost {
 			}
 			return turnReceipt.interrupt.promise;
 		}
-		if (record.activeClientMessageId !== request.clientMessageId) {
+		if (record.turn?.clientMessageId !== request.clientMessageId) {
 			throw hostContractError("stale_turn_identity");
 		}
 		// Query ownership outlives a client socket, a turn result and replay ACK.

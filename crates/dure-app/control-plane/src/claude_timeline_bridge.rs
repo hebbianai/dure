@@ -17,7 +17,7 @@ use dure_app::{
     AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
     AgentTimelineMutationV1, AgentTimelineStore, AgentTimelineStreamIdV1,
     AgentTimelineTextFragmentV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, MAX_AGENT_HISTORY_ITEMS_V1,
+    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, AgentTurnIdV1, MAX_AGENT_HISTORY_ITEMS_V1,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -1165,9 +1165,33 @@ fn map_event(
                 )?,
             });
         }
-        // A turn Claude ran on its own, with no host turn open, fails as a
-        // host turn does, under the ID the driver named it by: no prompt of
-        // the host's started it (#2790).
+        // Claude began a turn by itself: a background task it started
+        // reported back, or a wakeup it scheduled fired. The turn runs under
+        // the ID the SDK Host named it by, as a prompt's turn does, unless a
+        // prompt's turn the store admitted first holds it (#2836).
+        "turn_started" => {
+            let turn = string(payload, "clientMessageId", "client_message_id_invalid")?;
+            let mut started = item(
+                identity,
+                event.sequence,
+                "turn-started",
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnStarted,
+                    detail: None,
+                },
+                Some(client_message_id(turn)?),
+                None,
+                observed_at_ms,
+            )?;
+            started.turn_id = Some(
+                AgentTurnIdV1::new(turn)
+                    .map_err(|_| ClaudeTimelineBridgeError::new("client_message_id_invalid"))?,
+            );
+            mutations.push(AgentTimelineMutationV1::StartTurn { item: started });
+        }
+        // A turn ends under its client message ID. An SDK Host an earlier
+        // build started, whose own turns had no start, ends one that fails
+        // under the ID its driver named it by (#2790); 0.3.0 drops that kind.
         "turn_completed" | "turn_failed" | "provider_turn_failed" => {
             let failed = event.kind != "turn_completed";
             let client_message_id = client_message_id(if event.kind == "provider_turn_failed" {
