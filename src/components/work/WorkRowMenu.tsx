@@ -63,7 +63,7 @@ export function WorkRowMenu({ row, children }: { row: WorkRow; children: ReactNo
 	return (
 		<ContextMenu>
 			<ContextMenuTrigger asChild>{trigger}</ContextMenuTrigger>
-			<ContextMenuContent className="w-60">{entries}</ContextMenuContent>
+			<ContextMenuContent className="min-w-60">{entries}</ContextMenuContent>
 		</ContextMenu>
 	);
 }

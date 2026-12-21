@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { message as messageDialog } from "@tauri-apps/plugin-dialog";
-import { GitFork, PencilLine } from "lucide-react";
+import { PencilLine } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { PROVIDERS, type Agent, type Provider } from "@/types";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
@@ -76,7 +76,8 @@ export function AgentContextMenu({
     <>
       <ContextMenu>
         <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-        <ContextMenuContent className="w-60">
+        {/* As wide as its longest entry: what a fork takes with it is never cut. */}
+        <ContextMenuContent className="min-w-60">
           <ContextMenuLabel>{agentDisplayName(agent)}</ContextMenuLabel>
           <ContextMenuItem
             onSelect={() => window.setTimeout(() => setRenameOpen(true), 0)}
@@ -84,9 +85,7 @@ export function AgentContextMenu({
             <PencilLine /> {t("common.agentRename.menu")}
           </ContextMenuItem>
           {more}
-          <ContextMenuLabel className="flex items-center gap-1.5">
-            <GitFork className="size-3" /> {t("common.sessionForkNewWorktree")}
-          </ContextMenuLabel>
+          <ContextMenuLabel>{t("common.sessionForkNewWorktree")}</ContextMenuLabel>
           {availableProviders.map((p) => (
             <ContextMenuItem key={p} disabled={busy} onClick={() => fork(p)}>
               <ProviderGlyph provider={p} />
