@@ -708,6 +708,7 @@ export const en: Record<string, string> = {
   "work.foot.computers.one": "1 computer connected",
   "work.foot.computers.other": "{n} computers connected",
   "work.peek": "Back to {name}",
+  "work.back.waiting": "Back, {n} waiting",
   "home.needsYou.approval": "Waiting for your approval",
   "home.needsYou.input": "Waiting for your answer",
   "notification.signedOut.body": "{session} is signed out",

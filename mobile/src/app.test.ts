@@ -5338,6 +5338,39 @@ describe("페어링한 컴퓨터", () => {
     expect(again.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
   });
 
+  /** #3089: a conversation's back counts what waits on the list, and a swipe right opens the list. */
+  it("counts on its back what waits on the list, and a swipe right opens the list", async () => {
+    hubRows = [hubRow()];
+    const asking = { ...remoteSession(), session_id: "hub-asks", session_name: "질문", box_id: "this-laptop", box_label: "맥북" };
+    hubCatalogSessions = [
+      { ...remoteSession(), session_id: "hub-live", session_name: "배선", workspace_id: "agent-ide", provider_id: "claude-code",
+        launch_program: null, box_id: "this-laptop", box_label: "맥북", conversation: true },
+      { ...asking, presentation: { displayState: "error", kind: "agent", activityAt: Date.now() } },
+    ];
+    const root = await launch();
+    expect(root.querySelectorAll(".work-row--waits")).toHaveLength(1);
+    [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("배선"))?.click();
+    await settle();
+    await vi.waitFor(() => expect(root.querySelectorAll(".chat__row")).toHaveLength(2));
+
+    const back = pick(root, ".session__header .session__back");
+    expect(back.querySelector(".list-back__count")?.textContent).toBe("1");
+    expect(back.getAttribute("aria-label")).toBe(t("work.back.waiting", { n: 1 }));
+
+    const swipe = (type: string, x: number, at: number) => {
+      const event = new Event(type, { bubbles: true });
+      const point = [{ clientX: x, clientY: 300 }];
+      Object.defineProperties(event, { touches: { value: type === "touchend" ? [] : point }, changedTouches: { value: point }, timeStamp: { value: at } });
+      root.querySelector(".chat__row")?.dispatchEvent(event);
+    };
+    swipe("touchstart", 20, 0);
+    swipe("touchmove", 70, 150);
+    swipe("touchmove", 140, 300);
+    swipe("touchend", 140, 300);
+    await settle();
+    expect(root.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
+  });
+
   /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */
   it("opens an ended agent on its last conversation without attaching a terminal", async () => {
     hubRows = [hubRow()];
