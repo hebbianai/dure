@@ -15,6 +15,31 @@ const workflows = Object.fromEntries(readdirSync(directory).filter((name) => /\.
   [name, parse(readFileSync(new URL(name, directory), "utf8"))]));
 
 describe("queue runner admission in every workflow", () => {
+  it("never registers Rust cache cleanup against a persistent runner's toolchain", () => {
+    let checked = 0;
+    for (const [file, workflow] of Object.entries(workflows)) {
+      for (const [name, job] of Object.entries(workflow.jobs)) {
+        if (!String(job["runs-on"]).includes("dure-queue")) continue;
+        for (const step of job.steps ?? []) {
+          if (!step.uses?.startsWith("Swatinem/rust-cache@")) continue;
+          // The action snapshots existing cargo/bin files, then deletes them
+          // in its post step. On a persistent runner that includes rustup;
+          // cargo and rustc are left as dangling symlinks for the next job.
+          // Skip the entire action so neither restore nor cleanup touches the
+          // runner's tools. Registry and target caches already persist there.
+          const context = `${file}: ${name}: cleanup could remove rustup/cargo`;
+          expect(step.if, context).toBe("runner.environment == 'github-hosted'");
+          for (const environment of ["self-hosted", "github-hosted", "", "unknown"]) {
+            expect(runInNewContext(step.if, { runner: { environment } }), context)
+              .toBe(environment === "github-hosted");
+          }
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
   it("allows only hosted literals, hosted matrices, or the complete trusted-event expression", () => {
     let guarded = 0;
     for (const [file, workflow] of Object.entries(workflows)) {

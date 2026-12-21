@@ -1,3 +1,4 @@
+import { classifyMessageArgs, misplacedMessageOption } from "./message-arguments.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, matchingAgents, qualifiedAgentName,
 } from "./client-registry.mjs";
@@ -24,16 +25,23 @@ import {
 import { nameOrShortId, shortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
+const SEND_OPTIONS = {
+  "--file": 1, "--stdin": 0, "--workspace": 1, "--no-enter": 0, "--draft-wait": 1,
+  "--ignore-draft": 0, "--track": 0, "--from": 1, "--replaces": 1, "--backend": 1,
+  "--json": 0, "--to-client": 0, "--parent": 0, "--via": 1, "--client": 1,
+  "--window-label": 1, "--idempotency-key": 1, "--help": 0, "-h": 0,
+};
+
 const SEND_HELP = `dure send — Send text to an agent
 
-Usage: dure send <name> <text...> [options]
+Usage: dure send <name> [options] [--] <text...>
        dure send <name> --file PATH [options]
        dure send <name> --stdin [options]
-       dure send <session-id> --workspace <workspace-id> <text...> [options]
-       dure send --backend <profile> <name> <text...> [options]
-       dure send --to-client <agent> <text...> [--client ID] [--json]
-       dure send --to-client --parent <text...> [--json]
-       dure send --to-client --via <profile> <agent-id> <text...> [--client ID] [--json]
+       dure send <session-id> --workspace <workspace-id> [options] [--] <text...>
+       dure send --backend <profile> <name> [options] [--] <text...>
+       dure send --to-client <agent> [--client ID] [--json] [--] <text...>
+       dure send --to-client --parent [--json] [--] <text...>
+       dure send --to-client --via <profile> <agent-id> [--client ID] [--json] [--] <text...>
 
 Options:
   --file PATH            Read exact UTF-8 text from a regular file (up to 64 KiB)
@@ -101,7 +109,8 @@ or has the Agent dormant, restarting or in a chat (dure_send_target_unavailable)
 so and what to do next, such as the send that reaches its conversation with --backend. Otherwise (dure_send_session_exited or dure_send_session_unreachable)
 it names Agents the app's list records on the same conversation and Agents with similar
 names; it does not show whether any of them runs now.
-Messages after the recipient may include literal --help or -h text.
+Options may follow the message before --. After --, a separate own option
+following message text is refused; put options before -- or quote them inside the message.
 Choose exactly one text source. Newlines and whitespace in file/stdin are preserved.
 Enter is sent by default; use --no-enter to insert without submitting.
 Terminal input never merges into text the user has typed but not submitted: text and
@@ -561,6 +570,9 @@ export async function runSendCommand(args, dependencies) {
     return;
   }
   try {
+    checkMessageArgs(args, {
+      leadingPositionals: args[0] === "--to-client" && args[1] === "--parent" ? 0 : 1,
+    });
     return await sendCommand(args, dependencies);
   } catch (error) {
     // The option parser says whether JSON was asked for, as it does for a
@@ -568,7 +580,15 @@ export async function runSendCommand(args, dependencies) {
     // for a message to a computer, from what follows its own flags, which
     // the shared parser would read otherwise (`--parent` takes a value there).
     const json = Boolean(dependencies.parseOptions(ownOptions(args)).json);
-    return reportSendFailure(error, { json, fail: dependencies.fail });
+    const fail = error?.exitCode === 2 ? (message) => dependencies.fail(message, 2) : dependencies.fail;
+    return reportSendFailure(error, { json, fail });
+  }
+}
+
+function checkMessageArgs(args, settings) {
+  const classified = classifyMessageArgs(args, { options: SEND_OPTIONS, ...settings });
+  if (classified.outcome === "error") {
+    throw Object.assign(invalidSendArguments(misplacedMessageOption(classified.token)), { exitCode: 2 });
   }
 }
 
@@ -611,6 +631,7 @@ async function sendCommand(args, {
   const terminator = remaining.indexOf("--");
   const track = remaining.some((arg, index) => arg === "--track" && (terminator < 0 || index < terminator));
   const opts = parseOptions(remaining.filter((arg, index) => !(arg === "--track" && (terminator < 0 || index < terminator))));
+  checkMessageArgs(opts.rest, { literal: true, leadingPositionals: 1 });
   opts.draftGuard = guard.draftGuard;
   const terminalOnly = terminalOnlyOptions(opts, guard);
   // --backend names the backend whose Agent takes a tracked message.
@@ -800,6 +821,7 @@ async function runSendToClient({ toClient, clientId, remaining }, { parseOptions
     throw invalidSendArguments(`--to-client takes no ${unsupported.join(", ")}: the message is always kept for the computer, from the agent this runs in. Nothing was sent.`);
   }
   const opts = parseOptions(parsed.remaining);
+  checkMessageArgs(opts.rest, { literal: true });
   if (parsed.source !== undefined && opts.rest.length > 0) {
     throw invalidSendArguments("Choose exactly one input source: argv text, --file, or --stdin");
   }

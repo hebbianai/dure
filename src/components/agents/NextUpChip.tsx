@@ -24,7 +24,7 @@ import {
 	nextUpEntries,
 	nextUpRowPlacement,
 } from "@/lib/agents/nextUp";
-import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { openWaitingAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { MENU_GLASS_FILL_CLASS, MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
@@ -67,7 +67,7 @@ function MainWindowNextUp() {
 	const select = (agentId: string) => {
 		selected.current = true;
 		setOpen(false);
-		revealAgent(agentId);
+		openWaitingAgent(agentId);
 	};
 
 	return (

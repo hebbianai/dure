@@ -224,7 +224,7 @@ describe("dure send --to-client", () => {
   it("leaves the text for the computer and never resolves a local agent", async () => {
     const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     const c = collaborators();
-    await runSendCommand(["--to-client", "claude-1", "the", "build", "is", "green", "--json"], c);
+    await runSendCommand(["--to-client", "claude-1", "--json", "the", "build", "is", "green"], c);
     expect(c.failures).toEqual([]);
     // The outbox is this host's own backend's: the one a target with no
     // runtime binding is on, whichever profile is selected.
@@ -282,4 +282,30 @@ describe("dure send --to-client", () => {
       expect(c.sendToClient).not.toHaveBeenCalled();
     }
   });
+
+  it.each([
+    ["--to-client", "claude-1"], ["--to-client", "--parent"],
+    ["--to-client", "--via", "gpu-box", "claude-7"],
+  ])("checks message options before the outbox for %j", async (...target) => {
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    for (const message of [["--", "hello"], ["hello", "--"]]) {
+      const c = collaborators();
+      c.fail = vi.fn();
+      await runSendCommand([...target, ...message, "--json"], c);
+      expect(c.fail).toHaveBeenCalledWith("--json came after the message; put options before the message or before --", 2);
+      expect(c.sendToClient).not.toHaveBeenCalled();
+      expect(c.targetBackend).not.toHaveBeenCalled();
+    }
+    for (const [args, text] of [
+      [["--json", "use --json here"], "use --json here"],
+      [["use --json here", "--json"], "use --json here"],
+      [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
+    ]) {
+      const c = collaborators();
+      await runSendCommand([...target, ...args], c);
+      expect(c.failures).toEqual([]);
+      expect(c.sendToClient.mock.calls[0][0].text).toBe(text);
+    }
+  });
+
 });

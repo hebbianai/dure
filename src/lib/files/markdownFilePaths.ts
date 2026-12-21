@@ -1,6 +1,6 @@
 // The file paths a message names become links (#2908), opened the way a
 // Markdown link to a file is. Paths are found by the terminal's rule.
-import { hasFileExtension } from "@/lib/files/fileLocation";
+import { readsAsFile } from "@/lib/files/fileLocation";
 import { type TextPathLink, textPathLinks } from "@/lib/terminal/interaction/terminalLinks";
 
 type MarkdownNode = { type: string; value?: string; url?: string; children?: MarkdownNode[] };
@@ -28,12 +28,7 @@ function linkPaths(node: MarkdownNode): void {
  * often something else: a name alone (`console.log`), a port
  * (`db.local:5432`), an address (`/api/v1/users`), a pattern (`src/*.ts`). */
 const namedPaths = (text: string) =>
-	textPathLinks(text).filter(
-		({ path, line }) =>
-			/[\\/]/.test(path) &&
-			!/[*?{}]/.test(path) &&
-			(line !== undefined || hasFileExtension(path) || /^(~|\.{1,2})[\\/]/.test(path)),
-	);
+	textPathLinks(text).filter((link) => /[\\/]/.test(link.path) && readsAsFile(link));
 
 /** A destination `fileLocationFromHref` reads back: the path, with `%` and
  * `#` escaped as part of its name, then its line and column. */

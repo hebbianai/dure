@@ -164,4 +164,4 @@ dure environment resume --id ENVIRONMENT_ID --revision CURRENT_REVISION
 dure environment destroy --id ENVIRONMENT_ID --revision CURRENT_REVISION
 ~~~
 
-命令面向本地后端并返回 JSON；`doctor` 不加 `--json` 时每个步骤输出一行。创建操作只确认一条待处理记录；请使用 `list` 观察完成情况。确认响应丢失后重试时，请保留返回的 `requestId`。执行生命周期变更前，请先读取最新的 revision。
+命令面向本地后端并返回 JSON；`doctor` 不加 `--json` 时每个步骤输出一行。创建操作只确认一条待处理记录；请使用 `list` 观察完成情况。确认响应丢失后重试时，请保留返回的 `requestId`。执行生命周期变更前，请先读取最新的 revision。`--id` 接受环境的完整 ID，或像 `doctor` 显示的那样，`env-` 之后的 6 个及以上字符。
