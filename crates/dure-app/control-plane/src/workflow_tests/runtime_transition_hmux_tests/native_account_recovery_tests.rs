@@ -1433,13 +1433,14 @@ async fn a_writer_conflict_stops_recovery_without_setting_accounts_aside() {
     assert!(prompts.requests().is_empty());
     // The stopped attempt owns nothing and launches nothing more.
     let launched = hmux.requests().len();
-    assert!(
-        !agent_recovery::advance(&state, &agent_id)
-            .await
-            .unwrap()
-            .owns()
+    // The retained source still reports this failure, so replay returns
+    // the stopped attempt's failure too.
+    assert_eq!(
+        agent_recovery::advance(&state, &agent_id).await,
+        Err("agent_recovery_failed")
     );
     assert_eq!(hmux.requests().len(), launched);
+    assert!(prompts.requests().is_empty());
     assert_eq!(
         native_attempt(&state, &attempt.attempt_id).await.stopped,
         attempt.stopped,
