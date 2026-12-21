@@ -15,7 +15,6 @@ import {
   failures,
 } from "./census";
 import { createSessionCensus } from "./sessionCensus";
-import { SWITCHER_VIEW_OPTIONS } from "./sessionSwitcher";
 import { createNativeBack } from "./nativeBack";
 import {
   type HubSessions,
@@ -104,7 +103,6 @@ import {
   type NotificationPermission,
   createNotificationObserver,
 } from "./notificationPolicy";
-import { renderSessionList } from "./sessionListView";
 import { type SshHostForm, EMPTY_SSH_HOST_FORM, sshHostFields } from "./sshHostDraft";
 import { renderSshHostAddScreen } from "./sshHostAddView";
 import {
@@ -137,12 +135,11 @@ import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
-import { type NeedsYouCard, projectHome } from "./homeProjection";
+import type { NeedsYouCard } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
-import type { RowFilter } from "./sessionRows";
 import { attachPullToRefresh } from "./pullToRefresh";
-import { hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
+import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
 import { behindKey, type ConversationBehind, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
@@ -383,14 +380,6 @@ type Screen =
       copied?: boolean;
       drafts: HostKeysDraft;
       returnTo?: Screen;
-    }
-  | {
-      kind: "server-sessions";
-      server: ServerRow;
-      sessions?: RemoteSession[];
-      /** 목록 위 칩. 화면 상태라서 여기 둔다 — 서버를 다시 열면 전체로 돌아간다. */
-      filter: RowFilter;
-      busy: boolean;
     }
   | {
       kind: "terminal";
@@ -897,7 +886,7 @@ export function startApp(root: HTMLElement): () => void {
   });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
-  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing(), Date.now()).list),
+  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
     open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
@@ -912,7 +901,7 @@ export function startApp(root: HTMLElement): () => void {
   function writeState(next: Partial<State>): void {
     state = { ...state, ...next };
     // Every write of what home lists or of the screen passes here, with or without a redraw,
-    // so this is where the phone notes who came to rest and which result the person sees.
+    // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) home.landed();
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
@@ -1497,9 +1486,6 @@ export function startApp(root: HTMLElement): () => void {
         }
         break;
       }
-      case "server-sessions":
-        view.append(renderServerSessions(state.screen));
-        break;
       case "terminal":
         detail.append(renderTerminal(state.screen));
         break;
@@ -2050,7 +2036,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** A back to the Work list counts what waits besides the conversation `open`; a swipe right opens it unless the list shows beside or a drawer is open. */
   const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
-  const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing(), Date.now()).list, conversationOf(open)) : 0);
+  const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing()).list, conversationOf(open)) : 0);
   const swipeToList = (to: Screen, back: () => void) => (toList(to) ? () => { if (!listBeside() && (state.screen.kind !== "terminal" || state.panel === "none")) back(); } : undefined);
 
   /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):
@@ -2335,7 +2321,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
   function computersSheet(): HTMLElement {
-    return renderComputersSheet(sheetComputers(state), {
+    return renderComputersSheet(sheetComputers({ ...state, places: home.reach() }), {
       dismiss: nativeBack.bind(() => setState({ computersSheet: false })),
       pair: () => leaveForHomeAction(() => { setState({ computersSheet: false }); void startScan(); }),
       // The form, not 설정's list: the row promises a new connection. Back leads to the list the sheet was over.
@@ -2387,7 +2373,7 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
-    const computers = sheetComputers(state);
+    const computers = sheetComputers({ ...state, places: home.reach() });
     const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
@@ -2400,8 +2386,8 @@ export function startApp(root: HTMLElement): () => void {
         current: conversationOf(selectedTerminal(state.screen) ?? state.screen) ??
           (state.screen.kind === "home" || state.screen.kind === "sessions" ? state.lastConversation : undefined),
         search: state.workSearch,
-        // The paired computers and this phone's SSH hosts, and how many of them answer.
-        computers: { paired: computers.length, connected: computers.filter((each) => each.connected).length },
+        // The computers sheet's rows, and how many of them answer.
+        computers: footComputers(computers),
         unread,
         // Not having asked and having asked and found nothing are different
         // facts, and so is "no server answered". `census.ts` owns that
@@ -3823,11 +3809,8 @@ export function startApp(root: HTMLElement): () => void {
         return;
       }
       setState({ startingServer: undefined });
-      await openSession(
-        { kind: "ssh", id: serverId, label: draft.label || draft.host },
-        outcome.session,
-        { kind: "form", draft, returnTo: { kind: "servers" } },
-      );
+      // The new session stands on the Work list, and back goes there, as from every terminal (#3089).
+      await openSession({ kind: "ssh", id: serverId, label: draft.label || draft.host }, outcome.session, { kind: "sessions" });
     } catch (error) {
       setState({ startingServer: undefined, banner: describeError(error) });
     }
@@ -3873,81 +3856,6 @@ export function startApp(root: HTMLElement): () => void {
     );
   }
 
-
-  /**
-   * 서버 한 대의 세션 목록. 그림은 `sessionListView`가 그리고 여기는 배선만 한다.
-   *
-   * 홈에서 서버를 누르면 조사에서 받아 둔 목록을 들고 들어오므로, 보통 이 화면은
-   * 이미 채워진 상태로 열린다. 조회 버튼은 그것을 갱신하는 용도로 남는다.
-   */
-  function renderServerSessions(
-    screenState: Extract<Screen, { kind: "server-sessions" }>,
-  ): HTMLElement {
-    const { server, sessions, filter, busy } = screenState;
-
-    async function discover(): Promise<void> {
-      setState({
-        screen: {
-          kind: "server-sessions",
-          server,
-          sessions,
-          filter,
-          busy: true,
-        },
-        banner: undefined,
-      });
-      try {
-        const discovered = await ipc.discoverSessions(server.id);
-        setState({
-          screen: {
-            kind: "server-sessions",
-            server,
-            sessions: discovered,
-            filter,
-            busy: false,
-          },
-        });
-      } catch (error) {
-        // 이전 목록을 그대로 남긴다. 갱신에 실패한 것을 목록이 사라지는 것으로
-        // 표현하면, 사용자는 세션이 죽었다고 읽는다 — 무엇이 실패했는지는
-        // 배너가 말한다.
-        setState({
-          screen: {
-            kind: "server-sessions",
-            server,
-            sessions,
-            filter,
-            busy: false,
-          },
-          banner: describeError(error),
-        });
-      }
-    }
-
-    return renderSessionList(
-      { server, sessions, filter, busy, opening: state.opening },
-      {
-        back: nativeBack.bind(() => setState({ screen: { kind: "home" } })),
-        refresh: () => void discover(),
-        setFilter: (next) =>
-          setState({
-            screen: {
-              kind: "server-sessions",
-              server,
-              sessions,
-              filter: next,
-              busy,
-            },
-          }),
-        open: (session) =>
-          void openSession(
-            { kind: "ssh", id: server.id, label: server.label },
-            session,
-            screenState,
-          ),
-      },
-    );
-  }
 
   // ----------------------------------------------------------------- 터미널
 
@@ -4109,9 +4017,6 @@ export function startApp(root: HTMLElement): () => void {
         tray: keyTray.groupKeys(state.tray),
         armed: state.armed,
         history: state.commands,
-        siblings: siblingSessions(session.session_id),
-        viewOptions: SWITCHER_VIEW_OPTIONS,
-        nowMs: Date.now(),
         opening: state.opening,
         haptics: state.settings.haptics,
         ...(screenState.view === undefined ? {} : { view: screenState.view }),
@@ -4151,22 +4056,6 @@ export function startApp(root: HTMLElement): () => void {
           if (canInput()) sendLine(text);
         },
         togglePanel: (panel) => openTrayPanel(state.panel === panel ? "none" : panel),
-        openSession: (row) => {
-          const origin: SessionSource =
-            row.source.kind === "ssh"
-              ? {
-                  kind: "ssh",
-                  id: row.source.serverId,
-                  label: row.source.serverLabel,
-                }
-              : {
-                  kind: "hub",
-                  id: row.source.hubId,
-                  label: row.source.session.box_label.trim() || row.source.hubLabel,
-                  boxId: row.source.session.box_id,
-                };
-          void openSession(origin, row.source.session, returnTo);
-        },
         openSourceControl: () => {
           // 이 줄이 어느 목록에서 왔는지가 아니라, 이 세션을 아는 컴퓨터가
           // 누구인지로 정한다.
@@ -4280,25 +4169,6 @@ export function startApp(root: HTMLElement): () => void {
     if (state.panel === "history") render();
   }
 
-  /**
-   * The other sessions this phone could open, grouped as the sidebar groups
-   * them. The one being looked at stays in the list — a switcher that hides
-   * where you are reads as one that lost it.
-   */
-  function siblingSessions(currentId: string) {
-    return projectedHome().groups.map(group => ({
-      key: group.key,
-      label: group.label,
-      rows: [...group.rows, ...group.folds.flatMap(fold => fold.rows)].filter(
-        ({row}) => row.sessionId === currentId || sourceOpenable(row.source),
-      ),
-    })).filter(group => group.rows.length > 0);
-  }
-
-  /** Home as it is drawn now, for the surfaces that act on what it shows. */
-  function projectedHome() {
-    return projectHome(homeListing(), SWITCHER_VIEW_OPTIONS, Date.now());
-  }
 
   /** The approval sheet, as every surface that answers an approval asks it. */
   function newApprovalGate(): ApprovalGate {

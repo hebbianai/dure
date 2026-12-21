@@ -14,7 +14,6 @@ import type { Arrangements } from "./hostArrangement";
 import iconDureMark from "./assets/icon-dure-mark.svg";
 import { element, fadeWhileScrollable, glyph, loader } from "./dom";
 import { t } from "./i18n";
-import type { RestSighting } from "@/lib/agents/agentIdle";
 import { silentComputers } from "./homeProjection";
 import { renderSilentComputerNotice } from "./homeSessionRow";
 import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
@@ -34,6 +33,7 @@ import {
   renderSearchResults,
   renderWorkFoot,
   renderWorkList,
+  type WorkFootModel,
   type WorkRowsModel,
 } from "./workListView";
 import { placeWaits, renderKeyAsks, shownKeys } from "./workWaits";
@@ -80,13 +80,12 @@ export interface CensusModel {
   /** A conversation the person just started with New (`homeListing.started`):
    * it leads the Work list's unpinned rows until another New is sent. */
   readonly firstTalk?: string;
-  /** When this phone saw each agent come to rest (`nextHomeRests`). */
-  readonly rests?: ReadonlyMap<string, RestSighting>;
   /** Search, while it is open: the words typed and the quick scope. */
   readonly search?: WorkSearch;
-  /** The computers this phone paired with, and how many of them answer now.
-   * Without it, those that listed their sessions. */
-  readonly computers?: { readonly paired: number; readonly connected: number };
+  /** The computers this phone paired with, how many of them answer now, and
+   * the name of what doesn't when it is one thing (`footComputers`). Without
+   * it, those that listed their sessions. */
+  readonly computers?: WorkFootModel["computers"];
 }
 
 export interface CensusActions extends PhoneUpdateActions {
@@ -176,7 +175,7 @@ function pullStrip(model: CensusModel, actions: CensusActions): HTMLElement {
 export function renderHomeScreen(model: CensusModel, actions: CensusActions): HTMLElement {
   const screen = element("section", "home work");
   const now = Date.now();
-  const projected = projectWork(model, now, { first: model.firstTalk });
+  const projected = projectWork(model, { first: model.firstTalk });
   const { list } = projected;
   const search = model.search;
   const searching = {
@@ -207,7 +206,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   body.append(pullStrip(model, actions));
   // A computer that sends no agent's state is said once, above the rows,
   // and its rows keep their mark.
-  for (const computer of silentComputers(projected.rows)) body.append(renderSilentComputerNotice(computer, "p"));
+  for (const computer of silentComputers(projected.rows)) body.append(renderSilentComputerNotice(computer));
   // Then the paired computers that have features this version can't show:
   // it is about this phone, not about these rows.
   const update = renderPhoneUpdateLine(model.hubs, model.unread?.outdated ?? [], actions);

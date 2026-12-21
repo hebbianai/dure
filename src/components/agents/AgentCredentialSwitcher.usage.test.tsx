@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
-import { withCodexLogins } from "@/test/loginUsageFixture";
+import { servedLogin, withCodexLogins } from "@/test/loginUsageFixture";
 
 const { usageRecentMock } = vi.hoisted(() => ({ usageRecentMock: vi.fn() }));
 vi.mock("@/lib/ipc", async (original) => ({
@@ -49,7 +49,6 @@ const emptyUsage = {
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 };
 const report = (workPercent = 41): UsageRecentReport => withCodexLogins({
@@ -131,6 +130,7 @@ describe("pane account usage", () => {
 			modelWeekly: [],
 			otherWindows: [],
 			groupWindows: [],
+			quotaGroups: [],
 			separateLimits: [],
 			credits: null,
 			resetWindows: [],
@@ -164,6 +164,7 @@ describe("pane account usage", () => {
 			modelWeekly: [],
 			otherWindows: [],
 			groupWindows: [],
+			quotaGroups: [],
 			separateLimits: [],
 			credits: null,
 			resetWindows: [],
@@ -286,9 +287,7 @@ describe("pane account usage", () => {
 
 	it("sums an Antigravity account up by its tightest quota, in one line", async () => {
 		const now = Math.floor(Date.now() / 1000);
-		const bucket = (group: string, window: string, usedPercent: number) => ({
-			id: `${group}-${window}`,
-			name: "Quota",
+		const quota = (group: string, window: string, usedPercent: number) => ({
 			group,
 			window,
 			usedPercent,
@@ -297,18 +296,15 @@ describe("pane account usage", () => {
 		const agy = [{ id: "agy-work", name: "agy-work", provider: "antigravity" as const, dir: "/fixture/agy" }];
 		usageRecentMock.mockResolvedValue({
 			...report(),
-			antigravityAccountSnapshots: [
-				{
-					credentialId: "agy-work",
+			antigravityLogins: [
+				servedLogin("agy-work", {
 					capturedAt: now,
-					attemptedAt: now,
-					error: null,
-					buckets: [
-						bucket("Gemini Models", "5h", 23),
-						bucket("Gemini Models", "weekly", 41),
-						bucket("Claude and GPT models", "weekly", 8),
+					groupWindows: [
+						quota("Gemini Models", "5h", 23),
+						quota("Gemini Models", "weekly", 41),
+						quota("Claude and GPT models", "weekly", 8),
 					],
-				},
+				}),
 			],
 		});
 		render(

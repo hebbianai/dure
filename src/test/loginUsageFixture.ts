@@ -13,6 +13,8 @@ interface FixtureLoginUsage {
 	weekly?: FixtureWindow | null;
 	modelWeekly?: (FixtureWindow & { model: string })[];
 	otherWindows?: (FixtureWindow & { name: string })[];
+	groupWindows?: (FixtureWindow & { group: string; window: string })[];
+	quotaGroups?: string[];
 	separateLimits?: {
 		name: string | null;
 		fiveHour: FixtureWindow | null;
@@ -30,8 +32,8 @@ interface FixtureLoginUsage {
 const ms = (seconds: number | null) => (seconds === null ? null : seconds * 1000);
 
 /** One account's limits as this computer's usage report serves them
- * (`claudeLogins`, `codexLogins`), in the shape the backend's reader
- * serializes, from times in epoch seconds. */
+ * (`claudeLogins`, `codexLogins`, `antigravityLogins`), in the shape the
+ * backend's reader serializes, from times in epoch seconds. */
 export function servedLogin(
 	credentialId: string | null,
 	{
@@ -40,6 +42,8 @@ export function servedLogin(
 		weekly = null,
 		modelWeekly = [],
 		otherWindows = [],
+		groupWindows = [],
+		quotaGroups = [],
 		separateLimits = [],
 		resetWindows = [],
 		credits = null,
@@ -65,7 +69,12 @@ export function servedLogin(
 				name: entry.name,
 				...window(entry),
 			})),
-			groupWindows: [],
+			groupWindows: groupWindows.map((entry) => ({
+				group: entry.group,
+				window: entry.window,
+				...window(entry),
+			})),
+			quotaGroups,
 			separateLimits: separateLimits.map((limit) => ({
 				name: limit.name,
 				fiveHour: limit.fiveHour && window(limit.fiveHour),

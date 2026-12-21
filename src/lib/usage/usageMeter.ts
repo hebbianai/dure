@@ -31,9 +31,6 @@ export interface ProviderUsage {
   resetsAt: number | null;
   /** 주간 한도 리셋 시각(epoch seconds). */
   weeklyResetsAt: number | null;
-  /** 실측 % 수집 시각(epoch seconds). Claude는 이 시점 기준 하한,
-   * Codex는 App Server의 마지막 성공 snapshot. */
-  usedPercentCapturedAt: number | null;
   /** Codex가 별도 예산으로 보고한 limit_id별 최신 한도. */
   rateLimits: readonly CodexRateLimitUsage[];
 }

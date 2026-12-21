@@ -17,7 +17,6 @@ const usage = (input: number): ProviderUsage => ({
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 });
 

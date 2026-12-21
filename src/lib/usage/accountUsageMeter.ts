@@ -1,4 +1,4 @@
-import type { AntigravityUsageSnapshot, UsageRecentReport } from "@/lib/ipc";
+import type { UsageRecentReport } from "@/lib/ipc";
 import { codexAccountUsage } from "@/lib/usage/usageAccounts";
 import {
 	accountLoginUsage,
@@ -32,7 +32,6 @@ const EMPTY_USAGE: ProviderUsage = {
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 };
 
@@ -105,58 +104,6 @@ export function codexAccountMeter(
 	);
 }
 
-/** One Dure Antigravity account's quotas (#1925). agy limits each group of
- * its models over five hours and over a week, and nothing over every model,
- * so the general meter stays empty and each quota is a separate limit of its
- * own, the group's five hours before its week: a group's full five hours
- * stops it however much of its week is left. A quota at 0% is kept, since it
- * is one of the account's own limits. One whose reset has passed, or a window
- * Dure does not know, is left out until the next check reads it. */
-function antigravityAccountMeter(
-	snapshots: readonly AntigravityUsageSnapshot[] | undefined,
-	credentialId: string | undefined | null,
-	nowSec: number,
-): AccountUsageMeter | null {
-	const snapshot = accountSnapshotForCredential(snapshots, credentialId);
-	if (!snapshot) return null;
-	const groups = [
-		...new Set((snapshot.buckets ?? []).map(({ group }) => group)),
-	];
-	const separate = (snapshot.buckets ?? [])
-		.filter(
-			(bucket) =>
-				(bucket.window === "5h" || bucket.window === "weekly") &&
-				(bucket.resetsAt == null || bucket.resetsAt > nowSec),
-		)
-		.sort(
-			(a, b) =>
-				groups.indexOf(a.group) - groups.indexOf(b.group) ||
-				Number(a.window === "weekly") - Number(b.window === "weekly"),
-		)
-		.map((bucket): NamedLimitMeter => {
-			const weekly = bucket.window === "weekly";
-			const resetLabel = fmtReset(bucket.resetsAt, nowSec);
-			return {
-				// agy's IDs need not be unique across groups.
-				limitId: `${bucket.group}/${bucket.id}`,
-				limitName: bucket.group,
-				pct: bucket.usedPercent,
-				window: weekly ? "weekly" : "5h",
-				resetLabel,
-				weeklyPct: weekly ? bucket.usedPercent : null,
-				weeklyResetLabel: weekly ? resetLabel : null,
-			};
-		});
-	return {
-		pct: null,
-		window: null,
-		resetLabel: null,
-		separate,
-		resetWindows: [],
-		unchecked: null,
-	};
-}
-
 const RESET_WINDOW: Record<
 	RegisteredLoginUsage["resetWindows"][number]["kind"],
 	"5h" | "weekly" | null
@@ -207,7 +154,6 @@ export function loginGeneralLimits(
 	| "usedPercentWeekly"
 	| "resetsAt"
 	| "weeklyResetsAt"
-	| "usedPercentCapturedAt"
 > {
 	const fiveHour = current(usage.fiveHour, nowSec);
 	const weekly = current(usage.weekly, nowSec);
@@ -216,7 +162,6 @@ export function loginGeneralLimits(
 		usedPercentWeekly: weekly?.usedPercent ?? null,
 		resetsAt: seconds(fiveHour?.resetsAtMs ?? null),
 		weeklyResetsAt: seconds(weekly?.resetsAtMs ?? null),
-		usedPercentCapturedAt: seconds(usage.capturedAtMs),
 	};
 }
 
@@ -298,8 +243,11 @@ export function loginResetWindows(usage: RegisteredLoginUsage): ResetWindow[] {
  * (`registeredLoginReadings`) or as this computer's usage report serves its
  * own accounts', as the meter an account row draws. A window whose reset
  * has passed since the host looked is left out. Quotas over a group of
- * models are the login's own limits, as Antigravity's are, so they are kept
- * at 0% too. */
+ * models are the login's own limits, as Antigravity's are (#1925), so they
+ * are kept at 0% too, each group in the order the reading names them and
+ * its five hours before its week: a group's full five hours stops it
+ * however much of its week is left. A window Dure does not know is left
+ * out. */
 export function registeredLoginMeter(
 	usage: RegisteredLoginUsage | null,
 	nowSec: number,
@@ -310,11 +258,17 @@ export function registeredLoginMeter(
 		loginSeparateMeters(usage, nowSec),
 		loginResetWindows(usage),
 	);
+	const groups = [...new Set(usage.groupWindows.map(({ group }) => group))];
 	const quotas = usage.groupWindows
 		.filter(
 			(window) =>
 				current(window, nowSec) &&
 				(window.window === "5h" || window.window === "weekly"),
+		)
+		.sort(
+			(a, b) =>
+				groups.indexOf(a.group) - groups.indexOf(b.group) ||
+				Number(a.window === "weekly") - Number(b.window === "weekly"),
 		)
 		.map((window) =>
 			limitMeter(
@@ -355,9 +309,8 @@ const ACCOUNT_METER_RESOLVERS: Partial<
 	codex: (report, credentialId, _dir, nowSec) =>
 		codexAccountMeter(report, credentialId, nowSec),
 	antigravity: (report, credentialId, _dir, nowSec) =>
-		antigravityAccountMeter(
-			report.antigravityAccountSnapshots,
-			credentialId,
+		registeredLoginMeter(
+			accountLoginUsage(report.antigravityLogins, credentialId),
 			nowSec,
 		),
 };

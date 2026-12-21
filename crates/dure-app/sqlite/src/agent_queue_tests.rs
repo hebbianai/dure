@@ -4,6 +4,9 @@ use dure_app::{AgentCancelQueuedTurnV1, AgentQueuedTurnStateV1, AgentQueuedTurnS
 #[path = "agent_queued_steer_tests.rs"]
 mod steers;
 
+#[path = "agent_unconfirmed_input_tests.rs"]
+mod unconfirmed;
+
 fn queued_input(index: usize) -> AgentStartTurnIntentV1 {
     AgentStartTurnIntentV1 {
         turn_id: AgentTurnIdV1::new(format!("queued-turn-{index}")).unwrap(),

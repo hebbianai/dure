@@ -57,4 +57,16 @@ describe("an agent's question, read at the boundary", () => {
 		});
 		expect(readAnswers({ seq: "41" })).toBeUndefined();
 	});
+
+	it("reads whether a question asks leave and the project it was asked for (#2846)", () => {
+		expect(readAsk({ response: select, state: "open", permission: true, project: "/work/dure/.git" })).toEqual({
+			response: select,
+			state: "open",
+			permission: true,
+			project: "/work/dure/.git",
+		});
+		// Leave only when it says so, and no project without a name.
+		expect(readAsk({ state: "open", permission: "yes", project: "" })).toEqual({ state: "open" });
+		expect(readAsk({ state: "open", permission: false, project: 7 })).toEqual({ state: "open" });
+	});
 });

@@ -130,6 +130,11 @@ function notEnded(state, agentId) {
       "stopped or started." };
 }
 
+/** Why a recovery is refused for an Agent whose runtime, as `observation`
+ * shows it, offers no source to restart, such as a runtime change under way. */
+export const nativeSourceUnavailable = (observation) => ({ code: "rehost_native_source_unavailable",
+  message: `This observation does not provide a native source. ${agentRuntimeSourceUnavailableReason(observation)}` });
+
 /** The client owns the name; the backend supplies the source. This does not admit an operation.
  * With `onlyIfEnded` a native source that is not shown to have ended is refused.
  * `conversationId` is the conversation the caller continues: an ended source's
@@ -249,9 +254,7 @@ export async function collectManagedRehostPreview({
   if (observation.state !== "stable" || selected?.interactionProfile !== "native_cli" ||
       binding?.runtimeKindId !== "runtime.hmux" || binding.agentId !== agentId ||
       ![binding.sessionId, source.runtimeWorkspaceId].every((id) => typeof id === "string" && id.length > 0)) {
-    return failure({ code: "rehost_native_source_unavailable",
-      message: `This observation does not provide a native source. ${agentRuntimeSourceUnavailableReason(observation)}` },
-    { agentId, observation });
+    return failure(nativeSourceUnavailable(observation), { agentId, observation });
   }
   if (backend.profile.transport.kind !== "local") {
     return failure({ code: "rehost_preview_local_only",

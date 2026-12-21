@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
+import { servedLogin } from "@/test/loginUsageFixture";
 
 // Radix Select가 여는 순간 쓰는 레이아웃 API는 jsdom에 없다. 이 파일 안에서만
 // 채운다 — 전역 setup에 넣으면 다른 테스트의 환경까지 바꾼다.
@@ -34,6 +35,16 @@ import { t } from "@/lib/i18n";
 import { DEFAULT_SCAN_DAYS } from "@/lib/usage/usageScope";
 import { useStore } from "@/store";
 
+/** The default Claude login's 5-hour window as its statusLine just read it. */
+function claudeLogins(usedPercent: number) {
+  return [
+    servedLogin(null, {
+      capturedAt: Math.floor(Date.now() / 1000),
+      fiveHour: { usedPercent, resetsAt: null },
+    }),
+  ];
+}
+
 function providerUsage(over: Partial<ProviderUsage> = {}): ProviderUsage {
   return {
     input: 100,
@@ -45,7 +56,6 @@ function providerUsage(over: Partial<ProviderUsage> = {}): ProviderUsage {
     usedPercentWeekly: null,
     resetsAt: null,
     weeklyResetsAt: null,
-    usedPercentCapturedAt: null,
     rateLimits: [],
     ...over,
   };
@@ -67,9 +77,10 @@ beforeEach(() => {
   collectorStatusMock.mockResolvedValue("installed");
   usageStatsMock.mockResolvedValue({ claude: EMPTY_STATS, codex: EMPTY_STATS });
   usageRecentMock.mockResolvedValue({
-    claude: providerUsage({ usedPercent: 42, total: 1_000 }),
+    claude: providerUsage({ total: 1_000 }),
     codex: providerUsage(),
     codexAccounts: [],
+    claudeLogins: claudeLogins(42),
   });
 });
 
@@ -135,9 +146,10 @@ describe("StatsPage", () => {
 
   it("checks a provider's account readings again when its detail shows them behind schedule", async () => {
     const fresh = {
-      claude: providerUsage({ usedPercent: 57, total: 1_000 }),
+      claude: providerUsage({ total: 1_000 }),
       codex: providerUsage(),
       codexAccounts: [],
+      claudeLogins: claudeLogins(57),
     };
     usageRefreshMock.mockResolvedValue({ fiveHours: fresh, twentyFourHours: fresh });
     checkBehindMock.mockResolvedValue(true);

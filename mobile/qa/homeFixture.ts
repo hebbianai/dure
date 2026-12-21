@@ -55,10 +55,10 @@ sessions[11] = {
 	lifecycle: "starting",
 	presentation: { ...sessions[11].presentation, displayState: "connecting" },
 };
-// Ended agents fold into the Space's closed "Ended" at the bottom: two whose
-// sessions the computer lists as exited, a lead and the worker it managed,
-// and one the desktop reports Exited while its session still stands. The
-// computer reads the last conversation of the two that exited (#844).
+// Ended agents: two whose sessions the computer lists as exited, a lead and
+// the worker it managed, and one the desktop reports Exited while its session
+// still stands. The computer reads the last conversation of the two that
+// exited (#844).
 const ended = (index: number, patch: Partial<HubProbeSession> = {}) => {
 	sessions[index] = {
 		...sessions[index],

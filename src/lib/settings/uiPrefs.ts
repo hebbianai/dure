@@ -63,6 +63,11 @@ export interface UiPrefs {
   /** "Update agents after each update": after Dure updates, the main window
    *  restarts agents on an older Dure once they rest. Off unless set. */
   agentUpdateAutomatic?: boolean;
+  /** "Get Beta versions" under App updates: the app takes every version from
+   *  the Beta feed, or only those promoted to Stable. Unset is Beta until the
+   *  first Stable version exists (#2865). Read through
+   *  lib/ipc/appUpdateFeed.ts. */
+  appUpdateBeta?: boolean;
   /** The agents Update agents asked to end their background work and hasn't
    *  told yet that they restarted. Written by its run alone. */
   agentUpdateAsks?: AgentUpdateAsks;
@@ -185,6 +190,7 @@ export const UI_PREFS_KEYS = [
   "firstStartHintsSeen",
   "agentUpdateNotNow",
   "agentUpdateAutomatic",
+  "appUpdateBeta",
   "agentUpdateAsks",
   "diffFileListWidth",
   "usageScanProviders",

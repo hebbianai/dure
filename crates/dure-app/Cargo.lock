@@ -1091,12 +1091,14 @@ dependencies = [
  "dure-provider-adapter",
  "dure-provider-transcript",
  "fs2",
+ "hebbian-bounded-process",
  "hmux-runtime-contract",
  "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "toml",
 ]
 

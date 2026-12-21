@@ -26,6 +26,7 @@ import type { TeamRecentPlace } from "@/lib/team/client/recentContract";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createWorkspaceFiles, type FileCalls, type WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
 import { serverWorkspaceClient } from "@/lib/team/direct/serverWorkspaceClient";
+import { createProjectDecisions, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
@@ -85,6 +86,9 @@ interface DirectWorkspace extends PersonalWorkspaceFacts {
 	files?: WorkspaceFiles;
 	/** That backend keeps which message a message answers. */
 	answers?: true;
+	/** What the person decided there for each project; absent while that
+	 * backend keeps none. */
+	decisions?: ProjectDecisions;
 }
 
 export interface DirectConversationsOptions {
@@ -159,14 +163,21 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		become(as);
 	};
 	/** The client of the workspace the backend says it has. */
-	const enter = ({ workspace: facts, files, answers }: Extract<WorkspaceStatus, { says: "open" }>): DirectWorkspace => {
+	const enter = ({
+		workspace: facts,
+		files,
+		answers,
+		decisions,
+	}: Extract<WorkspaceStatus, { says: "open" }>): DirectWorkspace => {
 		const { organization, person } = facts;
 		const calls = options.calls(profile, person);
 		const filesNow = files ? createWorkspaceFiles(calls) : undefined;
+		const decided = (held?: ProjectDecisions) => (decisions ? (held ?? createProjectDecisions(calls)) : undefined);
 		if (workspace?.organization === organization && workspace.person === person) {
-			// One that was updated may keep files since, and answers.
+			// One that was updated may keep files since, answers and decisions.
 			workspace.files = filesNow;
 			workspace.answers = answers;
+			workspace.decisions = decided(workspace.decisions);
 			return workspace;
 		}
 		// Another workspace than before: nothing read of that one is in it.
@@ -194,7 +205,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 						files: () => workspace?.files !== undefined,
 					});
 		asks = { client: personal, relist: "relist" in shown ? shown.relist : undefined };
-		workspace = { organization, person, client: shown.client, files: filesNow, answers };
+		workspace = { organization, person, client: shown.client, files: filesNow, answers, decisions: decided() };
 		return workspace;
 	};
 	const open = async () => {

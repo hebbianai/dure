@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { askNoteKey, FIELD_ANSWER_BYTES, fieldsAnswer, settledAnswer, withinFieldBytes } from "@/lib/team/askCard";
-import type { TeamAsk } from "@/lib/team/teamModel";
+import { askNoteKey, FIELD_ANSWER_BYTES, fieldsAnswer, keptFor, settledAnswer, withinFieldBytes } from "@/lib/team/askCard";
+import type { TeamAnswerValue, TeamAsk } from "@/lib/team/teamModel";
 
 const choices: TeamAsk["response"] = {
 	kind: "select",
@@ -70,5 +70,24 @@ describe("the card under a question", () => {
 		expect(askNoteKey({ response: choices, state: "answered" }, "words")).toBe("team.question.answeredInWords");
 		expect(askNoteKey({ response: choices, state: "answered" }, { kind: "select", optionIds: ["o1"] })).toBeUndefined();
 		expect(askNoteKey({ response: choices, state: "open" }, undefined)).toBeUndefined();
+	});
+
+	it("offers to keep only an answer chosen or filled in, to a question that names its project and asks no leave (#2846)", () => {
+		const project = "/work/dure/.git";
+		const answered: TeamAsk = { response: choices, state: "answered", project };
+		const chosen: TeamAnswerValue = { kind: "select", optionIds: ["o1"] };
+		expect(keptFor(answered, chosen)).toBe(project);
+		expect(keptFor(answered, { kind: "fields", values: [{ id: "f1", value: "Monday" }] })).toBe(project);
+		// The person's own words may say more than it asked.
+		expect(keptFor(answered, "words")).toBeUndefined();
+		expect(keptFor(answered, { kind: "unknown" })).toBeUndefined();
+		// Not settled yet, or the settling message is not read.
+		expect(keptFor(answered, undefined)).toBeUndefined();
+		expect(keptFor({ ...answered, state: "open" }, chosen)).toBeUndefined();
+		expect(keptFor({ ...answered, state: "passed" }, chosen)).toBeUndefined();
+		// Leave is given each time.
+		expect(keptFor({ ...answered, permission: true }, chosen)).toBeUndefined();
+		// A backend from before names no project.
+		expect(keptFor({ response: choices, state: "answered" }, chosen)).toBeUndefined();
 	});
 });

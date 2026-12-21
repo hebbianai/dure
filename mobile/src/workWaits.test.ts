@@ -108,7 +108,7 @@ function model(sessions: HubProbeSession[], reachable = true): CensusModel {
 }
 
 const cardsOf = (sessions: HubProbeSession[], reachable = true) =>
-	needsYou(homeRows(model(sessions, reachable), now).rows);
+	needsYou(homeRows(model(sessions, reachable)).rows);
 
 describe("needsYou", () => {
 	it("lists every agent only a person can move forward, across Spaces, newest wait first, and nothing else", () => {
@@ -142,7 +142,7 @@ describe("needsYou", () => {
 			["errored", "error"],
 			["question", "input"],
 		]);
-		const rows = homeRows(model(sessions), now).rows;
+		const rows = homeRows(model(sessions)).rows;
 		const row = (id: string) => rows.find((view) => view.row.sessionId === id);
 		expect(row("limited")?.need).toBeUndefined();
 		// The row says when it continues; a row listed for a person says why.
@@ -165,7 +165,6 @@ describe("needsYou", () => {
 				session("pinned", "error", held("pinned")),
 				session("later", "error", held("a_later_reason")),
 			]),
-			now,
 		).rows;
 		const agentOf = (id: string) => rows.find((view) => view.row.sessionId === id)?.agent;
 		expect(agentOf("pinned")).toMatchObject({
@@ -278,7 +277,7 @@ describe("needsYou", () => {
 			layout: { desktop_order: [], placements: {} },
 			census: [own("crashed", exitOf("crashed")), own("signed-out", exitOf("signed-out", "provider_exited_at_sign_in")), own("older")],
 		};
-		const cards = needsYou(homeRows(phoneOnly, now).rows);
+		const cards = needsYou(homeRows(phoneOnly).rows);
 		expect(cards.map((card) => [card.view.row.sessionId, card.status.kind, card.server])).toEqual([
 			["crashed", "unexpected_exit", "Build box"],
 			["signed-out", "sign_in_exit", "Build box"],
@@ -288,7 +287,6 @@ describe("needsYou", () => {
 		// its remembered row carries no need, as a quiet computer's does not.
 		const quiet = homeRows(
 			{ ...phoneOnly, census: [{ ...own("crashed", exitOf("crashed")), reachable: false }] },
-			now,
 		).rows;
 		expect(quiet.map((view) => [view.row.sessionId, view.need])).toEqual([["crashed", undefined]]);
 	});
@@ -336,6 +334,7 @@ describe("what waits on the Work list", () => {
 	function draw(
 		sessions: HubProbeSession[],
 		approvalAnswers: CensusModel["approvalAnswers"] = {},
+		search?: CensusModel["search"],
 	) {
 		const open = vi.fn();
 		const openTerminal = vi.fn();
@@ -343,7 +342,7 @@ describe("what waits on the Work list", () => {
 		const answerApproval = vi.fn<(card: NeedsYouCard, choice: AgentApprovalChoice) => void>();
 		document.body.replaceChildren(
 			renderHomeScreen(
-				{ ...model(sessions), approvalAnswers },
+				{ ...model(sessions), approvalAnswers, ...(search ? { search } : {}) },
 				{
 					open,
 					openTerminal,
@@ -383,9 +382,13 @@ describe("what waits on the Work list", () => {
 		// While recovery waits, the row wears no red error badge on its glyph.
 		expect(row("limited").querySelector(".session-row__badge")).toBeNull();
 
+		// Without that, it says the agent reported an error, wears the red
+		// badge, and waits on no one: an error asks the person nothing.
 		draw([session("limited", "error")]);
-		expect(waits()).toHaveLength(1);
-		expect(row("limited").classList).toContain("work-row--waits");
+		expect(waits()).toHaveLength(0);
+		expect(words("limited")).toBe(t("home.needsYou.error"));
+		expect(row("limited").querySelector(".session-row__badge")).not.toBeNull();
+		expect(row("limited").querySelector(".work-row__unread")).toBeNull();
 	});
 
 	it("says on the agent's row when recovery is switching its account", () => {
@@ -637,28 +640,38 @@ describe("what waits on the Work list", () => {
 		]);
 	});
 
-	it("says why an agent stopped, and leads an exited one to its details instead of attaching", () => {
+	it("says why an agent stopped, and leads an exited one, found by Search, to its details instead of attaching", () => {
 		const exit = (code: string) => ({ code, terminal_epoch: "epoch-gone", occurred_unix_ms: String(now) });
-		const { open, info } = draw([
+		const sessions = [
 			session("broke", "error"),
 			session("gone", "exited", { ready: false, terminal_epoch: "epoch-gone", failure: exit("provider_exited") }),
-		]);
+		];
+		draw(sessions);
+		// The list leaves the ended one out, as the desktop's does.
+		expect(row("gone")).toBeNull();
+		const { open, info } = draw(sessions, {}, { query: "" });
+		expect(waits()).toHaveLength(0);
 		expect(words("broke")).toBe(t("home.needsYou.error"));
 		pressRow("broke");
 		expect(open.mock.calls[0][0].session.session_id).toBe("broke");
 
 		expect(words("gone")).toBe(t("home.needsYou.unexpectedExit"));
+		expect(row("gone").querySelector(".work-row__unread")).toBeNull();
 		pressRow("gone");
 		expect(info).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "gone" }));
 		expect(open).toHaveBeenCalledTimes(1);
 
-		draw([
-			session("signed-out", "exited", {
-				ready: false,
-				terminal_epoch: "epoch-gone",
-				failure: exit("provider_exited_at_sign_in"),
-			}),
-		]);
+		draw(
+			[
+				session("signed-out", "exited", {
+					ready: false,
+					terminal_epoch: "epoch-gone",
+					failure: exit("provider_exited_at_sign_in"),
+				}),
+			],
+			{},
+			{ query: "" },
+		);
 		expect(words("signed-out")).toBe(t("home.needsYou.signInExit"));
 	});
 
@@ -690,7 +703,7 @@ describe("what waits on the Work list", () => {
 					terminal_epoch: "epoch-gone",
 					failure: exit("provider_exited_at_sign_in"),
 				}),
-			]);
+			], {}, { query: "" });
 			const ask = (id: string) => row(id)?.querySelector(".work-row__words")?.textContent;
 			expect(ask("server-signed-out")).toBe(words);
 			for (const hidden of ["\u0000", "\u00a0", "\u2060", "\u200b"])
@@ -905,6 +918,32 @@ describe("answering from home", () => {
 			{ scope: "once" },
 		);
 		expect(card()).toBeNull();
+	});
+
+	/** #3089: the Work list stands every agent, whatever Space the computer's sidebar seats it in, so an alert answers one it seats nowhere too. */
+	it("answers an alert's Allow once for an agent no Space on the computer seats", async () => {
+		native.hubOpen.mockResolvedValue({
+			...probe([waiting, session("seated", "working")]),
+			layout: { desktop_order: ["QA"], placements: { seated: { desktop: "QA", project: "Dure", order: 0 } } },
+		});
+		dispose = startApp(root);
+		await settle();
+		expect(card()).not.toBeNull();
+		activate?.({
+			hub: "qa-hub",
+			sessionId: "approve-me",
+			answer: { choice: "approve", attentionId: "attention-7", terminalEpoch: "epoch-approve-me", shown: "Bash: cargo test -p dure" },
+		});
+		await settle();
+		expect(root.textContent).not.toContain(t("notifications.push.answer.gone"));
+		expect(native.hubAgentApprovalAnswer).toHaveBeenCalledWith(
+			"qa-hub",
+			{ boxId: "this-laptop", workspaceId: "qa", sessionId: "approve-me" },
+			"epoch-approve-me",
+			"attention-7",
+			"approve",
+			{ scope: "once" },
+		);
 	});
 
 	it("opens the agent instead when the alert's Allow once did not say the whole request", async () => {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RecentListRow } from "@/lib/team/recentConversations";
 import { t } from "./i18n";
-import { createIncomingBanner, nextIncoming, renderIncoming } from "./incomingBanner";
+import { createIncomingBanner, nextIncoming, PLAIN_CARD_MS, renderIncoming } from "./incomingBanner";
 import type { WorkItem } from "./workList";
 
 const NOW = 1_700_000_000_000;
@@ -24,6 +24,12 @@ function talkItem(id: string, name: string, seq: number, unread: number, atMs = 
 }
 
 const open = (id: string) => ({ talk: JSON.stringify(["laptop", id]) });
+
+/** `item`, its conversation now asking the person a question. */
+function asking(item: WorkItem): WorkItem {
+	const talk = item.talk!;
+	return { ...item, talk: { ...talk, row: { ...talk.row, asking: 1 } } };
+}
 
 describe("nextIncoming", () => {
 	it("takes the first read as where things stand, with nothing come", () => {
@@ -67,6 +73,16 @@ describe("renderIncoming", () => {
 		expect(grip?.getAttribute("aria-label")).toBe(t("work.incoming.dismiss"));
 		grip?.click();
 		expect(actions.dismiss).toHaveBeenCalledOnce();
+	});
+
+	it("wears the waiting amber only for a question or an approval, not for a plain message", () => {
+		const actions = { open: vi.fn(), dismiss: vi.fn() };
+		const waits = (item: WorkItem) =>
+			renderIncoming(item, NOW, actions).querySelector(".incoming__card")?.classList.contains("incoming__card--waits");
+		const plain = talkItem("a", "docs lead", 2, 1, NOW, "The help pages are published.");
+		expect(waits(plain)).toBe(false);
+		expect(waits(asking(plain))).toBe(true);
+		expect(waits({ ...plain, card: {} as WorkItem["card"] })).toBe(true);
 	});
 
 	it("goes on a swipe up, and stays after a small one or one down", () => {
@@ -151,6 +167,24 @@ describe("createIncomingBanner", () => {
 		root.querySelector<HTMLButtonElement>(".incoming__open")?.click();
 		expect(openTalk).toHaveBeenCalledWith(expect.objectContaining({ key: JSON.stringify(["laptop", "b"]) }));
 		show(open("b"));
+		expect(root.querySelector(".incoming")).toBeNull();
+	});
+
+	it("puts a plain card away by itself after a while, and keeps one that waits for the person", () => {
+		const { root, say } = setup();
+		say([talkItem("a", "atlas", 1, 0), talkItem("b", "birch", 2, 1, NOW + 5)]);
+		vi.advanceTimersByTime(PLAIN_CARD_MS - 1);
+		expect(root.querySelector(".incoming")).not.toBeNull();
+		vi.advanceTimersByTime(1);
+		expect(root.querySelector(".incoming")).toBeNull();
+		say([talkItem("a", "atlas", 1, 0), asking(talkItem("b", "birch", 3, 2, NOW + 6))]);
+		vi.advanceTimersByTime(PLAIN_CARD_MS * 3);
+		expect(root.querySelector(".incoming__card--waits .incoming__name")?.textContent).toBe("birch");
+		// A plain card that follows starts its own while.
+		say([talkItem("a", "atlas", 1, 0), talkItem("b", "birch", 4, 3, NOW + 7)]);
+		vi.advanceTimersByTime(PLAIN_CARD_MS - 1);
+		expect(root.querySelector(".incoming")).not.toBeNull();
+		vi.advanceTimersByTime(1);
 		expect(root.querySelector(".incoming")).toBeNull();
 	});
 

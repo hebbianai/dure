@@ -819,6 +819,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             hmux_identity.discovery_root.clone(),
             agent_providers,
         )),
+        typed_messages: crate::agent_inbox::TypedMessages::default(),
         workflow_prompt_activity_observer: Arc::new(
             workflow_launch::HmuxWorkflowPromptActivityObserver::new(
                 hmux_identity.discovery_root.clone(),

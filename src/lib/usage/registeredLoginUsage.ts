@@ -53,6 +53,9 @@ export interface RegisteredLoginUsage {
 	otherWindows: LoginUsageWindow[];
 	/** Windows over one group of models (Antigravity's quotas). */
 	groupWindows: (LoginUsageWindow & { group: string; window: string })[];
+	/** Every group of models the reading names, its windows that reset
+	 * since included: which group limits a model is read over all of them. */
+	quotaGroups: string[];
 	separateLimits: LoginSeparateLimit[];
 	resetWindows: LoginResetWindow[];
 	credits: LoginCredits | null;
@@ -162,6 +165,9 @@ export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 			({ usedPercent, resetsAtMs }) => ({ usedPercent, resetsAtMs }),
 		),
 		groupWindows: namedWindows(usage.groupWindows, "group", "window"),
+		quotaGroups: (Array.isArray(usage.quotaGroups) ? usage.quotaGroups : []).filter(
+			(group): group is string => typeof group === "string" && group !== "",
+		),
 		separateLimits: separateLimits(usage.separateLimits),
 		resetWindows: resetWindows(usage.resetWindows),
 		credits: credits(usage.credits),

@@ -71,9 +71,9 @@ function page(rows, { hasMore = false, liveText = [], finalSequence, activeTurn 
 }
 
 describe("agent transcript policy", () => {
-  it("prints no blank entry for a refused steer projected as evidence", async () => {
+  it.each(["refused_steer", "unconfirmed"])("prints no blank entry for %s delivery evidence", async (kind) => {
     const evidence = row(1, { type: "provider_evidence", namespace: "dure.delivery",
-      kind: "refused_steer", value: { queuedClientMessageId: "remote-1-queued" } });
+      kind, value: { queuedClientMessageId: "remote-1-queued" } });
     // The CLI reads v7: the backend shapes a notice as its user message.
     const notice = row(2, { type: "message", role: "user", markdown: "The build is green." });
     const read = (rows) => collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
