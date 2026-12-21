@@ -436,7 +436,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.workSearchMany": "搜索 {count} 次",
 	"agents.chat.workSearchOne": "搜索 1 次",
 	"agents.chat.workedFor": "工作了 {duration}",
-	"agents.chat.submitAnswer": "提交回答",
+	"agents.chat.submitAnswer": "发送回答",
 	"agents.chat.transcript": "对话",
 	"agents.chat.toolState.canceled": "已取消",
 	"agents.chat.toolState.completed": "已完成",
