@@ -23,10 +23,10 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use dure_app::{
-    AgentIdV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1, ClientLinkConsentV1,
-    ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkRunV1, ClientLinkScopeV1,
-    ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxRecipientV1,
-    DomainStore,
+    AgentIdV1, AgentRecordV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1,
+    ClientLinkConsentV1, ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkRunV1,
+    ClientLinkScopeV1, ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1,
+    ClientOutboxRecipientV1, DomainStore,
 };
 use tokio::time::Instant;
 
@@ -530,10 +530,11 @@ async fn recorded_parent(
 /// first, then the one agent with that name, only among agents that run or
 /// can resume, and only those the consent opens up. With none of those, the
 /// one with that name that may be launching, then the one being removed.
-/// When no agent has that name, the beginning of an Agent ID, as `dure` text
-/// shows one (#2924), reaches the one agent the consent opens up that it
-/// fits, whether it runs, may be launching or is being removed; one that
-/// fits several reaches nobody, as one that fits none does.
+/// When no agent the consent opens up has that name, the beginning of an
+/// Agent ID, as `dure` text shows one (#2924), reaches the one agent the
+/// consent opens up that it fits, whether it runs, may be launching or is
+/// being removed; one that fits several reaches nobody, as one that fits
+/// none does.
 /// `Err` when the store can't be read now.
 async fn resolve(
     state: &ServiceState,
@@ -556,35 +557,24 @@ async fn resolve(
             found => return Ok(found),
         }
     }
-    let mut records = state.store.agents_named(named).await.map_err(|_| ())?;
-    let beginning = records
-        .is_empty()
-        .then(|| agent_id_beginning(named))
-        .flatten();
-    if let Some(beginning) = &beginning {
-        records = state
+    let named_here = state.store.agents_named(named).await.map_err(|_| ())?;
+    let Some(mut fits) = in_scope(state, consent, named_here).await? else {
+        return Ok(Recipient::NotHere);
+    };
+    if fits.iter().all(Vec::is_empty)
+        && let Some(beginning) = agent_id_beginning(named)
+    {
+        let begun = state
             .store
-            .agents_with_id_beginning(beginning)
+            .agents_with_id_beginning(&beginning)
             .await
             .map_err(|_| ())?;
+        fits = match in_scope(state, consent, begun).await? {
+            Some(fits) if fits.iter().map(Vec::len).sum::<usize>() <= 1 => fits,
+            _ => return Ok(Recipient::NotHere),
+        };
     }
-    let named = records;
-    // A full page: more may share the name, which names none of them.
-    if named.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
-        return Ok(Recipient::NotHere);
-    }
-    let (mut found, mut launching, mut leaving) = (Vec::new(), Vec::new(), Vec::new());
-    for record in named {
-        match reachable_in_scope(state, consent, record.agent_id).await? {
-            Recipient::Agent(agent_id) => found.push(agent_id),
-            Recipient::Launching(agent_id) => launching.push(agent_id),
-            Recipient::Leaving(agent_id) => leaving.push(agent_id),
-            Recipient::NotHere => {}
-        }
-    }
-    if beginning.is_some() && found.len() + launching.len() + leaving.len() > 1 {
-        return Ok(Recipient::NotHere);
-    }
+    let [found, launching, leaving] = fits;
     Ok(
         match (found.as_slice(), launching.as_slice(), leaving.as_slice()) {
             ([agent_id], _, _) => Recipient::Agent(agent_id.clone()),
@@ -593,6 +583,29 @@ async fn resolve(
             _ => Recipient::NotHere,
         },
     )
+}
+
+/// The agents among `records` the consent opens up: those that run or can
+/// resume, those that may be launching and those being removed. `None` for
+/// a full page, where more may fit, which then names none of them.
+async fn in_scope(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    records: Vec<AgentRecordV1>,
+) -> Result<Option<[Vec<AgentIdV1>; 3]>, ()> {
+    if records.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
+        return Ok(None);
+    }
+    let mut fits: [Vec<AgentIdV1>; 3] = Default::default();
+    for record in records {
+        match reachable_in_scope(state, consent, record.agent_id).await? {
+            Recipient::Agent(agent_id) => fits[0].push(agent_id),
+            Recipient::Launching(agent_id) => fits[1].push(agent_id),
+            Recipient::Leaving(agent_id) => fits[2].push(agent_id),
+            Recipient::NotHere => {}
+        }
+    }
+    Ok(Some(fits))
 }
 
 /// The start of the Agent IDs a typed beginning stands for: 6 to 31 hex

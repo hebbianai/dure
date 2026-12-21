@@ -554,7 +554,7 @@ async fn the_beginning_of_an_agent_id_fits_only_agents_of_the_consents_scope() {
         "interaction-one",
     )
     .await;
-    let _twin = chat_agent(
+    let (twin, _provider) = chat_agent(
         &state,
         BEGINNING_TWIN,
         "reviewer",
@@ -582,6 +582,18 @@ async fn the_beginning_of_an_agent_id_fits_only_agents_of_the_consents_scope() {
             "{recipient}"
         );
     }
+    // A name only an agent outside the scope has doesn't stand in for the
+    // beginning either.
+    let mut record = state
+        .store
+        .agent(&twin.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    record.display_name = "970661".into();
+    state.store.upsert_agent(&record).await.unwrap();
+    let held = entry(4, named("970661"), "hi");
+    assert_eq!(decided(&state, &consent, &held, &budgets).await, DELIVERED);
 }
 
 /// Under the `introduced` scope only agents this computer introduced to

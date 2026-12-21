@@ -12,7 +12,7 @@ import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { backendProfileQueryContext } from "./backend-query-context.mjs";
+import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
 import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesFromBackend } from "./client-introduction.mjs";
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import {
@@ -187,11 +187,13 @@ as with --track. From an agent of this computer to an Agent on a remote backend 
 agents may message this computer's agents, named with --backend or placed there by the
 app's list, the header names the sender as dure send --to-client reaches it there,
 '<Agent ID> on client <computer ID>', and the message ends with the line that answers it
-from there: "To answer it, run \`dure send --to-client <Agent ID> --client <computer ID>
-<text>\`." When this computer's backend says that messages from agents there are off, the
-line is left out, and the sender is told on stderr that answers can't reach it until the
-person here runs dure profiles messages <ID> on; a line that would take the message over
-64 KiB is left out too, and stderr quotes it. Once that backend took the message, this
+from there: "Answer: \`dure send <first 8 characters of the Agent ID> <text>\`" when dure
+there and this computer's backend both find an agent by that beginning, else "To answer it,
+run \`dure send --to-client <Agent ID> --client <computer ID> <text>\`." When this
+computer's backend says that messages from agents there are off, the line is left out,
+and the sender is told on stderr that answers can't reach it until the person here runs
+dure profiles messages <ID> on; a line that would take the message over 64 KiB is left
+out too, and stderr quotes it. Once that backend took the message, this
 computer records that the agent wrote there, so that while the person here consents with
 scope introduced (dure profiles messages), answers from that backend reach it. --replaces
 works only on this computer's own backend.
@@ -204,6 +206,7 @@ the agent this command runs in, so it works only inside an agent of this backend
 that an agent of a computer started here (dure run --backend there) sends to that computer,
 and --to-client --parent sends to that agent itself, by its Agent ID. Otherwise the message
 goes to the one computer that reads this backend, and with several, --client names one.
+Without --to-client, an Agent ID or its beginning that names nothing here goes the same way.
 --to-client --via PROFILE AGENT_ID leaves it for that computer to relay to the agent with
 that Agent ID on another backend it reaches by PROFILE (names there aren't looked up). When a
 computer that doesn't relay reads, this backend settles it unsupported. Nothing is written
@@ -596,6 +599,7 @@ async function sendCommand(args, {
   resolveAgent = (registry, query) => sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }),
   namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
   identify = identifyCaller, introduce = introduceCaller, messagesFrom = messagesFromBackend, callerBackend,
+  ownBackend = appBackendContext,
 }) {
   const target = await fromInput(() => extractToClient(args));
   if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient });
@@ -701,7 +705,7 @@ async function sendCommand(args, {
   // The message ends with the send that answers the sender from there, as
   // the header names it, unless no answer could reach the sender now or the
   // line doesn't fit in the message.
-  const answer = withAnswerLine(text, await answerRoute(backend, client, { messagesFrom }),
+  const answer = withAnswerLine(text, await answerRoute(backend, client, { messagesFrom, ownBackend }),
     inbox ? (body) => body : (body) => `${header} ${body}`);
   text = answer.text;
   // A tracked message also names its sender as data: the backend resolves the
